@@ -1197,12 +1197,15 @@ export class HostedProfileService {
   }
   registration(audience: string): { registrationId: string; generation: number } {
     const stored = this.read()
-    if (
-      !stored?.registration ||
-      stored.configuration.audience !== canonicalAudience(audience) ||
-      stored.registration.expiresAt <= this.now()
-    )
+    if (!stored?.registration || stored.configuration.audience !== canonicalAudience(audience))
       throw new NetError('forbidden')
+    if (stored.registration.expiresAt <= this.now()) {
+      // The lease lapsed while offline or asleep, but the connector credential can still renew it:
+      // surface a temporary route outage so dials back off and retry instead of blocking permanently.
+      if (stored.connectorToken && !stored.refused)
+        throw new NetError('route_unreachable', 'Mousse ID registration is reconnecting.')
+      throw new NetError('forbidden')
+    }
     return { registrationId: stored.registration.id, generation: stored.registration.generation }
   }
   configuration(): PlusConfiguration | undefined {
