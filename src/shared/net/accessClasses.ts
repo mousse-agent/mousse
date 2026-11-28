@@ -250,6 +250,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'threads.archive': 'work',
     // Legacy name of `threads.archive`, from a computer that runs an older Mousse.
     'threads.settle': 'work',
+    'threads.dismissArchiveKept': 'work',
     'threads.delete': 'work',
     'threads.regenerateTitle': 'work',
     'threads.setWorktreeEnabled': 'work',

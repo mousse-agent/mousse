@@ -120,6 +120,7 @@ import { localOnlyThreadIds, threadFolderIsLocalOnly } from '../data/localOnlyTh
 import { threadFolderExpired } from '../data/expiredThreads'
 import { isLocalOnlyThread, isSideChatThread } from '../../shared/threadLineage'
 import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
+import { archiveBusyMessage } from '../../shared/archiveBlockers'
 import { unqualifyRoutedParams } from '../../shared/bridge/routedIds'
 import { resolveThreadProjectPath } from '../data/resolveActiveProjectPath'
 import { ThreadJournal } from '../data/ThreadJournal'
@@ -2681,6 +2682,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       ctx.emitEvent?.('threads.updated', { threads })
       return { thread, threads: listedThreadsFor(ctx, threads), version }
     }
+    case 'threads.dismissArchiveKept': {
+      // The person dismissed the notice of an archive the thread's agent asked for that was kept (`Thread.archiveKept`).
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      ctx.mms.orchestrator.dismissArchiveKept(threadId)
+      return { thread: ctx.mms.threads.getThread(threadId) }
+    }
     // `threads.settle` is the legacy name, still called by a phone or a computer that runs an older Mousse.
     case 'threads.archive':
     case 'threads.settle': {
@@ -2689,8 +2699,21 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const archived = method === 'threads.archive'
         ? asOptionalBoolean(p.archived, 'archived') === true
         : asOptionalBoolean(p.settled, 'settled') === true
+      const force = method === 'threads.archive' && asOptionalBoolean(p.force, 'force') === true
       // Archiving a thread (the sidebar's Archive) is a Stop: what it still runs ends with it (`archiveThread`, which a
-      // bot's `thread_archive` uses too). The answer and the list go out once it is marked archived; the Stop ends after.
+      // bot's `thread_archive` uses too). So the person's Archive is refused, naming what it would stop
+      // (`archiveBlockers`), unless they asked to stop it (`force`, Stop and archive). The legacy name, from a caller
+      // that could not offer that, archives as it always did. The check and the archive have no wait between them.
+      if (archived && !force && method === 'threads.archive' && !ctx.mms.threads.getThread(threadId)?.archivedAt) {
+        const blockers = ctx.mms.orchestrator.archiveBlockers(threadId)
+        // A refusal's details keep only the fields a window shows (`safeErrorDetails`).
+        if (blockers.length)
+          throw new DomainRpcError('thread_busy', archiveBusyMessage(blockers), {
+            threadId,
+            blockers: blockers.map(({ kind, label, at, count }) => ({ kind, label, ...(at ? { at } : {}), ...(count !== undefined ? { count } : {}) }))
+          })
+      }
+      // The answer and the list go out once it is marked archived; the Stop ends after.
       const thread = await ctx.mms.orchestrator.archiveThread(threadId, archived)
       const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
       ctx.emitEvent?.('threads.updated', { threads })

@@ -115,6 +115,7 @@ import { runningListText, runningNote, type RunningRegistry, type RunningScope, 
 import type { MonitorSummary, ThreadMonitors } from '../monitors/ThreadMonitors'
 import type { ThreadWakes } from '../wakes/ThreadWakes'
 import { PROVIDER_BACKGROUND_ID, type ThreadBackgroundWork } from '../../shared/backgroundWork'
+import { oneLineLabel, type ArchiveBlocker, type ArchiveBlockerKind } from '../../shared/archiveBlockers'
 import { agentMessage, AppToolTurns, createAppToolRegistry, holdsPerson, type AgentAccessResult, type LacksReport, McpToolError, type BotAppToolDeps, type BotMemoryToolHost, type AgentApprovalResult, type AgentArchiveResult, type AgentArchiveOwnResult, type AgentCreatedThread, type AgentRemoteThreadRequest, type AgentRemoteThreadResult, type RemoteProjectCandidate, type AgentQueueCommand, type AgentQueueResult, type AgentScheduleHost, type AgentRunCommandResult, type AgentSendResult, type AgentThreadRequest, type ApprovalRequestInfo, type AppToolHost, type RemoteThreadsHost, type AppToolTurn, type McpCaller, type QueueSnapshot, type ToolRegistry, userMcpProxy } from '../run/mcp/appTools'
 import { AGENT_THREAD_COMMAND, AGENT_THREAD_CREATED_ACTION, AGENT_THREAD_REPAIR_WINDOW_MS, agentThreadFingerprint, readAgentThreadReceipt, type AgentThreadIntent } from './agentThreadIntent'
 import { AGENT_QUEUE_MAX_PER_SENDER, AGENT_QUEUE_MAX_PER_THREAD, AGENT_REPEAT_WINDOW_MS, botRequestPrefix, lineageRelation } from '../run/mcp/appTools/thread'
@@ -847,9 +848,6 @@ const CONTINUATION_REFUSALS: ReadonlySet<string> = new Set([
  * workflow admitted before the run could be marked started). The send answers them with the run and the error.
  */
 const ADMITTED_TURN_FAILURES = new WeakMap<object, { workflowRun?: WorkflowChatRun }>()
-
-/** Why a thread its agent asked to archive stayed open when the turn ended (`archiveOwnThreadNow`). */
-export const ARCHIVE_AFTER_TURN_KEPT = 'Not archived: this thread still has work queued or running.'
 
 /**
  * Agent messages in a row, without a person in between, that a message from an agent on another computer may be the end
@@ -6599,9 +6597,10 @@ export class OrchestratorService extends EventEmitter {
   /**
    * `thread_archive` of another thread: an agent's turn the person started, or the owner's bot from its chat in a turn
    * that may act on threads (`botSenderOf`), archives or unarchives it through the app's own Archive (`archiveThread`). An
-   * agent's archive never ends work: a thread with a run working or paused, there or in a subagent below it, is refused,
-   * and the agent stops it first. Never the caller's own thread or a bot's. The change is recorded as an `agent.action`
-   * of the thread.
+   * agent's archive never ends work: a thread an Archive would stop something in (`archiveBlockers`), there or in a
+   * subagent below it, is refused with what that is (`thread_running` while a run works or is paused, else
+   * `thread_busy`), and the agent stops it first. Never the caller's own thread or a bot's. The change is recorded as an
+   * `agent.action` of the thread.
    */
   private async setThreadArchivedAsAgent(threadId: string, archived: boolean, options: { actor: AgentActor; clientRequestId: string }): Promise<AgentArchiveResult> {
     const engine = this.requireRunEngine()
@@ -6620,8 +6619,12 @@ export class OrchestratorService extends EventEmitter {
     const remote = this.remoteStandInTarget(thread)
     if (!remote && Boolean(thread.archivedAt) === archived) return { status: 'accepted', archived, changed: false }
     if (archived && !thread.archivedAt) {
-      const subtree = [threadId, ...subagentDescendants(threadId, this.threadStore?.listAllThreads() ?? [])]
-      if (subtree.some((id) => engine.getActiveRun(id) || engine.store.getPausedRun(id))) return { status: 'rejected', reason: 'thread_running' }
+      const blockers = this.archiveBlockers(threadId)
+      if (blockers.length) {
+        const subtree = [threadId, ...subagentDescendants(threadId, this.threadStore?.listAllThreads() ?? [])]
+        const running = subtree.some((id) => engine.getActiveRun(id) || engine.store.getPausedRun(id))
+        return { status: 'rejected', reason: running ? 'thread_running' : 'thread_busy', blockers }
+      }
     }
     if (!remote) return this.archiveAsAgent(threadId, archived, options.actor)
     if (!this.remoteThreads || !this.remoteSubagents)
@@ -6706,7 +6709,8 @@ export class OrchestratorService extends EventEmitter {
    * `thread_archive` from a thread's own agent: the person asked it to archive its thread when done. A turn
    * cannot archive the thread it runs in, so the request is kept with the run and done when that turn ends well
    * (`archiveAfterTurnEnds`). Only the thread's own top-level turn that a person started: never a subagent, a bot's
-   * thread, or a turn another agent's message started.
+   * thread, or a turn another agent's message started. Refused, with what it is, while the archive would stop something
+   * besides the calling turn (`archiveBlockers`): the agent stops it first, or tells the person.
    */
   private archiveOwnThreadAfterTurn(options: { actor: AgentActor }): AgentArchiveOwnResult {
     const engine = this.requireRunEngine()
@@ -6723,6 +6727,8 @@ export class OrchestratorService extends EventEmitter {
     if (thread.archivedAt) return { status: 'accepted', changed: false }
     if (engine.getActiveRun(threadId)?.runId !== runId) return { status: 'rejected', reason: 'not_running' }
     if (!this.runStartedByPerson(options.actor)) return { status: 'rejected', reason: 'not_started_by_person' }
+    const blockers = this.archiveBlockers(threadId, { exceptRunId: runId })
+    if (blockers.length) return { status: 'rejected', reason: 'busy', blockers }
     this.archiveAfterTurn.set(threadId, { runId, actor: options.actor })
     return { status: 'scheduled' }
   }
@@ -6757,9 +6763,11 @@ export class OrchestratorService extends EventEmitter {
     const session = this.boundSession.threadId === threadId ? this.boundSession : this.sessions.get(threadId)
     if (session?.deleted) return
     if (session) this.refreshSessionQueueFromDisk(session)
-    if (this.archiveOwnThreadKept(threadId, actor.runId, session)) {
-      const target = session ?? this.getOrCreateSession(threadId)
-      this.sessionAls.run(target, () => this.addSystemMessage(ARCHIVE_AFTER_TURN_KEPT))
+    const blockers = this.archiveBlockers(threadId, { exceptRunId: actor.runId })
+    if (blockers.length) {
+      // The thread stays and says why: its composer and sidebar row name what still runs (`Thread.archiveKept`). A turn
+      // of its own that started since (a message queued meanwhile) is a new turn, which ends the request: nothing is kept.
+      if (!blockers.some((blocker) => blocker.kind === 'turn')) store.setThreadArchiveKept(threadId, { at: new Date().toISOString(), blockers })
       return
     }
     // `archiveThread` marks the thread archived before its first wait.
@@ -6773,31 +6781,77 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * Whether a thread its agent asked to archive still has local work an Archive would end (`archiveThread` is a Stop of
-   * the thread and its subagents): a queued message, a run starting, running, waiting or paused, provider background
-   * work (a command it left running), or a question to the person, in the thread or a subagent below it. The turn that
-   * asked (`askedRunId`) is not counted. Synchronous, so the archive can follow it with nothing starting in between.
+   * What an Archive of the thread would stop (`archiveThread` is a Stop of the thread and its subagents), in the words a
+   * person reads, for the thread and every subagent below it: a turn starting, running, waiting or paused (a subagent's
+   * by its title), a queued message, a background command, monitor or `keep_working` hold, a wake-up (`wake`), the
+   * provider's own background work, a question or approval waiting for the person. Threads it handed work to are not its
+   * work: an Archive leaves them running. `exceptRunId` is the turn asking (an agent's `thread_archive`): it is not
+   * counted, nor is the thread's live turn while it is that run's. Empty when nothing would stop. Synchronous, so an
+   * archive can follow it with nothing starting in between. The person's Archive, an agent's `thread_archive` and the
+   * archive its agent asked for at the end of a turn all read this one check.
    */
-  private archiveOwnThreadKept(threadId: string, askedRunId: string, session: ThreadSession | undefined): boolean {
-    const engine = this.requireRunEngine()
+  archiveBlockers(threadId: string, options: { exceptRunId?: string } = {}): ArchiveBlocker[] {
     const store = this.threadStore
-    if (!store) return true
-    if (session?.isTurnRunning() || session?.turnAdmitted) return true
+    if (!store?.getThread(threadId)) return []
+    const engine = this.runEngine
+    const { exceptRunId } = options
     const threads = store.listAllThreads()
-    const subtree = new Set([threadId, ...subagentDescendants(threadId, threads)])
-    const runs = engine.store.listNonTerminalRuns()
-    if (runs.some((run) => subtree.has(run.threadId) && run.runId !== askedRunId)) return true
+    const subtree = [threadId, ...subagentDescendants(threadId, threads)]
+    const inSubtree = new Set(subtree)
+    const found = new Map<ArchiveBlockerKind, ArchiveBlocker[]>()
+    const add = (blocker: ArchiveBlocker) => found.set(blocker.kind, [...(found.get(blocker.kind) ?? []), blocker])
+    const runningThreads = new Set<string>()
+    try {
+      for (const run of engine?.store.listNonTerminalRuns() ?? []) if (inSubtree.has(run.threadId) && run.runId !== exceptRunId) runningThreads.add(run.threadId)
+    } catch {
+      // A run state that cannot be read keeps the thread, as a running turn would.
+      runningThreads.add(threadId)
+    }
+    let queued = 0
+    let unreadQueue = false
+    let question = false
+    let approval = false
     for (const id of subtree) {
-      if (this.providerBackground.has(id) || this.questions.listPendingForThread(id).length > 0) return true
-      const live = id === threadId ? session : this.boundSession.threadId === id ? this.boundSession : this.sessions.get(id)
-      if (live?.isTurnRunning() || live?.turnAdmitted) return true
+      const live = this.boundSession.threadId === id ? this.boundSession : this.sessions.get(id)
+      // The turn asking runs in its own thread: that turn is not what an archive at its end would stop.
+      if (live?.isTurnRunning() && !(exceptRunId && live.activeTurn?.runId === exceptRunId)) runningThreads.add(id)
+      for (const view of this.monitors?.list(id) ?? []) {
+        const command = view.kind === 'background' || view.kind === 'command' ? view.command : undefined
+        add({ kind: view.kind === 'background' ? 'command' : 'monitor', label: oneLineLabel(command || view.description || view.url || 'A monitor'), itemId: view.id })
+      }
+      for (const wake of this.threadWakes?.list(id) ?? []) {
+        const brief = oneLineLabel(wake.brief, 120)
+        add({ kind: 'wake', label: 'Wake-up', itemId: wake.wakeId, at: wake.dueAt, ...(brief ? { brief } : {}) })
+      }
+      if (this.providerBackground.has(id) && !found.has('provider')) add({ kind: 'provider', label: 'Background work' })
+      // Its saved approval requests are among them, told apart by `approval`.
+      for (const request of this.questions.listPendingForThread(id)) {
+        if (request.approval) approval = true
+        else question = true
+      }
       try {
-        if (listPendingQueue(readDurableQueue(store, id)).length > 0) return true
+        queued += listPendingQueue(readDurableQueue(store, id)).length
       } catch {
-        return true
+        unreadQueue = true
       }
     }
-    return false
+    for (const id of subtree) {
+      if (!runningThreads.has(id)) continue
+      if (id === threadId) add({ kind: 'turn', label: 'A turn is running' })
+      else add({ kind: 'subagent', label: oneLineLabel(this.titleOf(id) || 'A subagent') })
+    }
+    if (queued > 0) add({ kind: 'queued', label: `${queued} queued message${queued === 1 ? '' : 's'}`, count: queued })
+    else if (unreadQueue) add({ kind: 'queued', label: 'Queued messages' })
+    if (question) add({ kind: 'question', label: 'A question waits for you' })
+    if (approval) add({ kind: 'approval', label: 'An approval waits for you' })
+    // The order a person reads them in: what runs now first, then what is set to come, then what waits on them.
+    const order: ArchiveBlockerKind[] = ['turn', 'subagent', 'command', 'monitor', 'provider', 'wake', 'queued', 'question', 'approval']
+    return order.flatMap((kind) => found.get(kind) ?? [])
+  }
+
+  /** The person dismissed the notice of an archive its agent asked for that was kept (`Thread.archiveKept`). */
+  dismissArchiveKept(threadId: string): boolean {
+    return this.threadStore?.setThreadArchiveKept(threadId, undefined) ?? false
   }
 
   /**
@@ -16254,6 +16308,8 @@ export class OrchestratorService extends EventEmitter {
     if (!turn.abort.signal.aborted) this.releaseStopHold(session)
     // A person's turn lets the settle notices held for them go on after it too.
     if (!turn.abort.signal.aborted && isFollowUpSource(opts?.source ?? 'gui')) this.releaseHeldNotices(session)
+    // A new turn: an archive its agent asked for at the end of an earlier one, and that was kept, no longer stands.
+    if (this.threadStore?.getThread(session.threadId)?.archiveKept) this.threadStore.setThreadArchiveKept(session.threadId, undefined)
     // Authoritative turn lifecycle boundary (includes queue/background turns).
     this.emit('turn-started', { threadId: session.threadId })
     if (session.steerOnStart.length || session.queue.some((item) => item.steerOnStart?.runId === turn.runId)) this.deliverSteersOnStart(session)

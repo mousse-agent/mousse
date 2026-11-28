@@ -292,7 +292,7 @@ export function ThreadCardBody({
   terseStatus = false,
   lineShows = 'branch'
 }: {
-  thread: Pick<Thread, 'name' | 'projectId' | 'updatedAt' | 'pinnedAt' | 'node' | 'offline' | 'notShared' | 'localOnly' | 'expiresAt' | 'expiryStopsRun' | 'setupFailure' | 'worktreeEnabled' | 'modelOverride'>
+  thread: Pick<Thread, 'name' | 'projectId' | 'updatedAt' | 'pinnedAt' | 'node' | 'offline' | 'notShared' | 'localOnly' | 'expiresAt' | 'expiryStopsRun' | 'setupFailure' | 'archiveKept' | 'worktreeEnabled' | 'modelOverride'>
   projectName?: string
   /** The thread's project, for its own icon in the mark. */
   project?: Project
@@ -344,7 +344,7 @@ export function ThreadCardBody({
           {thread.pinnedAt && <Pin size={11} strokeWidth={2} className="threads-sidebar-card-pin" aria-label="Pinned" />}
           {/* A thread slow to open shows its ring where the status sits, as a row does in its gutter. */}
           <ThreadOpeningMark threadId={threadId}>
-            <ThreadCardStatus threadId={threadId} activity={activity} live={liveActivity} awaitsApproval={awaitsApproval} updatedAt={thread.updatedAt} withAge={statusWithAge} setupFailed={thread.setupFailure?.reason} linkStatus={linkStatus} terse={terseStatus} />
+            <ThreadCardStatus threadId={threadId} activity={activity} live={liveActivity} awaitsApproval={awaitsApproval} updatedAt={thread.updatedAt} withAge={statusWithAge} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} linkStatus={linkStatus} terse={terseStatus} />
           </ThreadOpeningMark>
           <ThreadModelIcon thread={thread} />
         </span>
@@ -1266,14 +1266,17 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     plainThreadIds.has(threadId) && !supervisedWaits.has(threadId) && rolledUpActivity[threadId] === undefined && threadActivity[threadId] === storeActivity[threadId]
   /** A tree row's time (5m, until 3:40 PM), with a word only for what needs the person; its icon is in the gap. */
   const renderThreadStatus = (thread: Thread) => (
-    <ThreadCardStatus threadId={thread.id} activity={shownActivityOf(thread.id)} live={liveActivityOf(thread.id)} awaitsApproval={approvalThreads.has(thread.id)} updatedAt={thread.updatedAt} setupFailed={thread.setupFailure?.reason} terse icon={false} />
+    <ThreadCardStatus threadId={thread.id} activity={shownActivityOf(thread.id)} live={liveActivityOf(thread.id)} awaitsApproval={approvalThreads.has(thread.id)} updatedAt={thread.updatedAt} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} terse icon={false} />
   )
-  /** A tree row's status has words (Approval, Input, until 3:40 PM, Didn't start), so its row keeps a second line for them. */
+  /**
+   * A tree row's status has words (Approval, Input, until 3:40 PM, Didn't start, Not archived · npm test running), so its
+   * row keeps a second line for them.
+   */
   const wordyStatus = (thread: Thread) =>
-    !!thread.setupFailure || ['approval', 'question', 'paused'].includes(threadStatus(shownActivityOf(thread.id), approvalThreads.has(thread.id)))
+    !!thread.setupFailure || !!thread.archiveKept || ['approval', 'question', 'paused'].includes(threadStatus(shownActivityOf(thread.id), approvalThreads.has(thread.id)))
   /** What goes in the gap before a tree row's title: that it is read aloud, else its status, else its unsent draft. */
   const renderThreadMark = (thread: Thread, draft: boolean) => (speakingThreadId === thread.id ? <ThreadSpeechMark /> : (
-    <ThreadRowStatusIcon threadId={thread.id} activity={shownActivityOf(thread.id)} live={liveActivityOf(thread.id)} awaitsApproval={approvalThreads.has(thread.id)} setupFailed={thread.setupFailure?.reason} draft={draft} />
+    <ThreadRowStatusIcon threadId={thread.id} activity={shownActivityOf(thread.id)} live={liveActivityOf(thread.id)} awaitsApproval={approvalThreads.has(thread.id)} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} draft={draft} />
   ))
 
   useEffect(() => {

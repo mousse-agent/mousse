@@ -307,7 +307,8 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'skills.importPackage', 'skills.exportPackage',
   'mcp.create', 'mcp.update', 'mcp.read', 'mcp.enable', 'mcp.delete',
   'mcp.testConnection', 'mcp.beginAuth', 'mcp.cancelAuth', 'mcp.revokeAuth',
-  'orchestrator.sendAccepted', 'runs.resumeNow', 'runs.cancelPause', 'threads.goal', 'threads.setHidden', 'threads.chainHold'
+  'orchestrator.sendAccepted', 'runs.resumeNow', 'runs.cancelPause', 'threads.goal', 'threads.setHidden', 'threads.chainHold',
+  'threads.dismissArchiveKept'
 ])
 
 class PlatformRequestError extends AppError {
@@ -2863,10 +2864,20 @@ export function registerGuiIpc(
     broadcastIfRouted([threadId], res)
     return res.thread
   })
-  registerHandler('threads:archive', async (_e, threadId: string, archived: boolean) => {
-    const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>('threads.archive', { threadId, archived })
-    broadcastIfRouted([threadId], res)
-    return res.thread
+  registerHandler('threads:archive', async (_e, threadId: string, archived: boolean, options?: { force?: boolean }) => {
+    try {
+      // `force`: Stop and archive. A service from before it takes no such key and archives as it always did.
+      const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>('threads.archive', { threadId, archived, ...(options?.force === true ? { force: true } : {}) })
+      broadcastIfRouted([threadId], res)
+      return res.thread
+    } catch (error) {
+      // Answered, not thrown, so the window gets what still runs: it offers Stop and archive.
+      if (error instanceof MmsProtocolError && error.code === 'thread_busy') {
+        const blockers = (error.details as { blockers?: unknown } | undefined)?.blockers
+        return { ok: false, code: error.code, message: error.message, blockers: Array.isArray(blockers) ? blockers : [] }
+      }
+      throw error
+    }
   })
   registerHandler(
     'threads:reorder',

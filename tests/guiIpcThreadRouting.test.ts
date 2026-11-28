@@ -703,6 +703,17 @@ describe('a checkout switch the service refuses', () => {
   })
 })
 
+describe('an Archive the service refuses because the thread still runs something', () => {
+  it('answers with what still runs, which a thrown error would lose on its way to the window; Stop and archive sends force', async () => {
+    const blockers = [{ kind: 'command', label: 'npm run dev' }]
+    request.mockImplementationOnce(async () => { throw new MmsProtocolError('thread_busy', 'Not archived: npm run dev is still running', { threadId: 'thread-1', blockers }) })
+    await expect(invoke('threads:archive', 'thread-1', true)).resolves.toEqual({ ok: false, code: 'thread_busy', message: 'Not archived: npm run dev is still running', blockers })
+    expect(request).toHaveBeenLastCalledWith('threads.archive', { threadId: 'thread-1', archived: true })
+    await invoke('threads:archive', 'thread-1', true, { force: true })
+    expect(request).toHaveBeenLastCalledWith('threads.archive', { threadId: 'thread-1', archived: true, force: true })
+  })
+})
+
 describe('Settings → Providers of another computer', () => {
   it("sends the page's call to the chosen computer and answers with the value this computer's own call answers", async () => {
     const reply = await invoke('providers:remote', NODE, 'providers.instances.setSecret', { instanceId: 'pi:openai', value: 'sk-typed-here' })

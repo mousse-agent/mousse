@@ -31,6 +31,7 @@ const { TitleBar } = await import('../../src/renderer/components/TitleBar')
 const { ToastHost, TOAST_MS, dismissToast } = await import('../../src/renderer/components/ui/Toast')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useSidebarOpenStore } = await import('../../src/renderer/lib/sidebarOpen')
+const { archiveTime } = await import('../../src/renderer/lib/archiveBlockers')
 
 const at = '2026-11-05T10:00:00.000Z'
 const project = (id: string, name: string): Project => ({ id, name, path: `/p/${name}`, createdAt: at, order: 0 })
@@ -273,6 +274,66 @@ describe('archive and delete', () => {
     await flush()
     expect(threadsApi.archive).toHaveBeenCalledWith('a', true)
     expect(toast()).toBeNull()
+  })
+
+  it('does not archive a thread that still runs something: the row stays, a toast says what, and Stop and archive archives it', async () => {
+    const wakeAt = '2026-11-28T15:00:00.000Z'
+    let answer!: (value: unknown) => void
+    threadsApi.archive.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }) as never)
+    // Its own id: an archive an earlier test made still shows as moving for a few seconds.
+    show([thread('busy', 'Run the suite')])
+    // Its background command keeps it Waiting.
+    act(() => useAppStore.setState({ threadActivity: { busy: 'waiting' } }))
+    openProject()
+    click(host.querySelector('[aria-label="More actions for Run the suite"]')!)
+    click(menuItem('Archive'))
+    await flush()
+    expect(threadsApi.archive).toHaveBeenCalledWith('busy', true)
+    // While the service answers, the row stays where it is: it may well be refused.
+    expect(row('busy').closest('[inert]')).toBeNull()
+    await act(async () => answer({
+      ok: false,
+      code: 'thread_busy',
+      message: 'Not archived: npm run dev is still running, and 4 more',
+      blockers: [
+        { kind: 'command', label: 'npm run dev' },
+        { kind: 'wake', label: 'Wake-up', at: wakeAt },
+        { kind: 'subagent', label: 'Reviewer' },
+        { kind: 'queued', label: '1 queued message', count: 1 },
+        { kind: 'question', label: 'A question waits for you' }
+      ]
+    }))
+    await flush()
+    expect(row('busy').closest('[inert]')).toBeNull()
+    expect(toast()?.querySelector('.ui-toast-title')?.textContent).toBe('Not archived: still running')
+    expect(toast()?.textContent).not.toContain('Could not archive')
+    // Three lines, then the rest counted.
+    expect([...toast()!.querySelectorAll('li')].map((item) => item.textContent)).toEqual(['npm run dev', `Wake-up at ${archiveTime(wakeAt)}`, 'Reviewer', '+2 more'])
+    click(toastButton('stop and archive'))
+    await flush()
+    expect(threadsApi.archive).toHaveBeenLastCalledWith('busy', true, { force: true })
+    expect(toast()).toBeNull()
+  })
+
+  it('a thread whose agent\'s archive was kept marks its tree row, and its second line says what still runs', () => {
+    show([thread('kept', 'Run the suite', { archiveKept: { at, blockers: [{ kind: 'command', label: 'npm test' }] } })])
+    openProject()
+    const container = row('kept').closest<HTMLElement>('.threads-sidebar-thread-container')!
+    expect(container.querySelector('[aria-label="Not archived: npm test is still running"]')).not.toBeNull()
+    expect(container.textContent).toContain('Not archived · npm test running')
+  })
+
+  it('a second Archive of the same thread replaces its toast', async () => {
+    const refusal = { ok: false, code: 'thread_busy', message: 'Not archived: npm run dev is still running', blockers: [{ kind: 'command', label: 'npm run dev' }] }
+    threadsApi.archive.mockResolvedValueOnce(refusal as never).mockResolvedValueOnce(refusal as never)
+    show([thread('busy-again', 'Serve the app')])
+    openProject()
+    for (let press = 0; press < 2; press += 1) {
+      click(host.querySelector('[aria-label="More actions for Serve the app"]')!)
+      click(menuItem('Archive'))
+      await flush()
+    }
+    expect(document.querySelectorAll('.ui-toast')).toHaveLength(1)
   })
 
   it('deletes an archived thread from its "…" menu only after the confirmation, with no Undo toast', async () => {

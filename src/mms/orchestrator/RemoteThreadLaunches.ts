@@ -231,7 +231,7 @@ export class RemoteThreadLaunches {
     const updated = this.deps.records.update(record.creationKey, { state: 'abandoned', lastError: message })!
     if (remoteThreadId) {
       const port = this.deps.port()
-      await port?.call(record.node, 'threads.archive', { threadId: remoteThreadId, archived: true }, { idem: `${record.creationKey}:archive`, signal: AbortSignal.timeout(CALL_TIMEOUT_MS) }).catch(() => undefined)
+      await port?.call(record.node, 'threads.archive', { threadId: remoteThreadId, archived: true, force: true }, { idem: `${record.creationKey}:archive`, signal: AbortSignal.timeout(CALL_TIMEOUT_MS) }).catch(() => undefined)
     }
     return { ok: false, code, message, record: updated }
   }

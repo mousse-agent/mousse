@@ -38,6 +38,7 @@ import type {
   ThreadSentFrom,
   ThreadStartedFrom
 } from '../../shared/types'
+import type { ThreadArchiveKept } from '../../shared/archiveBlockers'
 import { isDefaultThreadName } from '../../shared/threadTitle'
 import { visibleThreads } from '../../shared/threadLineage'
 import { normalizeQueuedMessages } from '../queue/ThreadMessageQueue'
@@ -1938,6 +1939,26 @@ export class ThreadDataStore extends EventEmitter {
   }
 
   /**
+   * Keeps or clears why the thread its agent asked to archive stayed open (`Thread.archiveKept`). Not activity:
+   * `updatedAt` stays. Writes and announces the list only when it changed; a missing thread is left alone.
+   */
+  setThreadArchiveKept(id: string, kept: ThreadArchiveKept | undefined): boolean {
+    const thread = this.getThread(id)
+    if (!thread || (!thread.archiveKept && !kept) || JSON.stringify(thread.archiveKept) === JSON.stringify(kept)) return false
+    const updated = this.writeThreadMeta(thread, (base) => {
+      const next: Thread = { ...base }
+      if (kept) next.archiveKept = kept
+      else delete next.archiveKept
+      return next
+    })
+    if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
+    this.patchListCache(updated)
+    this.emit('updated', updated)
+    this.emit('list-changed', { id })
+    return true
+  }
+
+  /**
    * Keeps how the thread's latest run ended (`Thread.lastRun`); undefined clears it. Not activity: `updatedAt` stays.
    * Writes and announces the list only when it changed; a missing thread is left alone.
    */
@@ -2023,7 +2044,10 @@ export class ThreadDataStore extends EventEmitter {
     return updated
   }
 
-  /** Archives (`archived`) or unarchives a thread; an archived thread is unpinned. */
+  /**
+   * Archives (`archived`) or unarchives a thread; an archived thread is unpinned, and an archive its agent asked for that
+   * was kept no longer stands (`Thread.archiveKept`).
+   */
   setThreadArchived(id: string, archived: boolean): Thread {
     const thread = this.getThread(id)
     if (!thread) {
@@ -2036,6 +2060,7 @@ export class ThreadDataStore extends EventEmitter {
       if (archived) {
         next.archivedAt = now
         delete next.pinnedAt
+        delete next.archiveKept
       } else {
         delete next.archivedAt
       }
