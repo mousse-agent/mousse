@@ -290,8 +290,8 @@ describe('Pair with IP', () => {
       expect(status(owner).approvals).toEqual([])
       expect(rowFor(caller, owner)).toMatchObject({ state: 'connected', ways: 'out' })
       expect(joinOf(caller, join)?.done).toBeDefined()
+      expect(policyOf(owner, rowFor(owner, caller)?.localId)).toMatchObject(VIEW)
     })
-    expect(policyOf(owner, rowFor(owner, caller)!.localId)).toMatchObject(VIEW)
   })
 
   it('ends the host prompt when the joiner cancels, and the join ends cancelled', async () => {
