@@ -202,9 +202,9 @@ export class BotRouter implements BotRouterPort {
     const self = this.selfNode()
     return (this.options.registry.computers?.() ?? []).flatMap((c): BotComputerChoice[] => {
       if (c.node === self) return []
-      const offline = Boolean(c.offline || !this.options.online(c.node))
-      if (offline) return [{ id: c.node, name: c.name, offline: true, unavailable: `${c.name} is offline.` }]
-      if (c.level === 'full') return [{ id: c.node, name: c.name }]
+      // Offline is the link alone: a computer that turned bot access off has no bot feed here either, but is online.
+      if (!this.options.online(c.node)) return [{ id: c.node, name: c.name, offline: true, unavailable: `${c.name} is offline.` }]
+      if (c.level === 'full' && !c.offline) return [{ id: c.node, name: c.name }]
       return [{ id: c.node, name: c.name, unavailable: `Needs Full bot access on ${c.name}.` }]
     })
   }
