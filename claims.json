@@ -40,13 +40,17 @@
       "branch": "instant-new-thread-composer",
       "paths": [
         "src/renderer/lib/threadActions.ts",
+        "src/renderer/lib/pendingThreadRows.ts",
         "src/renderer/stores/appStore.ts",
         "src/renderer/components/OrchestratorChat.tsx",
+        "src/renderer/components/TitleBar.tsx",
+        "src/renderer/commands/useAppCommands.ts",
+        "src/renderer/commands/paletteActions.ts",
         "tests/renderer/composerSteerSend.test.ts",
         "tests/renderer/threadSetup.test.ts"
       ],
       "claimedAt": "2026-11-28T21:21:48.958Z",
-      "expiresAt": "2026-11-28T23:21:48.958Z"
+      "expiresAt": "2026-11-28T23:27:37.404Z"
     },
     {
       "task": "issue-2030-remote-bot-browser",
