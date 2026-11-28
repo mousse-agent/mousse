@@ -919,7 +919,7 @@ describe('files and About from another device', () => {
       expect(await refused(() => call(staged, 'bots.chat.send', { botId, text: 'Again', clientRequestId: 'again', staged: [id] }, PHONE))).toMatchObject({ code: 'stream_unknown', details: { reason: 'stage_not_found' } })
     })
 
-    it('refuses another device\'s or another bot\'s staged file, one not all there, and an SVG', async () => {
+    it('refuses another device\'s or another bot\'s staged file, and one not all there', async () => {
       const id = await stage(png(1000))
       const other = (await createBot(f, { name: 'Otto', reply: 'Hi.' })).botId
       // Neither the file nor that it exists reaches another device or another bot's message.
@@ -930,12 +930,28 @@ describe('files and About from another device', () => {
       expect(staging.count('phone')).toBe(1)
       const half = (await call(staged, 'bots.stage', { botId, clientRequestId: 'h1', offset: 0, dataB64: png(10).toString('base64'), name: 'half.png', size: 20 }, PHONE)) as { stage: string }
       expect(await refused(() => call(staged, 'bots.chat.send', { botId, text: 'Half', clientRequestId: 't4', staged: [half.stage] }, PHONE))).toMatchObject({ code: 'conflict', details: { reason: 'stage_incomplete' } })
-      const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>')
-      // By its name as a file system keeps it (`evil.svg.` is saved as `evil.svg`), or by its bytes in UTF-16.
-      for (const [name, data] of [['a.svg', png(10)], ['a.png', svg], ['evil.svg.', png(10)], ['notes.txt', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(svg.toString(), 'utf16le')])]] as const) {
-        expect(await refused(() => call(staged, 'bots.stage', { botId, clientRequestId: `svg-${name}`, offset: 0, dataB64: data.toString('base64'), name, size: data.length }, PHONE))).toMatchObject({ code: 'conflict', details: { reason: 'svg' } })
-      }
       expect(staging.count('phone')).toBe(2)
+    })
+
+    it('takes an SVG from a phone, by its name or only by its bytes, as a file in the bot\'s folder that is never sent back', async () => {
+      const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>')
+      // Named SVG; SVG bytes under a picture's name; SVG behind a comment longer than the first part.
+      const sent: Array<[string, Buffer]> = [
+        ['drawing.svg', svg],
+        ['notes.png', svg],
+        ['notes.txt', Buffer.from(`<!--${'x'.repeat(40 * 1024)}-->${svg.toString()}`)]
+      ]
+      const ids: string[] = []
+      for (const [name, data] of sent) ids.push(await stage(data, name))
+      const { message } = (await call(staged, 'bots.chat.send', { botId, text: 'Drawings', clientRequestId: 'with-svg', staged: ids }, PHONE)) as { message: { attachments: Array<{ name: string; path: string }> } }
+      expect(message.attachments.map((file) => file.name)).toEqual(sent.map(([name]) => name))
+      const folder = f.bots.service.filesFolderOf(botId)
+      for (const [index, file] of message.attachments.entries()) {
+        expect(readFileSync(join(folder, file.path)).equals(sent[index]![1])).toBe(true)
+        // The bot has it; no device is sent its bytes.
+        expect(await refused(() => call(staged, 'bots.chat.file', { botId, path: file.path }, PHONE))).toMatchObject({ code: 'conflict', details: { reason: 'svg' } })
+      }
+      expect(staging.count()).toBe(0)
     })
 
     it('holds a device to its share of files and bytes', async () => {
@@ -964,15 +980,6 @@ describe('files and About from another device', () => {
       const id = await stage(png(100))
       now += 60_001
       expect(await refused(() => call(staged, 'bots.chat.send', { botId, text: 'Late', clientRequestId: 'late', staged: [id] }, PHONE))).toMatchObject({ code: 'stream_unknown', details: { reason: 'stage_not_found' } })
-      expect(staging.count()).toBe(0)
-      await staging.settled()
-      expect(readdirSync(staging.area)).toEqual([])
-    })
-
-    it('looks at the whole file when its last part is in: an SVG behind a long comment is not kept', async () => {
-      const data = Buffer.from(`<!--${'x'.repeat(40 * 1024)}--><svg xmlns="http://www.w3.org/2000/svg"/>`)
-      const { stage: id } = await staging.begin('phone', botId, 'notes.txt', data.length, data.subarray(0, 32 * 1024))
-      await expect(staging.append('phone', botId, id, 32 * 1024, data.subarray(32 * 1024))).rejects.toMatchObject({ code: 'conflict', details: { reason: 'svg' } })
       expect(staging.count()).toBe(0)
       await staging.settled()
       expect(readdirSync(staging.area)).toEqual([])

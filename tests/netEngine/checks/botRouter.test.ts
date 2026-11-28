@@ -329,7 +329,7 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(sent(before)).toEqual(['bots.chat.file', 'bots.chat.file', 'bots.chat.file'])
   }, 60_000)
 
-  it('refuses an SVG, a way out of the bot’s files and a link out of them, from either side', async () => {
+  it('refuses an SVG by its name here, never sends one back, and refuses a way out of the bot’s files and a link out of them', async () => {
     const mine = join(viewer.home, 'outbox')
     mkdirSync(mine, { recursive: true })
     writeFileSync(join(mine, 'logo.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
@@ -337,13 +337,15 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(await refused(viewer.dispatch('bots.chat.send', { botId: q, text: 'Logo', clientRequestId: 'router-svg-1', attachments: [{ name: 'logo.svg', path: join(mine, 'logo.svg') }] })))
       .toMatchObject({ code: 'bot_attachment_refused' })
     expect(sent(from)).toEqual([])
-    // One that names itself a picture goes up, and the bot's computer refuses it at its first part: certainly, not as a
-    // change that may have happened, and nothing reaches the bot.
-    writeFileSync(join(mine, 'sneaky.png'), '<svg xmlns="http://www.w3.org/2000/svg" onload="x()"/>')
-    const sneaky = await refused(viewer.dispatch('bots.chat.send', { botId: q, text: 'Sneaky', clientRequestId: 'router-svg-2', attachments: [{ name: 'sneaky.png', path: join(mine, 'sneaky.png') }] }))
-    expect(sneaky).toMatchObject({ code: 'conflict', details: { reason: 'svg' } })
-    expect(sent(from)).toEqual(['bots.stage'])
-    expect(ownerChat()).not.toContain('Sneaky')
+    // One that names itself a picture goes up, and the bot's computer takes it as a file (as it takes an SVG from a
+    // phone), but never sends its bytes back to be shown here.
+    const sneakySvg = '<svg xmlns="http://www.w3.org/2000/svg" onload="x()"/>'
+    writeFileSync(join(mine, 'sneaky.png'), sneakySvg)
+    const { message: sneaky } = await viewer.dispatch('bots.chat.send', { botId: q, text: 'Sneaky', clientRequestId: 'router-svg-2', attachments: [{ name: 'sneaky.png', path: join(mine, 'sneaky.png') }] })
+    expect(sent(from)).toEqual(['bots.stage', 'bots.chat.send'])
+    const there = owner.mms.personalBots!.service.chatList(keeper, {}).messages.find((row) => row.text === 'Sneaky')!
+    expect(readFileSync(there.attachments![0]!.path, 'utf8')).toBe(sneakySvg)
+    expect(await refused(viewer.dispatch('bots.remote.file', { botId: q, path: sneaky.attachments[0].path }))).toMatchObject({ code: 'conflict', details: { reason: 'svg' } })
     expect(await refused(viewer.dispatch('bots.remote.file', { botId: q, path: '../../secret.png' }))).toMatchObject({ code: 'invalid_params' })
     expect(await refused(viewer.dispatch('bots.remote.file', { botId: q, path: '/etc/hosts' }))).toMatchObject({ code: 'invalid_params' })
     const folder = owner.mms.personalBots!.service.filesFolderOf(keeper)
