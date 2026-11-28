@@ -252,8 +252,8 @@ export class BotChatService {
     images?: BotChatImages
     /** This computer's name, as the rest of the app shows it. */
     computerName?(): string
-    /** The person's other computers, online or not. */
-    otherComputers?(): Array<{ node: string; name: string; online: boolean }>
+    /** The person's other computers, online or not, with whether this computer has Full bot access there. */
+    otherComputers?(): Array<{ node: string; name: string; online: boolean; fullBotAccess?: boolean }>
     /** Which devices reach each bot (`BotEngineHost.deviceAccess`). */
     deviceAccess?: Pick<BotDeviceAccessStore, 'get' | 'set' | 'forget' | 'needsSnapshot'>
     /** The owner's other devices New bot's Devices step lists (`BotReachPort.devices`); undefined while Bridge is off. */
@@ -1082,7 +1082,7 @@ export class BotChatService {
     const last = remembered ? shownRows(remembered) : undefined
     const offeredNow = (pick: BotModelPick | null) => (pick && offeredOption(options, pick) ? pick : null)
     const computer = this.options.computerName?.() || 'This computer'
-    let others: Array<{ node: string; name: string; online: boolean }> = []
+    let others: Array<{ node: string; name: string; online: boolean; fullBotAccess?: boolean }> = []
     try {
       others = this.options.otherComputers?.() ?? []
     } catch {
@@ -1125,7 +1125,11 @@ export class BotChatService {
       computer: 'this_computer',
       computers: [
         { id: 'this_computer', name: computer },
-        ...others.map((other) => ({ id: other.node, name: other.name, ...(other.online ? {} : { offline: true as const }), unavailable: other.online ? 'A bot runs on the computer that holds it.' : `${other.name} is offline.` }))
+        ...others.map((other) => {
+          if (!other.online) return { id: other.node, name: other.name, offline: true as const, unavailable: `${other.name} is offline.` }
+          if (other.fullBotAccess) return { id: other.node, name: other.name }
+          return { id: other.node, name: other.name, unavailable: `Needs Full bot access on ${other.name}.` }
+        })
       ]
     }
   }

@@ -388,8 +388,8 @@ export interface BotEngineHost {
   images?: BotChatImages
   /** This computer's name, the one computer a bot runs on for now. */
   computerName?(): string
-  /** The person's other computers (About lists them; a bot runs on the computer that holds it). */
-  otherComputers?(): Array<{ node: string; name: string; online: boolean }>
+  /** The person's other computers (About lists them; those online with Full bot access can receive a transferred bot). */
+  otherComputers?(): Array<{ node: string; name: string; online: boolean; fullBotAccess?: boolean }>
   /**
    * Which devices reach each bot (`BotDeviceAccessStore`): a new bot's choice is saved here before the bot is published,
    * and the bot's menu reads it (Make private). Absent: no bot is given a choice when it is made, and none is listed with one.

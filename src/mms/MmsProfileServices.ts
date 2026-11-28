@@ -988,7 +988,21 @@ export class MmsProfileServices {
       // The name the side card and Devices show (macOS's Computer Name, Linux's pretty hostname), else the hostname.
       // The lookup starts with the bots below and answers in milliseconds; until then the hostname stands in.
       computerName: () => computerNameIfKnown() || hostname(),
-      otherComputers: () => this.remoteAutomations?.computers() ?? [],
+      otherComputers: () => {
+        const byNode = new Map<string, { node: string; name: string; online: boolean; fullBotAccess?: boolean }>()
+        for (const computer of this.remoteAutomations?.computers() ?? []) {
+          byNode.set(computer.node, {
+            ...computer,
+            fullBotAccess: this.botRouter?.hasFullBotAccess?.(computer.node) ?? false
+          })
+        }
+        for (const computer of this.botRouter?.otherComputers?.() ?? []) {
+          const existing = byNode.get(computer.node)
+          if (!existing) byNode.set(computer.node, computer)
+          else byNode.set(computer.node, { ...existing, online: existing.online || computer.online, fullBotAccess: computer.fullBotAccess })
+        }
+        return [...byNode.values()]
+      },
       // Which devices reach each bot: a new bot's choice is saved before the bot is published.
       deviceAccess: this.botDeviceAccess,
       // New bot's Devices step lists the owner's other devices, as About's Devices does.
