@@ -111,6 +111,21 @@
       "expiresAt": "2026-11-28T21:24:44.658Z"
     },
     {
+      "task": "mousse/remote-computer-speech-settings-and-tts-stt-routing",
+      "session": "Aeonix-1497f3",
+      "machine": "Aeonix",
+      "branch": "mousse/remote-computer-speech-settings-and-tts-stt-routing",
+      "paths": [
+        "src/shared/speechRelay.ts",
+        "src/mms/bridge/remote/speech.ts",
+        "src/mms/speech",
+        "src/renderer/speech",
+        "src/renderer/speechRelay"
+      ],
+      "claimedAt": "2026-11-28T19:38:07.004Z",
+      "expiresAt": "2026-11-28T21:38:07.004Z"
+    },
+    {
       "task": "one-shots-slice-5",
       "session": "Animatrix-37e5c4",
       "machine": "Animatrix",
