@@ -1048,8 +1048,8 @@ export class BotTransferService {
     // Full bot access never widens thread access: a remote caller below Full access cannot import a bot with
     // Allow everything or Use your threads.
     if (input.callerLimit !== undefined && input.callerLimit !== 'full') {
-      const activeGrant = bundle.grants.find((g) => g.revokedAt === null)
-      if (activeGrant && manifestNeedsFullAccess(activeGrant.manifest)) {
+      // Every grant that is not revoked is checked: the store takes the newest as the bot's, whatever order they came in.
+      if (bundle.grants.some((g) => g.revokedAt === null && manifestNeedsFullAccess(g.manifest))) {
         throw new BotTransferError(
           'forbidden',
           'Full access on this computer is needed to move a bot with Allow everything or Use your threads.'
