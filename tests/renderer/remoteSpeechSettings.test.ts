@@ -20,6 +20,7 @@ import {
   transcribeOnRemoteComputer
 } from '../../src/renderer/speech/remoteSpeechClient'
 import { bytesToBase64 } from '../../src/renderer/speechRelay/audioEncoding'
+import { loadDictationSelection, saveDictationSelection } from '../../src/renderer/dictation/selection'
 import { profilePreferenceKey } from '../../src/renderer/lib/profilePreferences'
 
 function device(overrides: Partial<Device> & { node: Device['node']; name: string }): Device {
@@ -558,6 +559,26 @@ describe('Multi-computer Speech Settings and remote TTS/STT routing', () => {
     localStorage.setItem(key, JSON.stringify({ ...DEFAULT_SPEECH_PREFERENCES, serveRemoteSpeech: false }))
     window.dispatchEvent(new StorageEvent('storage', { key }))
     expect(useSpeechPreferences.getState().preferences.serveRemoteSpeech).toBe(false)
+  })
+
+  it("keeps another profile's dictation model when the profile switches during a deletion", async () => {
+    const parakeet = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet TDT 110M' } as const
+    const moonshine = { source: 'local', modelId: 'moonshine-base', label: 'Moonshine Base' } as const
+    saveDictationSelection('other', moonshine)
+    useDictationStore.getState().setSelection(parakeet)
+    let finish: () => void = () => undefined
+    ;(window as unknown as { mousse: { dictation: { deleteLocalModel: unknown } } }).mousse.dictation.deleteLocalModel =
+      vi.fn(
+        (modelId: string) =>
+          new Promise((resolve) => {
+            finish = () => resolve({ modelId, state: { status: 'not-downloaded' } })
+          })
+      )
+    const deletion = useDictationStore.getState().deleteLocalModel('parakeet-tdt-110m')
+    useAppStore.setState({ profileId: 'other' })
+    finish()
+    await deletion
+    expect(loadDictationSelection('other')).toEqual(moonshine)
   })
 
   it('reassembles out-of-order audio parts and splits oversized text cleanly', () => {
