@@ -2,7 +2,7 @@
  * The app's end of the helper channel (design §2): what it writes under the helper's credit, in what order, and
  * what closes it.
  */
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
   AppChannel,
   creditFrame,
@@ -238,7 +238,12 @@ describe('the helper, as the app sees it', () => {
     expect(credit(100)).toBe(appStreamCreditBytes)
   })
 
-  it('reads a new stream while idle streams of other connections hold the whole budget', () => {
+  it.each([
+    ['the helper\'s default read-ahead', undefined, HELPER_READ_AHEAD_BYTES],
+    ['a read-ahead the helper was started with', String(128 * 1024), 128 * 1024]
+  ])('reads a new stream while idle streams of other connections hold the whole budget, at %s', (_what, set, readAhead) => {
+    vi.stubEnv('MOUSSE_NET_APP_READ_AHEAD_BYTES', set)
+    onTestFinished(() => void vi.unstubAllEnvs())
     const p = pipe()
     new EngineHelper(new AppChannel(p.app), {
       peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
@@ -258,11 +263,13 @@ describe('the helper, as the app sees it', () => {
       for (let n = 0; n < appStreamsPerConnection && handle < idle; n += 1)
         p.push(jsonFrame({ ev: 'stream.incoming', conn, handle: ++handle, label: 'mousse.sub', class: 'interactive' }))
     }
-    expect(credit(handle)).toBe(appStreamCreditBytes)
+    let held = 0
+    for (let idleHandle = 1; idleHandle <= handle; idleHandle += 1) held += credit(idleHandle)
+    expect(held).toBeGreaterThanOrEqual(appCreditBudgetBytes)
     // The next computer's call still gets what the helper needs to read it.
     p.push(jsonFrame({ ev: 'conn.up', conn: 1000, identity: 'ab', dir: 'in', grant: 1 }))
     p.push(jsonFrame({ ev: 'stream.incoming', conn: 1000, handle: 5000, label: 'mousse.rpc', class: 'interactive' }))
-    expect(credit(5000)).toBeGreaterThanOrEqual(HELPER_READ_AHEAD_BYTES)
+    expect(credit(5000)).toBeGreaterThanOrEqual(readAhead)
   })
 
   it('resets a stream the helper names in the same read as its connection going down', async () => {

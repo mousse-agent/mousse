@@ -1,5 +1,5 @@
 import { NetError } from '../../../shared/net/errors'
-import { engineLimits, HELPER_READ_AHEAD_BYTES } from '../limits'
+import { engineLimits, helperReadAheadBytes } from '../limits'
 
 /**
  * The channel between the app and its network helper (design §2): frames of `u32 BE length | u8 type | body`,
@@ -143,6 +143,8 @@ export class AppChannel {
   private readonly receiving = new Map<number, ReceiveStream>()
   /** Streams waiting for credit from the budget, oldest first. */
   private readonly starved: number[] = []
+  /** What the helper started with reads ahead of a stream: credit below it is never read. */
+  private readonly readAhead = helperReadAheadBytes()
   private readonly pending = new Map<
     number,
     {
@@ -488,7 +490,7 @@ export class AppChannel {
     const room =
       limits.appCreditBudgetBytes - (stream.cls === 'bulk' ? limits.appInteractiveReserveBytes : 0) - this.granted
     const want = limits.appStreamCreditBytes - stream.outstanding
-    const floor = Math.min(HELPER_READ_AHEAD_BYTES, limits.appStreamCreditBytes) - stream.outstanding
+    const floor = Math.min(this.readAhead, limits.appStreamCreditBytes) - stream.outstanding
     const give = Math.max(Math.min(want, Math.max(0, room)), floor)
     if (give <= 0) {
       if (want > 0 && !this.starved.includes(handle)) this.starved.push(handle)
