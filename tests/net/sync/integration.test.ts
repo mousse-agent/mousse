@@ -2096,6 +2096,31 @@ describe('real identity + SQLite + TLS + mux sessions', () => {
     supervisor.close()
     expect(clock.pending()).toBe(0)
   })
+  it('fails the session cleanly if schedulePing throws and maps socket errors to route_unreachable', async () => {
+    const p = await profiles(),
+      clock = new FakeClock(Date.now()),
+      connection = await sessions(p, { clock })
+    await Promise.all([connection.a.opened, connection.b.opened])
+    const closed: unknown[] = []
+    connection.b.onClosed((error) => closed.push(error))
+    vi.spyOn(connection.b as unknown as { probeClock: () => void }, 'probeClock').mockImplementationOnce(
+      () => {
+        throw new NetError('rate_limited')
+      }
+    )
+    clock.advance(20_000)
+    await vi.waitFor(() => expect(connection.b.state()).toBe('closed'))
+    expect(closed[0]).toMatchObject({ code: 'rate_limited' })
+
+    const second = await sessions(p)
+    await Promise.all([second.a.opened, second.b.opened])
+    const closedSecond: unknown[] = []
+    second.b.onClosed((error) => closedSecond.push(error))
+    ;(second.b as unknown as { fail: (cause: unknown) => void }).fail(
+      Object.assign(new Error('unexpected EOF'), { code: 'ERR_SSL_UNEXPECTED_EOF_WHILE_READING' })
+    )
+    expect(closedSecond[0]).toMatchObject({ code: 'route_unreachable' })
+  })
   it('reconnects subscriptions after cancelling a started send without replaying the mutation', async () => {
     const p = await profiles(),
       clock = new FakeClock(Date.now()),
