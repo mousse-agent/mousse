@@ -574,4 +574,62 @@ describe('BotRouter.transfer orchestration', () => {
     await expect(router.transfer(guiCtx, botId, 'this_computer')).rejects.toMatchObject({ code: 'invalid_params' })
     router.close()
   })
+
+  it('asks the target again when its commit reply is lost, and never resumes the source while the commit is unknown', async () => {
+    const local = makeProfile()
+    const peerB = makeProfile()
+    const rpcB = makePeerRpc(peerB)
+    let lostReplies = 0
+    const router = new BotRouter({
+      client: {
+        callBot: async (node, method, params) => {
+          if (method === 'bots.transfer.import' && params.op === 'commit' && lostReplies > 0) {
+            lostReplies -= 1
+            // Laptop commits; its answer never arrives.
+            await rpcB(method, params, SELF).catch(() => undefined)
+            throw new DomainRpcError('outcome_uncertain', 'Laptop did not confirm this.')
+          }
+          return rpcB(method, params, SELF)
+        }
+      },
+      registry: {
+        row: () => undefined,
+        rows: () => [],
+        onChange: () => () => {},
+        // Studio is online but turned bot access off: no bot feed (`offline` in the registry) and no level.
+        computers: () => [{ node: NODE_B, name: 'Laptop', level: 'full' }, { node: NODE_C, name: 'Studio', offline: true }],
+        levelOn: (node) => (node === NODE_B ? 'full' : undefined),
+        chats: { open: async () => ({ close: () => {} }), messages: () => [] }
+      },
+      localBots: () => local.fixture.bots.service,
+      online: () => true,
+      name: (node) => (node === NODE_B ? 'Laptop' : 'Studio'),
+      self: () => SELF,
+      enabled: () => true,
+      emit: () => {}
+    })
+    expect(router.allComputers(guiCtx)).toEqual([
+      { id: NODE_B, name: 'Laptop' },
+      { id: NODE_C, name: 'Studio', unavailable: 'Needs Full bot access on Studio.' }
+    ])
+
+    // One lost reply: asking again finds the committed bot, and the move finishes with one copy.
+    const first = await createBot(local.fixture, { name: 'Echo', reply: 'Hi' })
+    lostReplies = 1
+    const moved = await router.transfer(guiCtx, first.botId, NODE_B)
+    expect(moved.bot.id).toBe(qualifyId(NODE_B, first.botId))
+    expect(peerB.fixture.bots.service.list().bots.filter((b) => b.id === first.botId)).toHaveLength(1)
+    expect(local.fixture.bots.service.list().bots.some((b) => b.id === first.botId)).toBe(false)
+
+    // Every reply lost: the target holds the bot, so the source is neither resumed nor removed; it stays paused.
+    const second = await createBot(local.fixture, { name: 'Ghost', reply: 'Hi' })
+    lostReplies = 2
+    await expect(router.transfer(guiCtx, second.botId, NODE_B)).rejects.toMatchObject({ code: 'outcome_uncertain' })
+    expect(peerB.fixture.bots.service.list().bots.some((b) => b.id === second.botId)).toBe(true)
+    expect(local.fixture.store.registry(second.botId)?.pausedReason).toBe('owner')
+    local.fixture.clock.now += BOT_TRANSFER_TTL_MS + 1_000
+    expect(local.fixture.bots.service.list().bots.some((b) => b.id === second.botId)).toBe(true)
+    expect(local.fixture.store.registry(second.botId)?.pausedReason).toBe('owner')
+    router.close()
+  })
 })

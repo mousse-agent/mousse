@@ -1450,14 +1450,11 @@ export class BotTransferService {
     rmSync(state?.dir ?? join(this.stagingRoot, transferId), { recursive: true, force: true })
   }
 
+  /**
+   * Shutting down drops prepared exports without resuming their bots, as an expired one does (`sweep`): the target may
+   * have committed while this computer was waiting for `finalize`.
+   */
   close(): void {
-    for (const entry of this.prepared.values()) {
-      try {
-        this.host.restoreAfterTransferAbort(entry.botId, entry.priorPause)
-      } catch {
-        // Shutting down.
-      }
-    }
     this.prepared.clear()
     this.locksByBot.clear()
     for (const entry of this.staged.values()) {

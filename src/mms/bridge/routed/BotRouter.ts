@@ -42,6 +42,22 @@ const READ_WAIT_MS = 4_000
 /** Keys a window sends that name this computer's own binding; the bot's computer has its own. */
 const LOCAL_BINDING_KEYS = new Set(['profileId', 'expectedProfileId'])
 
+/**
+ * Errors of a transfer's commit call that leave open whether the target committed: its reply was lost, the link went,
+ * or the call ran out of time or was stopped. Any other error is the target refusing before it committed.
+ */
+const COMMIT_UNKNOWN_CODES = new Set(['outcome_uncertain', 'computer_offline', 'deadline_exceeded', 'cancelled'])
+const commitMayHaveHappened = (error: unknown): boolean => {
+  const code = (error as { code?: unknown } | null)?.code
+  return !(error instanceof DomainRpcError) || (typeof code === 'string' && COMMIT_UNKNOWN_CODES.has(code))
+}
+/** The target's commit could not be confirmed after asking again: neither side may be rolled back. */
+class CommitUnconfirmed extends Error {
+  constructor() {
+    super('The destination computer did not confirm the move.')
+  }
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 const rowOf = (method: string): BotMethodRow | undefined =>
   Object.hasOwn(BOT_METHODS, method) ? (BOT_METHODS[method as BotMethod] as BotMethodRow) : undefined
@@ -357,16 +373,36 @@ export class BotRouter implements BotRouterPort {
         }
       }
       // Phase 2c: verify and atomically commit on target.
-      const commitResult = await targetCommit({
-        bundleSize: prepared.bundleSize,
-        bundleSha256: prepared.bundleSha256,
-        fileCount: prepared.files.length
-      })
+      const commitInput = { bundleSize: prepared.bundleSize, bundleSha256: prepared.bundleSha256, fileCount: prepared.files.length }
+      let commitResult: BotTransferImportResult
+      try {
+        commitResult = await targetCommit(commitInput)
+      } catch (error) {
+        if (!commitMayHaveHappened(error)) throw error
+        // The target may have committed before its reply was lost: ask again. The same transfer id (and idempotency
+        // key) answers the saved result, or commits now if it had not.
+        try {
+          commitResult = await targetCommit(commitInput)
+        } catch (again) {
+          if (!commitMayHaveHappened(again)) throw again
+          throw new CommitUnconfirmed()
+        }
+      }
       if (!commitResult || !('imported' in commitResult) || !commitResult.imported) {
         throw new DomainRpcError('bad_reply', 'The destination computer did not confirm the moved bot.')
       }
       imported = commitResult
     } catch (error) {
+      if (error instanceof CommitUnconfirmed) {
+        // Neither side is rolled back: the target may hold the bot now. The source stays paused (its transfer expires
+        // without resuming it), so two active copies never exist; the owner checks the target first.
+        const targetLabel = resolvedTarget === 'this_computer' ? 'this computer' : this.options.name(resolvedTarget)
+        const sourceLabel = sourceNode === 'this_computer' ? 'this computer' : this.options.name(sourceNode)
+        throw new DomainRpcError(
+          'outcome_uncertain',
+          `${targetLabel} did not confirm the move. The bot stays paused on ${sourceLabel}; check ${targetLabel} before resuming it.`
+        )
+      }
       // Roll back both sides so no partial copy exists on target and the source bot remains intact.
       await targetAbort().catch(() => undefined)
       await sourceFinalize('abort').catch(() => undefined)
