@@ -6,13 +6,18 @@
  * spent) and in the lookup part (no invitation, no try); a first-time device and a device paired before; its grant
  * committing or undone; two devices on one invitation, allowed at once; an answer refused for now (paused); a
  * device away when allowed; the window closing; the joiner cancelling; the helper restarting; a completion seen by
- * both the join's own answer and the next start; a host first added over SSH.
+ * both the join's own answer and the next start; a host first added over SSH; a daemon restart between enrollment
+ * and commit; a level that cannot be saved, at Allow and at commit; a second Allow on one request; a close waiting
+ * on an Allow the helper refused; the joiner's helper exiting; a window closed while its invitation was made.
  */
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { fingerprintOf } from '../../src/mms/netEngine/pairing'
+import { dispatchMethod } from '../../src/mms/protocol/handlers'
+import { NET_LOCAL_CAPABILITY } from '../../src/shared/net/local'
 import type { NodeId } from '../../src/shared/net'
 import { accessPreset } from '../../src/shared/net/accessPresets'
 import type { NetEngineDirectInvite } from '../../src/shared/netEngine/local'
+import type { EnginePeerStore } from '../../src/mms/netEngine/store'
 import { Fabric, eventually, rowFor, type Computer } from './checks/harness'
 
 const FEATURES = ['invite-way', 'route-readiness', 'grant-roles', 'pair-with-ip']
@@ -67,8 +72,13 @@ function policyOf(on: Computer, node: NodeId | undefined): Record<string, unknow
 }
 
 function peersOf(on: Computer) {
-  return (on.mms.netEngine as unknown as { started: { peers: { add(row: Record<string, unknown>): { localId: NodeId }; reserved(invitation: string): NodeId | undefined } } })
-    .started.peers
+  return (on.mms.netEngine as unknown as { started: { peers: EnginePeerStore } }).started.peers
+}
+
+/** The pairing's port of on, to make one of its writes fail. */
+function portOf(on: Computer): { applyAccess?: (node: NodeId, access: unknown) => void } {
+  return (on.mms.netEngine as unknown as { started: { pairing: { port: { applyAccess?: (node: NodeId, access: unknown) => void } } } })
+    .started.pairing.port
 }
 
 /** "K7QM-2XPA-9RTE" as a person might type it: lowercase, spaces, O for 0 and l for 1. */
@@ -135,7 +145,7 @@ describe('Pair with IP', () => {
 
     await owner.dispatch('netEngine.approve', { request, yes: true, access: VIEW }, true)
     // The level's role goes to the helper with the answer.
-    expect(sent(owner, 'approval.answer')).toEqual([expect.objectContaining({ request, yes: true, role: expect.any(String) })])
+    expect(sent(owner, 'approval.answer')).toEqual([expect.objectContaining({ request, yes: true, role: 'view' })])
     await eventually(() => expect(status(owner).directs?.[0]?.enrolled).toMatchObject({ name: expect.any(String) }))
     // Provisional: no row, nothing shown as paired.
     expect(rowFor(owner, caller)).toBeUndefined()
@@ -163,18 +173,17 @@ describe('Pair with IP', () => {
     await typeIn(caller, shown, shown.code)
     await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, access: VIEW }, true)
     await eventually(() => expect(status(owner).directs?.[0]?.enrolled).toBeDefined())
-    const reserved = peersOf(owner).reserved(shown.invitation)
-    expect(policyOf(owner, reserved)).toMatchObject(VIEW)
+    // The Allow is kept on disk with the grant it enrolled; nothing else is written.
+    const kept = peersOf(owner).directChoiceFor(shown.invitation, caller.endpoint)
+    expect(kept).toMatchObject({ access: VIEW, grant: expect.any(String) })
 
     owner.fake!.directUndo(caller.fake!)
     await eventually(() => expect(status(owner).directs?.[0]).toMatchObject({ ended: 'cancelled' }))
     expect(status(owner).directs?.[0]?.enrolled).toBeUndefined()
     expect(rowFor(owner, caller)).toBeUndefined()
     expect(sent(owner, 'grant.remove')).toEqual([])
-    expect(peersOf(owner).reserved(shown.invitation)).toBeUndefined()
-    expect(policyOf(owner, reserved)).toBeUndefined()
+    expect(peersOf(owner).directChoiceByGrant(kept!.grant!)).toBeUndefined()
   })
-
   it('keeps a known device’s access through a re-pair it cancels, and changes it only when the new grant commits', async () => {
     const owner = await computer(fabric, 'ip-again-owner'),
       caller = await computer(fabric, 'ip-again-caller')
@@ -373,5 +382,169 @@ describe('Pair with IP', () => {
       expect(row).toMatchObject({ state: 'connected', receipt: shown.invitation })
       expect(row?.source ?? null).toBeNull()
     })
+  })
+  it('keeps the level picked through a restart between enrollment and commit', async () => {
+    fabric.network.holdCommits = true
+    const owner = await computer(fabric, 'ip-restart2-owner'),
+      caller = await computer(fabric, 'ip-restart2-caller')
+    const shown = await invite(owner)
+    await typeIn(caller, shown, shown.code)
+    await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, access: FULL }, true)
+    await eventually(() => expect(status(owner).directs?.[0]?.enrolled).toBeDefined())
+    // The daemon and its helper start again; the provisional grant is stored with the grant table. Full control,
+    // not the View and chat a commit with no kept Allow gets.
+    await fabric.restartEngine(owner)
+    owner.fake!.directCommit(caller.fake!)
+    await eventually(() => expect(rowFor(owner, caller)).toBeDefined())
+    expect(policyOf(owner, rowFor(owner, caller)!.localId)).toMatchObject(FULL)
+    expect(peersOf(owner).directChoicesOf(shown.invitation)).toEqual([])
+  })
+
+  it('removes the grant, and writes no row, when the level picked cannot be saved at commit', async () => {
+    fabric.network.holdCommits = true
+    const owner = await computer(fabric, 'ip-closed-owner'),
+      caller = await computer(fabric, 'ip-closed-caller')
+    const shown = await invite(owner)
+    await typeIn(caller, shown, shown.code)
+    await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, access: VIEW }, true)
+    await eventually(() => expect(status(owner).directs?.[0]?.enrolled).toBeDefined())
+    const port = portOf(owner)
+    const apply = port.applyAccess
+    port.applyAccess = () => {
+      throw new Error('disk full')
+    }
+    try {
+      owner.fake!.directCommit(caller.fake!)
+      await eventually(() => expect(sent(owner, 'grant.remove')).toHaveLength(1))
+    } finally {
+      port.applyAccess = apply
+    }
+    expect(rowFor(owner, caller)).toBeUndefined()
+    expect(status(owner).directs?.[0]).toMatchObject({ ended: 'store_failed' })
+    await eventually(() => expect(fabric.network.holds(owner.endpoint, caller.endpoint)).toBe(false))
+  })
+
+  it('sends no Allow it could not keep on disk', async () => {
+    const owner = await computer(fabric, 'ip-nowrite-owner'),
+      caller = await computer(fabric, 'ip-nowrite-caller')
+    const shown = await invite(owner)
+    await typeIn(caller, shown, shown.code)
+    const request = await requestOf(owner, caller)
+    const peers = peersOf(owner)
+    const add = peers.addDirectChoice.bind(peers)
+    peers.addDirectChoice = () => {
+      throw new Error('disk full')
+    }
+    try {
+      await expect(owner.dispatch('netEngine.approve', { request, yes: true, access: VIEW }, true)).rejects.toThrow()
+    } finally {
+      peers.addDirectChoice = add
+    }
+    expect(sent(owner, 'approval.answer')).toEqual([])
+    expect(status(owner).approvals).toEqual([expect.objectContaining({ request, decision: 'pending' })])
+  })
+
+  it('keeps the first Allow on a request: a second one, at once or later, is refused and changes nothing', async () => {
+    const owner = await computer(fabric, 'ip-first-owner'),
+      caller = await computer(fabric, 'ip-first-caller')
+    const shown = await invite(owner)
+    await typeIn(caller, shown, shown.code)
+    const request = await requestOf(owner, caller)
+    owner.fake!.directAway(caller.fake!)
+    await eventually(() => expect(status(owner).approvals[0]).toMatchObject({ state: 'away' }))
+    // Two windows answer at once.
+    const answers = await Promise.allSettled([
+      owner.dispatch('netEngine.approve', { request, yes: true, access: VIEW }, true),
+      owner.dispatch('netEngine.approve', { request, yes: true, access: FULL }, true)
+    ])
+    expect(answers.map((answer) => answer.status)).toEqual(['fulfilled', 'rejected'])
+    // And once more, later.
+    await expect(owner.dispatch('netEngine.approve', { request, yes: true, access: FULL }, true)).rejects.toThrow(/Allowed already/)
+    expect(sent(owner, 'approval.answer')).toHaveLength(1)
+    expect(status(owner).approvals).toEqual([expect.objectContaining({ request, decision: 'allowed' })])
+
+    owner.fake!.directBack(caller.fake!)
+    await eventually(() => expect(rowFor(owner, caller)).toBeDefined())
+    await eventually(() => expect(policyOf(owner, rowFor(owner, caller)!.localId)).toMatchObject(VIEW))
+  })
+
+  it('finishes a close that waited on an Allow the helper then refused, and keeps the invitation when it took it', async () => {
+    const owner = await computer(fabric, 'ip-close-owner'),
+      caller = await computer(fabric, 'ip-close-caller')
+    const shown = await invite(owner)
+    await typeIn(caller, shown, shown.code)
+    const request = await requestOf(owner, caller)
+    owner.fake!.slow.set('approval.answer', 300)
+    owner.fake!.pause('removal')
+    const answered = owner.dispatch('netEngine.approve', { request, yes: true, access: VIEW }, true)
+    answered.catch(() => undefined)
+    await eventually(() => expect(peersOf(owner).directChoice(request)).toBeDefined())
+    // The dialog closes while the Allow is on its way: the close waits for its answer.
+    await owner.dispatch('netEngine.invite.cancel', { invitation: shown.invitation, keepAllowed: true }, true)
+    expect(sent(owner, 'invite.cancel')).toEqual([])
+    await expect(answered).rejects.toThrow()
+    await eventually(() => expect(sent(owner, 'invite.cancel')).toEqual([expect.objectContaining({ invitation: shown.invitation })]))
+    owner.fake!.resume()
+    owner.fake!.slow.delete('approval.answer')
+
+    // An Allow the helper takes keeps it open, through enrollment until commit.
+    fabric.network.holdCommits = true
+    const again = await invite(owner)
+    await typeIn(caller, again, again.code)
+    await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, access: VIEW }, true)
+    await eventually(() => expect(status(owner).directs?.find((item) => item.invitation === again.invitation)?.enrolled).toBeDefined())
+    await owner.dispatch('netEngine.invite.cancel', { invitation: again.invitation, keepAllowed: true }, true)
+    expect(sent(owner, 'invite.cancel')).toHaveLength(1)
+  })
+
+  it('shows a join the helper dropped by exiting as connection lost', async () => {
+    const owner = await computer(fabric, 'ip-exit-owner'),
+      caller = await computer(fabric, 'ip-exit-caller')
+    const shown = await invite(owner)
+    const join = await typeIn(caller, shown, shown.code)
+    await requestOf(owner, caller)
+    await fabric.restartHelper(caller)
+    await eventually(() => expect(joinOf(caller, join)).toMatchObject({ error: 'connection_lost' }))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(joinOf(caller, join)).toMatchObject({ error: 'connection_lost' })
+  })
+  it('ends a Pair with IP invitation whose window closed while it was being made, or later', async () => {
+    const owner = await computer(fabric, 'ip-window-owner')
+    const make = (lifetime: AbortSignal) =>
+      dispatchMethod(
+        {
+          mms: owner.mms,
+          connection: {
+            id: 'settings-ip',
+            clientType: 'gui',
+            capabilities: new Set([NET_LOCAL_CAPABILITY]),
+            binding: { profileId: owner.mms.profileId, epoch: 1 },
+            lifetime
+          },
+          globalSequence: () => 0
+        },
+        'netEngine.invite',
+        { kind: 'direct', way: 'lan' }
+      )
+    // Closed while the helper makes it: no window is left to listen, so it ends at once.
+    owner.fake!.slow.set('invite.create', 500)
+    const during = new AbortController()
+    const made = make(during.signal).catch(() => undefined)
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(sent(owner, 'invite.create')).toEqual([])
+    during.abort()
+    await made
+    await eventually(() => expect(sent(owner, 'invite.cancel')).toHaveLength(1))
+    expect(status(owner).directs ?? []).toEqual([])
+    owner.fake!.slow.delete('invite.create')
+
+    // Closed later: it ends then.
+    const after = new AbortController()
+    const shown = (await make(after.signal)) as Invite
+    expect(sent(owner, 'invite.cancel')).toHaveLength(1)
+    after.abort()
+    await eventually(() =>
+      expect(sent(owner, 'invite.cancel')[1]).toMatchObject({ invitation: shown.invitation })
+    )
   })
 })

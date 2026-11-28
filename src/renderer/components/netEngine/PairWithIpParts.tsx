@@ -10,7 +10,7 @@ import {
 } from '../../../shared/netEngine/local'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { errorText, useDaemonCall } from '../devices/useDaemonCall'
-import { AllowPrompt } from './AllowPrompt'
+import { AllowPrompt, defaultLevel } from './AllowPrompt'
 import { NEEDS_UPDATE_LINE, needsUpdateHint } from './engineRows'
 import { CheckIcon, ChoiceRow, clock, toMs, useNow } from './pairingParts'
 import { JoinedLine } from './SendLinkParts'
@@ -66,6 +66,9 @@ export function directJoinText(error: string, attemptsLeft?: number): string {
     case 'unsupported':
     case 'not_supported':
       return 'Update networking to pair with an IP address.'
+    case 'connection_lost':
+    case 'peer_offline':
+      return 'Networking stopped before it finished. Connect again.'
     case 'deadline_exceeded':
       return 'It took too long. Try again.'
     default:
@@ -117,6 +120,9 @@ export function DirectInvitePanel({
   const [round, setRound] = useState(0)
   const [others, setOthers] = useState(false)
   const [picked, setPicked] = useState<string>()
+  // The level picked for each request, kept here so switching between devices keeps each one's pick.
+  const [levels, setLevels] = useState<Record<string, AccessPresetFields>>({})
+  const [codeLost, setCodeLost] = useState(false)
   const onInvitationRef = useRef(onInvitation)
   onInvitationRef.current = onInvitation
   const statusRef = useRef(status)
@@ -126,6 +132,7 @@ export function DirectInvitePanel({
     let live = true
     setMade(undefined)
     setCode('')
+    setCodeLost(false)
     setCancelled(false)
     setError('')
     // The one this computer showed when the dialog opened (closed and opened again), else a new one.
@@ -139,10 +146,16 @@ export function DirectInvitePanel({
       setMade(open)
       void window.mousse.platformRequest
         .request<{ code: string | null }>('netEngine.invite.code', { invitation: open.invitation })
-        .then((answer) => {
-          if (live && answer?.code) setCode(answer.code)
-        })
-        .catch(() => undefined)
+        .then(
+          (answer) => {
+            if (!live) return
+            if (answer?.code) setCode(answer.code)
+            else setCodeLost(true)
+          },
+          () => {
+            if (live) setCodeLost(true)
+          }
+        )
       return () => {
         live = false
       }
@@ -286,9 +299,12 @@ export function DirectInvitePanel({
         <AllowPrompt
           key={approval.request}
           approval={approval}
-          showDevice
+          // With the list above, its row shows the id and whether it is reconnecting already.
+          showDevice={pending.length < 2}
           busy={busy}
-          line={approval.state === 'away' ? `${approval.name || 'It'} is reconnecting.` : undefined}
+          fields={levels[approval.request] ?? defaultLevel()}
+          onFields={(fields) => setLevels((all) => ({ ...all, [approval.request]: fields }))}
+          line={pending.length < 2 && approval.state === 'away' ? `${approval.name || 'It'} is reconnecting.` : undefined}
           onAnswer={(yes, access) => void answer(yes, access)}
         />
         {errorLine}
@@ -296,6 +312,15 @@ export function DirectInvitePanel({
     )
   if (shown.ended === 'attempts_exhausted') return newCode('No tries left. This code no longer works.')
   if (shown.ended || expired) return newCode('This code no longer works.')
+  // A code never shows empty beside a live countdown: one that cannot be had offers a new one.
+  if (!code)
+    return codeLost ? (
+      newCode('Couldn’t show this code.')
+    ) : (
+      <div className="engine-qr engine-preparing">
+        <DelayedLoader label="Making a code" />
+      </div>
+    )
 
   return (
     <div className="engine-direct">
@@ -360,13 +385,10 @@ function stepLine(running: NetEngineDirectJoin): string {
  */
 export function DirectJoinPanel({
   status,
-  onJoined,
-  onShowDevices
+  onJoined
 }: {
   status: NetEngineStatus | undefined
   onJoined: () => void
-  /** Closes the dialog onto Devices, where a paired computer that needs an update says how to update it. */
-  onShowDevices: () => void
 }) {
   const { busy, error, setError, call } = useDaemonCall()
   const addressId = useId()
@@ -476,11 +498,7 @@ export function DirectJoinPanel({
           <p className="settings-muted engine-check-todo" title="That computer runs an older Mousse.">
             {needsUpdateHint('that computer', 'there')}
           </p>
-          {status?.devices.some((device) => device.needsUpdate) && (
-            <button type="button" className="settings-btn" onClick={onShowDevices}>
-              Show in Devices
-            </button>
-          )}
+
         </div>
       ) : (
         (ended || error) && (

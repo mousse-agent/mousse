@@ -129,6 +129,8 @@ export interface FakeDirect {
   attemptsLeft: number
   role?: string
   requests: Map<string, FakeDirectRequest>
+  /** An Allow was taken for a device that is away: the invitation is no longer open to answers. */
+  allowed?: boolean
 }
 
 export interface FakeDirectRequest {
@@ -180,6 +182,8 @@ export class FakeNetwork {
   readonly links = new Map<string, FakeLinkInvite>()
   /** Pair with IP invitations by the address they show (`host:port`). */
   readonly directs = new Map<string, FakeDirect>()
+  /** Pair with IP provisional grants by host, then device: stored with the grant table, so a helper restart keeps them. */
+  readonly provisional = new Map<string, Map<string, { grant: number; invitation: string; role?: string; repair: boolean }>>()
   /** Pair with IP: provisional grants commit only when a test says (`directCommit`), not at once. */
   holdCommits = false
   /** Pair with IP completions each joiner keeps until `join.ack`, by joiner identity (they survive its restarts). */
@@ -795,7 +799,12 @@ export class FakeHelper {
     }
   >()
   /** Pair with IP grants enrolled here and not committed yet, by the device's identity. */
-  private readonly directProvisional = new Map<string, { grant: number; invitation: string; role?: string; repair: boolean }>()
+  /** Pair with IP grants enrolled here and not committed, by the device's identity (kept on the network, as the grant table is). */
+  private get directProvisional(): Map<string, { grant: number; invitation: string; role?: string; repair: boolean }> {
+    let held = this.network.provisional.get(this.identity)
+    if (!held) this.network.provisional.set(this.identity, (held = new Map()))
+    return held
+  }
   /** The routes of each `peer.add` the app sent, in order. */
   readonly peerAdds: string[][] = []
 
@@ -922,6 +931,8 @@ export class FakeHelper {
     if (!repair) this.network.grant(this.identity, joiner.identity, grant, role)
     this.directProvisional.set(joiner.identity, { grant, invitation: direct.invitation, role, repair })
     this.network.directs.delete(direct.address)
+    // As the helper sends them (`direct_host.rs`): the request ends, then the enrollment, then the others go.
+    this.event({ ev: 'approval.ended', request: request.id, invitation: direct.invitation, reason: 'enrolled' })
     this.event({
       ev: 'enrolled',
       kind: 'direct',
@@ -931,7 +942,6 @@ export class FakeHelper {
       identity: joiner.identity,
       role: role ?? 'owner'
     })
-    this.event({ ev: 'approval.ended', request: request.id, invitation: direct.invitation, reason: 'enrolled' })
     for (const other of direct.requests.values())
       if (other !== request) {
         this.event({ ev: 'approval.ended', request: other.id, invitation: direct.invitation, reason: 'dismissed' })
@@ -1836,9 +1846,12 @@ export class FakeHelper {
             const found = [...this.network.directs.values()]
               .flatMap((direct) => [...direct.requests.values()].map((request) => ({ direct, request })))
               .find((item) => item.direct.host === this.identity && item.request.id === message.request)
-            if (!found) return reply({ error: 'stale', reason: 'that request is over' })
+            // As the dispatcher: a request it no longer maps is unknown.
+            if (!found) return reply({ error: 'no_request', reason: 'no such approval request is waiting' })
             const { direct, request } = found
             if (message.yes === true && this.paused) return reply({ error: 'paused', reason: this.paused })
+            // The invitation left Open with the first Allow: any other answer is stale.
+            if (direct.allowed) return reply({ error: 'stale', reason: 'the invitation is not open' })
             if (message.yes !== true) {
               direct.requests.delete(request.joiner.identity)
               reply()
@@ -1848,7 +1861,15 @@ export class FakeHelper {
             if (typeof message.role === 'string') request.role = message.role
             reply()
             if (request.state === 'away') {
+              // Allowed while away: the invitation is no longer open, and the other requests go.
               request.decision = 'allowed'
+              direct.allowed = true
+              for (const other of [...direct.requests.values()])
+                if (other !== request) {
+                  direct.requests.delete(other.joiner.identity)
+                  this.event({ ev: 'approval.ended', request: other.id, invitation: direct.invitation, reason: 'dismissed' })
+                  other.reply({ flow: other.flow, error: 'invitation_invalid', reason: 'no open invitation at that address' })
+                }
               return this.directApproval(direct, request)
             }
             return this.directEnroll(direct, request)
@@ -1958,6 +1979,14 @@ export class FakeHelper {
             }))
           })
         case 'grant.remove': {
+          // A provisional Pair with IP grant goes as a cancel would undo it.
+          for (const [identity, held] of this.directProvisional)
+            if (String(held.grant) === String(message.grant)) {
+              this.directProvisional.delete(identity)
+              if (!held.repair) this.network.revoke(this.identity, held.grant)
+              reply({ removed: true })
+              return this.event({ ev: 'enrollment.undone', invitation: held.invitation, grant: held.grant, identity })
+            }
           const caller = this.network.revoke(this.identity, message.grant)
           reply({ removed: caller !== undefined })
           if (caller !== undefined)

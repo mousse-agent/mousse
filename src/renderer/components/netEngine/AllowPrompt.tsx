@@ -139,7 +139,9 @@ export function AllowPrompt({
   busy,
   onAnswer,
   line,
-  showDevice = false
+  showDevice = false,
+  fields: held,
+  onFields
 }: {
   approval: Pick<NetEngineApproval, 'name'> & { device?: string }
   busy: boolean
@@ -148,8 +150,13 @@ export function AllowPrompt({
   line?: string
   /** Shows the device's short id under the question (Pair with IP, where both computers show it to compare). */
   showDevice?: boolean
+  /** The level shown, when the caller keeps it (one per request, so switching devices keeps each one's pick). */
+  fields?: AccessPresetFields
+  onFields?: (fields: AccessPresetFields) => void
 }) {
-  const [fields, setFields] = useState<AccessPresetFields>(defaultLevel)
+  const [own, setOwn] = useState<AccessPresetFields>(defaultLevel)
+  const fields = held ?? own
+  const setFields = onFields ?? setOwn
   const name = approval.name || 'This device'
   return (
     <div className="engine-allow" role="group" aria-label="Pairing request" data-mousse-decision="">

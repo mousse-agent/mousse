@@ -215,12 +215,16 @@ export function registerNetEngineMethods(
               await engine.tellName()
               if (p.kind === 'direct') {
                 const direct = await engine.pairing().inviteDirect(p.way)
-                // As for a QR code: the window that showed it closed, so it ends, unless its device was allowed.
-                context.connection?.lifetime?.addEventListener(
-                  'abort',
-                  () => void engine.cancelInvite(direct.invitation),
-                  { once: true }
-                )
+                // As for a QR code: the window that showed it closed, so it ends, unless its device was allowed. A
+                // window gone while it was made gets no reply: it ends now. The listener holds the id only, never
+                // the reply with its code.
+                const invitation = direct.invitation
+                const lifetime = context.connection?.lifetime
+                if (lifetime?.aborted) {
+                  void engine.cancelInvite(invitation)
+                  return direct
+                }
+                lifetime?.addEventListener('abort', () => void engine.cancelInvite(invitation), { once: true })
                 return direct
               }
               await engine.leakBeforeInvite()

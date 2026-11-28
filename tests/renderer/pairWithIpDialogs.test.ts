@@ -11,6 +11,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { directCode, type NetEngineApproval, type NetEngineStatus } from '../../src/shared/netEngine/local'
+import { accessPreset } from '../../src/shared/net/accessPresets'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -51,6 +52,7 @@ function daemon(initial: Partial<NetEngineStatus> = {}, options: { invite?: () =
           ]
         }
       case 'netEngine.invite.code':
+        if (params.invitation === 'inv-broken') throw new Error('The daemon stopped answering.')
         return { code: codes[params.invitation] ?? null }
       case 'netEngine.invite':
         if (params?.kind === 'direct' && options.invite) return options.invite()
@@ -193,6 +195,7 @@ describe('how a join ended, in one line', () => {
     ['settled', undefined, 'This pairing finished another way.'],
     ['removed', undefined, 'Removed while pairing.'],
     ['store_failed', undefined, 'Couldn’t save the pairing. Try again.'],
+    ['connection_lost', undefined, 'Networking stopped before it finished. Connect again.'],
     ['bad_name', undefined, 'This computer’s name can’t be sent. Rename it and try again.'],
     ['unsupported', undefined, 'Update networking to pair with an IP address.'],
     ['something_new', undefined, 'Couldn’t pair. Try again.']
@@ -244,7 +247,7 @@ describe('Let a device in → Pair with IP', () => {
     await click(button('Allow'))
     // The level picked goes with the answer.
     expect(d.called('netEngine.approve')).toEqual([
-      { request: 'direct-inv-ip-abc', yes: true, access: expect.objectContaining({ work: expect.any(Boolean) }) }
+      { request: 'direct-inv-ip-abc', yes: true, access: accessPreset('work').fields }
     ])
 
     // It dropped and was allowed: the helper sends the same request again, allowed and away.
@@ -415,7 +418,7 @@ describe('review fixes', () => {
     expect(d.called('netEngine.invite.cancel')).toContainEqual({ invitation: 'inv-late-2' })
   })
 
-  it('lets the owner pick among devices that passed the code, each with its own level', async () => {
+  it('lets the owner pick among devices that passed the code, each keeping its own level when picked again', async () => {
     const d = daemon()
     const update = await dialog(d, 'in')
     await click(tab('Pair with IP'))
@@ -427,18 +430,37 @@ describe('review fixes', () => {
     })
     expect(text()).toContain('Laptop')
     expect(text()).toContain('Desktop')
-    expect(text()).toContain('1111 2222 3333 4444')
-    // A level picked for Laptop stays with Laptop.
+    // Each id shows once, in the list; the prompt below does not repeat it, or that Laptop is away.
+    expect(text().split('0a1b 2c3d 4e5f 6071')).toHaveLength(2)
+    expect(text().split('reconnecting')).toHaveLength(2)
+    // A level picked for Laptop stays with Laptop, through picking Desktop and back.
     await click(choices().find((row) => row.textContent?.startsWith('Full control')))
     expect(checked('Full control')).toBe('true')
     await click(choices().find((row) => row.textContent?.startsWith('Desktop')))
     expect(text()).toContain('Let Desktop use this computer?')
     expect(checked('Full control')).toBe('false')
     expect(checked('Work on threads')).toBe('true')
+    await click(choices().find((row) => row.textContent?.startsWith('Laptop')))
+    expect(text()).toContain('Let Laptop use this computer?')
+    expect(checked('Full control')).toBe('true')
     await click(button('Allow'))
     expect(d.called('netEngine.approve')).toEqual([
-      expect.objectContaining({ request: 'direct-inv-ip-def', yes: true, access: expect.objectContaining({ work: true }) })
+      { request: 'direct-inv-ip-abc', yes: true, access: accessPreset('full').fields }
     ])
+  })
+
+  it('offers a new code, never a blank one, when a reopened dialog cannot get the code of its invitation', async () => {
+    for (const invitation of ['inv-gone', 'inv-broken']) {
+      const d = daemon({ directs: [{ invitation, way: 'lan', address: ADDRESS, addresses: [], attemptsLeft: 5 }] })
+      await dialog(d, 'in')
+      expect(d.called('netEngine.invite.code')).toEqual([{ invitation }])
+      expect(text()).toContain('Couldn’t show this code.')
+      expect(text()).not.toContain('Expires in')
+      await click(button('New code'))
+      expect(text()).toContain(CODE)
+      act(() => root.unmount())
+      root = createRoot(host)
+    }
   })
 
   it('offers only the same network and Tailscale under Set up another way… on the Pair with IP tab', async () => {
@@ -469,10 +491,9 @@ describe('review fixes', () => {
     expect(d.called('netEngine.join.direct.dismiss')).toContainEqual({ join: 'direct-8' })
   })
 
-  it('shows Needs update for a computer on an older Mousse, and Devices when a paired one needs it', async () => {
+  it('shows Needs update for a computer on an older Mousse with a line to update it, and no Devices button', async () => {
     const d = daemon()
-    const onClose = vi.fn()
-    const update = await dialog(d, 'out', onClose)
+    const update = await dialog(d, 'out')
     await click(tab('Pair with IP'))
     await type(input('Address'), ADDRESS)
     await type(input('Code'), CODE)
@@ -481,12 +502,13 @@ describe('review fixes', () => {
     expect(text()).toContain('Needs update')
     expect(text()).toContain('Update Mousse on that computer to use it from here.')
     expect(button('Show in Devices')).toBeUndefined()
+    // A paired device that needs an update is not known to be that computer: still no button.
     await update({
       devices: [
         { node: 'n9', name: 'Studio', needsUpdate: { who: 'there' } } as unknown as NetEngineStatus['devices'][number]
       ]
     })
-    await click(button('Show in Devices'))
-    expect(onClose).toHaveBeenCalled()
+    expect(button('Show in Devices')).toBeUndefined()
+    expect(text()).toContain('Update Mousse on that computer to use it from here.')
   })
 })
