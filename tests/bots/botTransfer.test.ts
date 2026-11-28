@@ -467,6 +467,33 @@ describe('personal bot transfer engine', () => {
     await expect(src.fixture.bots.service.chatSend({ botId, text: 'Are you there?', clientRequestId: 'after-move' })).resolves.toBeTruthy()
   })
 
+  it('refuses to move a files folder that is a link, or a file whose path is too long, and leaves the bot as it was', async () => {
+    const src = makeProfile()
+    const { botId } = await createBot(src.fixture, { name: 'Linked Bot', reply: 'Hi' })
+    const folder = src.fixture.bots.filesFolder(botId)
+    mkdirSync(folder, { recursive: true })
+
+    // A path the target can't take would be skipped, then lost when the source folder is removed: refused instead.
+    const deep = join(folder, ...Array.from({ length: 6 }, () => 'd'.repeat(90)))
+    mkdirSync(deep, { recursive: true })
+    writeFileSync(join(deep, 'notes.txt'), 'keep me', 'utf8')
+    await expect(src.fixture.bots.service.transferPrepare(botId, 'trf_longpath01')).rejects.toMatchObject({ code: 'transfer_invalid' })
+    expect(src.fixture.store.registry(botId)?.pausedReason).toBeFalsy()
+    expect(readFileSync(join(deep, 'notes.txt'), 'utf8')).toBe('keep me')
+    rmSync(join(folder, 'd'.repeat(90)), { recursive: true, force: true })
+
+    // The files folder itself a link (a junction on Windows): its target is never read.
+    const outside = mkdtempSync(join(tmpdir(), 'bot-transfer-outside-'))
+    cleanups.push(() => rmSync(outside, { recursive: true, force: true }))
+    writeFileSync(join(outside, 'private.txt'), 'not the bot\'s', 'utf8')
+    rmSync(folder, { recursive: true, force: true })
+    symlinkSync(outside, folder, 'junction')
+    cleanups.push(() => rmSync(folder, { force: true, recursive: true }))
+    await expect(src.fixture.bots.service.transferPrepare(botId, 'trf_linkroot02')).rejects.toMatchObject({ code: 'transfer_invalid' })
+    expect(src.fixture.store.registry(botId)?.pausedReason).toBeFalsy()
+    expect(readFileSync(join(outside, 'private.txt'), 'utf8')).toBe('not the bot\'s')
+  })
+
   it('removes a committed import whose setup failed, so a later move imports it cleanly', async () => {
     const src = makeProfile()
     const dst = makeProfile()

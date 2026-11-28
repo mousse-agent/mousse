@@ -164,6 +164,10 @@ function walkBotFiles(folder: string): { entries: BotTransferFileEntry[]; byPath
   const entries: BotTransferFileEntry[] = []
   const byPath = new Map<string, { fullPath: string; size: number }>()
   if (!existsSync(folder)) return { entries, byPath }
+  // The folder itself is never followed either: a link there would move files from outside it.
+  if (lstatSync(folder).isSymbolicLink()) {
+    throw new BotTransferError('transfer_invalid', 'This bot’s files folder is a link to another folder, so it can’t be moved.')
+  }
   const rootReal = realpathSync(folder)
   const visit = (dir: string, prefix: string): void => {
     const dirents = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))
@@ -178,7 +182,10 @@ function walkBotFiles(folder: string): { entries: BotTransferFileEntry[]; byPath
         continue
       }
       if (!stat.isFile()) continue
-      if (!isBotTransferFilePath(rel)) continue
+      // Refused, never skipped: the source's files folder is deleted once the move finishes.
+      if (!isBotTransferFilePath(rel)) {
+        throw new BotTransferError('transfer_invalid', `${dirent.name.slice(0, 120)} has a name or path that can’t be moved. Rename it and try again.`)
+      }
       if (entries.length >= BOT_TRANSFER_MAX_FILES) {
         throw new BotTransferError('transfer_too_large', `This bot has more than ${BOT_TRANSFER_MAX_FILES} files to move.`)
       }
