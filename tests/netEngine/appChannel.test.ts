@@ -16,7 +16,7 @@ import {
   type HandleSink
 } from '../../src/mms/netEngine/helper/appChannel'
 import { EngineHelper } from '../../src/mms/netEngine/helper/connections'
-import { engineLimits } from '../../src/mms/netEngine/limits'
+import { engineLimits, HELPER_READ_AHEAD_BYTES } from '../../src/mms/netEngine/limits'
 import { EngineClient } from '../../src/mms/netEngine/session/client'
 import { encodeMessage } from '../../src/mms/netEngine/session/frame'
 import { EngineHost } from '../../src/mms/netEngine/session/host'
@@ -236,6 +236,33 @@ describe('the helper, as the app sees it', () => {
     p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'in', grant: 1 }))
     p.push(jsonFrame({ ev: 'stream.incoming', conn: 2, handle: 100, label: 'mousse.rpc', class: 'interactive' }))
     expect(credit(100)).toBe(appStreamCreditBytes)
+  })
+
+  it('reads a new stream while idle streams of other connections hold the whole budget', () => {
+    const p = pipe()
+    new EngineHelper(new AppChannel(p.app), {
+      peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
+      attach: async (connection) => connection.onStream((stream) => stream.onEnd(() => undefined)),
+      name: () => 'Desk'
+    })
+    const credit = (handle: number) =>
+      p.written
+        .filter((frame) => frame.type === FRAME_CREDIT && frame.body.readUInt32BE(0) === handle)
+        .reduce((sum, frame) => sum + frame.body.readUInt32BE(4), 0)
+    const { appStreamsPerConnection, appStreamCreditBytes, appCreditBudgetBytes } = engineLimits()
+    // Each connected computer's hello and subscriptions stay open and send nothing; together they take every byte.
+    const idle = Math.ceil(appCreditBudgetBytes / appStreamCreditBytes)
+    let handle = 0
+    for (let conn = 1; handle < idle; conn += 1) {
+      p.push(jsonFrame({ ev: 'conn.up', conn, identity: 'ab', dir: 'in', grant: 1 }))
+      for (let n = 0; n < appStreamsPerConnection && handle < idle; n += 1)
+        p.push(jsonFrame({ ev: 'stream.incoming', conn, handle: ++handle, label: 'mousse.sub', class: 'interactive' }))
+    }
+    expect(credit(handle)).toBe(appStreamCreditBytes)
+    // The next computer's call still gets what the helper needs to read it.
+    p.push(jsonFrame({ ev: 'conn.up', conn: 1000, identity: 'ab', dir: 'in', grant: 1 }))
+    p.push(jsonFrame({ ev: 'stream.incoming', conn: 1000, handle: 5000, label: 'mousse.rpc', class: 'interactive' }))
+    expect(credit(5000)).toBeGreaterThanOrEqual(HELPER_READ_AHEAD_BYTES)
   })
 
   it('resets a stream the helper names in the same read as its connection going down', async () => {
