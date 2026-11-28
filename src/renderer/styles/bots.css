@@ -942,3 +942,7 @@ html[data-theme='blacksphere-plus'] .chat-list-row:not(.active):hover { backgrou
 .bot-bubble.has-media > .bot-reply-media { margin-inline: -9px; }
 .bot-bubble.has-media > .bot-reply-media:first-child { margin-top: -6px; }
 .bot-bubble.has-media > .bot-reply-media .bot-picture { border-radius: 13px; }
+
+/* Move bot dialog: destination picker sits cleanly above the confirmation copy. */
+.bot-transfer-row { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.bot-transfer-row .ui-select { width: 100%; }

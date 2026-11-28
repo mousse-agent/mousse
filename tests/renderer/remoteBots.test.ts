@@ -216,9 +216,9 @@ describe('the chat of a bot of another computer', () => {
     expect(button('Resume', host.querySelector('.bot-paused-line')!)).toBeUndefined()
     await click(button('Bot menu'))
     const items = [...host.querySelectorAll<HTMLElement>('.bot-menu [role="menuitem"]')]
-    expect(items.map((item) => item.textContent)).toEqual(['About this bot', 'Find in chat', 'Hide checklist', 'Rename', 'Change look', 'Resume', 'Make private', 'Delete bot'])
+    expect(items.map((item) => item.textContent)).toEqual(['About this bot', 'Find in chat', 'Hide checklist', 'Rename', 'Change look', 'Resume', 'Move to another computer…', 'Make private', 'Delete bot'])
     expect(items.filter((item) => item.getAttribute('aria-disabled') === 'true').map((item) => [item.textContent, item.title])).toEqual(
-      ['About this bot', 'Rename', 'Change look', 'Resume', 'Make private', 'Delete bot'].map((label) => [label, 'Needs Full bot access on Laptop']))
+      ['About this bot', 'Rename', 'Change look', 'Resume', 'Move to another computer…', 'Make private', 'Delete bot'].map((label) => [label, 'Needs Full bot access on Laptop']))
     await click(items.find((item) => item.textContent === 'Rename'))
     expect(useBotsStore.getState().dialog).toBeNull()
     expect(button('Attach files')).toBeDefined()
@@ -252,7 +252,7 @@ describe('the chat of a bot of another computer', () => {
     expect(useBotsStore.getState().aboutOpen).toBe(false)
     await click(button('Bot menu'))
     const items = [...host.querySelectorAll<HTMLElement>('.bot-menu [role="menuitem"]')]
-    expect(items.filter((item) => item.getAttribute('aria-disabled') === 'true').map((item) => item.title)).toEqual(Array(6).fill('Laptop is offline'))
+    expect(items.filter((item) => item.getAttribute('aria-disabled') === 'true').map((item) => item.title)).toEqual(Array(7).fill('Laptop is offline'))
   })
 
   it.each([

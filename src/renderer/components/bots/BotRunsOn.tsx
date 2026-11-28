@@ -46,9 +46,33 @@ export function BotModelSelect({ ariaLabel, models, value, onChange }: { ariaLab
   return <Select ariaLabel={ariaLabel} size="small" value={value ?? ''} options={botModelOptions(models, value)} title={BY_USAGE_TITLE} onChange={(model) => onChange(model || null)} />
 }
 
-/** The computer picker, shown once there are two or more computers: only the one that holds the bot can be picked. */
-export function BotComputerSelect({ ariaLabel, title, choices }: { ariaLabel: string; title: string; choices: Pick<BotRunsOnChoices, 'computer' | 'computers'> }) {
-  return <Select ariaLabel={ariaLabel} size="small" value={choices.computer} options={botComputerOptions(choices.computers)} title={title} onChange={() => undefined} />
+/** The computer picker, shown once there are two or more computers; picking another opens the move confirmation. */
+export function BotComputerSelect({
+  ariaLabel,
+  title,
+  choices,
+  onChange,
+  disabled
+}: {
+  ariaLabel: string
+  title: string
+  choices: Pick<BotRunsOnChoices, 'computer' | 'computers'>
+  onChange?: (computerId: string) => void
+  disabled?: boolean
+}) {
+  return (
+    <Select
+      ariaLabel={ariaLabel}
+      size="small"
+      value={choices.computer}
+      options={botComputerOptions(choices.computers)}
+      title={title}
+      disabled={disabled}
+      onChange={(next) => {
+        if (next && next !== choices.computer) onChange?.(next)
+      }}
+    />
+  )
 }
 
 // -- Rows (#673) ------------------------------------------------------------------------------------------------------
