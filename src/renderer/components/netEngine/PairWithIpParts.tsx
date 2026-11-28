@@ -259,7 +259,12 @@ export function DirectInvitePanel({
     return (
       <>
         {pending.length > 1 && (
-          <div className="engine-choice-list" role="radiogroup" aria-label="Devices that typed the code">
+          <p id="engine-direct-devices" className="engine-choices-title">
+            Which device?
+          </p>
+        )}
+        {pending.length > 1 && (
+          <div className="engine-choice-list" role="radiogroup" aria-labelledby="engine-direct-devices">
             {pending.map((item) => (
               <ChoiceRow
                 key={item.request}
@@ -466,7 +471,7 @@ export function DirectJoinPanel({
         <div className="engine-check-blocked" role="group" aria-label={NEEDS_UPDATE_LINE}>
           <p role="alert" className="engine-check-line">
             <CheckIcon ok={false} />
-            <span className="chat-error">{NEEDS_UPDATE_LINE}</span>
+            <span>{NEEDS_UPDATE_LINE}</span>
           </p>
           <p className="settings-muted engine-check-todo" title="That computer runs an older Mousse.">
             {needsUpdateHint('that computer', 'there')}
