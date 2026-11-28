@@ -615,11 +615,11 @@ export class GuiMmsController extends EventEmitter {
    * schedules is the only thing that connects again. That reconnect tells the windows the service restarted, reads
    * their lists again and opens their connections again (`attemptReconnect`), so none of it can be skipped.
    */
-  private mainConnectionLost(noticedBy: string): void {
+  private mainConnectionLost(noticedBy: string, error?: Error): void {
     if (this.quitting || this.held) return
     const client = this.client
     if (this.state !== 'ready' || !client || client.connected) return
-    this.log('service.lost', { noticedBy, lastSequence: client.lastKnownSequence })
+    this.log('service.lost', { noticedBy, lastSequence: client.lastKnownSequence, ...(error ? { error: describeLinkError(error) } : {}) })
     this.scheduleReconnect('disconnect')
   }
 
@@ -1778,8 +1778,8 @@ export class GuiMmsController extends EventEmitter {
     }
     this.disconnectUnsub?.()
     // The close is acted on at once; the one-second check stays for a close that raised nothing.
-    this.disconnectUnsub = client.onConnectionClosed(() => {
-      if (this.client === client) this.mainConnectionLost('closed')
+    this.disconnectUnsub = client.onConnectionClosed((error) => {
+      if (this.client === client) this.mainConnectionLost('closed', error)
     })
     this.disconnectTimer = setInterval(() => {
       if (this.quitting || this.held || this.client !== client) return
