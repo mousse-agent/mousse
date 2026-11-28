@@ -660,7 +660,7 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
     }
   }, 120_000)
 
-  it('refuses an older target that cannot apply its default at creation', async () => {
+  it('refuses an older target and leaves no launch for the recovery worker to retry', async () => {
     const client = t.client()
     const realVersions = client.versions.bind(client)
     vi.spyOn(client, 'versions').mockImplementation(async (node, session) => ({
@@ -672,6 +672,10 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
     expect(reply.isError).toBe(true)
     expect(reply.body.data).toMatchObject({ code: 'computer_outdated' })
     expect(launchedBy(chat.id)).toHaveLength(0)
+    const records = t.caller.runEngine.remoteLaunches
+    expect(records.listForLauncher(chat.id)).toEqual([expect.objectContaining({ state: 'abandoned' })])
+    expect(records.listOpen().map((launch) => launch.launcherThreadId)).not.toContain(chat.id)
+    expect(records.hasOpen()).toBe(records.listOpen().length > 0)
   }, 120_000)
 
   it('hidden: true starts it out of that computer\'s sidebar', async () => {

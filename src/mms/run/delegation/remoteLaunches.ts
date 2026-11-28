@@ -81,6 +81,7 @@ export interface RemoteLaunchStop {
 
 const STATES: ReadonlySet<string> = new Set(['starting', 'created', 'launched', 'abandoned'])
 const FIRST: ReadonlySet<string> = new Set(['none', 'pending', 'sent', 'failed', 'uncertain'])
+const UNFINISHED_LAUNCH = "state IN ('starting', 'created') OR (state = 'launched' AND first_message_state IN ('pending', 'uncertain'))"
 
 function parseMark(raw: unknown): RoutedAgentMark & { inheritDefault?: true } {
   try {
@@ -237,7 +238,7 @@ export class RemoteLaunchRecords {
   /** Every launch nobody has finished yet, oldest first. */
   listOpen(): RemoteLaunchRecord[] {
     return this.store.db
-      .statement(`SELECT * FROM remote_launches WHERE state IN ('starting', 'created') OR first_message_state IN ('pending', 'uncertain') ORDER BY created_at, rowid`)
+      .statement(`SELECT * FROM remote_launches WHERE ${UNFINISHED_LAUNCH} ORDER BY created_at, rowid`)
       .all()
       .map(fromRow)
   }
@@ -245,7 +246,7 @@ export class RemoteLaunchRecords {
   hasOpen(): boolean {
     return Boolean(
       this.store.db
-        .statement(`SELECT 1 FROM remote_launches WHERE state IN ('starting', 'created') OR first_message_state IN ('pending', 'uncertain') LIMIT 1`)
+        .statement(`SELECT 1 FROM remote_launches WHERE ${UNFINISHED_LAUNCH} LIMIT 1`)
         .get()
     )
   }
