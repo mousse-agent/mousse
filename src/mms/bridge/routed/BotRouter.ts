@@ -373,6 +373,23 @@ export class BotRouter implements BotRouterPort {
       throw error
     }
 
+    const bot: BotSummary =
+      resolvedTarget === 'this_computer'
+        ? imported.bot
+        : {
+            ...(qualifyBotResult(resolvedTarget, imported.bot) as BotSummary),
+            id: qualifyId(resolvedTarget, rawBotId),
+            lives: { node: resolvedTarget, name: this.options.name(resolvedTarget), level: 'full' }
+          }
+
+    // Pins and mutes move before the source is retired: its removal can reach this computer's feed first and drop
+    // the old ref's marks.
+    try {
+      this.options.marks?.move(botId, bot.id)
+    } catch {
+      // Marks are local UI preferences; never fail a completed transfer over them.
+    }
+
     // Phase 3: target has durably committed — retire the source copy permanently.
     const warnings: string[] = []
     try {
@@ -384,20 +401,6 @@ export class BotRouter implements BotRouterPort {
       warnings.push(`The bot moved, but its old copy on ${sourceLabel} could not be removed (${detail}). It stays paused there; delete it on ${sourceLabel}.`)
     }
 
-    const bot: BotSummary =
-      resolvedTarget === 'this_computer'
-        ? imported.bot
-        : {
-            ...(qualifyBotResult(resolvedTarget, imported.bot) as BotSummary),
-            id: qualifyId(resolvedTarget, rawBotId),
-            lives: { node: resolvedTarget, name: this.options.name(resolvedTarget), level: 'full' }
-          }
-
-    try {
-      this.options.marks?.move(botId, bot.id)
-    } catch {
-      // Marks are local UI preferences; never fail a completed transfer over them.
-    }
     try {
       this.options.onTransferred?.()
     } catch {

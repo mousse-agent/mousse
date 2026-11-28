@@ -477,6 +477,8 @@ describe('BotRouter.transfer orchestration', () => {
           // As `RoutedClient.callBot`: a request over one routed message is refused before it leaves.
           if (Buffer.byteLength(JSON.stringify(params)) > ROUTED_INLINE_MAX_BYTES) throw new DomainRpcError('too_large', `${method} is too large to send.`)
           if (!onlineNodes.has(node)) throw new DomainRpcError('computer_offline', 'Computer is offline.')
+          // The source's removal reaches this computer's feed before finalize answers: the feed drops the old ref's marks.
+          if (method === 'bots.transfer.finalize' && params.action === 'commit') marks.dropBots(node, [params.botId as string])
           if (failNextImportOn === node && method === 'bots.transfer.import' && params.op === 'stage') {
             failNextImportOn = null
             throw new DomainRpcError('computer_offline', 'Connection dropped mid-transfer.')
@@ -548,6 +550,8 @@ describe('BotRouter.transfer orchestration', () => {
     expect(peerB.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(false)
     expect(peerC.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
     expect(local.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(false)
+    // The pin moved before Laptop's removal reached the feed and dropped Laptop's ref.
+    expect(marks.get(toC.bot.id).pinnedAt).toBeTruthy()
 
     // 4. Remote (NODE_C) -> Local ('this_computer')
     const backHome = await router.transfer(guiCtx, toC.bot.id, 'this_computer')
