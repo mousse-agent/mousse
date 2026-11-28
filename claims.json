@@ -74,17 +74,16 @@
       "expiresAt": "2026-11-28T12:09:27.757Z"
     },
     {
-      "task": "one-shots-slice-2",
-      "session": "Animatrix-10734d",
-      "machine": "Animatrix",
-      "branch": "one-shots-slice-2",
+      "task": "mousse/fix-bot-thread-permission-inheritance",
+      "session": "agibook-2dad5f",
+      "machine": "agibook",
+      "branch": "mousse/fix-bot-thread-permission-inheritance",
       "paths": [
-        "src/mms/harness/oneShot",
-        "src/mms/harness/acp",
-        "src/mms/providers"
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/mms/run/mcp/appTools/thread.ts"
       ],
-      "claimedAt": "2026-11-27T16:58:27.324Z",
-      "expiresAt": "2026-11-27T18:58:27.324Z"
+      "claimedAt": "2026-11-28T19:24:08.485Z",
+      "expiresAt": "2026-11-28T21:24:08.485Z"
     },
     {
       "task": "one-shots-slice-5",
@@ -229,34 +228,6 @@
       ],
       "claimedAt": "2026-11-27T19:18:03.050Z",
       "expiresAt": "2026-11-27T21:18:03.050Z"
-    },
-    {
-      "task": "s6a-thread-addressing",
-      "session": "LAPTOP-HIEROJK7-34b8fe",
-      "machine": "LAPTOP-HIEROJK7",
-      "branch": "s6a-thread-addressing",
-      "paths": [
-        "src/mms/run/addressing.ts",
-        "src/mms/run/mcp/appTools/registry.ts",
-        "src/mms/run/mcp/appTools/index.ts"
-      ],
-      "claimedAt": "2026-11-27T17:00:51.284Z",
-      "expiresAt": "2026-11-27T19:00:51.284Z"
-    },
-    {
-      "task": "s7d4a-bot-thread-tools",
-      "session": "LAPTOP-HIEROJK7-904fec",
-      "machine": "LAPTOP-HIEROJK7",
-      "branch": "s7d4a-bot-thread-tools",
-      "paths": [
-        "src/shared/toolAliases.ts",
-        "src/mms/run/mcp/appTools/registry.ts",
-        "src/mms/run/mcp/appTools/bots.ts",
-        "src/shared/bots/personal/catalogue.ts",
-        "src/shared/bots/personal/chips.ts"
-      ],
-      "claimedAt": "2026-11-27T17:01:39.557Z",
-      "expiresAt": "2026-11-27T19:01:39.557Z"
     },
     {
       "task": "s7d4b-bot-thread-tools",
