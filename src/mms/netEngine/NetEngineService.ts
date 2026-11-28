@@ -2313,6 +2313,7 @@ export class NetEngineService implements EngineDirectoryPort {
       this.helper = undefined
       this.relayView = undefined
       this.dropRefusals()
+      started.pairing.helperGone()
       void this.cloudflare.useOrigin(undefined)
     })
     const told = this.selfName()

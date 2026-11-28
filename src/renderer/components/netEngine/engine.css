@@ -694,7 +694,6 @@
 
 /* Pair with IP: the address over the code, read out; the code in its three groups. */
 .engine-direct,
-.engine-direct-wait,
 .engine-direct-progress {
   display: flex;
   flex-direction: column;
@@ -702,7 +701,6 @@
 }
 
 .engine-direct p,
-.engine-direct-wait p,
 .engine-direct-progress p {
   margin: 0;
 }

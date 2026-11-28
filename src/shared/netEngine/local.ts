@@ -62,7 +62,9 @@ export const NET_ENGINE_LOCAL_METHODS = [
   // A device cut off for its version: a window asks to be the one that shows its notice (pair-with-IP design §5)
   'netEngine.versionNotice.claim',
   // Pair with IP, joiner side (pair-with-IP design §4): an address and a code typed here, its Cancel, and the
-  // outcome dropped once the dialog has shown it. The host's side is `netEngine.invite {kind: "direct"}`.
+  // outcome dropped once the dialog has shown it. The host's side is `netEngine.invite {kind: "direct"}`, and
+  // `netEngine.invite.code` gives a reopened dialog the code of the invitation it shows (never in the status).
+  'netEngine.invite.code',
   'netEngine.join.direct',
   'netEngine.join.direct.cancel',
   'netEngine.join.direct.dismiss'
@@ -102,8 +104,8 @@ export interface NetEngineDirectInvite {
   address: string
   /** The way's other addresses. */
   addresses: string[]
-  /** `XXXX-XXXX-XXXX`. Shown to this computer's owner only; never logged. */
-  code: string
+  /** `XXXX-XXXX-XXXX`: only in the reply that made it (or `netEngine.invite.code`), never in the status or logs. */
+  code?: string
   attemptsLeft: number
   /** Seconds since 1970. */
   expiresAt?: number

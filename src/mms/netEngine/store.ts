@@ -425,6 +425,25 @@ export class EnginePeerStore {
     })
   }
 
+  /**
+   * Drops the id reserved for `invitation` (its enrollment was undone), with the access saved for it when no row took
+   * that id.
+   */
+  dropPendingAccess(invitation: string): void {
+    const database = this.db.database
+    const held = this.reserved(invitation)
+    if (!held) return
+    this.db.transaction(() => {
+      this.db.charge(1)
+      const hasPolicy = !!database
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='net_node_policy'")
+        .get()
+      const used = database.prepare('SELECT 1 FROM net_engine_peers WHERE local_id=?').get(held)
+      if (!used && hasPolicy) database.prepare('DELETE FROM net_node_policy WHERE node=?').run(held)
+      database.prepare('DELETE FROM net_engine_pending_access WHERE invitation=?').run(invitation)
+    })
+  }
+
   /** Every row in `state`, oldest first. */
   inState(state: EnginePeerState): EnginePeerRow[] {
     return this.all().filter((row) => row.state === state)

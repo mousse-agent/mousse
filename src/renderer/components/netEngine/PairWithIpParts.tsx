@@ -9,9 +9,10 @@ import {
   type NetEngineStatus
 } from '../../../shared/netEngine/local'
 import { DelayedLoader } from '../ui/DelayedLoader'
-import { useDaemonCall } from '../devices/useDaemonCall'
+import { errorText, useDaemonCall } from '../devices/useDaemonCall'
 import { AllowPrompt } from './AllowPrompt'
-import { clock, toMs, useNow } from './pairingParts'
+import { NEEDS_UPDATE_LINE, needsUpdateHint } from './engineRows'
+import { CheckIcon, ChoiceRow, clock, toMs, useNow } from './pairingParts'
 import { JoinedLine } from './SendLinkParts'
 
 /** A way Pair with IP can show an address for: the same network or the tailnet. */
@@ -72,17 +73,25 @@ export function directJoinText(error: string, attemptsLeft?: number): string {
   }
 }
 
-/** The request to show for an invitation: one already allowed (its device is on its way back), else the first. */
-const requestOf = (status: NetEngineStatus | undefined, invitation: string): NetEngineApproval | undefined => {
+/** The requests on an invitation: one already allowed (its device is on its way back), and those still to answer. */
+const requestsOf = (status: NetEngineStatus | undefined, invitation: string) => {
   const mine = status?.approvals.filter((item) => item.invitation === invitation) ?? []
-  return mine.find((item) => item.decision === 'allowed') ?? mine[0]
+  return {
+    allowed: mine.find((item) => item.decision === 'allowed'),
+    pending: mine.filter((item) => item.decision !== 'allowed')
+  }
 }
+
+/** Ends an invitation a panel made after it went away (its reply came late): nobody can show its code. */
+const endLate = (invitation: string) =>
+  void window.mousse.platformRequest.request('netEngine.invite.cancel', { invitation }).catch(() => undefined)
 
 /**
  * Let a device in → Pair with IP: the address (other addresses under it), the code in groups, "Expires in m:ss · N
- * tries left" and Cancel; then the Allow prompt with the device's short id, and "Waiting for <name> to reconnect"
- * for a device allowed while away. An invitation this computer shows already (the window was closed and opened
- * again) is shown instead of a new one.
+ * tries left" and Cancel; then the Allow prompt with the device's short id (one device picked by name and id when
+ * several passed the code), "Waiting for <name> to reconnect" for a device allowed while away, and "Letting <name>
+ * in…" until its grant commits. The code comes only in the reply that made the invitation; an invitation this
+ * computer showed when the dialog opened is shown again, its code asked for by id.
  */
 export function DirectInvitePanel({
   status,
@@ -95,16 +104,19 @@ export function DirectInvitePanel({
   way: DirectWay
   /** An invitation this computer showed already when the dialog opened: shown again instead of a new one. */
   adopt?: string
-  /** The invitation the dialog ends on close, or undefined when closing must leave it open (its device was allowed). */
+  /** The invitation the dialog closes with it (one whose device was allowed stays open), or undefined. */
   onInvitation: (invitation: string | undefined) => void
   /** A device's request shows (or it was let in): the dialog shows nothing else with it. */
   onAnswering?: (answering: boolean) => void
 }) {
   const { busy, error, setError, call } = useDaemonCall()
   const [made, setMade] = useState<NetEngineDirectInvite>()
+  const [code, setCode] = useState('')
+  const [making, setMaking] = useState(false)
   const [cancelled, setCancelled] = useState(false)
   const [round, setRound] = useState(0)
   const [others, setOthers] = useState(false)
+  const [picked, setPicked] = useState<string>()
   const onInvitationRef = useRef(onInvitation)
   onInvitationRef.current = onInvitation
   const statusRef = useRef(status)
@@ -113,7 +125,9 @@ export function DirectInvitePanel({
   useEffect(() => {
     let live = true
     setMade(undefined)
+    setCode('')
     setCancelled(false)
+    setError('')
     // The one this computer showed when the dialog opened (closed and opened again), else a new one.
     const open =
       adopt && round === 0
@@ -123,28 +137,50 @@ export function DirectInvitePanel({
         : undefined
     if (open) {
       setMade(open)
-      return
+      void window.mousse.platformRequest
+        .request<{ code: string | null }>('netEngine.invite.code', { invitation: open.invitation })
+        .then((answer) => {
+          if (live && answer?.code) setCode(answer.code)
+        })
+        .catch(() => undefined)
+      return () => {
+        live = false
+      }
     }
-    void call<NetEngineDirectInvite>('netEngine.invite', { kind: 'direct', way }).then((answer) => {
-      if (answer && live) setMade(answer.value)
-    })
+    setMaking(true)
+    void window.mousse.platformRequest
+      .request<NetEngineDirectInvite>('netEngine.invite', { kind: 'direct', way })
+      .then(
+        (answer) => {
+          // The tab or the dialog went away while it was made: nobody shows it, so it ends now.
+          if (!live) return endLate(answer.invitation)
+          setMade(answer)
+          setCode(answer.code ?? '')
+          setMaking(false)
+        },
+        (cause) => {
+          if (!live) return
+          setError(errorText(cause))
+          setMaking(false)
+        }
+      )
     return () => {
       live = false
     }
-  }, [way, round, adopt, call])
+  }, [way, round, adopt, setError])
 
   const shown = made && (status?.directs?.find((item) => item.invitation === made.invitation) ?? made)
-  const approval = shown ? requestOf(status, shown.invitation) : undefined
-  const waitingBack = approval?.decision === 'allowed'
+  const { allowed, pending } = shown ? requestsOf(status, shown.invitation) : { allowed: undefined, pending: [] }
+  const approval = pending.find((item) => item.request === picked) ?? pending[0]
   const expiresAt = shown?.expiresAt === undefined ? undefined : toMs(shown.expiresAt)
   const now = useNow(expiresAt)
-  const expired = !!shown && expiresAt !== undefined && now >= expiresAt && !approval
+  const expired = !!shown && expiresAt !== undefined && now >= expiresAt && !approval && !allowed
 
-  // Closing ends the invitation, unless its device was allowed and comes back by itself.
+  // Closing closes the invitation; the daemon keeps one whose device was allowed.
   useEffect(() => {
-    onInvitationRef.current(shown && !cancelled && !waitingBack ? shown.invitation : undefined)
-  }, [shown?.invitation, cancelled, waitingBack])
-  const answering = !!approval || !!shown?.enrolled
+    onInvitationRef.current(shown && !cancelled ? shown.invitation : undefined)
+  }, [shown?.invitation, cancelled])
+  const answering = !!approval || !!allowed || !!shown?.enrolled
   const onAnsweringRef = useRef(onAnswering)
   onAnsweringRef.current = onAnswering
   useEffect(() => onAnsweringRef.current?.(answering), [answering])
@@ -163,18 +199,18 @@ export function DirectInvitePanel({
   const newCode = (line: string) => (
     <div className="engine-link-ended" role="group" aria-label="Code ended">
       <p role="status">{line}</p>
-      <button type="button" className="settings-btn" disabled={busy} onClick={again}>
+      <button type="button" className="settings-btn" disabled={busy || making} onClick={again}>
         New code
       </button>
     </div>
   )
+  const errorLine = error && (
+    <p role="alert" className="chat-error">
+      {error}
+    </p>
+  )
 
-  if (error && !shown)
-    return (
-      <p role="alert" className="chat-error">
-        {error}
-      </p>
-    )
+  if (error && !shown) return errorLine
   if (!shown)
     return (
       <div className="engine-qr engine-preparing">
@@ -182,6 +218,7 @@ export function DirectInvitePanel({
       </div>
     )
   if (shown.enrolled) {
+    // Shown as paired only once its grant committed (its row exists); until then it is being let in.
     const joined = shown.enrolled.node && status?.devices.find((device) => device.node === shown.enrolled!.node)
     return joined ? (
       <JoinedLine device={joined} />
@@ -192,27 +229,18 @@ export function DirectInvitePanel({
     )
   }
   if (cancelled) return newCode('Code cancelled.')
-  if (approval?.decision === 'allowed') {
+  if (allowed) {
     const line =
-      approval.state === 'away'
-        ? `Waiting for ${approval.name || 'the device'} to reconnect`
-        : `Letting ${approval.name || 'the device'} in…`
+      allowed.state === 'away'
+        ? `Waiting for ${allowed.name || 'the device'} to reconnect`
+        : `Letting ${allowed.name || 'the device'} in…`
     return (
       <div className="engine-direct-progress">
         <p className="engine-direct-step" role="status">
           <DelayedLoader label={line} size="small" delayMs={0} />
           <span>{line}</span>
         </p>
-        {approval.device && (
-          <p className="settings-muted" title="The id the other computer shows">
-            Device <span className="engine-device-id">{groupedId(approval.device)}</span>
-          </p>
-        )}
-        {error && (
-          <p role="alert" className="chat-error">
-            {error}
-          </p>
-        )}
+        {errorLine}
         <div className="devices-dialog-actions">
           <button
             type="button"
@@ -230,17 +258,35 @@ export function DirectInvitePanel({
   if (approval)
     return (
       <>
+        {pending.length > 1 && (
+          <div className="engine-choice-list" role="radiogroup" aria-label="Devices that typed the code">
+            {pending.map((item) => (
+              <ChoiceRow
+                key={item.request}
+                selected={item.request === approval.request}
+                disabled={busy}
+                label={item.name || 'A device'}
+                detail={
+                  <>
+                    <span className="engine-device-id">{groupedId(item.device)}</span>
+                    {item.state === 'away' ? ' · reconnecting' : ''}
+                  </>
+                }
+                onPick={() => setPicked(item.request)}
+              />
+            ))}
+          </div>
+        )}
+        {/* One prompt per request: what is picked for one device never carries over to another. */}
         <AllowPrompt
+          key={approval.request}
           approval={approval}
+          showDevice
           busy={busy}
           line={approval.state === 'away' ? `${approval.name || 'It'} is reconnecting.` : undefined}
           onAnswer={(yes, access) => void answer(yes, access)}
         />
-        {error && (
-          <p role="alert" className="chat-error">
-            {error}
-          </p>
-        )}
+        {errorLine}
       </>
     )
   if (shown.ended === 'attempts_exhausted') return newCode('No tries left. This code no longer works.')
@@ -270,17 +316,13 @@ export function DirectInvitePanel({
         aria-label="Code"
         title="Read it to the other computer. It works for one device."
       >
-        {shown.code}
+        {code}
       </p>
       <p className="settings-muted engine-code-line" role="timer">
         {expiresAt !== undefined ? `Expires in ${clock(expiresAt - now)} · ` : ''}
         {tries(shown.attemptsLeft)}
       </p>
-      {error && (
-        <p role="alert" className="chat-error">
-          {error}
-        </p>
-      )}
+      {errorLine}
       <div className="devices-dialog-actions">
         <button type="button" className="settings-btn" disabled={busy} onClick={() => void cancel()}>
           Cancel
@@ -313,10 +355,13 @@ function stepLine(running: NetEngineDirectJoin): string {
  */
 export function DirectJoinPanel({
   status,
-  onJoined
+  onJoined,
+  onShowDevices
 }: {
   status: NetEngineStatus | undefined
   onJoined: () => void
+  /** Closes the dialog onto Devices, where a paired computer that needs an update says how to update it. */
+  onShowDevices: () => void
 }) {
   const { busy, error, setError, call } = useDaemonCall()
   const addressId = useId()
@@ -324,10 +369,13 @@ export function DirectJoinPanel({
   const [address, setAddress] = useState('')
   const [code, setCode] = useState('')
   const [join, setJoin] = useState<string>()
-  // A join still running from an earlier window is shown, not started again.
-  const adopted = status?.directJoins?.find((item) => !item.done && !item.error)
-  const id = join ?? adopted?.join
-  const running = id ? status?.directJoins?.find((item) => item.join === id) : undefined
+  const current = join ? status?.directJoins?.find((item) => item.join === join) : undefined
+  // A join still running from an earlier window (or resumed by a restarted helper) is followed, not started again,
+  // and kept until its outcome has shown.
+  const running = current ?? status?.directJoins?.find((item) => !item.done && !item.error)
+  useEffect(() => {
+    if (running && running.join !== join) setJoin(running.join)
+  }, [running?.join, join])
   const canonical = directCode(code)
   const onJoinedRef = useRef(onJoined)
   onJoinedRef.current = onJoined
@@ -414,10 +462,27 @@ export function DirectJoinPanel({
         spellCheck={false}
         onChange={(event) => setCode(event.target.value)}
       />
-      {(ended || error) && (
-        <p role="alert" className="chat-error">
-          {ended || error}
-        </p>
+      {running?.error === 'needs_update' ? (
+        <div className="engine-check-blocked" role="group" aria-label={NEEDS_UPDATE_LINE}>
+          <p role="alert" className="engine-check-line">
+            <CheckIcon ok={false} />
+            <span className="chat-error">{NEEDS_UPDATE_LINE}</span>
+          </p>
+          <p className="settings-muted engine-check-todo" title="That computer runs an older Mousse.">
+            {needsUpdateHint('that computer', 'there')}
+          </p>
+          {status?.devices.some((device) => device.needsUpdate) && (
+            <button type="button" className="settings-btn" onClick={onShowDevices}>
+              Show in Devices
+            </button>
+          )}
+        </div>
+      ) : (
+        (ended || error) && (
+          <p role="alert" className="chat-error">
+            {ended || error}
+          </p>
+        )
       )}
       <div className="engine-pair-foot">
         <span className="engine-hint">On the other computer, choose Let a device in.</span>

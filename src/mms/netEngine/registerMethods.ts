@@ -49,6 +49,7 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.access.answer': ['node', 'request'],
   'netEngine.access.let': ['node'],
   'netEngine.versionNotice.claim': ['node'],
+  'netEngine.invite.code': ['invitation'],
   'netEngine.join.direct': ['address', 'code'],
   'netEngine.join.direct.cancel': ['join'],
   'netEngine.join.direct.dismiss': ['join']
@@ -128,6 +129,8 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
   // Pair with IP: one way, the local network or the tailnet; the level is picked in Allow.
   if (method === 'netEngine.invite' && fields.kind === 'direct' && fields.way !== 'lan' && fields.way !== 'tailnet')
     throw new DomainRpcError('bad_request', `${method} with kind "direct" takes way "lan" or "tailnet"`)
+  if (method === 'netEngine.invite.cancel' && fields.keepAllowed !== undefined && fields.keepAllowed !== true)
+    throw new DomainRpcError('bad_request', `${method} takes keepAllowed as true`)
   if (method === 'netEngine.join.direct' && (String(fields.address).length > 256 || String(fields.code).length > 64))
     throw new DomainRpcError('bad_request', `${method}: address or code too long`)
   if (method === 'netEngine.invite' && fields.way !== undefined && !isNetEngineWay(fields.way))
@@ -233,8 +236,12 @@ export function registerNetEngineMethods(
               return invite
             }
             case 'netEngine.invite.cancel':
-              await engine.pairing().cancelInvite(p.invitation)
+              // A dialog closing: a Pair with IP invitation whose device was allowed stays open.
+              if (p.keepAllowed === true) await engine.pairing().closeInvite(p.invitation)
+              else await engine.pairing().cancelInvite(p.invitation)
               return engine.status()
+            case 'netEngine.invite.code':
+              return { code: engine.pairing().directCode(p.invitation) ?? null }
             case 'netEngine.approve':
               await engine.tellName()
               await engine.pairing().approve(p.request, p.yes, p.access)
@@ -266,7 +273,7 @@ export function registerNetEngineMethods(
               return engine.status()
             case 'netEngine.join.direct':
               await engine.tellName()
-              return { join: engine.pairing().joinDirect(p.address, p.code), status: engine.status() }
+              return { join: engine.pairing().joinDirect(p.address, p.code) }
             case 'netEngine.join.direct.cancel':
               await engine.pairing().cancelDirect(p.join)
               return engine.status()

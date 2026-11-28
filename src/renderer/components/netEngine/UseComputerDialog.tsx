@@ -120,7 +120,7 @@ export function UseComputerDialog({
                 <p className="engine-hint">{OTHER_SIDE}</p>
               </>
             )}
-            {tab === 'ip' && ip && <DirectJoinPanel status={status} onJoined={onClose} />}
+            {tab === 'ip' && ip && <DirectJoinPanel status={status} onJoined={onClose} onShowDevices={onClose} />}
             {tab === 'ssh' && <SshAddSteps onDone={onClose} />}
           </>
         )}

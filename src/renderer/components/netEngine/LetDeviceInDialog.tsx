@@ -115,7 +115,7 @@ export function LetDeviceInDialog({
     () => () => {
       endInvitation(inviteRef)
       endInvitation(linkRef)
-      endInvitation(directRef)
+      endInvitation(directRef, true)
     },
     []
   )
@@ -125,7 +125,7 @@ export function LetDeviceInDialog({
     // Only the shown one stays open: a QR code nobody sees, a link nobody sent, an address nobody read, is ended.
     if (next !== 'qr') endInvitation(inviteRef)
     if (next !== 'link') endInvitation(linkRef)
-    if (next !== 'ip') endInvitation(directRef)
+    if (next !== 'ip') endInvitation(directRef, true)
     // Pair with IP shows an address on the same network or the tailnet: the first of those that is ready.
     if (next === 'ip' && !(way && DIRECT_WAYS.includes(way)))
       setWay(readyWays.find((item) => DIRECT_WAYS.includes(item)) ?? 'lan')
@@ -135,7 +135,7 @@ export function LetDeviceInDialog({
   const endShown = () => {
     endInvitation(inviteRef)
     endInvitation(linkRef)
-    endInvitation(directRef)
+    endInvitation(directRef, true)
   }
   const pickWayFromMenu = (next: string) => {
     if (next === way) return
@@ -177,7 +177,13 @@ export function LetDeviceInDialog({
         {!view &&
           (status ? <Preparing helper={status.helper} ready={ready && !ways.error && !error} /> : null)}
         {view === 'ways' && ways.list && (
-          <WayPicker ways={ways} reach={status?.reach} onMake={makeFor} onSetUp={setUp} />
+          <WayPicker
+            // Pair with IP picks only among the ways it can show an address for.
+            ways={share === 'ip' ? { ...ways, list: ways.list.filter((item) => DIRECT_WAYS.includes(item.way)) } : ways}
+            reach={status?.reach}
+            onMake={makeFor}
+            onSetUp={setUp}
+          />
         )}
         {view === 'tunnel' && (
           <CloudflareSetup

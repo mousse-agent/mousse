@@ -23,7 +23,7 @@ const ADDRESS = '192.168.1.20:47100'
 const DEVICE = '0a1b2c3d4e5f6071'
 
 /** The daemon: a status the test changes, and every call it was asked. */
-function daemon(initial: Partial<NetEngineStatus> = {}) {
+function daemon(initial: Partial<NetEngineStatus> = {}, options: { invite?: () => Promise<unknown> } = {}) {
   const state: { status: NetEngineStatus } = {
     status: {
       enabled: true,
@@ -38,12 +38,22 @@ function daemon(initial: Partial<NetEngineStatus> = {}) {
     }
   }
   const calls: Array<[string, any]> = []
+  /** The codes the daemon would give a reopened dialog, by invitation (never in the status). */
+  const codes: Record<string, string> = { 'inv-ip': CODE, 'inv-open': 'AAAA-BBBB-CCCC' }
   const request = vi.fn(async (method: string, params: any) => {
     calls.push([method, params])
     switch (method) {
       case 'netEngine.routes.available':
-        return { ways: [{ way: 'lan', state: 'ready', routes: [`tcp://${ADDRESS}`] }] }
+        return {
+          ways: [
+            { way: 'lan', state: 'ready', routes: [`tcp://${ADDRESS}`] },
+            { way: 'tunnel', state: 'ready', routes: ['wss://pair.example.net'] }
+          ]
+        }
+      case 'netEngine.invite.code':
+        return { code: codes[params.invitation] ?? null }
       case 'netEngine.invite':
+        if (params?.kind === 'direct' && options.invite) return options.invite()
         if (params?.kind === 'direct')
           return {
             invitation: 'inv-ip',
@@ -232,7 +242,10 @@ describe('Let a device in → Pair with IP', () => {
     expect(text()).toContain('Let Laptop use this computer?')
     expect(text()).toContain('Device 0a1b 2c3d 4e5f 6071')
     await click(button('Allow'))
-    expect(d.called('netEngine.approve')).toEqual([expect.objectContaining({ request: 'direct-inv-ip-abc', yes: true })])
+    // The level picked goes with the answer.
+    expect(d.called('netEngine.approve')).toEqual([
+      { request: 'direct-inv-ip-abc', yes: true, access: expect.objectContaining({ work: expect.any(Boolean) }) }
+    ])
 
     // It dropped and was allowed: the helper sends the same request again, allowed and away.
     await update({ approvals: [approval({ state: 'away', decision: 'allowed' })] })
@@ -244,9 +257,9 @@ describe('Let a device in → Pair with IP', () => {
     expect(text()).toContain(CODE)
   })
 
-  it('opens on the code already shown, and closing leaves an allowed device’s invitation open', async () => {
+  it('opens on the invitation already shown, and closing asks the daemon to keep an allowed device’s invitation', async () => {
     const d = daemon({
-      directs: [{ invitation: 'inv-ip', way: 'lan', address: ADDRESS, addresses: [], code: CODE, attemptsLeft: 4 }],
+      directs: [{ invitation: 'inv-ip', way: 'lan', address: ADDRESS, addresses: [], attemptsLeft: 4 }],
       approvals: [approval({ state: 'away', decision: 'allowed' })]
     })
     await dialog(d, 'in')
@@ -256,12 +269,12 @@ describe('Let a device in → Pair with IP', () => {
     act(() => root.unmount())
     root = createRoot(host)
     await flush()
-    expect(d.called('netEngine.invite.cancel')).toEqual([])
+    expect(d.called('netEngine.invite.cancel')).toEqual([{ invitation: 'inv-ip', keepAllowed: true }])
   })
 
   it('Cancel while waiting for an allowed device ends the invitation', async () => {
     const d = daemon({
-      directs: [{ invitation: 'inv-ip', way: 'lan', address: ADDRESS, addresses: [], code: CODE, attemptsLeft: 4 }],
+      directs: [{ invitation: 'inv-ip', way: 'lan', address: ADDRESS, addresses: [], attemptsLeft: 4 }],
       approvals: [approval({ state: 'away', decision: 'allowed' })]
     })
     await dialog(d, 'in')
@@ -272,12 +285,14 @@ describe('Let a device in → Pair with IP', () => {
 
   it('makes a new code after another tab ended the one it opened on, even before the status says so', async () => {
     const d = daemon({
-      directs: [{ invitation: 'inv-open', way: 'lan', address: ADDRESS, addresses: [], code: 'AAAA-BBBB-CCCC', attemptsLeft: 5 }]
+      directs: [{ invitation: 'inv-open', way: 'lan', address: ADDRESS, addresses: [], attemptsLeft: 5 }]
     })
     await dialog(d, 'in')
+    // Its code comes by its own call, never in the status.
+    expect(d.called('netEngine.invite.code')).toEqual([{ invitation: 'inv-open' }])
     expect(text()).toContain('AAAA-BBBB-CCCC')
     await click(tab('QR code'))
-    expect(d.called('netEngine.invite.cancel')).toContainEqual({ invitation: 'inv-open' })
+    expect(d.called('netEngine.invite.cancel')).toContainEqual({ invitation: 'inv-open', keepAllowed: true })
     // The status still lists it: the cancel has not come back yet.
     await click(tab('Pair with IP'))
     expect(text()).not.toContain('AAAA-BBBB-CCCC')
@@ -364,5 +379,114 @@ describe('Use another computer → Pair with IP', () => {
     await click(tab('Pair with IP'))
     expect(input('Code').value).toBe('')
     expect(input('Address').value).toBe('')
+  })
+})
+
+describe('review fixes', () => {
+  const wayMenu = () => document.querySelector<HTMLButtonElement>('.engine-pair-row [role="combobox"]')
+  const choices = () => [...document.querySelectorAll<HTMLElement>('[role="radio"]')]
+  const checked = (label: string) =>
+    choices().find((row) => row.textContent?.startsWith(label))?.getAttribute('aria-checked')
+
+  it('shows no device id in the QR code Allow prompt when the helper does not list pair-with-ip', async () => {
+    const d = daemon({ features: ['invite-way', 'route-readiness'] })
+    const update = await dialog(d, 'in')
+    await update({ approvals: [{ request: 'r1', invitation: 'inv-qr', name: 'Laptop', device: DEVICE }] })
+    expect(text()).toContain('Let Laptop use this computer?')
+    expect(text()).not.toContain('0a1b')
+  })
+
+  it('ends an invitation whose reply comes after the dialog closed or the tab changed', async () => {
+    let answer: (value: unknown) => void = () => undefined
+    const late = () => new Promise((resolve) => (answer = resolve))
+    const d = daemon({}, { invite: late })
+    await dialog(d, 'in')
+    await click(tab('Pair with IP'))
+    await click(tab('QR code'))
+    await act(async () => answer({ invitation: 'inv-late-1', way: 'lan', address: ADDRESS, addresses: [], code: CODE, attemptsLeft: 5 }))
+    await flush()
+    expect(d.called('netEngine.invite.cancel')).toContainEqual({ invitation: 'inv-late-1' })
+
+    await click(tab('Pair with IP'))
+    act(() => root.unmount())
+    root = createRoot(host)
+    await act(async () => answer({ invitation: 'inv-late-2', way: 'lan', address: ADDRESS, addresses: [], code: CODE, attemptsLeft: 5 }))
+    await flush()
+    expect(d.called('netEngine.invite.cancel')).toContainEqual({ invitation: 'inv-late-2' })
+  })
+
+  it('lets the owner pick among devices that passed the code, each with its own level', async () => {
+    const d = daemon()
+    const update = await dialog(d, 'in')
+    await click(tab('Pair with IP'))
+    await update({
+      approvals: [
+        approval({ state: 'away' }),
+        approval({ request: 'direct-inv-ip-def', name: 'Desktop', device: '1111222233334444' })
+      ]
+    })
+    expect(text()).toContain('Laptop')
+    expect(text()).toContain('Desktop')
+    expect(text()).toContain('1111 2222 3333 4444')
+    // A level picked for Laptop stays with Laptop.
+    await click(choices().find((row) => row.textContent?.startsWith('Full control')))
+    expect(checked('Full control')).toBe('true')
+    await click(choices().find((row) => row.textContent?.startsWith('Desktop')))
+    expect(text()).toContain('Let Desktop use this computer?')
+    expect(checked('Full control')).toBe('false')
+    expect(checked('Work on threads')).toBe('true')
+    await click(button('Allow'))
+    expect(d.called('netEngine.approve')).toEqual([
+      expect.objectContaining({ request: 'direct-inv-ip-def', yes: true, access: expect.objectContaining({ work: true }) })
+    ])
+  })
+
+  it('offers only the same network and Tailscale under Set up another way… on the Pair with IP tab', async () => {
+    const d = daemon()
+    await dialog(d, 'in')
+    await click(tab('Pair with IP'))
+    await click(wayMenu())
+    await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) => item.textContent?.includes('Set up another way')))
+    expect(text()).toContain('How will it connect?')
+    expect(text()).toContain('Same Wi-Fi')
+    expect(text()).not.toContain('Cloudflare Tunnel')
+  })
+
+  it('follows a join a reopened dialog adopted to its outcome', async () => {
+    const d = daemon({ directJoins: [{ join: 'direct-7', flow: 'f7', address: ADDRESS, step: 'awaiting_approval', shortId: DEVICE }] })
+    const onClose = vi.fn()
+    const update = await dialog(d, 'out', onClose)
+    expect(text()).toContain(`Waiting for Allow on ${ADDRESS}`)
+    await update({ directJoins: [{ join: 'direct-7', flow: 'f7', address: ADDRESS, error: 'declined' }] })
+    expect(text()).toContain('That computer didn’t allow it.')
+
+    act(() => root.unmount())
+    root = createRoot(host)
+    d.state.status = { ...d.state.status, directJoins: [{ join: 'direct-8', flow: 'f8', address: ADDRESS, step: 'reconnecting' }] }
+    const next = await dialog(d, 'out', onClose)
+    await next({ directJoins: [{ join: 'direct-8', flow: 'f8', address: ADDRESS, done: { node: 'n1', name: 'Studio' } }] })
+    expect(onClose).toHaveBeenCalled()
+    expect(d.called('netEngine.join.direct.dismiss')).toContainEqual({ join: 'direct-8' })
+  })
+
+  it('shows Needs update for a computer on an older Mousse, and Devices when a paired one needs it', async () => {
+    const d = daemon()
+    const onClose = vi.fn()
+    const update = await dialog(d, 'out', onClose)
+    await click(tab('Pair with IP'))
+    await type(input('Address'), ADDRESS)
+    await type(input('Code'), CODE)
+    await click(button('Connect'))
+    await update({ directJoins: [{ join: 'direct-1', flow: 'f1', address: ADDRESS, error: 'needs_update' }] })
+    expect(text()).toContain('Needs update')
+    expect(text()).toContain('Update Mousse on that computer to use it from here.')
+    expect(button('Show in Devices')).toBeUndefined()
+    await update({
+      devices: [
+        { node: 'n9', name: 'Studio', needsUpdate: { who: 'there' } } as unknown as NetEngineStatus['devices'][number]
+      ]
+    })
+    await click(button('Show in Devices'))
+    expect(onClose).toHaveBeenCalled()
   })
 })

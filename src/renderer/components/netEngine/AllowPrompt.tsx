@@ -138,20 +138,23 @@ export function AllowPrompt({
   approval,
   busy,
   onAnswer,
-  line
+  line,
+  showDevice = false
 }: {
   approval: Pick<NetEngineApproval, 'name'> & { device?: string }
   busy: boolean
   onAnswer: (yes: boolean, access?: AccessPresetFields) => void
   /** One line under the question (a paired computer: how it connects). */
   line?: string
+  /** Shows the device's short id under the question (Pair with IP, where both computers show it to compare). */
+  showDevice?: boolean
 }) {
   const [fields, setFields] = useState<AccessPresetFields>(defaultLevel)
   const name = approval.name || 'This device'
   return (
     <div className="engine-allow" role="group" aria-label="Pairing request" data-mousse-decision="">
       <p className="engine-allow-title">Let {name} use this computer?</p>
-      {approval.device && (
+      {showDevice && approval.device && (
         <p className="settings-muted engine-allow-device" title="The id the other computer shows">
           Device <span className="engine-device-id">{groupedId(approval.device)}</span>
         </p>
