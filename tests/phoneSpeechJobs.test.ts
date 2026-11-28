@@ -488,4 +488,97 @@ describe('phone speech host loop', () => {
       stop()
     })
   })
+
+  describe('remote speech settings management and service toggle', () => {
+    it('includes speech preferences and service status in options', async () => {
+      const fake = fakeDeps()
+      fake.setPreferences({
+        speed: 1.5,
+        voices: { 'local:kokoro-82m': 'bm_george' },
+        reduceNoise: false,
+        vocabulary: [{ term: 'Mousse', soundsLike: ['moose'] }],
+        serveRemoteSpeech: false
+      })
+      const tts = (await runPhoneSpeechJob(job('options', 'readAloud'), fake.deps, io().io)) as Record<string, unknown>
+      expect(tts).toMatchObject({
+        ok: true,
+        speed: 1.5,
+        voices: { 'local:kokoro-82m': 'bm_george' },
+        serveRemoteSpeech: false
+      })
+      const stt = (await runPhoneSpeechJob(job('options', 'dictation'), fake.deps, io().io)) as Record<string, unknown>
+      expect(stt).toMatchObject({ ok: true, reduceNoise: false, serveRemoteSpeech: false })
+      // A vocabulary can hold 500 terms of 16 spellings: far over one answer's limit, so it stays home.
+      expect(stt).not.toHaveProperty('vocabulary')
+    })
+
+    it('cancels and deletes local models remotely, updating selection when deleted', async () => {
+      const cancelDownload = vi.fn(async () => undefined)
+      const deleteModel = vi.fn(async (_kind, modelId: string): Promise<LocalModelStatus> => {
+        fake.deps.setReadAloudSelection(null as unknown as ReadAloudSelection)
+        return { modelId, state: { status: 'not-downloaded' } }
+      })
+      const fake = fakeDeps({
+        states: { 'kokoro-82m': { status: 'downloaded' } },
+        cancelDownload,
+        deleteModel
+      })
+      fake.deps.setReadAloudSelection({ source: 'local', modelId: 'kokoro-82m', label: 'Kokoro 82M' })
+
+      const cancelled = await runPhoneSpeechJob(
+        job('cancelDownload', 'readAloud', { modelId: 'kokoro-82m' }),
+        fake.deps,
+        io().io
+      )
+      expect(cancelDownload).toHaveBeenCalledWith('readAloud', 'kokoro-82m')
+      expect(cancelled).toMatchObject({ ok: true })
+
+      const deleted = await runPhoneSpeechJob(
+        job('delete', 'readAloud', { modelId: 'kokoro-82m' }),
+        fake.deps,
+        io().io
+      )
+      expect(deleteModel).toHaveBeenCalledWith('readAloud', 'kokoro-82m')
+      expect(deleted).toEqual({ ok: true, state: { status: 'not-downloaded' }, selection: null })
+
+      expect(
+        await runPhoneSpeechJob(job('delete', 'readAloud', { modelId: 'unknown-model' }), fake.deps, io().io)
+      ).toMatchObject({ ok: false, code: 'invalid' })
+    })
+
+    it('updates speed, voice and noise reduction via configure', async () => {
+      const setSpeed = vi.fn((speed: number) => fake.setPreferences({ speed }))
+      const setVoice = vi.fn((selection: ReadAloudSelection, voice: string) =>
+        fake.setPreferences({ voices: { ...fake.deps.preferences().voices, [selection.modelId]: voice } })
+      )
+      const setReduceNoise = vi.fn((reduceNoise: boolean) => fake.setPreferences({ reduceNoise }))
+      const fake = fakeDeps({ setSpeed, setVoice, setReduceNoise })
+
+      const result = await runPhoneSpeechJob(
+        job('configure', 'readAloud', {
+          speed: 1.75,
+          voice: { selection: { source: 'local', modelId: 'kokoro-82m' }, voice: 'bm_george' },
+          reduceNoise: false
+        }),
+        fake.deps,
+        io().io
+      )
+      // Only `ok`: echoing the preferences could exceed the answer limit after the change was saved.
+      expect(result).toEqual({ ok: true })
+      expect(setSpeed).toHaveBeenCalledWith(1.75)
+      expect(setVoice).toHaveBeenCalledWith(expect.objectContaining({ source: 'local', modelId: 'kokoro-82m' }), 'bm_george')
+      expect(setReduceNoise).toHaveBeenCalledWith(false)
+
+      // Refuses unsupported voice for a model.
+      expect(
+        await runPhoneSpeechJob(
+          job('configure', 'readAloud', {
+            voice: { selection: { source: 'local', modelId: 'kokoro-82m' }, voice: 'nonexistent_voice' }
+          }),
+          fake.deps,
+          io().io
+        )
+      ).toMatchObject({ ok: false, code: 'invalid' })
+    })
+  })
 })

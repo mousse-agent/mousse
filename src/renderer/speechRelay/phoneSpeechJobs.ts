@@ -10,6 +10,7 @@ import {
   LOCAL_TTS_MODELS,
   PROVIDER_TTS_MAX_CHARS,
   findLocalTtsModel,
+  providerTtsVoices,
   ttsModelsFromProviders,
   type LocalTtsModelId,
   type ProviderSpeechRequest,
@@ -19,6 +20,7 @@ import {
 import type { LlmProviderOption } from '../../shared/settings'
 import {
   PHONE_SPEECH_AUDIO_PART_BYTES,
+  SPEECH_SPEEDS,
   type PhoneSpeechAudioPart,
   type PhoneSpeechErrorCode,
   type PhoneSpeechKind,
@@ -54,6 +56,10 @@ export interface PhoneSpeechDeps {
   localModels(kind: PhoneSpeechKind): Promise<LocalModelStatus[]>
   download(kind: PhoneSpeechKind, modelId: string): Promise<LocalModelStatus>
   cancelDownload(kind: PhoneSpeechKind, modelId: string): Promise<unknown>
+  deleteModel?(kind: PhoneSpeechKind, modelId: string): Promise<LocalModelStatus>
+  setSpeed?(speed: number): void
+  setVoice?(selection: ReadAloudSelection, voice: string): void
+  setReduceNoise?(reduceNoise: boolean): void
   onLocalStatus(kind: PhoneSpeechKind, listener: (status: LocalModelStatus) => void): () => void
   transcribe(recording: Blob, selection: DictationSelection, onPartial: (text: string) => void, signal: AbortSignal): Promise<string>
   /** Hands over each clip and waits for `onClip` before going on, so a slow phone holds synthesis back. */
@@ -146,12 +152,17 @@ async function options(kind: PhoneSpeechKind, deps: PhoneSpeechDeps): Promise<Ph
     state: states.get(model.id) ?? { status: 'not-downloaded' }
   }))
   const selection = selectionOf(kind, deps)
-  const voice = kind === 'readAloud' && selection ? deps.voiceFor(deps.preferences(), selection as ReadAloudSelection) : undefined
+  const preferences = deps.preferences()
+  const voice = kind === 'readAloud' && selection ? deps.voiceFor(preferences, selection as ReadAloudSelection) : undefined
   return {
     ok: true,
     kind,
     selection: publicSelection(selection),
     ...(voice ? { voice } : {}),
+    ...(kind === 'readAloud'
+      ? { speed: preferences.speed, voices: { ...preferences.voices } }
+      : { reduceNoise: preferences.reduceNoise }),
+    serveRemoteSpeech: preferences.serveRemoteSpeech,
     providers: providerModels(kind, providers),
     local
   }
@@ -232,6 +243,74 @@ async function download(kind: PhoneSpeechKind, modelId: string, deps: PhoneSpeec
     unsubscribe()
     io.signal.removeEventListener('abort', onAbort)
   }
+}
+
+async function cancelDownload(kind: PhoneSpeechKind, modelId: string, deps: PhoneSpeechDeps): Promise<unknown> {
+  const manifest = localManifests(kind).find((model) => model.id === modelId)
+  if (!manifest) return refuse('invalid', 'This computer does not offer that model.')
+  await deps.cancelDownload(kind, modelId)
+  const state = (await localStates(kind, deps)).get(modelId) ?? { status: 'not-downloaded' as const }
+  return { ok: true, state }
+}
+
+async function deleteModel(
+  kind: PhoneSpeechKind,
+  modelId: string,
+  deps: PhoneSpeechDeps,
+  io: PhoneSpeechIo,
+  profileId: string
+): Promise<unknown> {
+  const manifest = localManifests(kind).find((model) => model.id === modelId)
+  if (!manifest) return refuse('invalid', 'This computer does not offer that model.')
+  if (!deps.deleteModel) return refuse('unavailable', 'Deleting models remotely is not supported on this computer.')
+  if (io.signal.aborted || deps.profileId() !== profileId)
+    return refuse('failed', 'This window switched profiles before the model was deleted.')
+  try {
+    const status = await deps.deleteModel(kind, modelId)
+    return { ok: true, state: status.state, selection: publicSelection(selectionOf(kind, deps)) }
+  } catch (error) {
+    return refuse('failed', ipcErrorMessage(error) || 'Could not delete the model.')
+  }
+}
+
+function configure(
+  params: Record<string, unknown>,
+  deps: PhoneSpeechDeps,
+  io: PhoneSpeechIo,
+  profileId: string
+): unknown {
+  if (io.signal.aborted || deps.profileId() !== profileId)
+    return refuse('failed', 'This window switched profiles before the settings were saved.')
+  if (params.speed !== undefined) {
+    if (typeof params.speed !== 'number' || !(SPEECH_SPEEDS as readonly number[]).includes(params.speed))
+      return refuse('invalid', 'Unsupported playback speed.')
+    deps.setSpeed?.(params.speed)
+  }
+  if (params.voice !== undefined) {
+    const entry = params.voice as { selection?: Record<string, unknown>; voice?: unknown }
+    const voice = typeof entry.voice === 'string' ? entry.voice : ''
+    const sel = entry.selection
+    if (!sel || !voice) return refuse('invalid', 'A model and voice are required.')
+    if (sel.source === 'local') {
+      const model = findLocalTtsModel(String(sel.modelId ?? ''))
+      if (!model || !model.voices.some((v) => v.id === voice))
+        return refuse('invalid', 'This computer does not offer that voice for the selected model.')
+      deps.setVoice?.({ source: 'local', modelId: model.id, label: model.label }, voice)
+    } else if (sel.source === 'provider') {
+      const providerId = String(sel.providerId ?? '')
+      const modelId = String(sel.modelId ?? '')
+      if (!providerTtsVoices(providerId, modelId).includes(voice))
+        return refuse('invalid', 'That voice is not offered for the selected provider model.')
+      deps.setVoice?.({ source: 'provider', providerId, modelId, label: modelId }, voice)
+    } else {
+      return refuse('invalid', 'Unknown model source for voice.')
+    }
+  }
+  if (params.reduceNoise !== undefined) {
+    if (typeof params.reduceNoise !== 'boolean') return refuse('invalid', 'Invalid noise reduction value.')
+    deps.setReduceNoise?.(params.reduceNoise)
+  }
+  return { ok: true }
 }
 
 /** Fails when a local model in use is not on disk; the chooser can then offer another. */
@@ -337,6 +416,12 @@ export async function runPhoneSpeechJob(job: SpeechJobInput, deps: PhoneSpeechDe
         return await choose(job.kind, (job.params.selection ?? {}) as Record<string, unknown>, deps, io, profileId)
       case 'download':
         return await download(job.kind, String(job.params.modelId ?? ''), deps, io)
+      case 'cancelDownload':
+        return await cancelDownload(job.kind, String(job.params.modelId ?? ''), deps)
+      case 'delete':
+        return await deleteModel(job.kind, String(job.params.modelId ?? ''), deps, io, profileId)
+      case 'configure':
+        return configure(job.params, deps, io, profileId)
       case 'transcribe':
         return await transcribe(job, deps, io)
       case 'speak':
