@@ -359,3 +359,35 @@ it('keeps delivering a live delta to later sessions when one session refuses it'
   expect(delivered).toEqual(['delta'])
   sessions.clear()
 })
+it('re-arms the hosted relay and wakes waiting peer supervisors when Mousse ID or a transport recovers', async () => {
+  const { net } = service()
+  await net.request('net.init', { name: 'authority', listen: true, port: 0 })
+  const retryIfWaiting = vi.fn()
+  const internal = net as unknown as {
+    supervisors: Map<string, { retryIfWaiting(): void; close(): void }>
+    hostedHost(signal: AbortSignal): { hostedRecovered?: () => void }
+    refreshAddon(id: string): Promise<void>
+    readyTransportIds: Set<string>
+    transport: { options: { onChanged?: () => void }; statuses(): Array<{ id: string; state: string; routes: unknown[] }> }
+  }
+  const stub = { retryIfWaiting, close: vi.fn() }
+  internal.supervisors.set('peer-1', stub)
+  const refreshSpy = vi.spyOn(internal, 'refreshAddon').mockResolvedValue(undefined)
+  try {
+    internal.hostedHost(new AbortController().signal).hostedRecovered?.()
+    expect(refreshSpy).toHaveBeenCalledWith('plus-relay')
+    expect(retryIfWaiting).toHaveBeenCalledTimes(1)
+
+    // Steady-state transport status update while already ready does not spuriously wake supervisors.
+    internal.transport.options.onChanged?.()
+    expect(retryIfWaiting).toHaveBeenCalledTimes(1)
+
+    // Transitioning from no ready routes back to ready wakes waiting supervisors immediately.
+    internal.readyTransportIds.clear()
+    internal.transport.options.onChanged?.()
+    expect(retryIfWaiting).toHaveBeenCalledTimes(2)
+  } finally {
+    internal.supervisors.delete('peer-1')
+    refreshSpy.mockRestore()
+  }
+})
