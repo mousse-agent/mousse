@@ -393,6 +393,8 @@ export class EngineHelper {
   private readonly trying = new Map<number, Promise<boolean>>()
   /** Connections up for an identity with no pairing here yet, by the helper's number. */
   private readonly unclaimed = new Map<number, Record<string, unknown>>()
+  /** Live outbound connections whose app-level attach failed while the helper still holds them up. */
+  private readonly attachRetries = new Map<number, { timer: ReturnType<typeof setTimeout>; failures: number }>()
   private readonly pausedListeners: Array<(reason: string | undefined) => void> = []
   /** Why networking is paused (a removal not saved yet), while it is. */
   paused?: string
@@ -419,6 +421,8 @@ export class EngineHelper {
       this.unclaimed.clear()
       this.ups.clear()
       this.trying.clear()
+      for (const entry of this.attachRetries.values()) clearTimeout(entry.timer)
+      this.attachRetries.clear()
     })
   }
 
@@ -525,10 +529,12 @@ export class EngineHelper {
     event: Record<string, unknown>,
     direction: 'inbound' | 'outbound',
     grant?: string,
-    settled?: (through: boolean) => void
+    settled?: (through: boolean) => void,
+    retryFailures = 0
   ): HelperConnection | undefined {
     const peer = this.options.peers.byIdentity(String(event.identity))
     if (!peer) return undefined
+    if (direction === 'outbound') this.clearAttachRetry(conn)
     this.reverse.get(conn)?.resetStreams('cancelled')
     const connection = new HelperConnection(
       this.channel,
@@ -544,10 +550,15 @@ export class EngineHelper {
     )
     this.reverse.set(conn, connection)
     void this.options.attach(connection).then(
-      () => settled?.(true),
+      () => {
+        if (direction === 'outbound') this.clearAttachRetry(conn)
+        settled?.(true)
+      },
       () => {
         connection.close('refused')
         settled?.(false)
+        if (direction === 'outbound' && !settled)
+          this.scheduleAttachRetry(conn, String(event.identity), true, retryFailures)
       }
     )
     return connection
@@ -597,6 +608,9 @@ export class EngineHelper {
    * on that computer's own connections end, and none is attached again (`peers.byIdentity(...).uses` is false).
    */
   dropCallBack(identity: string): void {
+    for (const [conn, event] of this.ups) {
+      if (event.identity === identity && event.dir === 'in') this.clearAttachRetry(conn)
+    }
     for (const [conn, connection] of [...this.reverse]) {
       if (connection.direction !== 'outbound' || this.ups.get(conn)?.identity !== identity) continue
       this.reverse.delete(conn)
@@ -653,9 +667,69 @@ export class EngineHelper {
     for (const listener of this.pausedListeners) listener(reason)
   }
 
-  private up(event: Record<string, unknown>): void {
+  private clearAttachRetry(conn: number): void {
+    const entry = this.attachRetries.get(conn)
+    if (!entry) return
+    clearTimeout(entry.timer)
+    this.attachRetries.delete(conn)
+  }
+
+  private hasOpenOutbound(identity: string, exclude?: HelperConnection): boolean {
+    for (const connection of [...this.connections.values(), ...this.reverse.values()])
+      if (
+        connection !== exclude &&
+        connection.direction === 'outbound' &&
+        connection.endpoint === identity &&
+        connection.isOpen()
+      )
+        return true
+    return false
+  }
+
+  private scheduleAttachRetry(
+    conn: number,
+    identity: string,
+    reversed: boolean,
+    priorFailures = 0
+  ): void {
+    if (!this.channel.isOpen() || !this.ups.has(conn) || this.attachRetries.has(conn)) return
+    const peer = this.options.peers.byIdentity(identity)
+    if (!peer || peer.uses === false) return
+    if (this.hasOpenOutbound(identity)) return
+    const failures = priorFailures + 1
+    const delayMs = Math.min(30_000, 1_000 * 2 ** Math.min(failures - 1, 5))
+    const timer = setTimeout(() => {
+      this.attachRetries.delete(conn)
+      if (!this.channel.isOpen() || !this.ups.has(conn)) return
+      const event = this.ups.get(conn)
+      if (!event || event.identity !== identity) return
+      const current = this.options.peers.byIdentity(identity)
+      if (!current || current.uses === false) return
+      if (this.hasOpenOutbound(identity)) return
+      if (reversed) {
+        if (
+          event.dir === 'in' &&
+          event.both === true &&
+          this.connections.get(conn)?.isOpen() &&
+          !this.reverse.get(conn)?.isOpen()
+        )
+          this.attachReverse(conn, event, 'outbound', undefined, undefined, failures)
+      } else if (event.dir === 'out' && !this.unclaimed.has(conn)) {
+        const existing = this.connections.get(conn)
+        if (existing?.isOpen()) return
+        existing?.resetStreams('cancelled')
+        this.connections.delete(conn)
+        this.up(event, failures)
+      }
+    }, delayMs)
+    timer.unref?.()
+    this.attachRetries.set(conn, { timer, failures })
+  }
+
+  private up(event: Record<string, unknown>, retryFailures = 0): void {
     const conn = event.conn as number,
       identity = event.identity as string
+    this.clearAttachRetry(conn)
     const peer = this.options.peers.byIdentity(identity)
     if (!peer) {
       this.unclaimed.set(conn, event)
@@ -686,7 +760,14 @@ export class EngineHelper {
       readRoute(event.route)
     )
     this.connections.set(conn, connection)
-    void this.options.attach(connection).catch(() => connection.close('refused'))
+    void this.options.attach(connection).then(
+      () => this.clearAttachRetry(conn),
+      () => {
+        connection.close('refused')
+        if (direction === 'outbound')
+          this.scheduleAttachRetry(conn, identity, false, retryFailures)
+      }
+    )
   }
 
   private event(event: Record<string, unknown>): void {
@@ -703,6 +784,7 @@ export class EngineHelper {
     }
     if (event.ev === 'conn.down') {
       if (typeof event.conn !== 'number') return
+      this.clearAttachRetry(event.conn)
       this.unclaimed.delete(event.conn)
       this.ups.delete(event.conn)
       this.trying.delete(event.conn)
