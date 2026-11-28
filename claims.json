@@ -2,20 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "applets-in-page-webview",
-      "session": "Avarnics-Mac-mini.local-3ff47c",
-      "machine": "Avarnics-Mac-mini.local",
-      "branch": "applets-in-page-webview",
-      "paths": [
-        "src/main/applets",
-        "src/renderer/components/applets",
-        "src/shared/appletDocument.ts",
-        "src/shared/appletRuntime.ts"
-      ],
-      "claimedAt": "2026-11-27T15:32:25.878Z",
-      "expiresAt": "2026-11-27T17:32:25.878Z"
-    },
-    {
       "task": "archive-blockers",
       "session": "Animatrix-b2ac79",
       "machine": "Animatrix",
@@ -46,60 +32,6 @@
       ],
       "claimedAt": "2026-11-28T10:39:50.830Z",
       "expiresAt": "2026-11-28T12:39:50.830Z"
-    },
-    {
-      "task": "bot-skills-and-browser-handoff",
-      "session": "Animatrix-17eea9",
-      "machine": "Animatrix",
-      "branch": "bot-skills-and-browser-handoff",
-      "paths": [
-        "src/mms/harness/vendors/codex/childPolicy.ts",
-        "src/mms/bots/instructions.ts",
-        "src/mms/run/mcp/appTools/bots.ts",
-        "src/shared/bots/personal/catalogue.ts"
-      ],
-      "claimedAt": "2026-11-27T10:28:22.685Z",
-      "expiresAt": "2026-11-27T12:28:22.685Z"
-    },
-    {
-      "task": "chain-record-budget-hold",
-      "session": "LAPTOP-HIEROJK7-e2c361",
-      "machine": "LAPTOP-HIEROJK7",
-      "branch": "chain-record-budget-hold",
-      "paths": [
-        "src/mms/run/AgentChains.ts",
-        "src/mms/run/agentHops.ts",
-        "src/mms/run/db/migrations.ts",
-        "src/mms/orchestrator/OrchestratorService.ts"
-      ],
-      "claimedAt": "2026-11-27T11:37:40.166Z",
-      "expiresAt": "2026-11-27T13:37:40.166Z"
-    },
-    {
-      "task": "codex-loaded-threads-never-wait",
-      "session": "Animatrix-33f3d9",
-      "machine": "Animatrix",
-      "branch": "codex-loaded-threads-never-wait",
-      "paths": [
-        "src/mms/harness/vendors/codex/CodexProviderService.ts",
-        "tests/codexProvider.test.ts"
-      ],
-      "claimedAt": "2026-11-27T10:11:45.533Z",
-      "expiresAt": "2026-11-27T12:11:45.533Z"
-    },
-    {
-      "task": "issue-2004-thread-starter-sync",
-      "session": "LAPTOP-HIEROJK7-ae6a89",
-      "machine": "LAPTOP-HIEROJK7",
-      "branch": "issue-2004-thread-starter-sync",
-      "paths": [
-        "src/mms/bridge/remote/MmsListsSource.ts",
-        "src/mms/bridge/routed/listRows.ts",
-        "src/mms/bridge/routed/mergedLists.ts",
-        "src/renderer/components/sideCard/lineageLogic.ts"
-      ],
-      "claimedAt": "2026-11-27T10:40:03.362Z",
-      "expiresAt": "2026-11-27T12:40:03.362Z"
     },
     {
       "task": "issue-2030-remote-bot-browser",
@@ -192,6 +124,18 @@
       ],
       "claimedAt": "2026-11-28T05:56:18.988Z",
       "expiresAt": "2026-11-28T07:56:18.988Z"
+    },
+    {
+      "task": "pair-ip-tabs",
+      "session": "Animatrix-6bf163",
+      "machine": "Animatrix",
+      "branch": "pair-ip-tabs",
+      "paths": [
+        "src/mms/netEngine/pairing.ts",
+        "src/renderer/components/netEngine"
+      ],
+      "claimedAt": "2026-11-28T17:43:20.144Z",
+      "expiresAt": "2026-11-28T19:43:20.144Z"
     },
     {
       "task": "reach-back-to-starting-device",
@@ -300,34 +244,6 @@
       "expiresAt": "2026-11-27T19:00:51.284Z"
     },
     {
-      "task": "s7d1-thread-tool-renames",
-      "session": "LAPTOP-HIEROJK7-003c84",
-      "machine": "LAPTOP-HIEROJK7",
-      "branch": "s7d1-thread-tool-renames",
-      "paths": [
-        "src/mms/run/mcp/appTools/thread.ts",
-        "src/shared/toolAliases.ts",
-        "src/mms/orchestrator/OrchestratorService.ts"
-      ],
-      "claimedAt": "2026-11-27T12:41:15.842Z",
-      "expiresAt": "2026-11-27T14:41:15.842Z"
-    },
-    {
-      "task": "s7d2-thread-create-kind",
-      "session": "LAPTOP-HIEROJK7-244277",
-      "machine": "LAPTOP-HIEROJK7",
-      "branch": "s7d2-thread-create-kind",
-      "paths": [
-        "src/mms/run/mcp/appTools/threadCreate.ts",
-        "src/shared/toolAliases.ts",
-        "src/mms/run/mcp/appTools/delegation.ts",
-        "src/mms/run/mcp/appTools/thread.ts",
-        "src/mms/run/mcp/appTools/registry.ts"
-      ],
-      "claimedAt": "2026-11-27T14:09:15.201Z",
-      "expiresAt": "2026-11-27T16:09:15.201Z"
-    },
-    {
       "task": "s7d4a-bot-thread-tools",
       "session": "LAPTOP-HIEROJK7-904fec",
       "machine": "LAPTOP-HIEROJK7",
@@ -369,47 +285,6 @@
       ],
       "claimedAt": "2026-11-28T09:29:46.493Z",
       "expiresAt": "2026-11-28T11:29:46.493Z"
-    },
-    {
-      "task": "t3/queue-tool-api-unification",
-      "session": "LAPTOP-HIEROJK7-3ef729",
-      "machine": "LAPTOP-HIEROJK7",
-      "branch": "t3/queue-tool-api-unification",
-      "paths": [
-        "src/shared/toolAliases.ts",
-        "src/mms/run/mcp/appTools/thread.ts",
-        "src/mms/agentDefinitions/definitionGate.ts"
-      ],
-      "claimedAt": "2026-11-27T11:50:47.108Z",
-      "expiresAt": "2026-11-27T13:50:47.108Z"
-    },
-    {
-      "task": "t3/remote-subagent-nesting",
-      "session": "LAPTOP-HIEROJK7-51885a",
-      "machine": "LAPTOP-HIEROJK7",
-      "branch": "t3/remote-subagent-nesting",
-      "paths": [
-        "src/shared/threadLineage.ts",
-        "src/main/notifications/threadNotificationTarget.ts",
-        "src/renderer/components/ThreadStartedByBar.tsx",
-        "src/renderer/lib/threadPath.ts"
-      ],
-      "claimedAt": "2026-11-27T10:40:41.104Z",
-      "expiresAt": "2026-11-27T12:40:41.104Z"
-    },
-    {
-      "task": "t3/s3b-chain-hold-card",
-      "session": "LAPTOP-HIEROJK7-dee0b2",
-      "machine": "LAPTOP-HIEROJK7",
-      "branch": "t3/s3b-chain-hold-card",
-      "paths": [
-        "src/mms/run/AgentChains.ts",
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "src/renderer/chat/components/ChainHoldNotice.tsx",
-        "src/shared/bridge/routed.ts"
-      ],
-      "claimedAt": "2026-11-27T13:50:13.257Z",
-      "expiresAt": "2026-11-27T15:50:13.257Z"
     },
     {
       "task": "t3/s3c-bot-chain-holds",
