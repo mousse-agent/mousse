@@ -20,6 +20,7 @@ import {
   transcribeOnRemoteComputer
 } from '../../src/renderer/speech/remoteSpeechClient'
 import { bytesToBase64 } from '../../src/renderer/speechRelay/audioEncoding'
+import { profilePreferenceKey } from '../../src/renderer/lib/profilePreferences'
 
 function device(overrides: Partial<Device> & { node: Device['node']; name: string }): Device {
   return {
@@ -548,6 +549,15 @@ describe('Multi-computer Speech Settings and remote TTS/STT routing', () => {
     })
     expect(container.querySelector('[role="tablist"]')).toBeNull()
     expect(container.textContent).toContain('Serve speech to other devices')
+  })
+
+  it("takes another window's saved speech preferences at once", () => {
+    useSpeechPreferences.getState().setServeRemoteSpeech(true)
+    const key = profilePreferenceKey('default', 'speech')
+    // Another window turns the service off: only storage changes there, and this window hears it.
+    localStorage.setItem(key, JSON.stringify({ ...DEFAULT_SPEECH_PREFERENCES, serveRemoteSpeech: false }))
+    window.dispatchEvent(new StorageEvent('storage', { key }))
+    expect(useSpeechPreferences.getState().preferences.serveRemoteSpeech).toBe(false)
   })
 
   it('reassembles out-of-order audio parts and splits oversized text cleanly', () => {

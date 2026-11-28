@@ -138,6 +138,18 @@ export const useSpeechPreferences = create<SpeechPreferencesState>((set, get) =>
   }
 })
 
+// Every window keeps its own copy: take another window's save at once, so turning off the speech
+// service (or any other change) holds in a window that serves speech jobs too.
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    const { profileId } = useSpeechPreferences.getState()
+    if (!profileId || event.key !== profilePreferenceKey(profileId, PREFERENCE_NAME)) return
+    const preferences = load(profileId)
+    useSpeechPreferences.setState({ preferences })
+    setLocalDictationVocabulary(preferences.vocabulary)
+  })
+}
+
 /** The current profile's preferences, loaded on first use. */
 export function currentSpeechPreferences(): SpeechPreferences {
   const store = useSpeechPreferences.getState()
