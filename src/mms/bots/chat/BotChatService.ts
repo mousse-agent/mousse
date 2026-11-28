@@ -1250,4 +1250,34 @@ export class BotChatService {
   memoryExport(botId: string, dir: string): Promise<{ files: string[] }> {
     return this.memoryFor(botId).export(botId, dir)
   }
+
+  /** Prepares a bot on this computer for transfer to another computer (quiesce, lock, snapshot). */
+  transferPrepare(botId: string, transferId: string) {
+    return this.engine.transfer.prepare(botId, transferId)
+  }
+
+  /** Reads a bounded chunk of a prepared transfer bundle or file. */
+  transferRead(botId: string, transferId: string, kind: 'bundle' | 'file', path?: string, offset = 0) {
+    return this.engine.transfer.read(botId, transferId, kind, path, offset)
+  }
+
+  /** Finalizes a prepared transfer on this computer (`commit` retires the source bot; `abort` rolls back). */
+  transferFinalize(botId: string, transferId: string, action: 'commit' | 'abort') {
+    return this.engine.transfer.finalize(botId, transferId, action)
+  }
+
+  /** Stages a chunk of an incoming transferred bot bundle or file. */
+  transferImportStage(transferId: string, input: { kind: 'bundle' | 'file'; path?: string; size: number; offset: number; dataB64: string }) {
+    return this.engine.transfer.importStage(transferId, input)
+  }
+
+  /** Verifies and atomically commits a staged bot transfer onto this computer. */
+  transferImportCommit(transferId: string, input: { bundleSize: number; bundleSha256: string; fileCount: number; access?: BotDeviceAccess; callerLimit?: PermissionMode }) {
+    return this.engine.transfer.importCommit(transferId, input)
+  }
+
+  /** Cleans up a staged incoming bot transfer after cancellation or failure. */
+  transferImportAbort(transferId: string) {
+    return this.engine.transfer.importAbort(transferId)
+  }
 }

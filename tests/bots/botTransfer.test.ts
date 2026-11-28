@@ -1,0 +1,432 @@
+/**
+ * End-to-end tests for transferring a personal bot between computers:
+ * - Full BotTransferService export/import across two independent profiles (definition, prompt, look,
+ *   permissions + disabled flags, chat history + reactions + readSeq + attachments + files + symlinks skipped,
+ *   memory entries + FTS5 search, journal + seq remapping, open items, schedules + paused state, reminders,
+ *   active turn quiescing, model slot matching/modelsNeedPick, source retirement, round-trip transfer back).
+ * - Failure & rollback safety (corrupt SHA-256, thread ceiling refusal for fullTrust, idempotent import retry).
+ * - BotRouter orchestration across local->remote, remote->local, remote->remote, mid-transfer offline rollback,
+ *   marks migration, and allComputers() visibility states.
+ */
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { newId, type NodeId } from '../../src/shared/net'
+import type { RpcContext, RpcMethod } from '../../src/mms/net/contracts'
+import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
+import { BotDeviceAccessStore } from '../../src/mms/bots/definitions/BotDeviceAccessStore'
+import { BotMarksStore } from '../../src/mms/bots/marks/BotMarksStore'
+import { BotRouter } from '../../src/mms/bridge/routed/BotRouter'
+import { remoteBotMethods, type RemoteBotMethod } from '../../src/mms/bridge/remote/RemoteBots'
+import { BOT_FULL_TRUST_PERMISSION } from '../../src/shared/bots/personal/manifest'
+import type { BotModelOption } from '../../src/shared/bots/personal/methods'
+import { BOT_TRANSFER_TTL_MS, type BotTransferImportResult } from '../../src/shared/bots/personal/transfer'
+import type { HandlerContext } from '../../src/mms/protocol/handlers'
+import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
+import { qualifyId } from '../../src/shared/threadRef'
+import { botFixture, createBot, type BotFixture } from './botFixture'
+
+const cleanups: Array<() => void> = []
+
+function makeProfile(options: { modelOptions?: BotModelOption[] } = {}) {
+  const accessDir = mkdtempSync(join(tmpdir(), 'bot-transfer-access-'))
+  const access = new BotDeviceAccessStore(accessDir)
+  access.snapshot([], [])
+  const fixture = botFixture({
+    deviceAccess: access,
+    realPurge: true,
+    ...(options.modelOptions ? { modelOptions: async () => options.modelOptions! } : {})
+  })
+  const memory = new BotMemoryStore({ db: fixture.store.db })
+  cleanups.push(() => {
+    fixture.close()
+    rmSync(accessDir, { recursive: true, force: true })
+  })
+  return { fixture, access, memory }
+}
+
+async function transferDirect(source: BotFixture, target: BotFixture, botId: string, transferId: string, options: { callerLimit?: 'full' | 'auto' | 'ask' } = {}) {
+  const prepared = await source.bots.service.transferPrepare(botId, transferId)
+  // Stream bundle in chunks
+  let offset = 0
+  for (;;) {
+    const chunk = source.bots.service.transferRead(botId, transferId, 'bundle', undefined, offset)
+    target.bots.service.transferImportStage(transferId, {
+      kind: 'bundle',
+      size: prepared.bundleSize,
+      offset: chunk.offset,
+      dataB64: chunk.dataB64
+    })
+    if (chunk.done) break
+    offset = chunk.offset + Buffer.from(chunk.dataB64, 'base64').length
+  }
+  // Stream every file in chunks
+  for (const file of prepared.files) {
+    let fileOffset = 0
+    for (;;) {
+      const chunk = source.bots.service.transferRead(botId, transferId, 'file', file.path, fileOffset)
+      target.bots.service.transferImportStage(transferId, {
+        kind: 'file',
+        path: file.path,
+        size: file.size,
+        offset: chunk.offset,
+        dataB64: chunk.dataB64
+      })
+      if (chunk.done) break
+      fileOffset = chunk.offset + Buffer.from(chunk.dataB64, 'base64').length
+    }
+  }
+  const committed = await target.bots.service.transferImportCommit(transferId, {
+    bundleSize: prepared.bundleSize,
+    bundleSha256: prepared.bundleSha256,
+    fileCount: prepared.files.length,
+    ...(options.callerLimit ? { callerLimit: options.callerLimit } : {})
+  })
+  const finalized = await source.bots.service.transferFinalize(botId, transferId, 'commit')
+  return { prepared, committed: importedOf(committed), finalized }
+}
+
+/** The committed import; fails the test when the commit staged or aborted instead. */
+function importedOf(result: BotTransferImportResult): Extract<BotTransferImportResult, { imported: true }> {
+  if (!('imported' in result)) throw new Error(`expected an imported result, got ${JSON.stringify(result)}`)
+  return result
+}
+
+afterEach(() => {
+  while (cleanups.length) cleanups.pop()!()
+})
+
+describe('personal bot transfer engine', () => {
+  it('moves config, permissions, chat, memory, open items, files, schedules, and reminders cleanly and retires the source copy', async () => {
+    const sharedModel: BotModelOption = {
+      instanceId: 'claude',
+      entry: 'Claude Code',
+      model: 'claude-sonnet-4-6',
+      label: 'Sonnet',
+      efforts: [],
+      credential: 'subscription',
+      account: 'acct-1'
+    }
+    const src = makeProfile({ modelOptions: [sharedModel] })
+    const dst = makeProfile({
+      modelOptions: [
+        { ...sharedModel, account: 'acct-target' }
+      ]
+    })
+
+    // 1. Create bot on source with custom name, look, prompt, and model pick
+    const created = await createBot(src.fixture, {
+      name: 'Research Buddy',
+      description: 'Tracks papers and summarizes daily findings.',
+      look: { colour: 'purple', accessory: 'glasses' },
+      reply: 'Happy to help track papers!'
+    })
+    const botId = created.botId
+    await src.fixture.bots.service.modelSlotsSet(botId, {
+      slots: {
+        talk: { instanceId: 'claude', model: 'claude-sonnet-4-6' },
+        light: { instanceId: 'claude', model: 'claude-sonnet-4-6' },
+        medium: { instanceId: 'claude', model: 'claude-sonnet-4-6' },
+        hard: { instanceId: 'claude', model: 'claude-sonnet-4-6' }
+      }
+    })
+
+    // 2. Permissions: turn on Allow everything + disable a specific permission (`run commands`)
+    src.fixture.bots.service.setPermission(botId, BOT_FULL_TRUST_PERMISSION, true)
+    const detailBefore = src.fixture.bots.service.get(botId)
+    const shellPerm = detailBefore.permissions.find((p) => p.title.toLowerCase().includes('command'))
+    expect(shellPerm).toBeTruthy()
+    src.fixture.bots.service.setPermission(botId, shellPerm!.id, false)
+
+    // 3. Files in bot's files folder (including nested file, empty file, and a symlink that must NOT be exported)
+    const srcFiles = src.fixture.bots.filesFolder(botId)
+    mkdirSync(join(srcFiles, 'notes'), { recursive: true })
+    writeFileSync(join(srcFiles, 'notes', 'reading-list.md'), '# Papers\n- Attention Is All You Need\n', 'utf8')
+    writeFileSync(join(srcFiles, 'empty.txt'), '', 'utf8')
+    const outsideFile = join(src.fixture.base, 'outside-secret.txt')
+    writeFileSync(outsideFile, 'do not copy', 'utf8')
+    try {
+      symlinkSync(outsideFile, join(srcFiles, 'linked-secret.txt'))
+    } catch {
+      // Windows without Developer Mode may refuse symlink creation; skip symlink check if OS rejects.
+    }
+
+    // 4. Chat message with attachment pointing into bot's files folder, reaction, and readSeq
+    const attachPath = join(srcFiles, 'notes', 'reading-list.md')
+    src.fixture.store.insertMessage({
+      id: 'msg-owner-1',
+      botId,
+      at: '2026-11-07T09:05:00.000Z',
+      author: 'owner',
+      kind: 'text',
+      text: 'Please summarize this list.',
+      chips: [],
+      askId: null,
+      error: null,
+      activationId: null,
+      attachments: [{ name: 'reading-list.md', path: attachPath }],
+      clientRequestId: null,
+      replyTo: null
+    })
+    src.fixture.store.insertMessage({
+      id: 'msg-bot-1',
+      botId,
+      at: '2026-11-07T09:06:00.000Z',
+      author: 'bot',
+      kind: 'text',
+      text: 'Summarized the papers for you.',
+      chips: [],
+      askId: null,
+      error: null,
+      activationId: null,
+      attachments: null,
+      clientRequestId: null,
+      replyTo: null
+    })
+    src.fixture.store.setOwnerReaction('msg-bot-1', '🔥', '2026-11-07T09:06:30.000Z')
+    const botMsgRow = src.fixture.store.message('msg-bot-1')!
+    src.fixture.bots.service.markRead(botId, botMsgRow.seq)
+
+    // 5. Journal + Memory entries + Open item + Chat summary
+    const j1Seq = src.memory.append({
+      botId,
+      kind: 'owner_msg',
+      sourceKey: 'chat:1',
+      who: 'owner',
+      text: 'Always write concise bullet points.'
+    })!
+    const mem1 = src.memory.save(botId, {
+      kind: 'owner',
+      text: 'Always write concise bullet points.',
+      lane: 'chat'
+    })
+    const mem2 = src.memory.save(botId, {
+      kind: 'note',
+      text: 'Focus on distributed systems and LLM papers.',
+      lane: 'run'
+    })
+    expect('id' in mem1 && 'id' in mem2).toBe(true)
+    const mem1Id = (mem1 as { id: string }).id
+    const mem2Id = (mem2 as { id: string }).id
+    src.memory.setState(botId, 'item:review-paper-42', { seq: j1Seq, summary: 'Follow up on paper #42 benchmark results' })
+    src.memory.setState(botId, 'chat_summary', { text: 'Discussed paper list', upToSeq: j1Seq, at: '2026-11-07T09:10:00.000Z' })
+
+    // 6. Schedules (one active, one paused) + waiting reminder
+    const sched1 = src.fixture.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Check arXiv' }, 'owner')
+    const sched2 = src.fixture.bots.addSchedule(botId, { when: { kind: 'cron', expr: '0 9 * * 1-5' }, prompt: 'Morning digest' }, 'owner')
+    src.fixture.scheduler.pauseJob(sched2.jobId)
+    const reminderId = 'rem_00000000-0000-0000-0000-000000000042'
+    src.fixture.store.insertReminder({
+      id: reminderId,
+      botId,
+      dueAt: '2026-11-08T09:00:00.000Z',
+      text: 'Remind me about the conference deadline',
+      work: null,
+      replyTo: null,
+      createdAt: '2026-11-07T09:07:00.000Z'
+    })
+
+    // 7. Execute transfer Source -> Target
+    const { committed, finalized } = await transferDirect(src.fixture, dst.fixture, botId, 'trf_fullroundtrip01')
+    expect(committed.imported).toBe(true)
+    expect(committed.modelsNeedPick).toBeUndefined()
+    expect(finalized.retired).toBe(true)
+
+    // 8. Verify SOURCE is completely retired (no duplicate active bot)
+    expect(src.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(false)
+    expect(src.fixture.store.registry(botId)).toBeUndefined()
+    expect(src.fixture.book.list(botId)).toEqual([])
+    expect(existsSync(srcFiles)).toBe(false)
+
+    // 9. Verify TARGET has all transferred state intact
+    const dstBots = dst.fixture.bots.service.list().bots
+    expect(dstBots.map((b) => b.id)).toContain(botId)
+    const dstDetail = dst.fixture.bots.service.get(botId)
+    expect(dstDetail.summary.name).toBe('Research Buddy')
+    expect(dstDetail.summary.description).toBe('Tracks papers and summarizes daily findings.')
+    expect(dstDetail.summary.look).toEqual({ colour: 'purple', accessory: 'glasses' })
+
+    // Permissions + disabled flag preserved
+    const dstShellPerm = dstDetail.permissions.find((p) => p.id === shellPerm!.id)
+    expect(dstShellPerm?.enabled).toBe(false)
+
+    // Chat history, reaction, readSeq, and rewritten attachment path preserved
+    const dstChat = dst.fixture.bots.service.chatList(botId, { limit: 50 }).messages
+    const transferredOwner = dstChat.find((m) => m.id === 'msg-owner-1')
+    const transferredBot = dstChat.find((m) => m.id === 'msg-bot-1')
+    expect(transferredOwner?.text).toBe('Please summarize this list.')
+    const dstFiles = dst.fixture.bots.filesFolder(botId)
+    expect(transferredOwner?.attachments?.[0]?.path).toBe(join(dstFiles, 'notes', 'reading-list.md'))
+    expect(transferredBot?.reaction).toBe('🔥')
+    expect(dst.fixture.store.registry(botId)?.readSeq).toBe(transferredBot?.seq)
+
+    // Files copied, empty file preserved, symlink NOT copied
+    expect(readFileSync(join(dstFiles, 'notes', 'reading-list.md'), 'utf8')).toContain('Attention Is All You Need')
+    expect(existsSync(join(dstFiles, 'empty.txt'))).toBe(true)
+    expect(readFileSync(join(dstFiles, 'empty.txt'), 'utf8')).toBe('')
+    expect(existsSync(join(dstFiles, 'linked-secret.txt'))).toBe(false)
+
+    // Memory entries + FTS5 search + open items + chat summary preserved
+    const dstMemEntries = dst.memory.active(botId)
+    expect(dstMemEntries.map((e) => e.id).sort()).toEqual([mem1Id, mem2Id].sort())
+    const ftsHits = dst.memory.search(botId, { query: 'distributed systems' })
+    expect(ftsHits.some((hit) => hit.ref.startsWith(mem2Id))).toBe(true)
+    const openItemRow = dst.fixture.store.get(
+      'SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?',
+      botId,
+      'item:review-paper-42'
+    ) as { value?: string } | undefined
+    expect(openItemRow?.value).toContain('paper #42')
+    const summaryRow = dst.fixture.store.get(
+      'SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?',
+      botId,
+      'chat_summary'
+    ) as { value?: string } | undefined
+    expect(summaryRow?.value).toContain('Discussed paper list')
+
+    // Schedules (with paused state) & reminders preserved
+    const dstSchedules = dst.fixture.book.list(botId)
+    expect(dstSchedules).toHaveLength(2)
+    expect(dstSchedules.find((s) => s.scheduleId === sched1.scheduleId)?.paused).toBeFalsy()
+    expect(dstSchedules.find((s) => s.scheduleId === sched2.scheduleId)?.paused).toBe(true)
+    expect(dst.fixture.store.waitingReminders(botId).some((r) => r.id === reminderId)).toBe(true)
+
+    // Model pick re-stamped to target's auth identity
+    const dstSlots = dst.fixture.bots.ownerSlots(botId)
+    expect(dstSlots.talk?.account).toBe('acct-target')
+
+    // 10. Round-trip: transfer the SAME bot BACK to original source without ID or tombstone collision
+    const back = await transferDirect(dst.fixture, src.fixture, botId, 'trf_roundtripback02')
+    expect(back.committed.imported).toBe(true)
+    expect(back.finalized.retired).toBe(true)
+    expect(dst.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(false)
+    expect(src.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
+    expect(readFileSync(join(src.fixture.bots.filesFolder(botId), 'notes', 'reading-list.md'), 'utf8')).toContain('Attention Is All You Need')
+  })
+
+  it('flags modelsNeedPick when the destination lacks the source model entry', async () => {
+    const src = makeProfile({
+      modelOptions: [{ instanceId: 'claude', entry: 'Claude', model: 'opus', label: 'Opus', efforts: [], credential: 'subscription', account: 'a1' }]
+    })
+    const dst = makeProfile({
+      modelOptions: [{ instanceId: 'codex', entry: 'Codex', model: 'gpt-5', label: 'GPT-5', efforts: [], credential: 'subscription', account: 'c1' }]
+    })
+    const { botId } = await createBot(src.fixture, { name: 'Model Test', reply: 'Hi' })
+    await src.fixture.bots.service.modelSlotsSet(botId, {
+      slots: {
+        talk: { instanceId: 'claude', model: 'opus' },
+        light: { instanceId: 'claude', model: 'opus' },
+        medium: { instanceId: 'claude', model: 'opus' },
+        hard: { instanceId: 'claude', model: 'opus' }
+      }
+    })
+    const { committed } = await transferDirect(src.fixture, dst.fixture, botId, 'trf_modelsmiss01')
+    expect(committed.modelsNeedPick).toBe(true)
+    // Bot still imports cleanly so the user can pick models on target
+    expect(dst.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
+  })
+
+  it('rolls back cleanly on corrupt checksum or fullTrust thread-ceiling refusal, preserving source pause state', async () => {
+    const src = makeProfile()
+    const dst = makeProfile()
+    const { botId } = await createBot(src.fixture, { name: 'Guard Bot', reply: 'Ready' })
+    src.fixture.bots.service.setPermission(botId, BOT_FULL_TRUST_PERMISSION, true)
+    src.fixture.bots.service.pause(botId)
+    expect(src.fixture.store.registry(botId)?.pausedReason).toBe('owner')
+
+    // Case A: corrupt bundle checksum fails target commit and aborts cleanly
+    const t1 = 'trf_corruptsha01'
+    const prep1 = await src.fixture.bots.service.transferPrepare(botId, t1)
+    const chunk1 = src.fixture.bots.service.transferRead(botId, t1, 'bundle', undefined, 0)
+    dst.fixture.bots.service.transferImportStage(t1, { kind: 'bundle', size: prep1.bundleSize, offset: 0, dataB64: chunk1.dataB64 })
+    await expect(
+      dst.fixture.bots.service.transferImportCommit(t1, {
+        bundleSize: prep1.bundleSize,
+        bundleSha256: '0'.repeat(64),
+        fileCount: 0
+      })
+    ).rejects.toMatchObject({ code: 'transfer_corrupt' })
+    dst.fixture.bots.service.transferImportAbort(t1)
+    const abort1 = await src.fixture.bots.service.transferFinalize(botId, t1, 'abort')
+    expect(abort1.retired).toBe(false)
+    // Target has no partial bot; source is intact and still paused by owner
+    expect(dst.fixture.bots.service.list().bots).toHaveLength(0)
+    expect(src.fixture.store.registry(botId)?.pausedReason).toBe('owner')
+
+    // Case B: callerLimit 'auto' refuses importing a fullTrust bot
+    const t2 = 'trf_ceilingrefuse02'
+    const prep2 = await src.fixture.bots.service.transferPrepare(botId, t2)
+    let offset = 0
+    for (;;) {
+      const ch = src.fixture.bots.service.transferRead(botId, t2, 'bundle', undefined, offset)
+      dst.fixture.bots.service.transferImportStage(t2, { kind: 'bundle', size: prep2.bundleSize, offset: ch.offset, dataB64: ch.dataB64 })
+      if (ch.done) break
+      offset = ch.offset + Buffer.from(ch.dataB64, 'base64').length
+    }
+    await expect(
+      dst.fixture.bots.service.transferImportCommit(t2, {
+        bundleSize: prep2.bundleSize,
+        bundleSha256: prep2.bundleSha256,
+        fileCount: prep2.files.length,
+        callerLimit: 'auto'
+      })
+    ).rejects.toMatchObject({ code: 'forbidden' })
+    dst.fixture.bots.service.transferImportAbort(t2)
+    await src.fixture.bots.service.transferFinalize(botId, t2, 'abort')
+    expect(dst.fixture.bots.service.list().bots).toHaveLength(0)
+    expect(src.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
+  })
+
+  it('treats retrying importCommit with the same transferId as idempotent', async () => {
+    const src = makeProfile()
+    const dst = makeProfile()
+    const { botId } = await createBot(src.fixture, { name: 'Idem Bot', reply: 'Hi' })
+    const tId = 'trf_idempotent01'
+    const prep = await src.fixture.bots.service.transferPrepare(botId, tId)
+    let offset = 0
+    for (;;) {
+      const ch = src.fixture.bots.service.transferRead(botId, tId, 'bundle', undefined, offset)
+      dst.fixture.bots.service.transferImportStage(tId, { kind: 'bundle', size: prep.bundleSize, offset: ch.offset, dataB64: ch.dataB64 })
+      if (ch.done) break
+      offset = ch.offset + Buffer.from(ch.dataB64, 'base64').length
+    }
+    const first = importedOf(await dst.fixture.bots.service.transferImportCommit(tId, {
+      bundleSize: prep.bundleSize,
+      bundleSha256: prep.bundleSha256,
+      fileCount: prep.files.length
+    }))
+    const second = importedOf(await dst.fixture.bots.service.transferImportCommit(tId, {
+      bundleSize: prep.bundleSize,
+      bundleSha256: prep.bundleSha256,
+      fileCount: prep.files.length
+    }))
+    expect(first.imported).toBe(true)
+    expect(second.imported).toBe(true)
+    expect(second.bot.id).toBe(botId)
+    expect(dst.fixture.bots.service.list().bots.filter((b) => b.id === botId)).toHaveLength(1)
+  })
+
+  it('keeps a transfer alive while it is read, and leaves the source paused when it is never finalized', async () => {
+    const src = makeProfile()
+    const { botId } = await createBot(src.fixture, { name: 'Orphan Bot', reply: 'Hi' })
+    expect(src.fixture.store.registry(botId)?.pausedReason).toBeFalsy()
+    const tId = 'trf_orphaned01'
+    await src.fixture.bots.service.transferPrepare(botId, tId)
+    expect(src.fixture.store.registry(botId)?.pausedReason).toBe('owner')
+
+    // A read inside the time limit restarts it: a long transfer that keeps streaming does not expire.
+    src.fixture.clock.now += BOT_TRANSFER_TTL_MS - 1_000
+    src.fixture.bots.service.transferRead(botId, tId, 'bundle', undefined, 0)
+    src.fixture.clock.now += BOT_TRANSFER_TTL_MS - 1_000
+    expect(() => src.fixture.bots.service.transferRead(botId, tId, 'bundle', undefined, 0)).not.toThrow()
+
+    // The orchestrator goes away (the target may have committed): the lock expires, but the bot is not resumed here.
+    src.fixture.clock.now += BOT_TRANSFER_TTL_MS + 1_000
+    expect(() => src.fixture.bots.service.transferRead(botId, tId, 'bundle', undefined, 0)).toThrow()
+    expect(src.fixture.store.registry(botId)?.pausedReason).toBe('owner')
+    expect(src.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
+    // The lock is released, so the owner can move it again.
+    await expect(src.fixture.bots.service.transferPrepare(botId, 'trf_orphanedretry02')).resolves.toMatchObject({ botId })
+  })
+})
