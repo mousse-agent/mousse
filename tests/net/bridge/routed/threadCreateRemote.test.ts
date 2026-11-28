@@ -34,6 +34,7 @@ import { computerUseAllowed } from '../../../../src/mms/run/mcp/appTools/compute
 import { withHiddenBots } from '../../../../src/mms/bridge/remote/botReach'
 import { HIDDEN_BOT_NAME } from '../../../../src/shared/bots/personal/deviceAccess'
 import { NotificationThreadIndex } from '../../../../src/main/notifications/threadNotificationTarget'
+import type { PermissionMode } from '../../../../src/shared/permissionMode'
 
 type Loose = Record<string, any>
 let t: Awaited<ReturnType<typeof linked>>
@@ -568,7 +569,7 @@ const PIP_LOOK = { colour: 'teal', accessory: 'crown' }
  * The owner's bot "Pip" on the caller, in a chat turn its owner's message started: its chat thread (no project), a live
  * run that holds the thread tools, and the tools it calls through the registry.
  */
-async function botCaller() {
+async function botCaller(ownerLimit?: PermissionMode) {
   allow()
   const chat = t.caller.threads.createThread(`Pip ${++seq}`, undefined, undefined, { permissionMode: 'auto' } as never)
   const sent = await t.caller.runEngine.dispatch({ kind: 'send', threadId: chat.id, clientRequestId: `bot-send-${seq}`, source: 'gui' })
@@ -580,7 +581,7 @@ async function botCaller() {
   t.caller.orchestrator.setBotThreads({
     roleOf: (threadId) => (threadId === chat.id ? 'activation' : undefined),
     botOf: (threadId) => (threadId === chat.id ? { botId: 'bot-pip', name: 'Pip', look: PIP_LOOK } : undefined),
-    ownerTurn: () => ({})
+    ownerTurn: () => ({ limit: ownerLimit })
   })
   t.caller.orchestrator.appToolTurns.register(appTurn({ threadId: chat.id, runId: sent.runId, bot }))
   const host = (t.caller.orchestrator as unknown as { mcpToolHost(): AppToolHost }).mcpToolHost()
@@ -601,6 +602,30 @@ const sendersThere = async (chatId: string, count: number): Promise<Loose[]> => 
 }
 
 describe('a personal bot\'s thread on another computer (issue #2003)', () => {
+  it.each([
+    { defaultMode: 'full', deviceLimit: 'full', ownerLimit: undefined, expected: 'full' },
+    { defaultMode: 'ask', deviceLimit: 'full', ownerLimit: undefined, expected: 'ask' },
+    { defaultMode: 'full', deviceLimit: 'accept_edits', ownerLimit: undefined, expected: 'accept_edits' },
+    { defaultMode: 'full', deviceLimit: 'full', ownerLimit: 'accept_edits', expected: 'accept_edits' }
+  ] as const)('uses $expected with target default $defaultMode, target device limit $deviceLimit, and owner device limit $ownerLimit', async ({ defaultMode, deviceLimit, ownerLimit, expected }) => {
+    standInForTurns()
+    const permissions = t.owner.settings.get().permissions
+    t.owner.settings.set({ permissions: { ...permissions, defaultMode } } as never)
+    policy.set(t.callerNode, { maxPermissionMode: deviceLimit })
+    try {
+      const { chat, create } = await botCaller(ownerLimit)
+      const out = await create({ clientRequestId: 'bot-target-default' })
+      expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
+      expect(out.body).toMatchObject({ permissionMode: expected, firstMessage: 'sent' })
+      expect(launchedBy(chat.id)[0]).toMatchObject({ permissionMode: expected })
+      await sendersThere(chat.id, 1)
+      const handed = startTurn.mock.calls.find(([turn]) => (turn as Loose).agent?.from?.thread === chat.id)
+      expect(handed?.[0]).toMatchObject({ permissionMode: expected })
+    } finally {
+      t.owner.settings.set({ permissions } as never)
+    }
+  }, 120_000)
+
   it('hidden: true starts it out of that computer\'s sidebar', async () => {
     standInForTurns()
     const { chat, create } = await botCaller()
