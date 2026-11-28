@@ -74,18 +74,6 @@
       "expiresAt": "2026-11-28T12:09:27.757Z"
     },
     {
-      "task": "mousse/fix-bot-thread-permission-inheritance",
-      "session": "agibook-2dad5f",
-      "machine": "agibook",
-      "branch": "mousse/fix-bot-thread-permission-inheritance",
-      "paths": [
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "src/mms/run/mcp/appTools/thread.ts"
-      ],
-      "claimedAt": "2026-11-28T19:24:08.485Z",
-      "expiresAt": "2026-11-28T21:24:08.485Z"
-    },
-    {
       "task": "mousse/fix-mousse-reconnect-after-outage",
       "session": "Aeonix-146be2",
       "machine": "Aeonix",
