@@ -221,6 +221,29 @@ describe('RouteManager route-level failures', () => {
       ['target', undefined]
     ])
   })
+
+  it('reports the quota when every route fails, so the caller waits it out', async () => {
+    const clock = new FakeClock()
+    const transport = fakeTransport(async (route) => {
+      throw new NetError(route.address === 'relay' ? 'quota_exceeded' : 'route_unreachable')
+    })
+    const manager = new RouteManagerImpl({ node, transports: [transport], credentials, clock, staggerMs: 250 })
+    const connected = manager
+      .connect(
+        {
+          ...peer(),
+          routes: [
+            { transport: 'memory', address: 'relay', priority: -5 },
+            { transport: 'memory', address: 'target', priority: 0 }
+          ]
+        },
+        new AbortController().signal
+      )
+      .catch((error) => error)
+    await tick()
+    clock.advance(250)
+    expect(await connected).toMatchObject({ code: 'quota_exceeded' })
+  })
 })
 
 describe('RouteManager bounded phases and cancellation', () => {

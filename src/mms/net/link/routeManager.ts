@@ -308,7 +308,8 @@ export class RouteManagerImpl implements RouteManager {
               : new NetError('route_unreachable', undefined, { cause })
           if (finished) return
           if (error.code !== 'cancelled') this.failed(state, error)
-          lastError = error
+          // A relay's quota outlasts a passing failure elsewhere: report it so the caller waits it out.
+          if (lastError?.code !== 'quota_exceeded') lastError = error
           // A remembered address that another device now answers on is a dead route, not a forged peer.
           const stale =
             error.code === 'peer_key_mismatch' && peer.remembered?.includes(route.address) === true
