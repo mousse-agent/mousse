@@ -305,7 +305,8 @@ export class ManagedCloudflare {
           return
         }
       } catch {
-        attempt.advertised = false
+        // advertised stays set: a withdrawal of a route that never went out is harmless, and an
+        // aborted probe must not clear the flag its replacement set on the same attempt.
         signal.throwIfAborted()
         if (this.origin !== attempt.origin || this.attempt !== attempt) return
       }
