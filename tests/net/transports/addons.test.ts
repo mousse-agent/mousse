@@ -789,6 +789,28 @@ describe('cloudflared child supervision', () => {
     await until(() => transport.status().state === 'ready')
     expect(transport.status().routes[0].address).toBe('wss://run1.trycloudflare.com/mousse-net')
   })
+  it('keeps restarting cloudflared across an extended outage exceeding 6 crashes and recovers', async () => {
+    const where = await directory(),
+      counter = join(where, 'counter'),
+      fake = await binary(
+        where,
+        'cloudflared',
+        `if(process.argv.includes('--version')){console.log('test');process.exit(0)}const fs=require('fs');const n=fs.existsSync(${JSON.stringify(counter)})?Number(fs.readFileSync(${JSON.stringify(counter)})):0;fs.writeFileSync(${JSON.stringify(counter)},String(n+1));if(n===0){console.error('https://initial.trycloudflare.com');console.error('Registered tunnel connection');setTimeout(()=>process.exit(1),30)}else if(n<=8){process.exit(1)}else{console.error('https://recovered.trycloudflare.com');console.error('Registered tunnel connection');setInterval(()=>{},1000)}`
+      )
+    const clock = new FakeClock(),
+      transport = new CloudflaredTransport({ mode: 'quick', binary: fake }, where, clock)
+    cleanup.push(() => transport.teardown())
+    await transport.provision()
+    await transport.listen((raw) => raw.destroy())
+    expect(transport.status().routes[0].address).toBe('wss://initial.trycloudflare.com/mousse-net')
+    for (let crash = 1; crash <= 9; crash++) {
+      await vi.waitFor(() => expect(transport.status().state).toBe('degraded'), { timeout: 5_000 })
+      expect(transport.status().state).not.toBe('failed')
+      clock.advance(60_000)
+    }
+    await vi.waitFor(() => expect(transport.status().state).toBe('ready'), { timeout: 5_000 })
+    expect(transport.status().routes[0].address).toBe('wss://recovered.trycloudflare.com/mousse-net')
+  }, 30_000)
   it('stays down when it is torn down while the listener is still being set up', async () => {
     const where = await directory(),
       log = join(where, 'args.json'),
