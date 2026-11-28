@@ -117,12 +117,16 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Built-in tools', section: 'integrations', anchor: 'integrations-tools', keywords: ['tools', 'mousse tools'] },
   ...builtInToolEntries(),
 
-  { title: 'Read aloud', section: 'speech', anchor: 'speech-read-aloud', keywords: ['text to speech'] },
+  { title: 'Read aloud', section: 'speech', anchor: 'speech-read-aloud', keywords: ['text to speech', 'tts', 'remote', 'service computer'] },
+  { title: 'Read aloud service computer', section: 'speech', anchor: 'speech-read-aloud-service', keywords: ['run on', 'read aloud', 'tts', 'remote', 'service computer'], needs: { anchor: 'speech-read-aloud', reason: 'Run on appears when another computer is connected.' } },
   { title: 'Voice', section: 'speech', anchor: 'speech-voice', keywords: ['read aloud'], needs: { anchor: 'speech-read-aloud', reason: 'Voice appears once you choose a read aloud model that has voices.' } },
   { title: 'Speed', section: 'speech', anchor: 'speech-speed', keywords: ['read aloud', 'rate'], needs: { anchor: 'speech-read-aloud', reason: 'Speed appears once you choose a read aloud model.' } },
-  { title: 'Dictation', section: 'speech', anchor: 'speech-dictation', keywords: ['microphone', 'speech to text'] },
+  { title: 'Dictation', section: 'speech', anchor: 'speech-dictation', keywords: ['microphone', 'speech to text', 'stt', 'remote', 'service computer'] },
+  { title: 'Dictation service computer', section: 'speech', anchor: 'speech-dictation-service', keywords: ['run on', 'dictation', 'stt', 'remote', 'service computer'], needs: { anchor: 'speech-dictation', reason: 'Run on appears when another computer is connected.' } },
   { title: 'Reduce background noise', section: 'speech', anchor: 'speech-noise', keywords: ['dictation', 'microphone'], needs: { anchor: 'speech-dictation', reason: 'Reduce background noise appears once you choose a dictation model.' } },
   { title: 'Vocabulary', section: 'speech', anchor: 'speech-vocabulary', keywords: ['dictation', 'names', 'spelling'], needs: { anchor: 'speech-dictation', reason: 'Vocabulary appears once you choose a dictation model that uses it, such as Parakeet.' } },
+  { title: 'Speech service', section: 'speech', anchor: 'speech-service', keywords: ['serve speech', 'share speech', 'remote speech', 'tts', 'stt', 'computers'] },
+  { title: 'Serve speech to other devices', section: 'speech', anchor: 'speech-serve-remote', keywords: ['speech service', 'share speech', 'remote speech', 'tts', 'stt', 'devices', 'computers'] },
 
   { title: 'Let my other devices work here', section: 'connections', anchor: 'devices-inbound', keywords: ['remote', 'sharing', 'computers', "let my other devices work on this device's threads"] },
   { title: 'Unlock to reach older devices', section: 'connections', anchor: 'devices-passphrase', keywords: ['unlock', 'passphrase', 'network keys'], needs: { anchor: 'devices-list', reason: 'Appears only while the passphrase is needed after a restart.' } },
