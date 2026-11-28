@@ -87,6 +87,8 @@ export function requestTimeoutFor(method: string): number {
   // deadline (`MOUSSE_NET_ENGINE_JOIN_DEADLINE_MS`), then the answer.
   if (method === 'netEngine.join' || method === 'netEngine.retry')
     return engineLimits().joinDeadlineMs + MMS_PROTOCOL_DEFAULT_REQUEST_TIMEOUT_MS
+  // Remote speech downloads, synthesis and transcription stream progress while running and enforce per-method deadlines.
+  if (method === 'speech.remote.call') return MMS_PROTOCOL_LOGIN_TIMEOUT_MS
   return MMS_PROTOCOL_DEFAULT_REQUEST_TIMEOUT_MS
 }
 
