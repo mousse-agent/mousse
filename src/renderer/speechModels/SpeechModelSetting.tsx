@@ -36,6 +36,10 @@ export interface SpeechModelSettingProps<S extends SpeechSelection, M extends Lo
   localApi: LocalModelApi
   /** The figures the dialog compares and how it picks its columns. */
   comparison: ModelComparison<M>
+  /** Group label for downloaded local models in the select (defaults to "On this computer"). */
+  localGroupLabel?: string
+  /** Target computer name shown in the delete confirmation (defaults to "this computer"). */
+  targetLabel?: string
 }
 
 /** How long the models may take before the select shows its loader, so a quick load never flashes one. */
@@ -66,7 +70,9 @@ export function SpeechModelSetting<S extends SpeechSelection, M extends LocalMod
   localModels,
   localSelection,
   localApi,
-  comparison
+  comparison,
+  localGroupLabel = 'On this computer',
+  targetLabel = 'this computer'
 }: SpeechModelSettingProps<S, M>) {
   const selectId = useId()
   const [states, applyStatus] = useLocalModelStates(localApi)
@@ -136,7 +142,7 @@ export function SpeechModelSetting<S extends SpeechSelection, M extends LocalMod
                   ...[...providerGroups].flatMap(([providerLabel, group]) =>
                     group.map((option) => ({ value: option.key, label: option.label, group: providerLabel }))
                   ),
-                  ...installed.map((option) => ({ value: option.key, label: option.label, group: 'On this computer' }))
+                  ...installed.map((option) => ({ value: option.key, label: option.label, group: localGroupLabel }))
                 ]}
               />
               <button type="button" className="settings-btn" onClick={() => setDialogOpen(true)}>
@@ -156,6 +162,7 @@ export function SpeechModelSetting<S extends SpeechSelection, M extends LocalMod
           onStatus={onStatus}
           inUseId={value?.source === 'local' ? value.modelId : null}
           onUse={(model) => onSelect(localSelection(model))}
+          targetLabel={targetLabel}
           onClose={() => setDialogOpen(false)}
         />
       )}
@@ -170,6 +177,7 @@ interface DialogModelProps<M extends LocalModelManifest> {
   /** The local model the feature uses now, if any. */
   inUseId: string | null
   onUse: (model: M) => void
+  targetLabel?: string
 }
 
 export function SpeechModelsDialog<M extends LocalModelManifest>({
@@ -415,9 +423,10 @@ function ModelActions<M extends LocalModelManifest>({
   api,
   onStatus,
   inUseId,
-  onUse
+  onUse,
+  targetLabel
 }: DialogModelProps<M> & { model: M; variant: 'compare' | 'list' }) {
-  const { download, cancel, remove, deleting, size } = useLocalModelActions(model, api, onStatus)
+  const { download, cancel, remove, deleting, size } = useLocalModelActions(model, api, onStatus, undefined, targetLabel)
   const state = stateOf(states, model.id)
 
   if (state.status === 'downloading') {

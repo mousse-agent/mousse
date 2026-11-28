@@ -80,6 +80,7 @@ export function useLocalModelStates(api: LocalModelApi): [LocalStates, (status: 
   const apply = (status: LocalModelStatus): void => setStates((current) => ({ ...current, [status.modelId]: status.state }))
   useEffect(() => {
     let disposed = false
+    setStates({})
     const merge = (status: LocalModelStatus): void => {
       if (!disposed) setStates((current) => ({ ...current, [status.modelId]: status.state }))
     }
@@ -251,7 +252,8 @@ export function useLocalModelActions(
   model: LocalModelManifest,
   api: LocalModelApi,
   onStatus: (status: LocalModelStatus) => void,
-  onDeleted?: (modelId: string) => void
+  onDeleted?: (modelId: string) => void,
+  targetLabel = 'this computer'
 ): { download: () => void; cancel: () => void; remove: () => void; deleting: boolean; size: string } {
   const [deleting, setDeleting] = useState(false)
   const totalBytes = localModelBytes(model)
@@ -265,7 +267,7 @@ export function useLocalModelActions(
     void api.cancelDownload(model.id).catch(() => undefined)
   }
   const remove = (): void => {
-    if (!window.confirm(`Delete ${model.label}? Its ${size} download is removed from this computer.`)) return
+    if (!window.confirm(`Delete ${model.label}? Its ${size} download is removed from ${targetLabel}.`)) return
     setDeleting(true)
     api
       .remove(model.id)
