@@ -935,6 +935,8 @@ export class MmsProfileServices {
         add: (botId, input, createdBy, options) => this.botSchedules.add(botId, input, createdBy, options),
         remove: (botId, scheduleId) => this.botSchedules?.remove(botId, scheduleId) ?? false,
         removeAll: (botId) => this.botSchedules?.removeAll(botId) ?? 0,
+        exportBot: (botId) => this.botSchedules?.exportBot(botId) ?? [],
+        importBot: (botId, rows) => { this.botSchedules?.importBot(botId, rows) },
         labelOf: (when) => botScheduleLabel(when)
       },
       // A scheduled run's reported level: a quiet one posts nothing in the bot chat (made below, like the book).

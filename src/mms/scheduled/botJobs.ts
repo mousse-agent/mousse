@@ -2,6 +2,7 @@ import { canonicalJson, shortHash } from '../integrations/revision'
 import { guardMemoryText } from '../bots/memory/guard'
 import { randomUUID } from 'node:crypto'
 import type { BotModelPick, BotSchedule } from '../../shared/bots/personal/definition'
+import type { BotTransferScheduleRow } from '../../shared/bots/personal/transfer'
 import { MAX_BOT_SCHEDULES } from '../../shared/bots/personal/definition'
 import { copyPick, isPinned, modelPickProblem } from '../../shared/bots/personal/modelSlots'
 import { parseTellMe, tellMeOf, type JobSchedule, type ScheduledJob, type ScheduledJobPatch, type TellMe } from '../../shared/types'
@@ -337,7 +338,70 @@ export class BotScheduleBook {
   removeAll(botId: string): number {
     let removed = 0
     for (const job of this.options.jobs.listJobs()) if (job.bot?.botId === botId && this.options.jobs.deleteJob(job.id)) removed += 1
+    if (removed) this.options.jobs.wake()
     return removed
+  }
+
+  /** Exports all active/paused schedules of a bot for transferring to another computer. */
+  exportBot(botId: string): BotTransferScheduleRow[] {
+    return this.options.jobs
+      .listJobs()
+      .filter((job) => job.bot?.botId === botId && (job.state !== 'completed' || job.schedule.kind === 'once'))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.bot!.scheduleId.localeCompare(b.bot!.scheduleId))
+      .map((job) => ({
+        scheduleId: job.bot!.scheduleId,
+        name: job.name,
+        prompt: job.prompt,
+        schedule: job.schedule,
+        enabled: job.enabled,
+        paused: job.state === 'paused',
+        ...(job.expiresAt ? { expiresAt: job.expiresAt } : {}),
+        tellMe: tellMeOf(job),
+        createdBy: job.bot!.createdBy,
+        createdAt: job.createdAt,
+        ...(job.bot!.model ? { model: job.bot!.model } : {}),
+        ...(job.bot!.pick ? { pick: copyPick(job.bot!.pick) } : {}),
+        ...(job.bot!.say !== undefined ? { say: job.bot!.say } : {})
+      }))
+  }
+
+  /** Imports transferred schedules for a bot on the target computer, preserving pause state and timing. */
+  importBot(botId: string, rows: readonly BotTransferScheduleRow[]): void {
+    const now = this.now()
+    for (const row of rows) {
+      const when = botJobWhenOf(row.schedule)
+      if (!when) continue
+      const jobSchedule = jobScheduleOfAny(when)
+      const nextRunAt =
+        jobSchedule.kind === 'once' && jobSchedule.runAt && Date.parse(jobSchedule.runAt) <= now.getTime()
+          ? null
+          : computeNextRun(jobSchedule, null, now)
+      const job = this.options.jobs.createJob(
+        {
+          name: row.name?.trim() || botJobName(row.say ?? row.prompt),
+          tellMe: row.tellMe,
+          prompt: row.prompt,
+          ...(row.expiresAt ? { expiresAt: row.expiresAt } : {}),
+          schedule: jobSchedule,
+          threadId: botJobThreadGuard(botId),
+          bot: {
+            botId,
+            scheduleId: row.scheduleId,
+            createdBy: row.createdBy,
+            ...(row.say !== undefined ? { say: row.say, ownerAsked: true } : {}),
+            ...(row.model ? { model: row.model, ...(isPinned(row.pick) ? { pick: { ...copyPick(row.pick), instanceId: row.pick.instanceId } } : {}) } : {})
+          }
+        },
+        { id: botJobId(botId, row.scheduleId), nextRunAt }
+      )
+      if (!row.enabled || row.paused) {
+        this.options.jobs.updateJob(job.id, {
+          enabled: row.enabled,
+          ...(row.paused ? { state: 'paused', nextRunAt: null } : {})
+        })
+      }
+    }
+    if (rows.length) this.options.jobs.wake()
   }
 
   /**
