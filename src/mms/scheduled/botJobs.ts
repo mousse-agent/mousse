@@ -355,6 +355,9 @@ export class BotScheduleBook {
         schedule: job.schedule,
         enabled: job.enabled,
         paused: job.state === 'paused',
+        // A pause with an end resumes on its own there too. A request URL does not move: its secret is this computer's.
+        ...(job.state === 'paused' && job.resumeAt ? { resumeAt: job.resumeAt } : {}),
+        ...(job.state === 'paused' && job.pausedReason ? { pausedReason: job.pausedReason } : {}),
         ...(job.expiresAt ? { expiresAt: job.expiresAt } : {}),
         tellMe: tellMeOf(job),
         createdBy: job.bot!.createdBy,
@@ -397,7 +400,9 @@ export class BotScheduleBook {
       if (!row.enabled || row.paused) {
         this.options.jobs.updateJob(job.id, {
           enabled: row.enabled,
-          ...(row.paused ? { state: 'paused', nextRunAt: null } : {})
+          ...(row.paused
+            ? { state: 'paused', nextRunAt: null, pausedAt: now.toISOString(), ...(row.pausedReason ? { pausedReason: row.pausedReason } : {}), ...(row.resumeAt ? { resumeAt: row.resumeAt } : {}) }
+            : {})
         })
       }
     }

@@ -137,6 +137,9 @@ export interface BotTransferScheduleRow {
   schedule: JobSchedule
   enabled: boolean
   paused: boolean
+  /** A pause with an end: the scheduler resumes it then. */
+  resumeAt?: string
+  pausedReason?: string
   expiresAt?: string
   tellMe: TellMe
   createdBy: 'owner' | 'bot'

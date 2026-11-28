@@ -519,6 +519,19 @@ describe('personal bot transfer engine', () => {
     expect(committed.imported).toBe(true)
     expect(dst.fixture.book.list(botId)).toHaveLength(1)
   })
+
+  it('keeps a schedule\'s timed pause when it moves', async () => {
+    const src = makeProfile()
+    const dst = makeProfile()
+    const { botId } = await createBot(src.fixture, { name: 'Timed Bot', reply: 'Hi' })
+    const schedule = src.fixture.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Check in' }, 'owner')
+    const resumeAt = new Date(src.fixture.clock.now + 86_400_000).toISOString()
+    src.fixture.scheduler.pauseJob(schedule.jobId, 'owner', resumeAt)
+    await transferDirect(src.fixture, dst.fixture, botId, 'trf_timedpause01')
+    const moved = dst.fixture.scheduler.getJob(schedule.jobId)
+    expect(moved?.state).toBe('paused')
+    expect(moved?.resumeAt).toBe(resumeAt)
+  })
 })
 
 describe('BotRouter.transfer orchestration', () => {
