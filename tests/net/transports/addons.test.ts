@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, writeFile, rm, readFile, readdir, chmod } from 'node:fs/promises'
+import { mkdtemp, writeFile, rm, readFile, readdir, chmod, copyFile } from 'node:fs/promises'
 import { createServer, connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -28,8 +28,33 @@ async function directory() {
   return value
 }
 async function binary(where: string, name: string, code: string) {
-  const file = join(where, name)
-  await writeFile(file, `#!${process.execPath}\n${code}`, { mode: 0o700 })
+  if (process.platform !== 'win32') {
+    const file = join(where, name)
+    await writeFile(file, `#!${process.execPath}\n${code}`, { mode: 0o700 })
+    return file
+  }
+  const file = join(where, `${name}.exe`)
+  const script = join(where, `${name}.preload.cjs`).replaceAll('\\', '/')
+  const noop = join(where, `${name}.noop.cjs`).replaceAll('\\', '/')
+  await writeFile(noop, '')
+  await writeFile(
+    script,
+    `const Module = require('module');\n` +
+      `const origResolve = Module._resolveFilename;\n` +
+      `Module._resolveFilename = function (request, parent, isMain, options) {\n` +
+      `  if (isMain) return ${JSON.stringify(noop)};\n` +
+      `  return origResolve.call(this, request, parent, isMain, options);\n` +
+      `};\n` +
+      `if (process.argv.length > 1) process.argv.splice(1, 1, ${JSON.stringify(name)}, require('path').basename(process.argv[1]));\n` +
+      `${code}\n`
+  )
+  await copyFile(process.execPath, file)
+  const before = process.env.NODE_OPTIONS
+  process.env.NODE_OPTIONS = `--require "${script}"`
+  cleanup.push(async () => {
+    if (before === undefined) delete process.env.NODE_OPTIONS
+    else process.env.NODE_OPTIONS = before
+  })
   return file
 }
 async function until(predicate: () => boolean) {
