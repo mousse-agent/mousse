@@ -40,7 +40,9 @@ export interface RemoteLaunchRecord {
   model: string | null
   /** The most the thread may run in there, before that computer's limit narrows it: the launcher's own mode. */
   permissionMode: PermissionMode
-  /** The mode it was set to there, once set. */
+  /** This launch asks the receiving computer to apply its default at creation. Kept beside the mark. */
+  inheritDefault?: true
+  /** The mode the receiving computer assigned, once known. */
   remoteMode: PermissionMode | null
   firstMessage: { content: string } | null
   /** The agent mark every write of the launch carries, fixed at launch (the launcher's run, title, hops and mode). */
@@ -80,16 +82,17 @@ export interface RemoteLaunchStop {
 const STATES: ReadonlySet<string> = new Set(['starting', 'created', 'launched', 'abandoned'])
 const FIRST: ReadonlySet<string> = new Set(['none', 'pending', 'sent', 'failed', 'uncertain'])
 
-function parseMark(raw: unknown): RoutedAgentMark {
+function parseMark(raw: unknown): RoutedAgentMark & { inheritDefault?: true } {
   try {
-    const value = JSON.parse(String(raw)) as Partial<RoutedAgentMark>
+    const value = JSON.parse(String(raw)) as Partial<RoutedAgentMark> & { inheritDefault?: unknown }
     return {
       thread: String(value.thread ?? ''),
       run: String(value.run ?? ''),
       title: String(value.title ?? ''),
       hops: Number.isSafeInteger(value.hops) ? value.hops! : 1,
       // A mark that cannot be read narrows to the strictest mode.
-      mode: isPermissionMode(value.mode) ? value.mode : 'ask'
+      mode: isPermissionMode(value.mode) ? value.mode : 'ask',
+      ...(value.inheritDefault === true ? { inheritDefault: true as const } : {})
     }
   } catch {
     return { thread: '', run: '', title: '', hops: 1, mode: 'ask' }
@@ -129,6 +132,7 @@ function fromRow(row: Row): RemoteLaunchRecord {
   const state = String(row.state)
   const first = String(row.first_message_state)
   const content = str(row.first_message)
+  const { inheritDefault, ...mark } = parseMark(row.mark)
   return {
     creationKey: String(row.creation_key),
     launcherThreadId: String(row.launcher_thread_id),
@@ -145,7 +149,8 @@ function fromRow(row: Row): RemoteLaunchRecord {
     remoteMode: remoteMode && isPermissionMode(remoteMode) ? remoteMode : null,
     // A row's first_message_mode is retired (Plan mode is gone): a first message always runs as an agent turn.
     firstMessage: content === null ? null : { content },
-    mark: parseMark(row.mark),
+    mark,
+    ...(inheritDefault ? { inheritDefault } : {}),
     ...(parseSenderBot(row.mark) ? { senderBot: parseSenderBot(row.mark) } : {}),
     remoteThreadId: str(row.remote_thread_id),
     remoteRunId: str(row.remote_run_id),
@@ -202,7 +207,7 @@ export class RemoteLaunchRecords {
         input.permissionMode,
         input.firstMessage?.content ?? null,
         input.firstMessage ? 'agent' : null,
-        JSON.stringify({ ...input.mark, ...(input.senderBot ? { bot: input.senderBot } : {}) }),
+        JSON.stringify({ ...input.mark, inheritDefault: input.inheritDefault, ...(input.senderBot ? { bot: input.senderBot } : {}) }),
         input.firstMessage ? 'pending' : 'none',
         now,
         now

@@ -6171,20 +6171,8 @@ export class OrchestratorService extends EventEmitter {
       ? { ok: true as const, projectId: null }
       : await this.remoteProjectFor(callerThreadId, computer, input.projectId, input.fromProjectId, input.workspace)
     if (!project.ok) return refuse(project.code, project.message, { ...at, ...(project.candidates ? { candidates: project.candidates } : {}) })
-    // The target also applies its limit for this computer. Resolve a bot's target default before recording the
-    // launch, so retries keep the same default even if the setting changes before the first message is sent.
-    let permissionMode: PermissionMode
-    if (bot) {
-      try {
-        const composer = await this.remoteComputers.call(computer.node, 'composer.options', {}, { signal: AbortSignal.timeout(20_000) }) as { permission?: { defaultMode?: unknown } } | null
-        permissionMode = narrowPermissionMode(normalizePermissionMode(composer?.permission?.defaultMode), bot.limit)
-      } catch (error) {
-        const failed = remoteThreadRefusal(error, computer.name)
-        return refuse(failed.code, failed.message, at)
-      }
-    } else {
-      permissionMode = narrowPermissionMode(this.requestedPermissionMode(callerThreadId), this.runPermissionMode(options.actor.runId))
-    }
+    // A bot sends its owner's device ceiling. The target resolves its own default and inbound device limit at creation.
+    const permissionMode = bot ? bot.limit ?? 'full' : narrowPermissionMode(this.requestedPermissionMode(callerThreadId), this.runPermissionMode(options.actor.runId))
     const title = input.title?.trim() || 'New Thread'
     // A bot's first message there shows its name and face, decided once here so every attempt sends the same message.
     const senderBot = bot && input.firstMessage !== undefined ? await this.routedBotFor(computer.node, bot) : undefined
@@ -6213,6 +6201,7 @@ export class OrchestratorService extends EventEmitter {
         // That computer's `threads.setModel` reads a level packed with the model, as every computer does.
         model: input.model ? agentModelId(input.model, input.effort) : null,
         permissionMode,
+        ...(bot ? { inheritDefault: true as const } : {}),
         firstMessage: input.firstMessage === undefined ? null : { content: input.firstMessage },
         // A bot is named there by its name, as its later messages are (`remoteAgentMark`), not by its chat's title.
         mark: { thread: callerThreadId, run: options.actor.runId, title: bot ? bot.name : this.titleOf(callerThreadId) ?? '', hops, mode: permissionMode },
