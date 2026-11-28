@@ -674,18 +674,6 @@ export class EngineHelper {
     this.attachRetries.delete(conn)
   }
 
-  private hasOpenOutbound(identity: string, exclude?: HelperConnection): boolean {
-    for (const connection of [...this.connections.values(), ...this.reverse.values()])
-      if (
-        connection !== exclude &&
-        connection.direction === 'outbound' &&
-        connection.endpoint === identity &&
-        connection.isOpen()
-      )
-        return true
-    return false
-  }
-
   private scheduleAttachRetry(
     conn: number,
     identity: string,
@@ -695,7 +683,6 @@ export class EngineHelper {
     if (!this.channel.isOpen() || !this.ups.has(conn) || this.attachRetries.has(conn)) return
     const peer = this.options.peers.byIdentity(identity)
     if (!peer || peer.uses === false) return
-    if (this.hasOpenOutbound(identity)) return
     const failures = priorFailures + 1
     const delayMs = Math.min(30_000, 1_000 * 2 ** Math.min(failures - 1, 5))
     const timer = setTimeout(() => {
@@ -705,7 +692,6 @@ export class EngineHelper {
       if (!event || event.identity !== identity) return
       const current = this.options.peers.byIdentity(identity)
       if (!current || current.uses === false) return
-      if (this.hasOpenOutbound(identity)) return
       if (reversed) {
         if (
           event.dir === 'in' &&

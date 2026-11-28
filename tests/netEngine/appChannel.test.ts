@@ -660,7 +660,7 @@ describe('the helper, as the app sees it', () => {
         peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
         attach: async (connection) => {
           attempts += 1
-          if (attempts < 3) throw new NetError('deadline_exceeded')
+          if (attempts < 3) throw new Error('hello timed out')
           attached = connection
         },
         name: () => 'Desk'
@@ -687,6 +687,34 @@ describe('the helper, as the app sees it', () => {
       p.push(jsonFrame({ ev: 'conn.down', conn: 2, reason: 'closed' }))
       await vi.advanceTimersByTimeAsync(10_000)
       expect(attempts).toBe(1)
+      channel.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('retries a failed attach while another connection to the same computer still waits for its hello', async () => {
+    vi.useFakeTimers()
+    try {
+      const p = pipe()
+      const channel = new AppChannel(p.app)
+      let attempts = 0
+      new EngineHelper(channel, {
+        peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
+        attach: async () => {
+          attempts += 1
+          if (attempts === 1) throw new Error('hello timed out')
+          // The second connection's hello never answers.
+          if (attempts === 2) await new Promise(() => {})
+        },
+        name: () => 'Desk'
+      })
+      p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'out' }))
+      p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'out' }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(attempts).toBe(2)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(attempts).toBe(3)
       channel.close()
     } finally {
       vi.useRealTimers()
