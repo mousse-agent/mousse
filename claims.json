@@ -34,6 +34,21 @@
       "expiresAt": "2026-11-28T12:39:50.830Z"
     },
     {
+      "task": "instant-new-thread-composer",
+      "session": "agibook-6b1b31",
+      "machine": "agibook",
+      "branch": "instant-new-thread-composer",
+      "paths": [
+        "src/renderer/lib/threadActions.ts",
+        "src/renderer/stores/appStore.ts",
+        "src/renderer/components/OrchestratorChat.tsx",
+        "tests/renderer/composerSteerSend.test.ts",
+        "tests/renderer/threadSetup.test.ts"
+      ],
+      "claimedAt": "2026-11-28T21:21:48.958Z",
+      "expiresAt": "2026-11-28T23:21:48.958Z"
+    },
+    {
       "task": "issue-2030-remote-bot-browser",
       "session": "Avarnics-Mac-mini.local-7ee761",
       "machine": "Avarnics-Mac-mini.local",
@@ -224,22 +239,6 @@
       ],
       "claimedAt": "2026-11-28T07:27:54.697Z",
       "expiresAt": "2026-11-28T09:27:54.697Z"
-    },
-    {
-      "task": "remote-bots-share-switch-out",
-      "session": "Avarnics-Mac-mini.local-7f5739",
-      "machine": "Avarnics-Mac-mini.local",
-      "branch": "remote-bots-share-switch-out",
-      "paths": [
-        "src/shared/net/accessClasses.ts",
-        "src/mms/net/NetService.ts",
-        "src/mms/bridge",
-        "src/mms/protocol/botsSharingPort.ts",
-        "src/renderer/components/netEngine",
-        "src/cli/commands/net.ts"
-      ],
-      "claimedAt": "2026-11-27T19:18:03.050Z",
-      "expiresAt": "2026-11-27T21:18:03.050Z"
     },
     {
       "task": "snapshot-seeded-index",
