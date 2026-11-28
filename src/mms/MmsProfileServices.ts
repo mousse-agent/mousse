@@ -55,7 +55,7 @@ import type { CliProviderConfigPatch } from '../shared/providerAuth'
 import type { ChatMessage, ScheduledJob, Thread } from '../shared/types'
 import { ProjectManager } from './data/ProjectManager'
 import { migrateWorktreeDefaultSetting, settleNewThreadPickerDefault } from './data/newThreadChoice'
-import { ThreadDataStore } from './data/ThreadDataStore'
+import { ThreadDataStore, executionThreadId } from './data/ThreadDataStore'
 import { backfillSubagentLineage } from './data/subagentLineage'
 import { OrchestratorService } from './orchestrator/OrchestratorService'
 import { ProfileDatabase } from './run/db/ProfileDatabase'
@@ -864,6 +864,13 @@ export class MmsProfileServices {
         ensureExecutionThread: (key, name, projectId, ownership) => this.threads.ensureExecutionThread(key, name, projectId, ownership, { botOwned: true }),
         // A subagent's thread whose delegation was refused: removed while nothing has used it.
         discardUnusedThread: (threadId, ownedBy) => this.threads.discardUnusedThread(threadId, ownedBy ? { ownedBy } : undefined),
+        // A bot moved back here: a thread of its own, archived when it moved away, comes back from Archived.
+        restoreArchived: (key) => {
+          const id = executionThreadId(key)
+          if (!this.threads.getThread(id)?.archivedAt) return false
+          this.threads.setThreadArchived(id, false)
+          return true
+        },
         threadState: (threadId) => {
           const record = this.threads.lifecycleStore.get(threadId)
           if (record && record.state !== 'active') return 'trashed'

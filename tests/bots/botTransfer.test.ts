@@ -30,6 +30,24 @@ import { botFixture, createBot, type BotFixture } from './botFixture'
 
 const cleanups: Array<() => void> = []
 
+/**
+ * The fixture's threads as the app's thread store keeps them (`ThreadDataStore.ensureExecutionThread`): an archived
+ * thread is not taken again under its key until it is brought back from Archived.
+ */
+function archivedThreadsStay(f: BotFixture): void {
+  const ensure = f.host.threads.ensureExecutionThread
+  f.host.threads.ensureExecutionThread = (key, ...rest) => {
+    if (f.archived.includes(`thread:${key}`)) throw new Error('Execution thread identity or state changed')
+    return ensure(key, ...rest)
+  }
+  f.host.threads.restoreArchived = (key) => {
+    const at = f.archived.indexOf(`thread:${key}`)
+    if (at < 0) return false
+    f.archived.splice(at, 1)
+    return true
+  }
+}
+
 function makeProfile(options: { modelOptions?: BotModelOption[] } = {}) {
   const accessDir = mkdtempSync(join(tmpdir(), 'bot-transfer-access-'))
   const access = new BotDeviceAccessStore(accessDir)
@@ -40,6 +58,7 @@ function makeProfile(options: { modelOptions?: BotModelOption[] } = {}) {
     ...(options.modelOptions ? { modelOptions: async () => options.modelOptions! } : {})
   })
   const memory = new BotMemoryStore({ db: fixture.store.db })
+  archivedThreadsStay(fixture)
   cleanups.push(() => {
     fixture.close()
     rmSync(accessDir, { recursive: true, force: true })

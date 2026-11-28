@@ -239,6 +239,8 @@ export interface BotEngineHost {
     threadState?(threadId: string): 'active' | 'trashed' | 'missing'
     /** Removes a thread `ensureExecutionThread` made that nothing used (owned by `ownedBy`); refuses one with messages. */
     discardUnusedThread?(threadId: string, ownedBy?: string): void
+    /** Brings the thread of `executionKey` back from Archived; true when it was there (a bot moved back here). */
+    restoreArchived?(executionKey: string): boolean
   }
   /** Deletes a thread for good (a deleted bot's home thread; its owned threads go with it). */
   trashThread?(threadId: string): Promise<unknown>
@@ -2713,7 +2715,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       let threadId = home
       if (row.lane === 'run') {
         const title = `${definition.name}: ${summarise(row.trigger.input)}`.slice(0, 120)
-        const thread = this.host.threads.ensureExecutionThread(`bot:${row.botId}:act:${row.id}`, title, undefined, { parentTaskId: home })
+        const thread = this.ensureBotThread(`bot:${row.botId}:act:${row.id}`, title, undefined, { parentTaskId: home })
         this.putThread({ threadId: thread.id, botId: row.botId, role: 'activation', key: definition.main.key, activationId: row.id })
         threadId = thread.id
       }
@@ -2766,8 +2768,22 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** The bot's home thread (`bot:<id>`), made once: the chat lane's thread and the owner of its runs. */
+  /**
+   * A bot's execution thread. A bot that moved away from this computer left its threads archived under their keys; moved
+   * back, the same keys come again (its home, a context generation counted from zero), so an archived one is brought
+   * back and used. A bot's threads are in no list, so nothing else archives them.
+   */
+  private ensureBotThread(key: string, name: string, projectId?: string, ownership?: { parentTaskId: string }): { id: string } {
+    try {
+      return this.host.threads.ensureExecutionThread(key, name, projectId, ownership)
+    } catch (error) {
+      if (!this.host.threads.restoreArchived?.(key)) throw error
+      return this.host.threads.ensureExecutionThread(key, name, projectId, ownership)
+    }
+  }
+
   ensureHome(botId: string, name: string): string {
-    const home = this.host.threads.ensureExecutionThread(`bot:${botId}`, name.slice(0, 120))
+    const home = this.ensureBotThread(`bot:${botId}`, name.slice(0, 120))
     this.putThread({ threadId: home.id, botId, role: 'home', key: 'home' })
     this.store.setHomeThread(botId, home.id)
     return home.id
@@ -7232,7 +7248,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
       const home = this.store.registry(row.botId)?.homeThreadId
       const gen = this.store.contextGen(row.botId, spec.key)
-      const thread = this.host.threads.ensureExecutionThread(`bot:${row.botId}:ctx:${spec.key}:${gen}`, `${definition.name}: ${spec.title}`.slice(0, 120), undefined, home ? { parentTaskId: home } : undefined)
+      const thread = this.ensureBotThread(`bot:${row.botId}:ctx:${spec.key}:${gen}`, `${definition.name}: ${spec.title}`.slice(0, 120), undefined, home ? { parentTaskId: home } : undefined)
       this.putThread({ threadId: thread.id, botId: row.botId, role: 'context', key: `${spec.key}:${gen}` })
       const written = this.store.db.transaction(() => {
         const current = this.store.activation(row.id)
