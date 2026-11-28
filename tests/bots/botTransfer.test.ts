@@ -430,3 +430,137 @@ describe('personal bot transfer engine', () => {
     await expect(src.fixture.bots.service.transferPrepare(botId, 'trf_orphanedretry02')).resolves.toMatchObject({ botId })
   })
 })
+
+describe('BotRouter.transfer orchestration', () => {
+  const SELF = newId('node')
+  const NODE_B = newId('node')
+  const NODE_C = newId('node')
+  const guiCtx = { connection: { id: 'win-1', clientType: 'gui' } } as unknown as HandlerContext
+  const rpcCtxFor = (caller: NodeId) => ({ caller: { node: caller, user: 'usr_1' }, signal: new AbortController().signal }) as unknown as RpcContext
+
+  function makePeerRpc(profile: ReturnType<typeof makeProfile>, callerLimit: 'full' | 'auto' = 'full') {
+    const methods = remoteBotMethods({
+      bots: () => profile.fixture.bots.service,
+      deviceLimit: () => callerLimit
+    })
+    const byName = new Map<string, RpcMethod>(methods.map((m) => [m.method, m]))
+    return async (method: string, params: Record<string, unknown>, caller: NodeId) => {
+      const handler = byName.get(method as RemoteBotMethod)
+      if (!handler) throw new DomainRpcError('method_not_found', `No method ${method}`)
+      const ctx = rpcCtxFor(caller)
+      const valid = handler.validate ? handler.validate(params) : params
+      handler.authorize?.(valid, ctx)
+      handler.authorizeNew?.(valid, ctx)
+      return handler.handle(valid, ctx)
+    }
+  }
+
+  it('moves bots local->remote, remote->remote, and remote->local while migrating marks and handling mid-transfer failures', async () => {
+    const local = makeProfile()
+    const peerB = makeProfile()
+    const peerC = makeProfile()
+    const marksDir = mkdtempSync(join(tmpdir(), 'bot-transfer-marks-'))
+    const marks = new BotMarksStore(marksDir)
+    cleanups.push(() => rmSync(marksDir, { recursive: true, force: true }))
+
+    const rpcB = makePeerRpc(peerB)
+    const rpcC = makePeerRpc(peerC)
+    const onlineNodes = new Set<NodeId>([NODE_B, NODE_C])
+    let failNextImportOn: NodeId | null = null
+    const emitted: Array<{ type: string; data: Record<string, unknown> }> = []
+    const onTransferred = vi.fn()
+
+    const router = new BotRouter({
+      client: {
+        callBot: async (node, method, params) => {
+          if (!onlineNodes.has(node)) throw new DomainRpcError('computer_offline', 'Computer is offline.')
+          if (failNextImportOn === node && method === 'bots.transfer.import' && params.op === 'stage') {
+            failNextImportOn = null
+            throw new DomainRpcError('computer_offline', 'Connection dropped mid-transfer.')
+          }
+          if (node === NODE_B) return rpcB(method, params, SELF)
+          if (node === NODE_C) return rpcC(method, params, SELF)
+          throw new DomainRpcError('computer_offline', 'Unknown peer.')
+        }
+      },
+      registry: {
+        row: () => undefined,
+        rows: () => [],
+        onChange: () => () => {},
+        computers: () => [
+          { node: NODE_B, name: 'Laptop', level: 'full' },
+          { node: NODE_C, name: 'Studio', level: 'full' }
+        ],
+        levelOn: (node) => (node === NODE_B || node === NODE_C ? 'full' : undefined),
+        chats: { open: async () => ({ close: () => {} }), messages: () => [] }
+      },
+      localBots: () => local.fixture.bots.service,
+      marks,
+      onTransferred,
+      online: (node) => onlineNodes.has(node),
+      name: (node) => (node === NODE_B ? 'Laptop' : node === NODE_C ? 'Studio' : 'Other'),
+      self: () => SELF,
+      enabled: () => true,
+      emit: (type, data) => emitted.push({ type, data })
+    })
+
+    // Check allComputers() lists all paired computers with live state
+    expect(router.allComputers(guiCtx)).toEqual([
+      { id: NODE_B, name: 'Laptop' },
+      { id: NODE_C, name: 'Studio' }
+    ])
+
+    // Create local bot with a file and a local pin mark
+    const { botId } = await createBot(local.fixture, { name: 'Nomad', reply: 'Ready to travel!' })
+    mkdirSync(local.fixture.bots.filesFolder(botId), { recursive: true })
+    writeFileSync(join(local.fixture.bots.filesFolder(botId), 'hello.txt'), 'world', 'utf8')
+    marks.set(botId, 'pinned', true)
+
+    // 1. Mid-transfer failure rolls back target & source cleanly
+    failNextImportOn = NODE_B
+    await expect(router.transfer(guiCtx, botId, NODE_B)).rejects.toMatchObject({ code: 'computer_offline' })
+    expect(local.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
+    expect(peerB.fixture.bots.service.list().bots).toHaveLength(0)
+
+    // 2. Local -> Remote (NODE_B)
+    const toB = await router.transfer(guiCtx, botId, NODE_B)
+    expect(toB.bot.id).toBe(qualifyId(NODE_B, botId))
+    expect(toB.bot.lives).toEqual({ node: NODE_B, name: 'Laptop', level: 'full' })
+    expect(toB.previousBotId).toBe(botId)
+    expect(local.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(false)
+    expect(peerB.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
+    expect(readFileSync(join(peerB.fixture.bots.filesFolder(botId), 'hello.txt'), 'utf8')).toBe('world')
+    expect(marks.get(botId).pinnedAt).toBeUndefined()
+    expect(marks.get(toB.bot.id).pinnedAt).toBeTruthy()
+    expect(onTransferred).toHaveBeenCalledTimes(1)
+    expect(emitted.at(-1)).toEqual({ type: 'bots.changed', data: { botId: toB.bot.id, remote: true } })
+
+    // 3. Remote (NODE_B) -> Remote (NODE_C)
+    const toC = await router.transfer(guiCtx, toB.bot.id, NODE_C)
+    expect(toC.bot.id).toBe(qualifyId(NODE_C, botId))
+    expect(peerB.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(false)
+    expect(peerC.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
+    expect(local.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(false)
+
+    // 4. Remote (NODE_C) -> Local ('this_computer')
+    const backHome = await router.transfer(guiCtx, toC.bot.id, 'this_computer')
+    expect(backHome.bot.id).toBe(botId)
+    expect(backHome.bot.lives).toBeUndefined()
+    expect(peerC.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(false)
+    expect(local.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
+    expect(readFileSync(join(local.fixture.bots.filesFolder(botId), 'hello.txt'), 'utf8')).toBe('world')
+    expect(marks.get(botId).pinnedAt).toBeTruthy()
+
+    // 5. Refuses moving to offline target or same computer
+    onlineNodes.delete(NODE_B)
+    expect(router.allComputers(guiCtx).find((c) => c.id === NODE_B)).toEqual({
+      id: NODE_B,
+      name: 'Laptop',
+      offline: true,
+      unavailable: 'Laptop is offline.'
+    })
+    await expect(router.transfer(guiCtx, botId, NODE_B)).rejects.toMatchObject({ code: 'computer_offline' })
+    await expect(router.transfer(guiCtx, botId, 'this_computer')).rejects.toMatchObject({ code: 'invalid_params' })
+    router.close()
+  })
+})
