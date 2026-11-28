@@ -86,6 +86,31 @@
       "expiresAt": "2026-11-28T21:24:08.485Z"
     },
     {
+      "task": "mousse/fix-mousse-reconnect-after-outage",
+      "session": "Aeonix-146be2",
+      "machine": "Aeonix",
+      "branch": "mousse/fix-mousse-reconnect-after-outage",
+      "paths": [
+        "src/mms/net/sync/supervisor.ts",
+        "src/mms/net/sync/session.ts",
+        "src/mms/net/link/secureChannel.ts",
+        "src/mms/net/plus/HostedProfileService.ts",
+        "src/mms/net/plus/HostedNetController.ts",
+        "src/mms/net/plus/wire/client.ts",
+        "src/mms/net/plus/relayTransports.ts",
+        "src/mms/net/hosted.ts",
+        "src/mms/net/NetService.ts",
+        "src/mms/net/transports/manager.ts",
+        "src/mms/net/transports/relay.ts",
+        "src/mms/net/transports/cloudflared.ts",
+        "src/mms/net/transports/runtime/process.ts",
+        "src/mms/netEngine/helper/connections.ts",
+        "src/mms/netEngine/cloudflare/service.ts"
+      ],
+      "claimedAt": "2026-11-28T19:24:44.658Z",
+      "expiresAt": "2026-11-28T21:24:44.658Z"
+    },
+    {
       "task": "one-shots-slice-5",
       "session": "Animatrix-37e5c4",
       "machine": "Animatrix",
