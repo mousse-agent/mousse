@@ -191,6 +191,38 @@ describe('RouteManager remembered addresses', () => {
   })
 })
 
+describe('RouteManager route-level failures', () => {
+  it('a relay over its quota fails alone, and another route still opens', async () => {
+    const clock = new FakeClock(),
+      key = Buffer.from(credentials.publicKeySpki).toString('base64url')
+    const transport = fakeTransport(async (route) => {
+      if (route.address === 'relay') throw new NetError('quota_exceeded')
+      return new Duplex({ read() {}, write(_chunk, _encoding, done) { done() } })
+    })
+    const openChannel: OpenSecureChannel = async (raw) => fakeChannel(raw as Duplex, key)
+    const manager = new RouteManagerImpl({ node, transports: [transport], credentials, clock, staggerMs: 250, openChannel })
+    const connected = manager.connect(
+      {
+        ...peer(key),
+        routes: [
+          { transport: 'memory', address: 'relay', priority: -5 },
+          { transport: 'memory', address: 'target', priority: 0 }
+        ]
+      },
+      new AbortController().signal
+    )
+    await tick()
+    clock.advance(250)
+    const opened = await connected
+    cleanup.push(() => opened.channel.close())
+    expect(opened.route.address).toBe('target')
+    expect(manager.health(node).map((route) => [route.route.address, route.lastError])).toEqual([
+      ['relay', 'quota_exceeded'],
+      ['target', undefined]
+    ])
+  })
+})
+
 describe('RouteManager bounded phases and cancellation', () => {
   it.each(['resolve', 'connect', 'tls'] as const)(
     'budgets %s phase independently and cancels late work',

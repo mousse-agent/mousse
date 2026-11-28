@@ -314,9 +314,13 @@ export class RouteManagerImpl implements RouteManager {
             error.code === 'peer_key_mismatch' && peer.remembered?.includes(route.address) === true
           if (
             !stale &&
-            !['route_unreachable', 'deadline_exceeded', 'peer_offline', 'rate_limited'].includes(
-              error.code
-            )
+            ![
+              'route_unreachable',
+              'deadline_exceeded',
+              'peer_offline',
+              'rate_limited',
+              'quota_exceeded'
+            ].includes(error.code)
           ) {
             fail(error)
             return
