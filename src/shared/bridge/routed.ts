@@ -517,6 +517,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 4: `agent` (`ROUTED_AGENT_KEY`); a marked call never sets a mode above the one the thread was held to.
   'threads.setPermissionMode': chat('thread', ['threadId', 'mode', 'ifRevision', ROUTED_AGENT_KEY], { required: ['mode'], version: 4, since: { ifRevision: 3, [ROUTED_AGENT_KEY]: 4 } }),
   'threads.clearApprovalRules': chat('thread', ['threadId', 'ruleId']),
+  // Continue or Stop on a held chain of agent messages (issue #1443), on the computer whose thread it started in.
+  // `window` is set by the calling computer's router, never by a window: a person at a window answers (`'person'`).
+  'threads.chainHold': chat('thread', ['threadId', 'chainId', 'holdId', 'answer', ROUTED_SEND_WINDOW_KEY], { required: ['chainId', 'holdId', 'answer'] }),
   'runs.resumeNow': chat('thread', ['threadId', 'runId'], {
     required: ['runId'],
     owned: { runId: 'run' }
@@ -1072,9 +1075,21 @@ export const ROUTED_TRANSPORT_METHODS: Readonly<Record<string, RoutedTransportRo
   }
 )
 
-/** The kinds of private stream a computer can open. */
+/** The kinds of private stream a computer opens with `routed.stream.open`: its work on this computer's threads. */
 export const ROUTED_STREAM_KINDS = ['thread', 'lists', 'channel', 'terminal'] as const
 export type RoutedStreamKind = (typeof ROUTED_STREAM_KINDS)[number]
+/**
+ * The bot streams one device opens on the bot's computer, each for itself: `bots`, the feed of the bots it reaches
+ * (`bridge.bots.open`), and `bot`, one bot's chat (`bridge.bot.open`). They stand apart from thread sharing: admitted
+ * and kept by the device's bot level and each bot's Devices alone, with their own room (`PRIVATE_BOT_STREAMS_TOTAL`).
+ */
+export const BOT_STREAM_KINDS = ['bots', 'bot'] as const
+export type BotStreamKind = (typeof BOT_STREAM_KINDS)[number]
+/** Every kind of private stream: the routed ones and the bot ones. */
+export const PRIVATE_STREAM_KINDS = [...ROUTED_STREAM_KINDS, ...BOT_STREAM_KINDS] as const
+export type PrivateStreamKind = RoutedStreamKind | BotStreamKind
+export const isBotStreamKind = (kind: string | undefined): kind is BotStreamKind =>
+  kind === 'bots' || kind === 'bot'
 
 /** What `routed.stream.open` answers. */
 export interface RoutedStreamOpened {
@@ -1131,6 +1146,11 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   {
     methods: ['threads.goal'],
     reason: 'A goal is set and changed from the desktop composer of the computer that runs the thread (issue #1207).'
+  },
+  {
+    methods: ['orchestrator.correctSubagents'],
+    reason:
+      'Also tell subagents is sent by a person at a window or the CLI of the computer that runs the thread; the composer of another computer does not offer it (#1959).'
   },
   {
     methods: ['threads.setHidden'],
@@ -1239,7 +1259,7 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'The inbox (runs, Needs you and Tuning notes) is kept by the computer that runs the automations, and read and changed there.'
   },
   {
-    methods: ['providers.instances.vendorSettings', 'providers.instances.setVendorSetting', 'providers.instances.move'],
+    methods: ['providers.instances.vendorSettings', 'providers.instances.setVendorSetting', 'providers.instances.modelRoute', 'providers.instances.setModelRoute', 'providers.instances.move'],
     reason:
       "A provider's own settings file is read and changed from a window of its computer only, and so is moving an entry, which can copy a saved key."
   },

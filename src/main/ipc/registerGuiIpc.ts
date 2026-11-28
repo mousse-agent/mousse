@@ -8,6 +8,7 @@ import { registerLinuxWindowResizeIpc } from '../linuxWindowResizeIpc'
 import type { SubagentSummary } from '../../shared/subagents'
 import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { SetVendorSettingInput } from '../../shared/harness/vendorSettings'
+import type { SetModelRouteInput } from '../../shared/harness/modelRoute'
 import { CHAT_METHODS } from '../../shared/chats'
 import { CHAT_RESOURCE_METHODS } from '../../shared/chatResources'
 import { CHAT_NETWORK_METHODS } from '../../shared/chatsNetwork'
@@ -17,8 +18,9 @@ import { BRIDGE_HUB_LOCAL_METHODS } from '../../shared/bridge/types'
 import { BRIDGE_ACTIVITY_METHODS } from '../../shared/bridge/deviceActivity'
 import { SPACES_LOCAL_METHODS } from '../../shared/spaces/local'
 import { BOTS_LOCAL_METHODS } from '../../shared/bots/space/local'
-import { BOTS_PERSONAL_V2_METHODS, BOTS_WORK_METHODS } from '../../shared/bots/personal/methods'
+import { BOTS_ELSEWHERE_METHODS, BOTS_PERSONAL_V2_METHODS, BOTS_WORK_METHODS } from '../../shared/bots/personal/methods'
 import { BOT_DEVICE_METHODS } from '../../shared/bots/personal/deviceAccess'
+import { BOT_MARK_METHODS } from '../../shared/bots/personal/marks'
 import { BOTS_BROWSER_METHODS } from '../../shared/bots/personal/browser'
 import type { BotChatMessage } from '../../shared/bots/personal/chat'
 import { AUTOMATIONS_METHODS, type ScheduledRunEnded } from '../../shared/automations'
@@ -102,6 +104,7 @@ import {
 import { surfaceToWindowBackground } from '../../shared/accentPalette'
 import { appearanceSurfaceBase } from '../../shared/themeSurfaces'
 import { showCopyMenu, writePngToClipboard } from '../contextMenu'
+import { setPageKeyboard } from '../zoomShortcuts'
 import { pickExecutable } from './pickExecutable'
 import { stageBotAttachment, stageThreadAttachment } from './botAttachments'
 import { chooseBrowserViewFiles, type BrowserViewFilesDeps } from './browserViewFiles'
@@ -273,6 +276,8 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...SPACES_LOCAL_METHODS,
   ...BOTS_LOCAL_METHODS,
   ...BOTS_PERSONAL_V2_METHODS,
+  ...BOTS_ELSEWHERE_METHODS,
+  ...BOT_MARK_METHODS,
   ...BOTS_WORK_METHODS,
   ...BOT_DEVICE_METHODS,
   ...BOTS_BROWSER_METHODS,
@@ -303,7 +308,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'skills.importPackage', 'skills.exportPackage',
   'mcp.create', 'mcp.update', 'mcp.read', 'mcp.enable', 'mcp.delete',
   'mcp.testConnection', 'mcp.beginAuth', 'mcp.cancelAuth', 'mcp.revokeAuth',
-  'orchestrator.sendAccepted', 'runs.resumeNow', 'runs.cancelPause', 'threads.goal', 'threads.setHidden'
+  'orchestrator.sendAccepted', 'runs.resumeNow', 'runs.cancelPause', 'threads.goal', 'threads.setHidden', 'threads.chainHold'
 ])
 
 class PlatformRequestError extends AppError {
@@ -3914,6 +3919,10 @@ export function registerGuiIpc(
     const res = await guiMms.request<{ options: unknown }>('settings.getOptions')
     return res.options
   })
+  registerHandler('settings:getTitleOptions', async () => {
+    const res = await guiMms.request<{ titleOptions: unknown }>('settings.titleOptions')
+    return res.titleOptions
+  })
 
   registerHandler('lineEdits:getStats', () => guiMms.request('stats.lineEdits'))
   registerHandler('usageStats:getStats', () => guiMms.request('stats.usage'))
@@ -4065,6 +4074,8 @@ export function registerGuiIpc(
   const recheckInstance = instanceCommand('providers.instances.recheck', 'snapshot')
   const instanceVendorSettings = instanceCommand('providers.instances.vendorSettings', 'settings')
   const setInstanceVendorSetting = instanceCommand('providers.instances.setVendorSetting', 'settings')
+  const instanceModelRoute = instanceCommand('providers.instances.modelRoute', 'route')
+  const setInstanceModelRoute = instanceCommand('providers.instances.setModelRoute', 'route')
   const allowKnownProblem = instanceCommand('providers.instances.allowKnownProblem', 'snapshot')
   const moveInstance = instanceCommand('providers.instances.move', 'result')
   const removeInstanceInstall = instanceCommand('providers.instances.removeInstall', 'result')
@@ -4104,6 +4115,13 @@ export function registerGuiIpc(
       value: input?.value,
       expectedRevision: input?.expectedRevision,
       ...(input?.confirmShared === true ? { confirmShared: true } : {})
+    }))
+  // A Codex entry's model provider, on this computer's service only; the key comes back masked.
+  registerHandler('providers:instances:modelRoute', async (_e, instanceId: string) => instanceModelRoute({ instanceId }))
+  registerHandler('providers:instances:setModelRoute', async (_e, input: SetModelRouteInput) =>
+    setInstanceModelRoute({
+      instanceId: input?.instanceId,
+      route: input?.route ? { table: input.route.table, baseUrl: input.route.baseUrl } : null
     }))
   registerHandler('providers:instances:allowKnownProblem', async (_e, instanceId: string, version: string) =>
     allowKnownProblem({ instanceId, version }))
@@ -4276,6 +4294,7 @@ export function registerGuiIpc(
     showCopyMenu(getWindow, x, y, text)
   })
   registerHandler('clipboard:writeImage', (_e, png: unknown) => { writePngToClipboard(png) })
+  registerHandler('zoom:pageKeyboard', (event, on: unknown) => { setPageKeyboard(event.sender.id, on === true) })
 
   return { syncDaemonTurnSnapshot }
 }

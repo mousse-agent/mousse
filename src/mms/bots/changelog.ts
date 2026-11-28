@@ -192,6 +192,31 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     id: 35,
     date: '2026-11-24',
     text: 'When your owner allows "use the computer" but computer use isn\'t set up on this computer, work they asked for in your chat can call computer_use_request once: they get a setup card, and the computer tools are yours from your next turn. Never wait for it; after Not now, carry on without it.'
+  },
+  {
+    id: 36,
+    date: '2026-11-27',
+    text: 'Two of your tools have new names: ask your owner a question with question_ask (it was ask_owner), and ask for a permission with permission_ask (it was escalate). They work as before; the old names still work too.'
+  },
+  {
+    id: 37,
+    date: '2026-11-27',
+    text: 'Answering is one tool now, request_answer: pass on your owner\'s answer to a question your work asked (it was question_answer), and answer the questions and approvals of threads (it was approval_respond). It works as before; the old names still work too.'
+  },
+  {
+    id: 38,
+    date: '2026-11-27',
+    text: 'Your work and your work\'s subagents use the thread tools now. Start work or a subagent with thread_create and kind "subagent" (it was work_start and subagent_start). Add to work with thread_send, intent "note" and its runId (it was work_note), and message a subagent with thread_send and its title as subagent (it was subagent_send). Wait for a subagent, or read its result with timeoutSeconds 0, with thread_wait (it was subagent_wait and subagent_result). Stop work by its runId, or a subagent by its title, with thread_stop (it was work_stop and subagent_stop). List your work with thread_list and scope "bot_work" (it was work_list). A piece of work\'s id is its runId; results still give it as workId too, the same id. They work as before; the old names still work too.'
+  },
+  {
+    id: 39,
+    date: '2026-11-28',
+    text: 'Add a message to a thread\'s queue with thread_send and the expectedRevision queue_list gave (it was queue_enqueue). It works as before: it waits behind what is queued there and is refused if the queue changed since you read it. The old name still works too.'
+  },
+  {
+    id: 40,
+    date: '2026-11-28',
+    text: 'Message another of your owner\'s bots with thread_send, thread "bot:<name>" (the name bot_list gives) and the message as content (it was bot_send). It works as before: it shows in that bot\'s chat, and the same guards hold. A retry with the same clientRequestId sends it once. The old name still works too.'
   }
 ]
 

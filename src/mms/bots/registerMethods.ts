@@ -1,4 +1,4 @@
-import { BOTS_PERSONAL_V2_CAPABILITY, BOTS_PERSONAL_V2_METHODS, BOTS_WORK_METHODS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, MAX_BOT_CHAT_TEXT, type BotChatAttachment, type BotsPersonalV2Method } from '../../shared/bots/personal/methods'
+import { MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, MAX_BOT_CHAT_TEXT, type BotChatAttachment, type BotsPersonalV2Method } from '../../shared/bots/personal/methods'
 import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, type BotModelPick, type BotModelSlots, type BotSchedule } from '../../shared/bots/personal/definition'
 import { modelPickProblem, modelRowsProblem } from '../../shared/bots/personal/modelSlots'
 import { MAX_CHOICE_LABEL_CHARS } from '../../shared/bots/personal/questions'
@@ -9,7 +9,10 @@ import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../protocol
 import { BotEngineError } from './activation/BotEngine'
 import type { BotChatService } from './chat/BotChatService'
 import { botMemoryMethods } from './memory/methods'
+import { assertLocalCaller } from './localCallers'
+import { localBotMethod, localBotMethods } from '../../shared/bots/personal/methodTable'
 import { BotDefinitionError, isBotId } from './definitions/BotDefinitionStore'
+import { isFacePictureKey, MAX_FACE_PICTURE_BYTES } from './facePicture'
 
 /**
  * The Bot UI's methods (`bots.personal.v2`, Bot Phase 1 §5.11): profile-bound, validated with exact
@@ -19,43 +22,8 @@ import { BotDefinitionError, isBotId } from './definitions/BotDefinitionStore'
 
 type Params = Record<string, unknown>
 
-const KEYS: Record<BotsPersonalV2Method, readonly string[]> = {
-  'bots.personal.list': [],
-  'bots.create': ['look', 'name', 'description', 'clientRequestId', 'model', 'slots', 'image', 'access'],
-  'bots.get': ['botId'],
-  'bots.update': ['botId', 'name', 'look', 'description'],
-  'bots.personal.pause': ['botId'],
-  'bots.personal.resume': ['botId'],
-  'bots.delete': ['botId'],
-  'bots.chat.list': ['botId', 'beforeSeq', 'limit'],
-  'bots.chat.send': ['botId', 'text', 'attachments', 'clientRequestId', 'replyTo'],
-  'bots.chat.stop': ['botId'],
-  'bots.work.stop': ['botId', 'workId'],
-  'bots.reminders.snooze': ['botId', 'messageId', 'choice'],
-  'bots.reminders.cancel': ['botId', 'reminderId'],
-  'bots.chat.markRead': ['botId', 'seq'],
-  'bots.chat.react': ['botId', 'messageId', 'emoji'],
-  'bots.asks.answer': ['botId', 'askId', 'answer'],
-  'bots.actions.answer': ['actionId', 'digest', 'answer'],
-  'bots.questions.answer': ['botId', 'questionId', 'choice', 'clientRequestId'],
-  'bots.permissions.set': ['botId', 'permissionId', 'enabled'],
-  'bots.permissions.revoke': ['botId', 'permissionId'],
-  'bots.schedules.add': ['botId', 'when', 'prompt', 'model'],
-  'bots.schedules.remove': ['botId', 'scheduleId'],
-  'bots.model.get': ['botId'],
-  'bots.model.choices': [],
-  'bots.model.set': ['botId', 'model'],
-  'bots.model.setSlots': ['botId', 'slots', 'oneWork'],
-  'bots.model.setImage': ['botId', 'pick'],
-  'bots.memory.list': ['botId', 'history'],
-  'bots.memory.forget': ['botId', 'id'],
-  'bots.memory.edit': ['botId', 'id', 'text'],
-  'bots.memory.export': ['botId', 'dir'],
-  'bots.chat.clear': ['botId'],
-  'bots.memory.wipe': ['botId', 'keep'],
-  'bots.reset': ['botId'],
-  'bots.model.setCustom': ['botId', 'name', 'pick', 'description']
-}
+/** A face picture's base64, at most `MAX_FACE_PICTURE_BYTES` decoded. */
+const FACE_PICTURE_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
 
 const REQUEST_ID = /^[A-Za-z0-9._:-]{1,128}$/
 const ASK_ID = /^esc_[0-9a-f-]{36}$/
@@ -115,9 +83,10 @@ function attachments(value: unknown): BotChatAttachment[] {
 }
 
 function validate(method: BotsPersonalV2Method, value: unknown): Params {
-  const p = domainObject(value ?? {}, ['profileId', ...KEYS[method]])
-  if (KEYS[method].includes('botId') && !isBotId(p.botId)) throw new DomainRpcError('invalid_params', 'A bot id is required')
-  if (KEYS[method].includes('clientRequestId') && (typeof p.clientRequestId !== 'string' || !REQUEST_ID.test(p.clientRequestId)))
+  const keys = localBotMethod(method).keys
+  const p = domainObject(value ?? {}, ['profileId', ...keys])
+  if (keys.includes('botId') && !isBotId(p.botId)) throw new DomainRpcError('invalid_params', 'A bot id is required')
+  if (keys.includes('clientRequestId') && (typeof p.clientRequestId !== 'string' || !REQUEST_ID.test(p.clientRequestId)))
     throw new DomainRpcError('invalid_params', 'A request id is required')
   switch (method) {
     case 'bots.create':
@@ -128,8 +97,13 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       if (p.slots !== undefined) slots(p.slots, { all: true })
       if (p.slots !== undefined && p.model !== undefined) throw new DomainRpcError('invalid_params', 'Give the models as slots or as one model, not both')
       if (p.image !== undefined) imagePick(p.image)
-      // New bot offers every device or this computer alone; picking devices one by one is About's.
-      if (p.access !== undefined && !isNewBotAccess(p.access)) throw new DomainRpcError('invalid_params', 'A new bot reaches every device or only this computer')
+      // New bot's Devices step: this computer alone, or with the devices ticked (`all`, from an older app, is this computer).
+      if (p.access !== undefined && !isNewBotAccess(p.access)) throw new DomainRpcError('invalid_params', 'A new bot reaches this computer, and the devices picked for it')
+      break
+    case 'bots.facePicture.save':
+      if (!isFacePictureKey(p.key)) throw new DomainRpcError('invalid_params', 'A face picture key is 1 to 512 printable characters')
+      if (typeof p.png !== 'string' || p.png.length > Math.ceil(MAX_FACE_PICTURE_BYTES / 3) * 4 || !FACE_PICTURE_BASE64.test(p.png))
+        throw new DomainRpcError('invalid_params', 'A face picture is a PNG of at most 2 MB, in base64')
       break
     case 'bots.model.setImage':
       if (p.pick === undefined) throw new DomainRpcError('invalid_params', 'Give the pick, or null')
@@ -179,6 +153,9 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
     case 'bots.asks.answer':
       if (typeof p.askId !== 'string' || !ASK_ID.test(p.askId)) throw new DomainRpcError('invalid_params', 'An ask id is required')
       if (p.answer !== 'allow' && p.answer !== 'not_now') throw new DomainRpcError('invalid_params', 'The answer must be allow or not_now')
+      break
+    case 'bots.chainHold.answer':
+      if (!text(p.holdId, 100) || (p.answer !== 'continue' && p.answer !== 'stop')) throw new DomainRpcError('invalid_params', 'Name the held batch and Continue or Stop.')
       break
     case 'bots.actions.answer':
       if (!text(p.actionId, 100) || !text(p.digest, 64) || (p.answer !== 'send' && p.answer !== 'not_now')) throw new DomainRpcError('invalid_params', 'Name the held action, its digest and Send or Not now.')
@@ -261,7 +238,8 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.chat.markRead': return bots.markRead(botId, p.seq as number)
     case 'bots.chat.react': return bots.react(botId, p.messageId as string, p.emoji as string | null)
     case 'bots.asks.answer': return bots.answer(botId, p.askId as string, p.answer as 'allow' | 'not_now')
-    case 'bots.actions.answer': return bots.answerAction({ actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now' })
+    case 'bots.chainHold.answer': return bots.answerChainHold(botId, p.holdId as string, p.answer as 'continue' | 'stop')
+    case 'bots.actions.answer': return bots.answerAction({ forBot: botId, actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now' })
     case 'bots.questions.answer': return bots.answerQuestion({ botId, questionId: p.questionId as string, choice: p.choice as string, clientRequestId: p.clientRequestId as string })
     case 'bots.permissions.set': return bots.setPermission(botId, p.permissionId as string, p.enabled as boolean)
     case 'bots.permissions.revoke': return bots.revokePermission(botId, p.permissionId as string)
@@ -275,6 +253,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.chat.clear': return bots.chatClear(botId)
     case 'bots.memory.wipe': return bots.memoryWipe(botId, p.keep === 'saved' ? 'saved' : undefined)
     case 'bots.reset': return bots.reset(botId)
+    case 'bots.facePicture.save': return bots.facePictureSave(botId, p.key as string, Buffer.from(p.png as string, 'base64'))
     case 'bots.schedules.remove': return bots.removeSchedule(botId, p.scheduleId as string)
     // WP6's handlers, over the profile's memory (their own checks: an entry id like m12, a folder that exists).
     case 'bots.memory.list':
@@ -287,15 +266,17 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
 
 /** Bind once before server seal. The bots come from the daemon's admitted profile, never a client path. */
 export function registerPersonalBotMethods(domains: DomainHandlerRegistry, botsForProfile: (profileId: string) => BotChatService | null | undefined | Promise<BotChatService | null | undefined>): void {
-  for (const method of [...BOTS_PERSONAL_V2_METHODS, ...BOTS_WORK_METHODS]) {
+  for (const method of localBotMethods('chat')) {
+    const { capability } = localBotMethod(method)
     domains.register({
       method,
       scope: 'profile',
-      capability: BOTS_PERSONAL_V2_CAPABILITY,
+      capability,
       validate: (params) => validate(method, params),
       async handle(_context, params, binding) {
-        if (method === 'bots.permissions.set' && (_context.connection?.clientType !== 'gui' || _context.connection?.bridgeCaller))
-          throw new DomainRpcError('forbidden', 'Change permissions in the app window.')
+        // A few are a person's at this computer's window alone (`BOT_METHODS`' `only`): Allow on a permission, letting
+        // bots go on messaging each other (issue #1443), and the window's drawing of the bot's face.
+        assertLocalCaller(method, _context.connection)
         try {
           const bots = await botsForProfile(binding!.profileId)
           // The profile's bots.db could not be opened: bots are unavailable, nothing else is affected.

@@ -125,7 +125,7 @@ import type {
 } from '../shared/pullRequests'
 import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '../shared/profiles/types'
 import type { WarmStartView } from '../shared/warmStart'
-import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent } from '../shared/settings'
+import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent, TitleOptions } from '../shared/settings'
 import type { LineEditStatsSnapshot, UsageStatsSnapshot } from '../shared/lineEditStats'
 import type {
   McpConfigSourceDescriptor,
@@ -139,6 +139,7 @@ import type { LimitTrendRange, LimitTrendsResponse } from '../shared/limitTrends
 import type { CliInstallEvent, ProviderUsage, UsageForResponse, UsageProxyKeyResult, UsageSlotsResponse, UseLimitResetResponse } from '../shared/providerAuth'
 import type { InstanceSnapshot, ModelRefreshResult, ProviderSnapshotsEvent } from '../shared/harness/status'
 import type { SetVendorSettingInput, VendorSettingsView } from '../shared/harness/vendorSettings'
+import type { ModelRouteView, SetModelRouteInput } from '../shared/harness/modelRoute'
 import type { MoveResult } from '../shared/harness/move'
 import type { LocalCheckToolsInput, LocalCheckToolsResult, LocalConnectInput, LocalConnectResult, LocalServerRow, LocalSetModelInput } from '../shared/localServers'
 import type {
@@ -153,7 +154,7 @@ import type {
   RemoveInstallResult,
   SignInResponse
 } from '../shared/harness/types'
-import type { BotsPersonalV2EventData } from '../shared/bots/personal/methods'
+import type { BotReplyEvent, BotsPersonalV2EventData } from '../shared/bots/personal/methods'
 import type { BotBrowserFrameEvent, BotBrowserView } from '../shared/bots/personal/browser'
 import type { ThreadBrowserFrameEvent } from '../shared/browser/threadView'
 import type { PlatformRequestApi, PlatformRequestErrorShape, PlatformRequestMethod, PlatformResponse } from '../shared/platform'
@@ -251,10 +252,8 @@ const api = {
   applets: {
     get: input => ipcRenderer.invoke('applets:get', input),
     mount: input => ipcRenderer.invoke('applets:mount', input),
-    update: input => ipcRenderer.invoke('applets:update', input),
+    visible: input => ipcRenderer.invoke('applets:visible', input),
     appearance: input => ipcRenderer.invoke('applets:appearance', input),
-    snapshot: input => ipcRenderer.invoke('applets:snapshot', input),
-    suspend: input => ipcRenderer.invoke('applets:suspend', input),
     unmount: input => ipcRenderer.invoke('applets:unmount', input),
     export: input => ipcRenderer.invoke('applets:export', input),
     onEvent: callback => {
@@ -845,6 +844,8 @@ const api = {
     set: (partial: MousseSettingsUpdate): Promise<MousseSettings> =>
       ipcRenderer.invoke('settings:set', partial),
     getOptions: (): Promise<SettingsOptions> => ipcRenderer.invoke('settings:getOptions'),
+    /** Thread titles' choices from the daemon's cached state: it never waits for a provider check. */
+    getTitleOptions: (): Promise<TitleOptions> => ipcRenderer.invoke('settings:getTitleOptions'),
     onChanged: (cb: (settings: MousseSettings) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, settings: MousseSettings) => cb(settings)
       ipcRenderer.on('settings:changed', handler)
@@ -925,6 +926,12 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, event: BotsPersonalV2EventData['bots.activity']) => cb(event)
       ipcRenderer.on('bots:activity', handler)
       return () => ipcRenderer.removeListener('bots:activity', handler)
+    },
+    /** A bot of another computer writing its reply, while this window shows its chat (`bots.reply`). */
+    onReply: (cb: (event: BotReplyEvent) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, event: BotReplyEvent) => cb(event)
+      ipcRenderer.on('bots:reply', handler)
+      return () => ipcRenderer.removeListener('bots:reply', handler)
     },
     /** A picture of a bot's browser this window watches (`bots.browser.watch`), pushed as the page paints. */
     onBrowserFrame: (cb: (event: BotBrowserFrameEvent) => void): (() => void) => {
@@ -1214,6 +1221,12 @@ const api = {
       ipcRenderer.on('thread:view', handler)
       return () => ipcRenderer.removeListener('thread:view', handler)
     },
+    /** The thread a window opened on at load could not be read (its computer cannot be reached); no view follows. */
+    onViewFailed: (cb: (payload: { threadId: string; reason?: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, payload: { threadId: string; reason?: string }) => cb(payload)
+      ipcRenderer.on('thread:view-failed', handler)
+      return () => ipcRenderer.removeListener('thread:view-failed', handler)
+    },
     onActivity: (cb: (activity: ThreadActivitySnapshot) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, activity: ThreadActivitySnapshot) =>
         cb(activity)
@@ -1385,6 +1398,12 @@ const api = {
       /** Sets or removes (`value: null`) one setting there; a file shared with the terminal needs `confirmShared`. */
       setVendorSetting: (input: SetVendorSettingInput): Promise<VendorSettingsView> =>
         ipcRenderer.invoke('providers:instances:setVendorSetting', input),
+      /** A Codex entry's model provider, or the one its config.toml offers (key masked); null for other agents. */
+      modelRoute: (instanceId: string): Promise<ModelRouteView | null> =>
+        ipcRenderer.invoke('providers:instances:modelRoute', instanceId),
+      /** Agrees to the offered provider (as shown), or `route: null` for ChatGPT again. */
+      setModelRoute: (input: SetModelRouteInput): Promise<ModelRouteView> =>
+        ipcRenderer.invoke('providers:instances:setModelRoute', input),
       /**
        * Moves a model API entry to the agent that now serves it; lists the defaults rewritten.
        * `copyKey` gives the agent the entry's saved API key.
@@ -1615,6 +1634,8 @@ const api = {
     check: (): Promise<UpdateState> => ipcRenderer.invoke(UPDATE_IPC.check),
     download: (): Promise<UpdateState> => ipcRenderer.invoke(UPDATE_IPC.download),
     install: (): Promise<UpdateState> => ipcRenderer.invoke(UPDATE_IPC.install),
+    /** The turns a restart of this computer stops, in every profile; null when the service can't say. */
+    runningTurns: (): Promise<number | null> => ipcRenderer.invoke(UPDATE_IPC.runningTurns),
     setChannel: (channel: UpdateChannel): Promise<UpdateState> => ipcRenderer.invoke(UPDATE_IPC.setChannel, channel),
     onState: (cb: (state: UpdateState) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, state: UpdateState) => cb(state)
@@ -1670,6 +1691,10 @@ const api = {
       ipcRenderer.invoke('clipboard:showCopyMenu', x, y, text),
     /** Puts a picture, as PNG bytes, on the clipboard as an image that other apps paste. */
     writeImage: (png: Uint8Array): Promise<void> => ipcRenderer.invoke('clipboard:writeImage', png)
+  },
+  zoom: {
+    /** A page the window draws (a browser without a window) has the keyboard, or no longer: its zoom keys are its own then. */
+    pageKeyboard: (on: boolean): Promise<void> => ipcRenderer.invoke('zoom:pageKeyboard', on === true)
   },
   dialog: {
     /** Native open-file dialog; resolves to the chosen absolute path, or null when cancelled. */

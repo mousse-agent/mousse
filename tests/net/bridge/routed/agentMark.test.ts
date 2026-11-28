@@ -14,6 +14,7 @@ import { validateRemoteParams } from '../../../../src/mms/bridge/remote/dto'
 import { AGENT_MESSAGE_END, AGENT_MESSAGE_PREFIX } from '../../../../src/mms/run/mcp/appTools/agentMessage'
 import { agentMessageWords } from '../../../../src/shared/agentMessageWords'
 import { remoteSubagentPreamble } from '../../../../src/mms/run/delegation/guidance'
+import { AGENT_MESSAGE_MAX_HOPS } from '../../../../src/mms/orchestrator/OrchestratorService'
 import { registerNetMethods } from '../../../../src/mms/net/registerMethods'
 import { DomainHandlerRegistry } from '../../../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../../../src/mms/protocol/handlers'
@@ -99,15 +100,37 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     expect(audit.recent(5, t.callerNode).find((row) => row.method === 'threads.create' && row.actor === 'agent')).toBeDefined()
   }, 120_000)
 
-  it('keeps an agent\'s thread out of the sidebar only when the create asks: a computer from before hidden sends none and it shows', async () => {
+  it('shows an agent\'s thread whatever its create asks, and keeps a hidden ask only for a bot\'s first message (#2004)', async () => {
+    standInForTurns()
     // A computer that runs an older Mousse sends a marked create with no hidden: the thread shows here, as it did then.
     const older = await launched('From an older computer')
     expect(t.owner.threads.getThread(older)!.hidden).toBeUndefined()
+    expect(t.owner.threads.getThread(older)!.startedFrom?.agent).not.toHaveProperty('hidden')
+    // An agent's thread is a handoff and shows; the ask is kept with the agent, for a personal bot's first message to hide it.
     const asked = await call('threads.create', { name: 'Hidden', hidden: true, agent: mark() })
-    expect(t.owner.threads.getThread(asked.thread.id)!.hidden).toBe(true)
-    expect(asked.thread.hidden).toBe(true)
+    expect(t.owner.threads.getThread(asked.thread.id)!.hidden).toBeUndefined()
+    expect(asked.thread.hidden).toBeUndefined()
+    expect(t.owner.threads.getThread(asked.thread.id)!.startedFrom?.agent).toMatchObject({ hidden: true })
+    // The agent's first message, not a bot's, leaves it shown.
+    await call('orchestrator.send', { threadId: asked.thread.id, content: 'Run the tests', mode: 'agent', clientRequestId: 'hidden-ask-1', agent: mark() })
+    expect(t.owner.threads.getThread(asked.thread.id)!.hidden).toBeUndefined()
     const independent = await call('threads.create', { name: 'Independent', hidden: false, agent: mark() })
     expect(t.owner.threads.getThread(independent.thread.id)!.hidden).toBeUndefined()
+    expect(t.owner.threads.getThread(independent.thread.id)!.startedFrom?.agent).not.toHaveProperty('hidden')
+  }, 120_000)
+
+  it('keeps a subagent out of the sidebar only when its create asks: hidden false or none shows', async () => {
+    // A subagent is reached through its parent, so one its create asks to hide is hidden from the start.
+    const asked = await call('threads.create', { name: 'Hidden subagent', hidden: true, subagent: true, agent: mark() })
+    expect(asked.thread.hidden).toBe(true)
+    expect(t.owner.threads.getThread(asked.thread.id)!.hidden).toBe(true)
+    for (const hidden of [false, undefined]) {
+      const shown = await call('threads.create', { name: `Subagent ${hidden}`, ...(hidden === undefined ? {} : { hidden }), subagent: true, agent: mark() })
+      expect(shown.thread.hidden, String(hidden)).toBeUndefined()
+      const stored = t.owner.threads.getThread(shown.thread.id)!
+      expect(stored.startedFrom?.agent, String(hidden)).toMatchObject({ subagent: true })
+      expect(stored.hidden, String(hidden)).toBeUndefined()
+    }
   }, 120_000)
 
   it('records the thread as the agent\'s subagent only when its create says so, and never from a person\'s create', async () => {
@@ -209,16 +232,16 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
   it('takes the larger hop count: its own count of agent runs in a row, not only what the caller says', async () => {
     standInForTurns()
     policy.set(t.callerNode, { agentReach: 'all' })
-    // A thread whose latest run is the third agent message in a row.
+    // A thread whose latest run is the last agent message in a row the limit allows.
     const thread = t.thread('Busy with agents')
-    const earlier = await t.owner.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'chain', source: 'mcp', actor: { kind: 'agent', threadId: 'x', runId: 'y', toolCallId: 'z', hops: 3 } })
+    const earlier = await t.owner.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'chain', source: 'mcp', actor: { kind: 'agent', threadId: 'x', runId: 'y', toolCallId: 'z', hops: AGENT_MESSAGE_MAX_HOPS } })
     if (earlier.status !== 'accepted') throw new Error('not accepted')
     t.owner.runEngine.markStarting(earlier.runId)
     t.owner.runEngine.markTerminal(earlier.runId, 'completed')
     expect(await refusal(call('orchestrator.send', { threadId: thread.id, content: 'one more', clientRequestId: 'hop-1', agent: mark({ hops: 1 }) }))).toBe('agent_hops_exceeded')
     // A carried count past the limit is refused too.
     const fresh = await launched()
-    expect(await refusal(call('orchestrator.send', { threadId: fresh, content: 'deep', clientRequestId: 'hop-2', agent: mark({ hops: 4 }) }))).toBe('agent_hops_exceeded')
+    expect(await refusal(call('orchestrator.send', { threadId: fresh, content: 'deep', clientRequestId: 'hop-2', agent: mark({ hops: AGENT_MESSAGE_MAX_HOPS + 1 }) }))).toBe('agent_hops_exceeded')
   }, 120_000)
 
   it('changes only threads the device\'s agents may reach, and never as a window or a phone', async () => {

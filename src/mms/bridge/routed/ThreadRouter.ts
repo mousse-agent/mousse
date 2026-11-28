@@ -27,6 +27,7 @@ import type { BridgeHub } from '../hub'
 import { isListedComputer } from './listRows'
 import type { MergedLists } from './mergedLists'
 import {
+  computerNeedsUpdate,
   computerOffline,
   mixedComputers,
   notAvailableRemotely,
@@ -83,7 +84,7 @@ export interface ThreadRouterOptions {
   services: MmsProfileServices
   net: Pick<NetService, 'runtime'>
   /** The other computers and a client for each, over v1 or an engine pairing. */
-  peers: Pick<PeerDirectory, 'client' | 'computers' | 'online' | 'name'>
+  peers: Pick<PeerDirectory, 'client' | 'computers' | 'online' | 'name'> & Partial<Pick<PeerDirectory, 'cutOff'>>
   /** Whether threads route to other computers (`bridgeThreadsOn`). */
   enabled(): boolean
   hub: BridgeHub
@@ -180,6 +181,11 @@ export class ThreadRouter implements ThreadRouterPort {
     return this.options.peers.online(node)
   }
 
+  /** Which computer needs a Mousse update while `node` is cut off for its version: nothing of it is used then. */
+  cutOff(node: NodeId): 'there' | 'here' | undefined {
+    return this.options.peers.cutOff?.(node)
+  }
+
   private nameOf(node: NodeId): string {
     return this.options.peers.name(node, 'the other computer')
   }
@@ -199,7 +205,9 @@ export class ThreadRouter implements ThreadRouterPort {
   ): Promise<{ result: unknown } | undefined> {
     // `threads.focus` is the router's own method: the handler calls `focus` below. Reordering is an overlay
     // this computer keeps for itself: the handler places the rows of other computers among its own.
-    if (method === 'threads.focus' || !isRecord(params)) return undefined
+    // `bots.focus`, `bots.remote.file` and the applet calls are the bot router's (`BotRouter.focus`, `BotRouter.file`,
+    // `BotRouter.applet`, `BotRouter.appletSave`); an applet's state is its own words, never ids to route.
+    if (method === 'threads.focus' || method === 'bots.focus' || method === 'bots.remote.file' || method === 'bots.remote.applet' || method === 'bots.remote.appletState' || !isRecord(params)) return undefined
     // A CLI that names a qualified id is still refused below; a window's drag is the handler's to place.
     if ((method === 'threads.reorder' || method === 'projects.reorder') && ctx.connection?.clientType === 'gui')
       return undefined
@@ -225,12 +233,17 @@ export class ThreadRouter implements ThreadRouterPort {
     if (node === this.selfNode())
       throw new DomainRpcError('invalid_params', 'That thread is on this computer. Use its own id.')
     const computer = this.computer(node)
+    // Cut off for its version: no call, read or copy of its threads until a connection agrees a version.
+    const cutOff = this.cutOff(node)
+    if (cutOff) throw computerNeedsUpdate(computer, cutOff)
     if (!row) throw notAvailableRemotely(computer, method)
     const context: QualifyContext = { node, self: this.selfNode() }
     const owner = this.ownerParams(method, row, split.params, context)
     // Only a window routes (above): the owner holds its send to the rule for a chat's first message, as for its own.
     if (method === 'orchestrator.send')
       owner[ROUTED_SEND_WINDOW_KEY] = ctx.connection.capabilities.has(FIRST_SEND_BINDING_CAPABILITY) ? 'binds' : 'older'
+    // A held chain's answer is a person's only: the owner takes a routed one only with this mark.
+    if (method === 'threads.chainHold') owner[ROUTED_SEND_WINDOW_KEY] = 'person'
 
     if (method === 'thread.snapshot') {
       const threadId = owner.threadId as string
@@ -335,7 +348,7 @@ export class ThreadRouter implements ThreadRouterPort {
       // computer reads (`AttachedThreads.snapshot`), which already holds the newest messages; older ones page in.
       if (key === 'newest' && method === 'thread.snapshot') continue
       // Set by this router below, never taken from a window.
-      if (key === ROUTED_SEND_WINDOW_KEY && method === 'orchestrator.send') continue
+      if (key === ROUTED_SEND_WINDOW_KEY && (method === 'orchestrator.send' || method === 'threads.chainHold')) continue
       // Only this computer's daemon marks a call as an agent's (remote subagents); a window is a person, so a window that
       // names the key is refused, not passed through (the key is in the row, so the check below would let it go).
       if (key === ROUTED_AGENT_KEY || key === ROUTED_AGENT_BOT_KEY)
@@ -486,6 +499,8 @@ export class ThreadRouter implements ThreadRouterPort {
         lifetime.addEventListener('abort', () => this.attached.dropLeases(lease), { once: true })
       }
     }
+    const cutOff = this.cutOff(ref.node as NodeId)
+    if (cutOff) throw computerNeedsUpdate(this.computer(ref.node as NodeId), cutOff)
     // A thread opened here notifies for the next seven days.
     this.lists?.noteOpened(threadId)
     await this.attached.focus(lease, ref.node as NodeId, ref.id)

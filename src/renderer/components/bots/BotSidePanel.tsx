@@ -14,6 +14,7 @@ import { FileTree } from '../FileTree'
 import { PanelPicker, PanelPickerRow } from '../OpenSurfaceMenu'
 import { BotAboutPanel } from './BotAboutPanel'
 import { BotBrowserPane } from './BotBrowser'
+import { botSetupBlock } from './botSetup'
 import { ThreadBrowserPane } from '../browser/ThreadBrowserView'
 import { BotFilePane, fileActions, useBotFiles } from './BotFiles'
 import type { WatchedBrowserFullScreen } from '../browser/WatchedBrowserPane'
@@ -160,18 +161,20 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
 const WIDTH_KEY = 'mousse:bot-about-width'
 const DEFAULT_WIDTH = 380
 const MIN_WIDTH = 300
-const MAX_WIDTH = 720
-/** The chat keeps at least this much beside the panel. */
-const MIN_CHAT_WIDTH = 420
+/**
+ * The chat keeps at least this much beside the panel; the panel takes the rest, as the app's side panel does (a browser
+ * there is used at nearly the window's width). Full screen is for the whole pane.
+ */
+const MIN_CHAT_WIDTH = 240
 
 function usePanelWidth(profileId: string) {
   const key = profileId ? profilePreferenceKey(profileId, WIDTH_KEY) : WIDTH_KEY
   const [width, setWidth] = useState(() => {
     const stored = Number.parseInt(window.localStorage.getItem(key) ?? '', 10)
-    return Number.isFinite(stored) ? Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, stored)) : DEFAULT_WIDTH
+    return Number.isFinite(stored) ? Math.max(MIN_WIDTH, stored) : DEFAULT_WIDTH
   })
   const update = useCallback((next: number, rowWidth?: number) => {
-    const max = Math.min(MAX_WIDTH, rowWidth ? Math.max(MIN_WIDTH, rowWidth - MIN_CHAT_WIDTH) : MAX_WIDTH)
+    const max = rowWidth ? Math.max(MIN_WIDTH, rowWidth - MIN_CHAT_WIDTH) : Infinity
     const value = Math.round(Math.min(max, Math.max(MIN_WIDTH, next)))
     setWidth(value)
     window.localStorage.setItem(key, String(value))
@@ -270,6 +273,8 @@ function BrowserView({ bot, view, fullScreen, tabs, shown, threadView, onChoose 
   onChoose(threadId: string | null): void
 }) {
   const busy = useBotBrowserStore((state) => state.busy)
+  // A bot of another computer opens its browser from here only with Full bot access there, while it is reached.
+  const blocked = botSetupBlock(bot)
   const thread = shown === null ? undefined : tabs.find((tab) => tab.threadId === shown)
   let pane: ReactNode
   if (thread && threadView) pane = <ThreadBrowserPane threadId={thread.threadId} view={threadView} label={`${thread.title}: the agent's browser`} fullScreen={fullScreen} />
@@ -277,10 +282,11 @@ function BrowserView({ bot, view, fullScreen, tabs, shown, threadView, onChoose 
   else pane = <div className="bot-side-empty">
     <Globe size={20} strokeWidth={1.6} aria-hidden />
     <p>{bot.name} hasn’t used its browser yet.</p>
-    <button type="button" className="settings-btn" disabled={busy} onClick={() => void useBotBrowserStore.getState().open(bot.id, undefined)}>Open it</button>
+    <button type="button" className="settings-btn" disabled={busy || Boolean(blocked)} title={blocked} onClick={() => void useBotBrowserStore.getState().open(bot.id, undefined)}>Open it</button>
   </div>
   return <>
-    {(bot.threads ?? []).map((item) => <ThreadBrowserProbe key={item.threadId} threadId={item.threadId} />)}
+    {/* The browsers of the threads it started are this computer's alone to show. */}
+    {!bot.lives && (bot.threads ?? []).map((item) => <ThreadBrowserProbe key={item.threadId} threadId={item.threadId} />)}
     {tabs.length > 0 && !fullScreen.on && <BrowserTabs bot={bot} tabs={tabs} shown={shown} onChoose={onChoose} />}
     {pane}
   </>
@@ -290,13 +296,15 @@ function BrowserView({ bot, view, fullScreen, tabs, shown, threadView, onChoose 
  * The panel itself: the tab strip, the view (each switch fades and slides in from the side of its tab), and the left
  * edge that drags the width. It mounts while open and for the slide out.
  */
-export function BotSidePanel({ bot, state, browser, folder, file, onFile }: {
+export function BotSidePanel({ bot, state, browser, folder, file, onFile, views }: {
   bot: BotSummary
   state: BotSidePanelState
   browser: BotBrowserView | undefined
   folder: string | null
   file: string | null
   onFile(path: string | null): void
+  /** The views the picker offers; all of them when absent (a bot of another computer: its browser, and Agent settings at Full). */
+  views?: readonly BotSideView[]
 }) {
   const { open, view } = state
   const profileId = useAppStore((s) => s.profileId)
@@ -376,13 +384,15 @@ export function BotSidePanel({ bot, state, browser, folder, file, onFile }: {
 
   if (!mounted) return null
   let body: ReactNode
-  if (view === 'settings') body = <BotAboutPanel bot={bot} inPanel />
+  // A view no longer offered (a bot of another computer down to Use) shows nothing until another is picked.
+  if (view !== null && views && !views.includes(view)) body = null
+  else if (view === 'settings') body = <BotAboutPanel bot={bot} inPanel />
   // The browser is watched only while the panel is open: sliding out, it asks for no more pictures.
   else if (view === 'browser') body = open ? <BrowserView bot={bot} view={browser} fullScreen={{ on: fullScreen, toggle: () => setFull(!fullScreen) }}
     tabs={tabs} shown={shownThread} threadView={threadView} onChoose={setChosen} /> : null
   else if (view === 'files') body = <FilesView bot={bot} folder={folder} file={file} onFile={onFile} />
   else body = <PanelPicker>
-    {VIEWS.map(({ view: entry, label, icon }) => <li key={entry}><PanelPickerRow icon={icon} label={label} onPick={() => state.show(entry)} /></li>)}
+    {VIEWS.filter((entry) => !views || views.includes(entry.view)).map(({ view: entry, label, icon }) => <li key={entry}><PanelPickerRow icon={icon} label={label} onPick={() => state.show(entry)} /></li>)}
   </PanelPicker>
   // The picker alone has no tab: as the app panel's, it shows by itself.
   const strip = state.tabs.length === 1 && view === null ? [] : state.tabs

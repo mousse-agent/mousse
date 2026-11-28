@@ -121,7 +121,6 @@ of "<timestamp>.<raw body>" under the secret. The body does not reach the job's 
 
 Options for add:
   --instance <id> --model <model>   Provider instance and model every run uses
-  --mode agent|plan                 Mode of the run (default agent)
   --permission ask|accept_edits|auto|full
                                     How much the run may do without asking. Never above the mode you hold when
                                     you create the job (its thread's, else the default for new threads).
@@ -216,7 +215,7 @@ export const DIAGNOSTICS_HELP = `The service samples memory only while the profi
 
 Usage:
   mousse-cli diagnostics memory       The latest memory numbers per process, the hourly
-                                      trend and any limit out of bounds, read from
+                                      trend and any target exceeded, read from
                                       <home>/diagnostics/memory.jsonl
   mousse-cli diagnostics memory report
                                       Print the issue text and a link that opens it

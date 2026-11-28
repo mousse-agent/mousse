@@ -1,5 +1,5 @@
 import { nextEntryName } from '../../../shared/providerInstances'
-import type { BinarySource, InstallOwner, InstanceSnapshot } from '../../../shared/harness/status'
+import { INSTALL_OWNER_LABELS, type BinarySource, type InstanceSnapshot } from '../../../shared/harness/status'
 import type {
   HarnessDriverKind,
   RegistryAgentView,
@@ -144,6 +144,7 @@ export const DRIVER_INFO: Record<HarnessDriverKind, DriverInfo> = {
     iconId: 'acp',
     family: 'agent',
     description: 'Any agent that speaks the Agent Client Protocol, started from a command you enter.',
+    bestEffortNaming: 'The agent is told not to use tools and runs in an empty folder; its own tools could still run before Mousse stops it.',
     multiInstance: true,
     customModels: false,
     customCommand: true,
@@ -212,18 +213,9 @@ const SOURCE_LABELS: Record<BinarySource, string> = {
   bundled: 'Bundled with Mousse'
 }
 
-const OWNER_LABELS: Partial<Record<InstallOwner, string>> = {
-  npm: 'npm',
-  pnpm: 'pnpm',
-  bun: 'Bun',
-  brew: 'Homebrew',
-  winget: 'winget',
-  standalone: 'its own installer'
-}
-
 /** "Found on PATH · installed with npm": where the executable came from. */
 export function binarySourceLabel(binary: NonNullable<InstanceSnapshot['binary']>): string {
-  const owner = binary.owner ? OWNER_LABELS[binary.owner] : undefined
+  const owner = binary.owner ? INSTALL_OWNER_LABELS[binary.owner] : undefined
   return owner ? `${SOURCE_LABELS[binary.source]} · installed with ${owner}` : SOURCE_LABELS[binary.source]
 }
 

@@ -93,7 +93,7 @@ import { BOT_COMPUTER_PERMISSION, BOT_THREADS_PERMISSION } from '../shared/bots/
 import { createBotModelResolver, type BotModelChooser } from './bots/model/BotModelResolver'
 import { UsageLimitTracker } from './models/usageLimits'
 import { BOT_SUPERVISOR_MISSING, createBotProcessRegistry, type BotProcessRegistry } from './bots/supervisor/BotProcessRegistry'
-import { BotScheduleBook, botWhenOf } from './scheduled/botJobs'
+import { BotScheduleBook, botJobWhenOf } from './scheduled/botJobs'
 import { migrateBotSchedules } from './scheduled/botScheduleMigration'
 import type { BotStore } from './bots/store/BotStore'
 import { botScheduleLabel } from '../shared/scheduleLabel'
@@ -156,11 +156,12 @@ import { threadFolderExpired, threadFolderRoot } from './data/expiredThreads'
 import { isThreadExpired } from '../shared/threadExpiry'
 import { DomainHandlerRegistry, DomainRpcError } from './protocol/domainRegistry'
 import type { ThreadRouterPort } from './protocol/threadRouterPort'
+import type { BotRouterPort } from './protocol/botRouterPort'
 import type { RoutedTerminalsPort } from './protocol/routedTerminalsPort'
 import type { EditorAsksPort } from './protocol/editorAsksPort'
-import type { BotsSharingPort } from './protocol/botsSharingPort'
 import type { BotReachPort } from './protocol/botReachPort'
 import { BotDeviceAccessStore } from './bots/definitions/BotDeviceAccessStore'
+import { BotMarksStore } from './bots/marks/BotMarksStore'
 import type { RemoteListsPort } from './protocol/remoteListsPort'
 import type { MmsOptions } from './MmsOptions'
 import { MmsProfilePlatform } from './platform/MmsProfilePlatform'
@@ -201,6 +202,9 @@ import { LimitPoller } from './usageHistory/limitPoller'
 import { forEachYielding, startupBackgroundTimed, startupPhase } from './startup/startupTiming'
 import { logInfo } from './log/diag'
 import { onThreadBranchChanged } from './workspace/threadHeads'
+import { schedulePlaceSweep } from './harness/oneShot/sweep'
+import { ANTIGRAVITY_LEFTOVER_RULES, sweepLegacyAntigravityOneShots } from './harness/acp/presets/antigravity/oneShotGuards'
+import { botDigestOneShot, botNameOneShot } from './bots/botOneShots'
 
 const STORAGE_LIFECYCLE_METHODS = new Set([
   'threads.delete'
@@ -348,12 +352,15 @@ export class MmsProfileServices {
    * the Bridge service while it is composed and cleared when it closes; the handlers consult it first.
    */
   threadRouter?: ThreadRouterPort
+  /**
+   * Sends a window's calls about a bot of another of the user's computers to that computer. Set by the Bridge service
+   * with `threadRouter`; the handlers consult it before the thread router.
+   */
+  botRouter?: BotRouterPort
   /** The terminals other computers opened here, set while Bridge is on. */
   routedTerminals?: RoutedTerminalsPort
   /** The asks other computers made for editor connections, set while Bridge is on. */
   editorAsks?: EditorAsksPort
-  /** "Share bots with other devices" on this computer, set while Bridge is on. */
-  botsSharing?: BotsSharingPort
   /** Which of the owner's devices reach which bot here (each device's switch, each bot's Devices), set while Bridge is on. */
   botReach?: BotReachPort
   /**
@@ -379,6 +386,30 @@ export class MmsProfileServices {
     return this.speechRelayInstance
   }
 
+  /**
+   * The one-time move to explicit Devices lists (`BotDeviceAccessStore.snapshot`): every bot that reached every device
+   * ("All my devices", or no choice stored) gets the owner's other devices linked now, so nobody loses a bot they reached
+   * and a device linked later reaches none. Until then such a bot reaches this computer alone. A profile with no
+   * networking set up (no `net.db`) has no other device: it runs when the bots open, so a device linked later is in no
+   * list. Otherwise it waits until the account's devices can be read, tried whenever Bridge reads them (with its own
+   * directory). Once written, it never runs again.
+   */
+  snapshotBotDevices(
+    // `peers` is set later in construction than the bots open: until then, the devices are not known.
+    linked: () => readonly string[] | undefined = () =>
+      existsSync(join(this.homeDir, 'net', 'net.db')) ? (this.peers as PeerDirectory | undefined)?.accountDevices() : []
+  ): void {
+    const store = this.botStore
+    if (!store || !this.botDeviceAccess.needsSnapshot()) return
+    const devices = linked()
+    if (!devices) return
+    try {
+      this.botDeviceAccess.snapshot(store.listRegistry().map((row) => row.botId), devices)
+    } catch (error) {
+      console.warn('bot device lists could not be written', error instanceof Error ? error.message : String(error))
+    }
+  }
+
   private domainService(): BridgeProfileService {
     this.net.runtime()
     if (!this.bridgeService) throw new Error('Bridge profile composition is unavailable')
@@ -388,6 +419,16 @@ export class MmsProfileServices {
     // Bridge is on with v1's Bridge feature or with the engine.
     if (!this.netEngine.on()) this.net.assertFeature('netBridge')
     return this.domainService()
+  }
+  /** Windows that show bot notifications attached or left: what came while none was open is told once one is. */
+  setTellingWindows(count: number): void {
+    this.tellingWindows = count
+    this.personalBots?.setTellingWindows(count)
+    this.bridgeService?.remoteTellings.attach(count)
+  }
+  /** A bot was marked here (`bots.marks.set`): what is held of another computer's bot now muted or hidden goes. */
+  botMarksChanged(): void {
+    this.bridgeService?.remoteTellings.marksChanged()
   }
   get spaces(): SpaceProfileService {
     this.net.assertFeature('netSpaces')
@@ -417,6 +458,8 @@ export class MmsProfileServices {
   /** Personal bots (PR 6 §4). */
   /** Null when `bots.db` could not be opened: bots are unavailable, every other thread works. */
   readonly personalBots: BotEngine | null
+  /** How many windows show bot notifications (`bots.telling.v1`): this computer's own bots and other computers' bots. */
+  tellingWindows = 0
   /** The bots' hidden model choice; also lists the Settings bot model choices (`holdable`). */
   readonly botModels: BotModelChooser
   /** Usage limits met by any of the profile's requests, shared by bots' model choice and Automatic thread naming. */
@@ -425,6 +468,8 @@ export class MmsProfileServices {
   readonly botBrowsers: BotBrowsers
   /** Which devices reach each bot (About → Devices), in `<profile>/bots/device-access.json`. */
   readonly botDeviceAccess: BotDeviceAccessStore
+  /** Pin, hide, mute and marked unread on every bot this computer lists, in `<profile>/bots/bot-marks.json`. */
+  readonly botMarks: BotMarksStore
   /** Bots' schedules: automations whose Who is the bot, in the shared scheduled-job store. */
   readonly botSchedules: BotScheduleBook
   private readonly botStore: BotStore | null
@@ -468,6 +513,8 @@ export class MmsProfileServices {
   private finishStartupLifecycle: () => void = () => undefined
   private deferredStartupWork?: Promise<void>
   private startupWorkStopped = false
+  /** Cancels the post-ready sweep of single requests' places, while it waits. */
+  private cancelPlaceSweep?: () => void
   private readonly requests = new OwnedWorkBarrier()
   private stopOperation?: Promise<void>
   private readonly ownerHandle: MmsOwnerHandle | null
@@ -560,7 +607,8 @@ export class MmsProfileServices {
       launch: launchOf(CODEX_INSTANCE_ID),
       telemetry: () => this.harnessImpl?.enforcedFor(CODEX_INSTANCE_ID),
       signedOut: signedOutOf(CODEX_INSTANCE_ID),
-      saveLaunch: saveLaunchOf(CODEX_INSTANCE_ID)
+      saveLaunch: saveLaunchOf(CODEX_INSTANCE_ID),
+      modelRoute: () => this.harnessImpl?.modelRouteFor(CODEX_INSTANCE_ID)
     })
     // Seeded on load; a stored instance is never rewritten.
     this.providerInstances = new ProviderInstanceService({
@@ -800,6 +848,8 @@ export class MmsProfileServices {
     })
     this.botBrowsers = botBrowsers
     this.botDeviceAccess = new BotDeviceAccessStore(join(homeDir, 'bots'))
+    // Read on first use (the Bots list asks once it shows), never here.
+    this.botMarks = new BotMarksStore(join(homeDir, 'bots'))
     this.platform.onDispose(() => botBrowsers.dispose())
     // Looked up now, so a bot's Runs on has this computer's name when it is first opened.
     computerNameIfKnown()
@@ -909,14 +959,7 @@ export class MmsProfileServices {
       },
       archiveThread: (threadId) => { this.threads.setThreadArchived(threadId, true) },
       // Naming a new bot: one short call on the model its activations would use.
-      oneShot: async ({ selection, prompt, signal }) => (await harness.oneShot({
-        selection: { instanceId: selection.instanceId, llmProvider: selection.instanceId.split(':')[0] ?? '', model: selection.model, ...(selection.effort ? { effort: selection.effort } : {}) },
-        signal,
-        purpose: 'title',
-        system: 'Name a helper in 2–3 words.',
-        prompt,
-        maxChars: 60
-      })).text,
+      oneShot: ({ selection, prompt, signal }) => botNameOneShot(harness, { selection, prompt, ...(signal ? { signal } : {}) }),
       // The owner's home folder by its real path: `~` and variables are refused in a bot's paths.
       instructions: (bot) => botInstructions({ ...bot, homeFolder: homedir() }),
       scheduleLabel: (when) => botScheduleLabel(when),
@@ -946,6 +989,14 @@ export class MmsProfileServices {
       otherComputers: () => this.remoteAutomations?.computers() ?? [],
       // Which devices reach each bot: a new bot's choice is saved before the bot is published.
       deviceAccess: this.botDeviceAccess,
+      // New bot's Devices step lists the owner's other devices, as About's Devices does.
+      devices: async () => this.botReach?.devices(),
+      // The secrets a bot's home thread may use, for its profile: names and labels only, read when it asks.
+      secretsHeld: (threadId) => {
+        const vault = this.secretVault
+        if (!vault) return []
+        return vault.list().filter((entry) => vault.usableIn(entry.name, threadId)).map((entry) => ({ name: entry.name, ...(entry.label ? { label: entry.label } : {}) }))
+      },
       browser: botBrowsers,
       // "Use your threads" removed: what the bot sent that has not started leaves its owner's threads.
       threadsWithdrawn: (bot) => { this.orchestrator.withdrawBotThreadMessages(bot) },
@@ -975,15 +1026,7 @@ export class MmsProfileServices {
           reactions: (botId, since) => store.reactionsSince(botId, since, BOT_PACK_REACTIONS)
             .map((row) => ({ messageId: row.id, emoji: row.ownerReaction!.emoji, at: row.ownerReaction!.at, text: row.text, fromWork: row.kind === 'run_report' || (row.activationId !== null && store.activation(row.activationId)?.lane === 'run') })),
           // The digest of a fold (docs/plans/bot-context.md §14): one call with no tools on the bot's chat model.
-          digest: async ({ selection, system, prompt, signal }) => (await harness.oneShot({
-            selection: { instanceId: selection.instanceId, llmProvider: selection.instanceId.split(':')[0] ?? '', model: selection.model },
-            signal,
-            purpose: 'title',
-            task: 'chat_digest',
-            system,
-            prompt,
-            maxChars: BOT_CHAT_DIGEST.digest * 8
-          })).text
+          digest: ({ selection, system, prompt, signal }) => botDigestOneShot(harness, { selection, system, prompt, ...(signal ? { signal } : {}) })
         }
       })
       botMemory = memory
@@ -1022,6 +1065,7 @@ export class MmsProfileServices {
       } catch (error) {
         console.warn('bot device choices could not be tidied', error instanceof Error ? error.message : String(error))
       }
+      this.snapshotBotDevices()
     }
     // A bot's thread from an earlier build, or of a bot that never runs again, is marked as well.
     if (opened) {
@@ -1032,6 +1076,11 @@ export class MmsProfileServices {
       }
     }
     this.personalBots = opened?.engine ?? null
+    // A bot muted or hidden on this computer tells nothing here (`bot-marks.json`); the marks are read once a row is due.
+    this.personalBots?.tellings.setQuiet((botId) => {
+      const marks = this.botMarks.get(botId)
+      return marks.muted === true || marks.hidden === true
+    })
     this.platform.onDispose(onSettingsSaved(() => this.personalBots?.settingsChanged()))
     // A bot's browser that comes back to it on its own (the window that held it went away) says so in its chat.
     const chat = opened?.engine.chat
@@ -1364,9 +1413,9 @@ export class MmsProfileServices {
       watch: (threadId) => this.syncThreadEventWatch(threadId),
       botExists: (botId) => this.personalBots?.list().some((bot) => bot.id === botId) ?? false,
       addBotSchedule: (botId, input) => {
-        const when = botWhenOf(input.schedule)
-        if (!when) throw new Error('A bot repeats: give it a time that repeats.')
-        const entry = this.botSchedules.add(botId, { when, prompt: input.prompt, name: input.name, tellMe: input.tellMe }, 'owner')
+        const when = botJobWhenOf(input.schedule)
+        if (!when) throw new Error('That time is not valid.')
+        const entry = this.botSchedules.add(botId, { when, prompt: input.prompt, name: input.name, tellMe: input.tellMe, ...(input.cliName ? { cliName: input.cliName } : {}) }, 'owner')
         return this.scheduled.getJob(entry.jobId)!
       },
       personCeiling: (threadId) => this.orchestrator.scheduledCreatorCeiling(threadId),
@@ -2591,6 +2640,7 @@ export class MmsProfileServices {
   beginShutdown(): void {
     // The start's deferred passes stop at their next step; what waits for the lifecycle pass goes on (and is refused).
     this.startupWorkStopped = true
+    this.cancelPlaceSweep?.()
     this.finishStartupLifecycle()
     void this.undoRetention.stop()
     void this.threadExpiry.stop()
@@ -2794,6 +2844,13 @@ export class MmsProfileServices {
     void startupBackgroundTimed('queueRecovery', () => this.orchestrator.recoverStartupQueues(), log)
     // The storage service is the only scheduler; it runs the trash sweep inside its own run.
     this.storageCleanup.start()
+    // What ended single requests left (thread titles and the like, `oneShot/places.ts`), a minute after ready.
+    // Antigravity's own leftovers (its settings folder and session files) are typed by its rules.
+    this.cancelPlaceSweep = schedulePlaceSweep(this.homeDir, {
+      stopped: stopping,
+      rules: ANTIGRAVITY_LEFTOVER_RULES,
+      also: () => sweepLegacyAntigravityOneShots(this.homeDir)
+    })
     await startupBackgroundTimed('threadRuntimes', () => this.threadRuntimes.settleRestartedThreads(stopping), log)
   }
 
@@ -3210,7 +3267,7 @@ export class MmsProfileServices {
     this.runReconciler?.stop()
     this.stopInboxWakes?.()
     this.stopInboxWakes = null
-    // No new credentials; in-flight Mousse tool calls (a blocked ask_user) abort so turns can drain.
+    // No new credentials; in-flight Mousse tool calls (a blocked question_ask) abort so turns can drain.
     // Only detach what start() attached; a partially constructed profile has no server.
     const mcpServer = this.mcpServer as MousseMcpServer | undefined
     if (mcpServer?.running) this.orchestrator.setMcpAttachment(null)

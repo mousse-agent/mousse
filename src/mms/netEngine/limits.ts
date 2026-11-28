@@ -55,6 +55,11 @@ export interface EngineLimits {
   /** Streams one connection may have open, both directions counted; this computer queues its own opens past it. */
   appStreamsPerConnection: number
   /**
+   * Bot streams (`mousse.botsub`, `mousse.botrpc`, `mousse.botview`) one connection may have open, counted apart from
+   * `appStreamsPerConnection`: a bot open never queues behind thread opens. At most the helper's own bot places (16).
+   */
+  botStreamsPerConnection: number
+  /**
    * Bytes one stream may have queued for the helper before its producer waits (a blob sender, a replay or a
    * snapshot waits between chunks or pages until the queue is below this).
    */
@@ -149,6 +154,13 @@ export interface EngineLimits {
   relayReadDebounceMs: number
   /** The wait before asking a helper for its relays again when the first ask failed (it may be starting). */
   relayReadRetryMs: number
+  /**
+   * How often the devices cut off for their version are read again with no event to say so (a device refused coming
+   * in again within the helper's hour between notices raises none), and how old a read may be when a window opens
+   * Devices before it is read again.
+   */
+  refusalReadMs: number
+  refusalFreshMs: number
   /** How many times the relays are asked for before the app gives up until the next relay event. */
   relayReadTries: number
   /** Plus (Phase 4): after a failed read of the Plus state or the removals at hello, the wait before the next. */
@@ -213,6 +225,7 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   appStreamCreditBytes: 256 * 1024,
   appInteractiveReserveBytes: 1024 * 1024,
   appStreamsPerConnection: 32,
+  botStreamsPerConnection: 16,
   appStreamQueueBytes: 1024 * 1024,
   appStreamQueueMaxBytes: 16 * 1024 * 1024,
   appControlQueueBytes: 4 * 1024 * 1024,
@@ -250,6 +263,8 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   relayOffersShown: 3,
   relayReadDebounceMs: 100,
   relayReadRetryMs: 1_000,
+  refusalReadMs: 300_000,
+  refusalFreshMs: 10_000,
   relayReadTries: 5,
   plusReadRetryMs: 1_000,
   plusReadTries: 5,
@@ -285,6 +300,7 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   appStreamCreditBytes: 'MOUSSE_NET_ENGINE_APP_STREAM_CREDIT_BYTES',
   appInteractiveReserveBytes: 'MOUSSE_NET_ENGINE_APP_INTERACTIVE_RESERVE_BYTES',
   appStreamsPerConnection: 'MOUSSE_NET_ENGINE_APP_STREAMS_PER_CONNECTION',
+  botStreamsPerConnection: 'MOUSSE_NET_ENGINE_BOT_STREAMS_PER_CONNECTION',
   appStreamQueueBytes: 'MOUSSE_NET_ENGINE_APP_STREAM_QUEUE_BYTES',
   appStreamQueueMaxBytes: 'MOUSSE_NET_ENGINE_APP_STREAM_QUEUE_MAX_BYTES',
   appControlQueueBytes: 'MOUSSE_NET_ENGINE_APP_CONTROL_QUEUE_BYTES',
@@ -322,6 +338,8 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   relayOffersShown: 'MOUSSE_NET_ENGINE_RELAY_OFFERS_SHOWN',
   relayReadDebounceMs: 'MOUSSE_NET_ENGINE_RELAY_READ_DEBOUNCE_MS',
   relayReadRetryMs: 'MOUSSE_NET_ENGINE_RELAY_READ_RETRY_MS',
+  refusalReadMs: 'MOUSSE_NET_ENGINE_REFUSAL_READ_MS',
+  refusalFreshMs: 'MOUSSE_NET_ENGINE_REFUSAL_FRESH_MS',
   relayReadTries: 'MOUSSE_NET_ENGINE_RELAY_READ_TRIES',
   plusReadRetryMs: 'MOUSSE_NET_ENGINE_PLUS_READ_RETRY_MS',
   plusReadTries: 'MOUSSE_NET_ENGINE_PLUS_READ_TRIES',
@@ -336,6 +354,8 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
 
 /** Limits that guard this computer against another: a value above the default is refused, so they only tighten. */
 const TIGHTEN_ONLY: ReadonlySet<keyof EngineLimits> = new Set([
+  // The helper opens 16 bot streams per connection by default: more here would only wait there.
+  'botStreamsPerConnection',
   'sshRemoteRequestMaxBytes',
   'sshRemoteReadMs',
   'tunnelCloseLingerMs',
