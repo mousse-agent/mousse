@@ -3,6 +3,7 @@ import type { AppErrorShape } from '../../shared/errors'
 import { useAppStore } from '../stores/appStore'
 import { normalizeTranscriptionError, normalizeVoiceError } from '../utils/voiceErrors'
 import { currentSpeechPreferences } from '../speech/speechPreferences'
+import { transcribeOnRemoteComputer } from '../speech/remoteSpeechClient'
 import { useDictationStore } from './dictationStore'
 import { openMicrophone, type Microphone } from './microphone'
 import type { AudioLevels } from '../speech/audioLevels'
@@ -37,6 +38,7 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
   const capturePending = useRef(false)
   const captureMounted = useRef(true)
   const captureMicrophone = useRef<Microphone | null>(null)
+  const transcribeAbortRef = useRef<AbortController | null>(null)
   const onTranscriptRef = useRef(onTranscript)
   const startRef = useRef<() => void>(() => undefined)
   onTranscriptRef.current = onTranscript
@@ -65,6 +67,8 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
       }
       liveRef.current?.cancel()
       liveRef.current = null
+      transcribeAbortRef.current?.abort()
+      transcribeAbortRef.current = null
       captureMicrophone.current?.stop()
     }
   }, [])
@@ -108,11 +112,22 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
     }
   }
 
-  /** Turns a finished recorder file into text with the selected model. */
-  const transcribeBlob = async (blob: Blob): Promise<string> => {
+  /** Turns a finished recorder file into text with the selected local/provider model or remote service computer. */
+  const transcribeBlob = async (blob: Blob, remoteNode: string | null): Promise<string> => {
+    if (blob.size === 0) return ''
+    if (remoteNode) {
+      transcribeAbortRef.current?.abort()
+      const controller = new AbortController()
+      transcribeAbortRef.current = controller
+      try {
+        return await transcribeOnRemoteComputer(remoteNode, blob, { signal: controller.signal })
+      } finally {
+        if (transcribeAbortRef.current === controller) transcribeAbortRef.current = null
+      }
+    }
     const selection = useDictationStore.getState().selection
     if (!selection) throw new Error('No dictation model is selected. Choose one under Settings, Speech.')
-    return blob.size > 0 ? transcribeRecording(blob, selection) : ''
+    return transcribeRecording(blob, selection)
   }
 
   const begin = async () => {
@@ -122,8 +137,10 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
     setRecordingPending(true)
     setError(undefined)
     setNotice(null)
-    // Load the model while the user speaks rather than after they stop.
-    const selection = useDictationStore.getState().selection
+    const preferences = currentSpeechPreferences()
+    const remoteNode = preferences.dictationNode
+    // Load the model while the user speaks rather than after they stop (only when running locally).
+    const selection = remoteNode ? null : useDictationStore.getState().selection
     if (selection?.source === 'local') warmLocalEngine(selection.modelId)
     let microphone: Microphone | undefined
     const fail = (failure: unknown) => {
@@ -195,7 +212,7 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
         setIsRecording(false)
         setLevels(null)
         const blob = new Blob(recordingChunksRef.current, { type: recorder.mimeType || 'audio/webm' })
-        void transcribe(() => transcribeBlob(blob), ticket)
+        void transcribe(() => transcribeBlob(blob, remoteNode), ticket)
       }
       recorder.start()
       startTimer()
@@ -209,12 +226,13 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
     }
   }
 
-  /** Starts recording; with no dictation model chosen yet, asks for one first and then records. */
+  /** Starts recording; with no dictation model or service computer chosen yet, asks for one first and then records. */
   const start = () => {
     if (isRecording || transcribing || disabled || capturePending.current) return
     const dictation = useDictationStore.getState()
     dictation.syncProfile(useAppStore.getState().profileId)
-    if (!useDictationStore.getState().selection) {
+    const remoteNode = currentSpeechPreferences().dictationNode
+    if (!remoteNode && !useDictationStore.getState().selection) {
       setError(undefined)
       dictation.openPicker(() => startRef.current())
       return
