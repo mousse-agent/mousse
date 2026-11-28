@@ -83,7 +83,8 @@ export class HostedRelayTransport {
       const url = new URL(this.audience); url.searchParams.set('node', this.options.identity().node)
       routes.push({transport:this.id,address:url.toString(),priority:this.options.priority??20})
     }
-    const code = state === 'degraded' && error instanceof NetRelayError ? error.code : undefined
+    const rawCode = error instanceof NetRelayError ? error.code : (error as { code?: unknown } | null | undefined)?.code
+    const code = state === 'degraded' && isRelayErrorCode(rawCode) ? rawCode : undefined
     this.statusValue = { state, routes, ...(code ? { lastError: { code, message: `The relay refused to listen (${code}).` } } : {}) }
     for (const listener of this.statusListeners) listener(this.status())
   }
@@ -174,6 +175,13 @@ export class HostedRelayTransport {
     const backoff = Math.min(60_000, 1000 * 2 ** Math.min(6, this.failures++))
     const delay = error instanceof NetRelayError && error.code === 'quota_exceeded' ? 60_000 : backoff
     this.retry = setTimeout(() => { this.retry = undefined; void this.arm().catch(() => {}) }, delay)
+  }
+  /** Cancels any pending rearm backoff and listens again immediately (e.g. after a lapsed lease renews). */
+  async refresh(): Promise<void> {
+    if (!this.listening || this.stopped || this.armed) return
+    if (this.retry) { clearTimeout(this.retry); this.retry = undefined }
+    this.failures = 0
+    await this.arm().catch(() => {})
   }
   async dial(route: HostedRelayRoute, signal: AbortSignal): Promise<Duplex> {
     if (route.transport !== this.id || this.statusValue.state === 'disabled') throw new NetRelayError('route_unreachable')

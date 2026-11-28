@@ -648,4 +648,76 @@ describe('the helper, as the app sees it', () => {
       vi.useRealTimers()
     }
   })
+
+  it('retries attaching a live outbound connection after a transient hello failure and stops on conn.down', async () => {
+    vi.useFakeTimers()
+    try {
+      const p = pipe()
+      const channel = new AppChannel(p.app)
+      let attempts = 0
+      let attached: EngineConnection | undefined
+      new EngineHelper(channel, {
+        peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
+        attach: async (connection) => {
+          attempts += 1
+          if (attempts < 3) throw new Error('hello timed out')
+          attached = connection
+        },
+        name: () => 'Desk'
+      })
+      p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'out' }))
+      await Promise.resolve()
+      expect(attempts).toBe(1)
+      expect(attached).toBeUndefined()
+      // First retry after 1s still fails; second retry after 2s succeeds while conn 1 stays up.
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(attempts).toBe(2)
+      expect(attached).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(attempts).toBe(3)
+      expect(attached?.isOpen()).toBe(true)
+
+      // If conn.down arrives while a retry is pending, the retry is cancelled cleanly.
+      attempts = 0
+      attached = undefined
+      p.push(jsonFrame({ ev: 'conn.down', conn: 1, reason: 'closed' }))
+      p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'out' }))
+      await Promise.resolve()
+      expect(attempts).toBe(1)
+      p.push(jsonFrame({ ev: 'conn.down', conn: 2, reason: 'closed' }))
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(attempts).toBe(1)
+      channel.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('retries a failed attach while another connection to the same computer still waits for its hello', async () => {
+    vi.useFakeTimers()
+    try {
+      const p = pipe()
+      const channel = new AppChannel(p.app)
+      let attempts = 0
+      new EngineHelper(channel, {
+        peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
+        attach: async () => {
+          attempts += 1
+          if (attempts === 1) throw new Error('hello timed out')
+          // The second connection's hello never answers.
+          if (attempts === 2) await new Promise(() => {})
+        },
+        name: () => 'Desk'
+      })
+      p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'out' }))
+      p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'out' }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(attempts).toBe(2)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(attempts).toBe(3)
+      channel.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

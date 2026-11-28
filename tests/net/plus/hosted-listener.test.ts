@@ -54,3 +54,29 @@ it('keeps the route while a listener nobody dialed listens again after the relay
   await vi.waitFor(() => expect(server.listens()).toBeGreaterThanOrEqual(4), { timeout: 10_000, interval: 10 })
   expect(states.filter((state) => state !== 'ready:1')).toEqual([])
 })
+
+it('re-arms immediately on refresh() after backoff instead of waiting out the retry timer', async () => {
+  const server = await relay(60_000)
+  const key = generateSigningKey()
+  const who = { node: newId('node'), signKey: key.publicKey, sign: (bytes: Uint8Array) => signBytes(bytes, key.privateKey) }
+  let lapsed = true
+  const transport = new HostedRelayTransport({
+    id: 'plus-relay',
+    audience: server.audience,
+    identity: () => who,
+    registration: () => {
+      if (lapsed) throw Object.assign(new Error('reconnecting'), { code: 'route_unreachable' })
+      return { registrationId: 'registration', generation: 1 }
+    }
+  })
+  cleanup.push(() => transport.teardown())
+  await transport.provision()
+  // Initial listen fails while the lease is lapsed, putting the listener in degraded backoff.
+  await expect(transport.listen(() => undefined)).rejects.toMatchObject({ code: 'route_unreachable' })
+  expect(transport.status()).toMatchObject({ state: 'degraded', routes: [] })
+  // Simulate lease recovery: refresh() cancels backoff and re-arms right away.
+  lapsed = false
+  await transport.refresh()
+  expect(transport.status().state).toBe('ready')
+  expect(transport.status().routes).toHaveLength(1)
+})

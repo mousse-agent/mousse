@@ -185,6 +185,7 @@ export class CloudflaredTransport implements Transport {
       args,
       cwd: this.directory,
       clock: this.clock,
+      maxRestarts: Number.POSITIVE_INFINITY,
       state: (state) => {
         if (this.epoch !== epoch) return
         this.registered = false

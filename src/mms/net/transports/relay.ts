@@ -25,6 +25,9 @@ import { systemClock } from '../clock'
 import { PreauthAdmission } from './admission'
 export type { RelayIdentity, RelayRendezvous } from '../relay/protocol'
 
+const LISTENER_PING_INTERVAL_MS = 30_000
+const LISTENER_PONG_TIMEOUT_MS = 15_000
+
 export interface RelaySettings {
   address: string
   priority?: number
@@ -171,11 +174,36 @@ export class RelayTransport implements Transport {
         rejectPaired = rej
       })
       void pairing.catch(() => {})
-      const timer = this.clock.setTimeout(() => fail(new NetError('deadline_exceeded')), 10_000)
+      let timer: { cancel(): void } | undefined = this.clock.setTimeout(
+        () => fail(new NetError('deadline_exceeded')),
+        10_000
+      )
+      const clearTimer = () => {
+        timer?.cancel()
+        timer = undefined
+      }
       const abort = () => fail(new NetError('cancelled'))
-      const fail = (error: NetError) => {
-        timer.cancel()
+      const scheduleListenerPing = () => {
+        if (!ready || paired || role !== 'listen') return
+        clearTimer()
+        timer = this.clock.setTimeout(() => {
+          if (!ready || paired || role !== 'listen') return
+          timer = this.clock.setTimeout(() => fail(new NetError('deadline_exceeded')), LISTENER_PONG_TIMEOUT_MS)
+          try {
+            ws.ping()
+          } catch {
+            fail(new NetError('route_unreachable'))
+          }
+        }, LISTENER_PING_INTERVAL_MS)
+      }
+      const cleanup = () => {
+        clearTimer()
         signal?.removeEventListener('abort', abort)
+        ws.removeListener('pong', scheduleListenerPing)
+        ws.removeListener('ping', scheduleListenerPing)
+      }
+      const fail = (error: NetError) => {
+        cleanup()
         rejectPaired(error)
         if (!ready) reject(error)
         ws.terminate()
@@ -225,7 +253,7 @@ export class RelayTransport implements Transport {
             if (Buffer.byteLength(encoded) > 16 * 1024) throw new NetError('too_large')
             ws.send(encoded)
           } else if (value.t === 'registered' && role === 'register' && challenged) {
-            timer.cancel()
+            cleanup()
             ready = true
             paired = true
             resolvePaired()
@@ -233,7 +261,12 @@ export class RelayTransport implements Transport {
             ws.close()
           } else if (value.t === 'ready' && challenged && !ready) {
             ready = true
-            timer.cancel()
+            clearTimer()
+            if (role === 'listen') {
+              ws.on('pong', scheduleListenerPing)
+              ws.on('ping', scheduleListenerPing)
+              scheduleListenerPing()
+            }
             resolve({ ws, paired: pairing })
           } else if (
             value.t === 'paired' &&
@@ -243,6 +276,7 @@ export class RelayTransport implements Transport {
             (role === 'listen' || value.peer === target)
           ) {
             paired = true
+            cleanup()
             ws.removeListener('message', message)
             resolvePaired(rawStream(ws))
           } else throw new NetError('bad_request')
@@ -254,8 +288,7 @@ export class RelayTransport implements Transport {
       ws.on('error', () => fail(new NetError('route_unreachable')))
       ws.once('close', () => {
         this.sockets.delete(ws)
-        timer.cancel()
-        signal?.removeEventListener('abort', abort)
+        cleanup()
         if (!paired) {
           const error = new NetError('route_unreachable')
           rejectPaired(error)
