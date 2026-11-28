@@ -38,6 +38,14 @@ import { holdRequest, isHoldId, isWatchId, sentInputs, viewPlatform } from '../.
 import { browserNavigationUrl } from '../../../shared/browser/validation'
 import type { BotBrowserHoldRequest, BotBrowserSent } from '../../../shared/bots/personal/browser'
 import type { RemoteBotBrowsers } from './RemoteBotBrowsers'
+import {
+  BOT_TRANSFER_CHUNK_BYTES,
+  BOT_TRANSFER_MAX_BUNDLE_BYTES,
+  BOT_TRANSFER_MAX_FILES,
+  BOT_TRANSFER_MAX_FILE_BYTES,
+  isBotTransferFilePath,
+  isBotTransferId
+} from '../../../shared/bots/personal/transfer'
 
 /**
  * The personal-bot methods of the user's other devices (phones and other computers): a bot's chat and its files both
@@ -117,6 +125,9 @@ export const REMOTE_BOT_IMAGE_BYTES = 1536 * 1024
 export const REMOTE_BOT_IMAGE_PART_BYTES = 40 * 1024
 /** A staged part as base64: `BOT_STAGE_PART_BYTES` of bytes, rounded up to whole groups of four. */
 const STAGE_PART_B64 = Math.ceil(BOT_STAGE_PART_BYTES / 3) * 4
+/** A transfer chunk as base64: `BOT_TRANSFER_CHUNK_BYTES` of bytes, rounded up to whole groups of four. */
+const TRANSFER_CHUNK_B64 = Math.ceil(BOT_TRANSFER_CHUNK_BYTES / 3) * 4
+const SHA256_HEX = /^[a-f0-9]{64}$/
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
 
 const text = (value: unknown, max: number): boolean =>
@@ -285,6 +296,42 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       break
     case 'bots.memory.edit':
       ok(typeof p.id === 'string' && MEMORY_REF.test(p.id) && text(p.text, MAX_MEMORY_EDIT))
+      break
+    case 'bots.transfer.prepare':
+      ok(isBotTransferId(p.transferId))
+      break
+    case 'bots.transfer.read':
+      ok(isBotTransferId(p.transferId))
+      ok(p.kind === 'bundle' || p.kind === 'file')
+      if (p.kind === 'file') ok(isBotTransferFilePath(p.path))
+      else ok(p.path === undefined)
+      if (p.offset !== undefined) ok(whole(p.offset, 0, p.kind === 'bundle' ? BOT_TRANSFER_MAX_BUNDLE_BYTES : BOT_TRANSFER_MAX_FILE_BYTES))
+      break
+    case 'bots.transfer.finalize':
+      ok(isBotTransferId(p.transferId))
+      ok(p.action === 'commit' || p.action === 'abort')
+      break
+    case 'bots.transfer.import':
+      ok(isBotTransferId(p.transferId))
+      ok(p.op === 'stage' || p.op === 'commit' || p.op === 'abort')
+      if (p.op === 'stage') {
+        ok(p.kind === 'bundle' || p.kind === 'file')
+        if (p.kind === 'file') ok(isBotTransferFilePath(p.path))
+        else ok(p.path === undefined)
+        const max = p.kind === 'bundle' ? BOT_TRANSFER_MAX_BUNDLE_BYTES : BOT_TRANSFER_MAX_FILE_BYTES
+        ok(whole(p.size, 0, max))
+        ok(whole(p.offset, 0, p.size as number))
+        ok(typeof p.dataB64 === 'string' && p.dataB64.length <= TRANSFER_CHUNK_B64 && p.dataB64.length % 4 === 0 && BASE64.test(p.dataB64))
+        ok(p.bundleSize === undefined && p.bundleSha256 === undefined && p.fileCount === undefined && p.access === undefined)
+      } else if (p.op === 'commit') {
+        ok(whole(p.bundleSize, 1, BOT_TRANSFER_MAX_BUNDLE_BYTES))
+        ok(typeof p.bundleSha256 === 'string' && SHA256_HEX.test(p.bundleSha256))
+        ok(whole(p.fileCount, 0, BOT_TRANSFER_MAX_FILES))
+        if (p.access !== undefined) ok(botDeviceAccessProblem(p.access) === undefined)
+        ok(p.kind === undefined && p.path === undefined && p.size === undefined && p.offset === undefined && p.dataB64 === undefined)
+      } else {
+        ok(p.kind === undefined && p.path === undefined && p.size === undefined && p.offset === undefined && p.dataB64 === undefined && p.bundleSize === undefined && p.bundleSha256 === undefined && p.fileCount === undefined && p.access === undefined)
+      }
       break
     // The bot's browser: the same checks as this computer's own window's (`registerBotBrowserMethods`).
     case 'bots.browser.get':
@@ -527,10 +574,12 @@ function refusal(error: unknown): never {
   if (isBotActionRefusalCode(code))
     throw new NetError('conflict', undefined, { details: { reason: code } })
   if (code === 'bot_not_found') throw new NetError('stream_unknown', 'This bot is gone.')
+  if (code === 'forbidden') throw new NetError('forbidden', message)
+  if (code === 'transfer_too_large') throw new NetError('too_large', message)
   // A browser hold that ended (taken back, run out): the window says it no longer holds it.
   if (code === 'hold_ended') throw new NetError('conflict', message, { details: { reason: 'hold_ended' } })
   if (code.endsWith('_not_found') || code === 'not_found') throw new NetError('stream_unknown', message)
-  throw new NetError(code === 'invalid_params' ? 'bad_request' : 'conflict', message)
+  throw new NetError(code === 'invalid_params' || code === 'transfer_invalid' || code === 'transfer_corrupt' ? 'bad_request' : 'conflict', message)
 }
 
 function refusing<T>(check: () => T): T {
@@ -1132,6 +1181,70 @@ export function remoteBotMethods(options: {
       first((p, port) => {
         const id = (p.id as string).replace(/v[0-9]+$/, '')
         if (!port.memoryList(botId(p)).entries.some((entry) => entry.id === id && entry.status === 'active')) gone('This memory')
+      })
+    ),
+    // Moving a personal bot between computers (Full bot access on both computers).
+    method('bots.transfer.prepare', async (p, port) => {
+      try {
+        return await port.transferPrepare(botId(p), p.transferId as string)
+      } catch (error) {
+        refusal(error)
+      }
+    }),
+    method('bots.transfer.read', async (p, port) =>
+      port.transferRead(
+        botId(p),
+        p.transferId as string,
+        p.kind as 'bundle' | 'file',
+        p.path as string | undefined,
+        offsetOf(p)
+      )
+    ),
+    method('bots.transfer.finalize', async (p, port) => {
+      try {
+        return await port.transferFinalize(botId(p), p.transferId as string, p.action as 'commit' | 'abort')
+      } catch (error) {
+        refusal(error)
+      }
+    }),
+    method(
+      'bots.transfer.import',
+      async (p, port, context) => {
+        const transferId = p.transferId as string
+        try {
+          if (p.op === 'stage') {
+            return port.transferImportStage(transferId, {
+              kind: p.kind as 'bundle' | 'file',
+              ...(typeof p.path === 'string' ? { path: p.path } : {}),
+              size: p.size as number,
+              offset: p.offset as number,
+              dataB64: p.dataB64 as string
+            })
+          }
+          if (p.op === 'abort') {
+            return port.transferImportAbort(transferId)
+          }
+          const access = keepingCaller((p.access as BotDeviceAccess | undefined) ?? { mode: 'this_computer' }, context.caller.node)
+          const res = await port.transferImportCommit(transferId, {
+            bundleSize: p.bundleSize as number,
+            bundleSha256: p.bundleSha256 as string,
+            fileCount: p.fileCount as number,
+            access,
+            callerLimit: limitOf(context)
+          })
+          if ('imported' in res && res.imported) {
+            remember(context.execution, res.bot.id)
+            return { ...res, bot: remoteBotSummary(res.bot) }
+          }
+          return res
+        } catch (error) {
+          refusal(error)
+        }
+      },
+      first((p, _port, context) => {
+        if (p.op === 'commit' && p.access !== undefined) {
+          checkChosen(p.access as BotDeviceAccess, context.caller.node)
+        }
       })
     )
   ]

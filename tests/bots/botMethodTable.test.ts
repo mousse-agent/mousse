@@ -90,16 +90,21 @@ describe('the bot method table', () => {
       'bots.browser.get': 'use',
       'bots.browser.open': 'full',
       'bots.browser.hold': 'full',
-      'bots.browser.send': 'full'
+      'bots.browser.send': 'full',
+      // Moving a bot between computers: Full only on both source and destination.
+      'bots.transfer.prepare': 'full',
+      'bots.transfer.read': 'full',
+      'bots.transfer.finalize': 'full',
+      'bots.transfer.import': 'full'
     })
   })
 
   it('names its bot in every row that acts on one', () => {
-    // Only listing bots, making one and New bot's choices name none.
+    // Only listing bots, making one, New bot's choices and importing a transferred bot name none.
     const unnamed = (Object.keys(rows) as BotMethod[]).filter((name) => {
       const row = BOT_METHODS[name] as { local?: { keys: readonly string[] }; remote?: { required: readonly string[] } }
       return !(row.local?.keys.includes('botId') ?? true) || !(row.remote?.required.includes('botId') ?? true)
     })
-    expect(unnamed.sort()).toEqual(['bots.create', 'bots.model.choices', 'bots.personal.list'])
+    expect(unnamed.sort()).toEqual(['bots.create', 'bots.model.choices', 'bots.personal.list', 'bots.transfer.import'])
   })
 })

@@ -180,6 +180,15 @@ export const BOT_METHODS = {
   'bots.applets.get': { level: 'use', remote: reads(['botId', 'messageId', 'appletId', 'revisionId'], ['offset']) },
   'bots.applets.state.get': { level: 'use', remote: reads(['botId', 'messageId', 'appletId', 'revisionId'], ['offset']) },
   'bots.applets.state.save': { level: 'use', remote: chats(['botId', 'messageId', 'appletId', 'revisionId', 'state']) },
+  // Moving a personal bot between computers: Full bot access on both computers. Source prepares/reads/finalizes;
+  // target stages and commits atomically (`bots.transfer.import`, like `bots.create`, names no existing bot there).
+  'bots.transfer.prepare': { level: 'full', remote: writes(['botId', 'transferId']) },
+  'bots.transfer.read': { level: 'full', remote: reads(['botId', 'transferId', 'kind'], ['path', 'offset']) },
+  'bots.transfer.finalize': { level: 'full', remote: writes(['botId', 'transferId', 'action']) },
+  'bots.transfer.import': {
+    level: 'full',
+    remote: writes(['transferId', 'op'], ['kind', 'path', 'size', 'offset', 'dataB64', 'bundleSize', 'bundleSha256', 'fileCount', 'access'])
+  },
 
   // ---------------------------------------------------------------- About → Devices (`BOT_DEVICE_METHODS`)
   // From another device the list always keeps that device: it never shuts itself out of a bot it sets up.
