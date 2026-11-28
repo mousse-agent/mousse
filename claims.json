@@ -34,6 +34,18 @@
       "expiresAt": "2026-11-28T12:39:50.830Z"
     },
     {
+      "task": "fix-dropped-connection-generic-error",
+      "session": "agibook-686844",
+      "machine": "agibook",
+      "branch": "fix-dropped-connection-generic-error",
+      "paths": [
+        "src/mms/protocol/client.ts",
+        "src/main/mms/requestErrors.ts"
+      ],
+      "claimedAt": "2026-11-28T20:33:54.692Z",
+      "expiresAt": "2026-11-28T22:33:54.692Z"
+    },
+    {
       "task": "issue-2030-remote-bot-browser",
       "session": "Avarnics-Mac-mini.local-7ee761",
       "machine": "Avarnics-Mac-mini.local",
@@ -222,22 +234,6 @@
       "expiresAt": "2026-11-28T03:23:13.677Z"
     },
     {
-      "task": "remote-bots-method-table",
-      "session": "Avarnics-Mac-mini.local-f3dadc",
-      "machine": "Avarnics-Mac-mini.local",
-      "branch": "remote-bots-method-table",
-      "paths": [
-        "src/shared/bots/personal/methodTable.ts",
-        "src/mms/bots/registerMethods.ts",
-        "src/mms/bots/deviceMethods.ts",
-        "src/mms/bots/browser/registerBotBrowserMethods.ts",
-        "src/mms/bridge/remote/RemoteBots.ts",
-        "src/shared/net/accessClasses.ts"
-      ],
-      "claimedAt": "2026-11-27T18:14:24.172Z",
-      "expiresAt": "2026-11-27T20:14:24.172Z"
-    },
-    {
       "task": "remote-bots-setup",
       "session": "Avarnics-Mac-mini.local-4e8c12",
       "machine": "Avarnics-Mac-mini.local",
@@ -268,21 +264,6 @@
       ],
       "claimedAt": "2026-11-27T19:18:03.050Z",
       "expiresAt": "2026-11-27T21:18:03.050Z"
-    },
-    {
-      "task": "s7d4b-bot-thread-tools",
-      "session": "LAPTOP-HIEROJK7-fe1694",
-      "machine": "LAPTOP-HIEROJK7",
-      "branch": "s7d4b-bot-thread-tools",
-      "paths": [
-        "src/shared/toolAliases.ts",
-        "src/mms/run/mcp/appTools/registry.ts",
-        "src/mms/run/mcp/appTools/bots.ts",
-        "src/mms/run/mcp/appTools/addressedCall.ts",
-        "src/mms/run/mcp/appTools/thread.ts"
-      ],
-      "claimedAt": "2026-11-27T18:20:10.874Z",
-      "expiresAt": "2026-11-27T20:20:10.874Z"
     },
     {
       "task": "snapshot-seeded-index",
