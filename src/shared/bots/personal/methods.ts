@@ -348,7 +348,7 @@ export interface BotsPersonalV2EventData {
  * bot's files folder there). Calls about one of those bots are the usual bot methods with its qualified id, routed to
  * its computer.
  */
-export const BOTS_ELSEWHERE_METHODS = ['bots.remote.list', 'bots.focus', 'bots.remote.file'] as const
+export const BOTS_ELSEWHERE_METHODS = ['bots.remote.list', 'bots.focus', 'bots.remote.file', 'bots.transfer'] as const
 /**
  * An applet such a bot's message shows (`bots.remote.applet`), read there for the app's main process to run in its
  * applet frame (or the copy here, read-only, while that computer is away), and its state saved there
@@ -365,11 +365,13 @@ export type BotsElsewhereMethod = (typeof BOTS_ELSEWHERE_METHODS)[number] | (typ
 export interface BotsElsewhereApi {
   /**
    * `computers`: the other computers where this one has Full bot access, for New bot's "Lives on" (offline ones marked,
-   * not offered). Absent from an older service.
+   * not offered). `allComputers`: every other paired computer with its online and Full-access state, for showing
+   * multi-computer transfer options. Absent from an older service.
    */
-  'bots.remote.list': { params: Record<string, never>; result: { bots: BotSummary[]; computers?: BotElsewhereComputer[] } }
+  'bots.remote.list': { params: Record<string, never>; result: { bots: BotSummary[]; computers?: BotElsewhereComputer[]; allComputers?: BotComputerChoice[] } }
   'bots.focus': { params: { botId: string; focused: boolean }; result: { routed: boolean; focused: boolean } }
   'bots.remote.file': { params: { botId: string; path: string }; result: { path: string; name: string; size: number } }
+  'bots.transfer': { params: { botId: string; targetNode: string }; result: import('./transfer').BotTransferResult }
   'bots.remote.applet': {
     params: { botId: string; messageId: string; appletId: string; revisionId: string }
     result: { bundle: import('../../applets').AppletReference & { source: import('../../applets').AppletSubmission }; state: unknown; readOnly?: true }
