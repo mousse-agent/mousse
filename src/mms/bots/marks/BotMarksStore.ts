@@ -91,6 +91,19 @@ export class BotMarksStore {
     if (this.marks) this.dropUnkept()
   }
 
+  /** Moves marks from one bot ref to another (e.g. after moving a bot between computers). True when marks moved. */
+  move(fromRef: string, toRef: string): boolean {
+    if (fromRef === toRef) return false
+    const marks = this.read()
+    const existing = marks.get(fromRef)
+    if (!existing || noMarks(existing)) return false
+    const next = new Map(marks)
+    next.delete(fromRef)
+    next.set(toRef, { ...existing })
+    this.write(next)
+    return true
+  }
+
   /** Drops the marks of `node`'s bots named (by their ids there). True when any went. */
   dropBots(node: string, botIds: Iterable<string>): boolean {
     const refs = new Set([...botIds].map((botId) => `${node}:${botId}`))
