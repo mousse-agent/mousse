@@ -259,6 +259,20 @@ describe('Let a device in → Pair with IP', () => {
     expect(d.called('netEngine.invite.cancel')).toEqual([])
   })
 
+  it('makes a new code after another tab ended the one it opened on, even before the status says so', async () => {
+    const d = daemon({
+      directs: [{ invitation: 'inv-open', way: 'lan', address: ADDRESS, addresses: [], code: 'AAAA-BBBB-CCCC', attemptsLeft: 5 }]
+    })
+    await dialog(d, 'in')
+    expect(text()).toContain('AAAA-BBBB-CCCC')
+    await click(tab('QR code'))
+    expect(d.called('netEngine.invite.cancel')).toContainEqual({ invitation: 'inv-open' })
+    // The status still lists it: the cancel has not come back yet.
+    await click(tab('Pair with IP'))
+    expect(text()).not.toContain('AAAA-BBBB-CCCC')
+    expect(text()).toContain(CODE)
+  })
+
   it('Cancel ends the invitation and offers a new code', async () => {
     const d = daemon()
     await dialog(d, 'in')

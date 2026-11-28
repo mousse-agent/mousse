@@ -83,6 +83,8 @@ export function LetDeviceInDialog({
   const [way, setWay] = useState<NetEngineWay | undefined>(
     initial?.kind === 'link' ? initial.way : shownDirect?.way
   )
+  // That invitation is shown again only until the owner picks another tab or way: one ended since is never shown.
+  const [adoptable, setAdoptable] = useState(initial?.kind === 'link' ? undefined : shownDirect?.invitation)
   const ways = useWays(picker && ready, status)
   // The tunnel's setup is a step here when this computer can run Cloudflare Tunnel itself.
   const managedTunnel = hasFeatures(status, 'managed-tunnel') && !!engine?.cloudflare
@@ -119,6 +121,7 @@ export function LetDeviceInDialog({
   )
 
   const pickShare = (next: Share) => {
+    if (next === share) return
     // Only the shown one stays open: a QR code nobody sees, a link nobody sent, an address nobody read, is ended.
     if (next !== 'qr') endInvitation(inviteRef)
     if (next !== 'link') endInvitation(linkRef)
@@ -126,6 +129,7 @@ export function LetDeviceInDialog({
     // Pair with IP shows an address on the same network or the tailnet: the first of those that is ready.
     if (next === 'ip' && !(way && DIRECT_WAYS.includes(way)))
       setWay(readyWays.find((item) => DIRECT_WAYS.includes(item)) ?? 'lan')
+    setAdoptable(undefined)
     setShare(next)
   }
   const endShown = () => {
@@ -135,6 +139,7 @@ export function LetDeviceInDialog({
   }
   const pickWayFromMenu = (next: string) => {
     if (next === way) return
+    setAdoptable(undefined)
     // A code is valid only while it shows: the list of ways ends it, and coming back makes a new one.
     endShown()
     if (next === OTHER_WAYS) setView('ways')
@@ -204,6 +209,7 @@ export function LetDeviceInDialog({
                   key={way}
                   status={engine}
                   way={way as DirectWay}
+                  adopt={adoptable}
                   onInvitation={(invitation) => {
                     directRef.current = invitation
                   }}

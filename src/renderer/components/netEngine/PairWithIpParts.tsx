@@ -87,11 +87,14 @@ const requestOf = (status: NetEngineStatus | undefined, invitation: string): Net
 export function DirectInvitePanel({
   status,
   way,
+  adopt,
   onInvitation,
   onAnswering
 }: {
   status: NetEngineStatus | undefined
   way: DirectWay
+  /** An invitation this computer showed already when the dialog opened: shown again instead of a new one. */
+  adopt?: string
   /** The invitation the dialog ends on close, or undefined when closing must leave it open (its device was allowed). */
   onInvitation: (invitation: string | undefined) => void
   /** A device's request shows (or it was let in): the dialog shows nothing else with it. */
@@ -111,9 +114,14 @@ export function DirectInvitePanel({
     let live = true
     setMade(undefined)
     setCancelled(false)
-    // One this computer shows already for this way (opened again), else a new one.
-    const open = statusRef.current?.directs?.find((item) => item.way === way && !item.ended && !item.enrolled)
-    if (open && round === 0) {
+    // The one this computer showed when the dialog opened (closed and opened again), else a new one.
+    const open =
+      adopt && round === 0
+        ? statusRef.current?.directs?.find(
+            (item) => item.invitation === adopt && item.way === way && !item.ended && !item.enrolled
+          )
+        : undefined
+    if (open) {
       setMade(open)
       return
     }
@@ -123,7 +131,7 @@ export function DirectInvitePanel({
     return () => {
       live = false
     }
-  }, [way, round, call])
+  }, [way, round, adopt, call])
 
   const shown = made && (status?.directs?.find((item) => item.invitation === made.invitation) ?? made)
   const approval = shown ? requestOf(status, shown.invitation) : undefined
