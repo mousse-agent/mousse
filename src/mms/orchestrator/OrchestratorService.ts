@@ -5920,10 +5920,9 @@ export class OrchestratorService extends EventEmitter {
       throw new Error('workspace "new_worktree" needs a Git project: this project is not backed by a Git repository, so a thread there would work in the project folder. Use workspace "project". No thread was created.')
     // A bot's thread never takes the bot's own model: the one it names, or the profile's default.
     const modelOverride = this.agentThreadModel(input, options.actor.threadId, project.id, options.bot !== undefined)
-    // The thread runs no wider than its creator, and a looser default later cannot widen it: its mode is the stricter of
-    // the creator's and the profile's default, stored as a concrete mode. Its agents are held to a level of their own.
-    // A thread the owner's bot starts runs in Full access instead: the owner allowed that with "use your threads".
-    const callerMode = this.runPermissionMode(options.actor.runId)
+    // Store the default narrowed to the caller's ceiling. A bot with "use your threads" is held to the device its owner
+    // wrote from, if one is recorded, rather than to the permission mode of the bot's own run.
+    const callerMode = options.bot ? options.bot.limit : this.runPermissionMode(options.actor.runId)
     const profileMode = normalizePermissionMode(this.settingsStore.get().permissions.defaultMode)
     // From an agent on another computer, the first message counts as the next agent message in a row: a creation cannot
     // start what the limit would stop. Here it is one message of the creator's chain: past the budget the thread is still
@@ -5936,8 +5935,7 @@ export class OrchestratorService extends EventEmitter {
       worktreeEnabled: input.workspace === 'new_worktree',
       gitBacked,
       modelOverride,
-      // One a turn of another device's message starts is held to that device's limit.
-      permissionMode: options.bot ? narrowPermissionMode('full', options.bot.limit) : narrowPermissionMode(profileMode, callerMode),
+      permissionMode: narrowPermissionMode(profileMode, callerMode),
       // Its launcher: for a bot, the bot's chat thread, which is how the app shows "Started by <bot>".
       createdByThreadId: options.actor.threadId,
       // An agent in a private thread only ever starts private threads.
@@ -6161,8 +6159,7 @@ export class OrchestratorService extends EventEmitter {
       if (choice) return refuse(choice.code, choice.message.replace('Nothing was started.', 'No thread was created.'), at)
     }
     // The owner's bot ("use your threads") has no project of its own, so it names one: one of that computer's
-    // (projectId), or one here whose repository it means (fromProjectId). Its thread runs in Full access, or no wider
-    // than the device its owner wrote from, as a thread it starts here does.
+    // (projectId), or one here whose repository it means (fromProjectId).
     const bot = this.botSenderOf(options.actor, 'thread_create')
     // No project there: asked for (`projectId: null`), or a bot that names no project there or here. That computer needs none.
     const noProject = input.noProject === true || (bot !== undefined && !input.fromProjectId && !input.projectId)
@@ -6174,7 +6171,7 @@ export class OrchestratorService extends EventEmitter {
       ? { ok: true as const, projectId: null }
       : await this.remoteProjectFor(callerThreadId, computer, input.projectId, input.fromProjectId, input.workspace)
     if (!project.ok) return refuse(project.code, project.message, { ...at, ...(project.candidates ? { candidates: project.candidates } : {}) })
-    // The launcher's own mode, never looser than its run; that computer narrows it to the limit it set for this one.
+    // A bot sends its owner's device ceiling. The target resolves its own default and inbound device limit at creation.
     const permissionMode = bot ? bot.limit ?? 'full' : narrowPermissionMode(this.requestedPermissionMode(callerThreadId), this.runPermissionMode(options.actor.runId))
     const title = input.title?.trim() || 'New Thread'
     // A bot's first message there shows its name and face, decided once here so every attempt sends the same message.
@@ -6204,6 +6201,7 @@ export class OrchestratorService extends EventEmitter {
         // That computer's `threads.setModel` reads a level packed with the model, as every computer does.
         model: input.model ? agentModelId(input.model, input.effort) : null,
         permissionMode,
+        ...(bot ? { inheritDefault: true as const } : {}),
         firstMessage: input.firstMessage === undefined ? null : { content: input.firstMessage },
         // A bot is named there by its name, as its later messages are (`remoteAgentMark`), not by its chat's title.
         mark: { thread: callerThreadId, run: options.actor.runId, title: bot ? bot.name : this.titleOf(callerThreadId) ?? '', hops, mode: permissionMode },
