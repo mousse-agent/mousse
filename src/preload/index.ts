@@ -1488,6 +1488,19 @@ const api = {
       return () => ipcRenderer.removeListener('dictation:localModelStatus', handler)
     }
   },
+  speech: {
+    /** Live progress of a remote speech RPC (`speech.remote.call`) sent by this window. */
+    onRemoteProgress: (
+      cb: (event: import('../shared/speechRelay').SpeechRemoteProgressEvent) => void
+    ): (() => void) => {
+      const handler = (
+        _: Electron.IpcRendererEvent,
+        event: import('../shared/speechRelay').SpeechRemoteProgressEvent
+      ) => cb(event)
+      ipcRenderer.on('speech:remoteProgress', handler)
+      return () => ipcRenderer.removeListener('speech:remoteProgress', handler)
+    }
+  },
   /** Settings → Computer use. */
   computerUse: {
     /** The system's file picker for a Cua Driver file; null when the person cancels. */
