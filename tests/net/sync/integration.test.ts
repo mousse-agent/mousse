@@ -2096,6 +2096,58 @@ describe('real identity + SQLite + TLS + mux sessions', () => {
     supervisor.close()
     expect(clock.pending()).toBe(0)
   })
+  it('keeps retrying across transient outage errors (rate_limited, quota_exceeded, outcome_uncertain) and wakes on retryIfWaiting without unblocking fatal blocks', async () => {
+    const p = await profiles(),
+      clock = new FakeClock(Date.now())
+    const errors = [
+      new NetError('rate_limited'),
+      new NetError('quota_exceeded'),
+      new NetError('outcome_uncertain')
+    ]
+    let attempts = 0
+    const supervisor = new SyncSupervisor({
+      identity: p.bIdentity,
+      clock,
+      random: () => 1,
+      connect: async () => {
+        const next = errors[attempts++]
+        if (next) throw next
+        const connection = await sessions(p)
+        await Promise.all([connection.a.opened, connection.b.opened])
+        return connection.b
+      }
+    })
+    resources.push(() => supervisor.close())
+    await vi.waitFor(() => expect(supervisor.lastError()).toBe('rate_limited'))
+    expect(supervisor.state()).toBe('connecting')
+    clock.advance(1_000)
+    await vi.waitFor(() => expect(supervisor.lastError()).toBe('quota_exceeded'))
+    expect(supervisor.state()).toBe('connecting')
+    // quota_exceeded waits 60s, but retryIfWaiting wakes it immediately when a transport recovers.
+    supervisor.retryIfWaiting()
+    await vi.waitFor(() => expect(supervisor.lastError()).toBe('outcome_uncertain'))
+    supervisor.retryIfWaiting()
+    await supervisor.opened
+    expect(supervisor.state()).toBe('open')
+    expect(attempts).toBe(4)
+
+    // Fatal errors still block permanently and are not overridden by retryIfWaiting().
+    let fatalAttempts = 0
+    const fatal = new SyncSupervisor({
+      identity: p.bIdentity,
+      clock,
+      connect: async () => {
+        fatalAttempts++
+        throw new NetError('incompatible_peer')
+      }
+    })
+    resources.push(() => fatal.close())
+    await fatal.opened.catch(() => {})
+    expect(fatal.state()).toBe('closed')
+    fatal.retryIfWaiting()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(fatalAttempts).toBe(1)
+  })
   it('fails the session cleanly if schedulePing throws and maps socket errors to route_unreachable', async () => {
     const p = await profiles(),
       clock = new FakeClock(Date.now()),

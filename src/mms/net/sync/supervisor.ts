@@ -209,6 +209,14 @@ export class SyncSupervisor implements SyncSession {
     this.failures = 0
     void this.connect()
   }
+  /** Network or transport recovered: wake a waiting retry without overriding a fatal identity block. */
+  retryIfWaiting(): void {
+    if (this.stopped || this.blocked || this.active || this.connecting) return
+    this.retry?.cancel()
+    this.retry = undefined
+    this.failures = 0
+    void this.connect()
+  }
   close(code: NetErrorCode = 'cancelled'): void {
     if (this.stopped) return
     this.stopped = true
@@ -289,9 +297,18 @@ export class SyncSupervisor implements SyncSession {
     const reason =
       error instanceof NetError && error.code === 'forbidden' ? forbiddenReason(error.details) : undefined
     this.failureReason = reason
+    this.retry?.cancel()
+    this.retry = undefined
     const retryable =
       error instanceof NetError &&
-      ['route_unreachable', 'peer_offline', 'deadline_exceeded'].includes(error.code)
+      [
+        'route_unreachable',
+        'peer_offline',
+        'deadline_exceeded',
+        'rate_limited',
+        'quota_exceeded',
+        'outcome_uncertain'
+      ].includes(error.code)
     // A lapsed delegation (this computer's or the peer's) clears once either side gets a renewed
     // roster, which can arrive from another device or Mousse ID. A roster change retries at once;
     // this slow retry covers a renewal this computer cannot see coming.
@@ -313,10 +330,13 @@ export class SyncSupervisor implements SyncSession {
     }
     const maximum = Math.min(60_000, 1_000 * 2 ** Math.min(this.failures++, 6))
     const random = this.options.random?.() ?? Math.random()
-    const delay = Math.max(
-      1_000,
-      Math.min(60_000, maximum * (0.5 + Math.max(0, Math.min(1, random)) * 0.5))
-    )
+    const delay =
+      error instanceof NetError && error.code === 'quota_exceeded'
+        ? 60_000
+        : Math.max(
+            1_000,
+            Math.min(60_000, maximum * (0.5 + Math.max(0, Math.min(1, random)) * 0.5))
+          )
     this.retry = this.clock.setTimeout(() => {
       void this.connect()
     }, delay)
