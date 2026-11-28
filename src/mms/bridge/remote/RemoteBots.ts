@@ -20,8 +20,8 @@ import { BOT_DEVICES_REFUSALS, MAX_BOT_DEVICES, REMOTE_BOT_REACH, botDeviceAcces
 import { modelPickProblem, modelRowsProblem } from '../../../shared/bots/personal/modelSlots'
 import type { BotModelPick, BotModelSlots } from '../../../shared/bots/personal/definition'
 import { botDevicesView, type BotDevicesSource } from '../../bots/deviceMethods'
-import { BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, isBotFileRef, isBotStageId, isSvgName } from '../../../shared/bots/personal/remoteFiles'
-import { botFileRef, looksLikeSvg, openInside, readBotFilePage, remoteFileType, sniffImage } from './botFiles'
+import { BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, isBotFileRef, isBotStageId } from '../../../shared/bots/personal/remoteFiles'
+import { botFileRef, openInside, readBotFilePage, remoteFileType, sniffImage } from './botFiles'
 import type { BotStaging } from './botStaging'
 import { appletJsonBytes, type AppletBundle, type AppletReference } from '../../../shared/applets'
 import {
@@ -935,12 +935,7 @@ export function remoteBotMethods(options: {
       return staging.append(context.caller.node, botId(p), p.stage as string, p.offset as number, part)
     }, first((p, _port, context) => {
       const staging = stagerOf()
-      const part = Buffer.from(p.dataB64 as string, 'base64')
-      if (p.stage !== undefined) return staging.checkAppend(context.caller.node, botId(p), p.stage as string, p.offset as number, part.length)
-      // An SVG is never taken from another device, by its name or its first bytes; the whole file's start is looked at
-      // again when its last part arrives (`BotStaging`).
-      if (isSvgName(p.name as string) || looksLikeSvg(part, part.length === p.size))
-        throw new NetError('conflict', 'SVG files can’t be sent to another computer.', { details: { reason: 'svg' } })
+      if (p.stage !== undefined) return staging.checkAppend(context.caller.node, botId(p), p.stage as string, p.offset as number, Buffer.from(p.dataB64 as string, 'base64').length)
       staging.checkBegin(context.caller.node, p.name as string, p.size as number)
     })),
     method('bots.memory.list', async (p, port) => port.memoryList(botId(p))),
