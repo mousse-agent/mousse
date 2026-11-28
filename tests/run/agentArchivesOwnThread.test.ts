@@ -199,6 +199,20 @@ describe('a thread\'s agent archives its own thread when its turn ends', () => {
     expect(w.actions()).toEqual([])
   })
 
+  it('a person\'s message queued behind the turn is named once, as a queued message, not as a running turn', async () => {
+    const w = world()
+    let blockers: unknown
+    w.adapter.onArchived = async () => {
+      const queued = await w.send('one more thing')
+      expect(queued.queued).toBe(true)
+      // Its queued run is not a turn that runs: the asking turn is the only one, and it is left out.
+      blockers = w.d.orch.archiveBlockers(w.thread.id, { exceptRunId: w.d.engine.getActiveRun(w.thread.id)!.runId })
+    }
+    await w.send('archive yourself when done')
+    await waitFor(() => w.adapter.prompts.includes('one more thing'), 'queued message ran')
+    expect(blockers).toEqual([{ kind: 'queued', label: '1 queued message', count: 1 }])
+  })
+
   it('a subagent\'s queued turn keeps the thread open, and the subagent runs it', async () => {
     const w = world()
     const child = w.d.store.createThread('Worker', w.thread.projectId, undefined, { lineage: { parentThreadId: w.thread.id, rootThreadId: w.thread.id, relationship: 'subagent' } })

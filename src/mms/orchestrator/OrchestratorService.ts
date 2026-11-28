@@ -6801,8 +6801,14 @@ export class OrchestratorService extends EventEmitter {
     const found = new Map<ArchiveBlockerKind, ArchiveBlocker[]>()
     const add = (blocker: ArchiveBlocker) => found.set(blocker.kind, [...(found.get(blocker.kind) ?? []), blocker])
     const runningThreads = new Set<string>()
+    // A run waiting for its turn is a queued message, not a running turn: it is counted with the queue below, once.
+    const queuedRuns = new Map<string, number>()
     try {
-      for (const run of engine?.store.listNonTerminalRuns() ?? []) if (inSubtree.has(run.threadId) && run.runId !== exceptRunId) runningThreads.add(run.threadId)
+      for (const run of engine?.store.listNonTerminalRuns() ?? []) {
+        if (!inSubtree.has(run.threadId) || run.runId === exceptRunId) continue
+        if (run.status === 'queued') queuedRuns.set(run.threadId, (queuedRuns.get(run.threadId) ?? 0) + 1)
+        else runningThreads.add(run.threadId)
+      }
     } catch {
       // A run state that cannot be read keeps the thread, as a running turn would.
       runningThreads.add(threadId)
@@ -6829,10 +6835,12 @@ export class OrchestratorService extends EventEmitter {
         if (request.approval) approval = true
         else question = true
       }
+      // A person's queued message has both a queue item and a queued run; a queued wake has only the run.
       try {
-        queued += listPendingQueue(readDurableQueue(store, id)).length
+        queued += Math.max(listPendingQueue(readDurableQueue(store, id)).length, queuedRuns.get(id) ?? 0)
       } catch {
         unreadQueue = true
+        queued += queuedRuns.get(id) ?? 0
       }
     }
     for (const id of subtree) {
