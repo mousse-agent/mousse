@@ -48,6 +48,19 @@ function makeProfile(options: { modelOptions?: BotModelOption[] } = {}) {
 }
 
 async function transferDirect(source: BotFixture, target: BotFixture, botId: string, transferId: string, options: { callerLimit?: 'full' | 'auto' | 'ask' } = {}) {
+  const prepared = await stageTo(source, target, botId, transferId)
+  const committed = await target.bots.service.transferImportCommit(transferId, {
+    bundleSize: prepared.bundleSize,
+    bundleSha256: prepared.bundleSha256,
+    fileCount: prepared.files.length,
+    ...(options.callerLimit ? { callerLimit: options.callerLimit } : {})
+  })
+  const finalized = await source.bots.service.transferFinalize(botId, transferId, 'commit')
+  return { prepared, committed: importedOf(committed), finalized }
+}
+
+/** Prepares `botId` on the source and streams its bundle and files to the target's staging, in chunks. */
+async function stageTo(source: BotFixture, target: BotFixture, botId: string, transferId: string) {
   const prepared = await source.bots.service.transferPrepare(botId, transferId)
   // Stream bundle in chunks
   let offset = 0
@@ -78,14 +91,7 @@ async function transferDirect(source: BotFixture, target: BotFixture, botId: str
       fileOffset = chunk.offset + Buffer.from(chunk.dataB64, 'base64').length
     }
   }
-  const committed = await target.bots.service.transferImportCommit(transferId, {
-    bundleSize: prepared.bundleSize,
-    bundleSha256: prepared.bundleSha256,
-    fileCount: prepared.files.length,
-    ...(options.callerLimit ? { callerLimit: options.callerLimit } : {})
-  })
-  const finalized = await source.bots.service.transferFinalize(botId, transferId, 'commit')
-  return { prepared, committed: importedOf(committed), finalized }
+  return prepared
 }
 
 /** The committed import; fails the test when the commit staged or aborted instead. */
@@ -440,6 +446,32 @@ describe('personal bot transfer engine', () => {
     expect(src.fixture.store.messageByRequest('during-move')).toBeUndefined()
     await src.fixture.bots.service.transferFinalize(botId, 'trf_busybot01', 'abort')
     await expect(src.fixture.bots.service.chatSend({ botId, text: 'Are you there?', clientRequestId: 'after-move' })).resolves.toBeTruthy()
+  })
+
+  it('removes a committed import whose setup failed, so a later move imports it cleanly', async () => {
+    const src = makeProfile()
+    const dst = makeProfile()
+    const { botId } = await createBot(src.fixture, { name: 'Setup Bot', reply: 'Hi' })
+    src.fixture.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Check in' }, 'owner')
+
+    // The home thread can't be made on the target, after the bot's rows committed.
+    const ensure = dst.fixture.host.threads.ensureExecutionThread
+    dst.fixture.host.threads.ensureExecutionThread = () => { throw new Error('The thread store is unavailable.') }
+    const prepared = await stageTo(src.fixture, dst.fixture, botId, 'trf_setupfail01')
+    await expect(dst.fixture.bots.service.transferImportCommit('trf_setupfail01', {
+      bundleSize: prepared.bundleSize,
+      bundleSha256: prepared.bundleSha256,
+      fileCount: prepared.files.length
+    })).rejects.toThrow('The thread store is unavailable.')
+    expect(dst.fixture.store.registry(botId)).toBeUndefined()
+    expect(dst.fixture.book.list(botId)).toEqual([])
+    expect(dst.fixture.bots.service.list().bots).toHaveLength(0)
+    await src.fixture.bots.service.transferFinalize(botId, 'trf_setupfail01', 'abort')
+
+    dst.fixture.host.threads.ensureExecutionThread = ensure
+    const { committed } = await transferDirect(src.fixture, dst.fixture, botId, 'trf_setupretry02')
+    expect(committed.imported).toBe(true)
+    expect(dst.fixture.book.list(botId)).toHaveLength(1)
   })
 })
 

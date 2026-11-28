@@ -95,6 +95,8 @@ export interface BotTransferHost {
   restoreAfterTransferAbort(botId: string, prior: { priorPausedReason: BotPauseReason | null; priorPausedUntil: string | null }): void
   retireAfterTransfer(botId: string): Promise<void>
   purgeTombstoneForImport(botId: string): Promise<void>
+  /** Removes a bot whose import committed in `bots.db` but whose setup after it failed: rows, schedules, definition, files. */
+  discardImport(botId: string): Promise<void>
   notifyBotImported(botId: string): void
   exportSchedules(botId: string): BotTransferScheduleRow[]
   importSchedules(botId: string, schedules: readonly BotTransferScheduleRow[]): void
@@ -1069,6 +1071,7 @@ export class BotTransferService {
     let wroteFiles = false
     let wroteDef = false
     let wroteAccess = false
+    let wroteRows = false
 
     try {
       // 1. Copy verified files into `<profile>/bots/files/<botId>/`.
@@ -1409,6 +1412,7 @@ export class BotTransferService {
           )
         }
       })
+      wroteRows = true
 
       // 5. Create fresh home thread on target.
       this.host.ensureHome(botId, published.name)
@@ -1429,7 +1433,11 @@ export class BotTransferService {
         ...(modelsNeedPick ? { modelsNeedPick: true } : {})
       }
     } catch (error) {
-      // Rollback any filesystem/access side effects if DB commit or setup failed.
+      // Rollback any filesystem/access side effects if DB commit or setup failed. Rows already committed go too, with
+      // the transfer marker among them: a retry then imports again instead of answering a half-made bot.
+      if (wroteRows) {
+        try { await this.host.discardImport(botId) } catch { /* the rows stay; the next import of this bot refuses */ }
+      }
       if (wroteFiles) rmSync(targetFilesFolder, { recursive: true, force: true })
       if (wroteDef) {
         try { this.host.definitions.remove(botId) } catch { /* best-effort */ }

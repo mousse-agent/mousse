@@ -1124,6 +1124,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       restoreAfterTransferAbort: (botId, prior) => this.restoreAfterTransferAbort(botId, prior),
       retireAfterTransfer: (botId) => this.retireAfterTransfer(botId),
       purgeTombstoneForImport: (botId) => this.purgeTombstoneForImport(botId),
+      discardImport: async (botId) => { this.store.markDeleted(botId); await this.purgeTombstoneForImport(botId) },
       notifyBotImported: (botId) => this.notifyBotImported(botId),
       exportSchedules: (botId) => host.schedules?.exportBot?.(botId) ?? [],
       importSchedules: (botId, schedules) => { host.schedules?.importBot?.(botId, schedules) },
