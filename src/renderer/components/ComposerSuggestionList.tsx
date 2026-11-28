@@ -7,6 +7,8 @@ import { isManagedSource, sourceLabel } from './integrations/integrationUi'
 export interface SuggestionRow {
   key: string
   content: ReactNode
+  /** Why the row can't be picked here: it shows greyed with this as its title, and a pick does nothing. */
+  disabled?: string
 }
 
 interface ComposerSuggestionListProps {
@@ -53,8 +55,10 @@ export function ComposerSuggestionList({
           type="button"
           role="option"
           aria-selected={index === selected}
+          aria-disabled={row.disabled ? true : undefined}
+          title={row.disabled}
           onMouseEnter={() => onHover(index)}
-          onClick={() => onPick(index)}
+          onClick={() => { if (!row.disabled) onPick(index) }}
         >
           {row.content}
         </button>

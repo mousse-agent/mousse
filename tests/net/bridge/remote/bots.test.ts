@@ -99,6 +99,24 @@ describe('bot method params', () => {
     expect(validateRemoteBotParams('bots.schedules.remove', { botId: BOT, scheduleId: 'daily-1' })).toBeTruthy()
     expect(validateRemoteBotParams('bots.memory.forget', { botId: BOT, id: 'm12' })).toBeTruthy()
     expect(validateRemoteBotParams('bots.memory.edit', { botId: BOT, id: 'm12v2', text: 'Call me Sam.' })).toBeTruthy()
+    // The owner's `/` commands and a new schedule, from another computer: exact keys, bounded values.
+    expect(validateRemoteBotParams('bots.chat.clear', { botId: BOT })).toBeTruthy()
+    expect(validateRemoteBotParams('bots.memory.wipe', { botId: BOT, keep: 'saved' })).toBeTruthy()
+    expect(validateRemoteBotParams('bots.reset', { botId: BOT })).toBeTruthy()
+    expect(validateRemoteBotParams('bots.model.setCustom', { botId: BOT, name: 'iosdev', pick: { instanceId: 'codex', model: 'gpt-6.1-sol' }, description: 'iOS apps' })).toBeTruthy()
+    expect(validateRemoteBotParams('bots.model.setCustom', { botId: BOT, name: 'iosdev', pick: null })).toBeTruthy()
+    expect(validateRemoteBotParams('bots.schedules.add', { botId: BOT, when: { kind: 'interval', minutes: 60 }, prompt: 'Check the servers.' })).toBeTruthy()
+    expect(validateRemoteBotParams('bots.schedules.add', { botId: BOT, when: { kind: 'cron', expr: '0 9 * * 1-5' }, prompt: 'Digest', model: 'Opus 5.5' })).toBeTruthy()
+    bad('bots.chat.clear', { botId: BOT, all: true })
+    bad('bots.memory.wipe', { botId: BOT, keep: 'everything' })
+    bad('bots.model.setCustom', { botId: BOT, name: 'iosdev' })
+    bad('bots.model.setCustom', { botId: BOT, name: 'x'.repeat(65), pick: null })
+    bad('bots.model.setCustom', { botId: BOT, name: 'iosdev', pick: null, description: 'x'.repeat(10_000) })
+    bad('bots.schedules.add', { botId: BOT, when: { kind: 'interval', minutes: 0 }, prompt: 'Hi' })
+    bad('bots.schedules.add', { botId: BOT, when: { kind: 'cron', expr: '* * * * *', tz: 'UTC' }, prompt: 'Hi' })
+    bad('bots.schedules.add', { botId: BOT, when: { kind: 'interval', minutes: 5 }, prompt: '' })
+    bad('bots.schedules.add', { botId: BOT, when: { kind: 'interval', minutes: 5 }, prompt: 'x'.repeat(200_000) })
+    bad('bots.schedules.add', { botId: BOT, when: { kind: 'interval', minutes: 5 }, prompt: 'Hi', schedule: {} })
     // A file is named by its place inside the bot's files folder: never a way out of it.
     // Nor a name Windows reads as another: a stream (`:`), or a part ending in a dot or a space (`pic.svg.` is `pic.svg`).
     for (const path of ['../other/a.png', 'images/../../a.png', './a.png', '/etc/passwd', '~/a.png', 'C:/a.png', 'images\\a.png', 'images//a.png', '',
@@ -210,10 +228,16 @@ describe('bot method params', () => {
       'bots.model.setSlots': { capability: 'write', mutating: true },
       'bots.model.setImage': { capability: 'write', mutating: true },
       'bots.devices.get': { capability: 'read', mutating: false },
-      'bots.devices.set': { capability: 'write', mutating: true }
+      'bots.devices.set': { capability: 'write', mutating: true },
+      // The owner's `/clear`, `/forget`, `/reset`, a custom slot of `/model`, and a new schedule.
+      'bots.chat.clear': { capability: 'write', mutating: true },
+      'bots.memory.wipe': { capability: 'write', mutating: true },
+      'bots.reset': { capability: 'write', mutating: true },
+      'bots.model.setCustom': { capability: 'write', mutating: true },
+      'bots.schedules.add': { capability: 'write', mutating: true }
     })
-    // What stays on the bot's own computer: the old single model, memory export, a new schedule, and its own list.
-    for (const name of ['bots.model.set', 'bots.memory.export', 'bots.schedules.add', 'bots.personal.list'])
+    // What stays on the bot's own computer: the old single model, memory export, and its own list.
+    for (const name of ['bots.model.set', 'bots.memory.export', 'bots.personal.list'])
       expect(Object.keys(REMOTE_BOT_METHODS)).not.toContain(name)
   })
 })
@@ -559,6 +583,11 @@ describe('the bot level of the calling device', () => {
       'bots.memory.forget': { botId: BOT, id: 'm1' },
       'bots.memory.edit': { botId: BOT, id: 'm1', text: 'Call me Sam.' },
       'bots.delete': { botId: BOT },
+      'bots.chat.clear': { botId: BOT },
+      'bots.memory.wipe': { botId: BOT },
+      'bots.reset': { botId: BOT },
+      'bots.model.setCustom': { botId: BOT, name: 'iosdev', pick: null },
+      'bots.schedules.add': { botId: BOT, when: { kind: 'interval', minutes: 60 }, prompt: 'Check the servers.' },
       'bots.model.get': { botId: BOT },
       'bots.model.choices': {},
       'bots.model.setSlots': { botId: BOT, oneWork: true },
@@ -648,7 +677,8 @@ describe('Full bot access never widens thread access', () => {
     expect(await call(methods, 'bots.update', { botId, name: 'Pip' })).toMatchObject({ bot: { name: 'Pip' } })
     expect(await call(methods, 'bots.personal.pause', { botId })).toMatchObject({ bot: { state: 'paused' } })
     const error = await refused(() => call(methods, 'bots.permissions.set', { botId, permissionId: BOT_FULL_TRUST_PERMISSION, enabled: true }))
-    expect(error).toMatchObject({ code: 'forbidden', message: 'Allow this on the computer.' })
+    // Its reason crosses the wire, so the window says it in these words, naming the computer.
+    expect(error).toMatchObject({ code: 'forbidden', message: 'Allow this on the computer.', details: { reason: 'full_access_needed' } })
     expect(f.bots.service.get(botId).fullTrust).not.toBe(true)
     // With a Full access ceiling it may, and turning it off needs no ceiling.
     await call(at('full', 'full'), 'bots.permissions.set', { botId, permissionId: BOT_FULL_TRUST_PERMISSION, enabled: true })

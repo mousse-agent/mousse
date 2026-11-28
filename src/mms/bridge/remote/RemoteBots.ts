@@ -3,7 +3,7 @@ import { NetError, type NodeCapability, type NodeId } from '../../../shared/net'
 import { launchedActive, type BotChatCard, type BotChatMessage, type BotDetail, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
 import { isQualifiedId } from '../../../shared/threadRef'
 import { managingLine } from '../../bots/chat/projection'
-import { MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_NAME_CHARS } from '../../../shared/bots/personal/definition'
+import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, type BotSchedule } from '../../../shared/bots/personal/definition'
 import { MAX_CHOICE_LABEL_CHARS } from '../../../shared/bots/personal/questions'
 import type { BotLook } from '../../../shared/bots/personal/look'
 import { MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, type BotRunsOnChoices, type BotsPersonalV2Api } from '../../../shared/bots/personal/methods'
@@ -126,6 +126,14 @@ function lookOf(value: unknown): boolean {
 const imagePickOf = (value: unknown): boolean =>
   modelPickProblem(value, { client: true }) === undefined && (value as { effort?: unknown }).effort === undefined
 
+/**
+ * Rule 5: a grant that would let the bot use threads with full access needs Full access here. Only the reason crosses
+ * the wire, and the device says it in its own words ("Allow this on <computer>.").
+ */
+const fullAccessNeeded = () => new NetError('forbidden', 'Allow this on the computer.', { details: { reason: 'full_access_needed' } })
+/** An ask only this computer can answer (a folder here). */
+const onComputerOnly = () => new NetError('forbidden', 'Answer this on the computer.', { details: { reason: 'answer_on_computer' } })
+
 /** Exact keys and bounded values; anything else is `bad_request`. */
 export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown): Record<string, unknown> {
   if (
@@ -246,6 +254,24 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
     case 'bots.memory.edit':
       ok(typeof p.id === 'string' && MEMORY_REF.test(p.id) && text(p.text, MAX_MEMORY_EDIT))
       break
+    case 'bots.memory.wipe':
+      if (p.keep !== undefined) ok(p.keep === 'saved')
+      break
+    // The bot's computer says in plain words what is wrong with a name or a description; this keeps the shape.
+    case 'bots.model.setCustom':
+      ok(text(p.name, 64))
+      ok(p.pick === null || modelPickProblem(p.pick, { client: true }) === undefined)
+      if (p.description !== undefined) ok(typeof p.description === 'string' && p.description.length <= MAX_BOT_CUSTOM_SLOT_DESCRIPTION * 4)
+      break
+    case 'bots.schedules.add': {
+      const when = p.when as { kind?: unknown; minutes?: unknown; expr?: unknown } | null
+      ok(Boolean(when) && typeof when === 'object' && !Array.isArray(when) && (
+        (when!.kind === 'interval' && Object.keys(when!).every((key) => key === 'kind' || key === 'minutes') && whole(when!.minutes, 1)) ||
+        (when!.kind === 'cron' && Object.keys(when!).every((key) => key === 'kind' || key === 'expr') && text(when!.expr, 128))))
+      ok(text(p.prompt, REMOTE_BOT_MESSAGE_BYTES) && Buffer.byteLength(p.prompt as string) <= REMOTE_BOT_MESSAGE_BYTES)
+      if (p.model !== undefined) ok(text(p.model, MAX_BOT_MODEL_CHARS))
+      break
+    }
     default:
       break
   }
@@ -810,11 +836,10 @@ export function remoteBotMethods(options: {
       first((p, port, context) => {
         const kind = port.askKind(botId(p), p.askId as string)
         // A memory export asks for a folder on this computer.
-        if (kind === 'export_memory') throw new NetError('forbidden', 'Answer this on the computer.')
+        if (kind === 'export_memory') throw onComputerOnly()
         // "Use your threads" starts threads that run with full access: only a device this computer lets run Full access
         // may allow it. Not now works from any device.
-        if (kind === 'threads' && p.answer === 'allow' && limitOf(context) !== 'full')
-          throw new NetError('forbidden', 'Allow this on the computer.')
+        if (kind === 'threads' && p.answer === 'allow' && limitOf(context) !== 'full') throw fullAccessNeeded()
       })
     ),
     // A tap on a question's answer is the owner's chat message, as `bots.chat.send` is: held to the device's limit and
@@ -892,6 +917,19 @@ export function remoteBotMethods(options: {
       const { bot } = await port.modelImageSet(botId(p), p.pick as BotModelPick | null)
       return { bot: remoteBotSummary(bot) }
     }),
+    // A custom slot of `/model` (added, changed or, with no pick, removed), on this computer's entries.
+    method('bots.model.setCustom', async (p, port) => {
+      const { bot } = await port.modelCustomSet(botId(p), p.name as string, p.pick as BotModelPick | null, typeof p.description === 'string' ? p.description : undefined)
+      return { bot: remoteBotSummary(bot) }
+    }),
+    // `/clear`, `/forget`, `/forget history` and `/reset`, as the owner runs them here.
+    method('bots.chat.clear', async (p, port) => port.chatClear(botId(p))),
+    method('bots.memory.wipe', async (p, port) => port.memoryWipe(botId(p), p.keep === 'saved' ? 'saved' : undefined)),
+    method('bots.reset', async (p, port) => ({ bot: remoteBotSummary((await port.reset(botId(p))).bot) })),
+    // An automation the owner gives the bot. It grants nothing: it runs within the bot's permissions, as its chat does.
+    method('bots.schedules.add', async (p, port) =>
+      remoteBotDetail(await port.addSchedule(botId(p), p.when as BotSchedule['when'], p.prompt as string, typeof p.model === 'string' ? p.model : undefined))
+    ),
     method('bots.devices.get', async (p, _port, context) => devicesView(botId(p), context.caller.node)),
     method(
       'bots.devices.set',
@@ -928,14 +966,13 @@ export function remoteBotMethods(options: {
         // Full bot access never widens thread access: Allow everything gives "use your threads" too, so turning it on
         // needs Full access here, as that permission does. Turning it off works from any device at Full.
         if (p.permissionId === BOT_FULL_TRUST_PERMISSION) {
-          if (p.enabled && limitOf(context) !== 'full') throw new NetError('forbidden', 'Allow this on the computer.')
+          if (p.enabled && limitOf(context) !== 'full') throw fullAccessNeeded()
           return
         }
         const permission = port.get(botId(p)).permissions.find((item) => item.id === p.permissionId)
         if (!permission) gone('This permission')
         // Same rule as Allow on its card. The fingerprint is the permission's canonical request.
-        if (p.enabled && limitOf(context) !== 'full' && permission?.needsFullAccess === true)
-          throw new NetError('forbidden', 'Allow this on the computer.')
+        if (p.enabled && limitOf(context) !== 'full' && permission?.needsFullAccess === true) throw fullAccessNeeded()
       })
     ),
     method(

@@ -22,21 +22,29 @@ export type BotCommand =
   /** A command written the wrong way: `text` is the one line that says how. */
   | { kind: 'invalid'; text: string }
 
-/** One command as the list shows it: what to type, and what it does. */
-interface CommandRow { usage: string; action: string; fill: string; complete: boolean }
+/** One command as the list shows it: what to type, and what it does. `setup`: it sets the bot up (`isSetupCommand`). */
+interface CommandRow { usage: string; action: string; fill: string; complete: boolean; setup?: true }
 
 const COMMANDS: readonly CommandRow[] = [
-  { usage: '/clear', action: 'Wipe the chat', fill: '/clear', complete: true },
+  { usage: '/clear', action: 'Wipe the chat', fill: '/clear', complete: true, setup: true },
   { usage: '/stop', action: 'Stop all running work', fill: '/stop', complete: true },
   { usage: '/status', action: 'Show work, threads and schedules', fill: '/status', complete: true },
-  { usage: '/pause', action: 'Turn off schedules and wake-ups', fill: '/pause', complete: true },
-  { usage: '/resume', action: 'Turn them back on', fill: '/resume', complete: true },
-  { usage: '/memory', action: 'Open saved memory', fill: '/memory', complete: true },
-  { usage: '/forget', action: 'Wipe saved memory', fill: '/forget', complete: true },
-  { usage: '/forget history', action: 'Wipe chat and run notes, keep memory', fill: '/forget history', complete: true },
-  { usage: '/reset', action: 'Start fresh: chat, memory, schedules', fill: '/reset', complete: true },
-  { usage: '/model', action: 'List models, or set one', fill: '/model ', complete: true }
+  { usage: '/pause', action: 'Turn off schedules and wake-ups', fill: '/pause', complete: true, setup: true },
+  { usage: '/resume', action: 'Turn them back on', fill: '/resume', complete: true, setup: true },
+  { usage: '/memory', action: 'Open saved memory', fill: '/memory', complete: true, setup: true },
+  { usage: '/forget', action: 'Wipe saved memory', fill: '/forget', complete: true, setup: true },
+  { usage: '/forget history', action: 'Wipe chat and run notes, keep memory', fill: '/forget history', complete: true, setup: true },
+  { usage: '/reset', action: 'Start fresh: chat, memory, schedules', fill: '/reset', complete: true, setup: true },
+  { usage: '/model', action: 'List models, or set one', fill: '/model ', complete: true, setup: true }
 ]
+
+/**
+ * Whether a command sets the bot up: a bot of another computer runs it only with Full bot access there, while that
+ * computer is reached. `/stop` and `/status` only use the bot; an unknown or wrong command is answered here.
+ */
+export function isSetupCommand(command: BotCommand): boolean {
+  return command.kind !== 'stop' && command.kind !== 'status' && command.kind !== 'unknown' && command.kind !== 'invalid'
+}
 
 const NO_ARGS = new Set(['clear', 'stop', 'status', 'pause', 'resume', 'memory', 'reset'])
 
@@ -119,6 +127,8 @@ export interface BotCommandSuggestion {
   fill: string
   /** Enter on it runs it when the composer already reads `fill`. */
   complete: boolean
+  /** Why it can't run now: greyed in the list, saying so. */
+  disabled?: string
 }
 
 /** What the `/model` suggestions know: the custom slots and their descriptions, what each slot runs on, and the models. */
@@ -129,6 +139,8 @@ export interface BotCommandContext {
   providers?: readonly LlmProviderOption[]
   /** The Images slot's models. */
   imageProviders?: readonly LlmProviderOption[]
+  /** Why the setup commands can't run now (a bot of another computer at Use there, or that computer offline): greyed. */
+  setupBlocked?: string
 }
 
 /** The most model rows the list shows at once; typing narrows it. */
@@ -141,6 +153,11 @@ export const MAX_MODEL_SUGGESTIONS = 40
 export function botCommandSuggestions(input: string, context: BotCommandContext = {}): BotCommandSuggestion[] {
   if (!input.startsWith('/') || input.includes('\n')) return []
   const typed = input.toLowerCase().replace(/\s+/g, ' ')
+  const blocked = context.setupBlocked
+  if (blocked && typed.startsWith('/model ')) return []
+  if (blocked)
+    return COMMANDS.filter((row) => row.usage.startsWith(typed))
+      .map((row) => ({ key: row.usage, label: row.usage, description: row.setup ? blocked : row.action, fill: row.fill, complete: row.complete, ...(row.setup ? { disabled: blocked } : {}) }))
   const slotStage = /^\/model (\S*)$/.exec(typed)
   if (slotStage) return slotSuggestions(slotStage[1]!, context)
   const modelStage = /^\/model (\S+) (\S*)$/.exec(typed)

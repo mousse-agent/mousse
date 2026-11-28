@@ -1139,13 +1139,16 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // `/` commands: the list follows what is typed; after `/model` it offers the bot's slots and models, read once.
   const modelInfo = useBotsStore((s) => s.modelInfo[bot.id])
   const wantsModels = /^\/model\s/i.test(draft)
-  useEffect(() => { if (wantsModels && !modelInfo && !remote) void store().loadModelInfo(bot.id) }, [wantsModels, modelInfo, bot.id, store, remote])
+  useEffect(() => { if (wantsModels && !modelInfo && canSetup) void store().loadModelInfo(bot.id) }, [wantsModels, modelInfo, bot.id, store, canSetup])
+  // A bot of another computer at Use there, or that computer offline: the commands that set it up show greyed, saying why.
+  const setupBlocked = botSetupBlock(bot)
   const commandSuggestions = useCallback((input: string) => botCommandSuggestions(input, {
     ...(modelInfo?.custom ? { custom: modelInfo.custom } : {}),
     slotModels: slotModels(modelInfo),
     ...(modelInfo?.providers ? { providers: modelInfo.providers } : {}),
-    ...(modelInfo?.imageProviders ? { imageProviders: modelInfo.imageProviders } : {})
-  }), [modelInfo])
+    ...(modelInfo?.imageProviders ? { imageProviders: modelInfo.imageProviders } : {}),
+    ...(setupBlocked ? { setupBlocked } : {})
+  }), [modelInfo, setupBlocked])
 
   return <BotFilesProvider botId={bot.id} open={openFile} failed={fileFailed} remote={remote}><ImageGalleryProvider images={chatImages} actions={pictureActions}>
     {/* The chat pane: the conversation, and an applet beside it. The side panel docks outside it. */}
@@ -1171,7 +1174,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         </div>
         <BotTasksButton botId={bot.id} tasks={bot.tasks} />
         {/* The provider it talks on, ringed by the usage left, and its model rows. */}
-        {!remote && <BotModelButton bot={bot} />}
+        <BotModelButton bot={bot} />
         {!remote && <button type="button" className={`bot-header-panel${side.open ? ' is-open' : ''}`} aria-label={side.open ? 'Hide side panel' : 'Show side panel'} title={side.open ? 'Hide side panel' : 'Show side panel'} aria-expanded={side.open} onClick={side.toggle}>
           {side.open ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
         </button>}
@@ -1264,9 +1267,9 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             onInputChange={pasted.change}
             attachedFiles={files}
             onAttachedFilesChange={(next) => store().setAttachments(bot.id, next)}
-            // A bot of another computer takes words and files: none of this computer's threads, no `/` commands (they
-            // set it up), and a pasted secret goes as typed (keeping one is its own computer's).
-            {...(remote ? {} : {
+            // A bot of another computer takes words, files and the `/` commands (run there): none of this computer's
+            // threads, and a pasted secret goes as typed (keeping one is its own computer's).
+            {...(remote ? { commandSuggestions } : {
               references,
               onAddReference: (reference: ChatReference) => addBotReference(bot.id, reference),
               onRemoveReference: (id: string) => store().removeReference(bot.id, id),
