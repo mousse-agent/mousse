@@ -259,6 +259,17 @@ describe('Let a device in → Pair with IP', () => {
     expect(d.called('netEngine.invite.cancel')).toEqual([])
   })
 
+  it('Cancel while waiting for an allowed device ends the invitation', async () => {
+    const d = daemon({
+      directs: [{ invitation: 'inv-ip', way: 'lan', address: ADDRESS, addresses: [], code: CODE, attemptsLeft: 4 }],
+      approvals: [approval({ state: 'away', decision: 'allowed' })]
+    })
+    await dialog(d, 'in')
+    await click(button('Cancel'))
+    expect(d.called('netEngine.invite.cancel')).toEqual([{ invitation: 'inv-ip' }])
+    expect(text()).toContain('Code cancelled.')
+  })
+
   it('makes a new code after another tab ended the one it opened on, even before the status says so', async () => {
     const d = daemon({
       directs: [{ invitation: 'inv-open', way: 'lan', address: ADDRESS, addresses: [], code: 'AAAA-BBBB-CCCC', attemptsLeft: 5 }]

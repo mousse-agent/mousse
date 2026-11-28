@@ -191,21 +191,42 @@ export function DirectInvitePanel({
       </p>
     )
   }
-  if (approval?.decision === 'allowed')
+  if (cancelled) return newCode('Code cancelled.')
+  if (approval?.decision === 'allowed') {
+    const line =
+      approval.state === 'away'
+        ? `Waiting for ${approval.name || 'the device'} to reconnect`
+        : `Letting ${approval.name || 'the device'} in…`
     return (
-      <div className="engine-direct-wait" role="status">
-        <p>
-          {approval.state === 'away'
-            ? `Waiting for ${approval.name || 'the device'} to reconnect`
-            : `Letting ${approval.name || 'the device'} in…`}
+      <div className="engine-direct-progress">
+        <p className="engine-direct-step" role="status">
+          <DelayedLoader label={line} size="small" delayMs={0} />
+          <span>{line}</span>
         </p>
         {approval.device && (
           <p className="settings-muted" title="The id the other computer shows">
-            Device {groupedId(approval.device)}
+            Device <span className="engine-device-id">{groupedId(approval.device)}</span>
           </p>
         )}
+        {error && (
+          <p role="alert" className="chat-error">
+            {error}
+          </p>
+        )}
+        <div className="devices-dialog-actions">
+          <button
+            type="button"
+            className="settings-btn"
+            disabled={busy}
+            title="Ends the code; the device isn't let in"
+            onClick={() => void cancel()}
+          >
+            Cancel
+          </button>
+        </div>
       </div>
     )
+  }
   if (approval)
     return (
       <>
@@ -222,7 +243,6 @@ export function DirectInvitePanel({
         )}
       </>
     )
-  if (cancelled) return newCode('Code cancelled.')
   if (shown.ended === 'attempts_exhausted') return newCode('No tries left. This code no longer works.')
   if (shown.ended || expired) return newCode('This code no longer works.')
 
@@ -345,7 +365,7 @@ export function DirectJoinPanel({
         </p>
         {running.step === 'awaiting_approval' && running.shortId && (
           <p className="settings-muted" title="The other computer shows the same id with Allow">
-            This computer: {groupedId(running.shortId)}
+            This computer: <span className="engine-device-id">{groupedId(running.shortId)}</span>
           </p>
         )}
         {error && (
@@ -400,7 +420,7 @@ export function DirectJoinPanel({
         </p>
       )}
       <div className="engine-pair-foot">
-        <span className="engine-hint">On the other computer, choose Let a device in → Pair with IP.</span>
+        <span className="engine-hint">On the other computer, choose Let a device in.</span>
         <button
           type="submit"
           className="settings-btn ui-btn-primary"

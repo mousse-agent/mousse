@@ -153,7 +153,7 @@ export function AllowPrompt({
       <p className="engine-allow-title">Let {name} use this computer?</p>
       {approval.device && (
         <p className="settings-muted engine-allow-device" title="The id the other computer shows">
-          Device {groupedId(approval.device)}
+          Device <span className="engine-device-id">{groupedId(approval.device)}</span>
         </p>
       )}
       {line && <p className="settings-muted">{line}</p>}

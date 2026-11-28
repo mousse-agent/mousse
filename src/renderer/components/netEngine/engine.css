@@ -749,5 +749,14 @@
 
 .engine-allow-device {
   margin: 0;
+}
+
+/* The short device id both computers show, to compare: one look wherever it shows. */
+.engine-device-id {
   font-family: var(--font-mono);
+}
+
+/* A second field's label keeps its distance from the field above it. */
+.engine-pair-form > .settings-input + .engine-field-label {
+  margin-top: var(--space-8);
 }
