@@ -1202,8 +1202,11 @@ export class HostedProfileService {
     if (stored.registration.expiresAt <= this.now()) {
       // The lease lapsed while offline or asleep, but the connector credential can still renew it:
       // surface a temporary route outage so dials back off and retry instead of blocking permanently.
-      // A pending sign-in blocks renewal until it is replayed by signing in, so it stays forbidden.
-      if (stored.connectorToken && !stored.refused && stored.pending?.purpose !== 'register')
+      // A pending sign-in (bind or register) blocks renewal until the user signs in again, so it stays
+      // forbidden. A pending renew or route replays on renewal, and a rendezvous clears once it expires.
+      const renewable =
+        !stored.pending || ['renew', 'route', 'rendezvous'].includes(stored.pending.purpose)
+      if (stored.connectorToken && !stored.refused && renewable)
         throw new NetError('route_unreachable', 'Mousse ID registration is reconnecting.')
       throw new NetError('forbidden')
     }
