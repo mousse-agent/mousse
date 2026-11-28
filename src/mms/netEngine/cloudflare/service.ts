@@ -294,14 +294,20 @@ export class ManagedCloudflare {
   private async verify(attempt: Attempt, route: string, signal: AbortSignal): Promise<void> {
     for (let wait = 500; ; wait = Math.min(wait * 2, 5_000)) {
       signal.throwIfAborted()
-      if (await attempt.origin.test(route)) {
+      try {
+        if (await attempt.origin.test(route)) {
+          signal.throwIfAborted()
+          attempt.advertised = true
+          await attempt.origin.advertise(route)
+          signal.throwIfAborted()
+          this.clearConnectionHint(attempt)
+          this.set('connected')
+          return
+        }
+      } catch {
+        attempt.advertised = false
         signal.throwIfAborted()
-        attempt.advertised = true
-        await attempt.origin.advertise(route)
-        signal.throwIfAborted()
-        this.clearConnectionHint(attempt)
-        this.set('connected')
-        return
+        if (this.origin !== attempt.origin || this.attempt !== attempt) return
       }
       await delay(wait, undefined, { signal, ref: false })
     }
