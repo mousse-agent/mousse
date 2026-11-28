@@ -925,15 +925,14 @@ export class LocalMmsClient implements MmsClient {
 }
 
 /**
- * What requests already written fail with when the connection drops: the socket's own error (its code says how it
- * dropped) or the service's protocol error as they are, and anything else this client dropped the connection over (a
- * frame it could not decode, an envelope the service stopped sending partway, a frame too large to read) as
- * `Connection closed`, with the reason as its cause. Callers then tell the person the service stopped answering
- * instead of handing them an internal error, and never mistake an inbound frame too large for a request too large to
- * send.
+ * What requests already written fail with when the connection drops. When this client dropped it over what the service
+ * sent (a frame it could not decode, an envelope the service stopped sending partway, a frame too large to read), they
+ * fail as `Connection closed`, with the reason as its cause: callers then say the service stopped answering instead of
+ * handing out an internal error, and never mistake an inbound frame too large for a request too large to send. Any
+ * other reason (the socket's own error, the service's protocol error, a bug here) stays as it is.
  */
 function lostConnectionError(err: Error): Error {
-  if (err instanceof MmsProtocolError || (err as { code?: unknown }).code !== undefined || err.message === 'Connection closed') return err
+  if (!(err instanceof FrameDecodeError || err instanceof FrameTooLargeError)) return err
   return new Error('Connection closed', { cause: err })
 }
 
