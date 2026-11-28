@@ -240,10 +240,17 @@ describe('the helper, as the app sees it', () => {
 
   it.each([
     ['the helper\'s default read-ahead', undefined, HELPER_READ_AHEAD_BYTES],
-    ['a read-ahead the helper was started with', String(128 * 1024), 128 * 1024]
-  ])('reads a new stream while idle streams of other connections hold the whole budget, at %s', (_what, set, readAhead) => {
+    ['a read-ahead the helper was started with', String(128 * 1024), 128 * 1024],
+    ['a read-ahead above the stream share', String(128 * 1024), 128 * 1024, String(64 * 1024)]
+  ])('reads a new stream while idle streams of other connections hold the whole budget, at %s', async (_what, set, readAhead, share?: string) => {
     vi.stubEnv('MOUSSE_NET_APP_READ_AHEAD_BYTES', set)
+    if (share) vi.stubEnv('MOUSSE_NET_ENGINE_APP_STREAM_CREDIT_BYTES', share)
     onTestFinished(() => void vi.unstubAllEnvs())
+    // The limits are read once per process: these modules are loaded again, under this test's environment.
+    vi.resetModules()
+    const { AppChannel } = await import('../../src/mms/netEngine/helper/appChannel')
+    const { EngineHelper } = await import('../../src/mms/netEngine/helper/connections')
+    const { engineLimits } = await import('../../src/mms/netEngine/limits')
     const p = pipe()
     new EngineHelper(new AppChannel(p.app), {
       peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },

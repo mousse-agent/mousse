@@ -489,8 +489,9 @@ export class AppChannel {
     const limits = engineLimits()
     const room =
       limits.appCreditBudgetBytes - (stream.cls === 'bulk' ? limits.appInteractiveReserveBytes : 0) - this.granted
-    const want = limits.appStreamCreditBytes - stream.outstanding
-    const floor = Math.min(this.readAhead, limits.appStreamCreditBytes) - stream.outstanding
+    // A share below the read-ahead would never be read either: a stream's share is at least the read-ahead.
+    const want = Math.max(limits.appStreamCreditBytes, this.readAhead) - stream.outstanding
+    const floor = this.readAhead - stream.outstanding
     const give = Math.max(Math.min(want, Math.max(0, room)), floor)
     if (give <= 0) {
       if (want > 0 && !this.starved.includes(handle)) this.starved.push(handle)
