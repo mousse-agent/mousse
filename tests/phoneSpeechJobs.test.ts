@@ -580,5 +580,39 @@ describe('phone speech host loop', () => {
         )
       ).toMatchObject({ ok: false, code: 'invalid' })
     })
+
+    it('refuses remote speak and transcribe when speech service is turned off, while settings stay readable', async () => {
+      const synthesizeProvider = vi.fn(async () => ({ audio: new Uint8Array([1]), mimeType: 'audio/mpeg' }))
+      const transcribe = vi.fn(async () => 'hello')
+      const fake = fakeDeps({ synthesizeProvider, transcribe })
+      fake.deps.setReadAloudSelection({ source: 'provider', providerId: 'openai', modelId: 'tts-1', label: 'OpenAI · TTS 1' })
+      fake.deps.setDictationSelection({ source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'OpenAI · Whisper' })
+      fake.setPreferences({ serveRemoteSpeech: false })
+
+      expect(await runPhoneSpeechJob(job('speak', 'readAloud', { text: 'Hello' }), fake.deps, io().io)).toMatchObject({
+        ok: false,
+        code: 'unavailable'
+      })
+      expect(
+        await runPhoneSpeechJob(
+          job('transcribe', 'dictation', { mimeType: 'audio/webm' }, bytesToBase64(new Uint8Array([1, 2, 3]))),
+          fake.deps,
+          io().io
+        )
+      ).toMatchObject({ ok: false, code: 'unavailable' })
+      expect(synthesizeProvider).not.toHaveBeenCalled()
+      expect(transcribe).not.toHaveBeenCalled()
+
+      // Settings can still be read; turning the service back on happens only on this computer.
+      expect(await runPhoneSpeechJob(job('options', 'readAloud'), fake.deps, io().io)).toMatchObject({
+        ok: true,
+        serveRemoteSpeech: false
+      })
+      fake.setPreferences({ serveRemoteSpeech: true })
+      expect(await runPhoneSpeechJob(job('speak', 'readAloud', { text: 'Hello' }), fake.deps, io().io)).toMatchObject({
+        ok: true,
+        clips: 1
+      })
+    })
   })
 })

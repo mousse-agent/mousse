@@ -313,6 +313,8 @@ function configure(
   return { ok: true }
 }
 
+const SERVICE_DISABLED_MESSAGE = 'Speech service is turned off on this computer. Turn it on under Settings, Speech.'
+
 /** Fails when a local model in use is not on disk; the chooser can then offer another. */
 async function localModelReady(kind: PhoneSpeechKind, selection: DictationSelection | ReadAloudSelection, deps: PhoneSpeechDeps): Promise<PhoneSpeechRefusal | null> {
   if (selection.source !== 'local') return null
@@ -321,6 +323,7 @@ async function localModelReady(kind: PhoneSpeechKind, selection: DictationSelect
 }
 
 async function transcribe(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeechIo): Promise<unknown> {
+  if (deps.preferences().serveRemoteSpeech === false) return refuse('unavailable', SERVICE_DISABLED_MESSAGE)
   const selection = deps.dictationSelection()
   if (!selection) return refuse('no_model', 'No dictation model is chosen on this computer yet.')
   const missing = await localModelReady('dictation', selection, deps)
@@ -350,6 +353,7 @@ async function sendClip(io: PhoneSpeechIo, clip: number, bytes: Uint8Array, mime
 }
 
 async function speak(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneSpeechIo): Promise<unknown> {
+  if (deps.preferences().serveRemoteSpeech === false) return refuse('unavailable', SERVICE_DISABLED_MESSAGE)
   const selection = deps.readAloudSelection()
   if (!selection) return refuse('no_model', 'No read aloud voice is chosen on this computer yet.')
   const missing = await localModelReady('readAloud', selection, deps)
