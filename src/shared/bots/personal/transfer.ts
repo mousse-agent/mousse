@@ -1,0 +1,346 @@
+import type { BotChatMessage, BotError, BotMessageKind, BotSummary } from './chat'
+import type { BotDefinition, BotLane, BotManifest, BotModelPick } from './definition'
+import type { BotDeviceAccess } from './deviceAccess'
+import type { BotAskMode, BotEscalationStatus, BotPermissionRequest } from './escalation'
+import type { BotJobAsker, BotJobState } from './jobs'
+import type { BotJournalKind, BotMemoryKind, BotMemoryStatus, BotMemoryWrittenIn } from './memory'
+import type { BotQuestionAnswer, BotQuestionFollow, BotQuestionSpec, BotQuestionStatus } from './questions'
+import type { BotCard } from './cards'
+import type { BotWakeEvent, BotWakeFired } from './wakes'
+import type { JobSchedule, TellMe } from '../../types'
+
+/** Format version of a personal-bot transfer bundle. */
+export const BOT_TRANSFER_FORMAT = 1
+
+/** One chunk of a transfer bundle or file crossing Mousse Net: 40 KiB, safely under the 64 KiB RPC message limit. */
+export const BOT_TRANSFER_CHUNK_BYTES = 40 * 1024
+
+/** Maximum size of the serialized JSON transfer bundle (32 MiB). */
+export const BOT_TRANSFER_MAX_BUNDLE_BYTES = 32 * 1024 * 1024
+
+/** Maximum size of one file in the bot's files folder during transfer (50 MiB, matching chat attachments). */
+export const BOT_TRANSFER_MAX_FILE_BYTES = 50 * 1024 * 1024
+
+/** Maximum number of files in the bot's files folder transferred at once. */
+export const BOT_TRANSFER_MAX_FILES = 2_000
+
+/** How long a prepared export or staged import stays held before expiring automatically (10 minutes). */
+export const BOT_TRANSFER_TTL_MS = 10 * 60_000
+
+const TRANSFER_ID = /^trf_[A-Za-z0-9_-]{8,96}$/
+
+/** Whether `value` is a valid transfer id (`trf_…`). */
+export function isBotTransferId(value: unknown): value is string {
+  return typeof value === 'string' && TRANSFER_ID.test(value)
+}
+
+/**
+ * Validates a relative POSIX path inside the bot's files folder for transfer: no leading slash, no `..` traversal,
+ * no NUL or backslashes, bounded length.
+ */
+export function isBotTransferFilePath(value: unknown): value is string {
+  if (typeof value !== 'string' || !value || value.length > 512) return false
+  if (value.startsWith('/') || value.endsWith('/') || value.includes('\\') || value.includes('\0')) return false
+  const parts = value.split('/')
+  return parts.every((part) => part.length > 0 && part !== '.' && part !== '..')
+}
+
+export interface BotTransferFileEntry {
+  /** Relative POSIX path inside `<profile>/bots/files/<botId>/`. */
+  path: string
+  size: number
+  sha256: string
+}
+
+export interface BotTransferGrantRow {
+  digest: string
+  manifest: BotManifest
+  approvedAt: string
+  revokedAt: string | null
+}
+
+export interface BotTransferAttachment {
+  name: string
+  /** Relative POSIX path inside the bot's files folder when transferred, or empty string. */
+  relPath?: string
+  card?: true
+  applet?: BotChatMessage['applets'] extends Array<infer T> | undefined ? T : never
+}
+
+export interface BotTransferMessageRow {
+  seq: number
+  id: string
+  at: string
+  author: 'owner' | 'bot'
+  kind: BotMessageKind
+  text: string
+  chipsJson: string
+  askId: string | null
+  error: BotError | null
+  activationId: string | null
+  attachments: BotTransferAttachment[] | null
+  clientRequestId: string | null
+  replyTo: string | null
+  ownerReaction: string | null
+  ownerReactionAt: string | null
+  questionId: string | null
+  cards: BotCard[] | null
+  tell: 'now' | 'soon' | 'later' | null
+  tellAt: string | null
+  toldAt: string | null
+}
+
+export interface BotTransferJournalRow {
+  seq: number
+  at: string
+  kind: BotJournalKind
+  lane: BotLane | null
+  activationId: string | null
+  threadId: string | null
+  sourceKey: string
+  who: 'owner' | 'bot' | 'tool' | 'mousse'
+  external: number
+  text: string
+  keys: string
+  json: string | null
+  redactedAt: string | null
+}
+
+export interface BotTransferMemoryRow {
+  id: string
+  version: number
+  kind: BotMemoryKind
+  text: string | null
+  textHash: string
+  learnedAt: string
+  validFrom: string | null
+  expiresAt: string | null
+  writtenIn: BotMemoryWrittenIn
+  sourceSeq: number | null
+  status: BotMemoryStatus
+  reason: string | null
+}
+
+export interface BotTransferMemoryStateRow {
+  key: string
+  value: string
+}
+
+export interface BotTransferScheduleRow {
+  scheduleId: string
+  name: string
+  prompt: string
+  schedule: JobSchedule
+  enabled: boolean
+  paused: boolean
+  expiresAt?: string
+  tellMe: TellMe
+  createdBy: 'owner' | 'bot'
+  createdAt: string
+  model?: string
+  pick?: BotModelPick
+  say?: string
+}
+
+export interface BotTransferReminderRow {
+  id: string
+  dueAt: string
+  text: string
+  workTitle: string | null
+  workBrief: string | null
+  replyTo: string | null
+  createdAt: string
+  status: 'waiting' | 'delivered' | 'cancelled'
+  deliveredAt: string | null
+  messageId: string | null
+  activationId: string | null
+  wake: number
+  event: BotWakeEvent | null
+  fired: BotWakeFired | null
+  chain: number
+  snoozedFrom: string | null
+  ownerSet: 0 | 1 | null
+  workId: string | null
+}
+
+export interface BotTransferQuestionRow {
+  id: string
+  activationId: string
+  dispatchN: number
+  lane: BotLane
+  spec: BotQuestionSpec
+  follow: BotQuestionFollow
+  status: BotQuestionStatus
+  answer: BotQuestionAnswer | null
+  answerMessage: string | null
+  answeredAt: string | null
+  readAt: string | null
+  nextAt: string | null
+  nudges: number
+  messageId: string | null
+  createdAt: string
+}
+
+export interface BotTransferEscalationRow {
+  id: string
+  activationId: string
+  dispatchN: number
+  toolCallId: string | null
+  kind: 'escalate' | 'gate' | 'budget'
+  permission: BotPermissionRequest
+  reason: string
+  status: BotEscalationStatus
+  amount: number | null
+  createdAt: string
+  expiresAt: string | null
+  answeredAt: string | null
+  appliedAt: string | null
+  mode: BotAskMode
+  fingerprint: string
+  title: string | null
+  note: string | null
+  messageId: string | null
+  cooldownUntil: string | null
+}
+
+export interface BotTransferActionRow {
+  id: string
+  callKey: string
+  activationId: string
+  lane: BotLane
+  kind: 'mcp' | 'secret_fetch'
+  targetJson: string
+  argsJson: string
+  argsDigest: string
+  bindingJson: string
+  placeJson: string | null
+  cardJson: string | null
+  botNote: string | null
+  status: 'open' | 'approved' | 'declined' | 'expired' | 'withdrawn' | 'running' | 'done' | 'failed' | 'uncertain'
+  resultJson: string | null
+  messageId: string | null
+  nextAt: string | null
+  nudges: number
+  expiresAt: string | null
+  answeredAt: string | null
+  answeredDevice: string | null
+  createdAt: string
+  ranAt: string | null
+}
+
+export interface BotTransferJobRow {
+  id: string
+  activationId: string
+  threadId: string
+  title: string
+  project: string | null
+  request: string
+  askedBy: BotJobAsker
+  state: BotJobState
+  line: string | null
+  notices: number
+  createdAt: string
+  updatedAt: string
+  endedAt: string | null
+}
+
+export interface BotTransferTurnUsageRow {
+  activationId: string
+  dispatchN: number
+  lane: BotLane
+  startedBy: string
+  instanceId: string | null
+  model: string | null
+  contextGen: string
+  freshContext: number
+  startedAt: number
+  gapMs: number | null
+  systemChars: number
+  preambleChars: number
+  promptChars: number
+  tools: number | null
+  toolsChars: number | null
+  reports: number
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  lastPrompt: number | null
+  contextWindow: number | null
+  cacheTtlMs: number | null
+  lastRequestAt: number | null
+  compactions: number
+  quotaJson: string | null
+}
+
+/** Complete portable snapshot of a personal bot exported from one computer and imported onto another. */
+export interface BotTransferBundle {
+  format: typeof BOT_TRANSFER_FORMAT
+  transferId: string
+  botId: string
+  exportedAt: string
+  definition: BotDefinition
+  draft?: BotDefinition
+  registry: {
+    createdAt: string
+    pausedReason: 'owner' | null
+    readSeq: number
+  }
+  grants: BotTransferGrantRow[]
+  messages: BotTransferMessageRow[]
+  journal: BotTransferJournalRow[]
+  memories: BotTransferMemoryRow[]
+  memoryState: BotTransferMemoryStateRow[]
+  schedules: BotTransferScheduleRow[]
+  reminders: BotTransferReminderRow[]
+  questions: BotTransferQuestionRow[]
+  escalations: BotTransferEscalationRow[]
+  actions: BotTransferActionRow[]
+  jobs: BotTransferJobRow[]
+  turnUsage: BotTransferTurnUsageRow[]
+  files: BotTransferFileEntry[]
+}
+
+/** Result of preparing a bot for export on the source computer. */
+export interface BotTransferPrepared {
+  transferId: string
+  botId: string
+  bundleSize: number
+  bundleSha256: string
+  files: BotTransferFileEntry[]
+}
+
+/** One chunk read from a prepared export (either the JSON bundle or a file in the bot's files folder). */
+export interface BotTransferReadChunk {
+  dataB64: string
+  offset: number
+  total: number
+  done: boolean
+}
+
+/** Result of finalizing (committing retirement or rolling back) a transfer on the source computer. */
+export interface BotTransferFinalizeResult {
+  retired: boolean
+}
+
+/** Result of staging, committing, or aborting a transfer import on the target computer. */
+export type BotTransferImportResult =
+  | { staged: true; received: number }
+  | { imported: true; bot: BotSummary; modelsNeedPick?: boolean }
+  | { aborted: true }
+
+/** Result returned to the window by `bots.transfer`. */
+export interface BotTransferResult {
+  /** The bot on its new computer (qualified `<targetNode>:<botId>` when remote, plain `<botId>` when local). */
+  bot: BotSummary
+  /** The bot's previous ref before the move. */
+  previousBotId: string
+  /** Destination computer id (`'this_computer'` or `<targetNode>`). */
+  targetNode: string
+  /** True when one or more model picks are unavailable on the destination computer. */
+  modelsNeedPick?: boolean
+  /** Non-fatal warnings (for example if source cleanup needs attention). */
+  warnings?: string[]
+  /** Optional device access applied on target. */
+  access?: BotDeviceAccess
+}
