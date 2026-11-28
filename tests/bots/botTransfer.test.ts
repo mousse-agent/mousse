@@ -18,6 +18,7 @@ import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { BotDeviceAccessStore } from '../../src/mms/bots/definitions/BotDeviceAccessStore'
 import { BotMarksStore } from '../../src/mms/bots/marks/BotMarksStore'
 import { BotRouter } from '../../src/mms/bridge/routed/BotRouter'
+import { ROUTED_INLINE_MAX_BYTES } from '../../src/mms/bridge/routed/RoutedClient'
 import { remoteBotMethods, type RemoteBotMethod } from '../../src/mms/bridge/remote/RemoteBots'
 import { BOT_FULL_TRUST_PERMISSION } from '../../src/shared/bots/personal/manifest'
 import type { BotModelOption } from '../../src/shared/bots/personal/methods'
@@ -473,6 +474,8 @@ describe('BotRouter.transfer orchestration', () => {
     const router = new BotRouter({
       client: {
         callBot: async (node, method, params) => {
+          // As `RoutedClient.callBot`: a request over one routed message is refused before it leaves.
+          if (Buffer.byteLength(JSON.stringify(params)) > ROUTED_INLINE_MAX_BYTES) throw new DomainRpcError('too_large', `${method} is too large to send.`)
           if (!onlineNodes.has(node)) throw new DomainRpcError('computer_offline', 'Computer is offline.')
           if (failNextImportOn === node && method === 'bots.transfer.import' && params.op === 'stage') {
             failNextImportOn = null
@@ -514,6 +517,9 @@ describe('BotRouter.transfer orchestration', () => {
     const { botId } = await createBot(local.fixture, { name: 'Nomad', reply: 'Ready to travel!' })
     mkdirSync(local.fixture.bots.filesFolder(botId), { recursive: true })
     writeFileSync(join(local.fixture.bots.filesFolder(botId), 'hello.txt'), 'world', 'utf8')
+    // Larger than one chunk, so full chunks cross as routed requests.
+    const big = Buffer.alloc(100_000, 7)
+    writeFileSync(join(local.fixture.bots.filesFolder(botId), 'big.bin'), big)
     marks.set(botId, 'pinned', true)
 
     // 1. Mid-transfer failure rolls back target & source cleanly
@@ -530,6 +536,7 @@ describe('BotRouter.transfer orchestration', () => {
     expect(local.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(false)
     expect(peerB.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
     expect(readFileSync(join(peerB.fixture.bots.filesFolder(botId), 'hello.txt'), 'utf8')).toBe('world')
+    expect(readFileSync(join(peerB.fixture.bots.filesFolder(botId), 'big.bin')).equals(big)).toBe(true)
     expect(marks.get(botId).pinnedAt).toBeUndefined()
     expect(marks.get(toB.bot.id).pinnedAt).toBeTruthy()
     expect(onTransferred).toHaveBeenCalledTimes(1)

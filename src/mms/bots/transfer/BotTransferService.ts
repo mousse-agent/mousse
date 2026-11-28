@@ -512,7 +512,7 @@ export class BotTransferService {
     }
   }
 
-  /** Reads a bounded chunk (<= 40 KiB) of the prepared bundle or one of its files. */
+  /** Reads a bounded chunk (`BOT_TRANSFER_CHUNK_BYTES`) of the prepared bundle or one of its files. */
   read(botId: string, transferId: string, kind: 'bundle' | 'file', filePath?: string, offset = 0): BotTransferReadChunk {
     this.sweep()
     const entry = this.prepared.get(transferId)

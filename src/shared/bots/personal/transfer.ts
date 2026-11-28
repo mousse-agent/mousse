@@ -12,8 +12,12 @@ import type { JobSchedule, TellMe } from '../../types'
 /** Format version of a personal-bot transfer bundle. */
 export const BOT_TRANSFER_FORMAT = 1
 
-/** One chunk of a transfer bundle or file crossing Mousse Net: 40 KiB, safely under the 64 KiB RPC message limit. */
-export const BOT_TRANSFER_CHUNK_BYTES = 40 * 1024
+/**
+ * One chunk of a transfer bundle or file crossing Mousse Net: 32 KiB. A chunk is staged on the target as base64 inside
+ * a routed request, which may carry at most 48 KiB (`ROUTED_INLINE_MAX_BYTES`): 32 KiB is 43,692 bytes of base64,
+ * leaving room for the longest file path and the other params.
+ */
+export const BOT_TRANSFER_CHUNK_BYTES = 32 * 1024
 
 /** Maximum size of the serialized JSON transfer bundle (32 MiB). */
 export const BOT_TRANSFER_MAX_BUNDLE_BYTES = 32 * 1024 * 1024
