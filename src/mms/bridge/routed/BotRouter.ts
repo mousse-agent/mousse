@@ -6,7 +6,7 @@ import { MAX_BOT_CHAT_ATTACHMENTS, type BotChatAttachment, type BotElsewhereComp
 import { BOT_DEVICES_REFUSALS, type BotDevicesRefusal } from '../../../shared/bots/personal/deviceAccess'
 import type { BotLevel } from '../../../shared/net/local'
 import { attachmentTooLargeText } from '../../../shared/bots/personal/attachments'
-import { BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, isBotStageId } from '../../../shared/bots/personal/remoteFiles'
+import { BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, isBotStageId, isSvgName } from '../../../shared/bots/personal/remoteFiles'
 import { Lanes } from './lanes'
 import type { RemoteBotFiles } from './remoteBotFiles'
 import type { RemoteAppletIds, RemoteAppletOpened, RemoteBotApplets } from './remoteBotApplets'
@@ -55,6 +55,7 @@ async function sizeOf(file: BotChatAttachment): Promise<number> {
     throw new DomainRpcError('bot_attachment_refused', `${file.name} is no longer there.`)
   }
   if (!found.isFile()) throw new DomainRpcError('bot_attachment_refused', `${file.name} is not a file.`)
+  if (isSvgName(file.name) || isSvgName(file.path)) throw new DomainRpcError('bot_attachment_refused', 'SVG files can’t be sent to another computer.')
   if (found.size === 0) throw new DomainRpcError('bot_attachment_refused', `${file.name} is empty.`)
   if (found.size > REMOTE_BOT_FILE_BYTES) throw new DomainRpcError('bot_attachment_refused', attachmentTooLargeText(file.name, REMOTE_BOT_FILE_BYTES))
   return found.size
