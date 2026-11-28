@@ -48,7 +48,10 @@ const NEEDS: Partial<Record<NetEngineLocalMethod, string[]>> = {
   'netEngine.access.cancel': ['node'],
   'netEngine.access.answer': ['node', 'request'],
   'netEngine.access.let': ['node'],
-  'netEngine.versionNotice.claim': ['node']
+  'netEngine.versionNotice.claim': ['node'],
+  'netEngine.join.direct': ['address', 'code'],
+  'netEngine.join.direct.cancel': ['join'],
+  'netEngine.join.direct.dismiss': ['join']
 }
 
 const text = (value: unknown): string | undefined =>
@@ -120,8 +123,13 @@ function validate(method: NetEngineLocalMethod, params: unknown): Record<string,
     throw new DomainRpcError('bad_request', `${method} needs start`)
   if (method === 'netEngine.workOnThreads' && typeof fields.enabled !== 'boolean')
     throw new DomainRpcError('bad_request', `${method} needs enabled`)
-  if (method === 'netEngine.invite' && fields.kind !== undefined && fields.kind !== 'link')
-    throw new DomainRpcError('bad_request', `${method} takes kind "link" or none`)
+  if (method === 'netEngine.invite' && fields.kind !== undefined && fields.kind !== 'link' && fields.kind !== 'direct')
+    throw new DomainRpcError('bad_request', `${method} takes kind "link", "direct" or none`)
+  // Pair with IP: one way, the local network or the tailnet; the level is picked in Allow.
+  if (method === 'netEngine.invite' && fields.kind === 'direct' && fields.way !== 'lan' && fields.way !== 'tailnet')
+    throw new DomainRpcError('bad_request', `${method} with kind "direct" takes way "lan" or "tailnet"`)
+  if (method === 'netEngine.join.direct' && (String(fields.address).length > 256 || String(fields.code).length > 64))
+    throw new DomainRpcError('bad_request', `${method}: address or code too long`)
   if (method === 'netEngine.invite' && fields.way !== undefined && !isNetEngineWay(fields.way))
     throw new DomainRpcError('bad_request', `${method} takes way as one of ${NET_ENGINE_WAYS.join(', ')}`)
   if (method === 'netEngine.invite' && fields.access !== undefined && (fields.kind !== 'link' || !accessFields(fields.access)))
@@ -202,6 +210,16 @@ export function registerNetEngineMethods(
               return engine.status()
             case 'netEngine.invite': {
               await engine.tellName()
+              if (p.kind === 'direct') {
+                const direct = await engine.pairing().inviteDirect(p.way)
+                // As for a QR code: the window that showed it closed, so it ends, unless its device was allowed.
+                context.connection?.lifetime?.addEventListener(
+                  'abort',
+                  () => void engine.cancelInvite(direct.invitation),
+                  { once: true }
+                )
+                return direct
+              }
               await engine.leakBeforeInvite()
               const invite = await engine
                 .pairing()
@@ -245,6 +263,15 @@ export function registerNetEngineMethods(
               return { cancelled: await engine.cancelProbe(p.ticket) }
             case 'netEngine.join.code':
               await engine.pairing().submitCode(p.invitation, p.code)
+              return engine.status()
+            case 'netEngine.join.direct':
+              await engine.tellName()
+              return { join: engine.pairing().joinDirect(p.address, p.code), status: engine.status() }
+            case 'netEngine.join.direct.cancel':
+              await engine.pairing().cancelDirect(p.join)
+              return engine.status()
+            case 'netEngine.join.direct.dismiss':
+              engine.pairing().dismissDirect(p.join)
               return engine.status()
             case 'netEngine.retry':
               await engine.retry(p.node)

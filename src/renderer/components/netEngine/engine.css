@@ -691,3 +691,63 @@
   padding-left: var(--space-16, 16px);
   color: var(--text-muted);
 }
+
+/* Pair with IP: the address over the code, read out; the code in its three groups. */
+.engine-direct,
+.engine-direct-wait,
+.engine-direct-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.engine-direct p,
+.engine-direct-wait p,
+.engine-direct-progress p {
+  margin: 0;
+}
+
+.engine-direct-address {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  text-align: center;
+  user-select: all;
+}
+
+.engine-direct-others {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: var(--settings-fs-small, 12.5px);
+}
+
+.engine-direct > .engine-text-btn {
+  align-self: center;
+}
+
+.engine-direct-code {
+  font-size: 24px;
+  white-space: nowrap;
+}
+
+.engine-direct > .engine-code-line {
+  text-align: center;
+}
+
+.engine-direct-code-input {
+  font-family: var(--font-mono);
+  letter-spacing: 0.06em;
+}
+
+.engine-direct-step {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.engine-allow-device {
+  margin: 0;
+  font-family: var(--font-mono);
+}

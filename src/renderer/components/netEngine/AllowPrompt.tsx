@@ -5,7 +5,7 @@ import {
   shownPresetOf,
   type AccessPresetFields
 } from '../../../shared/net/accessPresets'
-import type { NetEngineApproval } from '../../../shared/netEngine/local'
+import { groupedId, type NetEngineApproval } from '../../../shared/netEngine/local'
 import type { BotLevel } from '../../../shared/net/local'
 import { Segmented, Switch, type SegmentedOption } from '../settings/SettingsRow'
 import { ChoiceRow } from './pairingParts'
@@ -140,7 +140,7 @@ export function AllowPrompt({
   onAnswer,
   line
 }: {
-  approval: Pick<NetEngineApproval, 'name'>
+  approval: Pick<NetEngineApproval, 'name'> & { device?: string }
   busy: boolean
   onAnswer: (yes: boolean, access?: AccessPresetFields) => void
   /** One line under the question (a paired computer: how it connects). */
@@ -151,6 +151,11 @@ export function AllowPrompt({
   return (
     <div className="engine-allow" role="group" aria-label="Pairing request" data-mousse-decision="">
       <p className="engine-allow-title">Let {name} use this computer?</p>
+      {approval.device && (
+        <p className="settings-muted engine-allow-device" title="The id the other computer shows">
+          Device {groupedId(approval.device)}
+        </p>
+      )}
       {line && <p className="settings-muted">{line}</p>}
       <LevelPicker fields={fields} onChange={setFields} busy={busy} />
       <div className="devices-dialog-actions">

@@ -13,6 +13,7 @@ import { useDaemonCall } from '../devices/useDaemonCall'
 import { AllowPrompt } from './AllowPrompt'
 import { CloudflareSetup } from './CloudflareSetup'
 import { BackButton, ChoiceRow, clock, endInvitation, Preparing, QrCode, toMs, useNow } from './pairingParts'
+import { DirectInvitePanel, type DirectWay } from './PairWithIpParts'
 import { JoinedLine, SendLinkPanel } from './SendLinkParts'
 import { hasFeatures, WAY_LABEL, WAY_ORDER, wayFix, wayReason } from './ways'
 
@@ -26,8 +27,14 @@ interface Invite {
 /** What the dialog shows: a code to share, the list of ways (to set one up or turn it on), or the tunnel's setup. */
 type View = 'code' | 'ways' | 'tunnel'
 
-/** How the code is shared: shown as a QR code, or sent as a link with a code read out another way. */
-type Share = 'qr' | 'link'
+/**
+ * How the code is shared: shown as a QR code, sent as a link with a code read out another way, or (Pair with IP) an
+ * address and a code read out, with no link at all.
+ */
+type Share = 'qr' | 'link' | 'ip'
+
+/** The ways Pair with IP shows an address for. */
+const DIRECT_WAYS: readonly NetEngineWay[] = ['lan', 'tailnet']
 
 /** Where the dialog opens when Reach this computer opens it: the tunnel's setup, or a link over one way. */
 export type LetDeviceInStart = { kind: 'tunnel' } | { kind: 'link'; way?: NetEngineWay }
@@ -64,8 +71,18 @@ export function LetDeviceInDialog({
   const [view, setView] = useState<View | undefined>(
     initial?.kind === 'tunnel' ? 'tunnel' : initial?.kind === 'link' ? 'code' : undefined
   )
-  const [share, setShare] = useState<Share>(initial?.kind === 'link' ? 'link' : 'qr')
-  const [way, setWay] = useState<NetEngineWay | undefined>(initial?.kind === 'link' ? initial.way : undefined)
+  // Pair with IP, only from a helper that lists it. A Pair with IP invitation this computer shows already (its window
+  // closed and opened again, its device allowed while away) opens on that tab.
+  const pairWithIp = hasFeatures(status, 'pair-with-ip')
+  const shownDirect = pairWithIp
+    ? engine?.directs?.find((item) => !item.ended && !item.enrolled)
+    : undefined
+  const [share, setShare] = useState<Share>(
+    initial?.kind === 'link' ? 'link' : shownDirect ? 'ip' : 'qr'
+  )
+  const [way, setWay] = useState<NetEngineWay | undefined>(
+    initial?.kind === 'link' ? initial.way : shownDirect?.way
+  )
   const ways = useWays(picker && ready, status)
   // The tunnel's setup is a step here when this computer can run Cloudflare Tunnel itself.
   const managedTunnel = hasFeatures(status, 'managed-tunnel') && !!engine?.cloudflare
@@ -82,30 +99,39 @@ export function LetDeviceInDialog({
     if (view || !ready) return
     if (!picker) setView('code')
     else if (ways.list) {
-      if (nearest) setWay(nearest)
-      setView(nearest ? 'code' : 'ways')
+      // A Pair with IP code shown already keeps its own way.
+      if (nearest && !(share === 'ip' && way)) setWay(nearest)
+      setView(nearest || share === 'ip' ? 'code' : 'ways')
     }
-  }, [view, ready, picker, ways.list, nearest])
+  }, [view, ready, picker, ways.list, nearest, share, way])
 
-  // The code this dialog shows, and a Send link it made: closing ends whichever is still open.
+  // The code this dialog shows, a Send link and a Pair with IP code it made: closing ends whichever is still open.
   const inviteRef = useRef<string | undefined>(undefined)
   const linkRef = useRef<string | undefined>(undefined)
+  const directRef = useRef<string | undefined>(undefined)
   useEffect(
     () => () => {
       endInvitation(inviteRef)
       endInvitation(linkRef)
+      endInvitation(directRef)
     },
     []
   )
 
   const pickShare = (next: Share) => {
-    // Only the shown one stays open: a QR code nobody sees, or a link nobody sent, is ended.
-    endInvitation(next === 'link' ? inviteRef : linkRef)
+    // Only the shown one stays open: a QR code nobody sees, a link nobody sent, an address nobody read, is ended.
+    if (next !== 'qr') endInvitation(inviteRef)
+    if (next !== 'link') endInvitation(linkRef)
+    if (next !== 'ip') endInvitation(directRef)
+    // Pair with IP shows an address on the same network or the tailnet: the first of those that is ready.
+    if (next === 'ip' && !(way && DIRECT_WAYS.includes(way)))
+      setWay(readyWays.find((item) => DIRECT_WAYS.includes(item)) ?? 'lan')
     setShare(next)
   }
   const endShown = () => {
     endInvitation(inviteRef)
     endInvitation(linkRef)
+    endInvitation(directRef)
   }
   const pickWayFromMenu = (next: string) => {
     if (next === way) return
@@ -125,8 +151,10 @@ export function LetDeviceInDialog({
       : view === 'ways' && nearest
         ? () => setView('code')
         : undefined
-  // The way of the code shown stays listed while the helper's next answer says it is ready.
-  const listed = way && !readyWays.includes(way) ? [way, ...readyWays] : readyWays
+  // The way of the code shown stays listed while the helper's next answer says it is ready. Pair with IP lists only
+  // the same network and the tailnet.
+  const usable = share === 'ip' ? readyWays.filter((item) => DIRECT_WAYS.includes(item)) : readyWays
+  const listed = way && !usable.includes(way) ? [way, ...usable] : usable
   const wayOptions: SelectOption[] = [
     ...listed.map((item) => ({ value: item, label: WAY_LABEL[item] })),
     { value: OTHER_WAYS, label: 'Set up another way…' }
@@ -162,12 +190,31 @@ export function LetDeviceInDialog({
                 value={share}
                 options={[
                   { value: 'qr', label: 'QR code' },
-                  { value: 'link', label: 'Link' }
+                  { value: 'link', label: 'Link' },
+                  ...(pairWithIp
+                    ? [{ value: 'ip' as const, label: 'Pair with IP', title: 'An address and a code to read out' }]
+                    : [])
                 ]}
                 onChange={pickShare}
               />
             )}
-            {share === 'qr' || !engine.sendLink ? (
+            {share === 'ip' && pairWithIp ? (
+              way && DIRECT_WAYS.includes(way) ? (
+                <DirectInvitePanel
+                  key={way}
+                  status={engine}
+                  way={way as DirectWay}
+                  onInvitation={(invitation) => {
+                    directRef.current = invitation
+                  }}
+                  onAnswering={setAnswering}
+                />
+              ) : (
+                <p className="settings-muted" role="status">
+                  Needs the same network or Tailscale.
+                </p>
+              )
+            ) : share === 'qr' || !engine.sendLink ? (
               <CodeStep
                 key={way ?? 'any'}
                 status={engine}

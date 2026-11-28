@@ -454,7 +454,12 @@ export class AppChannel {
       if (typeof message.error === 'string') {
         const reason = typeof message.reason === 'string' ? message.reason : undefined
         const why = typeof message.why === 'string' ? message.why : undefined
-        waiting.reject(helperError(message.error, reason, why))
+        // A Pair with IP join's error names its flow and, for a code that did not pass, the tries left.
+        const more = {
+          ...(typeof message.attempts_left === 'number' ? { attemptsLeft: message.attempts_left } : {}),
+          ...(typeof message.flow === 'string' ? { flow: message.flow } : {})
+        }
+        waiting.reject(helperError(message.error, reason, why, more))
       } else {
         try {
           waiting.onReply?.(message)
@@ -521,13 +526,19 @@ function wireCode(code: string): string {
  * A helper's error reply as a Net error: its code when the app knows it, with its reason; `details.helper` is the
  * helper's code and `details.why` the cause it named (a dial's SSH refusal, say).
  */
-function helperError(code: string, reason?: string, why?: string): NetError {
-  const cause = why ? { why } : {}
+function helperError(code: string, reason?: string, why?: string, more: Record<string, unknown> = {}): NetError {
+  const cause = { ...(why ? { why } : {}), ...more }
   try {
     return new NetError(code as never, undefined, { details: { ...(reason ? { reason } : {}), helper: code, ...cause } })
   } catch {
     return new NetError('internal', reason, { details: { reason: code, helper: code, ...cause } })
   }
+}
+
+/** The tries left a helper's error reply named (`attempts_left`), if any. */
+export function helperAttempts(error: unknown): number | undefined {
+  const left = (error as { details?: { attemptsLeft?: unknown } } | undefined)?.details?.attemptsLeft
+  return typeof left === 'number' ? left : undefined
 }
 
 /** The cause a helper's error reply named (`why`), if any. */

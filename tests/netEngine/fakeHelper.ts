@@ -120,6 +120,28 @@ interface Conn {
   route?: { kind: string; class: string; destination?: string }
 }
 
+/** A Pair with IP invitation: one request per device that passed the code (pair-with-IP design §1.4). */
+export interface FakeDirect {
+  host: string
+  invitation: string
+  address: string
+  code: string
+  attemptsLeft: number
+  role?: string
+  requests: Map<string, FakeDirectRequest>
+}
+
+export interface FakeDirectRequest {
+  id: string
+  joiner: FakeHelper
+  flow: string
+  state: 'connected' | 'away'
+  decision: 'pending' | 'allowed'
+  role?: string
+  /** Answers the joiner's `join.direct`. */
+  reply: (fields: Record<string, unknown>) => void
+}
+
 export class FakeNetwork {
   private readonly helpers = new Map<string, FakeHelper>()
   /** The addresses each identity's helper says it listens on (`hello`'s `routes`); none unless a test sets them. */
@@ -156,6 +178,10 @@ export class FakeNetwork {
   readonly crossed: Crossed[] = []
   /** Send link invitations by id, with their host. */
   readonly links = new Map<string, FakeLinkInvite>()
+  /** Pair with IP invitations by the address they show (`host:port`). */
+  readonly directs = new Map<string, FakeDirect>()
+  /** Pair with IP completions each joiner keeps until `join.ack`, by joiner identity (they survive its restarts). */
+  readonly directDone = new Map<string, Array<Record<string, unknown>>>()
   /** Each joiner's flow records by ticket hash, kept across its helper's restarts. */
   private readonly flows = new Map<string, Map<string, FakeFlow>>()
   /** The `approved` list each Send link join carried, by joiner identity, in order. */
@@ -829,6 +855,140 @@ export class FakeHelper {
     })
   }
 
+  /** Pair with IP: the request of `joiner` on this host's open invitation, if it has one. */
+  private directRequest(joiner: string): { direct: FakeDirect; request: FakeDirectRequest } | undefined {
+    for (const direct of this.network.directs.values()) {
+      if (direct.host !== this.identity) continue
+      const request = direct.requests.get(joiner)
+      if (request) return { direct, request }
+    }
+    return undefined
+  }
+
+  private directApproval(direct: FakeDirect, request: FakeDirectRequest): void {
+    this.event({
+      ev: 'approval',
+      kind: 'direct',
+      request: request.id,
+      invitation: direct.invitation,
+      identity: request.joiner.identity,
+      device: request.joiner.identity.slice(0, 16),
+      name: request.joiner.hello?.name ?? request.joiner.identity,
+      role: request.role ?? direct.role ?? 'owner',
+      state: request.state,
+      decision: request.decision,
+      answer_by: Math.floor(Date.now() / 1000) + 300
+    })
+  }
+
+  /** Pair with IP: `joiner`'s connection dropped after its code passed; it reconnects by itself. */
+  directAway(joiner: FakeHelper): void {
+    const found = this.directRequest(joiner.identity)
+    if (!found) throw new Error('no Pair with IP request for that device')
+    found.request.state = 'away'
+    this.directApproval(found.direct, found.request)
+    joiner.event({ ev: 'join.progress', flow: found.request.flow, step: 'reconnecting', short_id: joiner.identity.slice(0, 16) })
+  }
+
+  /** Pair with IP: `joiner` is back; a request allowed while it was away enrolls now. */
+  directBack(joiner: FakeHelper): void {
+    const found = this.directRequest(joiner.identity)
+    if (!found) throw new Error('no Pair with IP request for that device')
+    found.request.state = 'connected'
+    if (found.request.decision === 'allowed') this.directEnroll(found.direct, found.request)
+    else this.directApproval(found.direct, found.request)
+  }
+
+  private directEnroll(direct: FakeDirect, request: FakeDirectRequest): void {
+    const role = request.role ?? direct.role
+    const { grant } = this.network.grant(this.identity, request.joiner.identity, undefined, role)
+    this.network.receipts.set(String(grant), direct.invitation)
+    this.network.directs.delete(direct.address)
+    this.event({
+      ev: 'enrolled',
+      kind: 'direct',
+      provisional: true,
+      invitation: direct.invitation,
+      grant,
+      identity: request.joiner.identity,
+      role: this.network.roleOf(grant).role
+    })
+    this.event({ ev: 'approval.ended', request: request.id, invitation: direct.invitation, reason: 'enrolled' })
+    for (const other of direct.requests.values())
+      if (other !== request) {
+        this.event({ ev: 'approval.ended', request: other.id, invitation: direct.invitation, reason: 'dismissed' })
+        other.reply({ flow: other.flow, error: 'invitation_invalid', reason: 'no open invitation at that address' })
+      }
+    this.event({ ev: 'invite.ended', invitation: direct.invitation, reason: 'used' })
+    // As the joiner's helper: pin, completion record, then the reply with the pairing connection.
+    const joiner = request.joiner
+    const name = this.hello?.name ?? this.identity
+    const done = { invitation: direct.invitation, identity: this.identity, name, role: this.network.roleOf(grant).role }
+    const kept = this.network.directDone.get(joiner.identity) ?? []
+    kept.push(done)
+    this.network.directDone.set(joiner.identity, kept)
+    this.network.peer(joiner.identity, this.identity)
+    // The typed address is kept as the host's owner address.
+    const route = `tcp://${direct.address}`
+    const known = this.network.knownFor(joiner.identity, this.identity)
+    if (!known.owner.includes(route)) known.owner.push(route)
+    known.approved.add(route)
+    const conn = this.network.dial(joiner, this.identity, [route])
+    request.reply({ flow: request.flow, ...done, already: false, conn })
+  }
+
+  /** `join.direct {address, code}` on the joiner's helper. */
+  private joinDirect(message: Record<string, any>, reply: (fields: Record<string, unknown>) => void): void {
+    const flow = `f${this.nextRequest++}`
+    const progress = (step: string) =>
+      this.event({ ev: 'join.progress', flow, step, short_id: this.identity.slice(0, 16), request: message.id })
+    const code = String(message.code)
+    if (!/^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/.test(code))
+      return reply({ error: 'bad_code', reason: 'not a code' })
+    progress('connecting')
+    const direct = this.network.directs.get(String(message.address))
+    const host = direct && this.network.helperOf(direct.host)
+    if (!direct || !host?.alive)
+      return reply({ flow, error: 'unreachable', reason: "can't reach that address" })
+    progress('checking_code')
+    if (code !== direct.code) {
+      direct.attemptsLeft -= 1
+      host.event({ ev: 'invite.code', invitation: direct.invitation, code: direct.code, attempts_left: direct.attemptsLeft })
+      return reply({ flow, error: 'pairing_failed', reason: "the code didn't work", attempts_left: direct.attemptsLeft })
+    }
+    progress('awaiting_approval')
+    const request: FakeDirectRequest = direct.requests.get(this.identity) ?? {
+      id: `direct-${direct.invitation}-${this.identity}`,
+      joiner: this,
+      flow,
+      state: 'connected',
+      decision: 'pending',
+      reply
+    }
+    request.flow = flow
+    request.reply = reply
+    direct.requests.set(this.identity, request)
+    host.directApproval(direct, request)
+  }
+
+  /** `join.direct.cancel {flow}`: the host's prompt goes, the join answers `cancelled`, then this does. */
+  private cancelDirect(flow: string, reply: (fields: Record<string, unknown>) => void): void {
+    for (const direct of this.network.directs.values())
+      for (const [joiner, request] of direct.requests)
+        if (joiner === this.identity && request.flow === flow) {
+          direct.requests.delete(joiner)
+          this.network.helperOf(direct.host)?.event({
+            ev: 'approval.ended',
+            request: request.id,
+            invitation: direct.invitation,
+            reason: 'cancelled'
+          })
+          request.reply({ flow, error: 'cancelled', reason: 'the join was cancelled' })
+          return reply()
+        }
+    reply({ error: 'no_join', reason: 'no Pair with IP join with that flow is running' })
+  }
+
   private send(frame: Uint8Array): void {
     if (this.alive) this.own.write(frame)
   }
@@ -1477,6 +1637,35 @@ export class FakeHelper {
             return reply({ error: 'bad_request', reason: 'role' })
           const role = typeof message.role === 'string' ? message.role : undefined
           if (message.kind === 'link') return this.linkInvite(reply, role)
+          if (message.kind === 'direct') {
+            if (!this.lists('pair-with-ip')) return reply({ error: 'unsupported', reason: 'needs wire minor 4' })
+            if (message.way !== 'lan' && message.way !== 'tailnet')
+              return reply({ error: 'bad_request', reason: "a direct invitation's way is lan or tailnet" })
+            const listed = (this.network.routes.get(this.identity) ?? []).map((route) => route.replace(/^tcp:\/\//, ''))
+            const address = listed[0] ?? '192.168.1.20:47100'
+            const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
+            const drawn = [...randomBytes(12)].map((byte) => alphabet[byte & 0x1f]).join('')
+            const direct: FakeDirect = {
+              host: this.identity,
+              invitation: randomBytes(16).toString('hex'),
+              address,
+              code: `${drawn.slice(0, 4)}-${drawn.slice(4, 8)}-${drawn.slice(8)}`,
+              attemptsLeft: 5,
+              ...(role ? { role } : {}),
+              requests: new Map()
+            }
+            this.network.directs.set(address, direct)
+            return reply({
+              invitation: direct.invitation,
+              kind: 'direct',
+              address,
+              addresses: listed.slice(1),
+              code: direct.code,
+              attempts_left: direct.attemptsLeft,
+              expires_at: Math.floor(Date.now() / 1000) + 600,
+              ways: [message.way]
+            })
+          }
           const invitation = randomBytes(16).toString('hex')
           const routes = this.network.routes.get(this.identity) ?? []
           const uri = ticketOf(this.identity, invitation, routes)
@@ -1493,9 +1682,38 @@ export class FakeHelper {
           for (const [uri, open] of this.network.invitations)
             if (open.invitation === message.invitation) this.network.invitations.delete(uri)
           this.network.links.delete(String(message.invitation))
+          for (const [address, direct] of this.network.directs)
+            if (direct.invitation === message.invitation) {
+              this.network.directs.delete(address)
+              for (const request of direct.requests.values()) {
+                this.event({ ev: 'approval.ended', request: request.id, invitation: direct.invitation, reason: 'dismissed' })
+                request.reply({ flow: request.flow, error: 'invitation_invalid', reason: 'no open invitation at that address' })
+              }
+              this.event({ ev: 'invite.ended', invitation: direct.invitation, reason: 'cancelled' })
+            }
           return reply()
         case 'join.code':
           return this.joinCode(String(message.invitation), String(message.code), reply)
+        case 'join.direct':
+          if (!this.lists('pair-with-ip')) return reply({ error: 'unsupported', reason: 'needs wire minor 4' })
+          return this.joinDirect(message, reply)
+        case 'join.direct.cancel':
+          if (!this.lists('pair-with-ip')) return reply({ error: 'unsupported', reason: 'needs wire minor 4' })
+          return this.cancelDirect(String(message.flow), reply)
+        case 'join.status':
+        case 'join.ack':
+          if (message.ticket_hash !== undefined) break
+          if (!this.lists('pair-with-ip')) return reply({ error: 'unsupported', reason: 'needs wire minor 4' })
+          if (message.op === 'join.status')
+            return reply({ direct: [...(this.network.directDone.get(this.identity) ?? [])], direct_unreadable: 0 })
+          {
+            const kept = this.network.directDone.get(this.identity) ?? []
+            const left = kept.filter((done) => done.invitation !== message.invitation)
+            this.network.directDone.set(this.identity, left)
+            return reply({ removed: left.length !== kept.length })
+          }
+      }
+      switch (message.op) {
         case 'join.status': {
           const flow = this.network.flowsOf(this).get(String(message.ticket_hash))
           return reply({
@@ -1575,6 +1793,26 @@ export class FakeHelper {
           return
         }
         case 'approval.answer': {
+          if (String(message.request).startsWith('direct-')) {
+            const found = [...this.network.directs.values()]
+              .flatMap((direct) => [...direct.requests.values()].map((request) => ({ direct, request })))
+              .find((item) => item.direct.host === this.identity && item.request.id === message.request)
+            if (!found) return reply({ error: 'stale', reason: 'that request is over' })
+            const { direct, request } = found
+            if (message.yes !== true) {
+              direct.requests.delete(request.joiner.identity)
+              reply()
+              this.event({ ev: 'approval.ended', request: request.id, invitation: direct.invitation, reason: 'declined' })
+              return request.reply({ flow: request.flow, error: 'declined', reason: 'the host owner declined' })
+            }
+            if (typeof message.role === 'string') request.role = message.role
+            reply()
+            if (request.state === 'away') {
+              request.decision = 'allowed'
+              return this.directApproval(direct, request)
+            }
+            return this.directEnroll(direct, request)
+          }
           const waiting = this.approvals.get(String(message.request))
           if (!waiting)
             return reply({ error: 'no_request', reason: 'no such approval request is waiting' })

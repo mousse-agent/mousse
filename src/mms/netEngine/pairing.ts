@@ -3,16 +3,20 @@ import { NetError } from '../../shared/net/errors'
 import type { NodeId } from '../../shared/net'
 import type { AccessPresetFields } from '../../shared/net/accessPresets'
 import {
+  directCode,
   isNetEngineWay,
   isSshParked,
   type NetEngineWay,
   type NetEngineApproval,
+  type NetEngineDirectInvite,
+  type NetEngineDirectJoin,
+  type NetEngineDirectStep,
   type NetEngineLinkInvite,
   type NetEngineLinkJoin,
   type NetEngineSshParked
 } from '../../shared/netEngine/local'
 import type { EngineCaller } from '../net/contracts'
-import { helperCode } from './helper/appChannel'
+import { helperAttempts, helperCode } from './helper/appChannel'
 import type { EngineHelper } from './helper/connections'
 import { engineControl, engineLimits } from './limits'
 import { OWNER_ROLE } from './roles'
@@ -184,6 +188,18 @@ export class EnginePairing {
   private readonly linkJoins = new Map<string, NetEngineLinkJoin>()
   /** Rows whose Send link did not finish and has no outcome to recover: "Pairing didn't finish" (§5.4). */
   private readonly unfinished = new Set<NodeId>()
+  /** Pair with IP invitations this computer shows, by invitation (pair-with-IP design §4). */
+  private readonly directInvites = new Map<string, NetEngineDirectInvite>()
+  /**
+   * Pair with IP grants the helper made provisional for a device that already had a row here: the row takes the
+   * grant only once it commits (`grant.committed`), so a cancel that undoes it leaves the row as it was.
+   */
+  private readonly provisional = new Map<string, { identity: string; name: string; invitation?: string }>()
+  /** Pair with IP joins run from here, by this computer's id for each. */
+  private readonly directJoinList = new Map<string, NetEngineDirectJoin>()
+  /** The join each `join.direct` request (by its id on the app channel) runs. */
+  private readonly directRequests = new Map<number, string>()
+  private nextDirectJoin = 1
   /** Stopped at a test's crash point: nothing more is written in this run. */
   private crashed = false
   private stopped = false
@@ -207,6 +223,21 @@ export class EnginePairing {
   /** Send link joins running here. */
   joins(): NetEngineLinkJoin[] {
     return [...this.linkJoins.values()].map((running) => ({ ...running }))
+  }
+  /** Pair with IP invitations this computer shows. */
+  directs(): NetEngineDirectInvite[] {
+    return [...this.directInvites.values()].map((shown) => ({
+      ...shown,
+      addresses: [...shown.addresses],
+      ...(shown.enrolled ? { enrolled: { ...shown.enrolled } } : {})
+    }))
+  }
+  /** Pair with IP joins run from here, until their dialog dismissed how they ended. */
+  directJoins(): NetEngineDirectJoin[] {
+    return [...this.directJoinList.values()].map((running) => ({
+      ...running,
+      ...(running.done ? { done: { ...running.done } } : {})
+    }))
   }
   /** A Send link join for this row is running (it may wait for the code). */
   linkJoining(node: NodeId): boolean {
@@ -309,9 +340,37 @@ export class EnginePairing {
     }
   }
 
+  /**
+   * Pair with IP (pair-with-IP design §4): a kind-3 invitation for one way (`lan` or `tailnet`), with no ticket. It
+   * shows the way's first address (the others under it), the code to read out, the tries left and the expiry. The
+   * role is the default level's until the Allow names its own, as for a QR code.
+   */
+  async inviteDirect(way: 'lan' | 'tailnet'): Promise<NetEngineDirectInvite> {
+    const helper = this.helper()
+    if (!helper.has('pair-with-ip'))
+      throw new NetError('bad_request', 'Update networking to pair with an IP address.', {
+        details: { reason: 'not_supported' }
+      })
+    const role = helper.has('grant-roles') ? this.roleOf(undefined) : undefined
+    const answer = await helper.request('invite.create', { kind: 'direct', way, ...(role ? { role } : {}) })
+    const shown: NetEngineDirectInvite = {
+      invitation: String(answer.invitation),
+      way,
+      address: String(answer.address ?? ''),
+      addresses: Array.isArray(answer.addresses) ? answer.addresses.filter((item): item is string => typeof item === 'string') : [],
+      code: String(answer.code ?? ''),
+      attemptsLeft: typeof answer.attempts_left === 'number' ? answer.attempts_left : 0,
+      ...(typeof answer.expires_at === 'number' ? { expiresAt: answer.expires_at } : {})
+    }
+    this.directInvites.set(shown.invitation, shown)
+    this.port.changed()
+    return { ...shown, addresses: [...shown.addresses] }
+  }
+
   async cancelInvite(invitation: string): Promise<void> {
     this.linkInvites.delete(invitation)
     this.triesBefore.delete(invitation)
+    this.directInvites.delete(invitation)
     await this.helper().request('invite.cancel', { invitation })
     for (const [request, approval] of this.approvals)
       if (approval.invitation === invitation) this.approvals.delete(request)
@@ -319,11 +378,41 @@ export class EnginePairing {
   }
 
   /**
+   * The window that showed an invitation went away. A Pair with IP invitation whose device the owner already
+   * allowed stays open: the device is let in when it reconnects, and the prompt shows again in the next window.
+   * Any other open invitation ends.
+   */
+  async closeInvite(invitation: string): Promise<void> {
+    const allowed = [...this.approvals.values()].some(
+      (approval) => approval.invitation === invitation && approval.kind === 'direct' && approval.decision === 'allowed'
+    )
+    if (allowed) return
+    await this.cancelInvite(invitation)
+  }
+
+  /**
    * The host's window answers "Let <name> use this computer?". Yes saves the grant (the helper does). The access the
    * owner picked is saved first, under the id its row will take, so nothing is ever served to it under a wider one.
+   * A Pair with IP request stays until the helper ends it (`approval.ended`): allowed while its device is away, it
+   * reads "Waiting for <name> to reconnect". The level is saved per invitation, so a second device is allowed only
+   * once the first one's request has ended.
    */
   async approve(request: string, yes: boolean, access?: AccessPresetFields): Promise<void> {
     const approval = this.approvals.get(request)
+    const direct = approval?.kind === 'direct'
+    if (direct && yes) {
+      const other = [...this.approvals.values()].find(
+        (item) =>
+          item.request !== request &&
+          item.kind === 'direct' &&
+          item.invitation === approval.invitation &&
+          item.decision === 'allowed'
+      )
+      if (other)
+        throw new NetError('bad_request', `Waiting for ${other.name || 'another device'} to reconnect.`, {
+          details: { reason: 'allowed_other' }
+        })
+    }
     if (approval && yes) this.approvedNames.set(approval.invitation, approval.name)
     const known =
       approval?.identity && yes ? this.port.peers.byEndpoint(approval.identity) : undefined
@@ -343,10 +432,17 @@ export class EnginePairing {
         throw error
       }
     }
+    let answered = false
     try {
       await this.helper().request('approval.answer', { request, yes, ...(role ? { role } : {}) })
+      answered = true
     } finally {
-      this.approvals.delete(request)
+      // A Pair with IP request that was allowed stays, as allowed, until the helper ends it; the helper's own
+      // `approval` or `approval.ended` may have come first.
+      const now = this.approvals.get(request)
+      if (direct && yes && answered) {
+        if (now) now.decision = 'allowed'
+      } else this.approvals.delete(request)
       this.port.changed()
     }
   }
@@ -810,6 +906,191 @@ export class EnginePairing {
     return this.port.peers.all().find((row) => row.endpoint === endpoint && usable(row))
   }
 
+  // ---------------------------------------------------------------- joiner: Pair with IP (pair-with-IP design §4)
+
+  /**
+   * Connect on Pair with IP: the address and the code typed. The join runs on its own; its steps, and how it ended,
+   * show in `directJoins()` under the id this returns. The code goes to the helper in its canonical form and is kept
+   * nowhere here. Like a QR code's Connect with "Also let" off, this computer only uses the other one.
+   */
+  joinDirect(address: string, typed: string): string {
+    const helper = this.helper()
+    if (!helper.has('pair-with-ip'))
+      throw new NetError('bad_request', 'Update networking to pair with an IP address.', {
+        details: { reason: 'not_supported' }
+      })
+    const code = directCode(typed)
+    if (!code)
+      throw new NetError('bad_request', 'Type the 12-character code.', { details: { reason: 'bad_code' } })
+    const join = `direct-${this.nextDirectJoin++}`
+    this.directJoinList.set(join, { join, address, step: 'connecting' })
+    this.port.changed()
+    let id: number | undefined
+    void helper
+      .requestWithId('join.direct', { address, code }, engineLimits().joinDeadlineMs, (sent) => {
+        id = sent
+        this.directRequests.set(sent, join)
+      })
+      .then(
+        (answer) => this.directPaired(join, answer),
+        (error) => this.directEnded(join, error)
+      )
+      .finally(() => {
+        if (id !== undefined) this.directRequests.delete(id)
+      })
+    return join
+  }
+
+  /**
+   * Cancel on a Pair with IP join (`join.direct.cancel`): answered once the helper stored it; the join itself then
+   * ends `cancelled`. A join that has no flow yet is cancelled as soon as the helper names one.
+   */
+  async cancelDirect(join: string): Promise<void> {
+    const running = this.directJoinList.get(join)
+    if (!running || running.done || running.error) return
+    running.cancelling = true
+    this.port.changed()
+    if (!running.flow) return
+    await this.sendCancel(running)
+  }
+
+  private async sendCancel(running: NetEngineDirectJoin): Promise<void> {
+    try {
+      await this.helper().request('join.direct.cancel', { flow: running.flow })
+    } catch (error) {
+      // `no_join`: it ended, or paired first; its own answer says which.
+      if (helperCode(error) !== 'no_join') {
+        running.cancelling = false
+        this.port.changed()
+        throw error
+      }
+    }
+  }
+
+  /** The dialog has shown how a Pair with IP join ended: it goes. A join still running stays. */
+  dismissDirect(join: string): void {
+    const running = this.directJoinList.get(join)
+    if (!running || (!running.done && !running.error)) return
+    this.directJoinList.delete(join)
+    this.port.changed()
+  }
+
+  /** The join a `join.progress` or `join.direct.ended` names: by its request, else by its flow, else a new one. */
+  private directJoinOf(event: Record<string, unknown>): NetEngineDirectJoin | undefined {
+    const flow = typeof event.flow === 'string' ? event.flow : undefined
+    if (!flow) return undefined
+    const byRequest =
+      typeof event.request === 'number' ? this.directJoinList.get(this.directRequests.get(event.request) ?? '') : undefined
+    const byFlow = [...this.directJoinList.values()].find((item) => item.flow === flow && !item.done && !item.error)
+    // A join typed here took over a flow the helper resumed at startup: one entry stays.
+    if (byRequest && byFlow && byFlow !== byRequest) this.directJoinList.delete(byFlow.join)
+    let running = byRequest ?? byFlow
+    if (!running) {
+      running = { join: `direct-${this.nextDirectJoin++}` }
+      this.directJoinList.set(running.join, running)
+    }
+    running.flow = flow
+    return running
+  }
+
+  /** `join.progress` of a Pair with IP join; one with no flow is a Send link's. */
+  private directProgress(event: Record<string, unknown>): void {
+    const running = this.directJoinOf(event)
+    if (!running) return
+    if (isDirectStep(event.step)) running.step = event.step
+    if (typeof event.short_id === 'string') running.shortId = event.short_id
+    this.port.changed()
+    // Cancel was tapped before the helper named the flow.
+    if (running.cancelling) void this.sendCancel(running).catch(() => undefined)
+  }
+
+  /** A flow nobody asked for (resumed at startup, or cancelled) ended: as its reply would. */
+  private directFlowEnded(event: Record<string, unknown>): void {
+    const running = this.directJoinOf(event)
+    if (!running) return
+    if (typeof event.error === 'string') {
+      this.directEnded(running.join, new NetError('internal', undefined, {
+        details: {
+          helper: event.error,
+          ...(typeof event.attempts_left === 'number' ? { attemptsLeft: event.attempts_left } : {})
+        }
+      }))
+      return
+    }
+    this.directPaired(running.join, event)
+  }
+
+  private directEnded(join: string, error: unknown): void {
+    const running = this.directJoinList.get(join)
+    if (!running) return
+    running.error = helperCode(error) ?? (error instanceof NetError ? error.code : 'internal')
+    const left = helperAttempts(error)
+    if (left !== undefined) running.attemptsLeft = left
+    delete running.step
+    delete running.cancelling
+    this.port.changed()
+  }
+
+  /** The helper paired a Pair with IP join (its reply, or `join.direct.ended`): its row, then the ack. */
+  private directPaired(join: string, answer: Record<string, unknown>): void {
+    const running = this.directJoinList.get(join)
+    try {
+      const row = this.directRow(answer)
+      if (running && row) {
+        running.done = { node: row.localId, name: row.name }
+        delete running.step
+        delete running.cancelling
+      }
+    } catch (error) {
+      if (running) this.directEnded(join, error)
+      return
+    }
+    this.port.changed()
+  }
+
+  /**
+   * A Pair with IP completion (`join.direct`'s reply, `join.direct.ended`, or `join.status` at a start): the host's
+   * row, one way, as a QR code's Connect with "Also let" off makes it; then `join.ack` so it is told only once. A row
+   * this completion wrote already is only acknowledged.
+   */
+  private directRow(paired: Record<string, unknown>): EnginePeerRow | undefined {
+    const identity = typeof paired.identity === 'string' ? paired.identity : undefined
+    const invitation = typeof paired.invitation === 'string' ? paired.invitation : undefined
+    if (!identity || !invitation) return undefined
+    const { peers } = this.port
+    const known = peers.byEndpoint(identity)
+    const serving = known && isServingState(known.state) ? known : undefined
+    const row =
+      serving && serving.receipt === invitation && serving.state !== 'consented'
+        ? serving
+        : this.joined(
+            serving ? peers.update(serving.localId, joinWays(serving, false)) : undefined,
+            { host: identity, invitation },
+            { identity, ...(typeof paired.name === 'string' ? { name: paired.name } : {}) },
+            [],
+            false
+          )
+    void this.helper()
+      .request('join.ack', { invitation })
+      .catch(() => undefined)
+    return row
+  }
+
+  /** At a start: Pair with IP joins the helper finished while nothing here heard (a recovery) get their rows. */
+  private async recoverDirect(): Promise<void> {
+    if (!this.helper().has('pair-with-ip')) return
+    const status = await this.helper().request('join.status', {})
+    this.alive()
+    for (const done of Array.isArray(status.direct) ? status.direct : [])
+      if (done && typeof done === 'object')
+        try {
+          this.directRow(done as Record<string, unknown>)
+        } catch {
+          // Its row is written at the next start: the helper keeps the completion until it is acknowledged.
+        }
+    this.port.changed()
+  }
+
   // ---------------------------------------------------------------- host: the other direction
 
   /** `enrolled`: the host writes `awaiting_pairback` for the computer it just let in (§5.1 step 3). */
@@ -829,6 +1110,20 @@ export class EnginePairing {
     if (invitation) this.approvedNames.delete(invitation)
     const shown = invitation ? this.linkInvites.get(invitation) : undefined
     const { peers } = this.port
+    const direct = invitation ? this.directInvites.get(invitation) : undefined
+    if (direct) {
+      direct.enrolled = { name }
+      direct.code = ''
+    }
+    // A Pair with IP grant is provisional until the device's first stream (pair-with-IP design §1.4 step 8): a device
+    // that had a row here keeps its own grant until then, so a cancel that undoes this one changes nothing here.
+    const before = peers.byEndpoint(identity)
+    if (event.provisional === true && before && isServingState(before.state) && !peers.holdsGrant(grant)) {
+      this.provisional.set(grant, { identity, name, ...(invitation ? { invitation } : {}) })
+      if (direct) direct.enrolled = { name, node: before.localId }
+      this.port.changed()
+      return
+    }
     // A computer added over SSH that joined this one's Send link: its row converts now, at enrollment only (§3.6).
     const added = peers
       .all()
@@ -860,6 +1155,11 @@ export class EnginePairing {
       void this.port.followRole?.(added.localId)
       this.port.changed()
     } else this.owe(identity, grant, name, invitation)
+    if (direct) {
+      const node = peers.byEndpoint(identity)?.localId
+      if (node) direct.enrolled = { name, node }
+      this.port.changed()
+    }
     if (shown) {
       const node = peers.byEndpoint(identity)?.localId
       if (node) shown.node = node
@@ -1119,6 +1419,7 @@ export class EnginePairing {
       } catch {
         // Cleared at the next start.
       }
+    await this.recoverDirect().catch(() => undefined)
     for (const row of peers.all()) {
       if (this.crashed || this.stopped) return
       if (
@@ -1159,28 +1460,89 @@ export class EnginePairing {
         case 'approval': {
           if (typeof event.request !== 'string' && typeof event.request !== 'number') return
           const request = String(event.request)
+          // A Pair with IP request is sent again whenever its device comes or goes or it is allowed: same id.
+          const direct = event.kind === 'direct'
           this.approvals.set(request, {
             request,
             invitation: String(event.invitation ?? ''),
             name: typeof event.name === 'string' ? event.name : '',
             device: typeof event.device === 'string' ? event.device : '',
-            ...(typeof event.identity === 'string' ? { identity: event.identity } : {})
+            ...(typeof event.identity === 'string' ? { identity: event.identity } : {}),
+            ...(direct
+              ? {
+                  kind: 'direct' as const,
+                  state: event.state === 'away' ? ('away' as const) : ('connected' as const),
+                  decision: event.decision === 'allowed' ? ('allowed' as const) : ('pending' as const),
+                  ...(typeof event.answer_by === 'number' ? { answerBy: event.answer_by } : {})
+                }
+              : {})
           })
           this.port.changed()
           return
         }
+        case 'approval.ended': {
+          // A Pair with IP request is over: enrolled, cancelled by its device, declined, dismissed for another
+          // device, or its Allow window ended.
+          if (this.approvals.delete(String(event.request))) this.port.changed()
+          return
+        }
         case 'enrolled':
           this.enrolled(event)
+          return
+        case 'grant.committed': {
+          // A Pair with IP grant for a device that had a row here commits on its first stream: the row takes it now.
+          const held = this.provisional.get(String(event.grant))
+          if (!held) return
+          this.provisional.delete(String(event.grant))
+          this.owe(held.identity, String(event.grant), held.name, held.invitation)
+          this.port.changed()
+          return
+        }
+        case 'enrollment.undone': {
+          // The device cancelled before its Pair with IP grant committed: the grant is gone, and so is the row that
+          // only it made. A row from before keeps its own grant.
+          const grant = String(event.grant)
+          this.provisional.delete(grant)
+          const shown = this.directInvites.get(String(event.invitation))
+          if (shown) {
+            delete shown.enrolled
+            shown.ended = 'cancelled'
+          }
+          const made = this.port.peers
+            .all()
+            .find((row) => row.grant === grant && row.receipt === String(event.invitation) && row.ways === 'in')
+          if (made) void this.remove(made.localId).catch(() => undefined)
+          this.port.changed()
+          return
+        }
+        case 'join.progress':
+          this.directProgress(event)
+          return
+        case 'join.direct.ended':
+          this.directFlowEnded(event)
           return
         case 'invite.ended': {
           for (const [request, approval] of this.approvals)
             if (approval.invitation === event.invitation) this.approvals.delete(request)
           const shown = this.linkInvites.get(String(event.invitation))
           if (shown) shown.ended = String(event.reason ?? 'ended')
+          const direct = this.directInvites.get(String(event.invitation))
+          if (direct) {
+            direct.ended = String(event.reason ?? 'ended')
+            // Nothing more is read out from an invitation that ended.
+            direct.code = ''
+          }
           this.port.changed()
           return
         }
         case 'invite.code': {
+          const direct = this.directInvites.get(String(event.invitation))
+          if (direct) {
+            if (typeof event.code === 'string') direct.code = event.code
+            if (typeof event.attempts_left === 'number') direct.attemptsLeft = event.attempts_left
+            this.port.changed()
+            return
+          }
           const shown = this.linkInvites.get(String(event.invitation))
           if (!shown) return
           if (typeof event.code === 'string') shown.code = event.code
@@ -1505,6 +1867,10 @@ function linkError(reason: string): NetError {
 const isForgotten = (error: unknown): boolean => helperCode(error) === 'forgotten'
 
 const removedWhileJoining = (): NetError => new NetError('cancelled', 'Removed while joining.')
+
+const DIRECT_STEPS: readonly NetEngineDirectStep[] = ['connecting', 'checking_code', 'awaiting_approval', 'reconnecting']
+const isDirectStep = (value: unknown): value is NetEngineDirectStep =>
+  (DIRECT_STEPS as readonly unknown[]).includes(value)
 
 /**
  * A row this computer had with the host before Connect: one it only used turns both ways when "Also let" is ticked;
