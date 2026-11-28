@@ -878,6 +878,15 @@ The owner's slash commands in the bot's chat, on the computer only (not in `REMO
 - **After 30 days:** a daily sweep (`BotEngine.sweepDeleted`) deletes the definition, the threads for good, the chat, the schedules, the files folder and the memory rows (`BotMemoryAdmin.purge`). Run history in the Run Engine database and runtimes' session files are not purged; the log says so.
 - There is no restore in Phase 1.
 
+## Moving a bot to another computer
+
+`bots.transfer` moves a personal bot from the computer that holds it to another of the owner's computers: this one, or a paired one with Full bot access. The bot menu's "Move to another computer…" and About → Runs on's Computer row open it; both show only when the owner has another computer. The dialog lists every computer, offline ones and ones without Full bot access disabled with the reason, and moves only after Move bot.
+
+- **What moves.** The definition and its published revision, the grant and the owner's switch-offs, the chat with its reactions, read position and attachments, the journal, memory entries (searchable again on the target), open items and the chat summary, questions, asks and held actions, the files folder (links are skipped, never followed), schedules with their paused state, reminders and wakes. Model picks are matched to the target's entries; when one has no match the bot still moves, and the owner picks again in Runs on. Pins and mutes follow it to its new id. Its threads are archived on the source, not moved.
+- **How.** `BotRouter.transfer` drives three steps; any of the computers may run it. The source pauses the bot, stops its work, browser and chat process, and snapshots it (`BotTransferService.prepare`). The bundle and every file then stream in 40 KiB chunks to the target, which stages them apart from its bots (`importStage`). The target checks every SHA-256 and the permission ceiling of the computer that asked, then imports in one `bots.db` transaction with the definition and schedules (`importCommit`); retrying a commit with the same transfer id returns the same bot. Only then does the source retire its copy for good (`finalize` with `commit`, `BotEngine.retireAfterTransfer`), so moving it back later reuses the same id.
+- **Failures.** Anything before the target's commit aborts both sides: the target removes what it staged, and the source resumes as it was. When the source can't be reached after the target committed, the move still succeeds with a warning, and the old copy stays paused there. A transfer that sees no read or chunk for 10 minutes (`BOT_TRANSFER_TTL_MS`) expires; an expired one leaves the source paused rather than resumed, because the source can't tell whether the target committed, so two active copies never exist.
+- **Limits.** The bundle (everything but files) is at most 32 MB; at most 2,000 files of at most 50 MB each.
+
 ## Database versions
 
 `bots.db` is at v13. v13 adds `bot_jobs`, the ledger of jobs a bot handed to threads (see Work in threads). v12 added `bot_turn_usage`, what each bot turn cost. v11 added unused storage for always-on bots phases 2 and 3: the STRICT `bot_actions` table for held or counted calls and nullable text `bot_reminders.work_id`. Existing reminder writers leave `work_id` NULL. No bot behavior changes yet. Actions are deleted only by the 30-day purge; memory exports include masked `actions.jsonl` without exact executable arguments. The schema and nullability are in the plan's [Data model](plans/bot-always-on.md#data-model). The masked search index is not part of v11.
@@ -907,6 +916,7 @@ NULL `owner_set` means set before v10 (or by an older writer) and preserves toda
 | Pictures (`make_image`, the Images row) | `src/mms/bots/images/BotImageMaker.ts`, `src/mms/harness/drivers/pi/images.ts`, `HarnessGateway.generateImage` |
 | What a reply shows: applets, pictures from tools, the thread's Markdown | `src/mms/bots/chat/replyApplets.ts`, `src/mms/bots/chat/toolImages.ts`, `src/mms/bots/images/pictures.ts`, `src/renderer/components/bots/BotApplets.tsx`, `MarkdownImages` in `src/renderer/chat/components/agent-elements/markdown.tsx` |
 | Schedules (in the shared scheduler) | `src/mms/scheduled/botJobs.ts`, `BotEngine.runScheduledOccurrence` |
+| Moving a bot to another computer | `src/shared/bots/personal/transfer.ts`, `src/mms/bots/transfer/BotTransferService.ts`, `BotEngine` (`quiesceForTransfer`, `retireAfterTransfer`, `purgeTombstoneForImport`), `BotRouter.transfer`, `TransferDialog` in `src/renderer/components/bots/BotDialogs.tsx` |
 | Supervisor | `src/mms/bots/supervisor/`, `src/cli/fastpath/botSupervisorMain.ts` |
 | Chips | `src/shared/bots/personal/chips.ts`, `src/mms/bots/activity/BotActivitySink.ts` |
 | Instructions | `src/mms/bots/instructions.ts` |
