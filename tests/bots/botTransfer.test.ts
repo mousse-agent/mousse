@@ -430,6 +430,17 @@ describe('personal bot transfer engine', () => {
     // The lock is released, so the owner can move it again.
     await expect(src.fixture.bots.service.transferPrepare(botId, 'trf_orphanedretry02')).resolves.toMatchObject({ botId })
   })
+
+  it('refuses the owner\'s messages while the bot is being moved, and takes them again after', async () => {
+    const src = makeProfile()
+    const { botId } = await createBot(src.fixture, { name: 'Busy Bot', reply: 'Hi' })
+    await src.fixture.bots.service.transferPrepare(botId, 'trf_busybot01')
+    await expect(src.fixture.bots.service.chatSend({ botId, text: 'Are you there?', clientRequestId: 'during-move' }))
+      .rejects.toMatchObject({ code: 'transfer_in_progress' })
+    expect(src.fixture.store.messageByRequest('during-move')).toBeUndefined()
+    await src.fixture.bots.service.transferFinalize(botId, 'trf_busybot01', 'abort')
+    await expect(src.fixture.bots.service.chatSend({ botId, text: 'Are you there?', clientRequestId: 'after-move' })).resolves.toBeTruthy()
+  })
 })
 
 describe('BotRouter.transfer orchestration', () => {

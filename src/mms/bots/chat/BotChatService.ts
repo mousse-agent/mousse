@@ -657,6 +657,10 @@ export class BotChatService {
    * and with the chat turn it queues; then a chat waiting at a wall continues with it, or the queued turn starts.
    */
   private async send(input: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; from?: { limit: PermissionMode; node?: string } }, tap?: { questionId: string; choice: string }): Promise<{ message: BotChatMessage }> {
+    // A bot being moved was snapshotted already: a message written here now would be lost when its copy is retired.
+    if (this.engine.transfer.isTransferring(input.botId)) {
+      throw new BotEngineError('transfer_in_progress', 'This bot is moving to another computer. Send this once the move finishes.')
+    }
     turnTimingBegin(input.botId)
     const definition = this.engine.definitionOf(input.botId)
     // The turn's internet check starts beside the work below, so it is ready when the turn is sent.
