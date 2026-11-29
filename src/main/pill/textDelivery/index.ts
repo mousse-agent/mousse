@@ -9,8 +9,8 @@ const PASTE_SETTLE_MS = 500
 export type UndoHandle = { readonly target: string }
 
 type NonEmptyPaste =
-  | { status: 'sent'; undo: UndoHandle; clipboard: 'restored' | 'partially-restored' | 'changed' | 'restore-failed' }
-  | ({ status: 'copied' } & (KeyFailure | { reason: 'clipboard-read-failed' }))
+  | { status: 'sent'; undo: UndoHandle; clipboard: 'restored' | 'restore-skipped' | 'changed' | 'restore-failed' }
+  | ({ status: 'copied' } & KeyFailure)
   | { status: 'failed'; reason: 'clipboard-write-failed' | 'clipboard-read-failed' | 'clipboard-changed' }
 
 export type PasteResult =
@@ -30,7 +30,7 @@ function serialize<T>(operation: () => Promise<T>): Promise<T> {
   return next
 }
 
-function tryReadClipboard(): ReturnType<typeof readClipboard> | undefined {
+function tryReadClipboard(): ReturnType<typeof readClipboard> {
   try {
     return readClipboard()
   } catch {
@@ -50,8 +50,6 @@ export function pasteText(text: string): Promise<PasteResult> {
     } catch {
       return { status: 'failed', reason: 'clipboard-write-failed' }
     }
-    if (!previous) return { status: 'copied', reason: 'clipboard-read-failed' }
-
     const keys = await pressKeys({ paste: true })
     if (keys.status === 'refused') {
       try {
@@ -64,13 +62,14 @@ export function pasteText(text: string): Promise<PasteResult> {
 
     const undo = { target: keys.target }
     lastPaste = undo
+    if (!previous) return { status: 'sent', undo, clipboard: 'restore-skipped' }
     await setTimeout(PASTE_SETTLE_MS)
     try {
       // A copy made while Paste was settling belongs to the user.
       if (!clipboardHasPlainText(text)) return { status: 'sent', undo, clipboard: 'changed' }
-      if (Object.keys(previous.data).length) clipboard.write(previous.data)
+      if (Object.keys(previous).length) clipboard.write(previous)
       else clipboard.clear()
-      return { status: 'sent', undo, clipboard: previous.partial ? 'partially-restored' : 'restored' }
+      return { status: 'sent', undo, clipboard: 'restored' }
     } catch {
       return { status: 'sent', undo, clipboard: 'restore-failed' }
     }

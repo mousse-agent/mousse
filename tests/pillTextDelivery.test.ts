@@ -39,6 +39,7 @@ const formatProperties = [
 ] as const
 let data: Data
 let extraFormats: string[]
+let hiddenFormats: string[]
 
 function platformIs(value: NodeJS.Platform): void {
   Object.defineProperty(process, 'platform', { value })
@@ -51,11 +52,13 @@ beforeEach(() => {
   platformIs('win32')
   data = { text: 'previous text' }
   extraFormats = []
+  hiddenFormats = []
   clipboard.availableFormats.mockImplementation(() => [
     ...formatProperties.filter(([, property]) => data[property] !== undefined).map(([format]) => format),
     ...extraFormats,
   ])
-  clipboard.has.mockImplementation(() => data.bookmark !== undefined)
+  clipboard.has.mockImplementation((format) => hiddenFormats.includes(format) ||
+    (data.bookmark !== undefined && ['public.url', 'UniformResourceLocatorW'].includes(format)))
   clipboard.readBookmark.mockImplementation(() => ({ title: data.bookmark, url: data.text }))
   clipboard.readHTML.mockImplementation(() => data.html)
   clipboard.readImage.mockImplementation(() => data.image)
@@ -64,6 +67,7 @@ beforeEach(() => {
   clipboard.write.mockImplementation((value: Data) => {
     data = value
     extraFormats = []
+    hiddenFormats = []
   })
   clipboard.clear.mockImplementation(() => clipboard.write({}))
   clipboard.writeText.mockImplementation((text: string) => clipboard.write({ text }))
@@ -182,10 +186,23 @@ describe('pill text delivery', () => {
     expect(data).toEqual(copied)
   })
 
-  it('reports partial restoration when Electron cannot round-trip a format', async () => {
+  it('skips the snapshot when Electron cannot round-trip a format', async () => {
     extraFormats = ['application/x-other-app']
-    expect(await pasteText(dictated)).toMatchObject({ status: 'sent', clipboard: 'partially-restored' })
-    expect(data.text).toBe('previous text')
+    expect(await pasteText(dictated)).toMatchObject({ status: 'sent', clipboard: 'restore-skipped' })
+    expect(data.text).toBe(dictated)
+    expect(clipboard.readText.mock.results.map(({ value }) => value)).not.toContain('previous text')
+  })
+
+  it.each([
+    'ExcludeClipboardContentFromMonitorProcessing',
+    'CanIncludeInClipboardHistory',
+    'CanUploadToCloudClipboard',
+  ])('skips the snapshot when a Windows clipboard has the hidden %s marker', async (marker) => {
+    data = { text: 'private clipboard text' }
+    hiddenFormats = [marker]
+    expect(await pasteText(dictated)).toMatchObject({ status: 'sent', clipboard: 'restore-skipped' })
+    expect(data.text).toBe(dictated)
+    expect(clipboard.readText.mock.results.map(({ value }) => value)).not.toContain('private clipboard text')
   })
 
   it('reports a clipboard write failure without sending Paste', async () => {
