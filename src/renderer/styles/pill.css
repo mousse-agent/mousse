@@ -1,0 +1,247 @@
+/*
+ * The pill (src/renderer/pill/). The renderer builds one stylesheet for every page, so the main window loads these
+ * rules too: each is scoped under the pill page's root class and none styles a bare element.
+ *
+ * Parts and where they come from (docs/plans/mockups/pill-ui/README.md, "Design language"):
+ * - The bead and capsule: the bot composer's surface, top glint and sheen (bots.css), the shared specular ring, and the
+ *   toast's drop shadow, because the pill floats over other apps.
+ * - The buttons: the composer's 30 px round buttons, neutral hover.
+ * - The signs: the bot row's unread dot, the "needs" tone on the recorder dot's shape, the recorder's red dot, and the
+ *   bot face's Activity sticker.
+ * - The menus: the threads context menu with the Threads filter's check column and 16 px bot faces.
+ */
+
+/* The window is transparent around what the pill draws. `:root` outranks the themes' `html[data-theme] body`. */
+:root.pill-page,
+:root.pill-page body,
+:root.pill-page #root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
+.pill-page .pill-root {
+  --pill-surface: var(--ui-raised, var(--surface-strong));
+  --pill-glint: rgba(255, 255, 255, 0.13);
+  --pill-sheen: radial-gradient(125% 90% at 50% -20%, rgba(255, 255, 255, 0.035) 0%, transparent 60%);
+  /* The toast's drop, held within the bead's 8 px inset so the window's edge never cuts it. */
+  --pill-drop: 0 3px 8px -3px rgba(0, 0, 0, 0.6), 0 1px 3px rgba(0, 0, 0, 0.22);
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font: 400 13px/1.35 var(--font-sans);
+  color: var(--text-primary);
+  user-select: none;
+}
+
+html.pill-page[data-theme='light'] .pill-root,
+html.pill-page[data-theme='high-contrast'] .pill-root {
+  --pill-glint: transparent;
+  --pill-sheen: none;
+  --pill-drop: 0 3px 8px -3px rgba(20, 16, 30, 0.3), 0 1px 3px rgba(20, 16, 30, 0.12);
+}
+
+@media (prefers-color-scheme: light) {
+  html.pill-page[data-theme='system'] .pill-root {
+    --pill-glint: transparent;
+    --pill-sheen: none;
+    --pill-drop: 0 3px 8px -3px rgba(20, 16, 30, 0.3), 0 1px 3px rgba(20, 16, 30, 0.12);
+  }
+}
+
+/* The bead's ring in the window: dragging it moves the pill. */
+.pill-page .pill-drag {
+  position: absolute;
+  -webkit-app-region: drag;
+}
+
+/* At rest the capsule is the bead: a circle of --pill-bead. Hovered it grows into a capsule of the same height. */
+.pill-page .pill-capsule {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  height: var(--pill-bead);
+  min-width: var(--pill-bead);
+  border-radius: calc(var(--pill-bead) / 2);
+  background-color: var(--pill-surface);
+  background-image: linear-gradient(90deg, transparent, var(--pill-glint), transparent), var(--pill-sheen);
+  background-size: 40% 1px, 100% 100%;
+  background-repeat: no-repeat;
+  background-position: 50% 0, center top;
+  box-shadow: var(--pill-drop);
+  -webkit-app-region: no-drag;
+}
+
+.pill-page .pill-capsule::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  padding: 1px;
+  border-radius: inherit;
+  background: var(--specular-ring);
+  pointer-events: none;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+
+.pill-page .pill-capsule[data-expanded='true'] {
+  padding-right: 5px;
+}
+
+.pill-page .pill-capsule[data-mirrored='true'] {
+  flex-direction: row-reverse;
+  padding-right: 0;
+  padding-left: 5px;
+}
+
+/* Faded at rest by Opacity at rest: the surface fully, the face about 0.6 as much, so it stays findable. */
+.pill-page .pill-root[data-faded='true'] .pill-capsule {
+  background-color: color-mix(in srgb, var(--pill-surface) calc(var(--pill-rest-opacity) * 100%), transparent);
+  box-shadow: none;
+}
+
+.pill-page .pill-root[data-faded='true'] .pill-capsule::after {
+  opacity: var(--pill-rest-opacity);
+}
+
+.pill-page .pill-root[data-faded='true'] .pill-bead-face {
+  opacity: calc(1 - (1 - var(--pill-rest-opacity)) * 0.6);
+}
+
+.pill-page .pill-face-hit {
+  display: block;
+  flex: none;
+}
+
+.pill-page .pill-bead {
+  position: relative;
+  display: block;
+  flex: none;
+  border-radius: 50%;
+}
+
+/* The head reaches a little past the bead: its top (ears, the Mousse's swirl) rises over the edge, and below its
+   middle the face stays inside the bead's circle. */
+.pill-page .pill-bead-face {
+  position: absolute;
+  left: calc(var(--pill-bead) * -0.03);
+  top: calc(var(--pill-bead) * -0.08);
+  -webkit-mask:
+    linear-gradient(#000, #000) 0 0 / 100% calc(var(--pill-bead) * 0.58) no-repeat,
+    radial-gradient(circle calc(var(--pill-bead) / 2) at calc(var(--pill-bead) * 0.53) calc(var(--pill-bead) * 0.58), #000 calc(100% - 0.5px), transparent 100%);
+  mask:
+    linear-gradient(#000, #000) 0 0 / 100% calc(var(--pill-bead) * 0.58) no-repeat,
+    radial-gradient(circle calc(var(--pill-bead) / 2) at calc(var(--pill-bead) * 0.53) calc(var(--pill-bead) * 0.58), #000 calc(100% - 0.5px), transparent 100%);
+}
+
+/* The top corner dot. Reply ready: the bot row's unread dot. */
+.pill-page .pill-bead-dot {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 1;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--pill-surface);
+}
+
+/* Waiting for you: the bot row's "needs" colour on the recorder dot's shape (7 px, 3 px halo). */
+.pill-page .pill-bead-dot[data-sign='waiting'] {
+  width: 7px;
+  height: 7px;
+  background: var(--warning);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 18%, transparent);
+}
+
+/* Recording: the composer's recording dot, which never pulses. */
+.pill-page .pill-bead-dot[data-sign='recording'] {
+  width: 7px;
+  height: 7px;
+  background: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 18%, transparent);
+}
+
+/* Working: the bot face's Activity sticker. */
+.pill-page .pill-bead-sticker {
+  position: absolute;
+  right: -5px;
+  bottom: -3px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  color: var(--success);
+  background: var(--surface-elevated, var(--surface-strong));
+  box-shadow: 0 0 0 2px var(--pill-surface);
+}
+
+/* The composer's round buttons, neutral, and the narrow arrow beside the face. */
+.pill-page .pill-button,
+.pill-page .pill-arrow {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  height: 30px;
+  margin-left: 2px;
+  border-radius: 50%;
+  color: var(--text-secondary);
+  transition: background-color var(--dur-fast, 0.12s), color var(--dur-fast, 0.12s);
+}
+
+.pill-page .pill-capsule[data-mirrored='true'] .pill-button,
+.pill-page .pill-capsule[data-mirrored='true'] .pill-arrow {
+  margin-left: 0;
+  margin-right: 2px;
+}
+
+.pill-page .pill-button {
+  width: 30px;
+}
+
+.pill-page .pill-arrow {
+  width: 16px;
+  border-radius: 8px;
+}
+
+.pill-page .pill-button:hover,
+.pill-page .pill-arrow:hover,
+.pill-page .pill-button[aria-expanded='true'],
+.pill-page .pill-arrow[aria-expanded='true'] {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.pill-page .pill-button:focus-visible,
+.pill-page .pill-arrow:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+  color: var(--text-primary);
+}
+
+/* The menus: the app's context menu, placed in the pill's window instead of floating over the app. */
+.pill-page .pill-menu {
+  position: absolute;
+  min-width: 0;
+  box-sizing: border-box;
+  /* The menu's top light with the bead's drop, which fits the 8 px the window keeps around the menu. */
+  box-shadow: var(--ui-specular), var(--pill-drop);
+  -webkit-app-region: no-drag;
+}
+
+.pill-page .pill-menu-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  box-sizing: border-box;
+  height: 26px;
+  padding-top: 0;
+  padding-bottom: 0;
+}

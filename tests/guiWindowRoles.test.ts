@@ -61,6 +61,7 @@ let pill: ReturnType<typeof testWindow>
 let sequence: number
 let displayHandler: Parameters<Session['setDisplayMediaRequestHandler']>[0]
 const openMousse = vi.fn(async (): Promise<BrowserWindow> => main as unknown as BrowserWindow)
+const resizePill = vi.fn(() => ({ width: 236, height: 141, beadX: 180, beadY: 0, menuSide: 'below' }))
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -87,7 +88,7 @@ beforeEach(() => {
     presentation: new PresentationState(),
     browserView: { init() {} },
     warmStart: { observe },
-    pill: { getWindow: () => ({ window: pillWindow }), openMousse },
+    pill: { getWindow: () => ({ window: pillWindow, resize: resizePill }), openMousse },
     systemAudio: {
       session: { setDisplayMediaRequestHandler: (handler: typeof displayHandler) => { displayHandler = handler } },
       isPillFrame: (frame: WebFrameMain) => frame === pill.webContents.mainFrame,
@@ -173,6 +174,12 @@ it('uses the main window for caption controls, even when called from the pill', 
   await invoke('window:minimize', pill)
   expect(main.minimize).toHaveBeenCalledOnce()
   expect(pill.minimize).not.toHaveBeenCalled()
+})
+
+it('resizes the pill for a menu and returns the menu side', async () => {
+  const size = { layout: 'menu', width: 236, height: 141, beadSize: 56 }
+  await expect(invoke('pill:resize', pill, size)).resolves.toMatchObject({ menuSide: 'below' })
+  expect(resizePill).toHaveBeenCalledWith(size)
 })
 
 it.each(['pill first', 'main first'])('only the main window announces a completion and receives focus (%s)', (order) => {
