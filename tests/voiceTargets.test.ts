@@ -117,3 +117,35 @@ it('uses the bot’s normal chat send and matches its home-thread stream to the 
   expect(replies.events[1]).toMatchObject({ botId: 'bot', rowId: 'home-reply' })
   replies.stop()
 })
+
+it('ends with the bot’s error when the service saves a message but refuses to start a turn', async () => {
+  const idle = summary('bot', { work: [] })
+  const service = fakeBots({ bots: [idle] })
+  setBotsClient(service.client)
+  const refusal = (seq: number, id: string, text: string, activationId?: string) =>
+    message(seq, { id, activationId, author: 'bot', kind: 'error', text: '', error: { text } })
+  const previous = refusal(1, 'old-refusal', 'Old error')
+  const cache = { messages: [previous], hasMore: false, loadingOlder: false }
+  useBotsStore.setState({ profileId: 'profile', bots: [idle], chats: { bot: cache } })
+  const target = createBotVoiceTarget('bot')
+  const reply = vi.fn()
+  const ended = vi.fn()
+  const stopReplies = target.onReply(reply)
+  const stopEnds = target.onTurnEnd(ended)
+  await target.send('May I start?')
+
+  const [saved] = service.chats.bot
+  const rejected = refusal(saved.seq + 1, 'refusal', 'Permission was refused')
+  const messages = [previous, saved, rejected]
+  useBotsStore.setState({ chats: { bot: { ...cache, messages } } })
+  expect(ended).toHaveBeenNthCalledWith(1, 'refusal', 'Permission was refused')
+  useBotsStore.setState({ bots: [{ ...idle, chat: { activationId: 'run' } }] })
+  const failed = refusal(saved.seq + 2, 'failed', 'The run failed', 'run')
+  useBotsStore.setState({ chats: { bot: { ...cache, messages: [...messages, failed] } } })
+  useBotsStore.setState({ bots: [idle] })
+  expect(ended).toHaveBeenNthCalledWith(2, 'run', 'The run failed')
+  expect(ended).toHaveBeenCalledTimes(2)
+  expect(reply).not.toHaveBeenCalled()
+  stopReplies()
+  stopEnds()
+})

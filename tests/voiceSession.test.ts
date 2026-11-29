@@ -58,7 +58,7 @@ class VadWorker extends EventTarget {
 
 function fakeTarget() {
   const replies = new Set<(value: VoiceReply) => void>()
-  const ends = new Set<(turnId: string) => void>()
+  const ends = new Set<(turnId: string, error?: string) => void>()
   const target: VoiceTarget = {
     send: vi.fn(async () => {}),
     onReply: (listener) => { replies.add(listener); return () => { replies.delete(listener) } },
@@ -69,7 +69,7 @@ function fakeTarget() {
     reply: (text: string, turnId = 'reply') => {
       for (const listener of replies) listener({ turnId, rowId: turnId, text, threadId: 'thread' })
     },
-    end: (turnId = 'reply') => { for (const listener of ends) listener(turnId) },
+    end: (turnId = 'reply', error?: string) => { for (const listener of ends) listener(turnId, error) },
     subscriptions: () => replies.size + ends.size
   }
 }
@@ -238,6 +238,16 @@ it('sends nothing on silence and keeps listening after a refused send', async ()
   frames(6, 0.9)
   frames(25, 0)
   await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledTimes(2))
+})
+
+it('reports a refusal posted after admission and returns to listening', async () => {
+  const session = await start()
+  frames(6, 0.9)
+  frames(25, 0)
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledOnce())
+  expect(session.snapshot.state).toBe('thinking')
+  chat.end('refusal', 'Permission was refused')
+  expect(session.snapshot).toMatchObject({ state: 'listening', error: 'Permission was refused' })
 })
 
 it('reports a speaker failure and can speak the next reply', async () => {

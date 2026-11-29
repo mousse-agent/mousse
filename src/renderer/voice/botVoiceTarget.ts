@@ -42,9 +42,14 @@ export function createBotVoiceTarget(botId: string): VoiceTarget {
         liveRows.set(liveTurnId, { rowId: live.messageId, afterSeq: live.afterSeq })
       }
       const rows: VoiceReply[] = []
+      const failures: Array<{ rowId: string; turnId: string; error: string }> = []
       for (const message of state.chats[botId]?.messages ?? []) {
-        if (message.author !== 'bot' || message.kind !== 'text' || message.systemLine) continue
+        if (message.author !== 'bot' || message.systemLine) continue
         const turnId = message.activationId ?? message.id
+        if (message.kind === 'error') {
+          failures.push({ rowId: message.id, turnId, error: message.error?.text || message.text || 'The bot could not answer' })
+        }
+        if (message.kind !== 'text') continue
         const streamed = liveRows.get(turnId)
         if (streamed && message.seq > streamed.afterSeq && !replyRows.has(message.id)) {
           replyRows.set(message.id, streamed.rowId)
@@ -56,7 +61,7 @@ export function createBotVoiceTarget(botId: string): VoiceTarget {
       if (live && liveTurnId && !rows.some((row) => row.rowId === live.messageId)) {
         rows.push({ botId, turnId: liveTurnId, rowId: live.messageId, text: live.text })
       }
-      return { activeTurnId, rows }
+      return { activeTurnId, rows, failures }
     }
   })
 }

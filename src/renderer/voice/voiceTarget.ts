@@ -13,6 +13,6 @@ export interface VoiceTarget {
   /** Resolves on admission, including queueing or steering. Rejects if the message was refused. */
   send(text: string): Promise<void>
   onReply(listener: (reply: VoiceReply) => void): () => void
-  /** Called after the last text update. Also fires when a turn ends with no reply text. */
-  onTurnEnd(listener: (turnId: string) => void): () => void
+  /** Called after the last text update, or with an error if a turn failed or could not start. */
+  onTurnEnd(listener: (turnId: string, error?: string) => void): () => void
 }

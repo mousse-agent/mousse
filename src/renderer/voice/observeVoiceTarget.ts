@@ -3,6 +3,7 @@ import type { VoiceReply, VoiceTarget } from './voiceTarget'
 interface ReplySnapshot {
   activeTurnId: string | null
   settledTurnId?: string | null
+  failures?: readonly { rowId: string; turnId: string; error: string }[]
   rows: readonly VoiceReply[]
 }
 
@@ -14,26 +15,32 @@ interface ReplySource {
 /** Follows one conversation while voice chat is open, ignoring the transcript already on screen. */
 export function observeVoiceTarget(send: VoiceTarget['send'], { read, subscribe }: ReplySource): VoiceTarget {
   const replyListeners = new Set<(reply: VoiceReply) => void>()
-  const endListeners = new Set<(turnId: string) => void>()
+  const endListeners = new Set<(turnId: string, error?: string) => void>()
   let unsubscribe: (() => void) | undefined
 
   const start = (): void => {
     if (unsubscribe) return
     const initial = read()
     const history = new Set(initial.rows.map(({ rowId }) => rowId))
+    const reportedFailures = new Set(initial.failures?.map(({ rowId }) => rowId))
     const completed = new Set<string>()
     if (initial.settledTurnId) completed.add(initial.settledTurnId)
     const visible = new Map<string, string>()
     let active = initial.activeTurnId
     unsubscribe = subscribe(() => {
       const next = read()
-      const ended = new Set<string>()
-      if (active && active !== next.activeTurnId) ended.add(active)
-      if (next.settledTurnId && !completed.has(next.settledTurnId)) ended.add(next.settledTurnId)
+      const ended = new Map<string, string | undefined>()
+      if (active && active !== next.activeTurnId && !completed.has(active)) ended.set(active, undefined)
+      if (next.settledTurnId && !completed.has(next.settledTurnId)) ended.set(next.settledTurnId, undefined)
       // Drain the previous turn's final rows before speaking the next turn.
       const fresh = next.rows.filter((row) => !history.has(row.rowId) && !completed.has(row.turnId))
       for (const row of fresh) {
-        if (row.turnId !== next.activeTurnId) ended.add(row.turnId)
+        if (row.turnId !== next.activeTurnId) ended.set(row.turnId, undefined)
+      }
+      for (const { rowId, turnId, error } of next.failures ?? []) {
+        if (reportedFailures.has(rowId)) continue
+        reportedFailures.add(rowId)
+        ended.set(turnId, error)
       }
       const emit = (row: VoiceReply): void => {
         if (visible.get(row.rowId) === row.text) return
@@ -41,20 +48,20 @@ export function observeVoiceTarget(send: VoiceTarget['send'], { read, subscribe 
         for (const listener of replyListeners) listener(row)
       }
       active = next.activeTurnId
-      for (const turnId of ended) {
+      for (const [turnId, error] of ended) {
         for (const row of fresh) {
           if (row.turnId !== turnId) continue
           emit(row)
           visible.delete(row.rowId)
         }
         completed.add(turnId)
-        for (const listener of endListeners) listener(turnId)
+        for (const listener of endListeners) listener(turnId, error)
       }
-      for (const row of fresh) if (row.turnId === active) emit(row)
+      for (const row of fresh) if (row.turnId === active && !ended.has(row.turnId)) emit(row)
     })
   }
 
-  const listen = <T>(listeners: Set<(value: T) => void>, listener: (value: T) => void): (() => void) => {
+  const listen = <T>(listeners: Set<T>, listener: T): (() => void) => {
     listeners.add(listener)
     start()
     return () => {

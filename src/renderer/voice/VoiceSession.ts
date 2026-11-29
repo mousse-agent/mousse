@@ -146,7 +146,7 @@ export class VoiceSession {
       this.input = input
       this.syncInput()
       this.unsubscribers.push(this.target.onReply((reply) => this.receiveReply(reply)))
-      this.unsubscribers.push(this.target.onTurnEnd((turnId) => this.finishReply(turnId)))
+      this.unsubscribers.push(this.target.onTurnEnd((turnId, error) => this.finishReply(turnId, error)))
       this.publish()
       return !signal.aborted
     } catch (error) {
@@ -317,9 +317,10 @@ export class VoiceSession {
     reply.speaker.append(delta)
   }
 
-  private finishReply(turnId: string): void {
+  private finishReply(turnId: string, error?: string): void {
     if (this.lifetime.signal.aborted) return
     this.awaitingReply = false
+    if (error) this.error = error
     if (this.reply?.turnId === turnId) {
       this.reply.speaker?.finish()
       this.reply = undefined
