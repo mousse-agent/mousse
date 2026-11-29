@@ -1745,6 +1745,8 @@ export interface Thread {
   startedByBot?: { botId: string; name: string; node?: string }
   /** The bot's name when this No project thread was created. */
   answeredAs?: ThreadAnsweredAsInput & { name: string }
+  /** Local record of the first provider turn, independent of the bot's journal retention. */
+  answeredAsJournaled?: true
   /**
    * Set on a thread kept out of the owner's sidebar: an agent started it (`thread_create`, here or from another computer)
    * and did not start it as independent, or a personal bot started it hidden or hid it later (a short background job).

@@ -170,6 +170,10 @@ export function withHiddenBots<T>(value: T, hidden: ((botId: string) => boolean)
       copy ??= { ...record }
       delete copy.answeredAs
     }
+    if (Object.hasOwn(record, 'answeredAsJournaled')) {
+      copy ??= { ...record }
+      delete copy.answeredAsJournaled
+    }
     for (const [key, entry] of Object.entries(record)) {
       if (SKIPPED.has(key) || key === 'startedByBot' || key === 'answeredAs') continue
       const next = walk(entry, depth + 1)
