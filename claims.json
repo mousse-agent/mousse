@@ -102,6 +102,24 @@
       "expiresAt": "2026-11-29T06:08:27.353Z"
     },
     {
+      "task": "issue-565-turn-detector",
+      "session": "Aeonix-fc1ea4",
+      "machine": "Aeonix",
+      "branch": "issue-565-turn-detector",
+      "paths": [
+        "src/renderer/voice/turnDetector.ts",
+        "src/renderer/voice/vad.ts",
+        "src/renderer/voice/vadWorker.ts",
+        "src/renderer/voice/models",
+        "src/renderer/dictation/liveTranscription.ts",
+        "tests/dictationLiveTranscription.test.ts",
+        "tests/voiceTurnDetector.test.ts",
+        "docs/plans/pill.md"
+      ],
+      "claimedAt": "2026-11-29T20:35:46.358Z",
+      "expiresAt": "2026-11-29T22:35:46.358Z"
+    },
+    {
       "task": "mac-self-update",
       "session": "Animatrix-72cfe2",
       "machine": "Animatrix",
