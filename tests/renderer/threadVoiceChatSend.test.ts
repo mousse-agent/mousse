@@ -144,6 +144,19 @@ describe('a spoken turn in a thread', () => {
     expect(sent).toEqual(['what changed today', 'and who changed it'])
   })
 
+  it('leaves text that reached the draft during voice chat in the draft', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    orchestrator.sendToThread = vi.fn(async () => ({ message: '', actions: [] }))
+    const target = await startVoiceChat()
+    // An applet's "add to conversation" writes into the thread's draft while voice chat runs.
+    await act(async () => { useAppStore.getState().setComposerDraft('thread-a', 'Chart: weekly signups') })
+    await act(async () => { await target.send('summarize this week') })
+    await settle()
+    const [, request] = (orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls[0] as [string, { content: string }]
+    expect(request.content).toBe('summarize this week')
+    expect(useAppStore.getState().composerDrafts['thread-a']).toBe('Chart: weekly signups')
+  })
+
   it('rejects when the message is refused, and the words do not come back into the composer', async () => {
     orchestrator.sendToThread = vi.fn(async () => { throw new Error('The thread was deleted') })
     const target = await startVoiceChat()
