@@ -34,27 +34,6 @@
       "expiresAt": "2026-11-28T12:39:50.830Z"
     },
     {
-      "task": "instant-new-thread-composer",
-      "session": "agibook-6b1b31",
-      "machine": "agibook",
-      "branch": "instant-new-thread-composer",
-      "paths": [
-        "src/renderer/commands/paletteActions.ts",
-        "src/renderer/commands/useAppCommands.ts",
-        "src/renderer/components/OrchestratorChat.tsx",
-        "src/renderer/components/TitleBar.tsx",
-        "src/renderer/lib/createComposerThread.ts",
-        "src/renderer/lib/pendingThreadRows.ts",
-        "src/renderer/lib/threadActions.ts",
-        "src/renderer/stores/appStore.ts",
-        "tests/createComposerThread.test.ts",
-        "tests/renderer/composerSteerSend.test.ts",
-        "tests/renderer/threadSetup.test.ts"
-      ],
-      "claimedAt": "2026-11-28T21:21:48.958Z",
-      "expiresAt": "2026-11-28T23:38:48.901Z"
-    },
-    {
       "task": "issue-2030-remote-bot-browser",
       "session": "Avarnics-Mac-mini.local-7ee761",
       "machine": "Avarnics-Mac-mini.local",
