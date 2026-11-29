@@ -221,6 +221,22 @@ describe('the voice bar', () => {
     expect(names()).toContain('Voice chat')
   })
 
+  it('keeps running when Esc closes a dialog or menu', async () => {
+    render()
+    await startVoiceChat()
+    for (const role of ['dialog', 'menu']) {
+      const owner = document.createElement('div')
+      owner.setAttribute('role', role)
+      const inside = document.createElement('button')
+      owner.append(inside)
+      document.body.append(owner)
+      press('Escape', inside)
+      owner.remove()
+    }
+    expect(session().end).not.toHaveBeenCalled()
+    expect(names()).toContain('End voice chat')
+  })
+
   it('says why the microphone could not be used in the composer notice, and leaves the composer as it was', async () => {
     render()
     click('Voice chat')
