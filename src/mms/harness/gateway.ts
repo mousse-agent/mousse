@@ -87,6 +87,7 @@ import type { BotAuthority } from '../../shared/bots/personal/authority'
 import type { BotRuntimeHold } from '../../shared/bots/personal/subagentHold'
 import { HarnessScopeStore, instanceEnabled } from './scope'
 import { sharedShellPath, type ShellPathResult } from './shellPath'
+import { packageFolder, releaseInstallFolder } from './installHolders'
 import { runOwnerUpdate } from './ownerUpdate'
 import { compatibilityOf, fingerprintOf, knownProblemMessage, PROBE_TIMEOUTS, probeInstance, sameBinary, updateAffordance, type ProbeResult } from './status'
 import { interruptWithDeadline } from './supervise'
@@ -4385,9 +4386,12 @@ export class Harness implements HarnessGateway {
 
   /**
    * Updates a CLI Mousse did not install with its owner's command. Every entry running the same
-   * executable finishes its running chats first, and on Windows closes the processes holding it
-   * (a running program cannot be replaced there). Afterwards the CLI is checked again: an update
-   * that left the version as it was failed, whatever the command said (it updated another copy).
+   * executable finishes its running chats first and starts no new process until the command ends.
+   * On Windows (a running program cannot be replaced there) each closes the processes holding the
+   * executable, and anything else still running from the package's folder is closed when Mousse
+   * started or orphaned it; otherwise the update stops before it starts and names what to close.
+   * Afterwards the CLI is checked again: an update that left the version as it was failed, whatever
+   * the command said (it updated another copy).
    */
   private async runOwnerUpdate(record: InstanceRecord, command: string, signal: AbortSignal, onProgress: (message: string) => void): Promise<void> {
     const binary = this.probes.get(record.instanceId)?.lastGood?.binary
@@ -4399,16 +4403,22 @@ export class Harness implements HarnessGateway {
         await new Promise((resolve) => setTimeout(resolve, OWNER_UPDATE_WAIT_POLL_MS).unref?.())
       }
     }
-    if (process.platform === 'win32') await Promise.all(sharing.map((other) => other.runtime.releaseExecutable?.()))
-    if (signal.aborted) throw new Error('Update cancelled.')
-    const updateEnv = binary?.path && binary.owner ? record.driver.updateEnv?.(binary.owner, binary.path) : undefined
-    // The file can be missing for a moment while the command swaps it: no entry on it looks it up or
-    // checks it meanwhile, so none falls back to another copy or shows it gone.
+    // Held from here, with no wait in between: a chat that starts now waits for the update to end
+    // instead of starting the CLI again. The file can be missing for a moment while the command
+    // swaps it: no entry on it looks it up or checks it meanwhile, so none falls back to another
+    // copy or shows it gone.
     const replacing = binary?.path ? pathKey(binary.path) : undefined
     if (replacing) this.replacing.add(replacing)
     for (const other of sharing) other.runtime.holdExecutable?.(true)
     try {
-      await runOwnerUpdate({ command, binary, env: record.env, ...(updateEnv ? { updateEnv } : {}), signal, onProgress })
+      if (process.platform === 'win32') {
+        await Promise.all(sharing.map((other) => other.runtime.releaseExecutable?.()))
+        const folder = packageFolder(binary?.owner, binary?.path)
+        if (folder && binary?.path) await releaseInstallFolder(folder, basename(binary.path), record.driver.label)
+      }
+      if (signal.aborted) throw new Error('Update cancelled.')
+      const updateEnv = binary?.path && binary.owner ? record.driver.updateEnv?.(binary.owner, binary.path) : undefined
+      await runOwnerUpdate({ command, binary, env: record.env, ...(updateEnv ? { updateEnv } : {}), signal, onProgress, label: record.driver.label })
     } finally {
       if (replacing) this.replacing.delete(replacing)
       for (const other of sharing) other.runtime.holdExecutable?.(false)

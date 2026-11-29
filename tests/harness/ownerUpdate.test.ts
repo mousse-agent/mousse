@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { InstanceEnv } from '../../src/mms/harness/env'
-import { ownerUpdateLaunch, wingetHasNoUpgrade, withUpdateEnv } from '../../src/mms/harness/ownerUpdate'
+import { ownerUpdateLaunch, runOwnerUpdate, wingetHasNoUpgrade, withUpdateEnv } from '../../src/mms/harness/ownerUpdate'
 
 const noPath = { env: { PATH: '' }, searchPath: [] }
 const dirs: string[] = []
@@ -63,5 +63,24 @@ describe('owner update command', () => {
     expect(wingetHasNoUpgrade(winget, 0, 'No available upgrade found.\nNo newer package versions are available from the configured sources.')).toBe(true)
     expect(wingetHasNoUpgrade(winget, 1, 'Installer failed with exit code: 1603')).toBe(false)
     expect(wingetHasNoUpgrade('npm install -g @openai/codex@latest', 0x8a15002b, '')).toBe(false)
+  })
+
+  it('names the file a running program keeps WinGet from replacing, instead of the end of its output', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'owner-update-'))
+    dirs.push(dir)
+    // WinGet's output when a Codex file is still open (issue #2264), then its failing exit.
+    const output = [
+      'Found Codex [OpenAI.Codex] Version 0.172.0',
+      'Successfully verified installer hash',
+      'Starting package install...',
+      'An unexpected error occurred while executing the command:',
+      'remove: Access is denied.: "C:\\Users\\me\\AppData\\Local\\Microsoft\\WinGet\\Packages\\OpenAI.Codex_Microsoft.Winget.Source_8wekyb3d8bbwe\\codex-code-mode-host.exe"',
+      'Installer failed with exit code: 0x8a150003'
+    ].join('\n')
+    const script = join(dir, 'winget.js')
+    writeFileSync(script, `process.stdout.write(${JSON.stringify(output)}); process.exit(1)`)
+    const env: InstanceEnv = { env: { ...process.env } as Record<string, string>, searchPath: [] }
+    const update = runOwnerUpdate({ command: `node ${script}`, binary: { path: process.execPath, version: '0.171.0' }, env, signal: new AbortController().signal, onProgress: () => {}, label: 'Codex' })
+    await expect(update).rejects.toThrow("Close Codex first: codex-code-mode-host.exe is still running and can't be replaced.")
   })
 })

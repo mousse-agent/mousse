@@ -1374,6 +1374,8 @@ export class CodexProviderService {
   private launchGeneration = 0
   private authGeneration = 0
   private draining?: Promise<void>
+  /** Set while the CLI's owner replaces its executable (`holdExecutable`): no process starts until it resolves. */
+  private held?: { done: Promise<void>; release: () => void }
   private probeResult?: { at: number; result: AccountProbe }
   private probing?: Promise<void>
   private modelDiscoveryStarted = false
@@ -2723,6 +2725,24 @@ export class CodexProviderService {
     await this.stopProcesses([...this.processes])
   }
 
+  /**
+   * The CLI's owner is replacing its executable (`held`), or has finished. Meanwhile no app-server
+   * starts: a turn or request that needs one waits, then starts on the new executable. A process
+   * started now would hold the files the update replaces (issue #2264).
+   */
+  holdExecutable(held: boolean): void {
+    if (held) {
+      if (this.held) return
+      let release!: () => void
+      const done = new Promise<void>((resolve) => { release = resolve })
+      this.held = { done, release }
+      return
+    }
+    const current = this.held
+    this.held = undefined
+    current?.release()
+  }
+
   /** Resolves once every process this service started has exited (a stopped service's last ones included). */
   async processesExited(): Promise<void> {
     await Promise.all([...this.processes].map((entry) => entry.exited))
@@ -2790,6 +2810,7 @@ export class CodexProviderService {
   private connection(): Promise<CodexConnection> {
     if (this.stopped) return Promise.reject(new Error('Codex provider is stopped'))
     if (this.draining) return this.draining.then(() => this.connection())
+    if (this.held) return this.held.done.then(() => this.connection())
     if (this.app && !this.app.conn.signal.aborted) {
       try {
         this.assertTerminalCredentials(this.app.conn)
