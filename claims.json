@@ -160,6 +160,21 @@
       "expiresAt": "2026-11-29T13:19:05.408Z"
     },
     {
+      "task": "remote-thread-queued-pictures",
+      "session": "Animatrix-4dd720",
+      "machine": "Animatrix",
+      "branch": "remote-thread-queued-pictures",
+      "paths": [
+        "src/renderer/lib/messageImages.ts",
+        "src/renderer/chat/components/agent-elements/turn-actions.ts",
+        "src/renderer/hooks/useThreadQueue.ts",
+        "src/renderer/components/OrchestratorChat.tsx",
+        "src/renderer/lib/queuedDraftRecovery.ts"
+      ],
+      "claimedAt": "2026-11-29T11:36:04.615Z",
+      "expiresAt": "2026-11-29T13:36:04.615Z"
+    },
+    {
       "task": "remote-thread-reply-images",
       "session": "Animatrix-c28574",
       "machine": "Animatrix",
@@ -174,19 +189,6 @@
       ],
       "claimedAt": "2026-11-29T10:22:30.399Z",
       "expiresAt": "2026-11-29T12:22:30.399Z"
-    },
-    {
-      "task": "snapshot-seeded-index",
-      "session": "Animatrix-9618d4",
-      "machine": "Animatrix",
-      "branch": "snapshot-seeded-index",
-      "paths": [
-        "src/mms/actions/snapshots.ts",
-        "src/mms/actions/steps.ts",
-        "tests/snapshotSeededIndex.test.ts"
-      ],
-      "claimedAt": "2026-11-28T09:29:46.493Z",
-      "expiresAt": "2026-11-28T11:29:46.493Z"
     },
     {
       "task": "svg-phone-uploads",
