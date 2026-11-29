@@ -119,7 +119,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     // A terminal's stream is held to the terminal switch where it opens and on every record.
     'stream.open': 'view',
     'stream.close': 'view',
-    stage: 'work'
+    stage: 'work',
+    'stage.part': 'work'
   }),
 
   // ---------------------------------------------------------------- routed: reads
@@ -136,6 +137,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'orchestrator.contextUsage': 'view',
     'orchestrator.pendingQuestions': 'view',
     'orchestrator.sendAccepted': 'view',
+    // An agent's read of what became of its own message held here; it changes nothing.
+    'orchestrator.heldSend': 'view',
     'queue.list': 'view',
     'runs.list': 'view',
     'runs.get': 'view',
