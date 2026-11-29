@@ -60,6 +60,29 @@ it('voices completed prose sentences before a single-line reply finishes', async
   await speaker.done
 })
 
+it.each([
+  ['image', '![Decorative preview. ', 'More detail](preview.png) The build passed. ', ['The build passed.']],
+  ['link', '[The guide. ', 'More detail](guide.md) is here. ', ['The guide.', 'More detail is here.']],
+  ['code span', 'Run `check. ', 'Next` to continue. ', ['Run check.', 'Next to continue.']]
+] as const)('voices prose once after an inline %s completes across deltas', async (_kind, first, rest, expected) => {
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  speaker.append(first)
+  await flush()
+  expect(voiced()).toEqual([])
+
+  speaker.append(rest)
+  await flush()
+  expect(voiced()).toEqual(expected)
+
+  speaker.finish()
+  for (let index = 0; index < expected.length; index++) {
+    played[index].onended?.()
+    await flush()
+  }
+  await speaker.done
+  expect(voiced()).toEqual(expected)
+})
+
 it('preserves the text block after a tool row next to a closing code fence', async () => {
   const speaker = startStreamingSpeaker('reply', 'thread')!
   speaker.append('Before.\n\n~~~sh\necho ok\n~~~')
