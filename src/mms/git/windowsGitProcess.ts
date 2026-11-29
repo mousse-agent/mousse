@@ -3,8 +3,9 @@ import type { ChildProcess } from 'node:child_process'
 /**
  * Shared by the daemon and its plain Node Git helpers. Keep all runtime dependencies inside this function so
  * the helper can use the same adapter. Node's Windows spawn job allows descendants to break away silently.
+ * `shareConsole` is for the helper alone: Git started there runs on the helper's console (see `consoleShared`).
  */
-export function windowsGitRuntime(load: NodeJS.Require, koffiPath: string) {
+export function windowsGitRuntime(load: NodeJS.Require, koffiPath: string, shareConsole = false) {
   const ffi = load(koffiPath) as typeof import('koffi')
   const { ChildProcess } = load('node:child_process') as typeof import('node:child_process')
   const { Socket } = load('node:net') as typeof import('node:net')
@@ -40,6 +41,12 @@ export function windowsGitRuntime(load: NodeJS.Require, koffiPath: string) {
   const close = kernel.func('int32_t __stdcall CloseHandle(void *)')
   const searchWorkingDirectory = kernel.func('int32_t __stdcall NeedCurrentDirectoryForExePathW(str16)')
   const setHandle = kernel.func('int32_t __stdcall SetHandleInformation(void *, uint32_t, uint32_t)')
+  const consoleProcesses = kernel.func('uint32_t __stdcall GetConsoleProcessList(_Out_ uint32_t *, uint32_t)')
+  const consoleWindow = kernel.func('void * __stdcall GetConsoleWindow()')
+  // Shared only by the helper (`gitSpawn.ts`), which Node starts with a console of its own and no window. Git started on
+  // it, and what Git starts, run on that console: Windows then starts no console process for each command, which was
+  // a third of a short Git command. Anywhere else, or should that console have a window, each Git gets its own.
+  const consoleShared = shareConsole && consoleProcesses([0], 1) > 0 && !consoleWindow()
   const module = kernel.func('void * __stdcall GetModuleHandleW(str16)')(null)
   const address = kernel.func('void * __stdcall GetProcAddress(void *, str)')
   // Use the host's libuv so descriptors belong to the same Windows CRT as Node's streams.
@@ -182,10 +189,11 @@ export function windowsGitRuntime(load: NodeJS.Require, koffiPath: string) {
           !updateAttribute(attributes, 0, 0x2000d, jobs, jobs.length, null, null)) throw failure('UpdateProcThreadAttribute')
       // EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED, plus CREATE_NEW_PROCESS_GROUP when
       // detached. Hidden unless `windowsHide: false` asks otherwise: CREATE_NO_WINDOW gives Git a console without a
-      // window, which hooks and filters it starts share. Never DETACHED_PROCESS: without a console of its own, each
-      // console program Git starts would open a new, visible one.
+      // window, which hooks and filters it starts share; on the helper, its own such console is shared instead
+      // (`consoleShared`). Never DETACHED_PROCESS: without a console, each console program Git starts would open a new,
+      // visible one.
       const hide = options.windowsHide !== false
-      const flags = 0x80404 | (options.detached ? 0x200 : 0) | (hide ? 0x08000000 : 0)
+      const flags = 0x80404 | (options.detached ? 0x200 : 0) | (hide && !consoleShared ? 0x08000000 : 0)
       const command = Buffer.from([file, ...args].map(quote).join(' ') + '\0', 'utf16le')
       const environmentBlock = Buffer.from(block, 'utf16le')
       beforeStart?.()

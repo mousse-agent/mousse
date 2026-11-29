@@ -544,6 +544,33 @@ describe.skipIf(process.platform !== 'win32')('Windows Git job ownership', () =>
     else expect(waited).toBe(0)
   })
 
+  // Windows started a console process for each Git command; on the helper, Git and what it starts share the helper's
+  // own console instead. No window may come of it either way.
+  it.each([['the helper', true], ['the calling thread', false]] as const)('Git started by %s runs on a console without a window', async (_where, shared) => {
+    if (!shared) process.env.MOUSSE_GIT_SPAWN_WORKER = '0'
+    const script = join(dir, 'console-' + String(shared) + '.cjs')
+    writeFileSync(script, [
+      `const kernel = require(${JSON.stringify(requireHere.resolve('koffi'))}).load('kernel32.dll')`,
+      'const list = Buffer.alloc(4 * 64)',
+      "const count = kernel.func('uint32_t __stdcall GetConsoleProcessList(void *, uint32_t)')(list, 64)",
+      "const window = kernel.func('void * __stdcall GetConsoleWindow()')()",
+      'process.stdout.write(JSON.stringify({ pids: Array.from({ length: Math.min(count, 64) }, (_, i) => list.readUInt32LE(4 * i)), window: window !== null }))'
+    ].join('\n'))
+    await stopGitSpawnWorkers()
+    const tracked = captureHelpers()
+    try {
+      const ran = await runGit(cwd, ['-c', 'alias.console=!node "' + script.replace(/\\/g, '/') + '"', 'console'])
+      expect(ran.ok, ran.output).toBe(true)
+      const seen = JSON.parse(ran.stdout) as { pids: number[]; window: boolean }
+      expect(seen.window).toBe(false)
+      expect(seen.pids.length).toBeGreaterThan(0)
+      expect(tracked.helpers.length > 0 && seen.pids.includes(tracked.helpers[0]!.pid!)).toBe(shared)
+      expect(seen.pids).not.toContain(process.pid)
+    } finally {
+      tracked.restore()
+    }
+  })
+
   it.each(['abort', 'timeout', 'runGit abort'] as const)('waits after the Git root exits on %s', async (mode) => {
     const index = join(dir, 'private-' + mode)
     const lock = index + '.lock'
