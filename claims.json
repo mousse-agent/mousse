@@ -63,6 +63,19 @@
       "expiresAt": "2026-11-29T19:52:27.401Z"
     },
     {
+      "task": "cli-lazy-command-loading",
+      "session": "Animatrix-c98ddf",
+      "machine": "Animatrix",
+      "branch": "cli-lazy-command-loading",
+      "paths": [
+        "src/cli/runCliMain.ts",
+        "src/cli/commands",
+        "scripts/build-cli.mjs"
+      ],
+      "claimedAt": "2026-11-29T23:32:06.692Z",
+      "expiresAt": "2026-11-30T01:32:06.692Z"
+    },
+    {
       "task": "codex-settings-editor",
       "session": "LAPTOP-HIEROJK7-d83269",
       "machine": "LAPTOP-HIEROJK7",
