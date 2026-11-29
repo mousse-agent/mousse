@@ -92,10 +92,15 @@ describe('the line above a thread answered as a bot', () => {
     expect(host.textContent).toBe('Meeting notes by Meeting notes')
   })
 
-  it("names another computer's bot as it was, never deleted, with nothing to open", () => {
+  it("names another computer's bot as this device lists it, which opens its chat; as it was, never deleted, when it is not listed", () => {
+    const openBot = vi.spyOn(useChatsStore.getState(), 'openBot').mockResolvedValue(undefined)
+    // That computer's bot b1, as this computer's Bots list names it (`bots.remote.list`), renamed since.
+    useBotsStore.setState({ bots: [mousse, { ...mousse, id: 'mac:b1', name: 'Mac Mousse', homeThreadId: 'mac:mousse-chat' }], loaded: true })
     open({ ...quickChat, id: 'mac:q1', node: 'mac' })
-    expect(host.textContent).toBe('Quick chat with Mousse')
-    act(() => useBotsStore.setState({ bots: [], loaded: true }))
+    expect(host.textContent).toBe('Quick chat with Mac Mousse')
+    act(() => host.querySelector('button')!.click())
+    expect(openBot).toHaveBeenCalledWith('mac:b1')
+    act(() => useBotsStore.setState({ bots: [mousse], loaded: true }))
     expect(host.textContent).toBe('Quick chat with Mousse')
     expect(host.querySelector('button')).toBeNull()
   })
