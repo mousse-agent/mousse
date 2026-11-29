@@ -109,6 +109,9 @@ export function PillToast({ toast, style, placed, onHeight, onHold }: {
     }
   }, [onHeight])
 
+  // A toast that goes while the pointer or focus is on it holds nothing any more.
+  useEffect(() => () => onHold(false), [onHold])
+
   useEffect(() => {
     if (!copied) return
     const timer = setTimeout(() => setCopied(false), COPIED_MS)

@@ -42,6 +42,10 @@ export function PillApp() {
   // The pointer or focus on the toast, or focus anywhere in the pill (the composer), keeps a reply on screen.
   const [toastHeld, setToastHeld] = useState(false)
   const [focusInside, setFocusInside] = useState(false)
+  // Closing gives focus back to the app behind; the field it was in is gone, which a blur does not always say.
+  useEffect(() => {
+    if (!quickChat) setFocusInside(false)
+  }, [quickChat])
   const toastShown = toast?.shown === 'shown' && (quickChat || menu === null)
   useToastTimer(toast, toastShown, toastHeld || focusInside, look.toastSeconds)
   const onToastHeight = useCallback((height: number) => usePillStore.getState().setPanel({ toastHeight: height }), [])
