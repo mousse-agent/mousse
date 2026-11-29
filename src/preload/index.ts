@@ -10,6 +10,7 @@ import { MAX_STAGED_FILE_BYTES, stagedFileTooLargeText } from '../shared/attache
 import { MAX_DRAG_BYTES, type FileDragAnswer, type FileDragRequest } from '../shared/fileDrag'
 import type { FontRole, LoadedGoogleFont } from '../shared/fontSettings'
 import type { NetStatus } from '../shared/net/local'
+import type { ComputerStatusChange } from '../shared/netEngine/computerStatus'
 import type { ThreadToastPayload } from '../shared/threadToast'
 import type { RemoteAskResult, RemoteOpenResult, RemoteRoute } from '../shared/remoteEditor'
 import type { CommandId, CommandRun } from '../shared/commands'
@@ -1649,6 +1650,12 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, change: { profileId?: string }) => cb(change)
       ipcRenderer.on('netEngine:changed', handler)
       return () => ipcRenderer.removeListener('netEngine:changed', handler)
+    },
+    /** One computer's status changed (`status` absent: its pairing went away). */
+    onComputerStatus: (cb: (change: ComputerStatusChange) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, change: ComputerStatusChange) => cb(change)
+      ipcRenderer.on('netEngine:computerStatus', handler)
+      return () => ipcRenderer.removeListener('netEngine:computerStatus', handler)
     },
     /** A `mousse://pair` link reached Mousse: take it with `takePairLink`. */
     onPairLink: (cb: () => void): (() => void) => {
