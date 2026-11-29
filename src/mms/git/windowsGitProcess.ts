@@ -218,6 +218,9 @@ export function windowsGitRuntime(load: NodeJS.Require, koffiPath: string) {
     return info
   }
 
+  /** How long after its output closed a process is looked for on each turn of the event loop (see `spawn`). */
+  const EXIT_TURNS_MS = 20
+
   function spawn(file: string, args: readonly string[], options: Options, name: string, beforeStart?: () => void): ChildProcess {
     const pipes: ReturnType<typeof pipe>[] = []
     let info: ReturnType<typeof launch> | undefined
@@ -237,12 +240,36 @@ export function windowsGitRuntime(load: NodeJS.Require, koffiPath: string) {
     let exited = false
     let referenced = true
     let timer: NodeJS.Timeout | undefined
+    let immediate: NodeJS.Immediate | undefined
+    /** When the last of Git's output pipes closed: from then on its exit is looked for on each turn of the event loop. */
+    let outputsClosed: number | undefined
     let signal: NodeJS.Signals | null = null
     const outputs = [stdout, stderr].filter((stream) => stream !== null && stream !== undefined)
     let pending = outputs.length
     const maybeClose = (): void => { if (exited && pending === 0) child.emit('close', child.exitCode, child.signalCode) }
-    for (const stream of outputs) stream.once('close', () => { pending -= 1; maybeClose() })
+    const lookNext = (): void => {
+      clearTimeout(timer)
+      if (immediate) clearImmediate(immediate)
+      immediate = undefined
+      // Git's pipes close as it exits, a moment before Windows marks its process as ended. The timer's 5 ms is about
+      // 16 ms on Windows, about a quarter of a short Git command, so after that moment each turn of the event loop looks. A
+      // process that closed its output and runs on is looked at on the timer again after `EXIT_TURNS_MS`.
+      if (outputsClosed !== undefined && Date.now() - outputsClosed < EXIT_TURNS_MS) {
+        immediate = setImmediate(readExit)
+        if (!referenced) immediate.unref()
+        return
+      }
+      timer = setTimeout(readExit, 5)
+      if (!referenced) timer.unref()
+    }
+    for (const stream of outputs) stream.once('close', () => {
+      pending -= 1
+      if (exited) maybeClose()
+      // On the next turn, after every other listener of this 'close', as when the timer found the exit.
+      else if (pending === 0) { outputsClosed = Date.now(); lookNext() }
+    })
     const readExit = (): void => {
+      immediate = undefined
       if (wait(processHandle, 0) === 0) {
         const code = [1]
         exitCode(processHandle, code)
@@ -255,11 +282,10 @@ export function windowsGitRuntime(load: NodeJS.Require, koffiPath: string) {
         maybeClose()
         return
       }
-      timer = setTimeout(readExit, 5)
-      if (!referenced) timer.unref()
+      lookNext()
     }
-    child.ref = () => { referenced = true; timer?.ref() }
-    child.unref = () => { referenced = false; timer?.unref() }
+    child.ref = () => { referenced = true; timer?.ref(); immediate?.ref() }
+    child.unref = () => { referenced = false; timer?.unref(); immediate?.unref() }
     child.kill = (requested = 'SIGTERM') => {
       if (exited || !terminateProcess(processHandle, 1)) return false
       signal = typeof requested === 'string' ? requested : 'SIGTERM'

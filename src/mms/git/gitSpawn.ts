@@ -182,6 +182,9 @@ async function reapPosixGroup(pgid: number | undefined): Promise<void> {
   }
 }
 
+/** How long a Windows Git job is looked at on each turn of the event loop before the timer (`WindowsGitJob.reap`). */
+const REAP_TURNS_MS = 20
+
 /** The daemon keeps the handle across helper loss. Reap only after this job cannot admit another root. */
 class WindowsGitJob {
   private readonly runtime = windowsRuntime()
@@ -203,12 +206,16 @@ class WindowsGitJob {
 
   private async reap(): Promise<void> {
     let terminated = false
+    const from = Date.now()
     for (;;) {
       try {
         if (this.runtime.active(this.job.owned) === 0) break
         if (!terminated) { this.runtime.terminate(this.job.owned); terminated = true }
       } catch { /* A failed query cannot let a mutation release the repository. Retry until the job is empty. */ }
-      await delay(10)
+      // When Git has exited, its job still holds one process for a millisecond or two. Each turn of the event loop
+      // looks for the job to empty for `REAP_TURNS_MS`, then the timer: its 10 ms is about 16 ms on Windows, a third
+      // of a short Git command.
+      await (Date.now() - from < REAP_TURNS_MS ? new Promise<void>((done) => setImmediate(done)) : delay(10))
     }
     this.closed = true
     this.runtime.close(this.job.owned)

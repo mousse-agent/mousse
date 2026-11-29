@@ -4,10 +4,10 @@
  * command started by the helper and started on the calling thread (`MOUSSE_GIT_SPAWN_WORKER=0`, as before) and
  * compares everything the caller sees.
  */
-import { AsyncLocalStorage } from 'node:async_hooks'
+import { AsyncLocalStorage, createHook } from 'node:async_hooks'
 import childProcess, { execFile, execFileSync, type ChildProcess } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { syncBuiltinESMExports } from 'node:module'
+import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -29,6 +29,7 @@ import { requestDaemonShutdown } from '../src/cli/daemonShutdown'
 import { crashChild } from './support/build'
 import { startDaemon, until, type Daemon } from './support/daemon'
 
+const requireHere = createRequire(import.meta.url)
 let dir: string
 let cwd: string
 beforeAll(() => {
@@ -501,6 +502,46 @@ describe.skipIf(process.platform !== 'win32')('Windows Git job ownership', () =>
     } finally {
       observe.mockRestore()
     }
+  })
+
+  // Windows runs a 5 or 10 ms timer after about 16 ms. Waiting on one to notice that Git ended, and again for its job to
+  // empty, was a third or more of each short Git command, so the wait is counted: timer callbacks that ran between
+  // Git's output closing and the caller's 'close'. Run on the calling thread, where those timers are.
+  it.each([
+    ['a short Git command', 'git', ['rev-parse', 'HEAD'], 0, 0],
+    // Closes its output (the Windows handle itself: Node's own close leaves it open), then runs on for 300 ms. It is
+    // looked at on the timer again, not on every turn of the event loop until it ends.
+    ['a process that closes its output and runs on', process.execPath, ['-e', [
+      `const kernel = require(${JSON.stringify(requireHere.resolve('koffi'))}).load('kernel32.dll')`,
+      "kernel.func('int32_t __stdcall CloseHandle(void *)')(kernel.func('void * __stdcall GetStdHandle(int32_t)')(-11))",
+      'setTimeout(() => process.exit(3), 300)'
+    ].join('; ')], 3, 1]
+  ] as const)('notices the end of %s', async (_name, file, args, code, minimumTimers) => {
+    process.env.MOUSSE_GIT_SPAWN_WORKER = '0'
+    const timers = new Set<number>()
+    let watching = false
+    let waited = 0
+    const hook = createHook({
+      init: (id, type) => { if (type === 'Timeout') timers.add(id) },
+      before: (id) => { if (watching && timers.has(id)) waited += 1 }
+    }).enable()
+    try {
+      for (let run = 0; run < (minimumTimers ? 1 : 5); run++) {
+        const child = spawnGit(file === 'git' ? gitFile() : file, args, { cwd, stdio: ['ignore', 'pipe', file === 'git' ? 'pipe' : 'ignore'], windowsHide: true })
+        const outputs = [child.stdout, child.stderr].filter((stream) => stream !== null)
+        let open = outputs.length
+        const closed = new Promise<number | null>((done) => child.once('close', (exit) => { watching = false; done(exit) }))
+        for (const stream of outputs) {
+          stream.resume()
+          stream.once('close', () => { if (--open === 0) watching = true })
+        }
+        expect(await closed).toBe(code)
+      }
+    } finally {
+      hook.disable()
+    }
+    if (minimumTimers) expect(waited).toBeGreaterThanOrEqual(minimumTimers)
+    else expect(waited).toBe(0)
   })
 
   it.each(['abort', 'timeout', 'runGit abort'] as const)('waits after the Git root exits on %s', async (mode) => {
