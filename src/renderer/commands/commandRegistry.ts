@@ -309,12 +309,12 @@ export function attachCommandBridge(bridge: CommandsBridge | undefined): () => v
   }
 }
 
-/** The binding of every command under the bound profile's overrides; null where unbound. */
+/** The binding of each in-app command under the bound profile's overrides; null where unavailable. */
 export function useCommandBindings(): Record<CommandId, string | null> {
   const overrides = useAppStore((state) => state.shortcuts)
   const platform = useAppStore((state) => state.appInfo?.platform) ?? ''
   return useMemo(
-    () => Object.fromEntries(COMMANDS.map((command) => [command.id, bindingFor(command.id, overrides, platform)])) as Record<CommandId, string | null>,
+    () => Object.fromEntries(COMMANDS.map(({ id, scope }) => [id, scope === 'global' ? null : bindingFor(id, overrides, platform)])) as Record<CommandId, string | null>,
     [overrides, platform]
   )
 }

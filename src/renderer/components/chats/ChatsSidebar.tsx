@@ -21,6 +21,7 @@ import { setBotChecklistHidden, useBotChecklistHidden } from '../bots/botCheckli
 import { botSetupBlock, botWallTitle } from '../bots/botSetup'
 import { ComputerBadgeView } from '../ComputerBadge'
 import { offlineLabel, useComputer } from '../../lib/computers'
+import { ThreadSpeechIndicator, useSpeakingBotId } from '../../readAloud/ThreadSpeechIndicator'
 import '../../styles/chats.css'
 import '../../styles/bots.css'
 
@@ -170,6 +171,8 @@ export function ChatsSidebar() {
   const marks = useBotsStore((s) => s.marks)
   const filter = useBotsStore((s) => s.filter)
   const botsProfile = useBotsStore((s) => s.profileId)
+  // The bot whose chat is being read aloud: its row has Pause and Stop, as a thread's row has.
+  const speakingBotId = useSpeakingBotId()
   // The marks and the saved filter are read when the list shows, never at app open.
   useEffect(() => { useBotsStore.getState().showList() }, [botsProfile])
   const [networkOpen, setNetworkOpen] = useState(false)
@@ -223,6 +226,7 @@ export function ChatsSidebar() {
               const own = marks[bot.id] ?? NO_MARKS
               return <BotHoverCard key={bot.id} bot={bot}>
                 <BotRow bot={bot} marks={own} active={chatsWorkspace && bot.id === activeBotId} happyUntil={happy[bot.id]} onOpen={() => void openBot(bot.id)} onMenu={openBotMenu(bot)} />
+                {speakingBotId === bot.id && <ThreadSpeechIndicator wave />}
                 <BotPinButton bot={bot} pinned={Boolean(own.pinnedAt)} />
               </BotHoverCard>
             })}</div>

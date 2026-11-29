@@ -143,9 +143,10 @@ describe('eligibleCommands', () => {
     expect(eligibleCommands(ctx({ mainAreaOpen: false }), (id) => id === 'surface.browser')).toEqual([])
   })
 
-  it('has a row for every non-fixed command that can be registered', () => {
-    const expected = COMMANDS.filter((command) => !command.fixed && command.id !== 'palette.open' && command.scope !== 'model-picker')
-    expect(allCommands).toHaveLength(expected.length)
+  it('offers eligible in-app commands even when desktop commands are also registered', () => {
+    const expected = COMMANDS.filter((command) => !command.fixed && command.id !== 'palette.open' &&
+      command.scope !== 'model-picker' && command.scope !== 'global')
+    expect(allCommands.map((item) => item.key).sort()).toEqual(expected.map((command) => `command:${command.id}`).sort())
   })
 })
 

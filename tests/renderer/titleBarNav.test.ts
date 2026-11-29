@@ -288,7 +288,7 @@ describe('the back and forward shortcuts', () => {
     expect(defaultBindingFor('thread.forward', 'darwin')).toBe('Cmd+]')
     expect(defaultBindingFor('thread.back', 'win32')).toBe('Alt+Left')
     expect(defaultBindingFor('thread.forward', 'linux')).toBe('Alt+Right')
-    expect(getCommand('thread.back')).toMatchObject({ title: 'Back', category: 'Go', scope: 'global' })
+    expect(getCommand('thread.back')).toMatchObject({ title: 'Back', category: 'Go', scope: 'app' })
     expect(getCommand('thread.back').fixed).toBeUndefined()
     expect(resolveCommand(key('[', { meta: true }), {}, context(), registered)).toBe('thread.back')
     expect(resolveCommand(key(']', { meta: true }), {}, context(), registered)).toBe('thread.forward')

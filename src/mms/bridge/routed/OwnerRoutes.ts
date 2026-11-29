@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { isLocalOnlyThread } from '../../../shared/threadLineage'
 import { threadFolderIsLocalOnly } from '../../data/localOnlyThreads'
 import { isAbsolute, win32 } from 'node:path'
-import { NetError, isBlobId, isId, type NodeId, type RpcArtifactRef } from '../../../shared/net'
+import { NetError, isBlobId, isId, type BlobId, type NodeId, type RpcArtifactRef } from '../../../shared/net'
 import type { NodeCapability } from '../../../shared/net'
 import {
   ROUTED_AGENT_BOT_KEY,
@@ -23,6 +23,8 @@ import {
   ROUTED_SNAPSHOT_MESSAGE_BYTES,
   ROUTED_STAGED_KEY,
   ROUTED_STAGED_MAX_PER_CALL,
+  ROUTED_STAGE_ITEM_BYTES,
+  ROUTED_STAGE_PART_BYTES,
   ROUTED_STREAM_KINDS,
   ROUTED_TRANSPORT_METHODS,
   isStageId,
@@ -173,6 +175,31 @@ function exactKeys(
     if (value[key] === undefined)
       throw new NetError('bad_request', `routed.${method} needs ${key}.`)
   return value
+}
+
+/** A part as base64: `ROUTED_STAGE_PART_BYTES` of bytes, rounded up to whole groups of four. */
+const STAGE_PART_B64 = Math.ceil(ROUTED_STAGE_PART_BYTES / 3) * 4
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
+
+/**
+ * One part of `routed.stage.part`: an offset and bytes, never more than one part's worth. The first part names the
+ * value's size and digest and no id; each later one names the id the first was given, and no size or digest.
+ */
+function validateStagePart(params: unknown): { offset: number; dataB64: string; size?: number; blob?: BlobId; stage?: string } {
+  const value = exactKeys('stage.part', ROUTED_TRANSPORT_METHODS['stage.part'].keys, params)
+  const { offset, dataB64, size, blob, stage } = value
+  const whole = (n: unknown, min: number, max: number): n is number => Number.isSafeInteger(n) && (n as number) >= min && (n as number) <= max
+  const ok = (test: boolean): void => {
+    if (!test) throw new NetError('bad_request')
+  }
+  ok(whole(offset, 0, ROUTED_STAGE_ITEM_BYTES))
+  ok(typeof dataB64 === 'string' && dataB64.length > 0 && dataB64.length <= STAGE_PART_B64 && dataB64.length % 4 === 0 && BASE64.test(dataB64))
+  if (stage === undefined) {
+    ok(offset === 0 && whole(size, 1, ROUTED_STAGE_ITEM_BYTES) && isBlobId(blob))
+    return { offset: offset as number, dataB64: dataB64 as string, size: size as number, blob: blob as BlobId }
+  }
+  ok(isStageId(stage) && size === undefined && blob === undefined)
+  return { offset: offset as number, dataB64: dataB64 as string, stage: stage as string }
 }
 
 /** A path given as a path of the caller's own disk, which a routed call never takes (only `projects.open` names one). */
@@ -490,6 +517,22 @@ export class OwnerRoutes {
               )
             )
           )
+      })
+    if (this.options.staging)
+      rpc.register({
+        ...common,
+        method: routedNetMethod('stage.part'),
+        capability: ROUTED_TRANSPORT_METHODS['stage.part'].capability,
+        mutating: true,
+        validate: validateStagePart,
+        handle: (params, context) => {
+          const part = params as ReturnType<typeof validateStagePart>
+          return track(
+            Promise.resolve().then(() =>
+              this.options.staging!.stagePart({ ...part, data: Buffer.from(part.dataB64, 'base64') }, context.caller.node)
+            )
+          )
+        }
       })
   }
 

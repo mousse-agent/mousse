@@ -6,6 +6,7 @@ import { MOUSSE_BUILTIN_TOOL_IDS } from '../../shared/integrations'
 import { canonicalToolName } from '../../shared/toolAliases'
 import { generateRandomUsername } from '../../shared/randomUsername'
 import { normalizeShortcuts } from '../../shared/commands'
+import { parsePillSettings } from '../../shared/pill'
 import type { MousseConfigStore } from '../config/MousseConfigStore'
 import { upgradeSelection } from '../../shared/modelSelection'
 import { TITLE_PROMPT_MAX } from '../../shared/threadTitleText'
@@ -113,8 +114,11 @@ function normalizeSettings(settings: MousseSettings): MousseSettings {
   const enabledSet = new Set([...storedTools, ...newlyAvailable])
   const enabledTools = MOUSSE_BUILTIN_TOOL_IDS.filter((id) => enabledSet.has(id))
   const skills = settings.integrations?.skills
+  const { pill: rawPill, ...otherSettings } = settings
+  const pill = parsePillSettings(rawPill, process.platform)
   return {
-    ...settings,
+    ...otherSettings,
+    ...(pill ? { pill } : {}),
     appearance: normalizeAppearance(settings.appearance),
     context: normalizeContextSettings(settings.context),
     // The daemon and the desktop run on one machine, so its platform resolves the defaults.

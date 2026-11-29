@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { NetError, newId, type NodeId, type RpcId } from '../../../shared/net'
 import {
   ROUTED_LARGE_READS,
@@ -7,6 +8,9 @@ import {
   ROUTED_RENAMED_METHODS,
   ROUTED_DROPPABLE_KEYS,
   ROUTED_STAGED_KEY,
+  ROUTED_STAGE_ITEM_BYTES,
+  ROUTED_STAGE_PART_BYTES,
+  isStageId,
   isRoutedPagedReply,
   isRoutedReply,
   routedKeysAt,
@@ -436,7 +440,12 @@ export class RoutedClient {
     }
   }
 
-  /** Moves a value too large for a request into a staged value the call names. */
+  /**
+   * Moves a value too large for a request into a staged value the call names. An owner that takes parts
+   * (`routed.stage.part`) gets the value a part at a time, each part a write sent like any other: a lost link waits for
+   * the link to come back and finds the part again by its request id. An older owner gets it whole, sent once more
+   * after a lost link. Either way a failure says what happened, not "offline" for every hiccup.
+   */
   private async stageLarge(
     node: NodeId,
     session: BridgeClient,
@@ -444,26 +453,90 @@ export class RoutedClient {
     method: string,
     row: RoutedRow,
     params: Record<string, unknown>,
-    signal?: AbortSignal
+    signal: AbortSignal
   ): Promise<Record<string, unknown>> {
     if (!row.stageable?.length) return params
     const big = row.stageable.filter(
       (key) => params[key] !== undefined && sizeOf(params[key]) > ROUTED_INLINE_MAX_BYTES
     )
     if (!big.length) return params
-    const versions = await this.versions(node, session)
-    if (!this.deps.stager || !routedKeysAt(row, versions?.[method] ?? 0).includes(ROUTED_STAGED_KEY))
+    const versions = await this.guard(node, session, computer, () => this.versions(node, session))
+    const inParts = versions?.['stage.part'] !== undefined
+    if ((!inParts && !this.deps.stager) || !routedKeysAt(row, versions?.[method] ?? 0).includes(ROUTED_STAGED_KEY))
       throw computerOutdated(computer, method, ROUTED_STAGED_KEY)
     const out = { ...params }
     const staged: Record<string, string> = {}
     for (const key of big) {
-      staged[key] = await this.guard(node, session, computer, () =>
-        this.deps.stager!.stage(session, params[key], signal ?? this.deps.signal)
-      )
+      staged[key] = inParts
+        ? await this.stageInParts(node, computer, params[key], signal)
+        : await this.stageWhole(node, computer, params[key], signal)
       delete out[key]
     }
     out[ROUTED_STAGED_KEY] = staged
     return out
+  }
+
+  /** One value, a part at a time (`routed.stage.part`); answers the id the owner gave it. */
+  private async stageInParts(node: NodeId, computer: ComputerRef, value: unknown, signal: AbortSignal): Promise<string> {
+    const bytes = Buffer.from(JSON.stringify(value))
+    if (bytes.length > ROUTED_STAGE_ITEM_BYTES)
+      throw new DomainRpcError('too_large', 'That is too large to send to another computer.', {
+        bytes: bytes.length,
+        max: ROUTED_STAGE_ITEM_BYTES
+      })
+    const blob = `blb_${createHash('sha256').update(bytes).digest('hex')}`
+    // Each part's request id comes from this value's: a part asked for again after a lost link is found, not run twice.
+    const upload = newId('rpc')
+    const wire: Wire = { net: routedNetMethod('stage.part'), durable: true, deadlineMs: DEFAULT_DEADLINE_MS, enveloped: true }
+    let stage: string | undefined
+    try {
+      for (let offset = 0; offset < bytes.length; ) {
+        const data = bytes.subarray(offset, offset + ROUTED_STAGE_PART_BYTES)
+        const part = {
+          offset,
+          dataB64: data.toString('base64'),
+          ...(stage === undefined ? { size: bytes.length, blob } : { stage })
+        }
+        const reply = await this.invoke(node, computer, 'stage.part', wire, part, { idem: `${upload}:${offset}`, signal })
+        if (!reply.ok) throw refusalError(reply.error)
+        const result = reply.result as { stage?: unknown; received?: unknown } | undefined
+        if (!isStageId(result?.stage) || result.received !== offset + data.length)
+          throw new DomainRpcError('bad_reply', 'The other computer sent an unreadable reply.')
+        stage = result.stage
+        offset += data.length
+      }
+    } catch (error) {
+      // A part is not something a person did: one that went unconfirmed means the computer went or did not answer.
+      if (error instanceof DomainRpcError && error.code === 'outcome_uncertain' && !this.deps.signal.aborted)
+        throw (error.details as { offline?: unknown } | undefined)?.offline
+          ? computerOffline(computer)
+          : signal.aborted && (signal.reason as { name?: string } | undefined)?.name !== 'TimeoutError'
+            ? new DomainRpcError('cancelled', 'The request was cancelled.')
+            : timedOut(computer)
+      throw error
+    }
+    return stage!
+  }
+
+  /** One value, whole, to an owner from before parts (`RoutedStager`): sent once more after a lost link. */
+  private async stageWhole(node: NodeId, computer: ComputerRef, value: unknown, signal: AbortSignal): Promise<string> {
+    let session = await this.sessionOrOffline(node, computer, signal)
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await this.deps.stager!.stage(session, value, signal)
+      } catch (error) {
+        if (this.deps.signal.aborted) throw new DomainRpcError('cancelled', 'Mousse is shutting down.')
+        if (signal.aborted)
+          throw (signal.reason as { name?: string } | undefined)?.name === 'TimeoutError'
+            ? timedOut(computer)
+            : new DomainRpcError('cancelled', 'The request was cancelled.')
+        const lost = isLinkLoss(error) || session.state() !== 'open'
+        if (!lost) throw translateNetError(error, computer, 'stage') ?? error
+        if (attempt > 0) throw computerOffline(computer)
+        // The whole value goes again, as a new upload: the owner lets go of a half-sent one when it expires.
+        session = await this.reopened(node, computer, Date.now() + RECONNECT_WINDOW_MS, signal, false)
+      }
+    }
   }
 
   /**

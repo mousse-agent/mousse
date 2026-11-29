@@ -1,0 +1,581 @@
+<!doctype html>
+<html lang="en" class="p10" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>Floating pill — 10 The pill, one bot</title>
+<link rel="stylesheet" href="assets/pill.css">
+<link rel="stylesheet" href="assets/pets.css">
+<link rel="stylesheet" href="assets/bots.css">
+<link rel="stylesheet" href="assets/pill10.css">
+<script src="assets/icons.js"></script>
+<script src="assets/logo.js"></script>
+<script src="assets/pill.js" defer></script>
+<script>
+/* The animated frame strips are not in the repository (bake them: see README, Rebuild). Without them, show still faces. */
+(function () { var i = new Image(); i.onerror = function () { document.documentElement.classList.add('reduced') }; i.src = 'assets/pets/pet-idle.webp' })()
+</script>
+</head>
+<body>
+<div class="page">
+  <header class="top">
+    <div>
+      <h1><span class="num">10</span>The pill, one bot</h1>
+      <p>The current design. Direction A, the clay bead, with three changes. Quick chat happens in the pill itself and answers in toasts. The pill belongs to one bot and wears its face. Every part is one the app already has. Pages 00–06 stay as they were, for comparison.</p>
+      <nav class="pagenav"><a href="00-directions.html">00 Directions</a><a href="01-pill-basics.html">01 Basics</a><a href="02-quick-chat.html">02 Quick chat</a><a href="03-voice.html">03 Voice</a><a href="04-dictation.html">04 Dictation</a><a href="05-meeting-notes.html">05 Meeting notes</a><a href="06-appearance.html">06 Appearance</a><a href="10-pill.html" class="on">10 The pill, one bot</a></nav>
+    </div>
+    <div class="toggles" data-toggles></div>
+  </header>
+  <div class="note-box"><b>What this replaces.</b> Page 02's Quick chat panel. Page 06's Pet section with its customiser: the face is now the bot's, changed where bots are changed. The agent and model picker, in the pill and in Settings › Pill: models live only on a bot's Runs on. <b>Theme.</b> Dark here is Mousse Dark, the app's default theme. Pages 00–06 used the older Dark theme.</div>
+
+  <!-- ===================================================== 01 -->
+  <section class="sec shot" data-shot="01-bead">
+    <h2>The bead</h2>
+    <p class="sub">At rest the pill is the bot's face in a 40 px bead, made of the bot composer's material. Hovering adds Voice and More. Every sign on it is a dot or sticker the app already puts on bot faces and rows.</p>
+    <div class="grid three">
+      <figure class="state"><div class="fr" data-bg="doc:x=60:y=22:w=36:h=300"><div class="zx"><div class="x2" data-mk="b-rest-2x"></div><small>2×</small></div><div data-mk="b-rest"></div><span class="labtrue" style="left:24px;bottom:6px">true size</span></div>
+        <figcaption><b>At rest</b>The face of the pill's bot, idle. Click it, or press Ctrl+Alt+Space, to start a Quick chat. <span class="next">Hover shows Voice and More.</span></figcaption></figure>
+      <figure class="state"><div class="fr" data-bg="doc:x=60:y=22:w=36:h=300"><div class="zx"><div class="x2" data-mk="b-hover-2x"></div><small>2×</small></div><div data-mk="b-hover"></div><div class="tt" style="left:20px;bottom:72px">Voice conversation <span class="sc">· Ctrl+Alt+V</span></div><span data-cursor="arrow" style="left:84px;bottom:22px"></span></div>
+        <figcaption><b>Hover</b>The capsule grows away from the nearest screen edge with Voice and More: the composer's 30 px round buttons. Each has the app's tooltip, with the shortcut as plain text.</figcaption></figure>
+      <figure class="state"><div class="fr" data-bg="doc:x=60:y=22:w=36:h=300"><div data-mk="b-more"></div></div>
+        <figcaption><b>More</b>The app's context menu: the bot's name, every mode with its shortcut in the menu's key cap, then Hide pill and Pill settings. Right-click or the menu key opens it too.</figcaption></figure>
+    </div>
+    <div class="grid five tight" style="margin-top:22px">
+      <figure class="state"><div class="fr s2"><div class="pair"><div class="x2" data-mk="g-unread"></div><div data-mk="g-unread"></div></div><span class="labtrue">2× above, true size below</span></div>
+        <figcaption><b>Reply ready</b>A reply landed after you closed Quick chat. The bot row's unread dot.</figcaption></figure>
+      <figure class="state"><div class="fr s2"><div class="pair"><div class="x2" data-mk="g-need"></div><div data-mk="g-need"></div></div><span class="labtrue">2× above, true size below</span></div>
+        <figcaption><b>Waiting for you</b>A question or an approval. The "needs" pose and the amber status dot.</figcaption></figure>
+      <figure class="state"><div class="fr s2"><div class="pair"><div class="x2" data-mk="g-work"></div><div data-mk="g-work"></div></div><span class="labtrue">2× above, true size below</span></div>
+        <figcaption><b>Working</b>A reply is running. The working pose and the bot face's Activity sticker.</figcaption></figure>
+      <figure class="state"><div class="fr s2"><div class="pair"><div class="x2" data-mk="g-doze"></div><div data-mk="g-doze"></div></div><span class="labtrue">2× above, true size below</span></div>
+        <figcaption><b>Dozing</b>Nothing going on for a while. The paused pose, the face at 60% and its "z".</figcaption></figure>
+      <figure class="state"><div class="fr s2"><div class="pair"><div class="x2" data-mk="g-rec"></div><div data-mk="g-rec"></div></div><span class="labtrue">2× above, true size below</span></div>
+        <figcaption><b>Recording, small</b>Meeting notes, folded. The composer's recording dot (it never pulses) and the time.</figcaption></figure>
+    </div>
+  </section>
+
+  <!-- ===================================================== 02 -->
+  <section class="sec shot" data-shot="02-loop">
+    <h2>Quick chat, end to end</h2>
+    <p class="sub">Plays on a loop. You open it, ask, the reply comes as a toast, you ask again in the pill, and you close it. There is no message list, no scrolling transcript and no header. Set Motion to Reduced to see the version without movement.</p>
+    <div class="grid" style="grid-template-columns: 1fr 400px; align-items:start">
+      <figure class="state"><div class="fr loop-stage" id="lp" data-bg="doc:x=48:y=26:w=48:h=420">
+          <div class="lp-anchor">
+            <div class="lp-toasts" id="lpToasts"></div>
+            <span class="qp lp-pill closed" id="lpPill"><span class="bead"><span class="pet pet-idle"></span></span><span class="qin ph"></span><span class="qfoot"><button class="qb" title="Dictate"></button><button class="qb qsend" title="Send"></button></span></span>
+          </div>
+          <span class="keyhint" id="lpHint" style="left:420px;bottom:36px;opacity:0"><span class="mkey">Enter</span></span>
+          <span data-cursor="arrow" id="lpCur" style="left:60px;top:400px"></span>
+        </div>
+        <figcaption><b>The default bot, Mousse</b>Same loop for any bot: only the face, the placeholder ("Message Inbox helper") and who answers change.</figcaption></figure>
+      <ol class="loop-steps" id="lpSteps">
+        <li><span><b>At rest</b>The bot's face in the bead.</span></li>
+        <li><span><b>Open</b>Click the face or press Ctrl+Alt+Space. The bead grows into the bot's composer and its edge light runs once, as when the bot composer takes focus.</span></li>
+        <li><span><b>Ask</b>Type. The composer grows taller, never wider. Send fills with the accent when there is something to send.</span></li>
+        <li><span><b>Working</b>Enter sends and the field empties. A toast rises with the bot's typing row. The face works, and Send becomes Stop.</span></li>
+        <li><span><b>Reply</b>The reply fills the toast a sentence at a time, with no caret. What you asked stays as its first line. Below the reply are Copy and Open in Mousse.</span></li>
+        <li><span><b>Reply in the pill</b>The toast stays while you type the next question. Its 8 seconds only start once you leave the pill.</span></li>
+        <li><span><b>Next turn</b>Send. The old toast leaves to the side as the new one rises. Earlier replies stay in the thread, not on screen.</span></li>
+        <li><span><b>Close</b>Esc, or click the face. The conversation ends and is kept in the threads sidebar under No project. Next time starts fresh.</span></li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- ===================================================== 03 -->
+  <section class="sec shot" data-shot="03-asking">
+    <h2>Quick chat: asking</h2>
+    <p class="sub">The composer is the bot composer: one line high, growing with the words. The reply is the app's toast, with the reply text at the bot chat's size.</p>
+    <div class="grid three">
+      <figure class="state"><div class="fr" style="height:318px" data-bg="doc:x=48:y=20:w=50:h=290"><div data-mk="a-open"></div><div class="tt" style="left:12px;bottom:76px">End Quick chat <span class="sc">· Esc</span></div><span data-cursor="arrow" style="left:40px;bottom:30px"></span></div>
+        <figcaption><b>Opened</b>The field has focus and shows the app's placeholder. The default bot says "Ask anything"; a bot of yours says "Message Inbox helper". <span class="next">Esc or a click on the face closes it.</span></figcaption></figure>
+      <figure class="state"><div class="fr" style="height:318px" data-bg="doc:x=48:y=20:w=50:h=290"><div data-mk="a-typing"></div></div>
+        <figcaption><b>Typing</b>Lines wrap and the composer grows upward. The face and buttons stay on the last line, as in the bot composer.</figcaption></figure>
+      <figure class="state"><div class="fr" style="height:318px" data-bg="doc:x=48:y=20:w=50:h=290"><div data-mk="a-long"></div></div>
+        <figcaption><b>A long question</b>Up to seven lines (176 px), the bot composer's limit. Past that the field scrolls inside itself; the top line fades.</figcaption></figure>
+      <figure class="state"><div class="fr" style="height:318px" data-bg="doc:x=48:y=20:w=50:h=290"><div data-mk="a-work"></div></div>
+        <figcaption><b>Sent, working</b>The bot's typing row: three dots and its status words with a glint. It says "Working…" until the bot names what it is doing. <span class="next">Stop ends the reply.</span></figcaption></figure>
+      <figure class="state"><div class="fr" style="height:318px" data-bg="doc:x=48:y=20:w=50:h=290"><div data-mk="a-stream"></div></div>
+        <figcaption><b>Reply arriving</b>Sentences fade in as they arrive (the app's 320 ms) and the toast grows upward. The face keeps working until the reply is done.</figcaption></figure>
+      <figure class="state"><div class="fr" style="height:318px" data-bg="doc:x=48:y=20:w=50:h=290"><div data-mk="a-cut"></div><span data-cursor="arrow" style="left:316px;bottom:118px"></span></div>
+        <figcaption><b>Too long for a toast</b>The text stops at the toast's own 168 px and fades. The wheel scrolls it, as in an opened app toast. Open in Mousse shows all of it; Copy copies all of it.</figcaption></figure>
+    </div>
+  </section>
+
+  <!-- ===================================================== 04 -->
+  <section class="sec shot" data-shot="04-going-on">
+    <h2>Quick chat: going on</h2>
+    <p class="sub">One toast at a time. A toast stays while the pointer is on it or the pill has focus, and leaves 8 seconds after that, as the app's toasts do. Questions, approvals and errors wait for you.</p>
+    <div class="grid three">
+      <figure class="state"><div class="fr" style="height:318px" data-bg="doc:x=48:y=20:w=50:h=290"><div data-mk="c-reply"></div></div>
+        <figcaption><b>Replying while it is up</b>You type the next question under the reply. The toast holds while the pill has focus. <span class="next">Click into the pill later and the last reply comes back.</span></figcaption></figure>
+      <figure class="state"><div class="fr" style="height:318px"><div data-mk="c-next"></div></div>
+        <figcaption><b>The earlier toast</b>On Send the old toast leaves to the side (0.22 s) while the new one rises (0.46 s), the app's toast motion. It is not stacked: earlier replies are in the thread.</figcaption></figure>
+      <figure class="state"><div class="fr" style="height:318px" data-bg="doc:x=48:y=20:w=50:h=290"><div data-mk="c-question"></div></div>
+        <figcaption><b>A question</b>The attention tone and the bot chat's quick replies. It stays until answered. "Other…" puts the cursor in the pill. <span class="next">Closed, the face shows the amber dot.</span></figcaption></figure>
+      <figure class="state"><div class="fr" style="height:318px" data-bg="doc:x=48:y=20:w=50:h=290"><div data-mk="c-approve"></div></div>
+        <figcaption><b>An approval</b>The bot chat's ask line and its Allow, Not now and Details. Details opens the thread in Mousse with the full request.</figcaption></figure>
+      <figure class="state"><div class="fr" style="height:318px" data-bg="doc:x=48:y=20:w=50:h=290"><div data-mk="c-error"></div></div>
+        <figcaption><b>An error</b>The app's error toast with one way out. The provider is named, the model never is. Your question is kept for Try again.</figcaption></figure>
+      <figure class="state"><div class="fr" style="height:318px" data-bg="doc:x=48:y=20:w=50:h=290"><div data-mk="c-dismiss"></div><span data-cursor="arrow" style="left:372px;bottom:150px"></span></div>
+        <figcaption><b>Dismissing</b>On hover, × takes the place of the time, as in the app. A 72 px swipe to the side also dismisses. The conversation goes on.</figcaption></figure>
+    </div>
+  </section>
+
+  <!-- ===================================================== 05 -->
+  <section class="sec shot" data-shot="05-ending">
+    <h2>Quick chat: ending</h2>
+    <p class="sub">Closing ends the conversation. It is a thread under No project, listed in the threads sidebar like any other. Opening the pill again always starts a new one.</p>
+    <div class="grid three">
+      <figure class="state"><div class="fr" style="height:290px" data-bg="doc:x=48:y=22:w=50:h=260"><div data-mk="e-close"></div><span class="keyhint" style="left:24px;top:22px"><span class="mkey">Esc</span></span></div>
+        <figcaption><b>Closing</b>Esc or the face. The pill shrinks back to the face and the toast goes with it. Nothing asks first, because nothing is lost.</figcaption></figure>
+      <figure class="state"><div class="fr" style="height:290px" data-bg="doc:x=48:y=22:w=50:h=260"><div data-mk="e-after"></div></div>
+        <figcaption><b>Closed before the reply</b>The thread keeps working and the face wears the Activity sticker. When the reply comes, it rises as a toast above the face (shown here), and the unread dot stays until you have seen it.</figcaption></figure>
+      <figure class="state"><div class="fr" style="height:290px" data-bg="doc:x=48:y=22:w=50:h=260"><div data-mk="e-fresh"></div></div>
+        <figcaption><b>Reopening</b>Always a new, empty Quick chat: a new thread. The last one is in the threads sidebar. Nothing from it shows here.</figcaption></figure>
+    </div>
+    <div class="grid" style="grid-template-columns: 2fr 1fr; margin-top:20px">
+      <figure class="state"><div class="fr" style="height:350px;background:var(--desk-bg)"><div data-mk="e-main"></div></div>
+        <figcaption><b>Open in Mousse</b>The main window comes forward on the thread, under No project. A bot of yours shows its thread header and chat; the default bot opens a plain thread. Quick chat closes in the pill.</figcaption></figure>
+      <figure class="state"><div class="fr" style="height:350px" data-bg="doc:x=4:y=22:w=50:h=240"><div data-mk="e-mirror"></div><div class="screen-edge" style="right:0"></div></div>
+        <figcaption><b>At the right edge</b>The face stays where it was and everything grows to its left: field, Dictate and Send, then the face. The toast lines up with the composer.</figcaption></figure>
+    </div>
+  </section>
+
+  <!-- ===================================================== 06 -->
+  <section class="sec shot" data-shot="06-bots">
+    <h2>The pill belongs to a bot</h2>
+    <p class="sub">Settings › Pill picks the bot. The bead shows that bot's face in its own look, and Quick chat and Voice talk to it. With no bot picked, or no bots made, the pill is Mousse, the default. The look is changed in Chats, where bots are changed; the pill has no customiser.</p>
+    <div class="grid three">
+      <figure class="state"><div class="fr" style="height:296px" data-bg="doc:x=48:y=22:w=50:h=260"><div data-mk="k-mousse"></div></div>
+        <figcaption><b>Mousse, the default</b>Built in, not in your bots list. It answers on your default model as a plain thread, and keeps no memory between Quick chats.</figcaption></figure>
+      <figure class="state"><div class="fr" style="height:296px" data-bg="doc:x=48:y=22:w=50:h=260"><div data-mk="k-inbox"></div></div>
+        <figcaption><b>Inbox helper</b>One of your bots: teal, glasses. It answers as itself, with its own Runs on, instructions, permissions and memory.</figcaption></figure>
+      <figure class="state"><div class="fr" style="height:296px" data-bg="doc:x=48:y=22:w=50:h=260"><div data-mk="k-chef"></div></div>
+        <figcaption><b>Sous-chef</b>Another bot: the Mousse goblet in orange, with a chef's hat. Same pill, same parts; only the face and who answers change.</figcaption></figure>
+    </div>
+    <div class="grid" style="grid-template-columns: 1fr 1fr; margin-top:20px">
+      <figure class="state"><div class="fr" style="height:352px"><div data-mk="k-row"></div></div>
+        <figcaption><b>At rest, true size and 2×</b>Each face in its bead. A bot's own states (working, waiting, dozing) show in its face, as they do in Chats.</figcaption></figure>
+      <figure class="state"><div class="fr" style="height:352px" data-bg="doc:x=50:y=22:w=48:h=300"><div data-mk="k-menu"></div></div>
+        <figcaption><b>More, for a bot of yours</b>Adds "Open Inbox helper's chat": the bot's one continuing chat in Chats. The default bot has no chat, so it has no such item.</figcaption></figure>
+    </div>
+  </section>
+
+  <!-- ===================================================== 07 -->
+  <section class="sec shot" data-shot="07-voice">
+    <h2>Voice</h2>
+    <p class="sub">A spoken conversation with the pill's bot. Your voice draws the composer's dictation wave. The bot's voice draws the read-aloud wave in the accent. Its words come as the same toast as Quick chat.</p>
+    <div class="grid three">
+      <figure class="state"><div class="fr m" data-bg="doc:x=48:y=18:w=50:h=300"><div data-mk="v-listen"></div></div>
+        <figcaption><b>Listening</b>The listening pose; the wave lies almost flat with room noise. Mute and End are 30 px round buttons.</figcaption></figure>
+      <figure class="state"><div class="fr m" data-bg="doc:x=48:y=18:w=50:h=300"><div data-mk="v-hear"></div></div>
+        <figcaption><b>Hearing you</b>The dictation wave follows your voice in the text colour. <span class="next">About 0.8 s of quiet ends your turn.</span></figcaption></figure>
+      <figure class="state"><div class="fr m" data-bg="doc:x=48:y=18:w=50:h=300"><div data-mk="v-think"></div></div>
+        <figcaption><b>Thinking</b>What you said becomes the toast's first line, over the bot's typing row (page 03 used the shimmer). The wave stays low: you can still talk over it.</figcaption></figure>
+      <figure class="state"><div class="fr m" data-bg="doc:x=48:y=18:w=50:h=300"><div data-mk="v-speak"></div></div>
+        <figcaption><b>Speaking</b>The read-aloud wave: four 2 px bars in the accent, not the dictation wave. Stop is the composer's Stop. Talking over it stops it at once.</figcaption></figure>
+      <figure class="state"><div class="fr m" data-bg="doc:x=48:y=18:w=50:h=300"><div data-mk="v-mute"></div></div>
+        <figcaption><b>Muted</b>The microphone is closed, not just ignored. The wave goes; Mute shows the soft "on" fill.</figcaption></figure>
+      <figure class="state"><div class="fr m" data-bg="doc:x=48:y=18:w=50:h=300"><div data-mk="v-end"></div></div>
+        <figcaption><b>Ended</b>End or Ctrl+Alt+V. The pill is the face again. An app toast says where the conversation went, with Open.</figcaption></figure>
+    </div>
+    <div class="zrow" data-mk="z-voice"></div>
+
+  </section>
+
+  <!-- ===================================================== 08 -->
+  <section class="sec shot" data-shot="08-dictation">
+    <h2>Dictation</h2>
+    <p class="sub">Words into any app, from the shortcut. The face in the bead is the pill's bot, but dictation does not talk to it. The recorder is the composer's own: red dot, time, wave, Cancel and Done.</p>
+    <div class="grid three">
+      <figure class="state"><div class="fr m" data-bg="mail:x=4:y=14:w=64:h=200"><div data-mk="d-on" ></div></div>
+        <figcaption><b>Toggled on</b>A tap of Ctrl+Shift+Space starts it. Done is the composer's filled 30 px circle with its check, and Cancel is a plain X.</figcaption></figure>
+      <figure class="state"><div class="fr m" data-bg="mail:x=4:y=14:w=64:h=200"><div data-mk="d-hold"></div></div>
+        <figcaption><b>Holding the shortcut</b>Push to talk. No buttons, because your hands are on the keys. Letting go types the words.</figcaption></figure>
+      <figure class="state"><div class="fr m" data-bg="mail:x=4:y=14:w=64:h=200"><div data-mk="d-words"></div></div>
+        <figcaption><b>Live words</b>With "Show words while dictating" on: the words so far, newest on the right, the last few still settling.</figcaption></figure>
+      <figure class="state"><div class="fr m" data-bg="mail:x=4:y=14:w=64:h=200"><div data-mk="d-trans"></div></div>
+        <figcaption><b>Transcribing</b>The last words are worked out, usually in under a second. Focus stays in the mail.</figcaption></figure>
+      <figure class="state"><div class="fr m" data-bg="mail:x=4:y=14:w=64:h=200" data-mail="Hi Priya, the deck is ready. I’ll send it before three."><div data-mk="d-typed"></div></div>
+        <figcaption><b>Typed</b>The words land at the cursor in one go. Undo is the toast's accent text action and removes exactly what was typed.</figcaption></figure>
+      <figure class="state"><div class="fr m" data-bg="mail:x=4:y=14:w=64:h=200"><div data-mk="d-clip"></div></div>
+        <figcaption><b>Could not type</b>Wayland with no portal. The words go on the clipboard, and the app's attention toast says so once.</figcaption></figure>
+    </div>
+    <div class="zrow" data-mk="z-dict"></div>
+
+  </section>
+
+  <!-- ===================================================== 09 -->
+  <section class="sec shot" data-shot="09-meeting-notes">
+    <h2>Meeting notes</h2>
+    <p class="sub">Recording never starts by itself. The pill's bot writes the notes, so the start card names it instead of offering a model.</p>
+    <div class="grid three">
+      <figure class="state"><div class="fr" style="height:248px" data-bg="call:x=46:y=14:w=50:h=228"><div data-mk="m-start"></div></div>
+        <figcaption><b>Start card</b>A menu surface with one switch and two buttons. "Written by Inbox helper" replaces the "Notes written by" model select. <span class="next">Start recording is the one primary button.</span></figcaption></figure>
+      <figure class="state"><div class="fr" style="height:248px" data-bg="call:x=46:y=14:w=50:h=228"><div data-mk="m-rec"></div></div>
+        <figcaption><b>Recording</b>The composer's recording dot, which does not pulse, then the time and the dictation wave. Pause and Stop. The tray icon gets a red dot too.</figcaption></figure>
+      <figure class="state"><div class="fr" style="height:248px" data-bg="call:x=46:y=14:w=50:h=228"><div data-mk="m-pause"></div></div>
+        <figcaption><b>Paused</b>Nothing is recorded. The dot turns grey and the time stops. Play resumes.</figcaption></figure>
+      <figure class="state"><div class="fr" style="height:248px" data-bg="call:x=46:y=14:w=50:h=228"><div data-mk="m-trans"></div></div>
+        <figcaption><b>Transcribing, then writing</b>The app's progress ring with the percentage, then the bot's typing row while it writes.</figcaption></figure>
+      <figure class="state"><div class="fr" style="height:248px" data-bg="call:x=46:y=14:w=50:h=228"><div data-mk="m-ready"></div></div>
+        <figcaption><b>Notes ready</b>The app's success toast with Open. The notes are a new thread under No project, written by the pill's bot.</figcaption></figure>
+      <figure class="state"><div class="fr" style="height:248px" data-bg="call:x=46:y=14:w=50:h=228"><div data-mk="m-silent"></div></div>
+        <figcaption><b>Computer audio silent (macOS)</b>The app's error toast. Recording carries on with the microphone; Open settings goes to the macOS setting.</figcaption></figure>
+    </div>
+    <div class="zrow" data-mk="z-notes"></div>
+
+  </section>
+
+  <!-- ===================================================== 10 -->
+  <section class="sec shot" data-shot="10-settings">
+    <h2>Settings › Pill</h2>
+    <p class="sub">New Bot group at the top. The Pet group and the agent and model rows are gone. Every control is the app's own: the Switch, Segmented, ui/Select, slider and shortcut caps.</p>
+    <div class="grid" style="grid-template-columns: 1000px 1fr; align-items:start; gap:24px">
+      <div data-mk="s-top"></div>
+      <div>
+        <div class="note-box" style="margin-top:0"><b>Bot for the pill.</b> The list shows your bots, then Mousse, the default. Each row has the face at 16 px, as in the Threads filter. The default's line says what it is: your default model, no memory.</div>
+        <p style="margin:20px 0 8px;font-size:12.5px;color:var(--page-sub)">See-through at rest, true size. The labels now sit under the pills, not on them.</p>
+        <div data-mk="s-see"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================== 11 -->
+  <section class="sec shot" data-shot="11-settings-more">
+    <h2>Settings › Pill, lower down, and with no bots</h2>
+    <p class="sub">Dictation and Shortcuts are unchanged. Meeting notes loses its model select: the pill's bot writes the notes.</p>
+    <div class="grid" style="grid-template-columns: 1000px 1fr; align-items:start; gap:24px">
+      <div data-mk="s-bottom"></div>
+      <div>
+        <p style="margin:0 0 8px;font-size:12.5px;color:var(--page-sub)">With no bots yet: the Bot group says what the default is and offers New bot. A one-option select would say nothing, so none is shown.</p>
+        <div data-mk="s-nobots"></div>
+        <div class="note-box" style="margin-top:20px"><b>Taken out of Settings › Pill</b>
+          <div class="tk">
+            <div><span class="rm">Pet: character, colour, eyes, wearing, movement</span><span>→ the bot's Look, in Chats</span></div>
+            <div><span class="rm">Pet: Show a pet</span><span>→ the face is always the bot's</span></div>
+            <div><span class="rm">Quick chat: Agent and model</span><span>→ the bot's Runs on</span></div>
+            <div><span class="rm">Quick chat: Keep chats</span><span>→ a Quick chat is a thread like any other</span></div>
+            <div><span class="rm">Meeting notes: Notes written by</span><span>→ the pill's bot</span></div>
+          </div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================================================== overview -->
+  <section class="sec shot" data-shot="overview">
+    <h2>At a glance</h2>
+    <p class="sub">The pill's main moments, in Mousse Dark and in Light.</p>
+    <div data-mk="ov"></div>
+  </section>
+</div>
+
+<script>
+/* Builders: every frame on this page is made from these few parts, so the same part looks the same everywhere. */
+(function () {
+  const I = (n, s = 16, w = 1.8) => window.icon(n, s, w)
+  const FACE = { mousse: (s) => 'pet-' + s, inbox: (s) => 'pet-inbox-' + s, chef: (s) => 'pet-chef-' + s }
+  const BOTS = { mousse: { name: 'Mousse', ph: 'Ask anything' }, inbox: { name: 'Inbox helper', ph: 'Message Inbox helper' }, chef: { name: 'Sous-chef', ph: 'Message Sous-chef' } }
+  const SIGN = { unread: () => '<span class="s-unread"></span>', need: () => '<span class="s-need"></span>', rec: () => '<span class="s-rec"></span>', work: () => `<span class="s-stk">${I('Activity', 9, 2.4)}</span>`, z: () => '<span class="s-z">z</span>' }
+  const face16 = (bot) => `<span class="pet ${FACE[bot]('idle')} still face16"></span>`
+  function bead(bot = 'mousse', st = 'idle', signs = '') {
+    const s = (signs || '').split(' ').filter(Boolean).map((k) => SIGN[k]()).join('')
+    return `<span class="bead${st === 'paused' ? ' dozing' : ''}"><span class="pet ${FACE[bot](st)}"></span>${s}</span>`
+  }
+  const rest = (o = {}) => `<span class="qp">${bead(o.bot, o.st, o.sign)}</span>`
+  function qb(ic, cls = '', title = '') {
+    const inner = ic === 'stop' ? '<span class="sq"></span>' : I(ic, 16, ic === 'Check' ? 2.2 : 1.8)
+    return `<button class="qb ${cls}" title="${title}">${inner}</button>`
+  }
+  const capsule = (o) => `<span class="qp cap">${bead(o.bot, o.st, o.sign)}${o.live || ''}${(o.btns || []).join('')}</span>`
+  function comp(o = {}) {
+    const b = BOTS[o.bot || 'mousse']
+    const text = o.text || ''
+    const caret = o.caret === false ? '' : '<span class="car"></span>'
+    const field = `<span class="qin${text ? '' : ' ph'}${o.cap7 ? ' cap7' : ''}">${text ? (o.cap7 ? `<span>${text}${caret}</span>` : text + caret) : caret + b.ph}</span>`
+    const send = o.send === 'stop' ? `<button class="qb qsend stop" title="Stop"><span class="sq"></span></button>` : `<button class="qb qsend${o.send === 'ready' ? ' ready' : ''}" title="Send">${I('ArrowUp', 16, 2)}</button>`
+    const foot = `<span class="qfoot"><button class="qb" title="Dictate">${I('Mic')}</button>${send}</span>`
+    const bd = bead(o.bot, o.st, o.sign)
+    return `<span class="qp comp${o.mirror ? ' mirror' : ''}">${o.mirror ? bd + foot + field : bd + field + foot}</span>`
+  }
+  function toast(o = {}) {
+    let body = ''
+    if (o.q) body += `<div class="tst-q">${o.q}</div>`
+    if (o.title) body += `<div class="tst-title">${o.title}</div>`
+    if (o.msg) body += `<div class="tst-msg">${o.msg}</div>`
+    if (o.typing) body += `<div class="bt-typing"><span class="bt-dots"><i></i><i></i><i></i></span><span class="bt-status">${o.typing}</span></div>`
+    if (o.r) body += `<div class="tst-r${o.cut ? ' cut' : ''}">${o.r}</div>`
+    if (o.ask) body += `<div class="bt-ask">${I('Shield', 14)}<span>${o.ask}</span></div>`
+    if (o.btns) body += `<div class="bt-btns">${o.btns.map((b) => `<button class="bt-btn ${b[1] || ''}">${b[0]}</button>`).join('')}</div>`
+    if (o.tools) body += `<div class="tst-tools"><button class="tst-copy${o.copyHover ? ' hover' : ''}" title="Copy">${I('Copy', 13)}</button>${o.open === false ? '' : `<button class="tst-act${o.openHover ? ' hover' : ''}">Open in Mousse</button>`}</div>`
+    const acts = o.acts ? `<span class="tst-acts">${o.acts.map((a) => `<button class="tst-act">${a}</button>`).join('')}</span>` : ''
+    const corner = `<span class="tst-corner">${o.x ? `<button class="tst-x${o.x === 'hover' ? ' hover' : ''}" title="Dismiss">${I('X', 13)}</button>` : o.time ? `<span class="tst-time">${o.time}</span>` : ''}</span>`
+    return `<div class="tst${o.tone ? ' ' + o.tone : ''}${o.mid ? ' mid' : ''}${o.cls ? ' ' + o.cls : ''}"${o.style ? ` style="${o.style}"` : ''}><div class="tst-body">${body}</div>${acts}${corner}</div>`
+  }
+  const anc = (parts, cls = '') => `<div class="anc${cls ? ' ' + cls : ''}">${parts.join('')}</div>`
+  const menu = (o) => `<div class="mn" style="${o.style}">${o.lab ? `<div class="lab">${o.lab}</div>` : ''}${o.items.map((it) => it === '-' ? '<div class="sep"></div>' : `<div class="it${it[3] ? ' hover' : ''}">${I(it[0], 16)}<span>${it[1]}</span>${it[2] ? `<span class="k"><span class="mkey">${it[2]}</span></span>` : ''}</div>`).join('')}</div>`
+  window.P10 = { I, FACE, BOTS, bead, rest, qb, capsule, comp, toast, anc, menu, face16 }
+
+  const Q1 = 'Is 2 pm Lisbon time ok for a call with Maya in Toronto?'
+  const R1 = '2 pm in Lisbon is 9 am in Toronto. That’s early but inside working hours, so it should work for Maya.'
+  const Q2 = 'And 3 pm?'
+  const R2 = '3 pm in Lisbon is 10 am in Toronto. That’s a more comfortable time for her.'
+  const LONGQ = 'Can you draft a short note to the team saying the launch moves from the 12th to the 19th because support needs another week for the help pages, that the beta waiting list gets an email on Monday, and that nothing else changes for the release notes or the build schedule?'
+  const LONGR = '<p>Five things before the beta opens on the 12th:</p><ul><li>Finish the help pages and send them to support by the 5th.</li><li>Freeze the build on the 9th, so QA has three days.</li><li>Email the waiting list on the 10th with the invite link.</li><li>Draft the release notes and have Sam check the wording.</li><li>Open the feedback channel and pin the known issues.</li></ul>'
+  const menuItems = (bot) => [['MessageSquare', 'Quick chat', 'Ctrl+Alt+Space', true], ['AiVoice', 'Voice conversation', 'Ctrl+Alt+V'], ['Mic', 'Dictate', 'Ctrl+Shift+Space'], ['NotebookPen', 'Meeting notes…', ''], '-', ...(bot && bot !== 'mousse' ? [['MessagesSquare', `Open ${BOTS[bot].name}’s chat`, ''], '-'] : []), ['EyeOff', 'Hide pill', 'Ctrl+Alt+P'], ['Settings', 'Pill settings', '']]
+  const hoverBtns = (hv) => [qb('AiVoice', hv ? 'hover' : '', 'Voice conversation'), qb('MoreHorizontal', '', 'More')]
+  const wave = (w, src, seed, cls = '') => `<span class="wave${cls ? ' ' + cls : ''}" data-w="${w}" data-src="${src}" data-seed="${seed}"></span>`
+
+  const settingsNav = (on) => {
+    const groups = [['App', [['General', 'Settings', 5], ['Appearance', 'Palette', 1], ['Chat', 'MessageSquare', 2], ['Speech', 'AiVoice', 6], ['Pill', 'PiP', 1, 'New'], ['Shortcuts', 'Keyboard', 4]]], ['Agents', [['Providers', 'Cloud', 5], ['Agents', 'Bot', 2], ['Skills & MCP', 'Plug', 3], ['Computer use', 'Monitor', 4]]], ['This computer', [['Source control', 'GitBranch', 6], ['Devices', 'Laptop', 5], ['Storage', 'HardDrive', 3], ['Activity', 'Activity', 2], ['Labs', 'FlaskConical', 1]]]]
+    return `<nav class="snav10">${groups.map(([h, items]) => `<div class="h">${h}</div>${items.map(([n, ic, hue, badge]) => `<div class="it${n === on ? ' on' : ''}" style="--hue:var(--hue-${hue})"><span class="tile">${I(ic, 13)}</span>${n}${badge ? `<span style="margin-left:auto;height:18px;padding:0 7px;border-radius:9px;font-size:11px;line-height:18px;background:rgba(var(--accent-rgb),.16);color:var(--accent)">${badge}</span>` : ''}</div>`).join('')}`).join('')}</nav>`
+  }
+  const row = (nm, ds, ct, cls = '') => `<div class="srow${cls ? ' ' + cls : ''}"><div class="tx"><div class="nm">${nm}</div>${ds ? `<div class="ds">${ds}</div>` : ''}</div><div class="ct">${ct}</div></div>`
+  const seg = (opts, on) => `<span class="sseg10">${opts.map((o) => `<b class="${o === on ? 'on' : ''}">${o}</b>`).join('')}</span>`
+  const sel = (v, w) => `<span class="ssel"${w ? ` style="width:${w}px"` : ''}><span class="v">${v}</span>${I('ChevronDown', 14)}</span>`
+  const gh = (t, ic, hue, sub) => `<div class="sgh" style="--hue:var(--hue-${hue})">${I(ic, 15)}${t}</div>${sub ? `<p class="sgs">${sub}</p>` : '<div style="height:6px"></div>'}`
+
+  const MK = {
+    /* 01 */
+    'b-rest': () => anc([rest()]),
+    'b-rest-2x': () => rest(),
+    'b-hover': () => anc([capsule({ btns: hoverBtns(true) })]),
+    'b-hover-2x': () => capsule({ btns: hoverBtns(false) }),
+    'b-more': () => menu({ style: 'left:24px;bottom:72px', lab: `${face16('mousse')}Mousse`, items: menuItems('mousse') }) + anc([capsule({ btns: [qb('AiVoice'), qb('MoreHorizontal', 'on', 'More')] })]),
+    'g-unread': () => rest({ st: 'idle', sign: 'unread' }),
+    'g-need': () => rest({ st: 'needs_you', sign: 'need' }),
+    'g-work': () => rest({ st: 'working', sign: 'work' }),
+    'g-doze': () => rest({ st: 'paused', sign: 'z' }),
+    'g-rec': () => capsule({ st: 'listening', live: '<span class="live" style="padding-right:10px"><span class="recdot"></span><span class="time" data-clock="768"></span></span>' }),
+    /* 03 */
+    'a-open': () => anc([comp()]),
+    'a-typing': () => anc([comp({ text: Q1, send: 'ready' })]),
+    'a-long': () => anc([comp({ text: LONGQ, send: 'ready', cap7: true })]),
+    'a-work': () => anc([toast({ q: Q1, typing: 'Working…' }), comp({ st: 'working', sign: 'work', send: 'stop' })]),
+    'a-stream': () => anc([toast({ q: Q1, r: '2 pm in Lisbon is 9 am in Toronto. <span class="new" style="opacity:.45">That’s early but inside</span>' }), comp({ st: 'working', sign: 'work', send: 'stop' })]),
+    'a-cut': () => anc([toast({ q: 'What do I need to do before the beta opens?', r: LONGR, cut: true, tools: true, time: 'now' }), comp({ caret: false })]),
+    /* 04 */
+    'c-reply': () => anc([toast({ q: Q1, r: R1, tools: true, time: 'now' }), comp({ text: 'And 3 p', send: 'ready' })]),
+    'c-next': () => `<div class="anc"><div style="position:relative">${toast({ q: Q1, r: R1, tools: true, time: '8s', cls: 'ghost', style: 'position:absolute;left:0;bottom:0' })}${toast({ q: Q2, typing: 'Working…', style: 'position:relative;z-index:1' })}</div>${comp({ st: 'working', sign: 'work', send: 'stop' })}</div>`,
+    'c-question': () => anc([toast({ q: 'Book the call with Maya for 3 pm', r: 'Which Maya do you mean?', btns: [['Maya Chen'], ['Maya Okafor'], ['Other…', 'other']], tone: 'attn' }), comp({ st: 'needs_you', caret: false })]),
+    'c-approve': () => anc([toast({ q: 'Put it in my calendar', ask: 'Wants to <b>add an event to your calendar</b>', btns: [['Allow', 'primary'], ['Not now'], ['Details']], tone: 'attn' }), comp({ st: 'needs_you', caret: false })]),
+    'c-error': () => anc([toast({ title: 'Anthropic didn’t answer', msg: 'Your question is kept. Try again in a moment.', acts: ['Try again'], tone: 'err', mid: true, time: 'now' }), comp({ st: 'stuck', caret: false })]),
+    'c-dismiss': () => anc([toast({ q: Q2, r: R2, tools: true, x: 'hover' }), comp({ caret: false })]),
+    /* 05 */
+    'e-close': () => anc([toast({ q: Q2, r: R2, tools: true, time: '2s' }), comp({ caret: false })]),
+    'e-after': () => anc([toast({ q: 'Anything urgent from this morning?', r: 'Two things: Dana needs the Q3 figures by noon, and the venue wants a yes or no on Friday’s booking.', tools: true, time: 'now', cls: 'in' }), rest({ bot: 'inbox', st: 'happy', sign: 'unread' })]),
+    'e-fresh': () => anc([comp({ bot: 'inbox' })]),
+    'e-mirror': () => anc([toast({ q: Q1, r: R1, tools: true, time: 'now' }), comp({ text: 'And 3 p', send: 'ready', mirror: true })], 'r'),
+    'e-main': () => `<div class="mw" style="left:16px;top:16px;right:84px;bottom:16px">
+        <div class="side"><div class="grp">${I('Folder', 13)}No project</div>
+          <div class="row sel"><span class="t">Urgent mail this morning</span><small>now</small></div>
+          <div class="row"><span class="t">Lisbon call time with Maya</span><small>12m</small></div>
+          <div class="row"><span class="t">15% of 86</span><small>1h</small></div>
+          <div class="grp">${I('Folder', 13)}website</div>
+          <div class="row"><span class="t">Fix the pricing table on mobile</span></div>
+          <div class="row"><span class="t">Cache headers for the docs</span></div></div>
+        <div class="conv"><div class="hdr"><span class="pet pet-inbox-idle still face28"></span><span class="crumb">Inbox helper</span><span class="sl">/</span><span>Urgent mail this morning</span></div>
+          <div class="startedby">${I('Bot', 13)}Quick chat with Inbox helper · from the pill</div>
+          <div class="msgs" style="padding-top:6px"><div class="bub-you">Anything urgent from this morning?<span class="bub-t">9:41</span></div>
+            <div class="bub-bot">Two things: Dana needs the Q3 figures by noon, and the venue wants a yes or no on Friday’s booking. Everything else can wait.<span class="bub-t" style="text-align:left">9:41</span></div></div>
+          <div class="cbar">${comp({ bot: 'inbox', caret: false }).replace('qp comp', 'qp comp nobead').replace(/<span class="bead">.*?<\/span><\/span>/, '')}</div></div></div>
+        <div class="anc" style="left:auto;right:22px;bottom:24px">${rest({ bot: 'inbox' })}</div>`,
+    /* 06 */
+    'k-mousse': () => anc([toast({ q: 'What’s 15% of 86?', r: '12.90', tools: true, time: 'now' }), comp({ text: 'And 20%?', send: 'ready' })]),
+    'k-inbox': () => anc([toast({ q: 'Anything urgent from this morning?', r: 'Two things: Dana needs the Q3 figures by noon, and the venue wants a yes or no on Friday’s booking. Everything else can wait.', tools: true, time: 'now' }), comp({ bot: 'inbox' })]),
+    'k-chef': () => anc([toast({ q: 'I have leeks, eggs and some feta', r: 'Make a leek and feta frittata. Soften the leeks in butter for 10 minutes, pour over 6 beaten eggs, crumble the feta on top and bake at 180 °C for 15 minutes.', tools: true, time: 'now' }), comp({ bot: 'chef', st: 'happy' })]),
+    'k-row': () => `<div style="position:absolute;inset:0;display:grid;grid-template-columns:repeat(3,1fr);align-items:center;justify-items:center;padding:20px 10px 24px">
+        ${['mousse', 'inbox', 'chef'].map((b) => `<div style="display:flex;flex-direction:column;align-items:center;gap:14px">${rest({ bot: b })}<div style="zoom:2">${rest({ bot: b })}</div><span class="botname" style="color:var(--zoom-ink)">${BOTS[b].name}${b === 'mousse' ? ' · default' : ''}</span></div>`).join('')}
+        <div style="grid-column:1/-1;display:flex;gap:28px;align-items:center;justify-content:center;font-size:11.5px;color:var(--zoom-ink)">${rest({ bot: 'inbox', st: 'working', sign: 'work' })}<span>working</span>${rest({ bot: 'chef', st: 'needs_you', sign: 'need' })}<span>waiting for you</span>${rest({ bot: 'inbox', st: 'paused', sign: 'z' })}<span>dozing</span>${rest({ bot: 'chef', st: 'idle', sign: 'unread' })}<span>reply ready</span></div></div>`,
+    'k-menu': () => menu({ style: 'left:24px;bottom:72px', lab: `${face16('inbox')}Inbox helper`, items: menuItems('inbox').map((it) => (Array.isArray(it) ? [it[0], it[1], it[2], it[1].startsWith('Open')] : it)) }) + anc([capsule({ bot: 'inbox', btns: [qb('AiVoice'), qb('MoreHorizontal', 'on', 'More')] })]),
+    /* 07 */
+    'v-listen': () => anc([capsule({ st: 'listening', live: wave(112, 'quiet', 3), btns: [qb('Mic', '', 'Mute'), qb('X', '', 'End')] })]),
+    'v-hear': () => anc([capsule({ st: 'hearing', live: wave(112, 'voice', 2), btns: [qb('Mic', '', 'Mute'), qb('X', '', 'End')] })]),
+    'v-think': () => anc([toast({ q: 'What’s on my calendar tomorrow?', typing: 'Working…' }), capsule({ st: 'thinking', live: wave(112, 'quiet', 5), btns: [qb('Mic', '', 'Mute'), qb('X', '', 'End')] })]),
+    'v-speak': () => anc([toast({ q: 'What’s on my calendar tomorrow?', r: 'Two things: the dentist at 9:30, and lunch with Sam at 1.' }), capsule({ st: 'speaking', live: '<span class="live" style="width:120px;justify-content:center"><span class="wave4" data-src="speak" data-seed="4" data-hold></span></span>', btns: [qb('Mic', '', 'Mute'), '<button class="qb qsend stop" title="Stop speaking"><span class="sq"></span></button>'] })]),
+    'v-mute': () => anc([capsule({ st: 'paused', live: '<span class="live" style="width:120px"><span class="lbl">Muted</span></span>', btns: [qb('MicOff', 'on', 'Unmute'), qb('X', '', 'End')] })]),
+    'v-end': () => anc([toast({ title: 'Voice conversation saved', msg: 'Under No project · 4 turns', acts: ['Open'], mid: true, time: 'now' }), rest({ st: 'happy' })]),
+    /* 08 */
+    'd-on': () => anc([capsule({ st: 'hearing', live: `<span class="live"><span class="recdot"></span><span class="time" data-clock="4"></span>${wave(96, 'voice', 12)}</span>`, btns: [qb('X', 'cx', 'Cancel'), qb('Check', 'done', 'Done')] })]),
+    'd-hold': () => anc([capsule({ st: 'hearing', live: `<span class="live" style="padding-right:12px"><span class="recdot"></span>${wave(96, 'voice', 7)}<span class="lbl">Release to type</span></span>` })]),
+    'd-words': () => anc([capsule({ st: 'hearing', live: '<span class="live"><span class="recdot"></span><span class="words"><span>Hi Priya, the deck is ready. I’ll send it <span class="partial">before three</span></span></span></span>', btns: [qb('X', 'cx', 'Cancel'), qb('Check', 'done', 'Done')] })]),
+    'd-trans': () => anc([capsule({ st: 'thinking', live: `<span class="live" style="padding-right:12px">${I('Loader2', 16)}<span class="lbl">Transcribing…</span></span>` }).replace('<svg', '<svg class="spin" style="color:var(--text-secondary)"')]),
+    'd-typed': () => anc([capsule({ st: 'happy', live: `<span class="live" style="padding-right:4px;gap:8px"><span style="color:var(--success);display:inline-flex">${I('Check', 16, 2)}</span><span>Typed</span><button class="tst-act" style="margin-left:2px">Undo</button></span>` })]),
+    'd-clip': () => anc([toast({ title: 'Copied, not typed', msg: 'This desktop lets no app type. Paste with Ctrl+V.', tone: 'attn', mid: true, x: false, time: 'now' }), rest({ st: 'idle' })]),
+    /* 09 */
+    'm-start': () => anc([`<div class="card10"><h4>Meeting notes</h4><p style="display:flex;align-items:center;gap:6px">${face16('inbox')}Written by Inbox helper. Audio stays here.</p>
+        <div class="r"><span>Record computer audio</span><span class="sw10 on"></span></div>
+        <div class="acts"><button class="sbtn">Cancel</button><button class="sbtn primary">Start recording</button></div></div>`, rest({ bot: 'inbox' })]).replace('class="anc"', 'class="anc" style="bottom:14px"'),
+    'm-rec': () => anc([capsule({ bot: 'inbox', st: 'listening', live: `<span class="live"><span class="recdot"></span><span class="time" data-clock="768"></span>${wave(84, 'meeting', 5)}</span>`, btns: [qb('Pause', '', 'Pause'), '<button class="qb qsend stop" title="Stop and write notes"><span class="sq"></span></button>'] })]),
+    'm-pause': () => anc([capsule({ bot: 'inbox', st: 'paused', live: '<span class="live"><span class="recdot" style="background:var(--text-secondary);box-shadow:0 0 0 3px color-mix(in srgb,var(--text-secondary) 18%,transparent)"></span><span class="time" data-clock="1104" data-run="no"></span><span class="lbl" style="width:84px">Paused</span></span>', btns: [qb('Play', '', 'Resume'), '<button class="qb qsend stop" title="Stop and write notes"><span class="sq"></span></button>'] })]),
+    'm-trans': () => anc([toast({ title: 'Weekly sync', typing: 'Writing the notes…', style: 'min-height:0' }), capsule({ bot: 'inbox', st: 'working', live: '<span class="live" style="padding-right:12px"><span class="ring" style="--p:63"></span><span>Transcribing</span><span class="lbl" style="font-variant-numeric:tabular-nums">63%</span></span>' })]),
+    'm-ready': () => anc([toast({ title: 'Notes ready', msg: 'Weekly sync · 3 decisions, 5 action items', acts: ['Open'], tone: 'ok', mid: true, time: 'now' }), rest({ bot: 'inbox', st: 'happy', sign: 'unread' })]),
+    'm-silent': () => anc([toast({ title: 'No sound from this computer', msg: 'Recording your microphone only.', acts: ['Open settings'], tone: 'err', mid: true, time: '1m' }), capsule({ bot: 'inbox', st: 'listening', live: `<span class="live"><span class="recdot"></span><span class="time" data-clock="95"></span>${wave(84, 'voice', 9)}</span>`, btns: [qb('Pause', '', 'Pause'), '<button class="qb qsend stop" title="Stop"><span class="sq"></span></button>'] })]),
+    /* 10, 11 */
+    's-top': () => `<div class="swin10" style="height:798px">${settingsNav('Pill')}<div class="scol10"><div class="col" style="position:relative">
+        <h3 class="st10">Pill</h3><p class="sgs" style="margin:0">A small window above your other apps for Quick chat, voice, dictation and meeting notes.</p>
+        ${gh('Bot', 'Bot', 1)}
+        <div class="sgrp">${row('Bot for the pill', 'Quick chat and Voice talk to this bot, and the pill wears its face. Its look is changed in Chats.', `<span class="ssel open"><span class="v">${face16('inbox')}Inbox helper</span>${I('ChevronDown', 14)}</span>`)}</div>
+        <div class="slist" style="right:0;top:188px">
+          <div class="op sel"><span class="ck">${I('Check', 14, 2)}</span>${face16('inbox')}<span>Inbox helper</span></div>
+          <div class="op hover"><span class="ck"></span>${face16('chef')}<span>Sous-chef</span></div>
+          <div class="sep"></div>
+          <div class="op"><span class="ck"></span>${face16('mousse')}<span>Mousse<span class="d">The default. Your default model, no memory.</span></span></div></div>
+        ${gh('On screen', 'Monitor', 1)}
+        <div class="sgrp">${row('Show the pill', 'Above other windows on any screen, with Mousse open or minimised.', '<span class="sw10 on"></span>')}
+          ${row('Position', 'Drag the pill anywhere. It stays there after a restart.', '<span style="font-size:12.5px;color:var(--text-secondary)">Bottom right · main screen</span><button class="sbtn">Reset</button>')}
+          ${row('Doze after', 'With nothing going on, the face naps and the pill turns see-through.', sel('2 minutes', 140))}</div>
+        ${gh('Look', 'Palette', 1)}
+        <div class="sgrp">${row('Size', '', seg(['Small', 'Medium', 'Large'], 'Medium'))}
+          ${row('Shape', 'Face only drops the capsule while the pill is at rest.', seg(['Round', 'Soft square', 'Face only'], 'Round'))}
+          ${row('Colour', 'Theme follows Mousse. Ink and Paper stay the same on any wallpaper.', seg(['Theme', 'Ink', 'Paper', 'Tinted'], 'Theme'))}
+          ${row('See-through at rest', 'The capsule fades and the face fades less. Solid on hover, in use, when it needs you, and while recording.', '<span class="sslider"><span class="tr"><i style="width:50%"></i><b style="left:50%"></b></span><small>35%</small></span>')}</div>
+      </div></div></div>`,
+    's-bottom': () => `<div class="swin10" style="height:734px">${settingsNav('Pill')}<div class="scol10" style="padding-top:8px"><div class="col">
+        ${gh('Dictation', 'Mic', 1)}
+        <div class="sgrp">${row('Show words while dictating', 'The words so far replace the wave in the pill. Off keeps the pill short.', '<span class="sw10"></span>')}</div>
+        ${gh('Shortcuts', 'Keyboard', 1, 'These work in every app. Click one to change it.')}
+        <div class="sgrp">${row('Quick chat', '', '<span class="skbd10">Ctrl+Alt+Space</span>')}
+          ${row('Voice conversation', 'Press again to end.', '<span class="skbd10">Ctrl+Alt+V</span>')}
+          ${row('Dictate', 'Tap to start and stop, or hold while you talk. The same as dictation inside Mousse.', '<span class="skbd10">Ctrl+Shift+Space</span>')}
+          ${row('Show or hide the pill', '', '<span class="skbd10">Ctrl+Alt+P</span>')}
+          ${row('Meeting notes', 'Opens the start card. It never starts recording by itself.', '<span class="skbd10 none">Not set</span>')}</div>
+        ${gh('Meeting notes', 'NotebookPen', 1, 'The pill’s bot writes the notes.')}
+        <div class="sgrp">${row('Record computer audio', 'The start card’s switch starts in this position.', '<span class="sw10 on"></span>')}
+          ${row('Keep recordings', 'The audio file. Notes and transcripts stay with their thread.', sel('7 days', 140))}</div>
+      </div></div></div>`,
+    's-nobots': () => `<div class="nob" style="padding:4px 18px 18px;border-radius:12px;background:var(--surface-base);box-shadow:0 0 0 1px var(--ui-line-strong)">${gh('Bot', 'Bot', 1).replace('margin: 28px', '')}
+        <div class="sgrp">${row('Bot for the pill', `<span style="display:inline-flex;align-items:center;gap:6px;vertical-align:-3px">${face16('mousse')}</span> Mousse, the default: your default model, no memory. Make a bot in Chats to give the pill its own.`, '<button class="sbtn">New bot</button>')}</div></div>`,
+    's-see': () => `<div class="seethru" style="position:relative;overflow:hidden">
+        ${[0, 35, 60].map((a) => `<figure><span class="qp" style="background-color:color-mix(in srgb,var(--ui-raised) ${100 - a}%,transparent);${a ? 'backdrop-filter:blur(18px) saturate(1.3);' : ''}"><span class="bead"><span class="pet pet-inbox-idle" style="opacity:${(1 - a / 100 * 0.6).toFixed(2)}"></span></span></span><figcaption>${a}%</figcaption></figure>`).join('')}
+        <figure><span class="qp cap" style="padding-right:5px">${bead('inbox')}${qb('AiVoice')}${qb('MoreHorizontal')}</span><figcaption>hover: solid</figcaption></figure></div>`,
+    /* overview */
+    ov: () => ['dark', 'light'].map((th) => `<div data-theme="${th}" style="display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:14px;color:var(--page-ink)">
+        <div class="fr" style="height:360px" data-bg="doc:x=50:y=20:w=48:h=320">${anc([toast({ q: Q1, r: R1, tools: true, time: 'now' }), comp({ text: 'And 3 p', send: 'ready' })])}</div>
+        <div class="fr" style="height:360px" data-bg="doc:x=50:y=20:w=48:h=320">${anc([toast({ q: 'Put it in my calendar', ask: 'Wants to <b>add an event to your calendar</b>', btns: [['Allow', 'primary'], ['Not now'], ['Details']], tone: 'attn' }), comp({ bot: 'inbox', st: 'needs_you', caret: false })])}</div>
+        <div class="fr" style="height:360px"><div style="position:absolute;inset:22px 24px;display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start">
+          <div style="display:flex;gap:18px;align-items:center">${rest()}${rest({ bot: 'inbox', sign: 'unread' })}${rest({ bot: 'chef', st: 'working', sign: 'work' })}${rest({ st: 'needs_you', sign: 'need' })}${capsule({ btns: hoverBtns(false) })}</div>
+          ${capsule({ st: 'speaking', live: '<span class="live" style="width:120px;justify-content:center"><span class="wave4" data-src="speak" data-seed="4" data-hold></span></span>', btns: [qb('Mic'), '<button class="qb qsend stop"><span class="sq"></span></button>'] })}
+          ${capsule({ st: 'hearing', live: `<span class="live"><span class="recdot"></span><span class="time" data-clock="4"></span>${wave(96, 'voice', 12)}</span>`, btns: [qb('X', 'cx'), qb('Check', 'done')] })}
+          ${capsule({ bot: 'inbox', st: 'listening', live: `<span class="live"><span class="recdot"></span><span class="time" data-clock="768"></span>${wave(84, 'meeting', 5)}</span>`, btns: [qb('Pause'), '<button class="qb qsend stop"><span class="sq"></span></button>'] })}
+          ${toast({ title: 'Notes ready', msg: 'Weekly sync · 3 decisions, 5 action items', acts: ['Open'], tone: 'ok', mid: true, time: 'now' })}
+        </div></div></div>`).join(''),
+  }
+  // 2x copies of the pills from a section's frames, so thin waves and small dots can be read.
+  const pillOf = (key) => { const t = document.createElement('template'); t.innerHTML = MK[key](); const a = t.content.querySelector('.anc'); return a.lastElementChild.outerHTML }
+  const zrow = (items) => `<div class="zrow">${items.map(([k, label]) => `<figure><div class="x2">${pillOf(k)}</div><figcaption>${label}, 2×</figcaption></figure>`).join('')}</div>`
+  MK['z-voice'] = () => zrow([['v-hear', 'Hearing you'], ['v-speak', 'Speaking']])
+  MK['z-dict'] = () => zrow([['d-on', 'Toggled on'], ['d-words', 'Live words']])
+  MK['z-notes'] = () => zrow([['m-rec', 'Recording'], ['m-trans', 'Transcribing']])
+  document.querySelectorAll('[data-mk]').forEach((el) => {
+    const f = MK[el.dataset.mk]
+    if (!f) { el.textContent = 'missing ' + el.dataset.mk; return }
+    const cls = el.className
+    const tpl = document.createElement('template')
+    tpl.innerHTML = f()
+    if (cls) [...tpl.content.children].forEach((c) => c.classList.add(...cls.split(' ')))
+    el.replaceWith(tpl.content)
+  })
+  // The main window's composer has no face: it is the bot composer inside Mousse.
+  document.querySelectorAll('.qp.nobead').forEach((q) => { q.style.width = '100%'; q.querySelector('.qin').style.paddingLeft = '18px' })
+})();
+
+/* Text already typed into a fake mail window (pill.js builds the window first). */
+document.addEventListener('DOMContentLoaded', () => document.querySelectorAll('[data-mail]').forEach((f) => { const t = f.querySelector('[data-mailtext]'); if (t) t.textContent = f.dataset.mail }));
+
+/* The animated loop. ?shot= freezes it at "Reply in the pill". */
+(function () {
+  const { I, toast } = window.P10
+  const stage = document.getElementById('lp')
+  const pill = document.getElementById('lpPill'), pet = pill.querySelector('.pet'), bead = pill.querySelector('.bead'), inp = pill.querySelector('.qin')
+  const mic = pill.querySelector('.qfoot .qb'), send = pill.querySelector('.qsend'), box = document.getElementById('lpToasts')
+  const steps = [...document.querySelectorAll('#lpSteps li')], cur = document.getElementById('lpCur'), hint = document.getElementById('lpHint')
+  mic.innerHTML = I('Mic')
+  const Q1 = 'Is 2 pm Lisbon time ok for a call with Maya in Toronto?', Q2 = 'And 3 pm?'
+  const R1 = ['2 pm in Lisbon is 9 am in Toronto.', 'That’s early but inside working hours, so it should work for Maya.']
+  const R2 = ['3 pm in Lisbon is 10 am in Toronto.', 'That’s a more comfortable time for her.']
+  // pill.js loads after this script, so read ?shot= here rather than window.PILL_SHOT.
+  const SHOT = new URLSearchParams(location.search).get('shot')
+  const reduced = () => document.documentElement.classList.contains('reduced')
+  let timers = []
+  const later = (s, fn) => timers.push(setTimeout(fn, s * 1000))
+  const mark = (i) => steps.forEach((li, k) => li.classList.toggle('on', k === i))
+  const setPet = (s) => { pet.className = 'pet pet-' + s }
+  const sticker = (on) => { bead.querySelector('.s-stk')?.remove(); if (on) bead.insertAdjacentHTML('beforeend', `<span class="s-stk">${I('Activity', 9, 2.4)}</span>`) }
+  function open(o) {
+    pill.classList.toggle('closed', !o)
+    pill.style.width = o ? '360px' : '40px'
+    pill.style.minHeight = o ? '44px' : '40px'
+    pill.style.borderRadius = o ? '23px' : '20px'
+    bead.style.margin = o ? '2px 0 2px 2px' : '0'
+    if (o && !reduced()) { pill.classList.remove('opening'); void pill.offsetWidth; pill.classList.add('opening') }
+  }
+  function setText(t, caret = true) {
+    inp.classList.toggle('ph', !t)
+    const c = caret ? '<span class="car"></span>' : ''
+    inp.innerHTML = t ? t + c : c + 'Ask anything'
+  }
+  function setSend(s) {
+    send.className = 'qb qsend' + (s ? ' ' + s : '')
+    send.innerHTML = s === 'stop' ? '<span class="sq"></span>' : I('ArrowUp', 16, 2)
+  }
+  function showHint(k) { hint.style.opacity = k ? 1 : 0; if (k) hint.querySelector('.mkey').textContent = k }
+  function cursor(where) {
+    cur.style.transition = reduced() ? 'none' : 'left .6s cubic-bezier(.2,.8,.2,1), top .6s cubic-bezier(.2,.8,.2,1), opacity .3s'
+    const h = stage.clientHeight
+    if (where === 'far') { cur.style.left = '300px'; cur.style.top = (h - 190) + 'px'; cur.style.opacity = 1 }
+    if (where === 'bead') { cur.style.left = '52px'; cur.style.top = (h - 58) + 'px'; cur.style.opacity = 1 }
+    if (where === 'away') { cur.style.opacity = 0 }
+  }
+  const typingToast = (q, extra = '') => toast({ q, typing: 'Working…', cls: extra })
+  const replyToast = (q, parts, n, done) => toast({ q, r: parts.slice(0, n).map((p, i) => `<span class="${i === n - 1 ? 'new' : ''}">${p}</span>`).join(' '), tools: done, time: done ? 'now' : '' })
+  function swap(html) {
+    const old = box.querySelector('.tst:not(.leaving)')
+    if (old) { old.classList.remove('in'); old.classList.add('leaving', 'out'); later(0.3, () => old.remove()) }
+    if (html) { box.insertAdjacentHTML('beforeend', html); box.lastElementChild.classList.add('in') }
+  }
+  function update(html) {
+    const t = box.querySelector('.tst:not(.leaving)')
+    if (!t) return swap(html)
+    const tpl = document.createElement('template'); tpl.innerHTML = html
+    t.replaceWith(tpl.content.firstElementChild)
+  }
+  function type(text, secs) {
+    if (reduced()) { setText(text); setSend('ready'); return }
+    const chars = [...text]
+    chars.forEach((_, i) => later((secs * (i + 1)) / chars.length, () => { setText(chars.slice(0, i + 1).join('')); setSend('ready') }))
+  }
+  function reset() { mark(0); open(false); setText('', false); setSend(''); box.innerHTML = ''; setPet('idle'); sticker(false); showHint(null) }
+  function run() {
+    timers.forEach(clearTimeout); timers = []
+    const k = reduced() ? 1.6 : 1
+    let t = 0
+    const at = (d, fn) => { later(t, fn); t += d * k }
+    at(1.4, () => { reset(); cursor('far'); later(0.5 * k, () => cursor('bead')) })
+    at(1.0, () => { mark(1); open(true); setText('') })
+    at(2.6, () => { mark(2); cursor('away'); type(Q1, 2.1) })
+    at(1.5, () => { mark(3); showHint('Enter'); setText(''); setSend('stop'); setPet('working'); sticker(true); swap(typingToast(Q1)) })
+    at(0.9, () => { mark(4); showHint(null); update(replyToast(Q1, R1, 1, false)) })
+    at(1.0, () => { update(replyToast(Q1, R1, 2, true)); setPet('happy'); sticker(false); setSend('') })
+    at(1.4, () => { setPet('idle') })
+    at(1.6, () => { mark(5); type(Q2, 0.9) })
+    at(1.3, () => { mark(6); showHint('Enter'); setText(''); setSend('stop'); setPet('working'); sticker(true); swap(typingToast(Q2)) })
+    at(0.9, () => { showHint(null); update(replyToast(Q2, R2, 1, false)) })
+    at(1.0, () => { update(replyToast(Q2, R2, 2, true)); setPet('happy'); sticker(false); setSend('') })
+    at(2.6, () => { setPet('idle') })
+    at(1.6, () => { mark(7); showHint('Esc'); swap(null); open(false); setText('', false) })
+    at(1.4, () => { showHint(null) })
+    later(t, run)
+  }
+  function still() {
+    // The moment the screenshots show: the first reply is up and the follow-up is being typed.
+    timers.forEach(clearTimeout); timers = []
+    mark(5); open(true); pill.classList.remove('opening'); setText('And 3 p'); setSend('ready'); setPet('idle'); sticker(false); showHint(null); cursor('away')
+    box.innerHTML = replyToast(Q1, R1, 2, true).replace('class="new"', '')
+  }
+  open(false); setText('', false); setSend('')
+  if (SHOT !== null && SHOT !== undefined) still()
+  else { run(); document.addEventListener('pill-motion', run) }
+})();
+</script>
+</body>
+</html>

@@ -49,6 +49,13 @@ import { fixture, resources } from '../hub/fixture'
 
 export const COMPUTER: NodeCapability[] = ['read', 'chat', 'write', 'settings']
 
+/** A throwaway folder for values sent a part at a time, removed with the fixture. */
+function stagingFolder(): string {
+  const path = mkdtempSync(join(tmpdir(), 'routed-staging-'))
+  resources.push(() => rmSync(path, { recursive: true, force: true }))
+  return path
+}
+
 /** A throwaway Git repository with one commit, removed with the fixture. */
 export function repo(): string {
   const path = realpathSync(mkdtempSync(join(tmpdir(), 'routed-repo-')))
@@ -170,7 +177,8 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
         store: f.targetStore,
         clock,
         limits: options.staging,
-        readInput: (ref, context) => f.targetArtifacts.input(ref, context, 'routed.stage')
+        readInput: (ref, context) => f.targetArtifacts.input(ref, context, 'routed.stage'),
+        folder: stagingFolder()
       })
     : undefined
   // The display adapter the owner's private streams run on, as the Bridge service builds it.

@@ -42,7 +42,6 @@ export function DeviceActivityView({ name, activity, now, open, busy, blocked, o
   return <>
     <SettingsRow
       indent
-      title="Recent activity"
       description={activityHeadline(activity)}
       control={<>
         <button type="button" className="settings-btn" aria-expanded={open} onClick={onToggle}>{open ? 'Hide details' : 'Show details'}</button>
