@@ -169,7 +169,7 @@ export class ThreadBrowsers {
     const followed = Boolean(known?.sessionId && sessionId === known.sessionId)
     // The person is using the browser: the action waits for them to finish (they stop for a while, reply or close it),
     // then goes; one that would wait too long is refused in plain words. Reads go on meanwhile.
-    if (known?.viewer.held && ((name === 'browser_open') || (followed && (actsOrLoads(name, params) || name === 'browser_request_human')))
+    if (known?.viewer.personHas && ((name === 'browser_open') || (followed && (actsOrLoads(name, params) || name === 'browser_request_human')))
       && !await known.viewer.whenFree(this.options.personWaitMs ?? WATCHED_BROWSER_AGENT_WAIT_MS, context.signal)) return failure(userHolds())
     let result: BrowserToolResult
     try {

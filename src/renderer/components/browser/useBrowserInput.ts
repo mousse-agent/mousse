@@ -185,7 +185,7 @@ export function useBrowserInput(options: {
     const onWheel = (event: WheelEvent) => {
       if (!ownerRef.current) {
         const take = optionsRef.current.take
-        if (!take || event.ctrlKey) return
+        if (!take || event.ctrlKey || onPanel(event)) return
         event.preventDefault()
         const unit = event.deltaMode === 1 ? 40 : 1
         const pending = taking.current

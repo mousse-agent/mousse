@@ -581,7 +581,7 @@ export class BotBrowsers implements BotBrowserHost {
     // While the owner holds the browser the bot reads it; an action that acts, opens or loads waits for them to finish
     // (they stop for a while, reply or close it), and one that would wait too long is refused.
     const opens = actsOrLoads(name, params)
-    if (opens && state.viewer.held && !await state.viewer.whenFree(this.options.ownerWaitMs ?? WATCHED_BROWSER_AGENT_WAIT_MS, context.signal)) throw ownerHolds()
+    if (opens && state.viewer.personHas && !await state.viewer.whenFree(this.options.ownerWaitMs ?? WATCHED_BROWSER_AGENT_WAIT_MS, context.signal)) throw ownerHolds()
     // A page the bot could not open (in a tab that closed again, too): its owner's view says so.
     // Only the run the view follows: another run's page never shows over its tab.
     const noted = (error: unknown): never => {

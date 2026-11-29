@@ -388,6 +388,8 @@ export class WatchedBrowser {
   private hold?: OwnerHold
   /** Agents' actions waiting for no view to hold it (`whenFree`). */
   private readonly freeWaiters = new Set<() => void>()
+  /** Holds still ending (their channel closing, a window shutting, control going back): the agent has it after. */
+  private ending = 0
   /** Changes of who holds it, one at a time. */
   private holding: Promise<unknown> = Promise.resolve()
   /** The pictures sent lately, by number (bounded by count and time): what an input made on one meant. */
@@ -692,7 +694,7 @@ export class WatchedBrowser {
    * `ms` or when `signal` ends: what an agent's action waits for while the person uses the browser.
    */
   whenFree(ms: number, signal?: AbortSignal): Promise<boolean> {
-    if (!this.hold) return Promise.resolve(true)
+    if (!this.personHas) return Promise.resolve(true)
     if (ms <= 0 || signal?.aborted) return Promise.resolve(false)
     return new Promise((resolve) => {
       const done = (free: boolean) => {
@@ -712,7 +714,7 @@ export class WatchedBrowser {
 
   /** Nobody holds the browser now: the agents' actions that waited go. */
   private wakeFree(): void {
-    if (this.hold) return
+    if (this.personHas) return
     for (const wake of [...this.freeWaiters]) wake()
   }
 
@@ -888,6 +890,17 @@ export class WatchedBrowser {
   private async endHold(hold: OwnerHold, end: HoldEndReason, options: { keepControl?: boolean } = {}): Promise<void> {
     if (this.hold !== hold) return
     this.hold = undefined
+    this.ending += 1
+    try {
+      await this.finishHold(hold, end, options)
+    } finally {
+      this.ending -= 1
+    }
+    if (!options.keepControl) this.wakeFree()
+  }
+
+  /** The rest of `endHold`, while the hold counts as still ending. */
+  private async finishHold(hold: OwnerHold, end: HoldEndReason, options: { keepControl?: boolean }): Promise<void> {
     hold.lease?.clear()
     hold.lease = undefined
     hold.files.clear()
@@ -924,7 +937,6 @@ export class WatchedBrowser {
     if (!options.keepControl) {
       this.notifyHolder()
       this.syncPage()
-      this.wakeFree()
     }
   }
 
@@ -1054,6 +1066,11 @@ export class WatchedBrowser {
   /** The tab the views show now: the followed one, else the one the last picture showed. */
   get followedTab(): string | undefined {
     return this.follow ?? this.pictureTab
+  }
+
+  /** A person holds the browser, or a hold of theirs is still ending: an agent's action waits (`whenFree`). */
+  get personHas(): boolean {
+    return this.hold !== undefined || this.ending > 0
   }
 
   // -- the followed tab and the session

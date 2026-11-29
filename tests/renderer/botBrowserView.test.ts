@@ -750,6 +750,26 @@ describe('the person\'s input in the split view', () => {
     expect(sentInputs().map((sent) => sent.input)).toEqual([{ kind: 'files', token: 'files_0123456789ab' }])
   })
 
+  it('the owner\'s time in this computer\'s file dialog does not count as idle: the browser stays theirs, and the files go', async () => {
+    let answer: (value: { token: string; count: number }) => void = () => {}
+    ;(fake.events as Record<string, unknown>).chooseBrowserFiles = vi.fn(() => new Promise((resolve) => { answer = resolve }))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const pane = await held({ chooser: { multiple: false, site: 'upload.example.com' } })
+      const card = pane.querySelector('.watched-browser-dialog')!
+      await click([...card.querySelectorAll('button')].find((entry) => entry.textContent === 'Choose…'))
+      // Thirty seconds looking for the file: the browser stays the owner's.
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+      expect(holdOps()).not.toContain('release')
+      await act(async () => { answer({ token: 'files_0123456789ab', count: 1 }) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+      expect(sentInputs().map((sent) => sent.input)).toEqual([{ kind: 'files', token: 'files_0123456789ab' }])
+      expect(holdOps()).not.toContain('release')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('a page\'s request for several files says so; Cancel answers it with none', async () => {
     const pane = await held({ chooser: { multiple: true, site: 'upload.example.com' } })
     const card = pane.querySelector('.watched-browser-dialog')!
