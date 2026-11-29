@@ -1,7 +1,8 @@
 // A scripted ACP agent, run as a real process over stdio (hand-authored: it proves Mousse's side only). What it does
 // with a prompt comes from its entry's variables, which reach it through the sealed launch:
 // FAKE_ACP_MODE: answer (default) | tool (reports a tool call) | write (writes a file in its folder) |
-//   grandchild (starts a detached process that outlives it, then answers) | permission (asks to run a command) |
+//   grandchild (starts a process that outlives it, then answers: detached on Windows, where the place's job holds it;
+//   in the agent's own process group on POSIX, which is what a place ends there) | permission (asks to run a command) |
 //   auth (answers the prompt that it needs a sign-in)
 // FAKE_ACP_ANSWER: the answer's text. FAKE_ACP_LOG: a file it appends what it saw to, one JSON line per event.
 import { appendFileSync, writeFileSync } from 'node:fs'
@@ -33,7 +34,9 @@ agent({ name: 'fake-one-shot' })
     } else if (mode === 'write') {
       writeFileSync(join(process.cwd(), 'notes.txt'), 'written by the agent')
     } else if (mode === 'grandchild') {
-      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore', windowsHide: true })
+      // POSIX: `detached` would start a new session, which no process-group kill reaches by design; the place's claim
+      // there is its group. Windows: the job holds a detached child too.
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: process.platform === 'win32', stdio: 'ignore', windowsHide: true })
       child.unref()
       log({ event: 'grandchild', pid: child.pid })
     }

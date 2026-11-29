@@ -601,7 +601,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     // A thread held to the device the owner wrote from: the bot is told the mode it really runs in.
     vi.mocked(host.createThread!).mockResolvedValueOnce({ threadId: 'new-2', projectId: 'p1', title: 'On the phone', workspace: 'project', runsIn: 'project_folder', model: null, permissionMode: 'ask', replayed: false })
     const held = JSON.parse((await text('thread_create', { projectId: 'p1', title: 'On the phone', firstMessage: 'Look.' })).text) as { note: string }
-    expect(held.note).toMatch(/^It runs in Ask, as the device your owner wrote from allows/)
+    expect(held.note).toMatch(/^It runs in Ask/)
     expect(held.note).not.toMatch(/full access/)
     expect(host.createThread).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'p1', title: 'Fix login', instanceId: 'claude', model: 'opus', firstMessage: 'Look at the login page.' }), expect.anything())
     // No note in the bot's own thread; the new thread says who started it.

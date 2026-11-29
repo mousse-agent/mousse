@@ -685,3 +685,45 @@ it('still signs in when Mousse ID has no roster to adopt', async () => {
   expect((await service.useGrant(configuration, p.accountToken, false)).connected).toBe(true)
   expect(adoptRoster).not.toHaveBeenCalled()
 })
+
+it('reports a lapsed-but-renewable registration as route_unreachable instead of forbidden, and signals recovery on renewal', async () => {
+  let now = Date.now(),
+    refuse = false
+  const p = await fixture({
+    now: () => now,
+    renewReply: () =>
+      refuse ? Response.json({ error: { code: 'revoked' } }, { status: 403 }) : undefined
+  })
+  await p.service.bind(configuration, p.accountToken)
+  await p.service.connect(p.accountToken)
+  expect(p.service.registration(configuration.audience)).toMatchObject({
+    registrationId: 'registration-one',
+    generation: 1
+  })
+  // After an outage past the lease expiry, the connector credential is still valid: dials must see a retryable outage.
+  now += 120_000
+  expect(p.service.status()).toMatchObject({ connected: false, reconnecting: true })
+  expect(() => p.service.registration(configuration.audience)).toThrow(
+    expect.objectContaining({ code: 'route_unreachable' })
+  )
+  // Once renewal succeeds, hostedRecovered fires so the relay listener re-arms and peer supervisors wake immediately.
+  const recovered = vi.fn()
+  const controller = fakeClockController(p, {
+    loadedRuntime: () => p.rt,
+    hostedRecovered: recovered,
+    directPathChanged: () => undefined
+  })
+  await controller.recoverLease()
+  expect(p.service.status().connected).toBe(true)
+  expect(recovered).toHaveBeenCalledTimes(1)
+  // A routine renewal while already connected does not trigger outage recovery.
+  await controller.recoverLease()
+  expect(recovered).toHaveBeenCalledTimes(1)
+  // If Mousse ID explicitly refuses a fresh renewal, the credential is revoked and registration returns forbidden.
+  refuse = true
+  now += 120_000
+  await expect(p.service.renew()).rejects.toMatchObject({ code: 'forbidden' })
+  expect(() => p.service.registration(configuration.audience)).toThrow(
+    expect.objectContaining({ code: 'forbidden' })
+  )
+})

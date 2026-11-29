@@ -202,6 +202,11 @@ export function fanOutRows(resolved: ResolvedAddress, rows: ReadonlyMap<string, 
   })
 }
 
+/** A subagent's details without the ones it doesn't know (`role`, `provider` and `model` it took from its parent): left out, never null. */
+function known(row: Record<string, unknown> | undefined): Record<string, unknown> {
+  return row ? Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null && value !== undefined)) : {}
+}
+
 /** The most rows of a family page (`thread_list scope: family`), and how many when the call names no limit. */
 const FAMILY_PAGE_MAX = 500
 const FAMILY_PAGE_DEFAULT = 100
@@ -234,7 +239,15 @@ export function familyPage(
   }
   const rows = family.members
     .filter((member) => member.relation === 'self' || visible(member.threadId))
-    .map((member) => ({ ...detail.get(member.threadId), thread: member.threadId, title: member.title, relation: member.relation, ...(member.parentThreadId ? { parentThread: member.parentThreadId } : {}) }))
+    .map((member) => ({
+      ...known(detail.get(member.threadId)),
+      thread: member.threadId,
+      title: member.title,
+      relation: member.relation,
+      // The caller is mid-turn: it is the one calling.
+      ...(member.relation === 'self' ? { state: 'working' } : {}),
+      ...(member.parentThreadId ? { parentThread: member.parentThreadId } : {})
+    }))
   const at = cursor.position
   const after = typeof at?.t === 'string' ? rows.findIndex((row) => row.thread === at.t) : -1
   const from = after >= 0 ? after + 1 : typeof at?.o === 'number' && Number.isInteger(at.o) && at.o >= 0 ? at.o : 0

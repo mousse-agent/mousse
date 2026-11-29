@@ -238,6 +238,15 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(job).toMatchObject({ permissionCeiling: 'accept_edits' })
     })
 
+    it('a bot\'s turn held to another device saves that device on the job, and a reload keeps it', async () => {
+      const { call, result, stored, state } = await world()
+      const heldTo = { botId: 'b1', node: 'n_phone', limit: 'accept_edits' as PermissionMode }
+      state.limits = { permissionCeiling: 'accept_edits', heldTo } as typeof state.limits
+      const { job } = await result(call('schedule_create', CREATE))
+      expect(stored(job.id).heldTo).toEqual(heldTo)
+      expect(new ScheduledJobStore(MousseConfigStore.load(home!)).getJob(job.id)!.heldTo).toEqual(heldTo)
+    })
+
     it('survives a reload with its creator, key, limits and end', async () => {
       const { create, stored, callerRun } = await world()
       const job = await create()

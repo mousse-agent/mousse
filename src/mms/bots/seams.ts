@@ -172,7 +172,7 @@ export interface BotToolHost {
      * id. `requestKey`: the call's key; a send under a key the sender used before returns what that one did
      * (`replayed`), whether it was delivered or held, and sends nothing.
      */
-    send(botId: string, from: string, input: { to: string; message: string; requestKey?: string }): Promise<{ to: string; held?: { holdId: string }; replayed?: true }>
+    send(botId: string, from: string, input: { to: string; message: string; requestKey?: string }): Promise<{ to: string; held?: { holdId: string }; replayed?: true; joined?: true }>
   }
   /** One-off reminders: said at a time, or work started then. Wakes are listed and cancelled with them. */
   reminders: {

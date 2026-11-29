@@ -10,6 +10,7 @@ export const BOT_CHAT_ACTION_MS = 60_000
 import { registerHeldCalls } from './lifecycle'
 import { randomUUID } from 'node:crypto'
 import type { MousseSettings } from '../../../shared/settings'
+import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotMcpTool } from '../../../shared/bots/personal/authority'
 import type { BotActivationRow, BotStore } from '../store/BotStore'
 import { canonicalJson, shortHash } from '../../integrations/revision'
@@ -152,7 +153,7 @@ function reviewArguments(value: unknown, schema: unknown): { args: unknown; hasH
 export interface ActionRow {
   id: string; call_key: string; bot_id: string; activation_id: string; lane?: 'chat' | 'run'; status: string
   exec_args: string | null; args_digest: string; binding_json: string; target_json: string
-  answered_device: string | null; answered_at: string | null; ran_at: string | null; args_json: string; card_json: string | null; message_id: string; expires_at: string; result_json: string | null
+  answered_device: string | null; answered_from_json?: string | null; answered_at: string | null; ran_at: string | null; args_json: string; card_json: string | null; message_id: string; expires_at: string; result_json: string | null
 }
 /** Content-free reason survives redaction; legacy rows fall back to their stored sentence. */
 function withdrawalCode(action: Pick<ActionRow, 'card_json' | 'result_json'>): BotActionRefusalCode {
@@ -543,13 +544,21 @@ export class BotActions {
     }
     return action
   }
-  async answer(input: { actionId: string; digest: string; answer: 'send' | 'not_now' }): Promise<{ status: string }> {
+  /**
+   * `from`: another device's tap (its limit here and its Net node id); the result turn is held to it as a message from
+   * it would be (`BotEngine.actionResultInTx`). Absent: this computer's window.
+   */
+  async answer(input: { actionId: string; digest: string; answer: 'send' | 'not_now'; from?: { limit: PermissionMode; node?: string } }): Promise<{ status: string }> {
     if (this.answering.has(input.actionId)) throw changed()
     this.answering.add(input.actionId)
     try { return await this.answerOnce(input) }
     finally { this.answering.delete(input.actionId) }
   }
-  private async answerOnce(input: { actionId: string; digest: string; answer: 'send' | 'not_now' }): Promise<{ status: string }> {
+  /** Saves the answering device with the answer, inside its transaction and before the call moves on. */
+  private answeredFrom(id: string, from: { limit: PermissionMode; node?: string } | undefined): void {
+    if (from) this.host.store.run("UPDATE bot_actions SET answered_from_json = ? WHERE id = ? AND status = 'open'", JSON.stringify({ limit: from.limit, ...(from.node ? { node: from.node } : {}) }), id)
+  }
+  private async answerOnce(input: { actionId: string; digest: string; answer: 'send' | 'not_now'; from?: { limit: PermissionMode; node?: string } }): Promise<{ status: string }> {
     if (input.answer === 'send') {
       const held = this.get(input.actionId)
       if (held?.status === 'open' && held.args_digest === input.digest && await this.host.refresh(JSON.parse(held.target_json)) === false) {
@@ -560,6 +569,7 @@ export class BotActions {
     const action = this.checked(input, true)
     if (input.answer === 'not_now') {
       this.host.store.db.transaction(() => {
+        this.answeredFrom(action.id, input.from)
         if (!this.transition(action.id, 'open', 'declined', { text: 'Your owner chose Not now; nothing was sent. Carry on without it and say what you skipped.' })) throw changed()
         this.host.ownerAnswered(this.host.store.activation(action.activation_id)!)
       })
@@ -567,6 +577,7 @@ export class BotActions {
       return { status: 'declined' }
     }
     this.host.store.db.transaction(() => {
+      this.answeredFrom(action.id, input.from)
       if (!this.transition(action.id, 'open', 'approved')) throw changed()
       this.host.ownerAnswered(this.host.store.activation(action.activation_id)!)
     })

@@ -1,5 +1,5 @@
 import { NetError } from '../../../shared/net/errors'
-import { engineLimits } from '../limits'
+import { engineLimits, helperReadAheadBytes } from '../limits'
 
 /**
  * The channel between the app and its network helper (design §2): frames of `u32 BE length | u8 type | body`,
@@ -143,6 +143,8 @@ export class AppChannel {
   private readonly receiving = new Map<number, ReceiveStream>()
   /** Streams waiting for credit from the budget, oldest first. */
   private readonly starved: number[] = []
+  /** What the helper started with reads ahead of a stream: credit below it is never read. */
+  private readonly readAhead = helperReadAheadBytes()
   private readonly pending = new Map<
     number,
     {
@@ -480,15 +482,22 @@ export class AppChannel {
     }
   }
 
-  /** Keeps a stream's credit at its share, as far as the budget (and, for bulk, the reserve) allows. */
+  /**
+   * Keeps a stream's credit at its share, as far as the budget (and, for bulk, the reserve) allows. Every stream
+   * keeps at least the helper's read-ahead whatever the budget: the helper never reads a stream with less, so open
+   * streams that sit idle (each connection's hello and subscriptions) would otherwise hold the whole budget and
+   * leave every new stream on any connection unread.
+   */
   private topUp(handle: number): void {
     const stream = this.receiving.get(handle)
     if (!stream || stream.finished || this.closed) return
     const limits = engineLimits()
     const room =
       limits.appCreditBudgetBytes - (stream.cls === 'bulk' ? limits.appInteractiveReserveBytes : 0) - this.granted
-    const want = limits.appStreamCreditBytes - stream.outstanding
-    const give = Math.min(want, Math.max(0, room))
+    // A share below the read-ahead would never be read either: a stream's share is at least the read-ahead.
+    const want = Math.max(limits.appStreamCreditBytes, this.readAhead) - stream.outstanding
+    const floor = this.readAhead - stream.outstanding
+    const give = Math.max(Math.min(want, Math.max(0, room)), floor)
     if (give <= 0) {
       if (want > 0 && !this.starved.includes(handle)) this.starved.push(handle)
       return

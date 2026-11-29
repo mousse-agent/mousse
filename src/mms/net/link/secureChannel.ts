@@ -4,6 +4,39 @@ import { NetError } from '../../../shared/net'
 import type { OpenSecureChannel } from '../contracts'
 import { fingerprint, transportKeyFromCertificate } from './selfSignedCert'
 
+const TRANSPORT_ERROR_CODES = new Set([
+  'ECONNRESET',
+  'EPIPE',
+  'ECANCELED',
+  'ETIMEDOUT',
+  'ECONNABORTED',
+  'ECONNREFUSED',
+  'ENETDOWN',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'EHOSTDOWN',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ENOTCONN',
+  'ESHUTDOWN',
+  'EIO',
+  'EBADF',
+  'ERR_SOCKET_CLOSED',
+  'ERR_SOCKET_CONNECTION_TIMEOUT',
+  'ERR_STREAM_DESTROYED',
+  'ERR_STREAM_PREMATURE_CLOSE',
+  'ERR_SSL_UNEXPECTED_EOF_WHILE_READING'
+])
+
+/** True when `cause` (or its wrapped cause) represents a carrier/socket loss rather than a protocol error. */
+export function isTransportError(cause: unknown): boolean {
+  if (cause instanceof NetError) return cause.code === 'route_unreachable'
+  const code = (cause as { code?: unknown } | null | undefined)?.code
+  if (typeof code === 'string' && TRANSPORT_ERROR_CODES.has(code)) return true
+  const nested = (cause as { cause?: unknown } | null | undefined)?.cause
+  return nested !== undefined && nested !== cause && isTransportError(nested)
+}
+
 /**
  * Chain validation is intentionally replaced with SPKI pinning. An unpinned
  * channel is quarantined by SyncSession: only bounded hello/enrollment traffic
@@ -105,7 +138,11 @@ export const openSecureChannel: OpenSecureChannel = async (raw, options) => {
     // Keep the listener after opening; callers still receive the stream's error
     // event, while close-before-subscribe cannot create an uncaught exception.
     socket.on('error', (cause) =>
-      fail(new NetError('bad_request', 'TLS handshake failed.', { cause }))
+      fail(
+        isTransportError(cause)
+          ? new NetError('route_unreachable', 'Transport failed during the TLS handshake.', { cause })
+          : new NetError('bad_request', 'TLS handshake failed.', { cause })
+      )
     )
     options.signal?.addEventListener('abort', abort, { once: true })
     if (options.signal?.aborted) abort()

@@ -743,8 +743,9 @@ describe('Claude Subscription native provider', () => {
     it.each(['logout', 'stop'] as const)('%s waits until the waiting process has ended and its place is gone', async (method) => {
       const { started, query } = processes()
       const { service, home } = fixture((input) => {
-        // The waiting process, as the SDK starts it: through the spawner Mousse hands it, in its place.
-        if (started.length === 1) input.options.spawnClaudeCodeProcess!({ command: nodeExecutable, args: ['-e', 'setInterval(() => {}, 1000)'], cwd: input.options.cwd!, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }, signal: new AbortController().signal })
+        // The waiting process, as the SDK starts it: through the spawner Mousse hands it, in its place, with the full
+        // environment Mousse gives Claude Code. On Windows the job's supervisor runs with that environment too.
+        if (started.length === 1) input.options.spawnClaudeCodeProcess!({ command: nodeExecutable, args: ['-e', 'setInterval(() => {}, 1000)'], cwd: input.options.cwd!, env: process.env, signal: new AbortController().signal })
         return query(input)
       }, true, undefined, [{ id: 'haiku', label: 'Haiku' }])
       await service.status()
