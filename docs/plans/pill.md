@@ -517,7 +517,8 @@ as too much memory (then option B of 4.3).
   - Linux X11: XTest.
   - Linux Wayland session: keys from Xwayland do not reach Wayland apps. Clipboard only in the first version.
 
-  Clipboard restoration is limited to the formats Electron can read and write together.
+  Clipboard restoration is skipped for protected data and formats Electron cannot restore. The result includes a
+  copy of the transcript for the toast because sending Paste cannot confirm the other app read the clipboard.
 
 ### 6.6 Meeting notes
 
