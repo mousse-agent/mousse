@@ -25,7 +25,7 @@ export const GUI_REQUIRED_METHODS = [
   'providers.instances.remove', 'providers.instances.configure',
   'providers.instances.setEnabled', 'providers.instances.install', 'providers.instances.cancelInstall',
   'providers.instances.update', 'providers.instances.signIn', 'providers.instances.respondSignIn',
-  'providers.instances.signOut', 'providers.instances.recheck', 'providers.instances.vendorSettings', 'providers.instances.setVendorSetting', 'providers.instances.modelRoute', 'providers.instances.setModelRoute', 'providers.instances.refreshModels', 'providers.instances.refreshAllModels',
+  'providers.instances.signOut', 'providers.instances.recheck', 'providers.instances.vendorSettings', 'providers.instances.setVendorSetting', 'providers.instances.modelRoute', 'providers.instances.setModelRoute', 'providers.instances.addPreview', 'providers.instances.refreshModels', 'providers.instances.refreshAllModels',
   'providers.instances.setModelPrefs', 'providers.instances.move', 'providers.instances.removeInstall',
   'providers.registry.search',
   'providers.local.detect', 'providers.local.connect', 'providers.local.setModel', 'providers.local.checkTools',
