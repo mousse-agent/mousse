@@ -58,13 +58,13 @@ export function rowNotes(row: ShortcutRow, scopeOfSection: CommandScope | null):
 }
 
 /** A row waiting for the user: a refused binding, or one that needs a choice before it is saved. */
-type Pending = { id: CommandId; refused: string } | { id: CommandId; proposal: Extract<BindingProposal, { kind: 'confirm' }> }
+export type Pending = { id: CommandId; refused: string } | { id: CommandId; proposal: Extract<BindingProposal, { kind: 'confirm' }> }
 
 /**
  * Listens for one chord. While it is mounted the keyboard dispatcher and the menu run nothing, so
  * the chord reaches this button instead of the command that owns it.
  */
-function ShortcutRecorder({
+export function ShortcutRecorder({
   platform,
   onDone,
   onBlur
@@ -113,7 +113,7 @@ function ShortcutRecorder({
   )
 }
 
-function ConfirmNotice({ proposal, onChoose }: { proposal: Extract<BindingProposal, { kind: 'confirm' }>; onChoose: (choice: 'replace' | 'keep' | 'cancel') => void }) {
+export function ConfirmNotice({ proposal, onChoose }: { proposal: Extract<BindingProposal, { kind: 'confirm' }>; onChoose: (choice: 'replace' | 'keep' | 'cancel') => void }) {
   const { others, winner, losers, reasons } = proposal
   return (
     <div className="shortcut-notice" role="alert">
