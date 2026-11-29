@@ -2700,7 +2700,7 @@ export class OrchestratorService extends EventEmitter {
 
   /** `blockedOnWait`: every running tool call only waits, so the thread shows Waiting. */
 
-  private setTurnPhase(threadId: string, phase: TurnPhase, patch?: Partial<Pick<TurnState, 'turnId' | 'activeMessageId' | 'error' | 'errorDescriptor' | 'pause' | 'step' | 'uncertain'>> & { blockedOnWait?: boolean }): void {
+  private setTurnPhase(threadId: string, phase: TurnPhase, patch?: Partial<Pick<TurnState, 'turnId' | 'activeMessageId' | 'error' | 'errorDescriptor' | 'pause' | 'step' | 'uncertain' | 'opensTurn'>> & { blockedOnWait?: boolean }): void {
     // A stopped turn that is still ending already shows stopped (`showStopped`): what its provider sent before it let go
     // (a last delta, a tool event, a question) does not make the thread look busy again.
     if (this.isStopping(threadId) && isTurnStoppable({ phase, turnId: 'any' })) return
@@ -2729,6 +2729,10 @@ export class OrchestratorService extends EventEmitter {
     if (patch?.step && isTurnActivePhase(phase)) state.step = patch.step
     // A held steer stays shown through the turn's phases (a tool ends, the model writes) until its hold changes.
     if (existing?.heldSteer && isTurnActivePhase(phase) && state.turnId === existing.turnId) state.heldSteer = existing.heldSteer
+    // Whether this run opens a new transcript turn stays attached to the run across its active phases.
+    if (isTurnActivePhase(phase) && (patch?.opensTurn || (existing?.opensTurn && state.turnId === existing.turnId))) {
+      state.opensTurn = true
+    }
     // A chain's held messages wait for the person whatever the thread's own turn does (`showChainHold`).
     if (existing?.chainHold) state.chainHold = existing.chainHold
     if ((phase === 'queued' || phase === 'thinking') && !existing?.startedAt) state.startedAt = now
@@ -3331,7 +3335,7 @@ export class OrchestratorService extends EventEmitter {
       if (event.type === 'run.created') {
         const run = event.payload as Partial<RunRecord> | undefined
         if (run?.source === 'delegation' && run.status === 'queued' && typeof run.runId === 'string' && !isTurnActivePhase(this.turnStates.get(event.threadId)?.phase ?? 'idle')) {
-          this.setTurnPhase(event.threadId, 'queued', { turnId: run.runId })
+          this.setTurnPhase(event.threadId, 'queued', { turnId: run.runId, opensTurn: true })
         }
       }
       if (event.type === 'run.status') {
@@ -7427,7 +7431,9 @@ export class OrchestratorService extends EventEmitter {
     }
     // The turn.start effect now carries this admission, whoever reserved it (the send, or a queue drain
     // that held it across the await that made the run): the owner is the run the effect starts.
-    if (session.turnAdmitted && !session.activeTurn) this.publishTurnAdmission(session, runId)
+    if (session.turnAdmitted && !session.activeTurn) {
+      this.publishTurnAdmission(session, runId, this.turnOpensTranscriptTurn(session, payload.reuseLastUser, payload.displayUserMessage, payload))
+    }
     try {
       return this.enqueueTurnStart({ ...payload, runId, admissionHeld: true })
     } catch (error) {
@@ -12234,10 +12240,37 @@ export class OrchestratorService extends EventEmitter {
     return { message: '', actions: [], ...admission, accepted: true, ...(delivered ? { runId: delivered, steerApplied: true } : {}) }
   }
 
-  private publishTurnAdmission(session: ThreadSession, runId: string): void {
+  /** Whether `runId` is re-running a user message the transcript already carries (reconciler rule 5). */
+  private isRerunOfSavedMessage(session: ThreadSession, runId?: string, queueItemId?: string): boolean {
+    return !queueItemId && Boolean(runId) && Boolean(this.runEngine) && session.messages.some((message) => message.role === 'user' && message.turnId === runId)
+  }
+
+  /**
+   * Whether admitting this turn will save a new user message that opens a new transcript turn (not a wake,
+   * background/settle notice, reuse, or restart re-run). Requires `runEngine` + `runId` so the saved message
+   * carries `turnId === runId` for the renderer to match.
+   */
+  private turnOpensTranscriptTurn(
+    session: ThreadSession,
+    reuseLastUser: boolean,
+    displayUserMessage: boolean,
+    opts?: {
+      runId?: string
+      queueItemId?: string
+      subagentNotice?: readonly SubagentNoticeItem[]
+      backgroundNotice?: readonly BackgroundTaskNoticeItem[]
+      settleNotice?: readonly SettleNoticeItem[]
+    }
+  ): boolean {
+    if (!this.runEngine || !opts?.runId || reuseLastUser || !displayUserMessage) return false
+    if (opts.subagentNotice?.length || opts.backgroundNotice?.length || opts.settleNotice?.length) return false
+    return !this.isRerunOfSavedMessage(session, opts.runId, opts.queueItemId)
+  }
+
+  private publishTurnAdmission(session: ThreadSession, runId: string, opensTurn = false): void {
     if (session.admissionRunId === runId) return
     session.admissionRunId = runId
-    this.setTurnPhase(session.threadId, 'queued', { turnId: runId })
+    this.setTurnPhase(session.threadId, 'queued', { turnId: runId, ...(opensTurn ? { opensTurn: true } : {}) })
   }
 
   private clearTurnAdmission(session: ThreadSession, runId: string | undefined, stopped: boolean): void {
@@ -15458,7 +15491,9 @@ export class OrchestratorService extends EventEmitter {
       }
       session.turnAdmitted = true
     }
-    if (opts?.runId && !session.activeTurn) this.publishTurnAdmission(session, opts.runId)
+    if (opts?.runId && !session.activeTurn) {
+      this.publishTurnAdmission(session, opts.runId, this.turnOpensTranscriptTurn(session, reuseLastUser, displayUserMessage, opts))
+    }
     // A new turn is not the stopped one, unless a Stop already reached it while it was admitted.
     if (!session.abortRequested) {
       session.stopping = false
@@ -15890,8 +15925,7 @@ export class OrchestratorService extends EventEmitter {
     }
     // A run started again after a restart (reconciler rule 5) whose message the transcript already has, tagged with
     // its run, does not take it in a second time: the turn runs on it.
-    const rerunOfSavedMessage = (): boolean =>
-      !queueItemId && Boolean(opts?.runId) && Boolean(this.runEngine) && session.messages.some((message) => message.role === 'user' && message.turnId === opts?.runId)
+    const rerunOfSavedMessage = (): boolean => this.isRerunOfSavedMessage(session, opts?.runId, queueItemId)
     // A person's message starts its thread, on top of its group, as its turn is admitted: not once the worktree and
     // snapshot are set up, which can take a while. Until then a new chat's empty thread would still be an unstarted
     // draft: its row would not open, and New thread would open it again instead of a fresh one. Internal wakes stay hidden.

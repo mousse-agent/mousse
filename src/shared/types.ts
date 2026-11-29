@@ -1928,6 +1928,11 @@ export interface TurnState {
   /** What an active turn is doing that its phase does not say, for the live line under Working. Any phase change drops it. */
   step?: TurnStep
   /**
+   * This run's user message opens a new turn in the transcript (not a subagent wake, continuation or restart re-run),
+   * so while its prompt is still being set up and saved the previous turn stays finished instead of reopening.
+   */
+  opensTurn?: true
+  /**
    * Set only while `phase` is `stopped` after a restart cut off an `uncertain` run (SPEC §12.5, §16.4): the tools
    * that may have run without a recorded result. Continue then asks first, and continues the run acknowledged.
    */
