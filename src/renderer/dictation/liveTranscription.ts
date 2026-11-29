@@ -11,8 +11,14 @@ import { capturePcm, type PcmCapture } from './pcmCapture'
  */
 export interface LiveTranscription {
   /**
+   * Returns the turn's text through an absolute sample position from this capture's start.
+   * The position must be within the buffered PCM and defaults to the latest received sample.
+   * Later samples stay buffered for the next turn.
+   */
+  flush: (endSample?: number) => Promise<string>
+  /**
    * Stops listening. `captured` settles once the audio up to the stop is in, after which the
-   * microphone can be released; `text` is the whole transcript.
+   * microphone can be released. `text` is the transcript since the start or the latest flush.
    */
   finish: () => { captured: Promise<void>; text: Promise<string> }
   /** Stops listening and drops the transcript. */
@@ -20,8 +26,10 @@ export interface LiveTranscription {
 }
 
 export interface LiveTranscriptionOptions {
-  /** Receives the text of the pieces done so far after each one. */
+  /** Receives the turn's text so far each time a piece is transcribed. */
   onPartial?: (text: string) => void
+  /** Feeds the detector from the same capture that supplies the sample positions for flush. */
+  onSamples?: (samples: Float32Array) => void
   /** Tests replace the Web Audio capture. */
   capture?: typeof capturePcm
 }
@@ -39,13 +47,13 @@ function isSilent(samples: Float32Array): boolean {
 export async function startLiveTranscription(
   modelId: LocalSttModelId,
   stream: MediaStream,
-  { onPartial, capture = capturePcm }: LiveTranscriptionOptions = {}
+  { onPartial, onSamples, capture = capturePcm }: LiveTranscriptionOptions = {}
 ): Promise<LiveTranscription> {
   const model = findLocalSttModel(modelId)
   if (!model) throw new Error(`Unknown local dictation model: ${modelId}`)
   const chunker = new LiveChunker({ sampleRate: model.sampleRate, ...LIVE_CHUNKS })
   const minSamples = Math.ceil(MIN_SEGMENT_SECONDS * model.sampleRate)
-  const parts: string[] = []
+  let parts: string[] = []
   let queue: Promise<void> = Promise.resolve()
   let failure: Error | null = null
   let listening = true
@@ -56,14 +64,15 @@ export async function startLiveTranscription(
   /** Queues a piece; pieces are transcribed one at a time, in order. */
   const send = (piece: Float32Array): void => {
     if (piece.length < minSamples || isSilent(piece)) return
+    const turn = parts
     pieces++
     queue = queue.then(async () => {
       if (cancelled || failure) return
       try {
         const text = await transcribeLocalSamples(model.id, piece)
         if (cancelled || !text) return
-        parts.push(text)
-        onPartial?.(parts.join(' '))
+        turn.push(text)
+        onPartial?.(turn.join(' '))
       } catch (error) {
         failure = error instanceof Error ? error : new Error(String(error))
       }
@@ -74,9 +83,23 @@ export async function startLiveTranscription(
     if (!listening) return
     recordedSamples += samples.length
     for (const piece of chunker.push(samples)) send(piece)
+    onSamples?.(samples)
   })
 
   return {
+    flush: async (endSample = recordedSamples) => {
+      const pending = chunker.pendingSamples
+      const take = endSample - (recordedSamples - pending)
+      if (!Number.isInteger(take) || take < 0 || take > pending) {
+        throw new RangeError('The voice turn boundary is outside the buffered audio')
+      }
+      send(chunker.finish(take))
+      const turn = parts
+      parts = []
+      await queue
+      if (failure) throw failure
+      return turn.join(' ')
+    },
     finish: () => {
       const stopped = performance.now()
       const captured = pcm.flush().then(() => {
