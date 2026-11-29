@@ -98,7 +98,6 @@ import { migrateBotSchedules } from './scheduled/botScheduleMigration'
 import type { BotStore } from './bots/store/BotStore'
 import { botScheduleLabel } from '../shared/scheduleLabel'
 import { RunStore } from './run/RunStore'
-import { jobPermissionRequest } from './scheduled/jobPermission'
 import { ScheduledJobService, ScheduledWebhookError } from './scheduled/ScheduledJobService'
 import { ScheduledJobStore } from './scheduled/ScheduledJobStore'
 import { ScheduledWebhookServer, scheduledWebhookPort } from './scheduled/ScheduledWebhookServer'
@@ -1330,7 +1329,7 @@ export class MmsProfileServices {
       onOccurrenceSettled: (event) => this.scheduled.occurrenceSettled(event),
       currentPermissionRequest: (jobId) => {
         const job = this.scheduled.getJob(jobId)
-        return job ? jobPermissionRequest(job) : undefined
+        return job ? this.scheduled.permissionRequestNow(job) : undefined
       }
     })
     this.scheduled.setQuestionProbe((threadId) => this.questions.listPendingForThread(threadId).length > 0)

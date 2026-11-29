@@ -45,3 +45,28 @@ it('opening a v16 bots.db with reminders adds both columns empty; an older remin
   expect(store.reminder('rem-new')!.device).toEqual({ limit: 'ask', node: 'n_phone' })
   expect(store.reminder('rem-old')!.device).toBeUndefined()
 })
+
+const columns = (store: BotStore, table: string) => store.all(`SELECT name FROM pragma_table_info('${table}')`).map((row) => String(row.name))
+
+it('a bots.db a first build of v17 opened (no answered_from_json, no job device) gets both on open, and keeps its rows', () => {
+  const home = folder()
+  const db = new ProfileDatabase({ profileHome: home, name: 'bots' })
+  // That build's v17 added the reminder's device only.
+  db.migrate(BOTS_MIGRATIONS.filter((m) => m.version <= 17))
+  expect(db.database.prepare("SELECT name FROM pragma_table_info('bot_actions') WHERE name = 'answered_from_json'").all()).toEqual([])
+  db.statement("INSERT INTO bot_jobs(id, bot_id, activation_id, thread_id, title, request, asked_by, state, created_at, updated_at) VALUES('job-old', 'b', 'act-1', 't1', 'Fix it', 'Fix it', 'owner', 'running', ?, ?)").run(T, T)
+  db.close()
+  const store = open(home)
+  expect(store.db.userVersion()).toBe(17)
+  expect(columns(store, 'bot_actions')).toContain('answered_from_json')
+  expect(columns(store, 'bot_jobs')).toContain('device_json')
+  // A job that build opened has none saved: its turn's device holds (`BotEngine.jobDevice`).
+  expect(store.jobDevice('job-old')).toBeUndefined()
+  const joined = store.openJob({ id: 'job-new', botId: 'b', activationId: 'act-2', threadId: 't1', title: 'Fix it too', request: 'Fix it too', askedBy: 'owner', device: { limit: 'ask', node: 'n_phone' } })
+  expect(joined.id).toBe('job-old')
+  expect(store.jobDevice('job-old')).toEqual({ limit: 'ask', node: 'n_phone' })
+  store.close()
+  stores.splice(stores.indexOf(store), 1)
+  // Opening again adds nothing twice.
+  expect(columns(open(home), 'bot_jobs').filter((name) => name === 'device_json')).toHaveLength(1)
+})

@@ -83,6 +83,7 @@ import {
   MAX_QUEUED_ACTIVATIONS,
   UNREADABLE_DEVICE,
   deviceToSave,
+  narrowerDevice,
   savedDevice,
   type SavedDevice,
   type BotAcknowledgement,
@@ -2452,14 +2453,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * other turn take none. Whole notices up to `NOTICE_BATCH_MAX_CHARS`; the rest start the next turn at once. After the
    * job notices of each request, one line says which of its other jobs still go (`relatedJobsLine`).
    * The notices taken stay queued: they end `merged` when this turn ends done (`BotStore.moveActivation`), else they
-   * run after it as they were.
+   * run after it as they were. Only notices held to the same device (`noticeDeviceKey`) are taken together, so a turn
+   * never acts wider than a notice in it could: one held to another device runs as a turn of its own.
    */
   private noticeBatchInTx(row: BotActivationRow): { input: string; after?: string; merged: string[] } | undefined {
     const kind = noticeClass(row)
     const owner = !kind && ownerChatTurn(row) && row.trigger.kind === 'manual' && !row.trigger.owner?.limit
     if (!kind && !owner) return undefined
     const want: NoticeClass = kind ?? 'acting'
-    const waiting = this.store.laneActivations(row.botId, 'chat', ['queued']).filter((other) => other.id !== row.id && noticeClass(other) === want)
+    // The owner's own turn on this computer is held to no device: it takes only notices held to none.
+    const device = kind ? noticeDeviceKey(row) : ''
+    const waiting = this.store.laneActivations(row.botId, 'chat', ['queued']).filter((other) => other.id !== row.id && noticeClass(other) === want && noticeDeviceKey(other) === device)
     const blocks: Array<{ row: BotActivationRow; text: string }> = kind ? [{ row, text: row.trigger.input }] : []
     let total = kind ? row.trigger.input.length : 0
     for (const other of waiting) {
@@ -9329,7 +9333,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const title = jobLine(seen?.title?.trim() || earlier?.title || 'Untitled thread', 200)
       // A follow-up of a follow-up keeps the first request's line instead of quoting it again.
       const request = jobLine(earlier ? (earlier.request.startsWith('More work after "') ? earlier.request : `More work after "${earlier.request}"`) : 'Work in a thread you started')
-      this.store.openJob({ id: `job_${randomUUID()}`, botId, activationId: '', threadId, title, request, askedBy: 'owner', ...(earlier?.project ? { project: earlier.project } : {}) })
+      // It is held to the device of the job it follows, as that job's notices were.
+      const device = earlier ? this.jobDevice(earlier) : undefined
+      this.store.openJob({ id: `job_${randomUUID()}`, botId, activationId: '', threadId, title, request, askedBy: 'owner', ...(earlier?.project ? { project: earlier.project } : {}), ...(device ? { device } : {}) })
       this.changed({ botId })
     } catch (error) {
       console.warn('a follow-up job could not be opened', { threadId, error: error instanceof Error ? error.message : String(error) })
@@ -9348,7 +9354,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const replyTo = row.trigger.kind === 'work' ? row.trigger.replyTo : undefined
     const ownerText = replyTo ? this.store.message(replyTo)?.text : row.lane === 'chat' ? this.ownerWords(botId, from) : undefined
     const { askedBy, request } = jobAskerOf(row, ownerText, input.sent)
-    const job = this.store.openJob({ id: `job_${randomUUID()}`, botId, activationId: from, threadId: input.threadId, title: jobLine(input.title || 'Untitled thread', 200), request, askedBy, ...(input.project ? { project: input.project } : {}) })
+    // A turn that joins a job still open on the thread narrows the device its notices are held to (`narrowerDevice`).
+    const joined = this.store.openJobOn(botId, input.threadId)
+    const device = narrowerDevice(joined ? this.jobDevice(joined) : undefined, this.deviceOfId(botId, from))
+    const job = this.store.openJob({ id: `job_${randomUUID()}`, botId, activationId: from, threadId: input.threadId, title: jobLine(input.title || 'Untitled thread', 200), request, askedBy, ...(input.project ? { project: input.project } : {}), ...(device ? { device } : {}) })
     this.changed({ botId })
     return { jobId: job.id }
   }
@@ -9422,7 +9431,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!this.store.moveJob(job.id, job.state, state, { ...(line ? { line } : {}), notice: true })) return undefined
       // A thread that waits on a person is fast: its turn starts without waiting for other notices to settle.
       // Held to the device the turn that started the thread was held to, as that turn was.
-      if (!paused) refused = this.queueChatInTx(job.botId, `job:${job.id}:${activationId}`, input, activationId, this.deviceOfId(job.botId, job.activationId), undefined, state === 'needs_input')
+      if (!paused) refused = this.queueChatInTx(job.botId, `job:${job.id}:${activationId}`, input, activationId, this.jobDevice(job), undefined, state === 'needs_input')
       // Nothing shows in the chat: the notice is the bot's to act on, and only what it says reaches the owner.
       if (!paused && !refused) return true
       this.chat.post({ id: `bm_job_${job.id}_${activationId}`, botId: job.botId, author: 'bot', kind: 'run_report', text: `${jobNoticeLabel(next)}: ${threadLink(job.threadId)}. I didn't follow up on this: ${paused ? 'I\'m paused.' : refused!.message}`, external: true, lane: 'chat' })
@@ -9462,9 +9471,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       throw new BotEngineError('agent_hops_exceeded', `This thread has sent ${name} ${sent} messages since the user last wrote to it, with no person in between. Nothing was sent: carry on with your work, and put what is left in your final answer.`)
     const activationId = newActivationId()
     const refused = this.store.db.transaction(() => {
-      // Held to the device the turn that started the thread was held to (its job), as that turn was.
+      // Held to the device the thread's job is held to (`jobDevice`), as its notices are.
       const job = this.store.latestJobOn(botId, threadId)
-      const error = this.queueChatInTx(botId, key, threadMessageInput({ threadId, title: input.title, message: input.message }), activationId, this.deviceOfId(botId, job?.activationId))
+      const error = this.queueChatInTx(botId, key, threadMessageInput({ threadId, title: input.title, message: input.message }), activationId, job ? this.jobDevice(job) : undefined)
       if (!error) this.chat.post({ id: `${rowPrefix}${activationId}`, botId, author: 'bot', kind: 'notice', text: threadMessageLabel(input.title), external: true, lane: 'chat' })
       return error
     })
@@ -9584,6 +9593,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!row || row.botId !== botId) return undefined
     const device = this.deviceOf(row)
     return device === null ? { ...UNREADABLE_DEVICE } : device
+  }
+
+  /**
+   * The device `job`'s notices and messages are held to: the narrowest of the turns that took part (`openJob`), a
+   * follow-up's the job it follows; for a job an older build opened (none saved), its turn's.
+   */
+  private jobDevice(job: BotJob): SavedDevice | undefined {
+    return this.store.jobDevice(job.id) ?? this.deviceOfId(job.botId, job.activationId)
   }
 
   /**
@@ -12740,6 +12757,15 @@ export function ownerChatTurn(row: ActivationStart): boolean {
  */
 export function memoryLaneOf(row: ActivationStart): BotLane {
   return turnRightsOf(row).memoryLane
+}
+
+/**
+ * The device a queued notice is held to, as one key (`BotEngine.noticeBatchInTx`): its node, limit and whether it only
+ * reads (`savedDevice`); empty for none. Notices batch together only with the same key.
+ */
+function noticeDeviceKey(row: Pick<BotActivationRow, 'trigger'>): string {
+  const device = row.trigger.kind === 'manual' ? savedDevice(row.trigger.owner) : undefined
+  return device ? JSON.stringify([device.node ?? null, device.limit, device.readOnly === true]) : ''
 }
 
 /**

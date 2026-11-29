@@ -4,7 +4,7 @@ import type { ProviderSelection } from '../../harness/types'
 import type { BotMessageSender } from './botMessages'
 import type { BotEscalationSummary } from './escalation'
 import type { BotLook } from './look'
-import { isPermissionMode, type PermissionMode } from '../../permissionMode'
+import { isPermissionMode, isStricter, type PermissionMode } from '../../permissionMode'
 
 /**
  * A personal bot (PR 6 §4): a role, the thread it works in on each activation, and the permissions
@@ -352,6 +352,18 @@ export function savedDevice(value: unknown): SavedDevice | undefined {
   const node = typeof saved.node === 'string' && saved.node ? { node: saved.node } : {}
   if (!isPermissionMode(saved.limit) || saved.readOnly !== undefined) return { ...UNREADABLE_DEVICE, ...node }
   return { limit: saved.limit, ...node }
+}
+
+/**
+ * The narrower of two saved devices, for what several turns took part in (a bot's job): none is the widest (this
+ * computer's own); between two, the lower limit and that device's node (the first's on a tie); read-only if either is.
+ */
+export function narrowerDevice(a: SavedDevice | undefined, b: SavedDevice | undefined): SavedDevice | undefined {
+  if (!a) return b
+  if (!b) return a
+  const pick = isStricter(b.limit, a.limit) ? b : a
+  if (a.readOnly || b.readOnly) return { ...UNREADABLE_DEVICE, ...(pick.node ? { node: pick.node } : {}) }
+  return { limit: pick.limit, ...(pick.node ? { node: pick.node } : {}) }
 }
 
 /** The device to write with what a turn sets up or starts (`savedDevice` reads it back); undefined for none. */

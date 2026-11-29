@@ -27,7 +27,7 @@ import { narrowPermissionMode, type PermissionMode } from '../../shared/permissi
 import { hasPlaceholders, renderPrompt } from './promptPlaceholders'
 import { requestRefusal } from '../../shared/requestTrigger'
 import { eventNouns, threadEventsOfOccurrence } from '../../shared/threadEvents'
-import { isWorkflowPrompt } from './jobPermission'
+import { isWorkflowPrompt, jobPermissionRequest } from './jobPermission'
 
 /** Runs one tick starts at most; a catch-up after downtime follows over the next ticks instead of in one second. */
 const MAX_STARTS_PER_TICK = 3
@@ -203,12 +203,22 @@ export class ScheduledJobService extends EventEmitter {
   }
 
   /**
+   * The mode a run of `job` asks for now (`jobPermissionRequest`), with its ceiling held to the device it was made for
+   * (`heldCeiling`): what a queued run narrows to before it starts, and what Run now and Resume from another device
+   * are checked against.
+   */
+  permissionRequestNow(job: Pick<ScheduledJob, 'permissionMode' | 'permissionCeiling' | 'heldTo'>): PermissionMode | undefined {
+    const ceiling = this.heldCeiling(job)
+    return jobPermissionRequest({ ...(job.permissionMode ? { permissionMode: job.permissionMode } : {}), ...(ceiling ? { permissionCeiling: ceiling } : {}) })
+  }
+
+  /**
    * The widest mode a run of `job` may have now: its ceiling, and for a job a bot made in a turn held to another device
    * (`ScheduledJobHeldTo`) the narrower of that and the device's limit, saved and now. Ask once the device no longer
    * reaches the bot, when it can't be read safely, or when what was saved can't be read; while Bridge is off (the
    * limit now is unknown) the saved limit holds.
    */
-  private heldCeiling(job: ScheduledJob): PermissionMode | undefined {
+  private heldCeiling(job: Pick<ScheduledJob, 'permissionCeiling' | 'heldTo'>): PermissionMode | undefined {
     if (!job.heldTo) return job.permissionCeiling
     const device = savedDevice(job.heldTo)
     if (!device || device.readOnly || typeof job.heldTo.botId !== 'string' || !job.heldTo.botId) return 'ask'

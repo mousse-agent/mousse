@@ -554,14 +554,24 @@ CREATE INDEX bot_chain_holds_held ON bot_chain_holds(bot_id, status);
   },
   {
     // A reminder, wake or watcher set in a turn held to another device keeps that device and its limit (`BotOwnerTurn`),
-    // so what it starts later is held to the device too. Older rows have none and start what they started before. A held
-    // call answered from another device keeps that device (`answered_from_json`): its result turn is held to it.
+    // so what it starts later is held to the device too. Older rows have none and start what they started before. The
+    // other v17 columns are added by `V17_ADDED_COLUMNS`, as a build before them already wrote v17.
     version: 17,
     sql: `
 ALTER TABLE bot_reminders ADD COLUMN device_json TEXT;
-ALTER TABLE bot_actions ADD COLUMN answered_from_json TEXT;
 `
   }
+]
+
+/**
+ * Columns of v17 that a first build of v17 did not add, added when missing each time `bots.db` opens (`BotStore`), so
+ * a profile that build opened gets them too. Empty in an older row: none.
+ * - `bot_actions.answered_from_json`: the device a held call was answered from; its result turn is held to it.
+ * - `bot_jobs.device_json`: the narrowest device of the turns that took part in a job; its notices are held to it.
+ */
+const V17_ADDED_COLUMNS: ReadonlyArray<readonly [table: string, column: string]> = [
+  ['bot_actions', 'answered_from_json'],
+  ['bot_jobs', 'device_json']
 ]
 
 /** The `end_reason` of a queued notice a chat turn took in and answered (`BotDispatchRow.prompt.merged`): it never ran. */
@@ -1411,10 +1421,20 @@ export class BotStore {
     try {
       this.copyBeforeMigration()
       this.db.migrate(BOTS_MIGRATIONS)
+      this.addMissingColumns()
     } catch (error) {
       this.db.close()
       throw error
     }
+  }
+
+  /** `V17_ADDED_COLUMNS` that the database lacks, added in one transaction. */
+  private addMissingColumns(): void {
+    const missing = V17_ADDED_COLUMNS.filter(([table, column]) => !this.db.database.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(table, column))
+    if (!missing.length) return
+    this.db.transaction(() => {
+      for (const [table, column] of missing) this.db.database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`)
+    })
   }
 
   /**
@@ -2031,26 +2051,43 @@ export class BotStore {
    * part of it: that row is kept (and touched), and no second one opens. A follow-up the bot did not hand off (no
    * turn: `activationId` empty, opened when the thread worked again) becomes this hand-off: its turn, request and asker
    * are this one's. Returns the job's row.
+   * `device`: the device the job is held to from now on (`bot_jobs.device_json`), whichever row it is: the caller
+   * narrows it with the device of the job it joins (`BotEngine.openJob`). None for this computer's own.
    */
-  openJob(row: Pick<BotJob, 'id' | 'botId' | 'activationId' | 'threadId' | 'title' | 'request' | 'askedBy'> & { project?: string }): BotJob {
+  openJob(row: Pick<BotJob, 'id' | 'botId' | 'activationId' | 'threadId' | 'title' | 'request' | 'askedBy'> & { project?: string; device?: SavedDevice }): BotJob {
     return this.db.transaction(() => {
-      const open = this.get('SELECT * FROM bot_jobs WHERE bot_id = ? AND thread_id = ? AND ended_at IS NULL ORDER BY created_at DESC LIMIT 1', row.botId, row.threadId)
+      const open = this.openJobOn(row.botId, row.threadId)
       const now = this.now()
-      if (open && String(open.activation_id) === '' && row.activationId) {
-        this.run('UPDATE bot_jobs SET updated_at = ?, title = ?, activation_id = ?, request = ?, asked_by = ? WHERE id = ?', now, row.title, row.activationId, row.request, row.askedBy, String(open.id))
-        return this.job(String(open.id))!
+      const device = row.device ? JSON.stringify(deviceToSave(row.device)) : null
+      if (open && open.activationId === '' && row.activationId) {
+        this.run('UPDATE bot_jobs SET updated_at = ?, title = ?, activation_id = ?, request = ?, asked_by = ?, device_json = ? WHERE id = ?', now, row.title, row.activationId, row.request, row.askedBy, device, open.id)
+        return this.job(open.id)!
       }
       if (open) {
-        this.run('UPDATE bot_jobs SET updated_at = ?, title = ? WHERE id = ?', now, row.title, String(open.id))
-        return jobOf({ ...open, updated_at: now, title: row.title })
+        this.run('UPDATE bot_jobs SET updated_at = ?, title = ?, device_json = ? WHERE id = ?', now, row.title, device, open.id)
+        return { ...open, updatedAt: now, title: row.title }
       }
       this.run(
-        `INSERT INTO bot_jobs(id, bot_id, activation_id, thread_id, title, project, request, asked_by, state, created_at, updated_at)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
-        row.id, row.botId, row.activationId, row.threadId, row.title, row.project ?? null, row.request, row.askedBy, now, now
+        `INSERT INTO bot_jobs(id, bot_id, activation_id, thread_id, title, project, request, asked_by, state, created_at, updated_at, device_json)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`,
+        row.id, row.botId, row.activationId, row.threadId, row.title, row.project ?? null, row.request, row.askedBy, now, now, device
       )
       return this.job(row.id)!
     })
+  }
+
+  /** The bot's newest job on `threadId` not ended: the one `openJob` joins. */
+  openJobOn(botId: string, threadId: string): BotJob | undefined {
+    const row = this.get('SELECT * FROM bot_jobs WHERE bot_id = ? AND thread_id = ? AND ended_at IS NULL ORDER BY created_at DESC LIMIT 1', botId, threadId)
+    return row ? jobOf(row) : undefined
+  }
+
+  /**
+   * The device job `id` is held to (`bot_jobs.device_json`); one saved that can't be read is read-only (`savedDevice`).
+   * Undefined when none is saved: this computer's own, or a job an older build opened (`BotEngine.jobDevice`).
+   */
+  jobDevice(id: string): SavedDevice | undefined {
+    return deviceOf(this.get('SELECT device_json FROM bot_jobs WHERE id = ?', id)?.device_json).device
   }
 
   job(id: string): BotJob | undefined {

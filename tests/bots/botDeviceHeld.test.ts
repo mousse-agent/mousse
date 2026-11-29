@@ -206,6 +206,86 @@ describe('what comes back from a turn held to another device is held to that dev
     expect(f.bots.ownerTurn(keyed('job:')[0]!.id)).toEqual({})
   })
 
+  it('waiting notices held to different devices never run in one turn; those held to the same one still do, and none is dropped', async () => {
+    await handOff('tP', 'p1', 'ask')
+    await handOff('tL', 'd1')
+    const busy = await chatTurn('Meanwhile, sort my threads.', 'd2')
+    const say = (threadId: string, requestKey: string) => f.bots.threadMessage(botId, threadId, { message: `Which branch? (${requestKey})`, title: 'Fix the login page', requestKey, maxWaiting: 3 })
+    await say('tL', 'k1')
+    await say('tP', 'k2')
+    await say('tP', 'k3')
+    const fromL = f.store.activationByKey('threadmsg:tL:k1')!
+    const [fromP, alsoP] = [f.store.activationByKey('threadmsg:tP:k2')!, f.store.activationByKey('threadmsg:tP:k3')!]
+    await finish(f, busy.turn.payload, 'completed', { text: 'Sorted.' })
+    await flush()
+    // This computer's thread's message starts first, on its own: the phone's wait for a turn held to the phone.
+    const local = await start(f, fromL.id)
+    expect(f.store.dispatch(fromL.id, 1)!.prompt.merged ?? []).toEqual([])
+    expect(f.store.dispatch(fromL.id, 1)!.prompt.text).not.toContain('(k2)')
+    expect(f.bots.ownerTurn(fromL.id)).toEqual({})
+    await finish(f, local.payload, 'completed', { text: 'Main.' })
+    await flush()
+    expect(f.store.activation(fromP.id)!.status).not.toBe('merged')
+    const phone = await start(f, fromP.id)
+    expect(f.store.dispatch(fromP.id, 1)!.prompt.merged).toEqual([alsoP.id])
+    expect(f.store.dispatch(fromP.id, 1)!.prompt.text).toContain('(k3)')
+    expect(f.bots.ownerTurn(fromP.id)).toEqual({ limit: 'ask' })
+    await finish(f, phone.payload, 'completed', { text: 'Main, both.' })
+  })
+
+  it('the owner\'s own message on this computer takes in only waiting notices held to no device', async () => {
+    await handOff('tP', 'p1', 'ask')
+    await handOff('tL', 'd1')
+    // The phone's turn holds the lane, so this computer's message below starts a turn of its own.
+    const busy = await chatTurn('Meanwhile, sort my threads.', 'p2', 'ask')
+    await f.bots.threadMessage(botId, 'tP', { message: 'Which branch? (phone)', title: 'Fix the login page', requestKey: 'k1', maxWaiting: 3 })
+    await f.bots.threadMessage(botId, 'tL', { message: 'Which branch? (here)', title: 'Fix the login page', requestKey: 'k2', maxWaiting: 3 })
+    await f.bots.service.chatSend({ botId, text: 'And then the mail.', clientRequestId: 'd3' })
+    const owners = f.store.activationByKey('chat:d3')!
+    await finish(f, busy.turn.payload, 'completed', { text: 'Sorted.' })
+    await flush()
+    await start(f, owners.id)
+    expect(f.store.dispatch(owners.id, 1)!.prompt.merged).toEqual([f.store.activationByKey('threadmsg:tL:k2')!.id])
+    expect(f.store.activation(f.store.activationByKey('threadmsg:tP:k1')!.id)!.status).toBe('queued')
+  })
+
+  it('a job held to the narrowest device that took part: a phone\'s turn joining a job this computer opened holds its notices to the phone', async () => {
+    await handOff('t1', 'd1')
+    const { activation, turn } = await chatTurn('From my phone: also fix the logout page there.', 'p1', 'ask')
+    f.bots.openJob(botId, activation.id, { threadId: 't1', title: 'Fix the login page', project: 'Web', sent: 'Also fix the logout page.' })
+    await finish(f, turn.payload, 'completed', { text: 'Told the thread.' })
+    expect(f.store.openJobsOn('t1')).toHaveLength(1)
+    // This computer's turn joining again never widens it.
+    await handOff('t1', 'd2')
+    threads.set('t1', { status: 'done', title: 'Fix the login page', result: 'Fixed both.' })
+    f.bots.threadRunEnded('t1')
+    await flush()
+    expect(f.bots.ownerTurn(keyed('job:')[0]!.id)).toEqual({ limit: 'ask' })
+  })
+
+  it('a follow-up job is held to the device of the job it follows', async () => {
+    await handOff('t1', 'p1', 'ask')
+    threads.set('t1', { status: 'done', title: 'Fix the login page', result: 'Ready to open the PR. Say go.' })
+    f.bots.threadRunEnded('t1')
+    await flush()
+    const [first] = keyed('job:')
+    await finish(f, (await start(f, first!.id)).payload, 'completed', { text: 'It is ready.' })
+    // The owner says go in the thread: it works again, with no job of the bot's open there.
+    const home = f.store.registry(botId)!.homeThreadId!
+    threads.set('t1', { status: 'running', title: 'Fix the login page' })
+    f.bots.launchedThreadChanged(home, 't1')
+    const [followUp] = f.store.openJobsOn('t1')
+    expect(followUp).toMatchObject({ activationId: '' })
+    await f.bots.threadMessage(botId, 't1', { message: 'Which base branch?', title: 'Fix the login page', requestKey: 'k1', maxWaiting: 3 })
+    expect(f.bots.ownerTurn(keyed('threadmsg:')[0]!.id)).toEqual({ limit: 'ask' })
+    await finish(f, (await start(f, keyed('threadmsg:')[0]!.id)).payload, 'completed', { text: 'Main.' })
+    threads.set('t1', { status: 'done', title: 'Fix the login page', result: 'Opened PR #12.' })
+    f.bots.threadRunEnded('t1')
+    await flush()
+    const notice = keyed('job:').find((row) => row.idempotencyKey.startsWith(`job:${followUp!.id}:`))!
+    expect(f.bots.ownerTurn(notice.id)).toEqual({ limit: 'ask' })
+  })
+
   it('a device losing the bot withdraws its waiting message, but not the thread\'s message held to it', async () => {
     await handOff('t1', 'p1', 'ask')
     await chatTurn('Meanwhile, sort my threads.', 'p2', 'ask')
@@ -296,7 +376,7 @@ describe('an older build that saves the jobs', () => {
     const config = (f.scheduler as unknown as { store: { config: MousseConfigStore } }).store.config
     const jobs = new ScheduledJobStore(config)
     const heldTo = { botId, node: PHONE, limit: 'accept_edits' as PermissionMode }
-    const job = jobs.createJob({ name: 'Tidy', prompt: 'Tidy my threads.', schedule: { kind: 'interval', minutes: 60 }, createdBy: { threadId: 'bot-chat' }, permissionCeiling: 'accept_edits', tellMe: 'always', heldTo })
+    const job = jobs.createJob({ name: 'Tidy', prompt: 'Tidy my threads.', schedule: { kind: 'interval', minutes: 60 }, createdBy: { threadId: 'bot-chat' }, permissionCeiling: 'accept_edits', heldTo })
     config.updateScheduledSection({ jobs: jobs.listJobs().map((row) => {
       const definition = jobToDefinition(row)
       delete definition.heldTo
@@ -305,5 +385,21 @@ describe('an older build that saves the jobs', () => {
     expect(jobs.getJob(job.id)!.heldTo).toBeUndefined()
     expect(jobs.restoreDroppedFields()).toEqual([job.id])
     expect(jobs.getJob(job.id)!.heldTo).toEqual(heldTo)
+  })
+
+  it('drops only the device of such a job, keeping its other fields; this build puts the device back and keeps what that build wrote', () => {
+    const config = (f.scheduler as unknown as { store: { config: MousseConfigStore } }).store.config
+    const jobs = new ScheduledJobStore(config)
+    const heldTo = { botId, node: PHONE, limit: 'ask' as PermissionMode }
+    const job = jobs.createJob({ name: 'Tidy', prompt: 'Tidy my threads.', schedule: { kind: 'interval', minutes: 60 }, createdBy: { threadId: 'bot-chat' }, permissionCeiling: 'full', tellMe: 'every', heldTo })
+    config.updateScheduledSection({ jobs: jobs.listJobs().map((row) => {
+      const definition = jobToDefinition(row)
+      if (row.id === job.id) { delete definition.heldTo; definition.name = 'Renamed there' }
+      return definition
+    }) })
+    expect(jobs.getJob(job.id)).toMatchObject({ tellMe: 'every', name: 'Renamed there' })
+    expect(jobs.getJob(job.id)!.heldTo).toBeUndefined()
+    expect(jobs.restoreDroppedFields()).toEqual([job.id])
+    expect(jobs.getJob(job.id)).toMatchObject({ heldTo, tellMe: 'every', name: 'Renamed there' })
   })
 })
