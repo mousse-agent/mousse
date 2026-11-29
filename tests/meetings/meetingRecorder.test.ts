@@ -134,6 +134,7 @@ it('releases the microphone before a stalled transcription times out and keeps t
   await vi.advanceTimersByTimeAsync(60_000)
   expect(await stopped).toMatchObject({ message: 'Meeting transcription timed out.' })
   expect(recorder.snapshot.record.state).toBe('interrupted')
+  expect(recorder).toHaveProperty('chunker', undefined)
   expect(speech.dispose).toHaveBeenCalledOnce()
   expect(existsSync(disk)).toBe(false)
   expect((await api.meetings.get(profileId, id)).segments.map(s => s.text)).toEqual(['saved words'])
@@ -194,6 +195,22 @@ it('drains ten minutes of audio in order while keeping only one piece in transcr
   expect(existsSync(disk)).toBe(false)
   expect(speech.stop).toHaveBeenCalledOnce()
   expect(speech.dispose).toHaveBeenCalledOnce()
+  expect(recorder).toHaveProperty('chunker', undefined)
+})
+
+it('discards captured PCM and aborts recognition when the recorder is cancelled', async () => {
+  speech.transcribe.mockImplementation(() => new Promise(() => {}))
+  const recorder = await startMeetingRecorder({ profileId, selection: choice })
+  receive!(new Float32Array(4 * rate).fill(0.25))
+  receive!(new Float32Array(rate / 2))
+  const first = speech.transcribe.mock.calls[0][1]
+  expect(first.some(value => value !== 0)).toBe(true)
+  await recorder.cancel()
+  expect(first.every(value => value === 0)).toBe(true)
+  expect(recorder).toHaveProperty('chunker', undefined)
+  expect(receive).toBeUndefined()
+  expect(recorder.snapshot.record.state).toBe('interrupted')
+  expect(await api.speech.claimMicrophone('dictation')).toHaveProperty('token')
 })
 
 it('closes capture on pause, resumes on a new device stream, and reports a held microphone', async () => {

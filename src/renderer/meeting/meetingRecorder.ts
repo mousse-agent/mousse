@@ -33,6 +33,7 @@ export interface MeetingRecorder {
   pause(): Promise<void>
   resume(): Promise<void>
   stop(): Promise<MeetingRecord>
+  cancel(): Promise<void>
 }
 
 export class MeetingMicrophoneBusyError extends Error {
@@ -88,10 +89,11 @@ export async function startMeetingRecorder(options: MeetingRecorderOptions): Pro
 class ActiveMeetingRecorder implements MeetingRecorder {
   private readonly bridge = window.mousse.meetings
   private readonly started = performance.now()
-  private readonly chunker: LiveChunker
+  private chunker?: LiveChunker
   private input?: Awaited<ReturnType<RecorderSource['open']>>
   private cursor = 0
   private writes = Promise.resolve()
+  private readonly pendingWrites = new Map<number, MeetingAudioChunk>()
   private tail = 0
   private written = 0
   private head = 0
@@ -100,19 +102,20 @@ class ActiveMeetingRecorder implements MeetingRecorder {
   private total = 0
   private controls = Promise.resolve()
   private stopping?: Promise<MeetingRecord>
+  private finishing = false
   private failure?: Error
   private cleanup?: Promise<void>
   private microphoneRelease?: Promise<void>
   private readonly localEngine
+  private cancelRecognition?: (error: Error) => void
 
   constructor(
     private readonly options: MeetingRecorderOptions,
     private record: MeetingRecord,
     private readonly token: number,
     private readonly source: RecorderSource,
-    maxSeconds: number
+    private readonly maxSeconds: number
   ) {
-    this.chunker = new LiveChunker({ ...LIVE_CHUNKS, sampleRate: MEETING_SAMPLE_RATE, maxSeconds })
     // Another speech session can claim the microphone while Stop is still draining.
     this.localEngine = options.selection.source === 'local' ? createLocalEngine() : undefined
   }
@@ -159,12 +162,18 @@ class ActiveMeetingRecorder implements MeetingRecorder {
       await this.writes
       while (this.processing) await this.processing
       if (this.failure) throw this.failure
+      this.finishing = true
       const finished = await this.bridge.finish(profileId, id)
       this.localEngine?.disposeLocalEngine()
       this.setRecord(finished)
       return this.record
     })
     return this.stopping
+  }
+
+  cancel(): Promise<void> {
+    if (this.finishing) return this.stopping!.then(() => undefined, () => undefined)
+    return this.interrupt(new Error('Meeting recording was cancelled.'))
   }
 
   private control<T>(action: () => Promise<T>): Promise<T> {
@@ -182,8 +191,9 @@ class ActiveMeetingRecorder implements MeetingRecorder {
   }
 
   private async openCapture(): Promise<void> {
+    this.chunker = new LiveChunker({ ...LIVE_CHUNKS, sampleRate: MEETING_SAMPLE_RATE, maxSeconds: this.maxSeconds })
     this.input = await this.source.open(samples => {
-      if (this.failure) return
+      if (!this.chunker || this.failure) return
       try {
         for (const piece of this.chunker.push(samples)) this.queue(piece)
       } catch (error) {
@@ -209,7 +219,9 @@ class ActiveMeetingRecorder implements MeetingRecorder {
       }
     }
     if (this.failure) throw this.failure
-    this.queue(this.chunker.finish())
+    const tail = this.chunker?.finish()
+    this.chunker = undefined
+    if (tail) this.queue(tail)
   }
 
   private queue(samples: Float32Array): void {
@@ -222,14 +234,21 @@ class ActiveMeetingRecorder implements MeetingRecorder {
       this.drain(chunk)
       return
     }
-    if (this.tail - this.written >= MAX_PENDING_WRITES)
+    if (this.pendingWrites.size >= MAX_PENDING_WRITES)
       throw new Error('Meeting audio could not be saved fast enough.')
     const index = this.tail++
+    this.pendingWrites.set(index, chunk)
     this.writes = this.writes.then(async () => {
-      if (this.failure) return
-      await this.bridge.appendAudio(this.options.profileId, this.record.id, index, chunk)
+      const waiting = this.pendingWrites.get(index)
+      if (!waiting) return
+      try {
+        await this.bridge.appendAudio(this.options.profileId, this.record.id, index, waiting)
+      } finally {
+        waiting.samples.fill(0)
+        this.pendingWrites.delete(index)
+      }
       this.written++
-      if (!this.processing) this.drain()
+      if (!this.failure && !this.processing) this.drain()
     }).catch(error => { void this.interrupt(error) })
   }
 
@@ -256,9 +275,14 @@ class ActiveMeetingRecorder implements MeetingRecorder {
   }
 
   private async transcribeChunk({ samples, start, end, source }: MeetingAudioChunk): Promise<void> {
-    if (this.failure) return
     const { profileId, selection } = this.options
-    const text = (await this.recognize(selection, samples)).trim()
+    let text: string
+    try {
+      if (this.failure) return
+      text = (await this.recognize(selection, samples)).trim()
+    } finally {
+      samples.fill(0)
+    }
     if (this.failure) return
     if (text) await this.bridge.append(profileId, this.record.id, { start, end, source, text })
     this.completed++
@@ -268,6 +292,7 @@ class ActiveMeetingRecorder implements MeetingRecorder {
   private async recognize(selection: DictationSelection, samples: Float32Array): Promise<string> {
     let timer: ReturnType<typeof setTimeout> | undefined
     const deadline = new Promise<never>((_resolve, reject) => {
+      this.cancelRecognition = reject
       timer = setTimeout(() => reject(new Error('Meeting transcription timed out.')), TRANSCRIPTION_DEADLINE_MS)
     })
     try {
@@ -278,6 +303,7 @@ class ActiveMeetingRecorder implements MeetingRecorder {
       return await Promise.race([work, deadline])
     } finally {
       clearTimeout(timer)
+      this.cancelRecognition = undefined
     }
   }
 
@@ -286,6 +312,10 @@ class ActiveMeetingRecorder implements MeetingRecorder {
     this.failure = error instanceof Error ? error : new Error(String(error))
     this.input?.close()
     this.input = undefined
+    this.chunker = undefined
+    for (const chunk of this.pendingWrites.values()) chunk.samples.fill(0)
+    this.pendingWrites.clear()
+    this.cancelRecognition?.(this.failure)
     this.localEngine?.disposeLocalEngine()
     const released = this.releaseMicrophone()
     this.cleanup = this.bridge.interrupt(this.options.profileId, this.record.id)
