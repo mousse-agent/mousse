@@ -63,6 +63,10 @@ export type CommandId =
   | 'pill.toggle'
   | 'pill.meetingNotes'
 
+export type CommandRun =
+  | { id: CommandId; source: 'menu' | 'guest' }
+  | { binding: string; source: 'key' }
+
 /** Global commands belong to the desktop. App commands can run throughout Mousse. */
 export type CommandScope = 'global' | 'app' | 'surface-picker' | 'model-picker' | 'workflow-editor'
 
@@ -993,7 +997,15 @@ export function resolveCommand(
 ): CommandId | null {
   const binding = bindingFromKey(input, ctx.platform)
   const resolved = binding === null ? null : resolveBinding(binding, ctx.platform)
-  const ids = resolved === null ? undefined : bindings.get(resolved)
+  return resolved === null ? null : resolveBoundCommand(bindings.get(resolved), ctx, registered)
+}
+
+/** Resolves an already captured chord using the same rules as a key press. */
+export function resolveBoundCommand(
+  ids: readonly CommandId[] | undefined,
+  ctx: CommandContext,
+  registered: (id: CommandId) => boolean
+): CommandId | null {
   if (!ids) return null
   let best: CommandDefinition | null = null
   for (const id of ids) {
