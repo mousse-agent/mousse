@@ -66,6 +66,8 @@ import { answerMessageImages, answersWithImagePaths, attachmentsForQuestions, re
 import { withoutStandingRules } from '../orchestrator/UserQuestionService'
 import { GoalError } from '../orchestrator/threadGoals'
 import type { ModelOverride } from '../../shared/providerInstances'
+import { pickProblemText, turnModelOf } from '../../shared/bots/personal/modelSlots'
+import { REPRESENTATIVE_BOT_POLICY } from '../bots/model/BotModelResolver'
 import { projectRememberingPick, rememberedChoiceFor } from '../data/newThreadChoice'
 import {
   ACCENT_COLORS,
@@ -97,6 +99,7 @@ import {
   asOptionalChatImages,
   asOptionalChatMode,
   asOptionalString,
+  asThreadAnsweredAs,
   asOptionalStringEnvMap,
   asOptionalTaskStatus,
   asScheduledJobPatch,
@@ -311,6 +314,27 @@ function namedModel(ctx: HandlerContext, model: unknown, projectId: string | und
   const override = ctx.mms.providerInstances.overrideFor({ instanceId, llmProvider, model: modelId, ...(effort ? { effort } : {}) })
   ctx.mms.harness?.resolveStored(override, { purpose: 'composer', scope: projectId ? { kind: 'project', projectId } : { kind: 'device' } })
   return override
+}
+
+async function threadAnswerBot(ctx: HandlerContext, answer: NonNullable<ReturnType<typeof asThreadAnsweredAs>>) {
+  const definition = () => {
+    const bot = ctx.mms.threadAnswerBot(answer.botId)
+    if (!bot) throw new DomainRpcError('bot_not_found', 'No bot with that id on this computer.')
+    return bot
+  }
+  const { pick, depth } = turnModelOf(definition().main, { lane: 'chat', trigger: { kind: 'manual', input: '' } })
+  const resolved = await ctx.mms.botModels.resolve({ botId: answer.botId, pick, depth, policy: REPRESENTATIVE_BOT_POLICY })
+  const bot = definition()
+  if ('problem' in resolved && pick) {
+    const message = resolved.problem === 'pick_unavailable' && resolved.missed
+      ? pickProblemText(resolved.missed)
+      : "The bot's Talk model is unavailable."
+    throw new DomainRpcError('invalid_params', message)
+  }
+  return {
+    answeredAs: { ...answer, name: bot.name },
+    model: 'selection' in resolved ? namedModel(ctx, resolved.selection, undefined) : undefined
+  }
 }
 
 /**
@@ -2527,6 +2551,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const name = asString(p.name, 'name', 512)
       const projectId = asOptionalString(p.projectId, 256)
+      const answer = asThreadAnsweredAs(p.answeredAs)
+      if (answer && (projectId || !connectionIsLocal(ctx.connection)))
+        throw new DomainRpcError('invalid_params', 'A thread answered as a bot must be in No project on this computer.')
       const worktreeEnabled = asOptionalBoolean(p.worktreeEnabled, 'worktreeEnabled')
       // A private thread is started on this computer only, from its own window or CLI.
       const localOnly = asOptionalBoolean(p.localOnly, 'localOnly') === true
@@ -2563,18 +2590,19 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const creatorDevice = ctx.connection?.bridgeCaller
       if (namedMode && creatorDevice && isStricter(creatorDevice.maxPermissionMode, namedMode))
         throw new DomainRpcError('permission_mode_above_ceiling', `The computer that runs this thread lets this device set ${describePermissionMode(creatorDevice.maxPermissionMode)} at most.`, { limit: creatorDevice.maxPermissionMode, reason: 'device_limit' })
-      const namedThreadModel = p.model === undefined || p.model === null ? undefined : namedModel(ctx, p.model, projectId)
+      const namedThreadModel = answer || p.model === undefined || p.model === null ? undefined : namedModel(ctx, p.model, projectId)
       // A new chat of a window starts with what the person last picked in this project's threads (what they never picked
       // follows the profile's defaults). Any other creator keeps the values it passes, or the profile's defaults.
       const askedForRemembered = asOptionalBoolean(p.rememberedChoices, 'rememberedChoices') === true
       const remembered = rememberedChoiceFor(ctx.connection, projectId ? ctx.mms.projects.getProject(projectId) : undefined, askedForRemembered, (model) => usableProjectModel(ctx, model, projectId!))
-      let thread = ctx.mms.threads.createThread(name, projectId, projectPath, { worktreeEnabled: worktreeEnabled ?? remembered.worktreeEnabled, localOnly, expiresAt, expiryStopsRun, ...(started ? { started, firstSendPending: true } : {}), ...(worktreeStart ? { worktreeStart } : {}) })
+      const botAnswer = answer ? await threadAnswerBot(ctx, answer) : undefined
+      let thread = ctx.mms.threads.createThread(name, projectId, projectPath, { worktreeEnabled: worktreeEnabled ?? remembered.worktreeEnabled, localOnly, expiresAt, expiryStopsRun, ...(started ? { started, firstSendPending: true } : {}), ...(worktreeStart ? { worktreeStart } : {}), ...(botAnswer ? { answeredAs: botAnswer.answeredAs, modelOverride: botAnswer.model } : {}) })
       if (expiresAt) ctx.mms.threadExpiry?.reschedule()
       // A remembered model that can no longer be used falls back to the profile's default, unless that one can't be used
       // either: then the thread has no model of its own, and the composer offers the first ready one.
       const lastUsed = ctx.mms.providerInstances.migrate(lastUsedChatModel(ctx.mms.settings.get()))
       const model = namedThreadModel ?? remembered.model ?? (remembered.unusableModel && lastUsed && !canUse(() => usableProjectModel(ctx, lastUsed, projectId!)) ? undefined : lastUsed)
-      if (model) {
+      if (model && !botAnswer?.model) {
         thread = ctx.mms.threads.updateThreadMeta(thread.id, { modelOverride: model })
       }
       const mode = (namedMode as PermissionMode | undefined) ?? remembered.permissionMode

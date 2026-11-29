@@ -458,6 +458,13 @@ export class MmsProfileServices {
   /** Personal bots (PR 6 §4). */
   /** Null when `bots.db` could not be opened: bots are unavailable, every other thread works. */
   readonly personalBots: BotEngine | null
+
+  threadAnswerBot(botId: string) {
+    const row = this.botStore?.registry(botId)
+    if (!row || row.deletedAt) return undefined
+    const bot = this.personalBots?.definitionOf(botId)
+    return bot?.owner.kind === 'person' && bot.owner.id === 'self' && bot.placement.kind === 'this_computer' ? bot : undefined
+  }
   /** How many windows show bot notifications (`bots.telling.v1`): this computer's own bots and other computers' bots. */
   tellingWindows = 0
   /** The bots' hidden model choice; also lists the Settings bot model choices (`holdable`). */
