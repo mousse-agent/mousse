@@ -3,7 +3,7 @@ import { dataFrame } from '../../shared/bots/personal/dataFrames'
 import type { BotMemoryEntry } from '../../shared/bots/personal/memory'
 import { threadLink } from '../../shared/threadLink'
 import type { Thread } from '../../shared/types'
-import type { BotJournalInput } from './memory/BotMemoryStore'
+import type { BotJournalInput } from './seams'
 
 /** The bot's current role and kept memories, without an activation or bot tools. */
 export function answeredAsPreamble(
@@ -11,11 +11,14 @@ export function answeredAsPreamble(
   memories: readonly BotMemoryEntry[],
   now: number
 ): string {
-  const kept = memories.filter((entry) => entry.status === 'active' && entry.text && (!entry.until || Date.parse(entry.until) > now))
+  const kept = memories.flatMap(({ text, status, until }) =>
+    status === 'active' && text && (!until || Date.parse(until) > now)
+      ? [dataFrame('kept bot memory (read only)', text)]
+      : [])
   return [
     'Answer this thread as the bot described below. Use the thread’s usual tools and permissions.',
     dataFrame('the bot definition', `Name: ${bot.name}\nRole: ${bot.role}`),
-    ...kept.map((entry) => dataFrame('kept bot memory (read only)', entry.text!))
+    ...kept
   ].join('\n\n')
 }
 
