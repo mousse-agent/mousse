@@ -167,27 +167,6 @@
       "expiresAt": "2026-11-29T17:26:33.332Z"
     },
     {
-      "task": "remote-thread-shown-controls",
-      "session": "Animatrix-333ba5",
-      "machine": "Animatrix",
-      "branch": "remote-thread-shown-controls",
-      "paths": [
-        "src/renderer/components/ThreadModeBar.tsx",
-        "src/renderer/components/ThreadsSidebar.tsx",
-        "src/renderer/hooks/useThreadsAwaitingApproval.ts",
-        "src/renderer/hooks/useBackgroundWork.ts",
-        "src/mms/bridge/remote/MmsThreadSource.ts",
-        "src/mms/bridge/remote/ThreadStreamAdapter.ts",
-        "src/mms/bridge/routed/attachedThreads.ts",
-        "src/renderer/components/secrets/SecretRequestRow.tsx",
-        "src/renderer/components/ComposerWorkspaceToolbar.tsx",
-        "src/renderer/lib/createComposerThread.ts",
-        "src/preload/index.ts"
-      ],
-      "claimedAt": "2026-11-29T14:54:08.123Z",
-      "expiresAt": "2026-11-29T16:54:08.123Z"
-    },
-    {
       "task": "remote-thread-side-chats",
       "session": "Animatrix-e379a1",
       "machine": "Animatrix",
