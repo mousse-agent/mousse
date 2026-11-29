@@ -361,6 +361,18 @@
       "expiresAt": "2026-11-29T23:17:45.384Z"
     },
     {
+      "task": "sidebar-virtualize-rows",
+      "session": "Animatrix-da0181",
+      "machine": "Animatrix",
+      "branch": "sidebar-virtualize-rows",
+      "paths": [
+        "src/renderer/components/ThreadsSidebar.tsx",
+        "src/renderer/lib/sidebarDrafts.ts"
+      ],
+      "claimedAt": "2026-11-29T22:20:09.288Z",
+      "expiresAt": "2026-11-30T00:20:09.288Z"
+    },
+    {
       "task": "t3/remote-chain-hold-2045",
       "session": "LAPTOP-HIEROJK7-5b5be2",
       "machine": "LAPTOP-HIEROJK7",
