@@ -58,3 +58,14 @@ it('shows without activating on Linux and only asks for focus when typing opens'
   expect(pill.focusForTyping(false)).toBe(true)
   expect(electron.calls).toEqual(['showInactive', 'focus', 'hide', 'showInactive'])
 })
+
+it('keeps the Windows pill out of the taskbar when typing opens and closes', () => {
+  const pill = makePill('win32')
+  expect(electron.options).toMatchObject({ skipTaskbar: true, focusable: false })
+  pill.focusForTyping(true)
+  pill.focusForTyping(false)
+  expect(electron.calls).toEqual([
+    'showInactive', 'setFocusable', true, 'setSkipTaskbar', true, 'focus',
+    'hide', 'setFocusable', false, 'setSkipTaskbar', true, 'showInactive'
+  ])
+})

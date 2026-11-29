@@ -100,18 +100,16 @@ export class PillWindow {
   }
 
   focusForTyping(typing: boolean): boolean {
-    // Electron only supports changing focusability on Windows and macOS.
-    const canChangeFocusability = process.platform !== 'linux'
     const win = this.window
     if (typing) {
-      if (canChangeFocusability && !win.isFocused()) {
+      if (process.platform !== 'linux' && !win.isFocused()) {
         const previous = BrowserWindow.getFocusedWindow()
         const restoreForeground = process.platform === 'win32' ? rememberWindowsForeground() : undefined
         this.restoreFocus = () => {
           if (!restoreForeground?.() && previous && !previous.isDestroyed()) previous.focus()
         }
       }
-      if (canChangeFocusability) win.setFocusable(true)
+      this.setTypingFocusable(true)
       win.focus()
       return win.isFocused()
     }
@@ -121,9 +119,17 @@ export class PillWindow {
     // window before the bead comes back without activating.
     const needsHide = win.isFocused()
     if (needsHide) win.hide()
-    if (canChangeFocusability) win.setFocusable(false)
+    this.setTypingFocusable(false)
     if (needsHide) win.showInactive()
     return true
+  }
+
+  private setTypingFocusable(focusable: boolean): void {
+    // Electron only supports changing focusability on Windows and macOS.
+    if (process.platform === 'linux') return
+    this.window.setFocusable(focusable)
+    // On Windows, Electron changes taskbar visibility along with focusability.
+    if (process.platform === 'win32') this.window.setSkipTaskbar(true)
   }
 
   private savedPosition(): PillPosition {
