@@ -72,10 +72,11 @@ import { watchKeepAwake } from './keepAwake'
 import { createServiceTray, updateServiceTrayMenu, usesServiceTray } from './serviceTray'
 import { PillWindow } from './pill/PillWindow'
 import { PillGlobalShortcuts } from './pill/globalShortcuts'
+import { pillActionFromArgv } from './pill/pillLaunch'
 import type { MousseSettings } from '../shared/settings'
 import type { PillAction, PillPosition, PillSettings } from '../shared/pill'
 import { WindowRoles } from './windows/windowRoles'
-import { attachPairLinks, PAIR_LINK_IPC } from './pairLink'
+import { attachPairLinks, pairLinkFrom, PAIR_LINK_IPC } from './pairLink'
 
 function configureBrowserPopupPolicy(contents: WebContents, parent: BrowserWindow): void {
   contents.setWindowOpenHandler(({ url }) => {
@@ -209,6 +210,10 @@ function startGuiApp(): void {
   const pillShortcuts = new PillGlobalShortcuts(globalShortcut, process.platform, process.env, dispatchPillAction, (status) => {
     windows.getMain()?.webContents.send('pill:shortcutStatusChanged', status)
   })
+  const launchPillAction = pairLinkFrom(process.argv) ? undefined : pillActionFromArgv(process.argv)
+  let openMainOnStartup = !launchPillAction
+  // Both launches can arrive before the first authoritative daemon settings read.
+  let pendingPillActions: PillAction[] | null = launchPillAction ? [launchPillAction] : []
 
   // `mousse://pair` links (design 1b §5.2): the launch argv, a second instance's argv, and macOS `open-url`.
   const pairLinks = attachPairLinks({
@@ -227,14 +232,22 @@ function startGuiApp(): void {
     // Quitting: nothing comes back on screen.
     if (isQuitting || quitAndStopService.closing) return
     if (pairLinks.fromArgv(argv)) return
+    const action = pillActionFromArgv(argv)
+    if (action) {
+      if (pendingPillActions) pendingPillActions.push(action)
+      else dispatchPillAction(action)
+      return
+    }
     openWindowFromBackground()
   })
 
   async function openMousse(): Promise<BrowserWindow | null> {
     if (isQuitting || quitAndStopService.closing) return null
+    openMainOnStartup = true
     if (!bootstrapComplete) {
       await bootstrap()
-      return windows.getMain()
+      const existing = windows.getMain()
+      if (existing || isQuitting || quitAndStopService.closing) return existing
     }
     return createWindow()
   }
@@ -274,6 +287,8 @@ function startGuiApp(): void {
     if (pillSettings.enabled && !pillWindow) {
       const pill = new PillWindow({
         windows,
+        // A cold toggle starts from a hidden pill, so the first press shows it.
+        showOnReady: !(pendingPillActions && launchPillAction === 'toggle-pill'),
         settings: () => pillSettings,
         savePosition: (layout: string, position: PillPosition) =>
           controller.request('settings.set', { partial: { pill: { position: { [layout]: position } } } }),
@@ -294,6 +309,9 @@ function startGuiApp(): void {
     pillSettings = next.pill ?? {}
     syncPillWindow()
     pillShortcuts.update(pillSettings)
+    const actions = pendingPillActions
+    pendingPillActions = null
+    for (const action of actions ?? []) dispatchPillAction(action)
   }
 
   function dispatchPillAction(action: PillAction): void {
@@ -649,7 +667,7 @@ function startGuiApp(): void {
       // Start the service concurrently; failures reach the profile bootstrap
       // requests and their in-window Retry action rather than a splash/modal.
       // Restore the exact window's chats only after its renderer subscribes.
-      await createWindow()
+      if (openMainOnStartup) await createWindow()
       ensureServiceTray()
       const chromeSettings = settings
       void browserMms.start().then(async () => {
@@ -663,8 +681,10 @@ function startGuiApp(): void {
         chromeSettings.set(snap.settings)
         if (revision === pillSettingsRevision) applyPillSettings(snap.settings)
         if (mainWindow && !mainWindow.isDestroyed()) refreshWindowChrome(mainWindow, chromeSettings)
+        if (!openMainOnStartup && !pillSettings.enabled) void beginQuit()
       }).catch((error: unknown) => {
         console.error('Workspace service startup failed:', error instanceof Error ? error.message : String(error))
+        if (!openMainOnStartup) void beginQuit()
       })
       bootstrapComplete = true
     })()
@@ -737,6 +757,10 @@ function startGuiApp(): void {
     })
     .catch((error) => {
       console.error('Failed to start Mousse:', error)
+      if (!openMainOnStartup) {
+        void beginQuit()
+        return
+      }
       const message = error instanceof Error ? error.message : String(error)
       dialog.showErrorBox('Mousse could not finish starting', message)
     })
@@ -751,6 +775,7 @@ function startGuiApp(): void {
   })
 
   app.on('activate', () => {
+    if (launchPillAction && !bootstrapComplete) return
     openWindowFromBackground()
   })
 
