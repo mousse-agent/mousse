@@ -97,20 +97,6 @@
       "expiresAt": "2026-11-28T21:38:07.004Z"
     },
     {
-      "task": "new-chat-drafts",
-      "session": "Animatrix-39b284",
-      "machine": "Animatrix",
-      "branch": "new-chat-drafts",
-      "paths": [
-        "src/renderer/lib/sidebarDrafts.ts",
-        "src/renderer/lib/threadActions.ts",
-        "src/renderer/components/ThreadsSidebar.tsx",
-        "src/renderer/components/ThreadsContextMenu.tsx"
-      ],
-      "claimedAt": "2026-11-29T14:23:06.233Z",
-      "expiresAt": "2026-11-29T16:23:06.233Z"
-    },
-    {
       "task": "pair-ip-tabs",
       "session": "Animatrix-6bf163",
       "machine": "Animatrix",
