@@ -43,21 +43,6 @@
       "expiresAt": "2026-11-29T08:39:31.517Z"
     },
     {
-      "task": "fix-rollout-done-autoclear",
-      "session": "Animatrix-90351b",
-      "machine": "Animatrix",
-      "branch": "fix-rollout-done-autoclear",
-      "paths": [
-        "src/mms/updates/rollout.ts",
-        "src/shared/remoteUpdates.ts",
-        "src/renderer/lib/updateRollout.ts",
-        "src/renderer/stores/downloadsStore.ts",
-        "src/renderer/components/downloads/DownloadsIndicator.tsx"
-      ],
-      "claimedAt": "2026-11-29T17:40:55.130Z",
-      "expiresAt": "2026-11-29T19:40:55.130Z"
-    },
-    {
       "task": "issue-2044-join-repeated-messages",
       "session": "LAPTOP-HIEROJK7-987856",
       "machine": "LAPTOP-HIEROJK7",
