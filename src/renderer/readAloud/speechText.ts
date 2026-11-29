@@ -116,7 +116,7 @@ const SENTENCE_MARK = /[.!?…]+["'’”)\]]*(?=\s|$)/g
  * "Dr.") never does. After "etc." or a word with dots in it ("a.m.", "notes.md"), it does only
  * before a capital letter or the end of the text.
  */
-export function endsSentence(text: string, at: number, mark: string): boolean {
+export function endsSentence(text: string, at: number, mark: string, followedByMore = false): boolean {
   if (!mark.startsWith('.') || mark.startsWith('..')) return true
   const word = /([A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)$/.exec(text.slice(0, at))?.[1]
   if (!word) return true
@@ -124,22 +124,22 @@ export function endsSentence(text: string, at: number, mark: string): boolean {
   if (ABBREVIATIONS.has(lower) || TITLES.has(word)) return false
   if (lower !== 'etc' && !word.includes('.')) return true
   const next = text.slice(at + mark.length).trimStart()
-  return next === '' || /^["'“‘(]?[A-Z]/.test(next)
+  return next === '' ? !followedByMore : /^["'“‘(]?[A-Z]/.test(next)
 }
 
 /** The sentences of one paragraph. Decimals, file names and versions keep their dots. */
-export function splitSentences(paragraph: string): string[] {
+export function splitSentences(paragraph: string, completeOnly = false): string[] {
   const sentences: string[] = []
   let start = 0
   for (const match of paragraph.matchAll(SENTENCE_MARK)) {
-    if (!endsSentence(paragraph, match.index, match[0])) continue
+    if (!endsSentence(paragraph, match.index, match[0], completeOnly)) continue
     const end = match.index + match[0].length
     const sentence = paragraph.slice(start, end).trim()
     if (sentence) sentences.push(sentence)
     start = end
   }
   const rest = paragraph.slice(start).trim()
-  if (rest) sentences.push(rest)
+  if (rest && !completeOnly) sentences.push(rest)
   return sentences
 }
 
@@ -180,6 +180,15 @@ function clauseCut(sentence: string, max: number, target: number): number | null
     if (ats.length > 0) return nearest(sentence, ats, target)
   }
   return null
+}
+
+/** A short opening clause to voice on its own when starting a spoken reply. */
+export function openingSpeechClause(sentence: string): [string, string] | null {
+  if (sentence.length <= FIRST_SEGMENT_CHARS) return null
+  const at = clauseCut(sentence, FIRST_SENTENCE_CHARS - 1, MIN_CLAUSE_CHARS)
+  if (at === null) return null
+  const head = sentence.slice(0, at).trim().replace(/\s*[-–—]$/, '')
+  return [keepGoing(head), sentence.slice(at).trim()]
 }
 
 /** Places before a word that usually starts a phrase. */
