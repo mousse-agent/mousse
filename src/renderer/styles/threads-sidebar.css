@@ -1217,18 +1217,21 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
   opacity: 0.75;
 }
 
-/* A thread answered as a bot: a quiet tag after its title, or after "No project" on a card. It keeps its width; the
-   title gives way first. A translucent fill, so it reads on a hovered or selected row too. */
+/* A thread answered as a bot: a quiet tag after its title, or after "No project" on a card. It takes at most half the
+   line, shortened past that, so a narrow row keeps some of its title. A translucent fill, so it reads on a hovered
+   or selected row too. */
 .threads-sidebar-answered-tag {
-  display: inline-flex;
+  display: inline-block;
   flex: none;
-  align-items: center;
+  max-width: 50%;
   height: 16px;
-  padding: 0 6px;
+  padding: 0 5px;
   border-radius: 8px;
-  font-size: 10.5px;
+  overflow: hidden;
+  font-size: 10px;
   font-weight: 400;
-  line-height: 1;
+  line-height: 16px;
+  text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-secondary);
   background: color-mix(in srgb, var(--text-secondary) 12%, transparent);
