@@ -30,6 +30,22 @@
       "expiresAt": "2026-11-29T12:23:32.600Z"
     },
     {
+      "task": "fix-queued-turn-work-clock",
+      "session": "Animatrix-2c2f34",
+      "machine": "Animatrix",
+      "branch": "fix-queued-turn-work-clock",
+      "paths": [
+        "src/shared/types.ts",
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/renderer/chat/components/MousseAgentChatShell.tsx",
+        "src/renderer/chat/components/agent-elements/agent-chat.tsx",
+        "src/renderer/chat/components/agent-elements/types.ts",
+        "src/renderer/chat/components/agent-elements/message-list.tsx"
+      ],
+      "claimedAt": "2026-11-29T17:58:21.018Z",
+      "expiresAt": "2026-11-29T19:58:21.018Z"
+    },
+    {
       "task": "fix-remote-thread-images",
       "session": "Aeonix-d64d4d",
       "machine": "Aeonix",
