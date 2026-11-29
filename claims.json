@@ -123,6 +123,23 @@
       "expiresAt": "2026-11-29T22:36:01.485Z"
     },
     {
+      "task": "issue-565-streaming-speaker",
+      "session": "Aeonix-ee5f34",
+      "machine": "Aeonix",
+      "branch": "issue-565-streaming-speaker",
+      "paths": [
+        "src/renderer/voice/streamingSpeaker.ts",
+        "src/renderer/readAloud/readAloudStore.ts",
+        "src/renderer/readAloud/localEngine.ts",
+        "src/renderer/readAloud/providerEngine.ts",
+        "src/renderer/readAloud/speechText.ts",
+        "docs/plans/pill.md",
+        "tests/streamingSpeaker.test.ts"
+      ],
+      "claimedAt": "2026-11-29T20:36:22.425Z",
+      "expiresAt": "2026-11-29T22:36:22.425Z"
+    },
+    {
       "task": "issue-565-turn-detector",
       "session": "Aeonix-fc1ea4",
       "machine": "Aeonix",
