@@ -759,12 +759,30 @@ describe('signing out', () => {
 describe('instance environment', () => {
   const user = 'C:\\Users\\me\\.codex'
 
+  it.each([
+    ['CODEX_HOME', { kind: 'home', variable: 'CODEX_HOME' }],
+    ['codex_sqlite_home', { kind: 'home', variable: 'CODEX_SQLITE_HOME' }],
+    ['CODEX_API_KEY', { kind: 'credential', variable: 'CODEX_API_KEY' }],
+    ['OPENAI_ORGANIZATION', { kind: 'credential', variable: 'OPENAI_ORGANIZATION' }],
+    ['CODEX_EXEC_SERVER_URL', { kind: 'credential', variable: 'CODEX_EXEC_SERVER_URL' }],
+    // A name a later Codex adds for a token or an address is refused without being listed.
+    ['CODEX_SOMETHING_TOKEN', { kind: 'credential', variable: 'CODEX_SOMETHING_TOKEN' }],
+    ['CODEX_NEW_BASE_URL', { kind: 'credential', variable: 'CODEX_NEW_BASE_URL' }],
+    ['CODEX_CA_CERTIFICATE', undefined],
+    ['CODEX_MCP_PROTOCOL_VERSION', undefined],
+    ['CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS', undefined],
+    ['RUST_LOG', undefined],
+    ['GITHUB_TOKEN', undefined]
+  ])('a private home refuses %s only when it holds or moves the sign-in', (name, expected) => {
+    expect(reservedEnvName('codex', name)).toEqual(expected)
+  })
+
   it('a configured home or key never reaches a status check, a turn, the sign-in or the sign-out of a private home, in any case', async () => {
     const w = world({
       stored: (binary) => ({
         codex: { driver: 'codex', enabled: true },
         [WORK]: privateEntry('Work', binary, {
-          env: { codex_home: user, Codex_Home: user, CODEX_SQLITE_HOME: user, openai_api_key: 'configured-key', CODEX_API_KEY: 'configured-codex-key', Azure_OpenAI_Api_Key: 'configured-azure', OPENAI_BASE_URL: 'https://configured.example.test', aws_bearer_token_bedrock: 'x', KEEP_ME: '1' }
+          env: { codex_home: user, Codex_Home: user, CODEX_SQLITE_HOME: user, openai_api_key: 'configured-key', CODEX_API_KEY: 'configured-codex-key', Azure_OpenAI_Api_Key: 'configured-azure', OPENAI_BASE_URL: 'https://configured.example.test', aws_bearer_token_bedrock: 'x', CODEX_AUTH_TOKEN: 'configured-auth', KEEP_ME: '1', CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS: '1' }
         })
       })
     })
@@ -790,10 +808,11 @@ describe('instance environment', () => {
       expect(names.filter((name) => name.toUpperCase() === 'CODEX_SQLITE_HOME')).toHaveLength(1)
       expect(env.CODEX_HOME).toBe(home)
       expect(env.CODEX_SQLITE_HOME).toBe(home)
-      expect(names.filter((name) => /^(OPENAI_|AZURE_|CHATGPT_|AWS_)|^CODEX_(?!HOME$|SQLITE_HOME$|CA_CERTIFICATE$)|^ACCESS_TOKEN$/i.test(name)), JSON.stringify(names)).toEqual([])
+      expect(names.filter((name) => /^(OPENAI_|AZURE_|CHATGPT_|AWS_)|^CODEX_(?!HOME$|SQLITE_HOME$|CA_CERTIFICATE$|APPLY_PATCH_PRESERVE_LINE_ENDINGS$)|^ACCESS_TOKEN$/i.test(name)), JSON.stringify(names)).toEqual([])
     }
-    // What the user did configure and is free to set still applies.
+    // What the user did configure and is free to set still applies, Codex's own variables included.
     expect(terminal.env.KEEP_ME).toBe('1')
+    for (const launched of w.servers.launches) expect(launched.env.CODEX_APPLY_PATCH_PRESERVE_LINE_ENDINGS).toBe('1')
   })
 
   it('a private home runs on its own sign-in whatever route the user\'s environment selects; the user\'s own Codex is untouched', async () => {

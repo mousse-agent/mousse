@@ -250,10 +250,12 @@ with it, see [Claude's client name](claude-native-proxy.md).
   `CODEX_HOME` and `CODEX_SQLITE_HOME` set to that home. `HOME` is not changed. Nothing in the
   `CODEX_*` (except `CODEX_CA_CERTIFICATE`), `OPENAI_*`, `CHATGPT_*`, `AZURE_*` or `AWS_*` families,
   and no bare `ACCESS_TOKEN`, is inherited from Mousse's environment (no key, token, route, login
-  server or cloud credential of the user's). Variables set on the entry apply on top, except those
-  families: Settings refuses them, a stored one is dropped at launch, and the entry says which ones
-  are not used. The variable names were checked against the text of Codex 0.162's program file,
-  which was not run.
+  server or cloud credential of the user's). Variables set on the entry apply on top, Codex's own
+  included (logging, MCP, sandbox and patch behaviour), except the ones that hold or move the
+  sign-in: the `OPENAI_*`, `CHATGPT_*`, `AZURE_*` and `AWS_*` families, Codex's keys, tokens and login,
+  identity and exec servers, and any `CODEX_*` name holding TOKEN, KEY, SECRET, AUTH, URL or a
+  similar word. Settings refuses those, a stored one is dropped at launch, and the entry says which
+  ones are not used. The variable names were read from Codex 0.162.1's program file, which was not run.
 - Launch arguments are applied as given, except `-c` / `--config` overrides of `openai_base_url`,
   `chatgpt_base_url`, `sqlite_home`, `log_dir`, `cli_auth_credentials_store`, `model_provider` and
   `model_providers`: they win over the home's `config.toml` and would move the sign-in or the state,
