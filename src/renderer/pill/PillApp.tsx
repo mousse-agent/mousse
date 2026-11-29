@@ -23,7 +23,8 @@ export function PillApp() {
   const face = bot ?? MOUSSE_FACE
   // Expanded parts show once main has made the window room for them, so they never draw clipped.
   const expanded = (hovered || menu !== null) && content.width > box
-  const menuShown = menu !== null && content.height > box
+  // A menu shows once main has returned the window for it, which names the side it goes on.
+  const menuShown = menu !== null && content.menuSide !== undefined
   const mirrored = expanded && content.beadX > 0
   // Faded at rest; solid while hovered, while a menu is open, and while it waits for you or records.
   const faded = !hovered && menu === null && !signs.waiting && !signs.recording
