@@ -66,3 +66,17 @@ fn check_target(actual: &str, expected: Option<&str>) -> Result<(), Refusal> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undo_rejects_a_different_window_in_the_same_application() {
+        assert!(check_target("42:100", Some("42:100")).is_ok());
+        assert!(matches!(
+            check_target("42:101", Some("42:100")),
+            Err(Refusal::TargetChanged)
+        ));
+    }
+}
