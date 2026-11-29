@@ -2,6 +2,17 @@
   "version": 1,
   "claims": [
     {
+      "task": "cache-roster-verification",
+      "session": "LAPTOP-HIEROJK7-27e633",
+      "machine": "LAPTOP-HIEROJK7",
+      "branch": "cache-roster-verification",
+      "paths": [
+        "src/mms/net/identity"
+      ],
+      "claimedAt": "2026-11-29T17:52:27.401Z",
+      "expiresAt": "2026-11-29T19:52:27.401Z"
+    },
+    {
       "task": "codex-settings-editor",
       "session": "LAPTOP-HIEROJK7-d83269",
       "machine": "LAPTOP-HIEROJK7",
