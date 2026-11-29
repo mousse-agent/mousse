@@ -1,4 +1,7 @@
 import type { WindowRoles } from '../windows/windowRoles'
+import type { PillWindow } from '../pill/PillWindow'
+import { forwardPillEvent } from '../pill/pillEvents'
+import type { PillSizeRequest } from '../../shared/pill'
 import { ROLLOUT_METHOD_LIST } from '../../shared/updateRollout'
 import type { BotTelling } from '../../shared/bots/personal/telling'
 import { registerAppletIpc } from '../applets/registerAppletIpc'
@@ -242,6 +245,12 @@ export interface GuiIpcServices {
   attachedBrowserHost?: AttachedBrowserHost
   repoRoot: string
   requestAppRestart?: () => Promise<void>
+  pill?: {
+    getWindow(): Pick<PillWindow, 'window' | 'resize' | 'focusForTyping'> | null
+    openMousse(): Promise<BrowserWindow | null>
+    hide(): Promise<void>
+    quit(): void
+  }
   /** `<home>/logs/gui-connection.log`: what happened to the windows' updates and each catch-up (#1042). */
   connectionLog?: Pick<GuiConnectionLog, 'write' | 'undeliverable'>
   /**
@@ -626,6 +635,68 @@ export function registerGuiIpc(
     }
     return state
   }
+  const pillPresentations = new WeakMap<BrowserWindow, PresentationState>()
+  const pillPresentation = (win: BrowserWindow): PresentationState => {
+    let state = pillPresentations.get(win)
+    if (!state) {
+      state = new PresentationState()
+      pillPresentations.set(win, state)
+    }
+    return state
+  }
+  const isPillSender = (senderId: number): boolean => {
+    const win = windowBySender(senderId)
+    return !!win && windows.roleOf(win) === 'pill'
+  }
+  const requirePill = (senderId: number) => {
+    const pill = services.pill?.getWindow()
+    if (!pill || pill.window.isDestroyed() || pill.window.webContents.id !== senderId) {
+      throw new Error('This action is only available in the pill.')
+    }
+    return pill
+  }
+  const threadIdFromPill = (threadId: unknown): string => {
+    if (typeof threadId !== 'string' || !threadId.trim()) throw new Error('Choose a thread first.')
+    return threadId
+  }
+  registerHandler('pill:resize', (event, size: PillSizeRequest) => {
+    const pill = requirePill(event.sender.id)
+    if (!size || !['bead', 'composer', 'toast'].includes(size.layout) ||
+        ![size.width, size.height, size.beadSize].every((value) => Number.isSafeInteger(value) && value > 0) ||
+        size.beadSize > Math.min(size.width, size.height)) {
+      throw new Error('The pill needs a valid content size.')
+    }
+    return pill.resize(size)
+  })
+  registerHandler('pill:focusForTyping', (event, typing: boolean) => requirePill(event.sender.id).focusForTyping(typing === true))
+  registerHandler('pill:setCurrentThread', (event, threadId: unknown) => {
+    const pill = requirePill(event.sender.id)
+    pillPresentation(pill.window).setActiveThreadId(threadId === null ? null : threadIdFromPill(threadId))
+  })
+  registerHandler('pill:openThread', async (event, requestedId: unknown) => {
+    requirePill(event.sender.id)
+    const threadId = threadIdFromPill(requestedId)
+    const win = await services.pill?.openMousse()
+    if (!win || win.isDestroyed()) throw new Error('The main Mousse window could not open.')
+    const mainProfile = guiMms.getWindowBindingForSender(win.webContents.id)?.profileId
+    const pillProfile = guiMms.getWindowBindingForSender(event.sender.id)?.profileId
+    if (mainProfile && pillProfile && mainProfile !== pillProfile) {
+      throw new Error("Switch the main Mousse window to the pill's profile to open this thread.")
+    }
+    win.webContents.send('app:openThread', threadId)
+  })
+  registerHandler('pill:openMousse', async (event) => {
+    requirePill(event.sender.id)
+    await services.pill?.openMousse()
+  })
+  registerHandler('pill:hide', (event) => {
+    requirePill(event.sender.id)
+    return services.pill?.hide()
+  })
+  registerHandler('pill:quit', (event) => {
+    requirePill(event.sender.id)
+    services.pill?.quit()
+  })
 
   // Thread rows the main process has seen, so a notification knows whether its thread is a subagent.
   const notificationThreads = new NotificationThreadIndex()
@@ -658,7 +729,7 @@ export function registerGuiIpc(
     if (channel === 'projects:updated') notificationThreads.noteProjects(targetProfileId ?? currentProfileKey(), data)
     warmStart?.observe(targetProfileId, channel, data)
     for (const win of BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) {
+      if (!win.isDestroyed() && windows.roleOf(win) !== 'pill') {
         if (targetProfileId) {
           const binding = guiMms.getWindowBindingForSender(win.webContents.id)
           if (!binding || binding.profileId !== targetProfileId) continue
@@ -1253,7 +1324,7 @@ export function registerGuiIpc(
   guiMms.on('window-connection-event', ({ senderId, event }: { senderId: number; event: import('../../mms/protocol/types').ProtocolConnectionEvent }) => {
     const win = BrowserWindow.getAllWindows().find(candidate => candidate.webContents.id === senderId)
     const binding = guiMms.getWindowBindingForSender(senderId)
-    if (!win || win.isDestroyed() || !binding ||
+    if (!win || win.isDestroyed() || windows.roleOf(win) === 'pill' || !binding ||
       event.profileId !== binding.profileId || event.profileEpoch !== binding.epoch) return
     if (event.type === 'mcp.auth-url') {
       void guiMms.runWithSender(win.webContents, () => dispatchMcpAuthBrowser(
@@ -1275,6 +1346,12 @@ export function registerGuiIpc(
     const win = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === senderId)
     if (!win || win.isDestroyed()) return
     const binding = guiMms.getWindowBindingForSender(senderId)
+    if (windows.roleOf(win) === 'pill') {
+      if (binding && event.profileId === binding.profileId) {
+        forwardPillEvent(event, pillPresentation(win), (channel, data) => win.webContents.send(channel, data))
+      }
+      return
+    }
     if (!binding && event.profileId) {
       // A profile switch: the new profile's replay arrives while it is in progress, and the window reads that profile
       // in full once it ends. Nothing is lost, so nothing is logged or caught up.
@@ -1466,6 +1543,33 @@ export function registerGuiIpc(
   const dropTurnEnd = services.devDropTurnEnd ? createDevTurnEndDropper() : null
   const windowBySender = (senderId: number): BrowserWindow | undefined =>
     BrowserWindow.getAllWindows().find((candidate) => !candidate.isDestroyed() && candidate.webContents.id === senderId)
+
+  const catchUpPill = coalescedRunner(async (senderId: number) => {
+    const win = windowBySender(senderId)
+    const binding = guiMms.getWindowBindingForSender(senderId)
+    if (!win || windows.roleOf(win) !== 'pill' || !binding) return
+    const presentation = pillPresentation(win)
+    const threadId = presentation.getActiveThreadId()
+    try {
+      if (threadId) {
+        const snap = await guiMms.snapshotThreadForSender(senderId, threadId)
+        if (!win.isDestroyed() && presentation.getActiveThreadId() === threadId &&
+            guiMms.getWindowBindingForSender(senderId)?.epoch === binding.epoch) {
+          win.webContents.send('orchestrator:thread-messages', { threadId, messages: snap.messages, replace: true, earlier: snap.earlier })
+          win.webContents.send('orchestrator:turn-state', resnapshotTurnState(threadId, snap, undefined))
+          for (const question of snap.pendingQuestions ?? []) {
+            win.webContents.send('orchestrator:questionsPending', { ...question, threadId })
+          }
+        }
+      } else {
+        // Clear the connection's gap flag. There is no open transcript to read.
+        await guiMms.activityForSender(senderId, true)
+      }
+      if (!win.isDestroyed()) win.webContents.send('bots:changed', {})
+    } catch (error) {
+      linkLog.write('pill.catch-up.failed', { window: senderId, error: describeLinkError(error) })
+    }
+  })
 
   /** Whether the window's shown thread has a turn that looks active there: what the quiet-turn watch follows. */
   const noteShown = (senderId: number): void => {
@@ -1793,6 +1897,7 @@ export function registerGuiIpc(
   })
   /** Runs the cheap check for a window; `reason` says why, in the log. */
   function requestCheck(senderId: number, reason: string): void {
+    if (isPillSender(senderId)) return
     let reasons = checkReasons.get(senderId)
     if (!reasons) {
       reasons = new Set()
@@ -1807,6 +1912,10 @@ export function registerGuiIpc(
   })
 
   guiMms.on('window-resnapshot', ({ senderId, subscribed }: { senderId: number; subscribed?: boolean }) => {
+    if (isPillSender(senderId)) {
+      void catchUpPill(senderId)
+      return
+    }
     // The service's replay no longer held what the window missed: read it all again.
     if (subscribed) {
       requestCatchUp(senderId, 'gap')
@@ -1820,6 +1929,10 @@ export function registerGuiIpc(
   })
   // The window's own connection dropped and was opened again: everything since is unknown.
   guiMms.on('window-session-reopened', ({ senderId }: { senderId: number }) => {
+    if (isPillSender(senderId)) {
+      void catchUpPill(senderId)
+      return
+    }
     requestCatchUp(senderId, 'reconnected')
   })
   // A window subscribed to its profile's updates: a counter that started again voids the numbers held for it.
@@ -2509,6 +2622,7 @@ export function registerGuiIpc(
   // Coalesce Strict Mode's concurrent effects without caching across reloads.
   const presentationBootstraps = new Map<string, Promise<void>>()
   registerHandler('threads:initialize', (event) => {
+    if (isPillSender(event.sender.id)) throw new Error('The pill has its own thread view.')
     const binding = guiMms.getWindowBindingForSender(event.sender.id)
     if (!binding) throw new Error('Window MMS profile binding is unavailable')
     const key = `${event.sender.id}:${binding.profileId}:${binding.epoch}`
@@ -2539,7 +2653,12 @@ export function registerGuiIpc(
   /** Monotonic generation so rapid switches drop stale snapshot replies. */
   let selectGeneration = 0
 
+  const assertCanSelectThread = (senderId: number | null): void => {
+    if (senderId !== null && isPillSender(senderId)) throw new Error('Open the thread in Mousse to select it.')
+  }
+
   const selectThread = async (threadId: string): Promise<void> => {
+    assertCanSelectThread(guiMms.getCurrentSenderId())
     const gen = ++selectGeneration
     const previous = currentPresentation().getActiveThreadId()
     currentPresentation().setActiveThreadId(threadId)
@@ -2653,7 +2772,8 @@ export function registerGuiIpc(
 
   registerHandler(
     'threads:createAndSelect',
-    async (_e, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
+    async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
+      assertCanSelectThread(event.sender.id)
       const res = await guiMms.request<{ thread: { id: string }; threads: unknown[] }>(
         'threads.create',
         createParams(name, projectId, opts)
@@ -2665,7 +2785,7 @@ export function registerGuiIpc(
     }
   )
 
-  registerHandler('threads:select', async (_e, threadId: string) => {
+  registerHandler('threads:select', async (_event, threadId: string) => {
     await selectThread(threadId)
   })
 
@@ -2744,7 +2864,8 @@ export function registerGuiIpc(
 
   // `/fork`: the same fork agents make with `thread_fork`, after the thread's latest finished turn. Fork on a turn
   // passes that turn's run: the fork starts after it, from the code it left.
-  registerHandler('threads:fork', async (_e, threadId: string, options?: { atRunId?: string }) => {
+  registerHandler('threads:fork', async (event, threadId: string, options?: { atRunId?: string }) => {
+    assertCanSelectThread(event.sender.id)
     const atRunId = typeof options?.atRunId === 'string' && options.atRunId ? options.atRunId : undefined
     const run = atRunId ? (await guiMms.request<{ run: { ordinal: number; threadId: string } }>('runs.get', { threadId, runId: atRunId })).run : undefined
     // The turn must be this thread's: an ordinal of another thread's run would fork this one at an unrelated turn.
@@ -3937,8 +4058,9 @@ export function registerGuiIpc(
     const res = await guiMms.request<{ settings: MousseSettings }>('settings.get')
     const senderId = guiMms.getCurrentSenderId()
     if (senderId !== null) {
-      rememberWindowSettings(senderId, res.settings)
       const win = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === senderId)
+      if (win && windows.roleOf(win) === 'pill') return res.settings
+      rememberWindowSettings(senderId, res.settings)
       applyWindowAccentBackground(win, res.settings)
     }
     if (guiMms.getWindowBinding()?.profileId === guiMms.getBaseBinding()?.profileId) {
@@ -3954,6 +4076,8 @@ export function registerGuiIpc(
     const res = await guiMms.request<{ settings: MousseSettings }>('settings.set', {
       partial
     })
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (win && windows.roleOf(win) === 'pill') return res.settings
     rememberWindowSettings(event.sender.id, res.settings)
     if (guiMms.getWindowBinding()?.profileId === guiMms.getBaseBinding()?.profileId) {
       try {
@@ -3962,7 +4086,7 @@ export function registerGuiIpc(
         /* ignore */
       }
     }
-    applyWindowAccentBackground(BrowserWindow.fromWebContents(event.sender), res.settings)
+    applyWindowAccentBackground(win, res.settings)
     return res.settings
   })
   // Chords the renderer can run when they are typed into the browser surface (see menu/guestShortcutForward).

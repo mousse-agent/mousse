@@ -36,7 +36,8 @@ vi.mock('electron', () => ({
 
 function testWindow(id: number) {
   return {
-    isDestroyed: () => false,
+    destroyed: false,
+    isDestroyed() { return this.destroyed },
     isFocused: () => false,
     isMinimized: () => true,
     restore: vi.fn(),
@@ -58,6 +59,7 @@ const request = vi.fn(async (method: string, _params: unknown) => {
 let main: ReturnType<typeof testWindow>
 let pill: ReturnType<typeof testWindow>
 let sequence: number
+const openMousse = vi.fn(async (): Promise<BrowserWindow> => main as unknown as BrowserWindow)
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -84,15 +86,16 @@ beforeEach(() => {
     presentation: new PresentationState(),
     browserView: { init() {} },
     warmStart: { observe },
+    pill: { getWindow: () => ({ window: pillWindow }), openMousse },
     repoRoot: ''
   } as unknown as GuiIpcServices, roles)
 })
 
-const invoke = (channel: string, window: ReturnType<typeof testWindow>) =>
-  electron.handlers.get(channel)!({ sender: window.webContents })
+const invoke = (channel: string, window: ReturnType<typeof testWindow>, ...args: unknown[]) =>
+  electron.handlers.get(channel)!({ sender: window.webContents }, ...args)
 
-const deliver = (recipients: Array<ReturnType<typeof testWindow>>, type: ProtocolEvent['type'], data: unknown): void => {
-  const event = { type, profileId: 'profile', threadId: 't1', sequence: ++sequence, data }
+const deliver = (recipients: Array<ReturnType<typeof testWindow>>, type: ProtocolEvent['type'], data: unknown, threadId = 't1'): void => {
+  const event = { type, profileId: 'profile', threadId, sequence: ++sequence, data }
   for (const win of recipients) bus.emit('window-event', { senderId: win.webContents.id, event })
 }
 
@@ -117,7 +120,7 @@ it.each(['pill first', 'main first'])('only the main window announces a completi
   expect(main.webContents.send.mock.calls.filter(([channel]) => channel === 'notifications:threadToast'))
     .toEqual([['notifications:threadToast', expect.objectContaining({ threadId: 't1', kind: 'completed' })]])
   expect(pill.webContents.send).not.toHaveBeenCalledWith('notifications:threadToast', expect.anything())
-  expect(pill.webContents.send).toHaveBeenCalledWith('threads:activity', { t1: 'completed' })
+  expect(pill.webContents.send).not.toHaveBeenCalledWith('threads:activity', expect.anything())
 
   deliver(recipients, 'ui.focus-intent', {})
   expect(main.focus).toHaveBeenCalledOnce()
@@ -131,7 +134,7 @@ it.each(['pill first', 'main first'])('only the main window announces a completi
 it('announces the completion in main after the pill catches up with the finished turn', async () => {
   deliver([main, pill], 'activity', { state: 'processing' })
   bus.emit('window-session-reopened', { senderId: pill.webContents.id })
-  await vi.waitFor(() => expect(pill.webContents.send).toHaveBeenCalledWith('threads:activity', { t1: 'completed' }))
+  await vi.waitFor(() => expect(pill.webContents.send).toHaveBeenCalledWith('bots:changed', {}))
 
   deliver([main], 'activity', { state: 'completed' })
   expect(electron.banners).toHaveLength(1)
@@ -144,8 +147,61 @@ it('keeps the main window’s newer thread list in the warm-start cache when the
   deliver([pill], 'threads.updated', { threads: oldThreads })
   pill.webContents.send.mockClear()
   bus.emit('window-session-reopened', { senderId: pill.webContents.id })
-  await vi.waitFor(() => expect(pill.webContents.send).toHaveBeenCalledWith('threads:updated', oldThreads))
+  await vi.waitFor(() => expect(pill.webContents.send).toHaveBeenCalledWith('bots:changed', {}))
+  expect(pill.webContents.send).not.toHaveBeenCalledWith('threads:updated', expect.anything())
 
   expect(observe.mock.calls.filter(([, channel]) => channel === 'threads:updated'))
     .toEqual([['profile', 'threads:updated', newThreads]])
+})
+
+it('forwards settings and bots, plus messages, turns and requests of the pill’s current thread', async () => {
+  const settings = { pill: { enabled: true } }
+  deliver([pill], 'settings.changed', { settings })
+  deliver([pill], 'bots.changed', { id: 'bot1' })
+  deliver([pill], 'bots.activity', { id: 'bot1', state: 'working' })
+  deliver([pill], 'thread.message', { message: { id: 'before-current' } })
+  await invoke('pill:setCurrentThread', pill, 't1')
+  deliver([pill], 'thread.message', { message: { id: 'message' } })
+  deliver([pill], 'thread.message-updated', { message: { id: 'other' } }, 't2')
+  const turn = { threadId: 't1', turnId: 'run1', phase: 'thinking' }
+  deliver([pill], 'turn.state', { state: turn, snapshot: { t1: turn, t2: { ...turn, threadId: 't2' } } })
+  deliver([pill], 'questions.pending', { requestId: 'q1', questions: [], approval: { kind: 'tool' } })
+  deliver([pill], 'questions.pending', { requestId: 'q2', questions: [] }, 't2')
+  deliver([pill], 'questions.cleared', { requestId: 'q1' })
+  deliver([pill], 'projects.updated', { projects: [] })
+  await invoke('pill:setCurrentThread', pill, null)
+  deliver([pill], 'thread.message', { message: { id: 'after-current' } })
+
+  expect(pill.webContents.send.mock.calls).toEqual([
+    ['settings:changed', settings],
+    ['bots:changed', { id: 'bot1' }],
+    ['bots:activity', { id: 'bot1', state: 'working' }],
+    ['orchestrator:thread-message', { threadId: 't1', message: { id: 'message' } }],
+    ['orchestrator:turn-state', turn],
+    ['orchestrator:questionsPending', { threadId: 't1', requestId: 'q1', questions: [], approval: { kind: 'tool' } }],
+    ['orchestrator:questionsCleared', { threadId: 't1', requestId: 'q1' }]
+  ])
+})
+
+it('sends the pill’s thread to the main window returned by Open Mousse', async () => {
+  main.destroyed = true
+  electron.windows.splice(0, electron.windows.length, pill as unknown as BrowserWindow)
+  const reopened = testWindow(3)
+  openMousse.mockResolvedValueOnce(reopened as unknown as BrowserWindow)
+
+  await invoke('pill:openThread', pill, 't1')
+  expect(openMousse).toHaveBeenCalledOnce()
+  expect(reopened.webContents.send).toHaveBeenCalledWith('app:openThread', 't1')
+  expect(pill.webContents.send).not.toHaveBeenCalled()
+  expect(request.mock.calls.some(([method]) => method.startsWith('thread'))).toBe(false)
+})
+
+it('refuses pill calls from main and refuses selection calls from the pill', async () => {
+  await expect(invoke('pill:openThread', main, 't1')).rejects.toThrow('only available in the pill')
+  await expect(invoke('threads:select', pill, 't1')).rejects.toThrow('Open the thread in Mousse')
+  await expect(invoke('threads:createAndSelect', pill)).rejects.toThrow('Open the thread in Mousse')
+  await expect(invoke('threads:fork', pill, 't1')).rejects.toThrow('Open the thread in Mousse')
+  expect(openMousse).not.toHaveBeenCalled()
+  expect(request.mock.calls.some(([method]) => method.startsWith('thread'))).toBe(false)
+  expect(main.webContents.send).not.toHaveBeenCalledWith('thread:selected', expect.anything())
 })
