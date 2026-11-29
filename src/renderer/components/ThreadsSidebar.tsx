@@ -298,7 +298,7 @@ export function ThreadCardBody({
   lineShows = 'branch',
   unsent = false
 }: {
-  thread: Pick<Thread, 'name' | 'projectId' | 'updatedAt' | 'pinnedAt' | 'node' | 'offline' | 'notShared' | 'localOnly' | 'expiresAt' | 'expiryStopsRun' | 'setupFailure' | 'archiveKept' | 'worktreeEnabled' | 'modelOverride'>
+  thread: Pick<Thread, 'name' | 'projectId' | 'updatedAt' | 'pinnedAt' | 'node' | 'offline' | 'notShared' | 'localOnly' | 'expiresAt' | 'expiryStopsRun' | 'setupFailure' | 'archiveKept' | 'worktreeEnabled' | 'modelOverride' | 'answeredAs'>
   projectName?: string
   /** The thread's project, for its own icon in the mark. */
   project?: Project
@@ -349,6 +349,7 @@ export function ThreadCardBody({
             </span>
           )}
           <span className="threads-sidebar-card-project">{projectName ?? 'No project'}</span>
+          <ThreadAnsweredAsTag answeredAs={thread.answeredAs} />
           {thread.pinnedAt && <Pin size={11} strokeWidth={2} className="threads-sidebar-card-pin" aria-label="Pinned" />}
           {/* A thread slow to open shows its ring where the status sits, as a row does in its gutter. */}
           <ThreadOpeningMark threadId={threadId}>
