@@ -247,20 +247,29 @@ it('closes loopback at Pause, reopens it at Resume, and closes it at Cancel', as
   expect(displayRequest(pill.mainFrame)).toBeNull()
 })
 
-it('timestamps a late-opening microphone after computer audio already captured', async () => {
+it.each(['device', 'worklet'] as const)('timestamps the microphone after earlier computer audio when its %s is delayed', async delay => {
   vi.useFakeTimers({ toFake: ['performance'] })
-  let openMic!: () => void
-  speech.open.mockImplementationOnce(() => new Promise(resolve => {
-    openMic = () => resolve({ stream: {}, stop: speech.stop })
-  }))
+  let releaseMic!: () => void
+  const held = new Promise<void>(resolve => { releaseMic = resolve })
+  const microphone = { stream: {}, stop: speech.stop }
+  speech.open.mockImplementationOnce(async () => {
+    if (delay === 'device') await held
+    return microphone
+  })
+  const capture = speech.capture.getMockImplementation()!
+  speech.capture.mockImplementation(async (...args) => {
+    if (delay === 'worklet' && args[0] === microphone.stream) await held
+    return capture(...args)
+  })
   const starting = startMeetingRecorder({ profileId, selection: choice, sources: ['microphone', 'computerAudio'] })
   await tick()
+  if (delay === 'worklet') expect(speech.capture).toHaveBeenCalledWith(microphone.stream, rate, expect.any(Function))
   for (let i = 0; i < 2; i++) {
     receiveComputer!(new Float32Array(4 * rate).fill(0.25))
     receiveComputer!(new Float32Array(rate / 2))
     vi.advanceTimersByTime(4500)
   }
-  openMic()
+  releaseMic()
   const recorder = await starting
   receive!(clip)
   const { id } = await recorder.stop()

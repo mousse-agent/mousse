@@ -260,14 +260,17 @@ class ActiveMeetingRecorder implements MeetingRecorder {
       device.stop()
       return
     }
-    capture.cursor = Math.max(capture.cursor, performance.now() - this.started)
-    this.tryDrain()
     try {
       // Own the device before the worklet is ready so Cancel can stop its tracks immediately.
       capture.input = { flush: async () => {}, close: device.stop }
+      let firstBatch = true
       const pcm = await capturePcm(device.stream, MEETING_SAMPLE_RATE, samples => {
-        if (this.failure || ended) return
+        if (this.failure || ended || !samples.length) return
         try {
+          if (firstBatch) {
+            capture.cursor = Math.max(capture.cursor, performance.now() - this.started)
+            firstBatch = false
+          }
           for (const piece of capture.chunker.push(samples)) this.queue(capture, piece)
           this.tryDrain()
         } catch (error) {
