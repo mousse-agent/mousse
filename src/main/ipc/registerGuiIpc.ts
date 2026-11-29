@@ -1965,6 +1965,9 @@ export function registerGuiIpc(
   })
   // The window's own connection dropped and was opened again: everything since is unknown.
   guiMms.on('window-session-reopened', ({ senderId }: { senderId: number }) => {
+    // What the window remembers of where its threads work may have changed meanwhile (`app.onWindowReconnected`).
+    const win = windowBySender(senderId)
+    if (win && !win.isDestroyed()) win.webContents.send('app:windowReconnected')
     if (isPillSender(senderId)) {
       void catchUpPill(senderId)
       return

@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 
 /**
- * How long the Git section looks up a thread's folder and reads its first status, together, before it stops saying
- * "Checking…" and offers Retry: under the 3 s after which a drive that does not answer counts as stalled.
+ * How long the Git section looks up a thread's folder and reads its first status, together, before it says it is still
+ * checking and offers Retry. Only the service says a drive is not answering; this budget never does.
  */
 export const GIT_LOOKUP_BUDGET_MS = 2_500
 
