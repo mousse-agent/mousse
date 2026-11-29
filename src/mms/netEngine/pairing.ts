@@ -197,6 +197,11 @@ export class EnginePairing {
    * if that Allow fails, the close finishes.
    */
   private readonly closeAfterAllow = new Set<string>()
+  /**
+   * Pair with IP grants being removed because the level picked for them could not be saved (`failClosed`): no row
+   * is written for them meanwhile, whoever asks (the grant's commit, or a reconciliation an inbound stream started).
+   */
+  private readonly closing = new Set<string>()
   /** Pair with IP completions acknowledged (or being acknowledged) this run, by invitation: each once. */
   private readonly directAcks = new Map<string, Promise<void> | true>()
   /** Pair with IP joins run from here, by this computer's id for each. */
@@ -1252,11 +1257,7 @@ export class EnginePairing {
     const direct = invitation ? this.directInvites.get(invitation) : undefined
     if (invitation) this.directCodes.delete(invitation)
     if (!kept) {
-      if (direct) direct.ended = 'store_failed'
-      void this.helper()
-        .request('grant.remove', { grant: Number(grant) })
-        .catch(() => undefined)
-      this.port.changed()
+      this.failClosed(grant, undefined, direct)
       return
     }
     if (direct) direct.enrolled = { name: choice!.name || said || shortName(identity) }
@@ -1270,6 +1271,7 @@ export class EnginePairing {
    * kept Allow (an enrollment from before this computer kept them) is let in at View and chat, the narrowest level.
    */
   private committed(grant: string): void {
+    if (this.closing.has(grant)) return
     const { peers } = this.port
     const choice = peers.directChoiceByGrant(grant)
     if (!choice) {
@@ -1300,6 +1302,8 @@ export class EnginePairing {
   private async committedUnknown(grant: string): Promise<void> {
     const listed = await this.helper().request('grants.list')
     this.alive()
+    // Let in already (its kept Allow applied by a reconciliation that saw the grant first), or being removed.
+    if (this.closing.has(grant) || this.port.peers.holdsGrant(grant)) return
     const found = (Array.isArray(listed.grants) ? listed.grants : []).find(
       (item: { grant?: unknown } | null) => item && String(item.grant) === grant
     ) as { identity?: unknown; receipt?: unknown; name?: unknown } | undefined
@@ -1321,17 +1325,25 @@ export class EnginePairing {
     this.port.changed()
   }
 
-  /** The level picked could not be saved: the grant goes, so nothing is served at a level nobody picked. */
+  /**
+   * The level picked could not be saved: the grant goes, so nothing is served at a level nobody picked. Until the
+   * helper confirms, no row is written for it. Its kept Allow goes only then: a removal that fails leaves it, so the
+   * next start's reconciliation applies it to the grant (or fails closed again).
+   */
   private failClosed(grant: string, request?: string, direct?: NetEngineDirectInvite): void {
+    this.closing.add(grant)
     void this.helper()
       .request('grant.remove', { grant: Number(grant) })
+      .then(() => {
+        this.closing.delete(grant)
+        if (request)
+          try {
+            this.port.peers.dropDirectChoice(request)
+          } catch {
+            // Matched by its grant only, which is gone.
+          }
+      })
       .catch(() => undefined)
-    if (request)
-      try {
-        this.port.peers.dropDirectChoice(request)
-      } catch {
-        // Matched by its grant only, which is gone.
-      }
     if (direct) {
       delete direct.enrolled
       direct.ended = 'store_failed'
@@ -1476,6 +1488,21 @@ export class EnginePairing {
           .some((row) => row.source === 'ssh' && row.ssh?.requestId === grant.receipt)
       )
         continue
+      // A Pair with IP grant being removed gets no row. One with a kept Allow is let in at the level picked, as its
+      // commit does (this list holds committed grants only): seen here first, or its commit missed by a restart.
+      const id = String(grant.grant)
+      if (this.closing.has(id)) continue
+      let kept: boolean
+      try {
+        kept = !!this.port.peers.directChoiceByGrant(id)
+      } catch {
+        // Unreadable now: no row at a level nobody picked; the next reconciliation reads it again.
+        continue
+      }
+      if (kept) {
+        this.committed(id)
+        continue
+      }
       if (typeof grant.expires_at === 'number' && grant.expires_at <= now) continue
       this.owe(
         grant.identity,

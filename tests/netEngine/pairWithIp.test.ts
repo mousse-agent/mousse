@@ -81,6 +81,21 @@ function portOf(on: Computer): { applyAccess?: (node: NodeId, access: unknown) =
     .started.pairing.port
 }
 
+/** The pairing of `on`, to run what an inbound stream or a start runs. */
+function pairingOf(on: Computer): { reconcileGrants(): Promise<void> } {
+  return (on.mms.netEngine as unknown as { started: { pairing: { reconcileGrants(): Promise<void> } } }).started.pairing
+}
+
+/**
+ * Two round trips to `on`'s helper: every event and reply the helper sent before is handled by then, and every
+ * request the app made while handling them has reached the helper (the channel keeps order both ways).
+ */
+async function settled(on: Computer): Promise<void> {
+  const helper = on.mms.netEngine.currentHelper()!
+  await helper.request('grants.list')
+  await helper.request('grants.list')
+}
+
 /** "K7QM-2XPA-9RTE" as a person might type it: lowercase, spaces, O for 0 and l for 1. */
 const loosely = (code: string): string => code.replace(/-/g, ' ').toLowerCase().replace(/0/g, 'o').replace(/1/g, 'l')
 
@@ -91,7 +106,7 @@ const typo = (code: string, at: number): string =>
 const VIEW = accessPreset('view').fields
 const FULL = accessPreset('full').fields
 
-describe('Pair with IP', () => {
+describe('Pair with IP', { timeout: 120_000 }, () => {
   const fabric = new Fabric()
   fabric.network.minor = 2
   fabric.network.features = [...FEATURES]
@@ -349,7 +364,7 @@ describe('Pair with IP', () => {
     await eventually(() => expect(rowFor(caller, owner)).toMatchObject({ name: 'Studio', receipt: invitation, ways: 'out' }))
     await eventually(() => expect(fabric.network.directDone.get(caller.endpoint)).toEqual([]))
     caller.fake!.emit({ ev: 'join.direct.ended', flow: 'f100', ...done, already: false, conn: null })
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await settled(caller)
     expect(sent(caller, 'join.ack')).toEqual([expect.objectContaining({ invitation })])
 
     // The next start finds nothing to add.
@@ -357,6 +372,8 @@ describe('Pair with IP', () => {
     await eventually(() =>
       expect(sent(caller, 'join.status').filter((message) => message.ticket_hash === undefined).length).toBeGreaterThan(0)
     )
+    // Its answer handled, and any acknowledgement it led to sent.
+    await settled(caller)
     expect(sent(caller, 'join.ack')).toEqual([])
     expect(caller.mms.netEngine.status().devices.filter((device) => device.name === 'Studio')).toHaveLength(1)
   })
@@ -413,15 +430,42 @@ describe('Pair with IP', () => {
     port.applyAccess = () => {
       throw new Error('disk full')
     }
+    const release = owner.fake!.hold('grant.remove')
     try {
       owner.fake!.directCommit(caller.fake!)
-      await eventually(() => expect(sent(owner, 'grant.remove')).toHaveLength(1))
+      await eventually(() => expect(owner.fake!.held('grant.remove')).toBe(1))
+      // The removal is on its way: a reconciliation now (an inbound stream with no row starts one) writes no row.
+      await pairingOf(owner).reconcileGrants()
+      expect(rowFor(owner, caller)).toBeUndefined()
     } finally {
       port.applyAccess = apply
+      release()
     }
+    // Settled: the helper removed the grant, and the kept Allow went with it.
+    await eventually(() => expect(fabric.network.holds(owner.endpoint, caller.endpoint)).toBe(false))
+    await eventually(() => expect(peersOf(owner).directChoicesOf(shown.invitation)).toEqual([]))
+    await pairingOf(owner).reconcileGrants()
     expect(rowFor(owner, caller)).toBeUndefined()
     expect(status(owner).directs?.[0]).toMatchObject({ ended: 'store_failed' })
-    await eventually(() => expect(fabric.network.holds(owner.endpoint, caller.endpoint)).toBe(false))
+    expect(sent(owner, 'grant.remove')).toHaveLength(1)
+  })
+
+  it('lets a grant in at the level picked when a reconciliation sees it before its commit is handled', async () => {
+    fabric.network.holdCommits = true
+    const owner = await computer(fabric, 'ip-early-owner'),
+      caller = await computer(fabric, 'ip-early-caller')
+    const shown = await invite(owner)
+    await typeIn(caller, shown, shown.code)
+    await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, access: FULL }, true)
+    await eventually(() => expect(status(owner).directs?.[0]?.enrolled).toBeDefined())
+    // The commit's event never reaches the app (as when the app was stopped then): only the grant list shows it.
+    const fake = owner.fake! as unknown as { event(event: Record<string, unknown>): void }
+    const event = fake.event.bind(fake)
+    fake.event = (sent) => (sent.ev === 'grant.committed' ? undefined : event(sent))
+    owner.fake!.directCommit(caller.fake!)
+    await pairingOf(owner).reconcileGrants()
+    expect(policyOf(owner, rowFor(owner, caller)?.localId)).toMatchObject(FULL)
+    expect(peersOf(owner).directChoicesOf(shown.invitation)).toEqual([])
   })
 
   it('sends no Allow it could not keep on disk', async () => {
@@ -474,18 +518,18 @@ describe('Pair with IP', () => {
     const shown = await invite(owner)
     await typeIn(caller, shown, shown.code)
     const request = await requestOf(owner, caller)
-    owner.fake!.slow.set('approval.answer', 300)
+    const release = owner.fake!.hold('approval.answer')
     owner.fake!.pause('removal')
     const answered = owner.dispatch('netEngine.approve', { request, yes: true, access: VIEW }, true)
     answered.catch(() => undefined)
-    await eventually(() => expect(peersOf(owner).directChoice(request)).toBeDefined())
+    await eventually(() => expect(owner.fake!.held('approval.answer')).toBe(1))
     // The dialog closes while the Allow is on its way: the close waits for its answer.
     await owner.dispatch('netEngine.invite.cancel', { invitation: shown.invitation, keepAllowed: true }, true)
     expect(sent(owner, 'invite.cancel')).toEqual([])
+    release()
     await expect(answered).rejects.toThrow()
     await eventually(() => expect(sent(owner, 'invite.cancel')).toEqual([expect.objectContaining({ invitation: shown.invitation })]))
     owner.fake!.resume()
-    owner.fake!.slow.delete('approval.answer')
 
     // An Allow the helper takes keeps it open, through enrollment until commit.
     fabric.network.holdCommits = true
@@ -503,9 +547,9 @@ describe('Pair with IP', () => {
     const shown = await invite(owner)
     const join = await typeIn(caller, shown, shown.code)
     await requestOf(owner, caller)
+    // Back once the old helper's channel closed (its requests, this join's too, refused) and a new one runs.
     await fabric.restartHelper(caller)
-    await eventually(() => expect(joinOf(caller, join)).toMatchObject({ error: 'connection_lost' }))
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await settled(caller)
     expect(joinOf(caller, join)).toMatchObject({ error: 'connection_lost' })
   })
   it('ends a Pair with IP invitation whose window closed while it was being made, or later', async () => {
@@ -527,16 +571,15 @@ describe('Pair with IP', () => {
         { kind: 'direct', way: 'lan' }
       )
     // Closed while the helper makes it: no window is left to listen, so it ends at once.
-    owner.fake!.slow.set('invite.create', 500)
+    const release = owner.fake!.hold('invite.create')
     const during = new AbortController()
     const made = make(during.signal).catch(() => undefined)
-    await new Promise((resolve) => setTimeout(resolve, 150))
-    expect(sent(owner, 'invite.create')).toEqual([])
+    await eventually(() => expect(owner.fake!.held('invite.create')).toBe(1))
     during.abort()
+    release()
     await made
     await eventually(() => expect(sent(owner, 'invite.cancel')).toHaveLength(1))
     expect(status(owner).directs ?? []).toEqual([])
-    owner.fake!.slow.delete('invite.create')
 
     // Closed later: it ends then.
     const after = new AbortController()

@@ -741,6 +741,23 @@ export class FakeHelper {
   readonly requests: Array<Record<string, any>> = []
   /** Ops whose request this helper takes up only after this many ms (a slow answer). */
   readonly slow = new Map<string, number>()
+  /** Requests held, by op, until a test lets them through (`hold`). */
+  private readonly gates = new Map<string, Array<Record<string, any>>>()
+  /**
+   * Holds every `op` request this helper gets (not taken up, not in `requests`) until the returned function lets
+   * them through, in order: a test orders what happens around one without timers. `held(op)` counts those waiting.
+   */
+  hold(op: string): () => void {
+    const waiting: Array<Record<string, any>> = []
+    this.gates.set(op, waiting)
+    return () => {
+      if (this.gates.get(op) === waiting) this.gates.delete(op)
+      for (const message of waiting.splice(0)) this.request(message)
+    }
+  }
+  held(op: string): number {
+    return this.gates.get(op)?.length ?? 0
+  }
   /** Its relays; a helper without them answers `unknown_op` to every relay request, as a 1b helper does. */
   get relays(): FakeRelays | undefined {
     return this.network.relays.get(this.identity)
@@ -1172,6 +1189,11 @@ export class FakeHelper {
         continue
       }
       const message = JSON.parse(body.toString('utf8')) as Record<string, any>
+      const gate = this.gates.get(String(message.op))
+      if (gate) {
+        gate.push(message)
+        continue
+      }
       const wait = this.slow.get(String(message.op))
       if (wait) setTimeout(() => this.request(message), wait)
       else this.request(message)
