@@ -212,7 +212,12 @@ export function buildPaletteGroups({
     return hits ? [row, ...hitRows(row.id, hits)] : [row]
   }
 
-  const rankThreads = (pool: readonly Thread[]) => rankItems(text, pool.map((thread) => ({ thread, title: thread.name }))).map((row) => row.thread)
+  // A thread is found by its title, and below that by the name of the bot that started it or that it is answered as.
+  const botNameOf = (thread: Thread) => thread.answeredAs?.name ?? (thread.startedByBot?.botId ? thread.startedByBot.name : undefined)
+  const rankThreads = (pool: readonly Thread[]) => rankItems(text, pool.map((thread) => {
+    const bot = botNameOf(thread)
+    return { thread, title: thread.name, ...(bot ? { terms: [bot] } : {}) }
+  })).map((row) => row.thread)
   const open = rankThreads(listed)
   const yours = open.filter((thread) => !thread.startedByBot).map((thread) => threadItem(thread))
   const byBots = open.filter((thread) => thread.startedByBot).map((thread) => threadItem(thread))
