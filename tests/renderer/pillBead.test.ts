@@ -1,0 +1,165 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PillApp } from '../../src/renderer/pill/PillApp'
+import { resetPillStore, usePillStore, type PillSigns } from '../../src/renderer/pill/pillStore'
+import { startPill } from '../../src/renderer/pill/startPill'
+import type { BotSummary } from '../../src/shared/bots/personal/chat'
+import type { PillContentBounds, PillSizeRequest } from '../../src/shared/pill'
+import { getDefaultSettings, type MousseSettings } from '../../src/shared/settings'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const bot = (id: string, name: string, extra: Partial<BotSummary> = {}): BotSummary =>
+  ({ id, name, look: { colour: 'teal', accessory: 'none' }, state: 'idle', stateText: '', description: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z', ...extra }) as BotSummary
+const MOUSSE = bot('b-mousse', 'Mousse', { builtIn: 'mousse', look: { colour: 'coral', accessory: 'none', kind: 'mousse' } })
+const INBOX = bot('b-inbox', 'Inbox helper')
+const ELSEWHERE = bot('b-far', 'Office bot', { lives: { node: 'n2', name: 'Office PC' } })
+
+type Daemon = ReturnType<typeof mockDaemon>
+function mockDaemon(options: { botId?: string | null; bots?: BotSummary[] } = {}) {
+  let bots = options.bots ?? [MOUSSE, INBOX, ELSEWHERE]
+  let settings: MousseSettings = { ...getDefaultSettings(), pill: { enabled: true, botId: options.botId ?? null } }
+  const settingsListeners: Array<(next: MousseSettings) => void> = []
+  const botListeners: Array<() => void> = []
+  const resize = vi.fn(async (size: PillSizeRequest): Promise<PillContentBounds> =>
+    ({ width: size.width, height: size.height, beadX: 0, beadY: Math.max(0, (size.height - size.beadSize) / 2) }))
+  const pill = {
+    resize,
+    openMousse: vi.fn(async () => undefined),
+    hide: vi.fn(async () => undefined),
+    quit: vi.fn(async () => undefined),
+    focusForTyping: vi.fn(async () => true)
+  }
+  const set = vi.fn(async (partial: { pill?: { botId?: string | null } }) => {
+    settings = { ...settings, pill: { ...settings.pill, ...partial.pill } }
+    return settings
+  })
+  ;(window as { mousse?: unknown }).mousse = {
+    platform: 'win32',
+    pill,
+    settings: {
+      get: vi.fn(async () => settings),
+      set,
+      onChanged: (cb: (next: MousseSettings) => void) => {
+        settingsListeners.push(cb)
+        return () => undefined
+      }
+    },
+    personalBots: {
+      onChanged: (cb: () => void) => {
+        botListeners.push(cb)
+        return () => undefined
+      }
+    }
+  }
+  return {
+    pill,
+    set,
+    listBots: vi.fn(async () => bots),
+    /** The daemon's bot list changes and says so. */
+    changeBots: (next: BotSummary[]) => act(async () => {
+      bots = next
+      botListeners.forEach((cb) => cb())
+    }),
+    pushSettings: (pill: MousseSettings['pill']) => act(async () => {
+      settings = { ...settings, pill }
+      settingsListeners.forEach((cb) => cb(settings))
+    })
+  }
+}
+
+let host: HTMLDivElement
+let root: Root
+let stop: () => void
+let daemon: Daemon
+
+async function mount(options?: Parameters<typeof mockDaemon>[0]) {
+  daemon = mockDaemon(options)
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  await act(async () => {
+    stop = startPill(daemon.listBots)
+    root.render(createElement(PillApp))
+  })
+  await settle()
+}
+
+const settle = () => act(async () => {
+  for (let i = 0; i < 5; i += 1) await Promise.resolve()
+})
+const bead = () => host.querySelector('.pill-bead')!
+const capsule = () => host.querySelector('.pill-capsule')!
+const button = (name: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)
+const menuItem = (name: string) => [...host.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find((item) => item.textContent === name)
+const click = async (element: Element | null | undefined) => {
+  expect(element).toBeTruthy()
+  await act(async () => { (element as HTMLElement).click() })
+  await settle()
+}
+const hover = async () => {
+  await act(async () => { capsule().dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: document.body })) })
+  await settle()
+}
+const leave = async () => {
+  await act(async () => { host.querySelector('.pill-root')!.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: null })) })
+  await settle()
+}
+
+beforeEach(() => {
+  resetPillStore()
+  // No WebGL here: faces draw flat, as they do before the shader is ready.
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  stop()
+  document.body.replaceChildren()
+  vi.restoreAllMocks()
+})
+
+describe('the bead at rest', () => {
+  it('shows the bead alone, at the configured size, until hovered', async () => {
+    await mount()
+    expect(bead().getAttribute('aria-label')).toBe('Mousse')
+    expect(button('More')).toBeNull()
+    expect(daemon.pill.resize).toHaveBeenCalledTimes(1)
+    expect(daemon.pill.resize).toHaveBeenLastCalledWith({ layout: 'bead', width: 56, height: 56, beadSize: 56 })
+
+    await daemon.pushSettings({ enabled: true, size: 'large' })
+    expect(daemon.pill.resize).toHaveBeenLastCalledWith({ layout: 'bead', width: 64, height: 64, beadSize: 64 })
+  })
+
+  it('grows into the capsule on hover with one size request, and back on leave', async () => {
+    await mount()
+    daemon.pill.resize.mockClear()
+    await hover()
+    expect(daemon.pill.resize).toHaveBeenCalledTimes(1)
+    expect(daemon.pill.resize.mock.calls[0][0]).toMatchObject({ layout: 'composer', height: 56, beadSize: 56 })
+    expect(button('More')).not.toBeNull()
+    expect(button("Choose the pill's bot")).not.toBeNull()
+
+    await leave()
+    expect(daemon.pill.resize).toHaveBeenCalledTimes(2)
+    expect(daemon.pill.resize).toHaveBeenLastCalledWith({ layout: 'bead', width: 56, height: 56, beadSize: 56 })
+    expect(button('More')).toBeNull()
+  })
+
+  it('requests no animation frame and no timer under a second at rest (rule 11)', async () => {
+    const frames = vi.spyOn(window, 'requestAnimationFrame')
+    const timeouts = vi.spyOn(window, 'setTimeout')
+    const intervals = vi.spyOn(window, 'setInterval')
+    await mount({ botId: 'b-inbox' })
+    await daemon.pushSettings({ enabled: true, botId: 'b-inbox', size: 'small' })
+    await daemon.changeBots([MOUSSE, INBOX])
+    await settle()
+    expect(bead().getAttribute('aria-label')).toBe('Inbox helper')
+    expect(frames).not.toHaveBeenCalled()
+    const short = (calls: unknown[][]) => calls.filter(([, ms]) => typeof ms !== 'number' || ms < 1000)
+    expect(short(timeouts.mock.calls)).toEqual([])
+    expect(short(intervals.mock.calls)).toEqual([])
+  })
+})
