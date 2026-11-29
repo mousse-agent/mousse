@@ -111,15 +111,22 @@ it('refuses another microphone use, ignores foreign or stale releases, and frees
   await expect(invoke(claim, pill, 'meeting')).resolves.toHaveProperty('token')
 })
 
-it.each(['render-process-gone', 'did-navigate'])('frees the microphone after %s in the claiming window', async (event) => {
+it.each([
+  ['main', 'render-process-gone'],
+  ['main', 'did-navigate'],
+  ['pill', 'destroyed'],
+  ['pill', 'render-process-gone'],
+  ['pill', 'did-navigate']
+])('frees a %s window’s microphone claim after %s', async (role, event) => {
   const claim = 'speech:claimMicrophone'
-  await expect(invoke(claim, main, 'dictation')).resolves.toHaveProperty('token')
-  main.webContents.emit('did-navigate-in-page')
-  main.webContents.emit('did-frame-navigate')
-  pill.webContents.emit(event)
-  await expect(invoke(claim, pill, 'meeting')).resolves.toEqual({ holder: 'dictation' })
-  main.webContents.emit(event)
-  await expect(invoke(claim, pill, 'meeting')).resolves.toHaveProperty('token')
+  const [owner, other] = role === 'pill' ? [pill, main] : [main, pill]
+  await expect(invoke(claim, owner, 'voice chat')).resolves.toHaveProperty('token')
+  owner.webContents.emit('did-navigate-in-page')
+  owner.webContents.emit('did-frame-navigate')
+  other.webContents.emit(event)
+  await expect(invoke(claim, other, 'meeting')).resolves.toEqual({ holder: 'voice chat' })
+  owner.webContents.emit(event)
+  await expect(invoke(claim, other, 'meeting')).resolves.toHaveProperty('token')
 })
 
 const deliver = (recipients: Array<ReturnType<typeof testWindow>>, type: ProtocolEvent['type'], data: unknown, threadId = 't1'): void => {
