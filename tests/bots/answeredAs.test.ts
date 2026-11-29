@@ -1,0 +1,158 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { MousseMainService } from '../../src/mms/MousseMainService'
+import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
+import type { BotStore } from '../../src/mms/bots/store/BotStore'
+import { MmsListsSource } from '../../src/mms/bridge/remote/MmsListsSource'
+import { MmsThreadSource } from '../../src/mms/bridge/remote/MmsThreadSource'
+import type { ThreadSourceEvent } from '../../src/mms/bridge/remote/ThreadStreamAdapter'
+import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
+import { testHarness } from '../../src/mms/run/testkit/harness'
+import type { BotDefinition } from '../../src/shared/bots/personal/definition'
+import { slotsAllOn, withSlots } from '../../src/shared/bots/personal/modelSlots'
+import { lastUsedChatModel } from '../../src/shared/settings'
+import type { Thread } from '../../src/shared/types'
+import { VendorAdapter } from '../run/appToolVendorFixture'
+
+const TALK = { instanceId: 'claude', model: 'sonnet' }
+const bot: BotDefinition = {
+  format: 2, id: 'ada', name: 'Ada', description: 'A planning helper', role: 'Help plan a garden.',
+  owner: { kind: 'person', id: 'self' }, placement: { kind: 'this_computer' },
+  look: { colour: 'coral', accessory: 'none' },
+  main: withSlots(
+    { key: 'main', title: 'Main', agent: { instructions: '' }, model: { mode: 'auto', depth: 'normal' } },
+    { ...slotsAllOn({ instanceId: 'codex', model: 'work-model' }), talk: TALK }
+  ),
+  context: [], triggers: { manual: true },
+  permissions: { tools: [], appTools: [], mcp: [], skills: [], workspace: null, budget: { maxActiveMs: 60_000 }, audience: 'owner' }
+}
+const answeredAs = { botId: bot.id, kind: 'quick_chat' } as const
+
+describe('threads answered as a bot', () => {
+  let home: string
+  let mms: MousseMainService
+  let bots: BotStore
+  let memory: BotMemoryStore
+  let vendor: VendorAdapter
+  let previousHome: string | undefined
+
+  beforeEach(async () => {
+    home = mkdtempSync(join(tmpdir(), 'mousse-answered-as-'))
+    previousHome = process.env.MOUSSE_HOME
+    process.env.MOUSSE_HOME = home
+    mms = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+    bots = (mms as unknown as { botStore: BotStore }).botStore
+    memory = new BotMemoryStore({ db: bots.db })
+    mms.personalBots!.createBot(bot)
+    vendor = new VendorAdapter(() => 'Ordinary reply.')
+    const harness = testHarness({ adapters: [vendor], profileHome: home })
+    mms.harness = harness
+    mms.orchestrator.setHarness(harness)
+    vi.spyOn(mms.botModels, 'resolve').mockImplementation(async ({ pick }) =>
+      pick?.instanceId === TALK.instanceId && pick.model === TALK.model ? { selection: TALK } : { problem: 'no_provider' })
+    await mms.start()
+  })
+
+  afterEach(async () => {
+    await mms?.stop()
+    if (previousHome === undefined) delete process.env.MOUSSE_HOME
+    else process.env.MOUSSE_HOME = previousHome
+    vi.restoreAllMocks()
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  const create = async (params: Record<string, unknown> = {}, clientType = 'gui') => {
+    const ctx: HandlerContext = { mms, globalSequence: () => 0, connection: { clientType, capabilities: new Set() } as HandlerContext['connection'] }
+    return (await dispatchMethod(ctx, 'threads.create', { name: 'Plan the garden', answeredAs, ...params })) as { thread: Thread }
+  }
+
+  it('refuses projects, unknown or foreign bots, deleted bots and callers on another computer before writing a thread', async () => {
+    const before = mms.threads.listAllThreads().length
+    await expect(create({ projectId: 'project' })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(create({ answeredAs: { ...answeredAs, botId: 'other-profile-bot' } })).rejects.toMatchObject({ code: 'bot_not_found' })
+    await expect(create({ answeredAs: { ...answeredAs, botId: 'nod_0123456789abcdefghjkmnpqrs:ada' } })).rejects.toMatchObject({ code: 'bot_not_found' })
+    await expect(create({}, 'bridge')).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(create({ answeredAs: { ...answeredAs, kind: 'work' } })).rejects.toMatchObject({ code: 'invalid_params' })
+    bots.markDeleted(bot.id)
+    await expect(create()).rejects.toMatchObject({ code: 'bot_not_found' })
+    expect(mms.threads.listAllThreads()).toHaveLength(before)
+  })
+
+  it('stores the Talk model without changing the profile model and answers ordinary turns with read-only bot context', async () => {
+    mms.settings.set({ provider: { instanceId: 'codex', llmProvider: 'codex', model: 'profile-default' } })
+    const profileModel = lastUsedChatModel(mms.settings.get())
+    memory.save(bot.id, { lane: 'chat', kind: 'owner', text: 'The owner grows tomatoes.' })
+    memory.save(bot.id, { lane: 'chat', kind: 'note', text: 'There is a raised bed.' })
+    const kept = memory.active(bot.id)
+    const { thread } = await create({ model: profileModel })
+    expect(thread.modelOverride).toMatchObject(TALK)
+    expect(lastUsedChatModel(mms.settings.get())).toEqual(profileModel)
+    const persisted = JSON.parse(readFileSync(join(mms.threads.getThreadDir(thread.id), 'meta.json'), 'utf8'))
+    expect(persisted).toMatchObject({ answeredAs: { ...answeredAs, name: bot.name }, modelOverride: TALK })
+    expect(thread.botOwned).toBeUndefined()
+
+    const send = (n: number) => mms.orchestrator.send({ content: `Question ${n}`, mode: 'agent' }, false, { threadId: thread.id, clientRequestId: `question-${n}` })
+    const journal = () => memory.journal(bot.id).filter((row) => row.threadId === thread.id)
+    expect(journal()).toHaveLength(0)
+    await send(1)
+    expect(vendor.inputs[0].model).toBe(TALK.model)
+    expect(vendor.bridges[0].turnPreamble).toContain(bot.name)
+    expect(vendor.bridges[0].turnPreamble).toContain(bot.role)
+    expect(vendor.bridges[0].turnPreamble).toContain('The owner grows tomatoes.')
+    expect(vendor.bridges[0].turnPreamble).toContain('There is a raised bed.')
+    expect(vendor.bridges[0].turnPreamble).not.toMatch(/\b(memory_save|memory_list|work_start|set_depth|bot_send)\b/)
+    expect(journal()).toHaveLength(1)
+    expect(journal()[0].json).toMatchObject({ kind: answeredAs.kind, title: thread.name, link: `mousse://thread/${thread.id}` })
+
+    const newName = 'Garden Ada'
+    const edited = mms.personalBots!.save({ ...bot, name: newName })
+    mms.personalBots!.publish(bot.id, edited.draftHash)
+    await send(2)
+    expect(vendor.bridges[1].turnPreamble).toContain(newName)
+    expect(vendor.bridges[1].turnPreamble).toContain(bot.role)
+    expect(journal()).toHaveLength(1)
+    expect(memory.active(bot.id)).toEqual(kept)
+    bots.markDeleted(bot.id)
+    await send(3)
+    expect(vendor.bridges[2].turnPreamble).not.toContain(bot.role)
+    expect(vendor.bridges[2].turnPreamble).not.toContain('The owner grows tomatoes.')
+    expect(mms.orchestrator.getMessages(thread.id).at(-1)?.content).toBe('Ordinary reply.')
+    expect(mms.threads.getThread(thread.id)?.answeredAs).toEqual({ ...answeredAs, name: bot.name })
+    expect(journal()).toHaveLength(1)
+  })
+
+  it('gates the list and snapshot labels by the reader’s Reach, including after revocation', async () => {
+    const { thread } = await create({ started: true, answeredAs: { ...answeredAs, kind: 'meeting_notes' } })
+    let allowed = true
+    const listeners = new Set<() => void>()
+    mms.botReach = {
+      canReach: (_botId, reader) => reader === 'reached' && allowed,
+      level: () => 'full', everyone: () => false, devices: async () => [],
+      hiddenFor: (reader) => () => reader !== 'reached' || !allowed,
+      onChange: (listener) => { listeners.add(listener); return () => listeners.delete(listener) }
+    }
+    const list = (reader?: string) => new MmsListsSource(mms, undefined, { reader }).snapshot().threads.find((row) => row.id === thread.id)
+    const source = (reader?: string) => new MmsThreadSource(mms, undefined, reader ? { private: { reader, limit: () => 'ask' } } : {})
+    const snapshot = (reader?: string) => (source(reader).snapshot(thread.id) as { thread: Thread }).thread
+    for (const read of [list, snapshot]) {
+      expect(read('reached')).toMatchObject({ answeredAs: thread.answeredAs })
+      expect(read('other')).toMatchObject({ id: thread.id })
+      expect(read('other')).not.toHaveProperty('answeredAs')
+      expect(read()).not.toHaveProperty('answeredAs')
+    }
+    const events: ThreadSourceEvent[] = []
+    const off = source('reached').onThread(thread.id, (event) => events.push(event))
+    try {
+      allowed = false
+      listeners.forEach((listener) => listener())
+      expect(events).toContainEqual(expect.objectContaining({ type: 'thread.metadata', data: { thread: expect.objectContaining({ id: thread.id }) } }))
+      expect(JSON.stringify(events)).not.toContain('answeredAs')
+      expect(list('reached')).not.toHaveProperty('answeredAs')
+      expect(snapshot('reached')).not.toHaveProperty('answeredAs')
+    } finally {
+      off()
+    }
+  })
+})
