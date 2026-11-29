@@ -15,7 +15,7 @@ function loadForegroundApi() {
 let api: ReturnType<typeof loadForegroundApi> | null | undefined
 
 /** Capture the front window before typing so the pill can give it focus back. */
-export function rememberWindowsForeground(): (() => void) | undefined {
+export function rememberWindowsForeground(): (() => boolean) | undefined {
   if (api === undefined) {
     try {
       api = loadForegroundApi()
@@ -25,6 +25,6 @@ export function rememberWindowsForeground(): (() => void) | undefined {
     }
   }
   const foreground = api?.getForeground()
-  if (foreground) return () => { api?.setForeground(foreground) }
+  if (foreground) return () => api?.setForeground(foreground) === 1
   return undefined
 }

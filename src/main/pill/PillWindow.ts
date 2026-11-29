@@ -94,6 +94,11 @@ export class PillWindow {
     return this.placement.content
   }
 
+  destroy(): void {
+    this.focusForTyping(false)
+    this.window.destroy()
+  }
+
   focusForTyping(typing: boolean): boolean {
     // Electron only supports changing focusability on Windows and macOS.
     if (process.platform === 'linux') return !typing
@@ -101,8 +106,10 @@ export class PillWindow {
     if (typing) {
       if (!win.isFocused()) {
         const previous = BrowserWindow.getFocusedWindow()
-        const restoreWindow = () => { if (previous && !previous.isDestroyed()) previous.focus() }
-        this.restoreFocus = process.platform === 'win32' ? rememberWindowsForeground() ?? restoreWindow : restoreWindow
+        const restoreForeground = process.platform === 'win32' ? rememberWindowsForeground() : undefined
+        this.restoreFocus = () => {
+          if (!restoreForeground?.() && previous && !previous.isDestroyed()) previous.focus()
+        }
       }
       win.setFocusable(true)
       win.focus()
