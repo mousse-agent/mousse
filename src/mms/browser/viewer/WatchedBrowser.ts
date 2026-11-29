@@ -413,6 +413,9 @@ export class WatchedBrowser {
   private tabList?: WatchedBrowserTab[]
   /** A read of the tabs under way. */
   private tabsReading?: Promise<void>
+  /** How many times the tabs changed (a tab opened, or one followed is not listed), and how many the last good read began after. */
+  private tabChanges = 0
+  private tabsListedAt = 0
 
   constructor(private readonly options: WatchedBrowserOptions) {
     this.now = options.now ?? Date.now
@@ -429,8 +432,13 @@ export class WatchedBrowser {
     const record = this.record()
     const open = Boolean(record && LIVE_LIFECYCLES.has(record.lifecycle))
     if (open && options.frame && (!this.frameAt || this.now() - this.frameAt > FRAME_REUSE_MS)) await this.takeFrame().catch(() => undefined)
-    // The tabs as they are now: a view polls its state, so each answer lists them afresh.
-    if (open) await this.refreshTabs()
+    // The tabs: read before the first answer, and while a tab opened since is not listed yet. Otherwise the answer lists
+    // them as last read (kept current as tabs close and load, and pushed to the views when they change) and they are read
+    // again behind it, never waited for.
+    if (open && this.options.tabs) {
+      if (this.tabList && this.tabsListedAt >= this.tabChanges) void this.refreshTabs()
+      else await this.refreshTabs()
+    }
     const tabId = this.follow ?? this.pictureTab
     const last = this.picture
     const frame: WatchedBrowserFrame | undefined = last ? { data: last.data, mimeType: 'image/jpeg', width: last.width, height: last.height, viewport: last.viewport, at: last.at, ...(last.id !== undefined ? { id: last.id } : {}) } : undefined
@@ -1063,6 +1071,11 @@ export class WatchedBrowser {
     return this.hold?.viewId
   }
 
+  /** The tab the person holds now, when they hold one (none once it closed). */
+  get heldTab(): string | undefined {
+    return this.hold?.tabId
+  }
+
   /** The tab the views show now: the followed one, else the one the last picture showed. */
   get followedTab(): string | undefined {
     return this.follow ?? this.pictureTab
@@ -1091,7 +1104,7 @@ export class WatchedBrowser {
     capture?.wake?.()
     if (tabId) this.tellTabs()
     // A tab the views had not listed yet (one just opened) is listed.
-    if (tabId && this.tabList && !this.tabList.some((tab) => tab.id === tabId)) void this.refreshTabs()
+    if (tabId && this.tabList && !this.tabList.some((tab) => tab.id === tabId)) this.tabsChanged()
   }
 
   /**
@@ -1105,8 +1118,9 @@ export class WatchedBrowser {
     if (this.tabList?.some((tab) => tab.id === tabId)) this.setTabs(this.tabList.filter((tab) => tab.id !== tabId))
   }
 
-  /** The browser's user opened, closed or moved a tab: the views' list is read again (never waited for). */
+  /** The browser's user opened, closed or moved a tab: the views' list is read again; a state read waits for it. */
   tabsChanged(): void {
+    this.tabChanges += 1
     void this.refreshTabs()
   }
 
@@ -1127,12 +1141,14 @@ export class WatchedBrowser {
     }
     const sessionId = this.liveSession()
     if (!sessionId) return
+    const from = this.tabChanges
     const reading = (async () => {
       try {
         const listed = await this.options.call((context) => this.sessions().viewerTabs(context, { sessionId }), AbortSignal.timeout(BROWSER_SIDE_CALL_MS))
         if (this.liveSession() !== sessionId) return
         const next = listed.slice(0, MAX_WATCHED_BROWSER_TABS).map((tab) => ({ id: tab.id, url: tab.url, title: tab.title }))
         const gone = (this.tabList ?? []).filter((tab) => !next.some((entry) => entry.id === tab.id))
+        this.tabsListedAt = Math.max(this.tabsListedAt, from)
         this.setTabs(next)
         for (const tab of gone) this.options.tabGone?.(tab.id)
       } catch {

@@ -218,6 +218,11 @@ function ownerHolds(): BrowserAutomationError {
   return new BrowserAutomationError({ code: 'human_controlled', message: 'Your owner is using your browser now. It comes back to you once they leave it for 15 seconds, reply or close it: carry on without it meanwhile, or ask them in your reply.' })
 }
 
+/** A run's `browser_tabs` close of the tab its owner is using: it waits for them, and is refused, as acting is. */
+function closesHeld(state: { viewer: { heldTab: string | undefined } }, name: BrowserAutomationTool, params: Record<string, unknown>): boolean {
+  return name === 'browser_tabs' && params.operation === 'close' && typeof params.tabId === 'string' && params.tabId === state.viewer.heldTab
+}
+
 /** The owner's input waited too long for the call under way. */
 function ownerInputBusy(): BrowserAutomationError {
   return new BrowserAutomationError({ code: 'timeout', message: 'The bot\'s browser is busy finishing a step of its work. Try again in a moment.' })
@@ -580,10 +585,10 @@ export class BotBrowsers implements BotBrowserHost {
     this.markUsed(state, activationId)
     state.idle?.clear()
     state.idle = undefined
-    // While the owner holds the browser the bot reads it; an action that acts, opens or loads waits for them to finish
-    // (they stop for a while, reply or close it), and one that would wait too long is refused.
+    // While the owner holds the browser the bot reads it; an action that acts, opens or loads, or closes the tab they are
+    // using, waits for them to finish (they stop for a while, reply or close it), and one that would wait too long is refused.
     const opens = actsOrLoads(name, params)
-    if (opens && state.viewer.personHas && !await state.viewer.whenFree(this.options.ownerWaitMs ?? WATCHED_BROWSER_AGENT_WAIT_MS, context.signal)) throw ownerHolds()
+    if ((opens || closesHeld(state, name, params)) && state.viewer.personHas && !await state.viewer.whenFree(this.options.ownerWaitMs ?? WATCHED_BROWSER_AGENT_WAIT_MS, context.signal)) throw ownerHolds()
     // A page the bot could not open (in a tab that closed again, too): its owner's view says so.
     // Only the run the view follows: another run's page never shows over its tab.
     const noted = (error: unknown): never => {
@@ -607,8 +612,8 @@ export class BotBrowsers implements BotBrowserHost {
   private async dispatchInTurn(state: BotBrowserState, activation: ActivationTabs, context: BrowserToolContext, name: BrowserAutomationTool, params: Record<string, unknown>, opened: OpenedSession | undefined, url: string | undefined): Promise<BrowserToolOutput> {
     let result: BrowserToolOutput
     const opens = actsOrLoads(name, params)
-    // Checked again in the call's turn: the owner may have taken the browser over while it waited.
-    if (opens && state.viewer.held) throw ownerHolds()
+    // Checked again in the call's turn: the owner may have taken the browser over, or moved to the tab it closes, while it waited.
+    if ((opens || closesHeld(state, name, params)) && state.viewer.held) throw ownerHolds()
     if (activation.resumed) await this.keepOpenTabs(state, activation, context)
     if (opened) {
       const open = async (session: OpenedSession): Promise<BrowserToolOutput> => {
