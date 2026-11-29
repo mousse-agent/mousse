@@ -161,6 +161,28 @@
       "expiresAt": "2026-11-29T06:08:27.353Z"
     },
     {
+      "task": "issue-565-answered-as-bot",
+      "session": "Aeonix-d80818",
+      "machine": "Aeonix",
+      "branch": "issue-565-answered-as-bot",
+      "paths": [
+        "src/shared/types.ts",
+        "src/mms/protocol/handlers.ts",
+        "src/mms/protocol/validators.ts",
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/mms/data/ThreadDataStore.ts",
+        "src/mms/bots",
+        "src/mms/bridge",
+        "src/mms/MmsProfileServices.ts",
+        "src/main/ipc/registerGuiIpc.ts",
+        "src/preload/index.ts",
+        "docs/bots.md",
+        "docs/GLOSSARY.md"
+      ],
+      "claimedAt": "2026-11-29T21:01:02.023Z",
+      "expiresAt": "2026-11-29T23:01:02.023Z"
+    },
+    {
       "task": "issue-565-streaming-speaker",
       "session": "Aeonix-ee5f34",
       "machine": "Aeonix",
