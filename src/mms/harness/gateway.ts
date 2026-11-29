@@ -305,6 +305,8 @@ export interface HarnessGateway {
    * (a runtime compaction whose result Mousse did not take).
    */
   forgetConversation(request: { threadId: string; instanceId: string }): void
+  /** A turn on `instanceId` is being set up: its runtime starts what the turn will need (`DriverRuntime.warm`). */
+  warm(instanceId: string): void
   /** Where runtimes with live processes per thread report (every instance's, now and later). */
   setLiveHost(host: LiveProcessHost | null): void
   /** The profile's Mousse MCP server, which turn bridges attach (null: none). */
@@ -2284,6 +2286,14 @@ export class Harness implements HarnessGateway {
 
   forgetConversation(request: { threadId: string; instanceId: string }): void {
     this.recordOrUndefined(request.instanceId)?.runtime.forgetConversation?.(request.threadId)
+  }
+
+  warm(instanceId: string): void {
+    try {
+      this.recordOrUndefined(instanceId)?.runtime.warm?.()
+    } catch {
+      // A head start only: the turn meets whatever went wrong.
+    }
   }
 
   setLiveHost(host: LiveProcessHost | null): void {

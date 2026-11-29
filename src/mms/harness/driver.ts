@@ -481,6 +481,11 @@ export interface DriverRuntime {
   /** Forget the native session of a thread so its next turn hands history over instead. */
   forgetConversation?(threadId: string): void
   /**
+   * A turn on this instance is being set up: start what its turn will need (a process, a sign-in check) now, while
+   * the workspace is prepared. Never waits and never fails; a runtime with nothing to start leaves it out.
+   */
+  warm?(): void
+  /**
    * `/compact`: the runtime's own compaction of the thread's native session, outside a turn. False when no
    * native session holds `history` or the runtime compacted nothing; Mousse then compacts its own copy.
    */
