@@ -1,3 +1,5 @@
+import { claudeSettingsFile } from '../../harness/vendors/claude/claudeSettingsFile'
+import { codexSettingsFile } from '../../harness/vendors/codex/codexConfigFile'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -41,6 +43,8 @@ export function adapterDriver(adapter: ProviderAdapter, extra: Partial<HarnessCa
     ...(RELAY_APPROVALS[adapter.driver] ? { relay: { approvals: RELAY_APPROVALS[adapter.driver]! } } : {}),
     // Only pi here, on its runtime's `oneShotTransport` (`pi:direct`): the test kit's vendor drivers stand for agents without one-shots.
     ...(adapter.driver === 'pi' ? { oneShotRoute: () => ({ route: { id: 'pi:direct' as const, facts: PI_DIRECT_FACTS } }) } : {}),
+    // The CLI's own settings file, as the real driver reads and writes it.
+    ...(adapter.driver === 'claude' ? { settingsFile: claudeSettingsFile } : adapter.driver === 'codex' ? { settingsFile: codexSettingsFile } : {}),
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: false }),
     // Mousse-run tools (strong containment) are exact; the vendor-like test runtimes ask first.
     caps: () => ({ ...adapter.capabilities, contextUsage, toolControl: adapter.capabilities.containment === 'strong' ? 'exact' : 'approval_only', autoPermissionMode: false, budgets: 'unsupported', spendLimits: 'unsupported', ...caps }),
