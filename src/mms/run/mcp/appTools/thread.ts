@@ -1539,13 +1539,14 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
   /**
    * Steers the running run `runId` of another thread with `text` as the caller's message (a note to a thread outside the
    * caller's family, which the old `thread_steer` now is, and a bot's message that joins a running turn): today's rules,
-   * a subagent only from its own lineage and never a run looser than the caller's.
+   * a subagent only from its own lineage (or, for a note's interrupt, from anyone in its family: `inFamily`) and never a
+   * run looser than the caller's.
    */
-  const steerAsAgent = async (threadId: string, runId: string, text: string, args: Record<string, unknown>, ctx: ToolCallContext, requestKey?: string): Promise<{ runId: string; sequence: number; replayed: boolean; followUp?: true }> => {
+  const steerAsAgent = async (threadId: string, runId: string, text: string, args: Record<string, unknown>, ctx: ToolCallContext, requestKey?: string, inFamily = false): Promise<{ runId: string; sequence: number; replayed: boolean; followUp?: true }> => {
     const bot = botThreadCall(bots, ctx)
     if (bot) requireBotReach(host, engine, ctx.caller.threadId, threadId)
     assertNotBotThread(host, threadId, 'thread_send')
-    assertOwnSubagentsOnly(engine, ctx.caller, threadId, 'thread_send')
+    if (!inFamily) assertOwnSubagentsOnly(engine, ctx.caller, threadId, 'thread_send')
     assertTakesWork(host, threadId)
     const actor = actorOf(ctx)
     // The key keeps the old `thread_steer` name: a steer retried across the rename finds its receipt and joins nothing twice.
@@ -1673,7 +1674,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         throw new McpToolError('mousse_conflict', `Thread ${threadId} waits on a question or an approval; interrupting it now would settle that request. Send the note without interrupt: it arrives after the answer.`, { conflict: 'waiting_on_request' })
       const active = engine.getActiveRun(threadId)
       if (active && host.steerRun && host.steerStrategyOf?.(threadId) === 'interrupt_restart') {
-        const result = await steerAsAgent(threadId, active.runId, content, args, ctx)
+        const result = await steerAsAgent(threadId, active.runId, content, args, ctx, undefined, true)
         return json({ threadId, intent: 'note', delivery: (result.followUp ? 'queued' : 'presented') satisfies SendDelivery, ...(result.followUp ? {} : { interrupted: true }), ...result })
       }
     }
