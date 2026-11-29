@@ -10,7 +10,8 @@ import type { Thread } from '../../shared/types'
  * - `projectId`: only the threads of that project group (`groupProjects`).
  * - `computerIds`: only the threads running on those computers (`LOCAL_COMPUTER_ID` for this computer, or node ids); empty keeps all.
  * - `archived`: the list holds archived threads instead of the others.
- * - `query`: each word must be in the thread's title, its project's name, its bot's name or its computer's name; or what
+ * - `query`: each word must be in the thread's title, its project's name, the name of the bot that started it or that it
+ *   is answered as, or its computer's name; or what
  *   is typed, as a whole, is in one of the thread's messages (`ThreadFilterContext.messageMatches`).
  */
 export type ThreadShow = 'mine' | 'bots' | 'all'
@@ -69,6 +70,7 @@ export function threadInFilter(thread: Thread, filter: ThreadFilter, context: Th
     thread.name,
     thread.projectId ? context.projectName(thread.projectId) : undefined,
     bot ? (context.botName(bot.botId) ?? bot.name) : undefined,
+    answered ? (context.botName(answered.botId) ?? answered.name) : undefined,
     context.computerName?.(thread.node)
   ].filter(Boolean).join('\n').toLowerCase()
   return words.every((word) => haystack.includes(word)) || context.messageMatches?.has(thread.id) === true
