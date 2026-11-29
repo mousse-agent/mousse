@@ -197,25 +197,6 @@
       "expiresAt": "2026-11-30T01:17:08.603Z"
     },
     {
-      "task": "issue-565-meeting-recorder",
-      "session": "Aeonix-6999ce",
-      "machine": "Aeonix",
-      "branch": "issue-565-meeting-recorder",
-      "paths": [
-        "src/renderer/meeting",
-        "src/main/ipc/meetingIpc.ts",
-        "src/main/ipc/registerGuiIpc.ts",
-        "src/preload/index.ts",
-        "src/mms/meetings",
-        "src/mms/protocol/types.ts",
-        "src/mms/protocol/handlers.ts",
-        "src/mms/protocol/gitAccess.ts",
-        "docs/plans/pill.md"
-      ],
-      "claimedAt": "2026-11-29T22:34:12.090Z",
-      "expiresAt": "2026-11-30T00:34:12.090Z"
-    },
-    {
       "task": "issue-565-pill-bead",
       "session": "Aeonix-0d0e4b",
       "machine": "Aeonix",
