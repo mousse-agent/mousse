@@ -57,15 +57,20 @@ export type CommandId =
   | 'git.commit'
   | 'composer.steer'
   | 'composer.switchSendMode'
+  | 'pill.quickChat'
+  | 'pill.voiceChat'
+  | 'pill.dictate'
+  | 'pill.toggle'
+  | 'pill.meetingNotes'
 
-/** Where a command is meant to run. A scoped command only exists while its surface is mounted. */
-export type CommandScope = 'app' | 'surface-picker' | 'model-picker' | 'workflow-editor'
+/** Global commands belong to the desktop. App commands can run throughout Mousse. */
+export type CommandScope = 'global' | 'app' | 'surface-picker' | 'model-picker' | 'workflow-editor'
 
 /** The kind of overlay that is topmost. While one is open it owns the keyboard. */
 export type OverlayScope = 'modal' | 'palette' | 'model-picker'
 
 /** The command groups, in the order the Shortcuts page and the palette list them. */
-export const COMMAND_CATEGORIES = ['Go', 'Threads', 'Composer', 'View', 'Surfaces', 'Model picker', 'Workflow editor', 'Editor'] as const
+export const COMMAND_CATEGORIES = ['Go', 'Threads', 'Composer', 'View', 'Surfaces', 'Model picker', 'Workflow editor', 'Editor', 'Pill'] as const
 export type CommandCategory = (typeof COMMAND_CATEGORIES)[number]
 
 /** Per-profile overrides: a binding string replaces the default, `null` unbinds. */
@@ -150,6 +155,10 @@ function modelCommand(id: CommandId, n: number): CommandDefinition {
     terminal: 'deny',
     guest: 'deny'
   }
+}
+
+function pillCommand(id: CommandId, title: string, defaultBinding: string | null): CommandDefinition {
+  return { id, title, defaultBinding, category: 'Pill', scope: 'global', textInput: 'deny', terminal: 'deny', guest: 'deny' }
 }
 
 /** Table order breaks ties: the first of two equal candidates wins. */
@@ -615,8 +624,15 @@ export const COMMANDS: readonly CommandDefinition[] = [
     terminal: 'deny',
     guest: 'deny',
     when: approvalTarget
-  }
+  },
+  pillCommand('pill.quickChat', 'Quick chat', `${MOD}+Alt+Space`),
+  pillCommand('pill.voiceChat', 'Voice chat', `${MOD}+Alt+V`),
+  pillCommand('pill.dictate', 'Dictate', `${MOD}+Shift+Space`),
+  pillCommand('pill.toggle', 'Show or hide the pill', `${MOD}+Alt+P`),
+  pillCommand('pill.meetingNotes', 'Meeting notes', null)
 ]
+
+const APP_COMMANDS = COMMANDS.filter((command) => command.scope !== 'global')
 
 /** Rows that lead their group where commands are listed, in this order; the rest follow in table order. */
 const LEADING_ROWS: readonly CommandId[] = ['palette.open', 'thread.back', 'thread.forward', 'composer.focus', 'composer.dictate', 'composer.steer', 'composer.switchSendMode']
@@ -626,7 +642,7 @@ const LEADING_ROWS: readonly CommandId[] = ['palette.open', 'thread.back', 'thre
  * leading rows first. `COMMANDS` keeps its own order, because it decides which of two commands on one
  * chord runs; so a custom binding that shares a chord behaves as it did.
  */
-export const COMMANDS_IN_DISPLAY_ORDER: readonly CommandDefinition[] = COMMANDS
+export const COMMANDS_IN_DISPLAY_ORDER: readonly CommandDefinition[] = APP_COMMANDS
   .map((command, index) => ({
     command,
     rank: [
@@ -931,7 +947,7 @@ export function bindingFromKey(input: KeyInput, platform: string): string | null
 /** Resolved binding -> the commands bound to it, in table order. Fixed commands are not dispatched. */
 export function resolveBindings(overrides: ShortcutOverrides, platform: string): Map<string, CommandId[]> {
   const bindings = new Map<string, CommandId[]>()
-  for (const command of COMMANDS) {
+  for (const command of APP_COMMANDS) {
     if (command.fixed) continue
     const binding = bindingFor(command.id, overrides, platform)
     const resolved = binding === null ? null : resolveBinding(binding, platform)
@@ -949,7 +965,7 @@ export function resolveBindings(overrides: ShortcutOverrides, platform: string):
  * commands, and (for the palette) the palette toggle are allowed.
  */
 export function commandAllowedInContext(command: CommandDefinition, ctx: CommandContext): boolean {
-  if (command.fixed) return false
+  if (command.fixed || command.scope === 'global') return false
   // The picker's own commands exist only while the picker is the topmost overlay.
   if (command.scope === 'model-picker' && ctx.overlay !== 'model-picker') return false
   if (ctx.overlay !== null) {
@@ -1077,9 +1093,9 @@ export type Conflict =
       hard: boolean
     }
 
-/** Scopes can be active together when they are equal or either is app-wide. */
+/** In-app scopes can be active together when they are equal or either is app-wide. */
 export const scopesOverlap = (a: CommandDefinition, b: CommandDefinition): boolean =>
-  a.scope === b.scope || a.scope === 'app' || b.scope === 'app'
+  a.scope !== 'global' && b.scope !== 'global' && (a.scope === b.scope || a.scope === 'app' || b.scope === 'app')
 
 /** A surface-specific scope beats the app-wide scope; otherwise the earlier one in the table. */
 export const beats = (a: CommandDefinition, b: CommandDefinition): boolean => {
@@ -1091,7 +1107,7 @@ export const beats = (a: CommandDefinition, b: CommandDefinition): boolean => {
 export function findConflicts(overrides: ShortcutOverrides, platform: string): Conflict[] {
   const conflicts: Conflict[] = []
   const byBinding = new Map<string, CommandDefinition[]>()
-  for (const command of COMMANDS) {
+  for (const command of APP_COMMANDS) {
     if (command.fixed) continue
     const binding = bindingFor(command.id, overrides, platform)
     const resolved = binding === null ? null : resolveBinding(binding, platform)

@@ -23,6 +23,7 @@ import { SettingsSearch } from './SettingsSearch'
 
 const SCOPE_NOTES: Record<CommandScope, string | null> = {
   app: null,
+  global: null,
   'surface-picker': 'Works while the Open menu is showing',
   'model-picker': 'Works while the model picker is open',
   'workflow-editor': 'Works in the workflow editor'
@@ -162,7 +163,8 @@ export function ShortcutsSettings({
   const focusAfterRecording = useRef<CommandId | null>(null)
 
   const groups = useMemo(() => shortcutGroups(query, overrides, platform), [query, overrides, platform])
-  const anyCustom = Object.keys(overrides).length > 0
+  const resetAll = useMemo(() => resetAllPatch(overrides, platform), [overrides, platform])
+  const anyCustom = Object.keys(resetAll).length > 0
 
   useEffect(() => {
     if (recordingId !== null || !focusAfterRecording.current) return
@@ -297,7 +299,7 @@ export function ShortcutsSettings({
               return
             }
             setConfirmingResetAll(false)
-            void save(resetAllPatch(overrides, platform))
+            void save(resetAll)
           }}
         >
           {confirmingResetAll ? 'Confirm reset' : 'Reset all'}
