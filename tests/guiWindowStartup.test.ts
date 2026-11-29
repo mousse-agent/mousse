@@ -204,3 +204,19 @@ it("the tray's Quit closes the window, removes the tray and quits, stopping the 
   expect(tray.destroyed).toBe(true)
   expect(quitStops).toHaveBeenCalledTimes(1)
 })
+
+it('recreates the main window through the pill’s Open Mousse callback', async () => {
+  vi.resetModules()
+  startup.windows.length = 0
+  startup.tray.enabled = false
+  await import('../src/main/index')
+  await vi.waitFor(() => expect(startup.controller.start).toHaveBeenCalledOnce())
+  const original = startup.windows[0]
+  original.close()
+  await vi.waitFor(() => expect(original.isDestroyed()).toBe(true))
+
+  const reopened = await startup.ipcDeps.pill.openMousse()
+  expect(startup.windows.filter(window => !window.isDestroyed())).toEqual([reopened])
+  expect(reopened).not.toBe(original)
+  expect(reopened.show).toHaveBeenCalled()
+})

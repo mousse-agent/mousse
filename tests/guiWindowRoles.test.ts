@@ -59,7 +59,6 @@ const request = vi.fn(async (method: string, _params: unknown) => {
 let main: ReturnType<typeof testWindow>
 let pill: ReturnType<typeof testWindow>
 let sequence: number
-let roles: WindowRoles
 const openMousse = vi.fn(async (): Promise<BrowserWindow> => main as unknown as BrowserWindow)
 
 beforeEach(() => {
@@ -72,7 +71,7 @@ beforeEach(() => {
   const mainWindow = main as unknown as BrowserWindow
   const pillWindow = pill as unknown as BrowserWindow
   electron.windows.splice(0, electron.windows.length, mainWindow, pillWindow)
-  roles = new WindowRoles(mainWindow)
+  const roles = new WindowRoles(mainWindow)
   roles.register(pillWindow, 'pill')
   registerGuiIpc({
     guiMms: {
@@ -184,19 +183,15 @@ it('forwards settings and bots, plus messages, turns and requests of the pill’
   ])
 })
 
-it('opens a new main window on the pill’s thread when there is no main window', async () => {
+it('sends the pill’s thread to the main window returned by Open Mousse', async () => {
   main.destroyed = true
   electron.windows.splice(0, electron.windows.length, pill as unknown as BrowserWindow)
-  openMousse.mockImplementationOnce(async () => {
-    const win = testWindow(3) as unknown as BrowserWindow
-    roles.register(win, 'main')
-    electron.windows.push(win)
-    return win
-  })
+  const reopened = testWindow(3)
+  openMousse.mockResolvedValueOnce(reopened as unknown as BrowserWindow)
 
   await invoke('pill:openThread', pill, 't1')
   expect(openMousse).toHaveBeenCalledOnce()
-  expect(roles.getMain()?.webContents.send).toHaveBeenCalledWith('app:openThread', 't1')
+  expect(reopened.webContents.send).toHaveBeenCalledWith('app:openThread', 't1')
   expect(pill.webContents.send).not.toHaveBeenCalled()
   expect(request.mock.calls.some(([method]) => method.startsWith('thread'))).toBe(false)
 })
