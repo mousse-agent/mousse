@@ -136,6 +136,7 @@ import { createBotAuthority, type BotFileReadState } from '../authority/botAutho
 import { type BotChatImages, BotChatService, chatInput, messageInput } from '../chat/BotChatService'
 import { askFingerprintOf, BotChatProjection, clockTime, starterManifest } from '../chat/projection'
 import { BotDefinitionError, upgradeDefinitionV1, type BotDefinitionEntry, type BotDefinitionStore } from '../definitions/BotDefinitionStore'
+import { isBuiltInBot } from '../builtIn'
 import { chipCallOf } from '../activity/BotActivitySink'
 import { botFilesFolder, botManifestDigest, compileBotThread, subagentManifest, type BotPermissions, type CompileInput } from '../grants/compile'
 import { shortModelName } from '../../../shared/modelNames'
@@ -1329,6 +1330,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   async remove(botId: string): Promise<{ purgeAt: string }> {
     const entry = this.entry(botId)
+    if (isBuiltInBot(entry.published ?? entry.draft)) throw new BotEngineError('bot_built_in', 'A built-in bot cannot be deleted.')
     const live = this.store.db.transaction(() => {
       const running = this.store.activationsIn(botId, [...NOT_ENDED])
       for (const activation of running) {
@@ -1861,7 +1863,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (this.store.activationByKey(key)) return undefined
     let admitted: ReturnType<BotEngine['admissible']>
     try {
-      this.approveStarterIfNeeded(botId)
+      this.approveStarterIfNeeded(botId, key.startsWith('chat:'))
       admitted = this.admissible(botId)
     } catch (error) {
       if (error instanceof BotEngineError) return error
@@ -1918,13 +1920,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * A bot without a grant whose published revision asks for no more than the starter grant (a
-   * draft the v4 upgrade published) is approved on the owner's first chat (§5.2): pressing send is
-   * the approval of that floor, as Create bot is for a new bot. Anything wider still waits.
+   * Pressing Send approves a built-in bot's starter grant. Unattended chat events cannot approve it.
+   * Older bots without a grant keep their existing starter behavior. Anything wider still waits.
    */
-  approveStarterIfNeeded(botId: string): void {
+  approveStarterIfNeeded(botId: string, ownerMessage = false): void {
     const published = this.published(botId)
     if (this.store.activeGrant(botId)) return
+    if (isBuiltInBot(published) && !ownerMessage) return
     if (!manifestSubset(published.permissions, starterManifest())) return
     this.store.approve(botId, botManifestDigest(published.permissions), published.permissions)
     this.store.db.afterCommit(() => this.changed({ botId }))
@@ -9653,8 +9655,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * A new bot (§5.3.1): its revision is published and its starter grant approved in one go
-   * (pressing Create bot is that approval), its home thread and files folder are made.
+   * Publish a new bot and set up its home thread and files folder. Pressing Create bot approves
+   * the starter grant. Built-in bots wait for an owner message and start with an empty chat.
    */
   createBot(definition: BotDefinition, firstTurn?: { key: string; input: string }): void {
     if (this.store.registry(definition.id)) throw new BotEngineError('bot_exists', 'A bot with that id exists already.')
@@ -9662,9 +9664,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.host.definitions.save(revision)
     this.store.db.transaction(() => {
       this.store.ensureRegistry(definition.id)
-      if (firstTurn) this.store.recordCreation(definition.id, firstTurn.key, firstTurn.input)
       this.store.setPublished(definition.id, revision.revision!)
-      this.store.approve(definition.id, botManifestDigest(revision.permissions), revision.permissions)
+      if (!isBuiltInBot(revision)) {
+        if (firstTurn) this.store.recordCreation(definition.id, firstTurn.key, firstTurn.input)
+        this.store.approve(definition.id, botManifestDigest(revision.permissions), revision.permissions)
+      }
     })
     this.ensureHome(definition.id, definition.name)
     mkdirSync(this.filesFolder(definition.id), { recursive: true, mode: 0o700 })

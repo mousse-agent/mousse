@@ -804,7 +804,7 @@ export class BotChatService {
       if (turn.continues) {
         if (continued) return
         // The wall was answered meanwhile: the message starts a chat of its own.
-        this.engine.approveStarterIfNeeded(definitionId)
+        this.engine.approveStarterIfNeeded(definitionId, !tap)
         await this.engine.enqueueChat(botId, key, prompt, undefined, owner)
       } else if (refused) throw refused
       else await this.engine.startQueuedChat(botId, turn.activationId)
