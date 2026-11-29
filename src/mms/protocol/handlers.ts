@@ -133,7 +133,7 @@ import { clearStaleLeftMerges, liveCheckpointTest, recoveryErrorText, threadReco
 import { resolveEditorFolder } from '../workspace/editorFolder'
 import type { NodeId } from '../../shared/net/ids'
 import { scheduledJobOptionsDepsFrom, validateScheduledJobOptions, type ScheduledJobOptionsDeps } from '../scheduled/validateJobOptions'
-import { isExecutableJobEdit, jobPermissionRequest, JobPermissionRefused, permissionAboveCeiling, permissionsAfterEdit } from '../scheduled/jobPermission'
+import { isExecutableJobEdit, JobPermissionRefused, permissionAboveCeiling, permissionsAfterEdit } from '../scheduled/jobPermission'
 import { ScheduledWebhookError } from '../scheduled/ScheduledJobService'
 import { runNowRefusal } from '../scheduled/runNowRefusal'
 import { computeNextRun } from '../scheduled/computeNextRun'
@@ -2086,7 +2086,8 @@ function checkJobOptions(ctx: HandlerContext, job: Parameters<typeof validateSch
 function refuseAboveDeviceLimit(ctx: HandlerContext, job: ScheduledJob | undefined): void {
   const limit = deviceLimit(ctx)
   if (!limit || !job) return
-  const runs = jobPermissionRequest(job) ?? ctx.mms.orchestrator.scheduledCreatorCeiling(job.threadId)
+  // A job a bot made for another device is held to that device now too (`ScheduledJobService.permissionRequestNow`).
+  const runs = ctx.mms.scheduled.permissionRequestNow(job) ?? ctx.mms.orchestrator.scheduledCreatorCeiling(job.threadId)
   if (!isStricter(limit, runs)) return
   throw new DomainRpcError('permission_mode_above_ceiling', `It runs in ${describePermissionMode(runs)}; this computer lets your device run ${describePermissionMode(limit)} at most. Lower its mode there, or raise the limit for this device on that computer, in Settings, Devices.`, { id: job.id, limit, reason: 'device_limit' })
 }

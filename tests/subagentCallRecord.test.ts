@@ -29,6 +29,10 @@ describe('recordSubagentCall', () => {
     const errored = recordSubagentCall('task_cancel', { subagent: 'A' }, { text: 'Unknown delegation d9', isError: true })!
     expect(errored).toMatchObject({ failed: true, input: { subagent: 'A' } })
     expect(JSON.parse(errored.response!)).toEqual({ message: 'Unknown delegation d9' })
+    // A refusal of the registry ({"refused": …}) keeps its code and message, so the row says why nothing started.
+    const text = JSON.stringify({ refused: { code: 'invalid_arguments', message: 'thread_create kind "subagent" needs message: its task, standing on its own.', retry: 'after_fix' } })
+    const refusedCall = recordSubagentCall('mcp__mousse__thread_create', { kind: 'subagent', title: 'adder' }, { text, isError: true })!
+    expect(JSON.parse(refusedCall.response!)).toEqual({ code: 'invalid_arguments', message: 'thread_create kind "subagent" needs message: its task, standing on its own.' })
   })
 
   it('records nothing for another tool, another server or a result that is not JSON', () => {

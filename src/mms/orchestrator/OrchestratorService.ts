@@ -128,7 +128,7 @@ import { botMessage } from '../run/mcp/appTools/agentMessage'
 type BotSender = { botId: string; name: string; look?: BotLook; activationId: string; limit?: PermissionMode }
 import { createHash, randomUUID } from 'node:crypto'
 import { QueueCommands, type QueueIntent } from '../run/QueueCommands'
-import { AgentMessageHeld, CHAIN_BUDGET, chainIdOf, type ChainHoldKind, type ChainHoldRecord } from '../run/AgentChains'
+import { AgentMessageHeld, CHAIN_BUDGET, chainIdOf, JOINED_SEND_COMMAND, type ChainHoldKind, type ChainHoldRecord, type ChainMessage } from '../run/AgentChains'
 import { postNote } from '../run/mcp/appTools/threadNotes'
 import type { PlannedQueueCommand, QueueEffects } from '../queue/queueJournal'
 import { modeFactsFor, prepareSkills, sessionInstructions, settingsToolEnabled, turnPreamble, type SkillsContext } from '../run/mcp/appTools/assemble'
@@ -246,6 +246,7 @@ import {
   type UserQuestionAnswers,
   type AnsweredQuestion,
   type ScheduledRunAgent,
+  type ScheduledJobHeldTo,
   type ThreadNativeHelper,
   DEFAULT_CHAT_MODE,
   TURN_STOPPED_TEXT,
@@ -857,7 +858,27 @@ export const AGENT_MESSAGE_MAX_HOPS = CHAIN_BUDGET
 
 /** What Continue needs to send a held `thread_send` of work (`AgentChains`, payload of kind `work`). */
 /** A held `thread_send` or first message as Continue sends it; `watchKey` is the notify watch its sender asked for. */
-type HeldWork = { threadId: string; input: { content: string }; clientRequestId: string; actor: AgentActor; watchKey?: string }
+type HeldWork = {
+  threadId: string
+  input: { content: string }
+  clientRequestId: string
+  actor: AgentActor
+  watchKey?: string
+  /** The mode it runs with (`senderMode`): only the same message in the same mode joins it (issue #2044). */
+  mode?: PermissionMode
+  /** The notify watches of repeats that joined it, each for the run that sent the repeat. */
+  watchers?: Array<{ messageKey: string; runId: string }>
+}
+
+/** What a joined repeat was (`JOINED_SEND_COMMAND`): its target, words and mode, so its key never names another message. */
+function joinFingerprint(threadId: string, content: string, mode: PermissionMode): string {
+  return createHash('sha256').update(JSON.stringify([threadId, content, mode])).digest('hex')
+}
+
+/** A request key used before for another message: nothing is sent, and the agent is told to use a new key. */
+function requestKeyConflict(): DomainRpcError {
+  return new DomainRpcError('client_request_id_conflict', 'This clientRequestId was first used for a different message; nothing was sent. Use a new clientRequestId for a new message.')
+}
 
 /**
  * Who sent an agent's message, as the caps and the repeat check count senders: its thread here, or for an agent on
@@ -886,9 +907,13 @@ function agentQueueRefusal(threadId: string, items: QueuedMessage[], senderThrea
   return undefined
 }
 
-/** The key of the repeat check: the same text from the same sending thread to the same thread. */
-function agentRepeatKey(threadId: string, senderThreadId: string, content: string): string {
-  return createHash('sha256').update(JSON.stringify([threadId, senderThreadId, content])).digest('hex')
+/**
+ * The key of the repeat check: the same text from the same sending thread to the same thread, and for an agent's
+ * `thread_send` in the same chain and mode too (`scope`), so a message that would not join its first copy (issue #2044)
+ * is not refused as its repeat either.
+ */
+function agentRepeatKey(threadId: string, senderThreadId: string, content: string, scope?: { chain?: string; mode?: PermissionMode }): string {
+  return createHash('sha256').update(JSON.stringify([threadId, senderThreadId, content, ...(scope ? [scope.chain ?? null, scope.mode ?? null] : [])])).digest('hex')
 }
 
 /**
@@ -2020,6 +2045,8 @@ export class OrchestratorService extends EventEmitter {
   private readonly agentCreations = new Map<string, { fingerprint: string; task: Promise<AgentCreatedThread> }>()
   /** Agents' messages of the last `AGENT_REPEAT_WINDOW_MS`, by `agentRepeatKey`, oldest first: the repeat check of `thread_send`. */
   private readonly recentAgentMessages = new Map<string, { at: number }>()
+  /** Agents' sends that may join a waiting copy, one at a time per sender and target (`oneAtATime`). */
+  private readonly joinTurns = new Map<string, Promise<void>>()
   /** Chains whose person's answer is being carried out: a second answer meanwhile is refused (issue #1443). */
   private readonly answeringChains = new Set<string>()
   /** `thread_create` calls with `computer` in progress, by request key, likewise. */
@@ -3269,8 +3296,9 @@ export class OrchestratorService extends EventEmitter {
     engine.store.setUnreadSteers((threadId) => this.hasUnreadSteers(threadId))
     this.questionRouterOff = this.routeSubagentQuestions(engine)
     this.settleNotices = this.startSettleNotices(engine)
-    // The cards of chains held before a restart.
+    // The cards of chains held before a restart, and the watches of held messages Continue sent before it.
     for (const root of engine.chains.heldRoots()) this.showChainHold(root)
+    for (const hold of engine.chains.pendingWatchHolds()) this.makeHoldWatches(hold.holdId)
     engine.handoffs.setTranscriptSource((threadId) => this.handoffTranscript(threadId))
     engine.setDelegationHost({
       createThread: (creation) =>
@@ -4817,18 +4845,21 @@ export class OrchestratorService extends EventEmitter {
    * not a person's turn (a remote turn, a bot, a scheduled run, a workflow or a definition) gets the narrowest, and so
    * does any run whose origin cannot be read, so a job made by an unattended agent is never wider than that agent was.
    */
-  private scheduledCreatorLimits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode } {
+  private scheduledCreatorLimits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode; heldTo?: ScheduledJobHeldTo } {
     // The owner's bot ("schedule work in your threads") makes jobs as it starts threads: in Full access, or no wider than
-    // the device its owner wrote from. A turn of a bot that may not act on threads gets Ask.
+    // the device its owner wrote from, which the job keeps so each run is held to that device then too. A turn of a bot
+    // that may not act on threads gets Ask.
     const turn = this.appToolTurns.get(caller.runId)
     if (turn?.bot && turn.threadId === caller.threadId) {
       let owned: { limit?: PermissionMode } | undefined
+      let heldTo: ScheduledJobHeldTo | undefined
       try {
         owned = this.botThreads?.ownerTurn?.(turn.bot.activationId, turn.threadId)
+        heldTo = owned ? this.botThreads?.ownerDevice?.(turn.bot.activationId) : undefined
       } catch {
         owned = undefined
       }
-      return { permissionCeiling: owned ? owned.limit ?? 'full' : 'ask' }
+      return { permissionCeiling: owned ? owned.limit ?? 'full' : 'ask', ...(owned && heldTo ? { heldTo } : {}) }
     }
     return { permissionCeiling: this.runStartedByPerson(caller) ? this.runPermissionMode(caller.runId) : 'ask' }
   }
@@ -5555,21 +5586,54 @@ export class OrchestratorService extends EventEmitter {
     // wider is refused, so a phone held to Ask never gets a Full access turn through its bot.
     if (turnBot?.limit && isStricter(turnBot.limit, this.storedPermissionMode(threadId)))
       throw new DomainRpcError('device_limit', `The thread runs in ${describePermissionMode(this.storedPermissionMode(threadId))}, more than the device your owner wrote from may run (${describePermissionMode(turnBot.limit)}).`)
+    // A repeat that joined an earlier copy of its message replays that copy (Continue's own send never is one).
+    const joined = bot || options.chainHold ? undefined : this.joinedSend(threadId, options.clientRequestId)
+    if (joined) return this.replayJoined(threadId, input, options, joined)
     const sender = bot ? botSenderHops(options.actor) : this.withAgentHops(options.actor)
     const letter = bot ? this.botLetter(sender, bot, input.content) : this.agentLetter(sender, input.content, true, options.hidePreamble)
     this.assertQueueOpen(threadId)
     if (turnBot) this.assertBotRequestKey('thread_send', options.clientRequestId, options.actor, turnBot)
+    const mode = bot ? undefined : this.senderMode(sender)
+    // A key that held a message names that message: used for another, it is a conflict, and it never joins anything.
+    const heldUnder = bot || options.chainHold ? null : engine.chains.holdByRequestKey(options.clientRequestId)
+    if (heldUnder && (heldUnder.targetThreadId !== threadId || (heldUnder.payload as HeldWork | null)?.input?.content !== input.content)) throw requestKeyConflict()
+    // The same message joins its first copy (issue #2044) only from an agent on this computer, with a chain both copies
+    // name: a routed sender carries none here (#2045), and keeps the old rules. Only a new request joins.
+    const joinMode = mode && sender.chain && !sender.remote && !options.chainHold && !heldUnder && !engine.store.getReceipt(options.clientRequestId) ? mode : undefined
+    const send = () => this.admitAgentMessage(threadId, input, options, { bot, sender, letter, mode, joinMode })
+    // One at a time per sender and target: a second copy sent while the first is being admitted finds it queued.
+    return joinMode ? this.oneAtATime(`${threadId}\n${agentSenderKey(options.actor)}`, send) : send()
+  }
+
+  /** The rest of `sendToThreadAsAgent`, once the sender and its words are known: joining a waiting copy, the chain and the send. */
+  private async admitAgentMessage(
+    threadId: string,
+    input: { content: string },
+    options: { clientRequestId: string; actor: AgentActor; forceQueue?: boolean; refuseWhilePaused?: boolean; chainHold?: string; notify?: { messageKey: string } },
+    ctx: { bot?: { botId: string; name: string }; sender: AgentActor; letter: { content: string; sender: AgentSender }; mode?: PermissionMode; joinMode?: PermissionMode }
+  ): Promise<AgentSendResult> {
+    const engine = this.requireRunEngine()
+    const { bot, sender, letter, mode, joinMode } = ctx
+    // The same message from the same sender while its first copy still waits in the queue becomes that copy (issue
+    // #2044): its key replays the copy from now on, and its notify watches the copy's run (the tool makes the watch).
+    if (joinMode) {
+      const copy = this.queuedCopyOf(threadId, sender, letter.content, joinMode)
+      if (copy) {
+        this.recordJoinedSend(options.clientRequestId, threadId, copy.clientRequestId, joinFingerprint(threadId, input.content, joinMode))
+        return { ...copy.sent, joined: true }
+      }
+    }
     // One message of the sender's chain, decided before the send; a retry of a send that went is not counted again. Past
     // the budget it is held for the person (`AgentMessageHeld`), with the notify watch it asked for; Continue sends it
-    // (`chainHold`), counted in the new budget with its run.
+    // (`chainHold`), counted in the new budget with its run. The same message while its first copy is held joins that hold.
     const step = bot || !sender.chain || options.chainHold || this.earlierAgentSend(threadId, options.clientRequestId)
       ? undefined
       : this.admitChainStep(sender, threadId, 'work', options.clientRequestId, {
-        threadId, input, clientRequestId: options.clientRequestId, actor: options.actor, ...(options.notify ? { watchKey: options.notify.messageKey } : {})
-      } satisfies HeldWork)
+        threadId, input, clientRequestId: options.clientRequestId, actor: options.actor, ...(mode ? { mode } : {}), ...(options.notify ? { watchKey: options.notify.messageKey } : {})
+      } satisfies HeldWork, true, joinMode ? this.joinHeldWork(threadId, sender, input.content, joinMode, options.clientRequestId, options.notify) : undefined)
     // The same text from the same thread again within the window is refused as a repeat, decided at admission (under the
     // thread's lock, so two at once cannot both pass) and only for a new request: a retry with the same key replays.
-    const repeatKey = agentRepeatKey(threadId, agentSenderKey(options.actor), input.content)
+    const repeatKey = agentRepeatKey(threadId, agentSenderKey(options.actor), input.content, joinMode ? { chain: sender.chain, mode: joinMode } : undefined)
     const claim = { at: 0 }
     const response = await this.sendGuardedAgainstRepeat(repeatKey, claim, () => this.send(
       { content: letter.content, mode: 'agent' },
@@ -5663,15 +5727,130 @@ export class OrchestratorService extends EventEmitter {
    * undefined for a sender with no chain here. Past the budget a holdable message is kept and `AgentMessageHeld` thrown;
    * one that cannot wait (`holdable` false) is refused (`ChainBudgetReached`, `agent_hops_exceeded`).
    */
-  private admitChainStep(sender: AgentActor, targetThreadId: string, kind: ChainHoldKind, requestKey: string, payload: unknown, holdable = true): string | undefined {
+  private admitChainStep(sender: AgentActor, targetThreadId: string, kind: ChainHoldKind, requestKey: string, payload: unknown, holdable = true, sameAs?: ChainMessage['sameAs']): string | undefined {
     if (!sender.chain || sender.remote) return undefined
     const chains = this.requireRunEngine().chains
-    const admission = chains.admit({ chainId: sender.chain, senderThreadId: sender.threadId, senderRunId: sender.runId, targetThreadId, kind, requestKey, payload, holdable })
+    const admission = chains.admit({ chainId: sender.chain, senderThreadId: sender.threadId, senderRunId: sender.runId, targetThreadId, kind, requestKey, payload, holdable, ...(sameAs ? { sameAs } : {}) })
     if (admission.status === 'go') return admission.chainId
     const rootThreadId = chains.get(admission.chainId)?.rootThreadId ?? sender.threadId
     if (!admission.replayed) this.showChainHold(rootThreadId)
-    throw new AgentMessageHeld({ holdId: admission.hold.holdId, chainId: admission.chainId, rootThreadId, targetThreadId, replayed: admission.replayed })
+    throw new AgentMessageHeld({ holdId: admission.hold.holdId, chainId: admission.chainId, rootThreadId, targetThreadId, replayed: admission.replayed, ...(admission.joined ? { joined: true } : {}) })
   }
+
+  /**
+   * How the same message joins a held one (issue #2044): only a held message of the same chain (`AgentChains.admit` looks
+   * in that chain only) from the same sender thread to the same thread, with the same words, in the same mode. An
+   * agent's message has no attachments and always runs as Agent, so these are all it has. Joining records the repeat's
+   * key (`recordJoinedSend`) and its notify watch on the hold, which Continue makes when it sends the message.
+   */
+  private joinHeldWork(threadId: string, sender: AgentActor, content: string, mode: PermissionMode, requestKey: string, notify?: { messageKey: string }): ChainMessage['sameAs'] {
+    const chains = this.requireRunEngine().chains
+    return {
+      matches: (hold) => {
+        const work = hold.kind === 'work' ? hold.payload as HeldWork : undefined
+        return hold.senderThreadId === sender.threadId && work?.threadId === threadId && work.input.content === content && work.mode === mode
+      },
+      join: (hold) => {
+        const work = hold.payload as HeldWork
+        this.recordJoinedSend(requestKey, threadId, work.clientRequestId, joinFingerprint(threadId, content, mode))
+        if (!notify || work.watchKey === notify.messageKey || work.watchers?.some((watcher) => watcher.messageKey === notify.messageKey)) return
+        chains.updateHeld(hold.holdId, { ...work, watchers: [...work.watchers ?? [], { messageKey: notify.messageKey, runId: sender.runId }] } satisfies HeldWork)
+      }
+    }
+  }
+
+  /**
+   * The first copy of an agent's message still waiting in `threadId`'s queue, for the same message again (issue #2044):
+   * from the same sender, in the same chain, with the same text, mode and no attachments, its run not started yet. Its
+   * key and its first result, or undefined.
+   */
+  private queuedCopyOf(threadId: string, sender: AgentActor, content: string, mode: PermissionMode): { clientRequestId: string; sent: AgentSendResult } | undefined {
+    const engine = this.requireRunEngine()
+    for (const item of listPendingQueue(this.queueForAgentCaps(threadId))) {
+      const origin = item.origin?.kind === 'agent' ? item.origin : undefined
+      if (!origin || origin.bot || item.intent !== 'normal' || item.state !== 'pending' || !item.clientRequestId || !item.runId) continue
+      if (!sender.chain || agentSenderKey(origin) !== agentSenderKey(sender) || origin.chain !== sender.chain || item.content !== content) continue
+      if ((item.mode ?? DEFAULT_CHAT_MODE) !== DEFAULT_CHAT_MODE || item.images?.length || item.permissionMode !== mode) continue
+      if (engine.getRun(item.runId)?.status !== 'queued') continue
+      const sent = this.earlierAgentSend(threadId, item.clientRequestId)
+      if (sent?.runId === item.runId) return { clientRequestId: item.clientRequestId, sent }
+    }
+    return undefined
+  }
+
+  /** Records that the request `key` joined the request `joinedKey` to `threadId` (`JOINED_SEND_COMMAND`); once. */
+  private recordJoinedSend(key: string, threadId: string, joinedKey: string, fingerprint: string): void {
+    const store = this.requireRunEngine().store
+    if (store.getReceipt(key)) return
+    store.putReceipt({ clientRequestId: key, threadId, commandKind: JOINED_SEND_COMMAND, status: 'accepted', result: { joinedKey, fingerprint }, createdAt: new Date().toISOString() })
+  }
+
+  /**
+   * The request a repeat joined (`recordJoinedSend`), with what it was. A key that joined a copy on another thread is a
+   * conflict; undefined when the key joined nothing.
+   */
+  private joinedSend(threadId: string, key: string): { joinedKey: string; fingerprint: string } | undefined {
+    const receipt = this.requireRunEngine().store.getReceipt(key)
+    if (!receipt || receipt.commandKind !== JOINED_SEND_COMMAND) return undefined
+    const result = receipt.result as { joinedKey?: unknown; fingerprint?: unknown } | null
+    if (receipt.threadId !== threadId || typeof result?.joinedKey !== 'string' || typeof result.fingerprint !== 'string') throw requestKeyConflict()
+    return { joinedKey: result.joinedKey, fingerprint: result.fingerprint }
+  }
+
+  /**
+   * A retry of a repeat that joined a copy: the same message only (else a conflict), answered with what became of the
+   * copy. Still held, it is held; stopped or failed, it was not sent and the agent is told so; sent, the copy's result.
+   */
+  private async replayJoined(threadId: string, input: { content: string }, options: Parameters<OrchestratorService['sendToThreadAsAgent']>[2], joined: { joinedKey: string; fingerprint: string }): Promise<AgentSendResult> {
+    const engine = this.requireRunEngine()
+    const sender = this.withAgentHops(options.actor)
+    if (joinFingerprint(threadId, input.content, this.senderMode(sender)) !== joined.fingerprint) throw requestKeyConflict()
+    const hold = engine.chains.holdByRequestKey(joined.joinedKey)
+    if (hold?.status === 'held') {
+      const rootThreadId = engine.chains.get(hold.chainId)?.rootThreadId ?? hold.senderThreadId
+      throw new AgentMessageHeld({ holdId: hold.holdId, chainId: hold.chainId, rootThreadId, targetThreadId: threadId, replayed: true, joined: true })
+    }
+    if (hold?.status === 'stopped') throw new DomainRpcError('message_not_sent', 'The person chose Stop for this message, so it was not sent. Do not send it again unless the person asks.')
+    if (hold?.status === 'failed') throw new DomainRpcError('message_not_sent', 'The person chose Continue for this message, but it could not be sent. Nothing more was sent.')
+    try {
+      return { ...await this.sendToThreadAsAgent(threadId, input, { ...options, clientRequestId: joined.joinedKey }), joined: true }
+    } catch (error) {
+      if (error instanceof AgentMessageHeld) throw new AgentMessageHeld({ ...error.held, joined: true })
+      throw error
+    }
+  }
+
+  /** Runs `work` after every earlier one under `key` has settled, so two of them never interleave. */
+  private async oneAtATime<T>(key: string, work: () => Promise<T>): Promise<T> {
+    const before = this.joinTurns.get(key) ?? Promise.resolve()
+    const mine = before.then(work)
+    const settled = mine.then(() => undefined, () => undefined)
+    this.joinTurns.set(key, settled)
+    try {
+      return await mine
+    } finally {
+      if (this.joinTurns.get(key) === settled) this.joinTurns.delete(key)
+    }
+  }
+
+  /**
+   * Makes the notify watches of a held message Continue sent (`HeldWork.watchKey`, and those of repeats that joined it),
+   * read from the hold after it left `held`, when no repeat can join it any more. A restart makes those a crash left
+   * unmade (`AgentChains.pendingWatchHolds`).
+   */
+  private makeHoldWatches(holdId: string, runId?: string): void {
+    const engine = this.requireRunEngine()
+    const hold = engine.chains.getHold(holdId)
+    if (!hold || hold.kind !== 'work' || hold.status !== 'continued' || !this.settleNotices) return
+    const work = hold.payload as HeldWork
+    const sent = runId ?? this.earlierAgentSend(work.threadId, work.clientRequestId)?.runId
+    if (!sent) return
+    const watch = (messageKey: string, watcherRunId: string) => this.settleNotices!.watch({ messageKey, watcherThreadId: work.actor.threadId, watcherRunId, targetThreadId: work.threadId, runId: sent })
+    if (work.watchKey) watch(work.watchKey, work.actor.runId)
+    for (const watcher of work.watchers ?? []) watch(watcher.messageKey, watcher.runId)
+    engine.chains.watchesMade(holdId)
+  }
+
 
   /**
    * The person's answer to a chain held at its budget (issue #1443), on the thread the chain started in. Continue renews
@@ -5729,7 +5908,8 @@ export class OrchestratorService extends EventEmitter {
           if (current.kind === 'work') {
             const work = current.payload as HeldWork
             const sent = await this.sendToThreadAsAgent(work.threadId, work.input, { clientRequestId: work.clientRequestId, actor: work.actor, chainHold: current.holdId })
-            if (work.watchKey) this.settleNotices?.watch({ messageKey: work.watchKey, watcherThreadId: work.actor.threadId, watcherRunId: work.actor.runId, targetThreadId: work.threadId, runId: sent.runId })
+            // Its sender's watch, and those of repeats that joined it until it was sent.
+            this.makeHoldWatches(current.holdId, sent.runId)
           } else {
             engine.store.db.transaction(() => {
               if (!chains.settleHold(current.holdId, 'continued')) return
@@ -5918,10 +6098,9 @@ export class OrchestratorService extends EventEmitter {
       throw new Error('workspace "new_worktree" needs a Git project: this project is not backed by a Git repository, so a thread there would work in the project folder. Use workspace "project". No thread was created.')
     // A bot's thread never takes the bot's own model: the one it names, or the profile's default.
     const modelOverride = this.agentThreadModel(input, options.actor.threadId, project.id, options.bot !== undefined)
-    // The thread runs no wider than its creator, and a looser default later cannot widen it: its mode is the stricter of
-    // the creator's and the profile's default, stored as a concrete mode. Its agents are held to a level of their own.
-    // A thread the owner's bot starts runs in Full access instead: the owner allowed that with "use your threads".
-    const callerMode = this.runPermissionMode(options.actor.runId)
+    // Store the default narrowed to the caller's ceiling. A bot with "use your threads" is held to the device its owner
+    // wrote from, if one is recorded, rather than to the permission mode of the bot's own run.
+    const callerMode = options.bot ? options.bot.limit : this.runPermissionMode(options.actor.runId)
     const profileMode = normalizePermissionMode(this.settingsStore.get().permissions.defaultMode)
     // From an agent on another computer, the first message counts as the next agent message in a row: a creation cannot
     // start what the limit would stop. Here it is one message of the creator's chain: past the budget the thread is still
@@ -5934,8 +6113,7 @@ export class OrchestratorService extends EventEmitter {
       worktreeEnabled: input.workspace === 'new_worktree',
       gitBacked,
       modelOverride,
-      // One a turn of another device's message starts is held to that device's limit.
-      permissionMode: options.bot ? narrowPermissionMode('full', options.bot.limit) : narrowPermissionMode(profileMode, callerMode),
+      permissionMode: narrowPermissionMode(profileMode, callerMode),
       // Its launcher: for a bot, the bot's chat thread, which is how the app shows "Started by <bot>".
       createdByThreadId: options.actor.threadId,
       // An agent in a private thread only ever starts private threads.
@@ -6159,8 +6337,7 @@ export class OrchestratorService extends EventEmitter {
       if (choice) return refuse(choice.code, choice.message.replace('Nothing was started.', 'No thread was created.'), at)
     }
     // The owner's bot ("use your threads") has no project of its own, so it names one: one of that computer's
-    // (projectId), or one here whose repository it means (fromProjectId). Its thread runs in Full access, or no wider
-    // than the device its owner wrote from, as a thread it starts here does.
+    // (projectId), or one here whose repository it means (fromProjectId).
     const bot = this.botSenderOf(options.actor, 'thread_create')
     // No project there: asked for (`projectId: null`), or a bot that names no project there or here. That computer needs none.
     const noProject = input.noProject === true || (bot !== undefined && !input.fromProjectId && !input.projectId)
@@ -6172,7 +6349,7 @@ export class OrchestratorService extends EventEmitter {
       ? { ok: true as const, projectId: null }
       : await this.remoteProjectFor(callerThreadId, computer, input.projectId, input.fromProjectId, input.workspace)
     if (!project.ok) return refuse(project.code, project.message, { ...at, ...(project.candidates ? { candidates: project.candidates } : {}) })
-    // The launcher's own mode, never looser than its run; that computer narrows it to the limit it set for this one.
+    // A bot sends its owner's device ceiling. The target resolves its own default and inbound device limit at creation.
     const permissionMode = bot ? bot.limit ?? 'full' : narrowPermissionMode(this.requestedPermissionMode(callerThreadId), this.runPermissionMode(options.actor.runId))
     const title = input.title?.trim() || 'New Thread'
     // A bot's first message there shows its name and face, decided once here so every attempt sends the same message.
@@ -6202,6 +6379,7 @@ export class OrchestratorService extends EventEmitter {
         // That computer's `threads.setModel` reads a level packed with the model, as every computer does.
         model: input.model ? agentModelId(input.model, input.effort) : null,
         permissionMode,
+        ...(bot ? { inheritDefault: true as const } : {}),
         firstMessage: input.firstMessage === undefined ? null : { content: input.firstMessage },
         // A bot is named there by its name, as its later messages are (`remoteAgentMark`), not by its chat's title.
         mark: { thread: callerThreadId, run: options.actor.runId, title: bot ? bot.name : this.titleOf(callerThreadId) ?? '', hops, mode: permissionMode },

@@ -1,3 +1,4 @@
+import { runWithToast } from '../lib/actionToast'
 import { useEffect } from 'react'
 import type { MousseSettingsUpdate } from '../../shared/settings'
 import { botThreadShownNow } from '../lib/botThread'
@@ -37,7 +38,7 @@ const canStep = (direction: 1 | -1): boolean =>
 export function useAppCommands(): void {
   // The settings page makes the rest of the app inert; a palette opened over it could not be used.
   useCommand('palette.open', togglePalette, () => !useAppStore.getState().settingsOpen)
-  useCommand('thread.new', () => void createAndSelectThread())
+  useCommand('thread.new', () => void runWithToast('start a thread', createAndSelectThread, { retry: true }))
   useCommand('thread.newPrivate', () => void createAndSelectPrivateThread())
   useCommand('thread.next', () => void selectAdjacentThread(1))
   useCommand('thread.previous', () => void selectAdjacentThread(-1))

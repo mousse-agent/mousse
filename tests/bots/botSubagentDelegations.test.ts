@@ -440,7 +440,9 @@ describe('a bot\'s work subagents as delegations', () => {
         expect(shape(run)).toEqual(shape(previous))
         run.close()
         const bots = new DatabaseSync(paths.botsDb)
-        bots.exec(`DROP TABLE bot_chain_holds; DELETE FROM run_schema_migrations WHERE version = 16;
+        bots.exec(`ALTER TABLE bot_reminders DROP COLUMN device_json; ALTER TABLE bot_actions DROP COLUMN answered_from_json;
+          ALTER TABLE bot_jobs DROP COLUMN device_json; DELETE FROM run_schema_migrations WHERE version = 17;
+          DROP TABLE bot_chain_holds; DELETE FROM run_schema_migrations WHERE version = 16;
           DROP TABLE bot_subagent_runs; DELETE FROM run_schema_migrations WHERE version = 15; PRAGMA user_version = 14;`)
         expect(tables(bots)).toEqual(tables(previousBots))
         bots.close()

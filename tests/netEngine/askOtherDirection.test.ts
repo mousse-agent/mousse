@@ -50,16 +50,26 @@ const policyOf = (on: Computer, node: NodeId): Record<string, unknown> | undefin
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-/** The open `access.*` exchange `on` holds with `node` (to write on it as that computer's app could). */
-function exchange(on: Computer, node: NodeId): Channel {
-  const access = on.mms.netEngine.access() as unknown as {
-    clients: Map<NodeId, { channel: Channel }>
-    hosts: Map<NodeId, { channel: Channel }>
-  }
-  const link = [access.clients.get(node), access.hosts.get(node)].find((one) => one?.channel.isOpen())
+/**
+ * Writes on the open `access.*` exchange `on` holds with `node`, as that computer's app could. The exchange is found
+ * again at each send: the other computer opens a new one when its connection changes (`EngineAccess.ensure`), and the
+ * one it replaces ends.
+ */
+function exchange(on: Computer, node: NodeId): { send(header: Parameters<Channel['send']>[0]): void } {
+  return { send: (header) => openExchange(on, node).send(header) }
+}
+
+function openExchange(on: Computer, node: NodeId): Channel {
+  const link = [accessLinks(on).clients.get(node), accessLinks(on).hosts.get(node)].find((one) => one?.channel.isOpen())
   if (!link) throw new Error('no exchange')
   return link.channel
 }
+
+const accessLinks = (on: Computer) =>
+  on.mms.netEngine.access() as unknown as {
+    clients: Map<NodeId, { channel: Channel; connection: unknown }>
+    hosts: Map<NodeId, { channel: Channel }>
+  }
 
 function crashOnce(on: Computer, step: string): () => boolean {
   let hit = false
@@ -71,7 +81,7 @@ function crashOnce(on: Computer, step: string): () => boolean {
  * `owner` shows a code and `caller` joins one way: `owner` lets `caller` in and does not use it. Answers each one's
  * id for the other once the exchange is up (the owner's row offers "Use <caller> from here…").
  */
-async function oneWay(fabric: Fabric, owner: Computer, caller: Computer) {
+async function oneWay(fabric: Fabric, owner: Computer, caller: Computer, options: { exchange?: boolean } = {}) {
   const invite = await owner.dispatch('netEngine.invite', {}, true)
   const stop = approveAll(owner)
   let joined: { node: NodeId }
@@ -86,6 +96,13 @@ async function oneWay(fabric: Fabric, owner: Computer, caller: Computer) {
     return row!.localId
   })
   await fabric.connect(caller, joined.node)
+  // The caller's exchange is on its client's current connection, and the owner holds it open: one opened on the
+  // pairing's first connection is replaced once the caller's client moves. An app without the feature opens none.
+  if (options.exchange !== false) await eventually(() => {
+    const link = accessLinks(caller).clients.get(joined.node)
+    expect(link?.channel.isOpen() && link.connection === caller.mms.netEngine.client(joined.node).connection).toBe(true)
+    expect(accessLinks(owner).hosts.get(callerOnOwner)?.channel.isOpen()).toBe(true)
+  })
   return { callerOnOwner, ownerOnCaller: joined.node }
 }
 
@@ -417,11 +434,11 @@ describe('asking for the other direction of a one-way pairing', () => {
     // The owner's app is older: it says only one-way pairing.
     const ownerAccess = owner.mms.netEngine.access() as unknown as { features(): string[] }
     ownerAccess.features = () => ['one-way']
-    const { callerOnOwner, ownerOnCaller } = await oneWay(fabric, owner, caller)
+    const { callerOnOwner, ownerOnCaller } = await oneWay(fabric, owner, caller, { exchange: false })
     await sleep(300)
     expect(device(caller, ownerOnCaller)?.other).toBeUndefined()
-    expect(() => exchange(caller, ownerOnCaller)).toThrow()
-    expect(() => exchange(owner, callerOnOwner)).toThrow()
+    expect(() => openExchange(caller, ownerOnCaller)).toThrow()
+    expect(() => openExchange(owner, callerOnOwner)).toThrow()
     await expect(
       caller.dispatch('netEngine.access.let', { node: ownerOnCaller, access: accessPreset('work').fields }, true)
     ).rejects.toThrow()

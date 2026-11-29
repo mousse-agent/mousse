@@ -36,6 +36,15 @@ export type AddressTarget =
  */
 export type BotReach = 'others' | 'own' | 'none'
 
+/**
+ * Whether a caller at this reach may send the bot an address names a message (`thread_send`, through the bot port):
+ * only a bot turn that holds `bot_send`. Every other reach may name a bot and is refused before anything reads the
+ * bots' store or reaches the bot port.
+ */
+export function botReachSends(reach: BotReach): boolean {
+  return reach === 'others'
+}
+
 /** How a call resolves: several targets allowed or not, which threads the caller may see named, which bots it reaches. */
 export interface ResolveOptions {
   many: boolean
@@ -76,7 +85,7 @@ export interface AddressSources {
   /** The mirror threads of the native helpers the thread's runs started. */
   helpersOf?(threadId: string): Array<{ threadId: string; title: string }>
   titleOf(threadId: string): string | undefined
-  /** A thread of this computer has this id. */
+  /** A thread of this computer has this id. Any text may be asked: one that can't be an id is not one, never an error. */
   exists(threadId: string): boolean
   /** The bots the caller may reach as `reach` says; never called for `none`. */
   botsFor?(callerThreadId: string, reach: Exclude<BotReach, 'none'>): Array<{ botId: string; name: string }>
@@ -90,9 +99,14 @@ export function reservedAddressTitle(title: string): string | undefined {
   return (RESERVED_ADDRESS_WORDS as readonly string[]).includes(word) ? word : undefined
 }
 
-/** Whether `value` is an address that has to be resolved, rather than an id that names its thread as it is. */
+/**
+ * Whether `value` is an address that has to be resolved, rather than an id that names its thread as it is. A
+ * `child:`, `sibling:` or `bot:` form is an address before any id is looked up: no thread id has a colon.
+ */
 export function isNamedAddress(value: string, sources: Pick<AddressSources, 'exists'>): boolean {
-  return parseQualifiedId(value) === undefined && !sources.exists(value.trim())
+  const trimmed = value.trim()
+  if (PREFIXED.test(trimmed)) return true
+  return parseQualifiedId(trimmed) === undefined && !sources.exists(trimmed)
 }
 
 /** A member of a thread's family, with the thread it sits under (none for the parent). */

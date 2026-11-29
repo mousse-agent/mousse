@@ -45,7 +45,7 @@ describe('a window’s calls about a bot of another computer', () => {
   const sent = (from: number): string[] =>
     fabric.crossed
       .slice(from)
-      .filter((row) => row.from === viewer.endpoint && row.label === 'mousse.rpc' && row.header.t === 'call' && String(row.header.method).startsWith('bots.'))
+      .filter((row) => row.from === viewer.endpoint && row.label === 'mousse.botrpc' && row.header.t === 'call' && String(row.header.method).startsWith('bots.'))
       .map((row) => String(row.header.method))
   /** A call from this computer's command line. */
   const fromCli = (method: string, params: unknown) =>
@@ -188,7 +188,7 @@ describe('a window’s calls about a bot of another computer', () => {
       // Its result was asked for by the same request id; the call was not sent again.
       const asked = fabric.crossed
         .slice(from)
-        .filter((row) => row.from === viewer.endpoint && row.label === 'mousse.rpc')
+        .filter((row) => row.from === viewer.endpoint && row.label === 'mousse.botrpc')
         .map((row) => (row.header.t === 'call' ? `call ${String(row.header.method)}` : String(row.header.t)))
         .filter((line) => line === 'result.get' || line === 'call bots.chat.send')
       expect(asked[0]).toBe('result.get')
@@ -235,7 +235,7 @@ describe('a window’s calls about a bot of another computer', () => {
     options.readWaitMs = 500
     // The call never reaches the owner, and the link stays up: the viewer hears nothing back, as from a slow owner.
     fabric.decide = (row) =>
-      row.from === viewer.endpoint && row.label === 'mousse.rpc' && row.header.t === 'call' && row.header.method === 'bots.chat.list' ? 'drop' : undefined
+      row.from === viewer.endpoint && row.label === 'mousse.botrpc' && row.header.t === 'call' && row.header.method === 'bots.chat.list' ? 'drop' : undefined
     try {
       expect(registry().row(ownerOnViewer, keeper)?.offline).toBeUndefined()
       const started = Date.now()
@@ -329,7 +329,7 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(sent(before)).toEqual(['bots.chat.file', 'bots.chat.file', 'bots.chat.file'])
   }, 60_000)
 
-  it('refuses an SVG, a way out of the bot’s files and a link out of them, from either side', async () => {
+  it('refuses an SVG by its name here, never sends one back, and refuses a way out of the bot’s files and a link out of them', async () => {
     const mine = join(viewer.home, 'outbox')
     mkdirSync(mine, { recursive: true })
     writeFileSync(join(mine, 'logo.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
@@ -337,13 +337,15 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(await refused(viewer.dispatch('bots.chat.send', { botId: q, text: 'Logo', clientRequestId: 'router-svg-1', attachments: [{ name: 'logo.svg', path: join(mine, 'logo.svg') }] })))
       .toMatchObject({ code: 'bot_attachment_refused' })
     expect(sent(from)).toEqual([])
-    // One that names itself a picture goes up, and the bot's computer refuses it at its first part: certainly, not as a
-    // change that may have happened, and nothing reaches the bot.
-    writeFileSync(join(mine, 'sneaky.png'), '<svg xmlns="http://www.w3.org/2000/svg" onload="x()"/>')
-    const sneaky = await refused(viewer.dispatch('bots.chat.send', { botId: q, text: 'Sneaky', clientRequestId: 'router-svg-2', attachments: [{ name: 'sneaky.png', path: join(mine, 'sneaky.png') }] }))
-    expect(sneaky).toMatchObject({ code: 'conflict', details: { reason: 'svg' } })
-    expect(sent(from)).toEqual(['bots.stage'])
-    expect(ownerChat()).not.toContain('Sneaky')
+    // One that names itself a picture goes up, and the bot's computer takes it as a file (as it takes an SVG from a
+    // phone), but never sends its bytes back to be shown here.
+    const sneakySvg = '<svg xmlns="http://www.w3.org/2000/svg" onload="x()"/>'
+    writeFileSync(join(mine, 'sneaky.png'), sneakySvg)
+    const { message: sneaky } = await viewer.dispatch('bots.chat.send', { botId: q, text: 'Sneaky', clientRequestId: 'router-svg-2', attachments: [{ name: 'sneaky.png', path: join(mine, 'sneaky.png') }] })
+    expect(sent(from)).toEqual(['bots.stage', 'bots.chat.send'])
+    const there = owner.mms.personalBots!.service.chatList(keeper, {}).messages.find((row) => row.text === 'Sneaky')!
+    expect(readFileSync(there.attachments![0]!.path, 'utf8')).toBe(sneakySvg)
+    expect(await refused(viewer.dispatch('bots.remote.file', { botId: q, path: sneaky.attachments[0].path }))).toMatchObject({ code: 'conflict', details: { reason: 'svg' } })
     expect(await refused(viewer.dispatch('bots.remote.file', { botId: q, path: '../../secret.png' }))).toMatchObject({ code: 'invalid_params' })
     expect(await refused(viewer.dispatch('bots.remote.file', { botId: q, path: '/etc/hosts' }))).toMatchObject({ code: 'invalid_params' })
     const folder = owner.mms.personalBots!.service.filesFolderOf(keeper)
