@@ -1,4 +1,4 @@
-import type { RootContent } from 'mdast'
+import type { Heading, Paragraph, PhrasingContent, RootContent } from 'mdast'
 import remarkGfm from 'remark-gfm'
 import remarkParse from 'remark-parse'
 import { unified } from 'unified'
@@ -19,11 +19,29 @@ export interface StreamingSpeaker {
 
 const markdownParser = unified().use(remarkParse).use(remarkGfm)
 
-function* prose(nodes: readonly RootContent[]): Generator<RootContent> {
+function* prose(nodes: readonly RootContent[]): Generator<Paragraph | Heading> {
   for (const node of nodes) {
     if (node.type === 'paragraph' || node.type === 'heading') yield node
     else if (node.type === 'blockquote' || node.type === 'list' || node.type === 'listItem') yield* prose(node.children)
   }
+}
+
+// The parser leaves unclosed inline markup in text nodes. Skip escaped delimiters.
+const UNFINISHED_INLINE = /\\[\s\S]|(`|\[(?:\\[\s\S]|[^[\]\\])*(?:\](?:\([^)]*|\[[^\]]*)?)?$)/g
+
+function hasUnfinishedInline(nodes: readonly PhrasingContent[], text: string, limit: number): boolean {
+  return nodes.some((node) => {
+    const start = node.position?.start.offset
+    const end = node.position?.end.offset
+    if (start === undefined || end === undefined || start >= limit) return false
+    if (node.type === 'text') {
+      const raw = text.slice(start, Math.min(end, limit))
+      return [...raw.matchAll(UNFINISHED_INLINE)].some((match) => match[1] !== undefined)
+    }
+    if (end > limit) return true
+    return (node.type === 'emphasis' || node.type === 'strong' || node.type === 'delete') &&
+      hasUnfinishedInline(node.children, text, limit)
+  })
 }
 
 /** Keep pipe-delimited headers and lines followed by a possible divider until the table is known. */
@@ -87,6 +105,7 @@ export function startStreamingSpeaker(key: string, threadId: string | null): Str
       const sliceEnd = Math.min(end, safeEnd)
       const raw = text.slice(start, sliceEnd)
       const pending = !blockEnded && (end >= safeEnd || end >= contentEnd)
+      if (pending && hasUnfinishedInline(node.children, text, sliceEnd)) continue
       // Markdown preparation trims whitespace. Keep the boundary that confirms a terminal mark.
       const prepared = markdownToSpeechText(raw) + (pending && /\s/.test(text[sliceEnd] ?? raw.at(-1) ?? '') ? ' ' : '')
       const sentences = splitSentences(prepared, pending)
