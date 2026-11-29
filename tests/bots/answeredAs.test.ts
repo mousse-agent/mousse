@@ -199,15 +199,20 @@ describe('threads answered as a bot', () => {
       hiddenFor, level: () => 'full', everyone: () => false, devices: async () => [], onChange: () => () => {}
     }
     const api = new RemoteApi(new MmsRemoteBackend(mms), systemClock)
+    const { thread: continued } = await create()
+    await mms.orchestrator.send({ content: 'First question', mode: 'agent' }, false, { threadId: continued.id, clientRequestId: 'local' })
+    expect(vendor.bridges[0].turnPreamble).toContain(remembered)
+    const forgetConversation = vi.spyOn(mms.harness!, 'forgetConversation')
     const cases = [
       { node: 'outside', method: 'orchestrator.send', via: 'phone' },
       { node: 'outside', method: 'queue.enqueue', via: 'phone' },
       { node: 'outside', method: 'orchestrator.send', via: 'routed' },
       { node: 'reached', method: 'orchestrator.send', via: 'phone' },
+      { node: 'reached', method: 'queue.enqueue', via: 'phone' },
       { node: 'reached', method: 'orchestrator.send', via: 'routed' }
     ] as const
     for (const [index, { node, method, via }] of cases.entries()) {
-      const { thread } = await create()
+      const thread = index === 0 ? continued : (await create()).thread
       const request = { threadId: thread.id, content: 'What do you remember?', mode: 'agent' }
       if (via === 'phone') {
         const context = { id: `phone-${index}`, caller: { node }, signal: new AbortController().signal, deadlineAt: Date.now() + 10_000 } as unknown as RpcContext
@@ -216,9 +221,10 @@ describe('threads answered as a bot', () => {
         const connection = { clientType: 'bridge', capabilities: new Set(), bridgeCaller: { node, maxPermissionMode: 'ask' } } as HandlerContext['connection']
         await dispatchMethod({ mms, globalSequence: () => 0, connection }, method, request)
       }
-      await vi.waitFor(() => expect(vendor.bridges[index]).toBeDefined(), { timeout: 10_000 })
-      expect(vendor.bridges[index].turnPreamble.includes(remembered), `${via} ${method} from ${node}`).toBe(node === 'reached')
+      await vi.waitFor(() => expect(vendor.bridges[index + 1]).toBeDefined(), { timeout: 10_000 })
+      expect(vendor.bridges[index + 1].turnPreamble.includes(remembered), `${via} ${method} from ${node}`).toBe(node === 'reached')
     }
+    expect(forgetConversation).toHaveBeenCalledWith({ threadId: continued.id, instanceId: TALK.instanceId })
   })
 
   it('keeps the first-turn journal entry forgotten when the thread continues', async () => {
