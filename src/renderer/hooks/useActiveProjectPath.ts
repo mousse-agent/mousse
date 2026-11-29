@@ -90,7 +90,7 @@ async function resolveWorkspaceProjectPath(threadId: string | null, attempt?: nu
 }
 
 /** Lookups still running, by profile and thread: the side card, the panels and the toolbar ask at the same moment. */
-const resolving = new Map<string, { lookup: Promise<ResolvedWorkspace>; at: number; fresh: number }>()
+const resolving = new Map<string, { lookup: Promise<ResolvedWorkspace>; at: number; fresh: number; dropped: number }>()
 /** A lookup older than this is not joined: one that hung (a drive, a busy service) never holds a later look. */
 const SHARE_MS = 2_000
 
@@ -102,10 +102,11 @@ const SHARE_MS = 2_000
  */
 function resolveShared(scope: string, threadId: string | null, fresh = 0): Promise<ResolvedWorkspace> {
   const running = resolving.get(scope)
-  if (running && running.fresh >= fresh && Date.now() - running.at < SHARE_MS) return running.lookup
+  // Never one started before the window's link to its service changed.
+  if (running && running.fresh >= fresh && running.dropped === locationsDropped && Date.now() - running.at < SHARE_MS) return running.lookup
   listenForChanges()
   const since = threadId ? locationToken(threadId) : null
-  const entry = { lookup: resolveWorkspaceProjectPath(threadId, fresh || undefined), at: Date.now(), fresh }
+  const entry = { lookup: resolveWorkspaceProjectPath(threadId, fresh || undefined), at: Date.now(), fresh, dropped: locationsDropped }
   entry.lookup = entry.lookup.then((workspace) => {
     if (threadId && since !== null) rememberLocation(scope, threadId, since, workspace)
     return workspace
@@ -132,8 +133,9 @@ function subscribeChanges(listener: () => void): () => void {
 
 /**
  * The thread location cache: the folder each thread's own lookup last found in this window, by profile and thread,
- * with its worktree's generation. A revisit, or a thread being opened, knows its folder (and so the key of its Git
- * state) on the first paint; the lookup still runs and replaces it. A thread's entry is dropped when Mousse says its
+ * with its worktree's generation. On a revisit, or while a thread is being opened, the Git section draws that
+ * folder's Git state on the first paint until the thread's own lookup answers; nothing that sends a request uses it
+ * (`useActiveProjectLocation` gives only the live lookup). A thread's entry is dropped when Mousse says its
  * worktree changed (`git.headsChanged`: made, rebuilt, restored, renamed), and every entry when the window's link to
  * its service changes (a reconnect may have missed those), so a rebuilt worktree's older generation is never shown.
  * A stopgap until the service sends each thread's placement: local threads stop using it then, and it is deleted once
@@ -190,7 +192,6 @@ function listenForChanges(): void {
     }),
     window.mousse?.app?.onServiceConnectionChanged?.(() => {
       locationsDropped++
-      if (!knownLocations.size) return
       knownLocations.clear()
       notifyLocations()
     })
@@ -215,14 +216,15 @@ export function forgetThreadLocations(): void {
 
 const noLocation = (): undefined => undefined
 
-/** A kept location as a surface gets it: the folder, not yet confirmed by this switch's own lookup. */
+/** A kept location as `resolveActiveProject` takes it. */
 function cachedResolved(location: ResolvedWorkspace): ActiveProjectInput['resolved'] {
-  return { path: location.path, loading: false, workspaceThreadId: location.workspaceThreadId, workspaceGeneration: location.workspaceGeneration, cached: true }
+  return { path: location.path, loading: false, workspaceThreadId: location.workspaceThreadId, workspaceGeneration: location.workspaceGeneration }
 }
 
 /**
  * The folder the thread worked in when this window last looked it up (the thread location cache), or null when it has
- * not since the cache was last dropped. The Git section shows it for a thread being opened, before its view is here.
+ * not since the cache was last dropped. Only for drawing what the window already read of that folder (the Git
+ * section, until the thread's own lookup answers): never for a request.
  */
 export function useCachedThreadLocation(threadId: string | null): ActiveProject | null {
   const profileId = useAppStore((s) => s.profileId)
@@ -262,6 +264,15 @@ export function useActiveProjectLocation(): ActiveProject {
   }))
   const scope = `${profileId}:${activeThreadId ?? '__blank__'}`
   const [resolved, setResolved] = useState<({ scope: string; changed: number } & ResolvedWorkspace) | null>(null)
+  // A lookup's answer belongs to one selection of the thread: going back to it, or the window's link to its service
+  // changing (Mousse's worktree changes may have been missed meanwhile), looks it up again before anything uses it.
+  const dropped = useSyncExternalStore(subscribeLocations, () => locationsDropped, noChange)
+  const selection = `${scope}#${dropped}`
+  const [selected, setSelected] = useState(selection)
+  if (selected !== selection) {
+    setSelected(selection)
+    setResolved(null)
+  }
   // Retry (the Git section's), and Mousse saying the thread's worktree changed (made, rebuilt, restored, its branch
   // renamed), look the folder up again: fresh, never answered by a lookup already running.
   const changed = useSyncExternalStore(subscribeChanges, () => (activeThreadId ? changedAt.get(activeThreadId) ?? 0 : 0), noChange)
@@ -295,10 +306,10 @@ export function useActiveProjectLocation(): ActiveProject {
       if (!cancelled) setResolved({ scope, changed, ...workspace })
     }).catch((error: unknown) => { if (!cancelled) setResolved({ scope, changed, path: null, workspaceThreadId: null, unavailable: failureText(error) }) })
     return () => { cancelled = true }
-  }, [activeThreadId, scope, recheck, warmOnly, changed, fresh])
+  }, [activeThreadId, scope, recheck, warmOnly, changed, fresh, dropped])
 
-  // Until this switch's lookup answers, the folder the thread was last found in, if this window knows it.
-  const known = useSyncExternalStore(subscribeLocations, () => (activeThreadId ? knownLocations.get(scope)?.location : undefined), noLocation)
+  // Only this selection's own lookup: what the window remembers of the thread (`useCachedThreadLocation`) is drawn by
+  // the Git section alone, and never reaches what sends a request (pull requests, the upstream check, Files).
   const live = resolved?.scope === scope && resolved.changed === changed ? resolved : null
   const location = resolveActiveProject({
     isNewChat,
@@ -309,7 +320,7 @@ export function useActiveProjectLocation(): ActiveProject {
     projects,
     resolved: live
       ? { path: live.path, loading: live.pending === true, provisioning: live.pending, workspaceThreadId: live.workspaceThreadId, workspaceGeneration: live.workspaceGeneration, unavailable: live.unavailable }
-      : known ? cachedResolved(known) : { path: null, loading: true, workspaceThreadId: null }
+      : { path: null, loading: true, workspaceThreadId: null }
   })
   return { ...location, retry }
 }

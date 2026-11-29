@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 /**
- * The thread location cache: a thread this window looked up before knows its folder on the first paint of a revisit,
- * and of its opening, until its own lookup answers again. Nothing kept is shown once it may be wrong:
+ * The thread location cache: a thread this window looked up before has its folder remembered on the first paint of a
+ * revisit, and of its opening, for the Git section to draw until its own lookup answers again. The location every
+ * other surface uses (and every request is made with) is only the current selection's own lookup: a revisit or a
+ * reconnect looks the thread up again before it has one. Nothing kept is remembered once it may be wrong:
  *
  * - Mousse says the thread's worktree changed (`git.headsChanged`), also while nothing shows the thread;
  * - the window's link to its service changed (a reconnect may have missed such a change);
@@ -23,6 +25,7 @@ const initialStore = useAppStore.getState()
 let host: HTMLDivElement
 let root: Root
 let shown: ActiveProject | null = null
+let remembered: ActiveProject | null = null
 let openingB: ActiveProject | null = null
 let generations: Record<string, number>
 /** Threads whose lookups wait until released; each answers what was true when it was asked. */
@@ -33,6 +36,7 @@ let connectionChanged: ((state: string) => void) | undefined
 
 function Probe() {
   shown = useActiveProjectLocation()
+  remembered = useCachedThreadLocation(useAppStore((s) => s.activeThreadId))
   openingB = useCachedThreadLocation('b')
   return null
 }
@@ -47,6 +51,7 @@ const release = async (id: string) => {
   for (const entry of waiting.splice(0)) entry.id === id ? entry.go() : waiting.push(entry)
   await flush()
 }
+const reconnect = () => act(() => { connectionChanged?.('reconnecting'); connectionChanged?.('ready') })
 
 beforeEach(async () => {
   forgetThreadLocations()
@@ -83,30 +88,40 @@ afterEach(() => {
   useAppStore.setState(initialStore, true)
 })
 
-it('a revisit shows the folder found before at once, and the lookup confirms it', async () => {
+it('a revisit remembers the folder found before at once, while the location in use waits for the lookup', async () => {
   expect(openingB).toBeNull()
   await select('b')
   held.add('a')
-  // The thread being opened, and the thread once shown, have their folder before their lookup answers.
   await select('a')
-  expect(openingB).toMatchObject({ key: 'thread:b', workspaceThreadId: 'b', cached: true })
-  expect(shown).toMatchObject({ key: 'thread:a', path: '/wt/a', loading: false, cached: true })
-  await release('a')
-  expect(shown).toMatchObject({ key: 'thread:a', loading: false })
-  expect(shown?.cached).toBeUndefined()
-})
-
-it.each([
-  ['Mousse says its worktree changed while another thread shows', () => headsChanged?.({ threadIds: ['a'] })],
-  ['the window reconnects to its service', () => { connectionChanged?.('reconnecting'); connectionChanged?.('ready') }]
-])('nothing kept shows once %s', async (_case, change) => {
-  await select('b')
-  act(change)
-  held.add('a')
-  await select('a')
+  expect(openingB).toMatchObject({ key: 'thread:b', workspaceThreadId: 'b' })
+  expect(remembered).toMatchObject({ key: 'thread:a', path: '/wt/a' })
+  // Not the answer of the earlier selection: the lookup runs again before anything uses a folder.
   expect(shown).toMatchObject({ key: null, loading: true })
   await release('a')
   expect(shown).toMatchObject({ key: 'thread:a', loading: false })
+})
+
+it.each([
+  ['Mousse says its worktree changed while another thread shows', () => act(() => headsChanged?.({ threadIds: ['a'] }))],
+  ['the window reconnects to its service', reconnect]
+])('nothing kept is remembered once %s', async (_case, change) => {
+  await select('b')
+  change()
+  held.add('a')
+  await select('a')
+  expect(remembered).toBeNull()
+  await release('a')
+  expect(remembered).toMatchObject({ key: 'thread:a' })
+})
+
+it('a reconnect looks the selected thread up again, so a rebuild missed meanwhile shows its new generation', async () => {
+  generations.a = 1
+  held.add('a')
+  reconnect()
+  await flush()
+  expect(shown).toMatchObject({ key: null, loading: true })
+  await release('a')
+  expect(shown).toMatchObject({ key: 'thread:a@1' })
 })
 
 it('a lookup that started before a worktree change keeps nothing, even when it answers last', async () => {
@@ -117,12 +132,12 @@ it('a lookup that started before a worktree change keeps nothing, even when it a
   await select('b')
   generations.a = 1
   act(() => headsChanged?.({ threadIds: ['a'] }))
-  // Its answer comes after the change: it is not kept, and the thread is never shown at generation 0 again.
+  // Its answer comes after the change: it is not kept, and the thread is never remembered at generation 0 again.
   for (const entry of waiting.splice(0)) entry.go()
   await flush()
   held.add('a')
   await select('a')
-  expect(shown).toMatchObject({ key: null, loading: true })
+  expect(remembered).toBeNull()
 })
 
 it('never keeps an older generation of a worktree over a newer one', async () => {
@@ -141,5 +156,5 @@ it('never keeps an older generation of a worktree over a newer one', async () =>
   await select('b')
   held.add('a')
   await select('a')
-  expect(shown).toMatchObject({ key: 'thread:a@2', cached: true })
+  expect(remembered).toMatchObject({ key: 'thread:a@2' })
 })

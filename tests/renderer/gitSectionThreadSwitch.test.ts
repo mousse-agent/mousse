@@ -27,6 +27,8 @@ const PROJECT = '/work/repo'
 let tracking: GitStatusSnapshot['tracking'] = 'none'
 const status = (branch: string): GitStatusSnapshot => ({ isRepo: true, branch, upstream: tracking === 'tracked' ? `origin/${branch}` : null, tracking, ahead: 0, behind: 0, changes: [], inProgress: null, hasRemote: tracking === 'tracked' })
 const checkUpstream = vi.fn(async (_scope: GitScope) => ({ state: 'none' as const }))
+/** Requests about a folder, other than the folder lookup (`git.heads`), in the order they were sent. */
+const sent: string[] = []
 const own = (id: string): GitThreadHead => ({ own: true, branch: `mousse/${id}`, folder: `/wt/${id}`, generation: 0, lifecycle: 'ready' })
 const HEADS: Record<string, GitThreadHead> = {
   a: own('a'),
@@ -78,6 +80,7 @@ beforeEach(async () => {
   useUpstreamCheckStore.setState({ entries: {} })
   held = new Set()
   waiting.length = 0
+  sent.length = 0
   ;(window as unknown as { mousse: unknown }).mousse = {
     app: { getFilesRoot: async () => PROJECT, getActiveProjectPath: async () => PROJECT },
     workspace: { getStatus: async () => ({}) },
@@ -88,14 +91,15 @@ beforeEach(async () => {
       },
       status: (scope: GitScope) => {
         const folder = scope.workspaceThreadId ?? 'project'
+        sent.push(`status:${folder}`)
         return hold(`status:${folder}`, () => status(folder === 'project' ? 'main' : `mousse/${folder}`))
       },
-      checkUpstream,
-      log: async () => [],
+      checkUpstream: (scope: GitScope) => { sent.push(`checkUpstream:${scope.workspaceThreadId ?? 'project'}`); return checkUpstream(scope) },
+      log: async (_limit: number, scope: GitScope) => { sent.push(`log:${scope.workspaceThreadId ?? 'project'}`); return [] },
       branches: async () => ({ current: 'main', branches: ['main'] }),
       diffStats: async () => ({ additions: 0, deletions: 0, filesChanged: 0 })
     },
-    pullRequests: { get: async () => ({ state: 'none' }) }
+    pullRequests: { get: async (request: unknown) => { sent.push(`pullRequests.get:${JSON.stringify(request)}`); return { state: 'none' } } }
   }
   useGitStatusStore.setState({ entries: {} })
   const thread = (id: string, worktreeEnabled = true) => ({ id, name: id, projectId: 'p1', worktreeEnabled, startedAt: '2026-11-15T09:00:00.000Z', createdAt: '2026-11-15T09:00:00.000Z', updatedAt: '2026-11-15T09:00:00.000Z' }) as unknown as Thread
@@ -155,12 +159,42 @@ it('going back to a thread shown before shows its branch at once, while it opens
   expect(shown()).not.toContain('mousse/b')
   expect(shown()).not.toContain('Checking…')
   await viewArrives()
+  expect(shown()).not.toContain('Checking')
+  // Its lookup past the budget: what shows stays, with a quiet "Still checking…" and Retry.
   await advance(5_000)
   expect(shown()).toContain('mousse/a')
-  expect(shown()).not.toContain('Checking')
+  expect(shown()).toContain('Still checking…')
+  expect([...host.querySelectorAll('button')].some((button) => button.textContent === 'Retry')).toBe(true)
   await release('heads:a')
   await release('status:a')
   expect(shown()).toContain('mousse/a')
+  expect(shown()).not.toContain('Still checking')
+})
+
+it('sends nothing about a revisited thread’s remembered folder: its status, log, pull request and remote wait for its lookup', async () => {
+  tracking = 'tracked'
+  await select('b')
+  await advance(61_000)
+  sent.length = 0
+  held = new Set(['heads:a'])
+  await select('a')
+  await advance(1_000)
+  expect(shown()).toContain('mousse/a')
+  expect(sent).toEqual([])
+  await release('heads:a')
+  expect(sent).toContain('status:a')
+})
+
+it('going back to a thread before the other one answered waits for its new lookup before looking at its remote', async () => {
+  tracking = 'tracked'
+  held = new Set(['heads:b', 'status:b'])
+  await select('b')
+  held.add('heads:a')
+  await select('a')
+  await advance(1_000)
+  expect(checkUpstream).not.toHaveBeenCalled()
+  await release('heads:a')
+  expect(checkUpstream).toHaveBeenCalledWith(expect.objectContaining({ workspaceThreadId: 'a' }))
 })
 
 it('looks at a tracked branch’s remote only once the thread’s own lookup answered, never from the folder remembered', async () => {

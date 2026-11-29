@@ -22,8 +22,6 @@ export interface ActiveProjectInput {
     workspaceGeneration?: number
     /** Why the thread's own worktree cannot be read now (not on disk, its drive not answering); `path` is then null. */
     unavailable?: string
-    /** The folder is the thread's last one known in this window; its own lookup has not answered yet. */
-    cached?: boolean
   }
 }
 
@@ -48,11 +46,6 @@ export interface ActiveProject {
    * `baseBranch` is the branch it starts from when the new-thread menu picked one; absent, the project folder's own.
    */
   plannedWorktree?: { baseBranch?: string }
-  /**
-   * The folder is the thread's last one known in this window (the thread location cache), shown until the thread's own
-   * lookup answers; nothing that could change the folder (the automatic upstream check) runs on it.
-   */
-  cached?: true
   /** Looks the folder up again (Retry). */
   retry?: () => void
 }
@@ -76,7 +69,6 @@ export function resolveActiveProject(input: ActiveProjectInput): ActiveProject {
   const workspaceThreadId = input.isNewChat ? null : input.resolved.workspaceThreadId ?? null
   const workspaceGeneration = workspaceThreadId ? input.resolved.workspaceGeneration : undefined
   const unavailable = input.isNewChat ? undefined : input.resolved.unavailable
-  const cached = !input.isNewChat && input.resolved.cached === true
   return {
     projectId,
     path: input.resolved.path,
@@ -85,8 +77,7 @@ export function resolveActiveProject(input: ActiveProjectInput): ActiveProject {
     ...(input.resolved.provisioning ? { provisioning: true } : {}),
     workspaceThreadId,
     ...(workspaceGeneration !== undefined ? { workspaceGeneration } : {}),
-    ...(unavailable ? { unavailable } : {}),
-    ...(cached ? { cached: true as const } : {})
+    ...(unavailable ? { unavailable } : {})
   }
 }
 

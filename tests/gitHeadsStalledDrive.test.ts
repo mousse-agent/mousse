@@ -2,8 +2,8 @@
  * A drive that stops answering never holds `git.heads` past its bound: a read running on it past `HEAD_ANSWER_MS`
  * (under the 3 s the side card's Retry promises) answers that the drive is not answering, at most two reads run on
  * the drive at once whatever the number of cards, and while a read there runs past its budget the drive's other reads
- * answer at once. A read's budget starts when it is admitted: waiting behind reads that answer in time never fails
- * a read or marks the drive.
+ * answer at once. A read's budget starts when it is admitted and its folder's volume answered: waiting behind reads
+ * that answer in time, or behind another check of the volume, never fails a read or marks the drive.
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { dispatchMethod, type HandlerContext } from '../src/mms/protocol/handlers'
@@ -11,18 +11,24 @@ import { folderHead, HEAD_ANSWER_MS, pendingHeadReads } from '../src/mms/workspa
 import type { GitHeadsResult } from '../src/shared/types'
 
 const hangs = () => new Promise<void>(() => undefined)
-const waits = vi.hoisted(() => ({ started: 0, answer: (_path: string): Promise<void> => new Promise(() => undefined) }))
+const waits = vi.hoisted(() => ({
+  started: 0,
+  /** How long the folder access check takes (it has its own bound in the service). */
+  access: (_path: string): Promise<void> => Promise.resolve(),
+  /** How long reading the folder's Git files takes: the read the drive's budget is about. */
+  answer: (_path: string): Promise<void> => new Promise(() => undefined)
+}))
 vi.mock('../src/mms/files/folderAccess', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/mms/files/folderAccess')>(),
-  waitForFolderAccess: ([path]: string[]) => {
-    waits.started++
-    return waits.answer(path)
-  }
+  waitForFolderAccess: ([path]: string[]) => waits.access(path)
 }))
-// Git's files are not read: the drive's answer time is all the test controls.
 vi.mock('../src/mms/git/gitHead', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/mms/git/gitHead')>(),
-  folderBranch: async () => ({ repo: true, branch: 'main' })
+  folderBranch: async (path: string) => {
+    waits.started++
+    await waits.answer(path)
+    return { repo: true, branch: 'main' }
+  }
 }))
 
 const onVolume = (name: string, drive: string) =>
@@ -31,6 +37,7 @@ const onVolume = (name: string, drive: string) =>
 beforeEach(() => {
   vi.useFakeTimers()
   waits.started = 0
+  waits.access = () => Promise.resolve()
   waits.answer = hangs
 })
 afterEach(() => vi.useRealTimers())
@@ -159,4 +166,18 @@ it('a read running past its budget marks its drive until it finishes, and fails 
   waits.answer = () => Promise.resolve()
   expect(await folderHead(folder)).toEqual({ repo: true, branch: 'main' })
   expect(waits.started).toBe(3)
+})
+
+it('a read that waits behind another check of its volume still answers: only its own read counts against the budget', async () => {
+  const folder = `${onVolume('checked', 'W')}/repo`
+  // The volume's access check is held 2.4 s behind an earlier check (on Windows, a slow `realpath`), then answers.
+  waits.access = () => new Promise((done) => { setTimeout(done, 2_400) })
+  waits.answer = () => Promise.resolve()
+  const answer = folderHead(folder)
+  await vi.advanceTimersByTimeAsync(2_400)
+  expect(await answer).toEqual({ repo: true, branch: 'main' })
+
+  // An access check that fails says why: the service's own answer that the volume is not answering.
+  waits.access = () => Promise.reject(new Error('The drive or folder at W: is not answering.'))
+  expect(await folderHead(folder)).toEqual({ error: 'The drive or folder at W: is not answering.' })
 })

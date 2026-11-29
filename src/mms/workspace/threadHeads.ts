@@ -63,8 +63,12 @@ export function pendingHeadReads(path: string): number {
  * the drive stalled until it finishes: then the reads waiting on that drive, and new ones, answer `stalled` at once
  * (the drive really hangs, so they would hang too). Waiting behind reads that answer in time never fails a read. A
  * fresh read (Retry) may still take a free slot on a stalled drive.
+ *
+ * `access` is a folder whose volume must answer first (`waitForFolderAccess`): that wait can queue behind another
+ * check of the same volume and has its own bound, so it runs after admission and before the budget starts. When it
+ * fails (the volume is not answering), the read answers `stalled` with its reason.
  */
-async function onDrive<T>(path: string, work: () => Promise<T>, stalled: (reason: string) => T, fresh = false): Promise<T> {
+async function onDrive<T>(path: string, work: () => Promise<T>, stalled: (reason: string) => T, fresh = false, access?: string): Promise<T> {
   const key = volumeKey(path)
   let drive = drives.get(key)
   if (!drive) drives.set(key, drive = { running: 0, late: 0, queue: new Set() })
@@ -85,6 +89,14 @@ async function onDrive<T>(path: string, work: () => Promise<T>, stalled: (reason
       d.queue.delete(next)
       next.start()
     } else d.running--
+  }
+  if (access) {
+    try {
+      await waitForFolderAccess([resolve(access)], { whenNotAnswering: 'fail' })
+    } catch (error) {
+      release()
+      return stalled(errorText(error))
+    }
   }
   let timer: ReturnType<typeof setTimeout> | undefined
   const overBudget = new Promise<'late'>((done) => { timer = setTimeout(() => done('late'), HEAD_ANSWER_MS) })
@@ -107,12 +119,11 @@ async function onDrive<T>(path: string, work: () => Promise<T>, stalled: (reason
 export async function folderHead(path: string): Promise<GitFolderHead> {
   return onDrive(path, async () => {
     try {
-      await waitForFolderAccess([resolve(path)], { whenNotAnswering: 'fail' })
       return await folderBranch(path)
     } catch (error) {
       return { error: errorText(error) }
     }
-  }, (reason) => ({ error: reason }))
+  }, (reason) => ({ error: reason }), false, path)
 }
 
 const missingFile = (error: NodeJS.ErrnoException): undefined => {
@@ -171,7 +182,6 @@ export async function threadHead(profileHome: string, locate: () => Promise<Thre
     const unavailable = (reason: string) => ({ ...recorded, unavailable: reason })
     const head = await onDrive<GitThreadHead>(record.worktreePath, async () => {
       try {
-        await waitForFolderAccess([resolve(record.worktreePath)], { whenNotAnswering: 'fail' })
         const info = await stat(record.worktreePath).catch(missingFile)
         if (!info) return missing
         if (!info.isDirectory()) return unavailable(WORKTREE_NOT_A_CHECKOUT)
@@ -184,7 +194,7 @@ export async function threadHead(profileHome: string, locate: () => Promise<Thre
       } catch (failure) {
         return unavailable(errorText(failure))
       }
-    }, unavailable, fresh)
+    }, unavailable, fresh, record.worktreePath)
     if (!('folder' in head) || !head.folder) return head
     return await onDrive<GitThreadHead>(known.directory, async () => {
       if (await retirement.rebuildUnfinishedAsync(record.threadId, record.worktreePath)) return missing
