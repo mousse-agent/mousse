@@ -463,11 +463,13 @@ export async function speakWithLocalStream(
 ): Promise<void> {
   const { voice, speed, pause } = options
   let gap = 0
+  let openedPool: typeof pool = null
   try {
     await playClipStream(options, async (queueClip, signal) => {
       for await (const sentence of sentences) {
         if (signal.aborted) break
-        await synthesizeWithLocalModel(modelId, sentence, {
+        const previousPool = pool
+        const synthesis = synthesizeWithLocalModel(modelId, sentence, {
           signal,
           voice,
           speed: speed(),
@@ -478,11 +480,13 @@ export async function speakWithLocalStream(
             return playing
           })
         })
+        if (pool !== previousPool) openedPool = pool
+        await synthesis
       }
     })
   } finally {
-    // A voice reply should leave no worker loaded while idle. Keep workers leased by another job.
-    if (activeSessions === 0 && pool?.model.id === modelId) disposeLocalEngine()
+    // Leave Read aloud's warm pool alone and keep workers leased by another job.
+    if (openedPool && pool === openedPool && activeSessions === 0) disposeLocalEngine()
   }
 }
 

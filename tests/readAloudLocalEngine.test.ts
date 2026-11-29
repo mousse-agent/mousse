@@ -314,6 +314,21 @@ it('voices the opening clause on its own and keeps the rest of the sentence conn
 })
 
 describe('local read aloud keeps the model loaded between reads', () => {
+  it('keeps the warm Read aloud slot when an empty streamed reply stops', async () => {
+    await finishRead(startRead(SHORT))
+    const { useReadAloudStore } = await import('../src/renderer/readAloud/readAloudStore')
+    const { startStreamingSpeaker } = await import('../src/renderer/voice/streamingSpeaker')
+    useReadAloudStore.getState().setSelection({ source: 'local', modelId: 'kokoro-82m', label: 'Kokoro' })
+    const speaker = startStreamingSpeaker('reply', 'thread')!
+    await flush()
+    speaker.abort()
+    await speaker.done
+    await finishRead(startRead(OTHER_SHORT))
+
+    expect(engines).toHaveLength(1)
+    expect(engines[0].speakRequests()).toHaveLength(2)
+  })
+
   it('reuses the loaded slot when the next message starts well after the previous one ended', async () => {
     await finishRead(startRead(SHORT))
     const [slot] = engines
