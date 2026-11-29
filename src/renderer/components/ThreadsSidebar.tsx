@@ -4,7 +4,7 @@ import { createPortal, flushSync } from 'react-dom'
 import { expiresAtAfter } from '../../shared/threadExpiry'
 import type { CSSProperties, KeyboardEvent } from 'react'
 
-import { Archive, ChevronRight, Folder, FolderOpen, Layers, ListTree, Lock, MessagesSquare, MessageSquarePlus, MoreHorizontal, Pin, Trash2 } from '../lib/icons'
+import { Archive, ChevronRight, Folder, FolderOpen, Layers, ListTree, Loader2, Lock, MessagesSquare, MessageSquarePlus, MoreHorizontal, Pause, Pin, Trash2 } from '../lib/icons'
 import '../styles/private-threads.css'
 import { useThreadsAwaitingApproval } from '../hooks/useThreadsAwaitingApproval'
 import { useThreadMessageMatches } from '../hooks/useThreadMessageMatches'
@@ -17,6 +17,8 @@ import { needsMeLabel, threadAttention, threadStatus, worstOf, type ThreadAttent
 import { needsMeThreads, useSupervisedWaits } from '../lib/needsMe'
 import { hasMoreBelow, revealDelta } from '../lib/sidebarScroll'
 import { SIDEBAR_REVEAL_TIMEOUT_MS, useSidebarRevealStore } from '../lib/sidebarReveal'
+import { useSidebarOpenStore } from '../lib/sidebarOpen'
+import { useSidebarShowMoreStore } from '../lib/sidebarShowMore'
 import { setReferenceDragData } from '../../shared/chatReferences'
 import { useAppStore } from '../stores/appStore'
 import { workspaceModeFor, type SidebarTab } from '../stores/sidebarTabAgreement'
@@ -48,16 +50,17 @@ import {
   type ProjectOpener,
 
   type ThreadsContextMenuTarget,
-  ThreadsTabMenu
+  ThreadsTabMenu,
+  UnsentChatMenu
 } from './ThreadsContextMenu'
 import { defaultEditor, loadLastEditorId, openLabel, splitEditors } from './sideCard/openInEditor'
 import { loadEditors, useEditorsStore } from '../stores/editorsStore'
 
 import { StartFromPullRequestDialog } from './StartFromPullRequestDialog'
-import { ThreadComputerBadge } from './ComputerBadge'
-import { ThreadBranchLine, ThreadHoverCard, ThreadModelIcon } from './ThreadRowDetails'
-import { UNKNOWN_COMPUTER_NAME, useComputers } from '../lib/computers'
-import { groupComputers, groupProjects } from '../lib/projectGroups'
+import { AlsoOnBadge, ThreadComputerBadge } from './ComputerBadge'
+import { ThreadBranchLine, ThreadHoverCard, ThreadModelIcon, type ThreadLineShows } from './ThreadRowDetails'
+import { UNKNOWN_COMPUTER_NAME, offlineLabel, threadComputerState, useComputers } from '../lib/computers'
+import { groupComputers, groupOnSeveralComputers, groupProjects } from '../lib/projectGroups'
 import { projectHueColor, projectHues } from '../lib/projectHues'
 import { ProjectIcon } from './ProjectIcon'
 import { projectIconMenuActions } from '../lib/projectIconActions'
@@ -70,6 +73,7 @@ import { ThreadSpeechIndicator, ThreadSpeechMark, useSpeakingThreadId } from '..
 import { ProjectRunsDot } from './automations/inbox/ProjectRunsDot'
 import { countRender } from '../chat/components/agent-elements/render-counts'
 import { plainThreads, sameListedActivity, ThreadCardStatus, ThreadExpiryIcon, ThreadRowStatusIcon } from './ThreadRowStatus'
+import { ThreadOpeningMark } from './ThreadOpening'
 import '../styles/threads-sidebar.css'
 import '../styles/sidebar-view-motion.css'
 
@@ -149,6 +153,11 @@ function ThreadTitle({ name, fullTitle, provisional, onDoubleClick }: { name: st
 function UnsentChatTitle({ threadId }: { threadId: string }) {
   const title = useAppStore((s) => unsentChatTitle(s.composerDrafts[threadId]))
   return <ThreadTitle name={title} />
+}
+
+/** The same title as a card's text. */
+function UnsentChatText({ threadId }: { threadId: string }) {
+  return <>{useAppStore((s) => unsentChatTitle(s.composerDrafts[threadId]))}</>
 }
 
 interface SidebarRenameInputProps {
@@ -286,9 +295,11 @@ export function ThreadCardBody({
   pullRequests,
   statusWithAge = false,
   linkStatus,
-  terseStatus = false
+  terseStatus = false,
+  lineShows = 'branch',
+  unsent = false
 }: {
-  thread: Pick<Thread, 'name' | 'projectId' | 'updatedAt' | 'pinnedAt' | 'node' | 'offline' | 'notShared' | 'localOnly' | 'expiresAt' | 'expiryStopsRun' | 'setupFailure' | 'worktreeEnabled' | 'modelOverride'>
+  thread: Pick<Thread, 'name' | 'projectId' | 'updatedAt' | 'pinnedAt' | 'node' | 'offline' | 'notShared' | 'localOnly' | 'expiresAt' | 'expiryStopsRun' | 'setupFailure' | 'archiveKept' | 'worktreeEnabled' | 'modelOverride'>
   projectName?: string
   /** The thread's project, for its own icon in the mark. */
   project?: Project
@@ -322,6 +333,10 @@ export function ThreadCardBody({
    * card keeps the words, since the pointer passes through it and could never show the title.
    */
   terseStatus?: boolean
+  /** What its lower line names: the branch (the default), the computer, or both on two lines. */
+  lineShows?: ThreadLineShows
+  /** A new chat not sent yet: titled by its draft, with the draft's mark in place of a status. */
+  unsent?: boolean
 }) {
   return (
     <>
@@ -336,7 +351,14 @@ export function ThreadCardBody({
           )}
           <span className="threads-sidebar-card-project">{projectName ?? 'No project'}</span>
           {thread.pinnedAt && <Pin size={11} strokeWidth={2} className="threads-sidebar-card-pin" aria-label="Pinned" />}
-          <ThreadCardStatus threadId={threadId} activity={activity} live={liveActivity} awaitsApproval={awaitsApproval} updatedAt={thread.updatedAt} withAge={statusWithAge} setupFailed={thread.setupFailure?.reason} linkStatus={linkStatus} terse={terseStatus} />
+          {/* A thread slow to open shows its ring where the status sits, as a row does in its gutter. */}
+          <ThreadOpeningMark threadId={threadId}>
+            {unsent ? (
+              <ThreadRowStatusIcon threadId={threadId} live={false} awaitsApproval={false} draft />
+            ) : (
+              <ThreadCardStatus threadId={threadId} activity={activity} live={liveActivity} awaitsApproval={awaitsApproval} updatedAt={thread.updatedAt} withAge={statusWithAge} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} linkStatus={linkStatus} terse={terseStatus} />
+            )}
+          </ThreadOpeningMark>
           <ThreadModelIcon thread={thread} />
         </span>
         {isRenaming ? (
@@ -344,14 +366,14 @@ export function ThreadCardBody({
         ) : isGeneratingTitle ? (
           <span className="threads-sidebar-skeleton" aria-label="Generating title" />
         ) : (
-          <span className="threads-sidebar-card-title" onDoubleClick={onStartRename} onMouseEnter={tooltipIfTruncated(fullTitle)}>
+          <span className="threads-sidebar-card-title" onDoubleClick={onStartRename} onMouseEnter={unsent ? undefined : tooltipIfTruncated(fullTitle)}>
             {thread.localOnly && <Lock size={11} strokeWidth={2} className="thread-private-icon" aria-label="Private" />}
             {thread.expiresAt && <ThreadExpiryIcon expiresAt={thread.expiresAt} size={11} />}
-            {thread.name}
+            {unsent ? <UnsentChatText threadId={threadId} /> : thread.name}
           </span>
         )}
         {preview && !isRenaming && !isGeneratingTitle && <ThreadReplyPreview text={preview} className="threads-sidebar-card-preview" />}
-        <ThreadBranchLine thread={thread} threadId={threadId} pullRequests={pullRequests} model={false} hideEmpty className="threads-sidebar-card-sub" />
+        <ThreadBranchLine thread={thread} threadId={threadId} pullRequests={pullRequests} model={false} hideEmpty shows={lineShows} className="threads-sidebar-card-sub" />
       </span>
     </>
   )
@@ -404,14 +426,19 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   }, [pendingRows, listedInStore, storeActivity])
   const approvalThreads = useThreadsAwaitingApproval()
 
-  const [expandedProjects, setExpandedProjects] = useState<Set<string>>(new Set())
+  // Open projects and Archived, like Show more below, survive the sidebar closing and the hover peek.
+  const expandedProjects = useSidebarOpenStore((s) => s.groups)
+  const setExpandedProjects = useSidebarOpenStore((s) => s.setGroups)
   // The project the user last opened or closed. Only that group animates; one revealed for the thread
   // being opened (or a project just added) appears at once.
   const toggledProjectRef = useRef<string | null>(null)
 
-  const [expandedProjectThreadLists, setExpandedProjectThreadLists] = useState<Set<string>>(new Set())
+  // Show more survives the sidebar closing and the hover peek (a separate mount).
+  const expandedProjectThreadLists = useSidebarShowMoreStore((s) => s.groups)
+  const setExpandedProjectThreadLists = useSidebarShowMoreStore((s) => s.setGroups)
 
-  const [archivedExpanded, setArchivedExpanded] = useState(false)
+  const archivedExpanded = useSidebarOpenStore((s) => s.archived)
+  const setArchivedExpanded = useSidebarOpenStore((s) => s.setArchived)
   // The archived threads waiting on a delete confirmation, and how that delete is going.
   const [deleteRequest, setDeleteRequest] = useState<DeleteRequest | null>(null)
   const [deleteState, setDeleteState] = useState<{ busy: boolean; error?: string }>({ busy: false })
@@ -537,18 +564,18 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const filterShow = useThreadFilterStore((s) => s.show)
   const filterProjectId = useThreadFilterStore((s) => s.projectId)
   const filterBotId = useThreadFilterStore((s) => s.botId)
-  const filterComputerId = useThreadFilterStore((s) => s.computerId)
+  const filterComputerIds = useThreadFilterStore((s) => s.computerIds)
   const hiddenProjectIds = useThreadFilterStore((s) => s.hiddenProjects)
   const filter = useMemo<ThreadFilter>(
-    () => ({ query: filterQuery, show: filterShow, projectId: filterProjectId, botId: filterBotId, computerId: filterComputerId, archived: filterArchived }),
-    [filterQuery, filterShow, filterProjectId, filterBotId, filterComputerId, filterArchived]
+    () => ({ query: filterQuery, show: filterShow, projectId: filterProjectId, botId: filterBotId, computerIds: filterComputerIds, archived: filterArchived }),
+    [filterQuery, filterShow, filterProjectId, filterBotId, filterComputerIds, filterArchived]
   )
   const filtering = filterNarrows(filter)
   const bots = useBotsStore((s) => s.bots)
   const hasRemoteProjects = projects.some((project) => project.node)
   const hasRemoteThreads = threads.some((thread) => thread.node)
   const { byNode: computers, devices } = useComputers(
-    hasRemoteProjects || hasRemoteThreads || (filterComputerId !== null && filterComputerId !== LOCAL_COMPUTER_ID)
+    hasRemoteProjects || hasRemoteThreads || filterComputerIds.some((id) => id !== LOCAL_COMPUTER_ID)
   )
   const hasOtherComputers = hasRemoteProjects || hasRemoteThreads || Object.keys(computers).length > 0
   // What is typed also finds the threads whose messages hold it.
@@ -592,8 +619,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     () => sortSidebarThreads(unarchivedListThreads.filter((thread) => !thread.archivedAt && isThreadStarted(thread) && !agentThreadIds.has(thread.id))),
     [unarchivedListThreads, agentThreadIds]
   )
-  // Threads whose composer holds unsent text. A new chat not sent yet is listed in its project once it has some
-  // (Projects tab only; the Threads tab lists conversations).
+  // Threads whose composer holds unsent text. A new chat not sent yet is listed once it has some, in both tabs: in its
+  // project, and in the Threads tab where a chat sent from it would land.
   const draftedKey = useAppStore((s) => draftedThreadsKey(s.composerDrafts))
   const draftedIds = useMemo(() => draftedThreadIds(draftedKey), [draftedKey])
   const unsentChats = useMemo(
@@ -601,9 +628,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     [unarchivedListThreads, agentThreadIds, draftedIds]
   )
   const projectListThreads = useMemo(() => withUnsentChats(availableThreads, unsentChats), [availableThreads, unsentChats])
-  // The listed threads the owner's bots started, which the Threads tab's menu and a project's menu hide. Only this
-  // computer's: a thread is hidden by the computer that runs it.
-  const shownBotThreads = useMemo(() => availableThreads.filter((thread) => thread.startedByBot && !thread.node && !thread.hidden), [availableThreads])
+  // The listed threads the owner's bots started, which the Threads tab's menu and a project's menu hide. A thread of
+  // another computer is hidden by that computer (`threads.setHidden` routes there).
+  const shownBotThreads = useMemo(() => availableThreads.filter((thread) => thread.startedByBot && !thread.hidden), [availableThreads])
   const archivedThreads = useMemo(
     () => sortArchivedThreads(archivedListThreads.filter((thread) => Boolean(thread.archivedAt) && isThreadStarted(thread) && !agentThreadIds.has(thread.id))),
     [archivedListThreads, agentThreadIds]
@@ -624,12 +651,13 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // While the filter narrows the list, the threads it keeps list in it, Needs me or not.
   const showNeedsMe = needsMe.length > 0 && availableThreads.length > 1 && !filtering
   // The Threads tab lists a thread in one place: while "Needs me" shows it, the list below leaves it out.
-  // Dragging still arranges `feedThreads`, so the thread comes back where it was.
+  // Dragging still arranges `feedThreads`, so the thread comes back where it was. Unsent new chats list after the
+  // pinned threads, where a new thread lands once sent; they are not part of the dragged order.
   const feedRows = useMemo(() => {
-    if (!showNeedsMe) return feedThreads
-    const waiting = new Set(needsMe.map((thread) => thread.id))
-    return feedThreads.filter((thread) => !waiting.has(thread.id))
-  }, [feedThreads, needsMe, showNeedsMe])
+    const waiting = new Set(showNeedsMe ? needsMe.map((thread) => thread.id) : [])
+    const listed = waiting.size ? feedThreads.filter((thread) => !waiting.has(thread.id)) : feedThreads
+    return filterArchived ? listed : withUnsentChats(listed, unsentChats)
+  }, [feedThreads, needsMe, showNeedsMe, filterArchived, unsentChats])
 
   const threadProjectColors = useThreadProjectColors()
   const hueByGroup = useMemo(
@@ -657,8 +685,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     for (const thread of listedThreads) if (thread.node && !agentThreadIds.has(thread.id)) nodes.add(thread.node)
     for (const project of projects) if (project.node) nodes.add(project.node)
     for (const node of Object.keys(computers)) nodes.add(node)
-    if (filterComputerId && filterComputerId !== LOCAL_COMPUTER_ID) nodes.add(filterComputerId)
-    if (nodes.size === 0 && filterComputerId === null) return []
+    for (const id of filterComputerIds) if (id !== LOCAL_COMPUTER_ID) nodes.add(id)
+    if (nodes.size === 0 && filterComputerIds.length === 0) return []
     const lastUsed = lastUsedBy(threads, (thread) => thread.node ?? LOCAL_COMPUTER_ID)
     return [
       { id: LOCAL_COMPUTER_ID, name: 'This computer', local: true, lastUsed: lastUsed.get(LOCAL_COMPUTER_ID) },
@@ -668,7 +696,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
         lastUsed: lastUsed.get(node)
       }))
     ]
-  }, [listedThreads, agentThreadIds, projects, computers, filterComputerId, threads])
+  }, [listedThreads, agentThreadIds, projects, computers, filterComputerIds, threads])
   const nameOfComputer = (node: string): string => computers[node]?.name ?? UNKNOWN_COMPUTER_NAME
   const localArchivedCount = archivedThreads.filter((thread) => !thread.node).length
   // With projects of several computers, a project's tooltip names this one too.
@@ -823,7 +851,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const projectThreadsOf = (groupId: string) => treeThreads.filter((thread) => listGroupOf(thread.projectId) === groupId)
   // The filter leaves out the projects unticked in its menu and, while it narrows to some threads, the projects with none
   // of them; those it keeps show open.
-  const treeNarrowed = filter.show === 'bots' || filter.botId !== null || filter.projectId !== null || filter.computerId !== null || filter.archived || queryWords(filter.query).length > 0
+  const treeNarrowed = filter.show === 'bots' || filter.botId !== null || filter.projectId !== null || filter.computerIds.length > 0 || filter.archived || queryWords(filter.query).length > 0
   const hiddenProjectSet = new Set(hiddenProjectIds)
   const shownGroups = projectGroups.filter((group) => !hiddenProjectSet.has(group.id) &&
     (filter.projectId === null || group.id === filter.projectId) &&
@@ -1023,6 +1051,25 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     setTabMenu(null)
     if (returnTo?.isConnected) returnTo.focus({ preventScroll: true })
   }
+  // An unsent new chat's menu: Discard draft. From the keyboard (the menu key) it opens below the row.
+  const [draftMenu, setDraftMenu] = useState<{ x: number; y: number; threadId: string; returnFocus: HTMLElement } | null>(null)
+  const openDraftMenu = (threadId: string, anchor: HTMLElement, at?: { x: number; y: number }) => {
+    const rect = anchor.getBoundingClientRect()
+    setDraftMenu({ x: at?.x ?? rect.left, y: at?.y ?? rect.bottom + 4, threadId, returnFocus: anchor })
+  }
+  const closeDraftMenu = () => {
+    const returnTo = draftMenu?.returnFocus
+    setDraftMenu(null)
+    if (returnTo?.isConnected) returnTo.focus({ preventScroll: true })
+  }
+  // The chat stays an empty thread, which the next New thread reuses; its row goes with its text.
+  const handleDiscardDraft = () => {
+    if (!draftMenu) return
+    const store = useAppStore.getState()
+    store.clearComposerDraft(draftMenu.threadId)
+    store.clearComposerReferences(draftMenu.threadId)
+    setDraftMenu(null)
+  }
   const handleHideAllBotThreads = () => {
     const ids = shownBotThreads.map((thread) => thread.id)
     closeTabMenu()
@@ -1108,15 +1155,17 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     void setPinned(target.type, target.id, !target.pinned)
   }
 
-  const handleSetExpiry = async (ms: number | null) => {
+  // A refusal is shown like Pin's: on a thread of another computer it is common (offline, an older Mousse there, a
+  // device that may only view). Retry counts the time from when it runs.
+  const handleSetExpiry = (ms: number | null) => {
     if (!contextMenu || contextMenu.target.type !== 'thread') return
     const { target } = contextMenu
     closeContextMenu()
-    try {
-      await window.mousse.threads.setExpiry(target.id, ms === null ? null : expiresAtAfter(ms), target.expiryStopsRun === true)
-    } catch (error) {
-      console.error('Setting when the thread is deleted failed', error)
-    }
+    void runWithToast(
+      'change when the thread is archived',
+      () => window.mousse.threads.setExpiry(target.id, ms === null ? null : expiresAtAfter(ms), target.expiryStopsRun === true),
+      { retry: true }
+    )
   }
 
   const handleArchive = () => {
@@ -1252,14 +1301,17 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     plainThreadIds.has(threadId) && !supervisedWaits.has(threadId) && rolledUpActivity[threadId] === undefined && threadActivity[threadId] === storeActivity[threadId]
   /** A tree row's time (5m, until 3:40 PM), with a word only for what needs the person; its icon is in the gap. */
   const renderThreadStatus = (thread: Thread) => (
-    <ThreadCardStatus threadId={thread.id} activity={shownActivityOf(thread.id)} live={liveActivityOf(thread.id)} awaitsApproval={approvalThreads.has(thread.id)} updatedAt={thread.updatedAt} setupFailed={thread.setupFailure?.reason} terse icon={false} />
+    <ThreadCardStatus threadId={thread.id} activity={shownActivityOf(thread.id)} live={liveActivityOf(thread.id)} awaitsApproval={approvalThreads.has(thread.id)} updatedAt={thread.updatedAt} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} terse icon={false} />
   )
-  /** A tree row's status has words (Approval, Input, until 3:40 PM, Didn't start), so its row keeps a second line for them. */
+  /**
+   * A tree row's status has words (Approval, Input, until 3:40 PM, Didn't start, Not archived · npm test running), so its
+   * row keeps a second line for them.
+   */
   const wordyStatus = (thread: Thread) =>
-    !!thread.setupFailure || ['approval', 'question', 'paused'].includes(threadStatus(shownActivityOf(thread.id), approvalThreads.has(thread.id)))
+    !!thread.setupFailure || !!thread.archiveKept || ['approval', 'question', 'paused'].includes(threadStatus(shownActivityOf(thread.id), approvalThreads.has(thread.id)))
   /** What goes in the gap before a tree row's title: that it is read aloud, else its status, else its unsent draft. */
   const renderThreadMark = (thread: Thread, draft: boolean) => (speakingThreadId === thread.id ? <ThreadSpeechMark /> : (
-    <ThreadRowStatusIcon threadId={thread.id} activity={shownActivityOf(thread.id)} live={liveActivityOf(thread.id)} awaitsApproval={approvalThreads.has(thread.id)} setupFailed={thread.setupFailure?.reason} draft={draft} />
+    <ThreadRowStatusIcon threadId={thread.id} activity={shownActivityOf(thread.id)} live={liveActivityOf(thread.id)} awaitsApproval={approvalThreads.has(thread.id)} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} draft={draft} />
   ))
 
   useEffect(() => {
@@ -1363,6 +1415,11 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     const hasDraft = draftedIds.has(thread.id)
     const groupId = groupIdOf(thread.projectId)
     const group = groupId ? groupById.get(groupId) : undefined
+    // A tree row names the computer in its branch's place when its project is on several computers (the branch is in
+    // its hover card); a card names both, the computer on a line of its own, once there are other computers.
+    const lineShows: ThreadLineShows = layout === 'card'
+      ? (hasOtherComputers ? 'both' : 'branch')
+      : group && groupOnSeveralComputers(group) ? 'device' : 'branch'
     // Only the Threads tab's cards carry the project's tint, unless Appearance turns it off; a thread without a
     // project has none.
     const hue = layout === 'card' && threadProjectColors !== 'off' && group ? hueByGroup.get(group.id) : undefined
@@ -1370,7 +1427,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       type: 'thread', id: thread.id, name: thread.name, pinned: Boolean(thread.pinnedAt), archived: isArchived,
       ...(thread.node ? { node: thread.node, computerName: nameOfComputer(thread.node) } : {}),
       ...(thread.expiresAt ? { expiresAt: thread.expiresAt, ...(thread.expiryStopsRun ? { expiryStopsRun: true } : {}) } : {}),
-      canExpire: !thread.node && !thread.lineage
+      canExpire: !thread.lineage
     }
     const menuKey = `thread:${thread.id}${inNeedsMe ? ':needs-me' : ''}`
     // The tooltip of a title that does not fit. The project is the row's parent or on the card; a row names its
@@ -1476,6 +1533,11 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
         }}
 
         onKeyDown={(event) => {
+          if (unsentChat && !unmade && isMenuKey(event)) {
+            event.preventDefault()
+            openDraftMenu(thread.id, event.currentTarget)
+            return
+          }
           if (isRenaming || actionless) return
           if (event.key === 'F2') {
             event.preventDefault()
@@ -1490,7 +1552,14 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
           }
         }}
 
-        onContextMenu={(event) => (actionless ? event.preventDefault() : openContextMenu(event, menuTarget, inNeedsMe))}
+        onContextMenu={(event) => {
+          if (unsentChat && !unmade) {
+            event.preventDefault()
+            event.stopPropagation()
+            openDraftMenu(thread.id, event.currentTarget, { x: event.clientX, y: event.clientY })
+          } else if (actionless) event.preventDefault()
+          else openContextMenu(event, menuTarget, inNeedsMe)
+        }}
 
       >
 
@@ -1513,13 +1582,15 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
             onCancelRename={endRename}
             onStartRename={renameFromTitle}
             pullRequests={pullRequests}
+            lineShows={lineShows}
+            unsent={unsentChat}
           />
         ) : (
           <>
         {/* The status (or draft) in the gap before the title. Two lines: the title across the row, then the computer,
             the branch, the pull requests, the time and the model; a thread with none of the first three has one line,
             with its time and model after the title (ThreadBranchLine's data-single). */}
-        <span className="threads-sidebar-thread-gutter">{renderThreadMark(thread, hasDraft)}</span>
+        <span className="threads-sidebar-thread-gutter"><ThreadOpeningMark threadId={thread.id}>{renderThreadMark(thread, hasDraft)}</ThreadOpeningMark></span>
         <span className="threads-sidebar-thread-text">
           <span className="threads-sidebar-thread-line">
             {thread.pinnedAt && <Pin size={12} strokeWidth={2} className="threads-sidebar-pin-icon" aria-hidden="true" />}
@@ -1548,6 +1619,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
             pullRequests={pullRequests}
             end={statusNode}
             wordy={!!statusNode && wordyStatus(thread)}
+            shows={lineShows}
             className="threads-sidebar-thread-sub"
           />
         </span>
@@ -1640,8 +1712,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
   /**
    * A group row carries its threads' state: how many finished that nobody has looked at yet, as a muted count after
-   * the name (the row then stays bright, threads-sidebar.css); and the worst state above that as a dot, with how many
-   * need the person while it is closed.
+   * the name (the row then stays bright, threads-sidebar.css); and, while it is closed, the worst state above that in
+   * the chevron's slot: a spinner while threads work, how many need the person, or a pause mark. Hover and focus give
+   * the slot back to the chevron; an open group shows its threads' own marks instead.
    */
   const renderGroupStatus = (groupThreads: Thread[], expanded: boolean) => {
     const levels = groupThreads.map((thread) => attentionOf(thread.id))
@@ -1652,20 +1725,21 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     const title = attention === 'quiet' ? '' : attention === 'needs-me' ? needsMeLabel(needsMeCount) : PROJECT_ATTENTION_TITLE[attention]
     return (
       <>
+        {/* Right after the name (the name's :has(+ …) rule); the mark is placed in the chevron's slot, so its order is free. */}
         {finishedCount > 0 && (
           <span className="threads-sidebar-project-finished" role="img" aria-label={finishedLabel} title={finishedLabel}>{finishedCount}</span>
         )}
-        {attention !== 'quiet' && (
+        {!expanded && attention !== 'quiet' && (
           <span
-            className={`threads-sidebar-project-status threads-sidebar-project-status--${attention}`}
+            className={`threads-sidebar-project-mark threads-sidebar-project-status--${attention}`}
             role="img"
             aria-label={title}
-            title={title}
           >
-            <span className="threads-sidebar-status-dot" aria-hidden="true" />
-            {!expanded && needsMeCount > 0 && (
-              <span className="threads-sidebar-project-count" aria-hidden="true">{needsMeCount}</span>
-            )}
+            {attention === 'working' ? (
+              <Loader2 size={12} strokeWidth={2.2} className={sidebarAnimations ? 'icon-spin' : undefined} aria-hidden="true" />
+            ) : attention === 'paused' ? (
+              <Pause size={11} strokeWidth={2.2} aria-hidden="true" />
+            ) : needsMeCount}
           </span>
         )}
       </>
@@ -1761,12 +1835,12 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   }
 
   // Not while a menu is open or a row is renamed; gone with its thread.
-  const hoverCardShown = hoverCardId && !contextMenu && !tabMenu && !renaming ? threads.find((thread) => thread.id === hoverCardId) : undefined
+  const hoverCardShown = hoverCardId && !contextMenu && !tabMenu && !draftMenu && !renaming ? threads.find((thread) => thread.id === hoverCardId) : undefined
 
   return (
 
     // While a menu is open, the rows under the pointer do not light their actions (see threads-sidebar.css).
-    <aside ref={asideRef} data-mousse="sidebar" inert={warmOnly || undefined} className={`threads-sidebar${contextMenu || tabMenu ? ' menu-open' : ''}${className ? ` ${className}` : ''}`} style={{ width: threadsSidebarWidth }}>
+    <aside ref={asideRef} data-mousse="sidebar" inert={warmOnly || undefined} className={`threads-sidebar${contextMenu || tabMenu || draftMenu ? ' menu-open' : ''}${className ? ` ${className}` : ''}`} style={{ width: threadsSidebarWidth }}>
 
       <div className="threads-sidebar-tabs-row">
         <PillTabs
@@ -1987,18 +2061,6 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
                       {renderGroupStatus(projectThreads, expanded)}
 
-                      <ThreadComputerBadge thread={project} withName of="project" className="threads-sidebar-project-computer" />
-
-                      {/* A project this computer has too: the other computers that hold it are marked by icon. */}
-                      {alsoOn.map((node) => (
-                        <ThreadComputerBadge
-                          key={node}
-                          thread={group.members.find((member) => member.node === node) ?? { node }}
-                          of="also"
-                          className="threads-sidebar-project-also"
-                        />
-                      ))}
-
                     </button>
 
                     {/* Its automations' runs that need the person, on this computer's projects in the group. */}
@@ -2017,6 +2079,24 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
                     >
                       <MoreHorizontal size={14} strokeWidth={2} aria-hidden="true" />
                     </button>
+
+                    {/* The computers that hold it, after the "…" so that showing it on hover moves neither these nor
+                        New thread. A click here opens and closes the project, as on the rest of the row. */}
+                    <span className="threads-sidebar-project-computers" onClick={() => { if (!isRenaming) toggleProject(project.id) }} onContextMenu={(event) => openContextMenu(event, menuTarget)}>
+                      <ThreadComputerBadge thread={project} withName of="project" className="threads-sidebar-project-computer" />
+                      {/* A project this computer has too: one icon for the other computers that hold it, listed on hover. */}
+                      <AlsoOnBadge
+                        className="threads-sidebar-project-also"
+                        computers={alsoOn.map((node) => {
+                          const computer = computers[node]
+                          return {
+                            name: computer?.name ?? UNKNOWN_COMPUTER_NAME,
+                            state: threadComputerState(group.members.find((member) => member.node === node) ?? {}, computer),
+                            offline: offlineLabel(computer, Date.now())
+                          }
+                        })}
+                      />
+                    </span>
 
                     <button
                       type="button"
@@ -2077,7 +2157,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
             event.preventDefault()
             const rows = event.currentTarget.querySelectorAll('.threads-sidebar-thread-container')
             const bottom = rows[rows.length - 1]?.getBoundingClientRect().bottom
-            const last = [...feedRows].reverse().find((thread) => !unmadeRows.has(thread.id))
+            const last = [...feedRows].reverse().find((thread) => !unmadeRows.has(thread.id) && isThreadStarted(thread))
             if (last && bottom !== undefined && event.clientY > bottom && (rowDrop?.type !== 'thread' || rowDrop.id !== last.id || !rowDrop.after)) {
               setRowDrop({ type: 'thread', id: last.id, after: true })
             }
@@ -2089,7 +2169,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
           }}
         >
           {/* Cards render only while the tab shows (or is coming in), so a change to the list does not redraw a hidden copy of it. */}
-          {contentView !== 'threads' && sidebarView !== 'threads' ? null : feedThreads.length === 0 ? (
+          {contentView !== 'threads' && sidebarView !== 'threads' ? null : feedThreads.length === 0 && feedRows.length === 0 ? (
             <div className="threads-sidebar-empty">{filtering ? 'No matching threads' : 'No threads'}</div>
           ) : (
             <>
@@ -2210,6 +2290,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       )}
 
       {tabMenu && <ThreadsTabMenu x={tabMenu.x} y={tabMenu.y} onClose={closeTabMenu} onHideAllBotThreads={handleHideAllBotThreads} />}
+      {draftMenu && <UnsentChatMenu x={draftMenu.x} y={draftMenu.y} onClose={closeDraftMenu} onDiscard={handleDiscardDraft} />}
 
       {/* In the document's body: the sidebar is a size container, which pins a fixed overlay inside it, under the main view. */}
       {removingProject && createPortal(<Modal

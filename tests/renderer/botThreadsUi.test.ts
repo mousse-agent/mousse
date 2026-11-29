@@ -107,7 +107,7 @@ describe('a bot\'s threads, as the owner sees them', () => {
     expect(host.textContent).toBe('Started by Keeper')
   })
 
-  it('above a thread the bot keeps out of the sidebar: "Hidden" and Show in sidebar, which brings it back; also once the bot is deleted, never for another computer\'s', async () => {
+  it('above a thread the bot keeps out of the sidebar: "Hidden" and Show in sidebar, which brings it back; also once the bot is deleted, and on another computer\'s thread, which that computer shows', async () => {
     const started = { id: 'started', name: 'Quick check', createdAt: NOW, updatedAt: NOW, createdByThreadId: 'bot-chat', startedByBot: { botId: 'b1', name: 'Alpha' }, hidden: true } as Thread
     const { hidden: _hidden, ...shown } = started
     const request = vi.fn(async () => ({ thread: shown }))
@@ -127,9 +127,11 @@ describe('a bot\'s threads, as the owner sees them', () => {
       useAppStore.setState({ threads: [started] })
     })
     expect(host.textContent).toBe('Started by Alpha (deleted) · HiddenShow in sidebar')
-    // Another computer's hidden thread: that computer's bot chat brings it back, not this line.
+    // Another computer's hidden thread: Show in sidebar here too, asked of that computer (`threads.setHidden` routes there).
     act(() => useAppStore.setState({ threads: [{ ...started, id: 'nod_desk:started', node: 'nod_desk' }], activeThreadId: 'nod_desk:started' }))
-    expect(host.textContent).toBe('Started by Alpha')
+    expect(host.textContent).toBe('Started by Alpha · HiddenShow in sidebar')
+    await act(async () => { [...host.querySelectorAll('button')].find((button) => button.textContent === 'Show in sidebar')!.click() })
+    expect(request).toHaveBeenLastCalledWith('threads.setHidden', { threadId: 'nod_desk:started', hidden: false })
   })
 
   it('a hidden start, a hide and a show are steps with the thread\'s title, each with Open, at once', () => {

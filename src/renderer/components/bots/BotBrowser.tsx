@@ -5,6 +5,7 @@ import { BOT_BROWSER_PREVIEW_WATCH, type BotBrowserView } from '../../../shared/
 import { botBrowserKit, useBotBrowserStore, useBotBrowserStream, useBotBrowserWatch, type BotBrowserStream } from '../../stores/botBrowserStore'
 import { WatchedBrowserFrame } from '../browser/WatchedBrowserFrame'
 import { WatchedBrowserPane, sinceText, useNow, watchedBrowserStatus, type WatchedBrowserFullScreen, type WatchedBrowserStatus } from '../browser/WatchedBrowserPane'
+import { botSetupBlock } from './botSetup'
 import './botBrowser.css'
 
 export { filesAskText } from '../browser/WatchedBrowserPane'
@@ -36,7 +37,9 @@ function hostOf(url: string | undefined): string {
  * while on screen. While the split view is open it shows the same tab larger: the preview is then one
  * line, with no picture, and asks for none.
  */
-export function BotBrowserPreview({ bot, view }: { bot: BotSummary; view: BotBrowserView }) {
+export function BotBrowserPreview({ bot, view: given }: { bot: BotSummary; view: BotBrowserView }) {
+  // Its picture and cursor as they are now: the chat that passes `view` keeps it still between pictures.
+  const view = useBotBrowserStore((state) => state.views[bot.id]) ?? given
   const host = hostOf(view.tab?.url)
   const figure = useRef<HTMLElement>(null)
   const paneOpen = useBotBrowserStore((state) => state.pane === bot.id)
@@ -64,22 +67,23 @@ export function BotBrowserPreview({ bot, view }: { bot: BotSummary; view: BotBro
 
 /**
  * The bot's browser in its side panel (the general `WatchedBrowserPane`), or full screen over the centre pane. The
- * owner watches; the switch beside the address takes it over for this window (the bot's actions wait), and everything
- * they do then reaches the page in order, each input answered; pressed again, it gives it back. A closed browser can be
- * opened again here, under the owner's control.
+ * owner watches; using the page takes it for this window (the bot's actions wait), and everything they do then reaches
+ * the page in order, each input answered. It goes back when they message the bot, close the view, or press Give back.
+ * A closed browser can be opened again here, under the owner's control.
  */
 export function BotBrowserPane({ bot, view, fullScreen }: { bot: BotSummary; view: BotBrowserView; fullScreen?: WatchedBrowserFullScreen }) {
   const busy = useBotBrowserStore((state) => state.busy)
   const open = (url: string | undefined) => void useBotBrowserStore.getState().open(bot.id, url)
-  return <WatchedBrowserPane kit={botBrowserKit} browserKey={bot.id} label={`${bot.name}'s browser`} user={bot.name} view={view} open={open}
+  // A bot of another computer is watched at Use; taking it over and opening it need Full there, while it is reached.
+  const blocked = botSetupBlock(bot)
+  // One view per browser: another bot's never inherits this one's pending input or menu.
+  return <WatchedBrowserPane key={bot.id} kit={botBrowserKit} browserKey={bot.id} label={`${bot.name}'s browser`} user={bot.name} view={view} open={open}
     {...(fullScreen ? { fullScreen } : {})}
+    {...(blocked ? { blocked } : {})}
+    {...(bot.lives ? { remote: true } : {})}
     closed={(typed) => <>
       <p>{view.stopped ? 'The browser stopped.' : `${bot.name}'s browser is closed.`}</p>
-      <button type="button" disabled={busy} onClick={() => open(/^https?:\/\//i.test(typed) ? typed : undefined)}>Open it</button>
+      <button type="button" disabled={busy || Boolean(blocked)} title={blocked} onClick={() => open(/^https?:\/\//i.test(typed) ? typed : undefined)}>Open it</button>
     </>}
-    line={(holding) => holding === 'window' ? `${bot.name} waits until you give it back.`
-      : holding === 'this-window' ? ''
-      : holding === 'another-window' ? 'Held in another window. Take over to use it here.'
-      : holding === 'agent' ? ''
-      : `Only ${bot.name} uses this browser. Open it to sign in to a site for it.`} />
+    line={(holding) => holding === 'closed' ? `Only ${bot.name} uses this browser. Open it to sign in to a site for it.` : undefined} />
 }

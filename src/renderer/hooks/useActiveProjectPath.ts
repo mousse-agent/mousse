@@ -4,6 +4,7 @@ import { folderRecheckKey, resolveActiveProject, type ActiveProject } from '../l
 import { isNewEmptyThread, localWorkspaceFor } from '../lib/newThread'
 import { useAppStore } from '../stores/appStore'
 import { isQualifiedId } from '../../shared/threadRef'
+import { useComputer } from '../lib/computers'
 
 interface ResolvedWorkspace {
   path: string | null
@@ -14,6 +15,11 @@ interface ResolvedWorkspace {
   workspaceGeneration?: number
   /** Why the thread's own worktree cannot be read now; `path` is then null. */
   unavailable?: string
+  /**
+   * For a thread of another computer whose worktree is not made yet: the project folder that computer reads the
+   * thread's files in meanwhile (`files.list` there). The Files panel shows it; `path` stays null for the Git section.
+   */
+  filesFolder?: string
 }
 
 /** Said when a storage rule retired the thread's worktree: it comes back when the thread runs or its files are opened. */
@@ -26,7 +32,7 @@ async function resolveRoutedWorkspace(threadId: string, fresh: boolean): Promise
   try {
     const status = await window.mousse.workspace.getStatus(threadId, fresh) as {
       metadata?: { kind?: string; generation?: number; lifecycle?: string } | null
-      execution?: { projectPath?: string; generation?: number; lifecycle?: string; placement?: 'project-folder' }
+      execution?: { projectPath?: string; primaryPath?: string; generation?: number; lifecycle?: string; placement?: 'project-folder' }
       retiredByCleanup?: unknown
     }
     const { execution, metadata } = status
@@ -35,7 +41,9 @@ async function resolveRoutedWorkspace(threadId: string, fresh: boolean): Promise
     }
     const lifecycle = execution?.lifecycle ?? metadata?.lifecycle
     if (!metadata || lifecycle === 'unprovisioned' || lifecycle === 'provisioning') {
-      return { path: null, workspaceThreadId: threadId, pending: true }
+      // Named only while that computer reads the project folder itself (no worktree record yet, or one only prepared).
+      const filesFolder = execution?.lifecycle === 'unprovisioned' && execution.projectPath === execution.primaryPath ? execution.projectPath : undefined
+      return { path: null, workspaceThreadId: threadId, pending: true, ...(filesFolder ? { filesFolder } : {}) }
     }
     if (execution?.projectPath && lifecycle === 'ready') {
       return { path: execution.projectPath, workspaceThreadId: threadId, workspaceGeneration: execution.generation ?? metadata.generation }
@@ -160,6 +168,15 @@ export function useActiveProjectLocation(): ActiveProject {
   const [retried, setRetried] = useState<{ scope: string; fresh: number } | null>(null)
   const fresh = Math.max(changed, retried?.scope === scope ? retried.fresh : 0)
   const retry = useCallback(() => setRetried({ scope, fresh: nextFresh() }), [scope])
+  // A thread of another computer whose lookup failed (that computer was offline, or did not answer) is looked up again
+  // when the computers are read again and list it online: at most once per read, never in a loop.
+  const node = useAppStore((s) => (s.activeThreadId && isQualifiedId(s.activeThreadId) ? s.threads.find((thread) => thread.id === s.activeThreadId)?.node : undefined))
+  const computer = useComputer(node)
+  const lookupFailed = Boolean(node) && resolved?.scope === scope && Boolean(resolved.unavailable) && !resolved.path
+  useEffect(() => {
+    if (lookupFailed && computer?.online) retry()
+    // `computer` is a new object each time the computers are read.
+  }, [computer, lookupFailed, retry])
   const turnPhase = useAppStore((s) => (s.activeThreadId ? s.turnStates[s.activeThreadId]?.phase ?? null : null))
   // The warm start's thread is not looked up until the window knows its profile (showWarmView).
   const warmOnly = useAppStore((s) => !s.profileReady && s.warmView !== null)
@@ -197,26 +214,68 @@ export function useActiveProjectPath(): string | null {
   return useActiveProjectLocation().path
 }
 
-export function useFilesRoot(): { root: string; label: string; loading: boolean } {
+/** Said when a thread of another computer has no folder there (no project). */
+const NO_THREAD_FOLDER = 'This thread has no folder'
+
+/**
+ * The folder the Files panel names for a thread of another computer, from that computer's workspace lookup: its ready
+ * worktree, or the project folder it reads the thread's files in until the worktree is made. `pending` while a
+ * worktree is still being made.
+ */
+function routedFilesRoot(workspace: ResolvedWorkspace): { root: string; pending?: boolean; unavailable?: string } {
+  if (workspace.path) return { root: workspace.path }
+  if (workspace.filesFolder) return { root: workspace.filesFolder }
+  if (workspace.pending) return { root: '', pending: true, unavailable: WORKTREE_NOT_READY }
+  return { root: '', unavailable: workspace.unavailable ?? NO_THREAD_FOLDER }
+}
+
+/**
+ * {@link routedFilesRoot} for `threadId`, outside a component (a file link). `files.root` answers a window of the
+ * thread's own computer only. Shares a lookup already running for the thread.
+ */
+export async function remoteFilesRoot(profileId: string | null, threadId: string): Promise<{ root: string; pending?: boolean; unavailable?: string }> {
+  return routedFilesRoot(await resolveShared(`${profileId}:${threadId}`, threadId))
+}
+
+/**
+ * The folder the Files panel and the terminal name for the selected thread. Empty with `unavailable` when the
+ * lookup finished without one, so a panel says why instead of loading forever.
+ */
+export function useFilesRoot(): { root: string; label: string; loading: boolean; unavailable?: string } {
   const activeThreadId = useAppStore((s) => s.activeThreadId)
   const profileId = useAppStore((s) => s.profileId)
   const scope = `${profileId}:${activeThreadId ?? '__blank__'}`
-  const [resolved, setResolved] = useState<{ scope: string; root: string } | null>(null)
+  const [resolved, setResolved] = useState<{ scope: string; root: string; unavailable?: string } | null>(null)
   // Follow the daemon's Files root when a turn makes the first checkout or a later workspace change replaces it.
   const changed = useSyncExternalStore(subscribeChanges, () => activeThreadId ? changedAt.get(activeThreadId) ?? 0 : 0, noChange)
-  const turnPhase = useAppStore((s) => activeThreadId && s.threads.find((thread) => thread.id === activeThreadId)?.projectId
-    ? s.turnStates[activeThreadId]?.phase ?? null
-    : null)
+  const hasProject = useAppStore((s) => Boolean(activeThreadId && s.threads.find((thread) => thread.id === activeThreadId)?.projectId))
+  const turnPhase = useAppStore((s) => activeThreadId && hasProject ? s.turnStates[activeThreadId]?.phase ?? null : null)
 
   useEffect(() => {
     let cancelled = false
-    void window.mousse.app.getFilesRoot(activeThreadId, changed > 0 || turnPhase !== null).then((root) => {
-      if (!cancelled) setResolved({ scope, root })
-    }).catch(() => { if (!cancelled) setResolved({ scope, root: '' }) })
+    const settle = (root: string, unavailable?: string): void => {
+      if (!cancelled) setResolved({ scope, root, ...(root ? {} : { unavailable: unavailable || 'No folder' }) })
+    }
+    if (activeThreadId && isQualifiedId(activeThreadId)) {
+      // `files.root` answers a window of the thread's own computer only. A thread of another computer names its folder
+      // through the routed workspace lookup the side card shares; listing and reading go to that computer by thread.
+      void resolveShared(scope, activeThreadId, changed).then((workspace) => {
+        const found = routedFilesRoot(workspace)
+        if (found.root) settle(found.root)
+        // A worktree still being made: the next turn phase or worktree change looks again.
+        else if (found.pending && hasProject) return
+        else settle('', found.pending ? NO_THREAD_FOLDER : found.unavailable)
+      }, (error: unknown) => settle('', failureText(error)))
+      return () => { cancelled = true }
+    }
+    void window.mousse.app.getFilesRoot(activeThreadId, changed > 0 || turnPhase !== null).then(
+      (root) => settle(root),
+      (error: unknown) => settle('', failureText(error))
+    )
     return () => { cancelled = true }
-  }, [activeThreadId, scope, changed, turnPhase])
+  }, [activeThreadId, scope, changed, turnPhase, hasProject])
 
   const loading = resolved?.scope !== scope
   const root = loading ? '' : resolved.root
-  return { root, label: root || '~', loading }
+  return { root, label: root || '~', loading, ...(!loading && resolved.unavailable ? { unavailable: resolved.unavailable } : {}) }
 }

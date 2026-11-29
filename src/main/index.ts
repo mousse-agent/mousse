@@ -24,6 +24,8 @@ import {
   getWindowShortcuts,
   registerGuiIpc
 } from './ipc/registerGuiIpc'
+import { isAppletWebviewSource } from './applets/AppletRuntimeManager'
+import { adoptAppletWebview, attachAppletWebview } from './applets/registerAppletIpc'
 import { MOUSSE_MEDIA_SCHEME_PRIVILEGES } from './ipc/mediaStream'
 import { registerFontIpc } from './fonts/registerFontIpc'
 import { appearanceUsesAcrylic, normalizeAppearance } from '../shared/settings'
@@ -31,6 +33,7 @@ import { surfaceToWindowBackground } from '../shared/accentPalette'
 import { appearanceSurfaceBase } from '../shared/themeSurfaces'
 import { startupAppearanceArgument } from '../shared/startupAppearance'
 import { homeFolderArgument } from '../shared/homeFolderArgument'
+import { REMOTE_UPDATE_APP_METHODS } from '../shared/remoteUpdates'
 import { readStartupAppearance } from './startupAppearance'
 import { refreshWindowChrome } from './windowsChrome'
 import { MAC_VIBRANCY } from './windowMaterial'
@@ -50,7 +53,8 @@ import {
   registerWindowForResumeRecovery
 } from './windowResume'
 import { attachContextMenu } from './contextMenu'
-import { startDesktopUpdates } from './updates'
+import { startDesktopUpdates, startRemoteUpdateAgent } from './updates'
+import type { RemoteUpdateAgent } from './updates/remoteUpdateAgent'
 import { freeInstallFolder, listInstallFolderProcesses } from './updates/installFolder'
 import { INSTALL_QUIT_DEADLINE_MS } from './updates/installGate'
 import { prepareUpdateInstall, recoverUpdateInstall } from './updates/installHandoff'
@@ -113,16 +117,14 @@ const isChatgptTokenCommand = isCliMode && isChatgptTokenArgv(electronCliArgv())
 // they cannot.
 const isSshProxyCommand = isCliMode && isSshProxyArgv(electronCliArgv())
 if (!isChatgptTokenCommand && !isSshProxyCommand) configureElectronContext(app, isCliMode ? electronCliArgv() : [])
-// A CLI command or the daemon opens no window: no GPU or network service process for it.
+// A CLI command or the daemon opens no window: no GPU or network service process, and no Dock icon, for it.
 if (isCliMode) configureWindowlessElectron(app)
 
 if (isChatgptTokenCommand) {
-  app.dock?.hide()
   void import('../cli/fastpath/chatgptToken')
     .then(({ runChatgptToken }) => runChatgptToken(electronCliArgv()))
     .then((code) => app.exit(code), () => app.exit(1))
 } else if (isSshProxyCommand) {
-  app.dock?.hide()
   void import('../cli/fastpath/sshProxy')
     .then(({ runSshProxy }) => runSshProxy(electronCliArgv()))
     .then((code) => app.exit(code), () => app.exit(1))
@@ -175,6 +177,7 @@ function startGuiApp(): void {
   let resumeRecoveryAttached = false
   let devGuiPollerStop: (() => void) | null = null
   let desktopUpdater: DesktopUpdater | null = null
+  let remoteUpdateAgent: RemoteUpdateAgent | null = null
   let serviceTray: import('electron').Tray | null = null
   let mousseHome: string | null = null
   /** What each profile's window last showed; read once here, written in the background (see WarmStartCache). */
@@ -349,6 +352,11 @@ function startGuiApp(): void {
     })
 
     mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+      // An applet page goes to its applet's own session, or nowhere; never the browser's path.
+      if (isAppletWebviewSource(params.src)) {
+        if (!mainWindow || !attachAppletWebview(mainWindow.webContents, webPreferences, params)) event.preventDefault()
+        return
+      }
       // Enforce browser isolation regardless of attributes supplied by the renderer.
       delete webPreferences.preload
       const boundProfile = mainWindow
@@ -367,6 +375,7 @@ function startGuiApp(): void {
     })
     const browserOwner = mainWindow
     browserOwner.webContents.on('did-attach-webview', (_event, guest) => {
+      if (adoptAppletWebview(browserOwner.webContents, guest)) return
       configureBrowserPopupPolicy(guest, browserOwner)
       attachedBrowserHost?.observeGuest(browserOwner.webContents, guest)
       attachGuestShortcuts(guest, browserOwner.webContents)
@@ -488,6 +497,7 @@ function startGuiApp(): void {
       // optional: a failure here must not stop Mousse from opening.
       try {
         desktopUpdater ??= startDesktopUpdates({
+          home: homeDir,
           // The installer replaces Mousse.exe, which also hosts the background service.
           prepareInstall: () => installUnlessQuitting(() => prepareUpdateInstall({
             controller: guiMms,
@@ -511,6 +521,12 @@ function startGuiApp(): void {
           onInstallStarted: () => {
             setTimeout(() => app.exit(0), INSTALL_QUIT_DEADLINE_MS).unref()
           },
+          runningTurns: async () => {
+            if (!guiMms) throw new Error('No service')
+            const answer = await guiMms.request<{ runningTurns?: unknown }>(REMOTE_UPDATE_APP_METHODS.turns, {}, 5_000)
+            if (!Number.isSafeInteger(answer?.runningTurns) || (answer.runningTurns as number) < 0) throw new Error('No count')
+            return answer.runningTurns as number
+          },
           recoverInstall: async () => {
             // The tray's quit began: nothing starts again.
             if (stopServiceOnQuit) return
@@ -520,6 +536,8 @@ function startGuiApp(): void {
             }
           }
         })
+        // Update requests from the user's other computers: only while this app runs and can install them.
+        if (desktopUpdater && guiMms && !remoteUpdateAgent) remoteUpdateAgent = startRemoteUpdateAgent(guiMms, desktopUpdater)
       } catch (error) {
         console.error('In-app updates could not start:', error instanceof Error ? error.message : String(error))
       }

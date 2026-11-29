@@ -9,6 +9,7 @@ import {
   buildLayout,
   computeWindow,
   estimateTurnHeight,
+  holdLeadTurnKey,
   indexAtOffset,
   isSettled,
   keyTargetScrollTop,
@@ -25,6 +26,7 @@ import {
   windowRowItems,
   windowSpacers,
   type AnchorNode,
+  type LeadTurnMemory,
   type SettleState,
   type TurnLayout
 } from '../src/renderer/chat/components/agent-elements/virtual/turn-window'
@@ -576,6 +578,37 @@ describe('resolveTurnKey', () => {
 
   it('falls back to the index for a turn without a prompt', () => {
     expect(resolveTurnKey({}, 0, new Map())).toBe('turn-0')
+  })
+})
+
+describe('holdLeadTurnKey', () => {
+  const row = (id: string) => ({ id }) as UIMessage
+  const turn = (prompt: string | null, ...ids: string[]) => ({ ...(prompt ? { userMsg: row(prompt) } : {}), assistantMsgs: ids.map(row) })
+  const keys = (turns: ReturnType<typeof turn>[], memory: LeadTurnMemory) => {
+    const lead = holdLeadTurnKey(turns, memory)
+    return turns.map((one, index) => resolveTurnKey(one, index, memory.aliases, lead))
+  }
+
+  // A long thread opens with its newest messages, starting inside a turn; earlier pages then come in above it.
+  it.each([
+    ['the first turn has its prompt', [[turn('u1', 'a1')]], ['u1']],
+    ['the first turn shows without its prompt', [[turn(null, 'a5', 'a6'), turn('u2', 'a7')]], ['lead:a5', 'u2']],
+    ['the same turns again', [[turn(null, 'a5', 'a6')], [turn(null, 'a5', 'a6')]], ['lead:a5']],
+    ['a page fills the turn in from above', [[turn(null, 'a5', 'a6')], [turn(null, 'a3', 'a4', 'a5', 'a6')]], ['lead:a5']],
+    ['a page brings its prompt and part of the turn before', [[turn(null, 'a5', 'a6')], [turn(null, 'a1'), turn('u2', 'a4', 'a5', 'a6')]], ['lead:a1', 'lead:a5']],
+    ['another transcript replaces it', [[turn(null, 'a5')], [turn(null, 'b1'), turn('u9', 'b2')]], ['lead:b1', 'u9']],
+  ] as const)('%s', (_name, renders, expected) => {
+    const memory: LeadTurnMemory = { held: null, aliases: new Map() }
+    let last: string[] = []
+    for (const turns of renders) last = keys([...turns], memory)
+    expect(last).toEqual(expected)
+  })
+
+  it('keeps the key once the prompt has come in', () => {
+    const memory: LeadTurnMemory = { held: null, aliases: new Map() }
+    keys([turn(null, 'a5')], memory)
+    keys([turn('u2', 'a5')], memory)
+    expect(keys([turn('u1', 'a0'), turn('u2', 'a5')], memory)).toEqual(['u1', 'lead:a5'])
   })
 })
 

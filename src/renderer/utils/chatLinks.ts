@@ -4,8 +4,11 @@ import { useAppStore } from '../stores/appStore'
 import { openViewedPullRequest } from '../stores/pullRequestStore'
 import { visibleThreads } from '../../shared/threadLineage'
 import { parseThreadLink } from '../../shared/threadLink'
+import { parseBotLink } from '../../shared/botLink'
+import { useChatsStore } from '../stores/chatsStore'
+import { UNKNOWN_COMPUTER_NAME, useComputersStore } from '../lib/computers'
 import { isQualifiedId } from '../../shared/threadRef'
-import { selectThread } from '../lib/threadActions'
+import { selectOrSettle, selectThread } from '../lib/threadActions'
 import { showToast } from '../components/ui/Toast'
 
 const UNSAFE_SCHEME = /^(?:javascript|data|vbscript|blob):/i
@@ -14,6 +17,8 @@ export type RoutedLink =
   | { kind: 'file'; path: string; line?: number; column?: number }
   | { kind: 'web'; url: string }
   | { kind: 'thread'; threadId: string }
+  /** One of the owner's bots, tagged in a message (`shared/botLink.ts`): it opens that bot's chat. */
+  | { kind: 'bot'; botId: string }
   | { kind: 'relative-file'; path: string; line?: number; column?: number }
   | { kind: 'reject' }
 
@@ -25,6 +30,8 @@ export function classifyLink(href: string): RoutedLink {
   if (mousseFile) return { kind: 'file', ...mousseFile }
   const threadId = parseThreadLink(value)
   if (threadId) return { kind: 'thread', threadId }
+  const botId = parseBotLink(value)
+  if (botId) return { kind: 'bot', botId }
   if (/^https?:\/\//i.test(value)) {
     try {
       const url = new URL(value)
@@ -93,6 +100,17 @@ export function inlineCodeFileHref(raw: string): string | null {
   return value
 }
 
+/**
+ * Whether a web address names the computer that opens it (`localhost`, `*.localhost`, `127.x.x.x`, `[::1]`, and
+ * `0.0.0.0` or `[::]`, which browsers send there too): a server of that computer, not a site.
+ */
+export function isLoopbackUrl(url: string): boolean {
+  let host: string
+  try { host = new URL(url).hostname.toLowerCase().replace(/\.$/, '') } catch { return false }
+  return host === 'localhost' || host.endsWith('.localhost') || /^127(?:\.\d{1,3}){3}$/.test(host)
+    || host === '0.0.0.0' || host === '[::1]' || host === '[::]'
+}
+
 /** Parses a GitHub pull request URL (`https://github.com/<owner>/<repo>/pull/<number>[/...]`); null for other URLs. */
 export function parseGitHubPullRequestUrl(href: string): PullRequestIdentity | null {
   if (!/^https?:\/\//i.test(href.trim())) return null
@@ -109,8 +127,20 @@ export function routeLink(href: string, context?: { threadId?: string; projectId
     openLinkedThread(route.threadId)
     return true
   }
+  if (route.kind === 'bot') {
+    void useChatsStore.getState().openBot(route.botId)
+    return true
+  }
   if (route.kind === 'web') {
     const store = useAppStore.getState()
+    // A thread of another computer names a server of that computer by `localhost`: opened here it reaches this one.
+    const linkThreadId = context?.threadId ?? (store.sidebarMode === 'chats' ? null : store.activeThreadId)
+    const node = linkThreadId ? store.threads.find((thread) => thread.id === linkThreadId)?.node : undefined
+    if (node && isLoopbackUrl(route.url)) {
+      const computer = useComputersStore.getState().byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME
+      showToast({ key: 'remote-loopback-link', message: `This server runs on ${computer}. Open it there.`, detail: route.url })
+      return true
+    }
     // In Chats (a bot's or an agent chat) the Browser or Pull Request panel would swap the chat for the Projects
     // workspace, so a web link opens in the person's own browser and the chat stays on screen.
     if (store.sidebarMode === 'chats') {
@@ -220,7 +250,7 @@ export async function openProjectReference(projectId: string): Promise<void> {
   if (thread.id !== expectedThreadId) {
     expectedThreadId = thread.id
     useAppStore.getState().switchToThread(thread.id)
-    await window.mousse.threads.select(thread.id)
+    await selectOrSettle(thread.id)
     if (!stillCurrent()) return
   }
   const current = useAppStore.getState()

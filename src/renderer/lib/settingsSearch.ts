@@ -4,7 +4,7 @@ import { shortcutAnchor, shortcutRowTitle } from '../commands/shortcutEditing'
 import { STORAGE_RULE_COPY } from './storageCopy'
 
 /** The Settings pages, in nav order. */
-export const SETTINGS_SECTION_IDS = ['general', 'appearance', 'chat', 'speech', 'shortcuts', 'providers', 'agents', 'integrations', 'computer', 'connections', 'storage', 'activity', 'labs'] as const
+export const SETTINGS_SECTION_IDS = ['general', 'appearance', 'chat', 'speech', 'shortcuts', 'providers', 'agents', 'integrations', 'computer', 'source-control', 'connections', 'storage', 'activity', 'labs'] as const
 export type SettingsSectionId = (typeof SETTINGS_SECTION_IDS)[number]
 
 /**
@@ -96,7 +96,9 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Answer approvals on other threads', section: 'agents', anchor: 'agents-access-approvals', keywords: ['permissions', 'agents may answer approvals'] },
   { title: 'Subagents', section: 'agents', anchor: 'agents-subagents', keywords: ['subagent'] },
   { title: 'Let agents work on your other devices', section: 'agents', anchor: 'agents-remote-subagents', keywords: ['computers', 'remote', 'subagents on other devices', 'let agents start subagents on your other devices'] },
+  { title: 'Threads started from other devices', section: 'agents', anchor: 'agents-from-other-devices', keywords: ['third computer', 'chain', 'remote', 'other devices', 'started from another device'], needs: { anchor: 'agents-remote-subagents', reason: 'Threads started from other devices appears once Let agents work on your other devices is on and another computer is paired.' } },
   { title: 'Worktree per subagent', section: 'agents', anchor: 'agents-subagent-worktrees', keywords: ['experimental', 'branch', 'give each subagent its own worktree'] },
+  { title: 'GitHub', section: 'source-control', anchor: 'source-control-github', keywords: ['gh', 'github cli', 'sign in', 'sign out', 'login', 'account', 'connect', 'clone'] },
   { title: 'Cua Driver', section: 'computer', anchor: 'computer-driver', keywords: ['computer use', 'cua', 'install', 'version', 'desktop', 'screen'] },
   { title: 'Driver', section: 'computer', anchor: 'computer-driver-path', keywords: ['computer use', 'cua driver', 'path', 'choose', 'executable'] },
   { title: 'Agents can use this computer', section: 'computer', anchor: 'computer-agents', keywords: ['computer use', 'desktop', 'apps', 'click', 'type', 'bots', 'permission'] },
@@ -124,10 +126,8 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Vocabulary', section: 'speech', anchor: 'speech-vocabulary', keywords: ['dictation', 'names', 'spelling'], needs: { anchor: 'speech-dictation', reason: 'Vocabulary appears once you choose a dictation model that uses it, such as Parakeet.' } },
 
   { title: 'Let my other devices work here', section: 'connections', anchor: 'devices-inbound', keywords: ['remote', 'sharing', 'computers', "let my other devices work on this device's threads"] },
-  { title: 'Share bots with other devices', section: 'connections', anchor: 'devices-bots', keywords: ['bots', 'phone', 'mobile', 'sharing', 'personal bots', 'mousse bot'], needs: { anchor: 'devices-list', reason: 'Appears while devices paired before this version are connected.' } },
   { title: 'Unlock to reach older devices', section: 'connections', anchor: 'devices-passphrase', keywords: ['unlock', 'passphrase', 'network keys'], needs: { anchor: 'devices-list', reason: 'Appears only while the passphrase is needed after a restart.' } },
-  { title: 'Computers I use from here', section: 'connections', anchor: 'devices-list', keywords: ['networking', 'network', 'pair', 'add device', 'my devices', 'use another computer', 'scan', 'link', 'ssh', 'computers'] },
-  { title: 'Can use this computer', section: 'connections', anchor: 'devices-can-use', keywords: ['pair', 'add device', 'let a device in', 'qr', 'code', 'access', 'phone', 'computers'] },
+  { title: 'Your devices', section: 'connections', anchor: 'devices-list', keywords: ['networking', 'network', 'pair', 'add device', 'my devices', 'use another computer', 'let a device in', 'scan', 'link', 'ssh', 'qr', 'code', 'access', 'phone', 'computers', 'both ways', 'bots', 'bots on this computer', 'personal bots'] },
   { title: 'Mousse Plus', section: 'connections', anchor: 'devices-plus', keywords: ['plus', 'relay', 'sign in', 'hosts'] },
   { title: 'Reach this computer', section: 'connections', anchor: 'devices-engine-reach', keywords: ['same network', 'wi-fi', 'lan', 'tailscale', 'port forward', 'tunnel', 'relay', 'internet'] },
   { title: 'Let my editor reach my other devices', section: 'connections', anchor: 'devices-editors', keywords: ['editors', 'ssh', 'computers'] },
@@ -148,6 +148,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Sidebar animations', section: 'labs', anchor: 'labs-sidebar-animations', keywords: ['performance', 'gpu', 'motion', 'threads'] },
   { title: 'New chat animations', section: 'labs', anchor: 'labs-new-chat-animations', keywords: ['performance', 'gpu', 'motion', 'logo', 'wave'] },
   { title: 'Shimmer animations', section: 'labs', anchor: 'labs-shimmer-animations', keywords: ['performance', 'gpu', 'motion', 'loading', 'activity'] },
+  { title: 'Hide permissions while running', section: 'labs', anchor: 'labs-hide-permissions-while-running', keywords: ['composer', 'permissions', 'running', 'hide', 'toggle', 'experimental'] },
   { title: 'Profiler', section: 'labs', anchor: 'labs-profiler', keywords: ['memory', 'ram', 'cpu', 'diagnostics', 'leak', 'performance', 'experimental'] },
   { title: 'Memory', section: 'labs', anchor: 'labs-profiler-memory', keywords: ['ram', 'diagnostics', 'report', 'leak', 'processes'], needs: { anchor: 'labs-profiler', reason: 'This appears once the profiler is on.' } },
   { title: 'Memory notices', section: 'labs', anchor: 'labs-memory-notices', keywords: ['ram', 'diagnostics', 'notification'], needs: { anchor: 'labs-profiler', reason: 'This appears once the profiler is on.' } },

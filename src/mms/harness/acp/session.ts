@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { methods, RequestError, type NewSessionResponse } from '@agentclientprotocol/sdk'
-import { ACTIVITY_DESCRIPTION_CHARS, isAcpSubagentTool, type ActivityPatch, type ProviderToolEvent } from '../../../shared/agentActivity'
+import { ACTIVITY_DESCRIPTION_CHARS, capRecord, isAcpSubagentTool, type ActivityPatch, type ProviderToolEvent } from '../../../shared/agentActivity'
 import { recordSubagentCall, subagentToolName, toolResultText } from '../../../shared/subagentTools'
 import { classifyCuaCall, guardedInput, guardedOutput, guardedTitle, isGuardedCall, mousseToolOfName, USE_TOOL, useToolTargetOf } from '../../../shared/cuaActivity'
 import type { PermissionMode } from '../../../shared/permissionMode'
@@ -9,19 +9,21 @@ import type { ChatImageAttachment } from '../../../shared/types'
 import { IMAGE_MAX_DATA_CHARS } from '../../../shared/imageLimits'
 import type { UserQuestionService } from '../../orchestrator/UserQuestionService'
 import { harnessAppError } from '../../../shared/harness/types'
+import type { AppError } from '../../../shared/errors'
 import { compareVersions } from '../../../shared/net/version'
 import type { ContinuationInfo, LiveProcessHost } from '../driver'
 import { interruptWithDeadline, loadWithDeadline, SessionLoadTimeoutError } from '../supervise'
+import { DELEGATE_IDLE_CLOSE_MS, idleCloseFromEnv } from '../idleCloseFromEnv'
 import { isAuthRequired } from './auth'
 import { initializeAgent, sessionCapability, type AcpAgentInfo } from './capabilities'
-import { closeAcpConnection, type AcpClientHandlers, type AcpConnection, type AcpConnectionFactory, type AcpPurpose } from './connection'
+import { ACP_TERMINAL_METHODS, closeAcpConnection, type AcpClientHandlers, type AcpConnection, type AcpConnectionFactory, type AcpPurpose } from './connection'
 import { answerFormElicitation } from './elicitation'
 import { LoadGate } from './loadGate'
 import { sessionMcpServers } from './mcp'
 import { mousseServerToolOf } from '../../run/mcp/attachment'
 import type { McpAttachment } from '../../run/mcp/MousseMcpServer'
 import { parseThinkingSuffixFromModelId } from '../../../shared/modelVariants'
-import { AGENT_DEFAULT_MODEL, agentModels, agentModes, mergeModelOptions, modelOptions, planModeId, thoughtConfigOption, type ModelControl, type ThoughtConfig } from './models'
+import { AGENT_DEFAULT_MODEL, agentModels, agentModes, mergeModelOptions, modelOptions, thoughtConfigOption, type ModelControl, type ThoughtConfig } from './models'
 import {
   answerPermission,
   classifyGenericOption,
@@ -29,14 +31,16 @@ import {
   readWorkspaceFile,
   writeWorkspaceFile,
   type AcpRequestScope,
+  type AllowsUnasked,
   type ClassifyOption,
   type PermissionPrompter
 } from './permissions'
 import type { AcpQuirks } from './quirks'
 import { answerBotPermission, checkBotFileRequest } from './botApprovals'
 import type { BotAuthority } from '../../../shared/bots/personal/authority'
-import { acpAgentError, agentCancelledError, promptStopOutcome } from './stopReason'
+import { acpAgentError, acpQuotaReply, agentCancelledError, promptStopOutcome } from './stopReason'
 import { xaiHandlers, xaiStopFailure } from './xai'
+import { ONE_SHOT_INSTRUCTION } from '../oneShot/runner'
 
 /** The title is generic on agy: its launch arguments name the role and describe the work. */
 function subagentActivity(rawInput: unknown, title: string | undefined, background = false) {
@@ -87,6 +91,15 @@ function acpCuaFields(
   const output = ended ? guardedOutput(call, ended.output, ended.failed) : undefined
   const activity: ActivityPatch = { ...(input ? { input } : {}), ...(output !== undefined ? { output } : {}) }
   return { title: guardedTitle(call, input), ...(Object.keys(activity).length ? { activity } : {}) }
+}
+
+/**
+ * A call's arguments as its row keeps them, bounded the way Claude's rows are (`capRecord`); undefined while there are
+ * none (an agent may open a call with `{}` and send its arguments in a later update).
+ */
+function acpArgs(rawInput: unknown): Record<string, unknown> | undefined {
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput) || Object.keys(rawInput).length === 0) return undefined
+  return capRecord(rawInput as Record<string, unknown>)
 }
 
 function isDaemonCommand(rawInput: unknown): boolean {
@@ -181,13 +194,24 @@ export const CONTINUATION_QUIET_MS = 10_000
 export const WAKE_GRACE_MS = 30_000
 /** Safety cap so a forgotten or silent background task cannot hold Waiting forever. */
 export const MAX_BACKGROUND_MS = 60 * 60_000
+/**
+ * How long a thread's agent process with no turn, background work or reactive continuation is kept before it is
+ * closed. Its saved session stays, so the next turn starts a new process and reopens it. `MOUSSE_ACP_IDLE_CLOSE_MS` sets it.
+ */
+export const ACP_IDLE_CLOSE_MS = idleCloseFromEnv('MOUSSE_ACP_IDLE_CLOSE_MS', 15 * 60_000)
+/**
+ * Idle ACP agent processes with no turn, background work or reactive continuation kept per instance. Past this cap,
+ * idle delegated children close first, then the least recently used idle processes (saved sessions stay resumable).
+ */
+export const ACP_MAX_IDLE_SESSIONS = 4
 
 /** Out-of-turn session updates that indicate a reactive continuation turn has started. */
 const CONTINUATION_START_UPDATES = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'plan'])
 
 /**
  * The ACP session lifecycle shared by every ACP agent: one agent process per thread, kept between
- * turns while its saved session still matches the committed history; `session/new`, or the saved
+ * turns while its saved session still matches the committed history, and closed after
+ * {@link ACP_IDLE_CLOSE_MS} idle (the saved session stays for the next turn); `session/new`, or the saved
  * session reopened (resume, or load behind the load gate); the prompt loop with steer as
  * cancel-and-restart (or a second prompt into the running one, `steersNatively`); stop through the turn's signal or a native cancel.
  */
@@ -249,9 +273,11 @@ export interface AcpProcess extends AcpConnection {
   nativeSteerRefused?: boolean
   /**
    * Set on a one-shot's process (`AcpSessions.oneShot`): every request of the agent to use a tool (a permission, a
-   * file read or write) is refused, and ends the request.
+   * file read or write, a terminal, a question, an unknown request) is refused, and ends the request.
    */
   refuseTools?: (what: string) => void
+  /** Settles once the process has ended (its factory's `onExit`). */
+  exited?: Promise<void>
   /** Background commands/subagents still running in the agent process after a turn settled (`quirks.backgroundWork`). */
   backgroundTasks?: Map<string, AcpBackgroundTask>
   /** Background tasks that ended between turns before the reactive wakeup began. */
@@ -262,6 +288,12 @@ export interface AcpProcess extends AcpConnection {
   wakeGraceTimer?: ReturnType<typeof setTimeout>
   /** Safety cap timer so background work never holds Waiting indefinitely. */
   backgroundCapTimer?: ReturnType<typeof setTimeout>
+  /** Closes the process kept for its thread once it has been idle for `ACP_IDLE_CLOSE_MS`. */
+  idleCloseTimer?: ReturnType<typeof setTimeout>
+  /** Monotonic order when this process became idle, for LRU trimming past `ACP_MAX_IDLE_SESSIONS`. */
+  idleOrder?: number
+  /** True when this thread is a delegated child: shorter idle grace and evicted first under cap pressure. */
+  delegated?: boolean
   /** Last value reported to `liveHost.backgroundWork(threadId, active)`. */
   reportedBackground?: boolean
   /** In-flight reactive continuation started by the agent between turns. */
@@ -311,6 +343,65 @@ function botFileCheck(process: AcpProcess, bot: Pick<BotAuthority, 'check'>, acc
 function refuseFile(refuse: (what: string) => void, what: string): Promise<never> {
   refuse(what)
   return Promise.reject(new Error('This request runs no tools.'))
+}
+
+/** The first line of every one-shot prompt (`AcpSessions.oneShot`): the runner's (`oneShot/runner.ts`). */
+export { ONE_SHOT_INSTRUCTION }
+/** A one-shot ends past this, whatever the agent still sends (the gateway's inactivity bound comes first when it goes quiet). */
+export const ONE_SHOT_DEADLINE_MS = 180_000
+/** A one-shot's answer ends once it is longer than this many characters. */
+export const ONE_SHOT_OUTPUT_CAP = 128_000
+/** The agent mode a one-shot selects when the agent lists it: the one that asks before every edit. */
+const ONE_SHOT_MODE = 'default'
+/** How long a one-shot waits for its ended process to go (a kill follows the polite signal after 3 s). */
+const ONE_SHOT_REAP_MS = 8_000
+
+/** `AcpSessions.oneShot`. */
+export interface OneShotInput {
+  /** An empty folder of the request's own: the session's workspace and the process's working folder. */
+  cwd: string
+  model: string
+  system: string
+  prompt: string
+  signal: AbortSignal
+  onActivity(): void
+  /** Each part of the answer as it streams (the runner's cap). */
+  onText?(chunk: string): void
+  /** Right before the prompt is sent, after the launch and session: a throw stops the request unsent. */
+  beforePrompt?(): void
+  /** The session the agent opened, once it has: its files are this request's (`AntigravityProviderService.oneShotTransport`). */
+  onSession?(sessionId: string): void
+  /**
+   * The launch reads its sign-in somewhere turns do not (an added Antigravity entry's one-shot home): an
+   * "authentication required" answer fails the request without marking the profile signed out.
+   */
+  signInUnverified?: boolean
+  /** Tests: {@link ONE_SHOT_DEADLINE_MS} and {@link ONE_SHOT_OUTPUT_CAP}. */
+  deadlineMs?: number
+  outputCap?: number
+}
+
+/**
+ * A single request's quota notice (`acpQuotaReply`) as the model's limit (`rate_limited`, scope `model`): the request
+ * ran on that model only, so the entry's other models stay eligible. Keeps the reset the notice names.
+ */
+function oneShotQuota(quota: AppError | undefined, label: string): AppError | undefined {
+  if (!quota) return undefined
+  const details = (quota.details ?? {}) as { resetsAt?: unknown; estimated?: unknown }
+  const resetAt = details.estimated !== true && typeof details.resetsAt === 'string' ? details.resetsAt : undefined
+  return harnessAppError({ code: 'rate_limited', scope: 'model', ...(resetAt ? { resetAt } : {}), message: `${label}'s quota for this model is used up: ${quota.message}` })
+}
+
+/** Waits for `process` to end; one still running after {@link ONE_SHOT_REAP_MS} fails the request. */
+async function reaped(process: AcpProcess): Promise<void> {
+  if (!process.exited) return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const gone = await Promise.race([
+    process.exited.then(() => true),
+    new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), ONE_SHOT_REAP_MS) })
+  ])
+  clearTimeout(timer)
+  if (!gone) throw harnessAppError({ code: 'protocol', message: 'The agent process did not end after its request.' })
 }
 
 /** Session updates that show the agent working on the prompt in flight (not session bookkeeping). */
@@ -508,8 +599,6 @@ export interface AcpChatInput {
   instanceId?: string
   cwd: string
   model: string
-  /** `plan`: the session runs in the agent's plan mode (only where the agent offers one). */
-  mode?: 'default' | 'plan'
   /**
    * The thread's permission mode for this turn: whether `session/request_permission` and client
    * file writes are answered without asking. Absent asks about everything.
@@ -536,6 +625,8 @@ export interface AcpChatInput {
   bot?: true
   /** The bot's authority (`AdapterHost.bot`): it answers the turn's permission and file requests (`botApprovals.ts`). */
   botAuthority?: Pick<BotAuthority, 'check'>
+  /** True when the thread is a delegated child (`TurnInput.child`): shorter idle grace and evicted first under cap pressure. */
+  delegated?: true
   onText: (text: string) => void
   /** Mousse put `sep` into the cumulative text at `atOffset` (between prompts' replies): not the agent's words. */
   onTextSeparator?: (atOffset: number, sep: string) => void
@@ -591,6 +682,11 @@ export interface AcpSessionsOptions {
   quirks: AcpQuirks
   /** How permission options are labelled and which are shown (default: the generic classes). */
   classifyOption?: ClassifyOption
+  /**
+   * Requests Mousse answers with the agent's allow-once option without asking anyone, in any mode and origin: an agent
+   * that asks before every tool (Grok's held launch) still reads its folder as Claude Code and Codex do, unasked.
+   */
+  allowsUnasked?: AllowsUnasked
   /** Who answers permission requests (default: the thread's questions). */
   prompter?: PermissionPrompter
   /** `_meta` sent with `initialize`. */
@@ -609,6 +705,12 @@ export interface AcpSessionsOptions {
   wakeGraceMs?: number
   /** Test seam: max duration a background task holds Waiting (`MAX_BACKGROUND_MS`). */
   maxBackgroundMs?: number
+  /** Test seam: how long an idle thread's process is kept before it is closed (`ACP_IDLE_CLOSE_MS`). */
+  idleCloseMs?: number
+  /** Test seam: how long an idle delegated child's process is kept before it is closed (`DELEGATE_IDLE_CLOSE_MS`). */
+  delegateIdleCloseMs?: number
+  /** Test seam: how many idle thread processes stay open per instance (`ACP_MAX_IDLE_SESSIONS`). */
+  maxIdleSessions?: number
   /** Client capabilities added to `initialize` (ACP `auth`, `elicitation`). */
   clientCapabilities?: () => Record<string, unknown>
   /** Sign-in links may arrive as URL elicitations (else only through the preset's own channel). */
@@ -648,6 +750,9 @@ export class AcpSessions {
    * commits to it (`commitConversation`), so the next turn resumes it on a new process.
    */
   private readonly stoppedForResume = new Map<string, { sessionId: string; process: AcpProcess }>()
+  /** Sessions whose live process closed due to idle cap eviction right before `commitConversation`. */
+  private readonly evictedForResume = new Map<string, string>()
+  private idleSeq = 0
   private stopped = false
   private liveHost: LiveProcessHost | null = null
   private readonly prompter: PermissionPrompter
@@ -768,6 +873,7 @@ export class AcpSessions {
           process.backgroundCapTimer = undefined
           if (!this.turning.has(process) && (!process.continuation || process.continuation.settled || process.continuation.discarded)) {
             this.clearBackgroundState(process)
+            this.armIdleClose(process)
           }
         }, capMs)
         process.backgroundCapTimer.unref?.()
@@ -781,6 +887,66 @@ export class AcpSessions {
     try {
       this.liveHost?.backgroundWork?.(threadId, active)
     } catch { /* host notification is best effort */ }
+    // The idle countdown starts again from the end of the background work.
+    if (!active && !this.turning.has(process)) this.armIdleClose(process)
+  }
+
+  /** No turn, background work or live reactive continuation on the process. */
+  private isIdle(process: AcpProcess): boolean {
+    return !this.turning.has(process) && !this.hasBackgroundWork(process) && !(process.continuation && !process.continuation.discarded)
+  }
+
+  private disarmIdleClose(process: AcpProcess): void {
+    if (process.idleCloseTimer) { clearTimeout(process.idleCloseTimer); process.idleCloseTimer = undefined }
+  }
+
+  /**
+   * (Re)starts the countdown after which the process kept for its thread closes, unless it is busy then, when the
+   * countdown starts over. The saved session is kept (as `closeIdle`), so the thread's next turn reopens it.
+   */
+  private armIdleClose(process: AcpProcess): void {
+    this.disarmIdleClose(process)
+    const threadId = process.threadId
+    if (this.stopped || !threadId || this.sessions.get(threadId) !== process || process.connection.signal.aborted) return
+    process.idleOrder = ++this.idleSeq
+    const delay = process.delegated
+      ? (this.options.delegateIdleCloseMs ?? DELEGATE_IDLE_CLOSE_MS)
+      : (this.options.idleCloseMs ?? ACP_IDLE_CLOSE_MS)
+    process.idleCloseTimer = setTimeout(() => {
+      process.idleCloseTimer = undefined
+      if (this.sessions.get(threadId) !== process) return
+      if (!this.isIdle(process)) {
+        this.armIdleClose(process)
+        return
+      }
+      this.close(process)
+      this.sessions.delete(threadId)
+    }, delay)
+    process.idleCloseTimer.unref?.()
+    if (this.isIdle(process)) this.trimIdle()
+  }
+
+  /** Closes idle processes past `ACP_MAX_IDLE_SESSIONS`, evicting idle delegated children first, then oldest idle ones. */
+  private trimIdle(): void {
+    const cap = this.options.maxIdleSessions ?? ACP_MAX_IDLE_SESSIONS
+    if (this.stopped || !Number.isFinite(cap)) return
+    const idle: Array<[string, AcpProcess]> = []
+    for (const [threadId, active] of this.sessions) {
+      if (this.isIdle(active)) idle.push([threadId, active])
+    }
+    if (idle.length <= cap) return
+    idle.sort(([, a], [, b]) => {
+      if (Boolean(a.delegated) !== Boolean(b.delegated)) return a.delegated ? -1 : 1
+      return (a.idleOrder ?? 0) - (b.idleOrder ?? 0)
+    })
+    for (const [threadId, victim] of idle.slice(0, idle.length - cap)) {
+      this.disarmIdleClose(victim)
+      if (victim.sessionId && this.options.store.saved(threadId)?.sessionId === victim.sessionId) {
+        this.evictedForResume.set(threadId, victim.sessionId)
+      }
+      this.close(victim)
+      this.sessions.delete(threadId)
+    }
   }
 
   private clearBackgroundState(process: AcpProcess): void {
@@ -962,8 +1128,11 @@ export class AcpSessions {
     }
   }
 
-  /** Opens a connection to the agent. `onAuthUrl` receives sign-in links; without it a link means the sign-in is gone. */
-  launch(purpose: AcpPurpose, onAuthUrl?: (url: string) => void, bot?: true): AcpProcess {
+  /**
+   * Opens a connection to the agent. `onAuthUrl` receives sign-in links; without it a link means the sign-in is gone.
+   * `cwd`: a one-shot's own folder, where its process starts.
+   */
+  launch(purpose: AcpPurpose, onAuthUrl?: (url: string) => void, bot?: true, cwd?: string): AcpProcess {
     const { label, questions, quirks } = this.options
     if (this.stopped) throw new Error(`${label} provider is stopped`)
     let active: AcpProcess | undefined
@@ -1039,6 +1208,12 @@ export class AcpSessions {
           })
           if (answer.outcome.outcome === 'cancelled') active.cancelRequested = true
           return answer
+        }
+        // A read confined to the turn's folder goes ahead unasked, as Claude Code's and Codex's do; a run that refuses
+        // approvals refuses it too.
+        if (scope.cwd && scope.approvals !== 'never' && !scope.aborted() && this.options.allowsUnasked?.(request, scope.cwd)) {
+          const allow = request.options.map(classify).find((option) => option?.kind === 'allow_once')
+          if (allow) return { outcome: { outcome: 'selected', optionId: allow.optionId } }
         }
         // While a person is asked, the call is not a foreground tool: a person's steer answers it rather than waiting.
         const callId = request.toolCall?.toolCallId
@@ -1117,9 +1292,35 @@ export class AcpSessions {
         onOutsideTurn: stopIdle
       }) : {})
     }
+    let markExited = () => {}
+    const exited = new Promise<void>((resolve) => { markExited = resolve })
+    if (purpose === 'one_shot') {
+      // A one-shot asks nobody and runs nothing: a question is declined, a terminal or unknown request refused, and
+      // each ends the request (`AcpProcess.refuseTools`, set before `initialize`).
+      handlers.createElicitation = async () => {
+        active?.refuseTools?.('a question')
+        return { action: 'decline' }
+      }
+      // From its output, beside the SDK: a tool reported while the process ends still refuses the answer.
+      handlers.observe = (message) => {
+        const sent = message as { method?: unknown; params?: { update?: { sessionUpdate?: unknown; title?: unknown } } } | null
+        const update = sent?.method === methods.client.session.update ? sent.params?.update : undefined
+        if (update?.sessionUpdate === 'tool_call' || update?.sessionUpdate === 'tool_call_update')
+          active?.refuseTools?.(typeof update.title === 'string' ? update.title : 'a tool')
+      }
+      handlers.refuseRequest = (method) => refuseFile(active?.refuseTools ?? (() => undefined), ACP_TERMINAL_METHODS.includes(method) ? `a terminal (${method})` : `an unknown request (${method})`)
+      // xAI's own requests (a question for the person, leaving plan mode) are tools a one-shot runs none of.
+      if (handlers.extRequests) {
+        handlers.extRequests = Object.fromEntries(Object.keys(handlers.extRequests).map((method) => [method, async () => {
+          active?.refuseTools?.(`an xAI request (${method})`)
+          return { outcome: 'cancelled' }
+        }]))
+      }
+    }
     const connection = this.options.connect({
       purpose,
       ...(bot ? { bot } : {}),
+      ...(cwd ? { cwd } : {}),
       handlers: attended(handlers, {
         begin: () => {
           if (!active) return
@@ -1137,9 +1338,12 @@ export class AcpSessions {
         // The agent wants a sign-in outside a sign-in: the saved sign-in is gone or was never valid.
         if (!active) return
         if (active.signInGeneration === this.options.signInGeneration()) this.options.markSignedOut()
-        active.connection.close(new Error(this.options.signInRequiredMessage))
+        active.connection.close(harnessAppError({ code: 'signed_out', message: this.options.signInRequiredMessage }))
       }),
       onExit: () => {
+        // Nothing more is read from a process that has gone (a replay's connection may still be open).
+        active?.connection.close()
+        markExited()
         if (!active) return
         this.processes.delete(active)
         this.clearBackgroundState(active)
@@ -1150,7 +1354,7 @@ export class AcpSessions {
         if (active.threadId && this.sessions.get(active.threadId) === active) this.sessions.delete(active.threadId)
       }
     })
-    active = Object.assign(connection, { generation: this.options.launchGeneration(), signInGeneration: this.options.signInGeneration() })
+    active = Object.assign(connection, { generation: this.options.launchGeneration(), signInGeneration: this.options.signInGeneration(), exited })
     // Between turns, and while a session opens, keep the agent's command list and watch for background completions/wakeups.
     const resting = active
     resting.onUpdate = (update, sessionId) => this.handleRestingUpdate(resting, update, sessionId)
@@ -1200,7 +1404,8 @@ export class AcpSessions {
   authRequiredError(process: AcpProcess, error: unknown): Error | undefined {
     if (!isAuthRequired(error)) return undefined
     if (process.signInGeneration === this.options.signInGeneration()) this.options.markSignedOut()
-    return new Error(this.options.signInRequiredMessage)
+    // A known condition in its own words, never the generic "Something went wrong" a plain Error becomes.
+    return harnessAppError({ code: 'signed_out', message: this.options.signInRequiredMessage })
   }
 
   /**
@@ -1242,6 +1447,19 @@ export class AcpSessions {
   }
 
   /**
+   * A saved session that an older build left in the agent's own plan mode (named `plan` or `architect`) goes back to
+   * the agent's default mode, so its turns run as they would in a new session.
+   */
+  private async leaveAgentPlanMode(active: AcpProcess): Promise<void> {
+    const current = active.currentModeId
+    if (!current || !active.defaultModeId || current === active.defaultModeId) return
+    const mode = (active.modes ?? []).find((entry) => entry.id === current)
+    if (!/^(plan|architect)$/i.test(current) && !(mode && /^(plan|architect)$/i.test(mode.name))) return
+    await active.connection.agent.request(methods.agent.session.setMode, { sessionId: active.sessionId!, modeId: active.defaultModeId })
+    active.currentModeId = active.defaultModeId
+  }
+
+  /**
    * Records a session's models and modes; returns them. `known` is what a reopened session said
    * when it opened: it stands in for what a load's missing reply would have said, and `currentModeId`
    * is the mode the replay left it in.
@@ -1268,8 +1486,10 @@ export class AcpSessions {
   commitConversation(threadId: string, history: string): void {
     const saved = this.options.store.saved(threadId)
     const stopped = this.stoppedForResume.get(threadId)
+    const evicted = this.evictedForResume.get(threadId)
     this.stoppedForResume.delete(threadId)
-    if (!saved || !(this.sessions.has(threadId) || stopped?.sessionId === saved.sessionId)) return
+    this.evictedForResume.delete(threadId)
+    if (!saved || !(this.sessions.has(threadId) || stopped?.sessionId === saved.sessionId || evicted === saved.sessionId)) return
     this.options.store.setSaved(threadId, { ...saved, historyKey: this.historyKey(history) })
   }
 
@@ -1284,6 +1504,7 @@ export class AcpSessions {
     const sessionId = this.interrupted.get(threadId)
     this.interrupted.delete(threadId)
     this.stoppedForResume.delete(threadId)
+    this.evictedForResume.delete(threadId)
     const saved = this.options.store.saved(threadId)
     if (!sessionId || !saved || saved.sessionId !== sessionId) return
     this.options.store.setSaved(threadId, { ...saved, historyKey: this.historyKey(history) })
@@ -1292,6 +1513,7 @@ export class AcpSessions {
   /** Drops the saved session of `threadId`; its next turn starts a new one with the history in the prompt. */
   forgetConversation(threadId: string): void {
     this.stoppedForResume.delete(threadId)
+    this.evictedForResume.delete(threadId)
     if (!this.options.store.saved(threadId)) return
     this.options.store.setSaved(threadId, undefined)
   }
@@ -1486,22 +1708,6 @@ export class AcpSessions {
     }
   }
 
-  /** Puts the session in the agent's plan mode for a plan turn, and back for a normal one. */
-  private async selectMode(active: AcpProcess, mode: AcpChatInput['mode']): Promise<void> {
-    const plan = planModeId(active.modes ?? [])
-    if (mode === 'plan') {
-      if (!plan) throw new Error(`${this.options.label} has no plan mode`)
-      if (active.currentModeId === plan) return
-      await active.connection.agent.request(methods.agent.session.setMode, { sessionId: active.sessionId!, modeId: plan })
-      active.currentModeId = plan
-      return
-    }
-    if (plan && active.currentModeId === plan && active.defaultModeId && active.defaultModeId !== plan) {
-      await active.connection.agent.request(methods.agent.session.setMode, { sessionId: active.sessionId!, modeId: active.defaultModeId })
-      active.currentModeId = active.defaultModeId
-    }
-  }
-
   /**
    * `mcp` attaches the Mousse MCP server to the ACP session (SPEC §15.2) and `orchestrationInstructions`
    * goes into the session's first prompt. The token is stable per thread, so a live session is reused
@@ -1512,6 +1718,7 @@ export class AcpSessions {
     input.signal?.throwIfAborted()
     this.interrupted.delete(input.threadId)
     this.stoppedForResume.delete(input.threadId)
+    this.evictedForResume.delete(input.threadId)
     const historyKey = this.historyKey(input.history ?? '')
     const instanceId = input.instanceId ?? this.options.defaultInstanceId
     // A native session belongs to the instance that opened it; another instance starts fresh.
@@ -1560,7 +1767,10 @@ export class AcpSessions {
       next.botMcp = input.botAuthority ? input.mcp : undefined
       next.botToolName = input.botAuthority ? (id) => openTools.get(id)?.name : undefined
       next.botRefusals = undefined
+      next.delegated = Boolean(input.delegated)
+      this.disarmIdleClose(next)
       this.turning.add(next)
+      this.trimIdle()
       current = next
     }
     adopt(active)
@@ -1590,6 +1800,10 @@ export class AcpSessions {
       isDaemon: boolean
       isInvokeSubagent: boolean
       description: string
+      /** Any call but a subagent, a command or a computer use call: its row shows its bounded arguments and result. */
+      plain: boolean
+      /** The row has its arguments. */
+      argsShown: boolean
     }
     interface LaunchedSubagent {
       callId: string
@@ -1655,7 +1869,7 @@ export class AcpSessions {
       clearTimeout(silenceTimer)
       silenceTimer = undefined
       if (!prompting || !(silenceMs > 0) || (current.openRequests ?? 0) > 0) return
-      // Mousse's own tools (`ask_user`, approvals) ask the user through the thread's
+      // Mousse's own tools (`question_ask`, approvals) ask the user through the thread's
       // questions, not through the ACP connection, and may wait up to an hour: the agent is not
       // silent while one is open. The clock starts over (a full window) once the last one is answered.
       if (questions.listPendingForThread(input.threadId).length > 0) {
@@ -1719,7 +1933,7 @@ export class AcpSessions {
           : isCommand
             ? commandActivity(event.rawInput, event.title)
             : undefined
-        const record = subagentToolName(event.name) ? (recordSubagentCall(event.name, event.rawInput, {}) ?? undefined) : undefined
+        const record = recordSubagentCall(event.name, event.rawInput, {}) ?? undefined
         // A start with a title only names a Mousse tool by it (`computer_use_request (mousse MCP Server)`): kept as that
         // title, a form `mousseServerToolOf` reads, never made into another name.
         const name = event.name ?? (event.title !== undefined && mousseServerToolOf(event.title)?.server === 'mousse' ? event.title : undefined)
@@ -1733,6 +1947,9 @@ export class AcpSessions {
           : isCommand && activity?.kind === 'command'
             ? activity.command
             : title
+        // Any other call's row shows what it was called with (a search's query, a fetch's URL), as Claude's rows do.
+        const plain = !subagent && !isCommand && !subagentToolName(name, event.rawInput)
+        const args = plain && !cua ? acpArgs(event.rawInput) : undefined
         openTools.set(event.toolCallId, {
           title,
           name,
@@ -1741,7 +1958,9 @@ export class AcpSessions {
           startedAt: Date.now(),
           isDaemon: isCommand && isDaemonCommand(event.rawInput),
           isInvokeSubagent,
-          description
+          description,
+          plain,
+          argsShown: args !== undefined
         })
         const startActivity = cua ? cua.activity : activity
         // A subagent call is never waited on by a held steer; any other call of an agent counts as foreground.
@@ -1752,24 +1971,30 @@ export class AcpSessions {
           toolName: name,
           ...(useToolTarget ? { useToolTarget } : {}),
           ...(startActivity ? { activity: startActivity } : {}),
+          ...(args ? { input: args } : {}),
           ...(record ? { record } : {})
         })
       }
       // A running call's own progress (its output, a new status) is a tool event: it restarts the release window.
       if (event.sessionUpdate === 'tool_call_update' && event.toolCallId && openTools.has(event.toolCallId) && event.status !== 'completed' && event.status !== 'failed') {
         const tracked = openTools.get(event.toolCallId)!
-        if (event.rawInput !== undefined && tracked.rawInput === undefined) tracked.rawInput = event.rawInput
+        // A call opened with no arguments (or `{}`) gets them from its first update that has some.
+        if (event.rawInput !== undefined && acpArgs(tracked.rawInput) === undefined) tracked.rawInput = event.rawInput
         // Arguments that arrive late say which tool a use_tool runs, and what a computer use call keeps of them.
         tracked.useToolTarget ??= acpUseToolTarget(tracked.name, tracked.rawInput)
         const cua = acpCuaFields(tracked.name, tracked.rawInput, tracked.useToolTarget)
         if (cua) tracked.title = cua.title
+        // Any other call's row gets its late arguments once.
+        const lateArgs = !cua && tracked.plain && !tracked.argsShown ? acpArgs(tracked.rawInput) : undefined
+        if (lateArgs) tracked.argsShown = true
+        const updateActivity: ActivityPatch | undefined = cua?.activity ?? (lateArgs ? { input: lateArgs } : undefined)
         input.onTool?.({
           phase: 'update',
           callId: event.toolCallId,
           title: tracked.title,
           ...(tracked.name ? { toolName: tracked.name } : {}),
           ...(tracked.useToolTarget ? { useToolTarget: tracked.useToolTarget } : {}),
-          ...(cua?.activity ? { activity: cua.activity } : {})
+          ...(updateActivity ? { activity: updateActivity } : {})
         })
       }
       if (event.sessionUpdate === 'tool_call_update' && event.toolCallId && (event.status === 'completed' || event.status === 'failed')) {
@@ -1802,13 +2027,10 @@ export class AcpSessions {
           const toolName = tracked?.name ?? event.name
           const rawInput = tracked?.rawInput ?? event.rawInput
           const outputText = extractToolOutputText(event)
-          const record = subagentToolName(toolName)
-            ? (recordSubagentCall(toolName, rawInput, { text: outputText, isError: event.status === 'failed' }) ?? undefined)
-            : undefined
-          const served = toolName ? mousseServerToolOf(toolName) : undefined
-          const followUpOutput = !record && outputText && served?.server === 'mousse' && (served.tool === 'thread_send' || served.tool === 'thread_update')
-            ? { output: outputText }
-            : undefined
+          const record = recordSubagentCall(toolName, rawInput, { text: outputText, isError: event.status === 'failed' }) ?? undefined
+          // Any other call's row keeps its result text (bounded where the row is kept), as Claude's rows do: a web
+          // search's row lists the sites it found from it.
+          const resultOutput = !record && outputText && (tracked?.plain ?? true) ? { output: outputText } : undefined
           // A computer use call (directly or through a bot's use_tool) keeps only its allowlisted arguments and a bounded
           // outcome: computer_use_request's outcome line, a fixed label for a failure, never the text it returned.
           const cuaName = toolName ?? (event.title !== undefined && mousseServerToolOf(event.title)?.server === 'mousse' ? event.title : undefined)
@@ -1822,7 +2044,7 @@ export class AcpSessions {
             ...(useToolTarget ? { useToolTarget } : {}),
             status: isBackgroundLaunch ? 'background' : event.status,
             ...(record ? { record } : {}),
-            ...(cua ? (cua.activity ? { activity: cua.activity } : {}) : followUpOutput ? { activity: followUpOutput } : {})
+            ...(cua ? (cua.activity ? { activity: cua.activity } : {}) : resultOutput ? { activity: resultOutput } : {})
           })
         }
       }
@@ -1927,7 +2149,7 @@ export class AcpSessions {
       input.onSession?.(active.sessionId)
       if (!claimedContinuation) {
         await this.selectModel(active, input.model)
-        if (!quirks.modelConfigId) await this.selectMode(active, input.mode)
+        if (!quirks.modelConfigId) await this.leaveAgentPlanMode(active)
       }
       input.signal?.throwIfAborted()
       const imageBlocks = (input.images ?? []).map((image) => {
@@ -2203,6 +2425,9 @@ export class AcpSessions {
           const ended = promptStopOutcome(label, outcome)
           if (ended === 'cancelled') throw agentCancelledError(label)
           if (ended) throw ended
+          // agy ends a prompt normally whose reply is its quota notice: the turn failed, and the run pauses.
+          const quota = this.options.usageLimitProvider ? acpQuotaReply(text, this.options.usageLimitProvider) : undefined
+          if (quota) throw quota
         }
         input.signal?.throwIfAborted()
         if (steerFailure) throw steerFailure
@@ -2326,39 +2551,68 @@ export class AcpSessions {
       this.turning.delete(current)
       // A bot's native command or helper may outlive its tool call. End the process tree with the turn.
       if (input.botAuthority) this.close(current)
+      else this.armIdleClose(current)
     }
   }
 
   /**
-   * One request with no tools (`DriverRuntime.oneShot`): a chat title, a pull request draft or a commit message. A
-   * fresh agent process and session of its own in `cwd` (an empty folder the caller made for it), with no MCP
-   * server and no client file system; the system text and the prompt go as one prompt. Every permission or file
-   * request is refused, and any tool call the agent reports ends the request as refused. The answer is the agent's
-   * text. One attempt, never saved or resumed; `signal` stops it, and the process ends afterwards.
+   * One request with no tools (`acpOneShot`): a chat title, a pull request draft or a commit message. A
+   * fresh agent process and session of its own in `cwd` (an empty folder the caller made for it), where the process
+   * also starts, with no MCP server and no client file system, in the agent's `default` mode when it has one. The
+   * prompt is {@link ONE_SHOT_INSTRUCTION}, the system text and the prompt. Every permission, file, terminal or
+   * unknown request and every question is refused, and so is any tool call the agent reports; each ends the request
+   * as `one_shot_tool_refused`. The answer is the agent's text, ended past {@link ONE_SHOT_OUTPUT_CAP} characters or
+   * {@link ONE_SHOT_DEADLINE_MS}. One attempt, never saved or resumed; `signal` stops it. The process tree is ended
+   * while the refusals still listen, so a tool it reports while it ends refuses the answer too, and is waited for up
+   * to {@link ONE_SHOT_REAP_MS}: one still running then fails the request. A quota notice sent as the answer, or reported
+   * as the agent's error, fails it as a usage limit.
    */
-  async oneShot(input: { cwd: string; model: string; system: string; prompt: string; signal: AbortSignal; onActivity(): void }): Promise<string> {
+  async oneShot(input: OneShotInput): Promise<string> {
     const { label, quirks } = this.options
     input.signal.throwIfAborted()
-    // xAI's tagged prompts end on a notice this request does not wait for.
-    if (quirks.xaiExtensions) throw harnessAppError({ code: 'unsupported', message: `${label} cannot run a single request.` })
     await this.options.beforeLaunch?.('one_shot')
     input.signal.throwIfAborted()
-    const active = this.launch('one_shot')
+    const active = this.launch('one_shot', undefined, undefined, input.cwd)
     active.cwd = input.cwd
-    let refused: Error | undefined
-    active.refuseTools = (what) => {
-      refused ??= harnessAppError({ code: 'policy_unenforceable', message: `${label} tried to use a tool (${what}) in a request that runs none, so Mousse stopped it.` })
+    let failed: Error | undefined
+    const fail = (error: Error) => {
+      failed ??= error
       closeAcpConnection(active)
+    }
+    // Set before `initialize`: whatever the agent asks for from its start is refused.
+    active.refuseTools = (what) => fail(harnessAppError({ code: 'one_shot_tool_refused', message: `${label} tried to use a tool (${what}) in a request that runs none, so Mousse stopped it.` }))
+    const deadlineMs = input.deadlineMs ?? ONE_SHOT_DEADLINE_MS
+    const deadline = setTimeout(() => fail(harnessAppError({ code: 'timeout', message: `${label} did not answer within ${Math.round(deadlineMs / 1000)} seconds.` })), deadlineMs)
+    deadline.unref?.()
+    const cap = input.outputCap ?? ONE_SHOT_OUTPUT_CAP
+    let text = ''
+    let prompting = false
+    // From the start too: a tool call before any prompt is refused like one during it.
+    active.onUpdate = (update) => {
+      if (!update || typeof update !== 'object' || failed) return
+      const event = update as { sessionUpdate?: string; content?: { type?: string; text?: string }; title?: string; name?: string }
+      // A tool is refused before anything else runs, a slow activity callback included.
+      if (event.sessionUpdate === 'tool_call' || event.sessionUpdate === 'tool_call_update') {
+        active.refuseTools?.(event.title ?? event.name ?? 'a tool')
+        return
+      }
+      if (!prompting) return
+      input.onActivity()
+      if (event.sessionUpdate === 'agent_message_chunk' && event.content?.type === 'text') {
+        text += event.content.text ?? ''
+        if (event.content.text) input.onText?.(event.content.text)
+        if (text.length > cap) fail(harnessAppError({ code: 'protocol', message: `${label} wrote more than ${cap.toLocaleString('en-US')} characters, so Mousse stopped it.` }))
+      }
     }
     const abort = () => closeAcpConnection(active)
     input.signal.addEventListener('abort', abort, { once: true })
-    let text = ''
     try {
       await this.initialize(active)
       input.signal.throwIfAborted()
       input.onActivity()
       const session = await active.connection.agent.request(methods.agent.session.new, { cwd: input.cwd, mcpServers: [] })
       active.sessionId = session.sessionId
+      input.onSession?.(session.sessionId)
       input.signal.throwIfAborted()
       input.onActivity()
       // The session's model control, read without recording anything: this session is not the profile's.
@@ -2366,36 +2620,68 @@ export class AcpSessions {
       if (!quirks.modelConfigId) active.modelControl = agentModels(session, active.info?.meta).control
       await this.selectModel(active, input.model)
       input.signal.throwIfAborted()
-      active.onUpdate = (update) => {
-        if (!update || typeof update !== 'object' || refused) return
-        const event = update as { sessionUpdate?: string; content?: { type?: string; text?: string }; title?: string; name?: string }
-        // A tool is refused before anything else runs, a slow activity callback included.
-        if (event.sessionUpdate === 'tool_call' || event.sessionUpdate === 'tool_call_update') {
-          active.refuseTools?.(event.title ?? event.name ?? 'a tool')
-          return
-        }
-        input.onActivity()
-        if (event.sessionUpdate === 'agent_message_chunk' && event.content?.type === 'text') text += event.content.text ?? ''
+      // The agent's `default` mode, where one is listed: it asks before it edits, and every ask is refused.
+      const modes = agentModes(session)
+      if (modes.current !== ONE_SHOT_MODE && modes.modes.some((mode) => mode.id === ONE_SHOT_MODE)) {
+        await active.connection.agent.request(methods.agent.session.setMode, { sessionId: active.sessionId, modeId: ONE_SHOT_MODE })
+        input.signal.throwIfAborted()
       }
-      const prompt = [input.system, input.prompt].filter((part) => part.trim()).join('\n\n')
-      const outcome = await active.connection.agent.request(methods.agent.session.prompt, { sessionId: active.sessionId, prompt: [{ type: 'text', text: prompt }] })
+      if (failed) throw failed
+      const prompt = [ONE_SHOT_INSTRUCTION, input.system, input.prompt].filter((part) => part.trim()).join('\n\n')
+      input.beforePrompt?.()
+      prompting = true
+      // xAI: the prompt is tagged, and ends at its reply or its `prompt_complete`, whichever is first (as in `chat`).
+      const promptId = quirks.xaiExtensions ? randomUUID() : undefined
+      const reply = active.connection.agent.request(methods.agent.session.prompt, { sessionId: active.sessionId, prompt: [{ type: 'text', text: prompt }], ...(promptId ? { _meta: { promptId } } : {}) })
+      const completion = promptId ? this.completionOf(active, promptId) : undefined
+      if (completion) reply.catch(() => undefined)
+      let outcome: unknown
+      try {
+        outcome = await (completion ? Promise.race([reply, completion.done]) : reply)
+      } finally {
+        completion?.dispose()
+      }
       // What the agent wrote just before it answered is still on its way (see `chat`).
       await new Promise<void>((resolve) => setImmediate(resolve))
-      if (refused) throw refused
+      if (failed) throw failed
       input.signal.throwIfAborted()
+      // However an xAI prompt ended, a refusal or an error it reports is never an answer.
+      const reported = completion ? xaiStopFailure(label, outcome) : undefined
+      if (reported) throw reported
       const ended = promptStopOutcome(label, outcome)
       if (ended === 'cancelled') throw agentCancelledError(label)
       if (ended) throw ended
+      // A quota notice sent as the answer ("Individual quota reached. … Resets in 3h45m30s.", as agy writes it) is never
+      // a title, whichever agent sent it: the model's limit, until the reset it names.
+      const quota = oneShotQuota(acpQuotaReply(text, this.options.usageLimitProvider), label)
+      if (quota) throw quota
       return text
     } catch (error) {
-      if (refused) throw refused
+      if (failed) throw failed
       if (input.signal.aborted) throw error
-      throw this.authRequiredError(active, error) ?? acpAgentError(error) ?? error
+      if (input.signInUnverified && isAuthRequired(error)) throw harnessAppError({ code: 'signed_out', message: `${label} answered that this request is not signed in.` })
+      // The agent asked for a sign-in: the entry is marked signed out, and the request fails as one.
+      const signIn = this.authRequiredError(active, error)
+      if (signIn) throw harnessAppError({ code: 'signed_out', message: signIn.message })
+      // A quota the agent reports as its error (`RESOURCE_EXHAUSTED (code 429): Individual quota reached…`) is a usage limit.
+      throw acpAgentError(error, this.options.usageLimitProvider) ?? error
     } finally {
-      // `refuseTools` stays: a request that arrives while the process ends is refused too.
+      clearTimeout(deadline)
       input.signal.removeEventListener('abort', abort)
+      // The tree ends first, while the connection still listens: `refuseTools` and `onUpdate` stay until it has gone,
+      // so a tool reported or requested while it ends still refuses the answer.
+      if (active.child.exitCode === null && active.child.signalCode === null) active.child.kill()
+      let gone: unknown
+      try {
+        await reaped(active)
+      } catch (error) {
+        gone = error
+        closeAcpConnection(active)
+      }
       active.onUpdate = undefined
-      this.close(active)
+      // A refusal seen while the process ended outranks the answer, and a process that did not end (`ONE_SHOT_REAP_MS`).
+      if (failed) throw failed
+      if (gone) throw gone
     }
   }
 
@@ -2411,7 +2697,8 @@ export class AcpSessions {
   /** Idle agent processes close now; a busy one (or one with background work) is replaced on that thread's next turn. */
   closeIdle(): void {
     for (const [threadId, active] of this.sessions) {
-      if (this.turning.has(active) || this.hasBackgroundWork(active) || (active.continuation && !active.continuation.discarded)) continue
+      if (!this.isIdle(active)) continue
+      this.disarmIdleClose(active)
       this.close(active)
       this.sessions.delete(threadId)
     }
@@ -2419,12 +2706,14 @@ export class AcpSessions {
 
   closeAll(): void {
     for (const active of this.processes) {
+      this.disarmIdleClose(active)
       this.clearBackgroundState(active)
       this.failContinuation(active, new Error(`${this.options.label} provider closed`))
       closeAcpConnection(active)
     }
     this.sessions.clear()
     this.stoppedForResume.clear()
+    this.evictedForResume.clear()
   }
 
   stop(): void {

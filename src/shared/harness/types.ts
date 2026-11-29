@@ -2,6 +2,7 @@ import { AppError, type ErrorCategory } from '../errors'
 import type { AgentExecutionLimit } from '../agents/execution'
 import type { PermissionMode } from '../permissionMode'
 import type { ProviderDriverKind } from '../providerInstances'
+import type { LocalModelFacts } from '../localServers'
 import { retriesOf, retriesPhrase } from '../providerRetry'
 
 /**
@@ -16,7 +17,7 @@ export type HarnessDriverKind = ProviderDriverKind
 /**
  * Capabilities of one instance, computed by the gateway from the driver, the installed version and
  * the execution profile (never a static per-vendor table in callers). Every key has a reader
- * outside the drivers (`tests/run/capabilityReaders.test.ts`). All but `planMode` and
+ * outside the drivers (`tests/run/capabilityReaders.test.ts`). All but
  * `contextUsage` keep the meaning of `ProviderCapabilities` in `harness/adapter.ts`.
  */
 export interface HarnessCaps {
@@ -51,8 +52,6 @@ export interface HarnessCaps {
    * child). `isolated_only`: it cannot, so it is refused as the target of a `shared` child.
    */
   childPolicy: 'enforced' | 'isolated_only'
-  /** The composer offers Plan mode for this instance. */
-  planMode: boolean
   /**
    * Context gauge source: `reported` when the runtime reports its context and window, `none` when
    * it publishes neither (the gauge is hidden rather than fabricated).
@@ -96,7 +95,7 @@ export type RunCapabilities = Pick<
 >
 
 export const HARNESS_CAP_KEYS = [
-  'steer', 'steerBoundary', 'steerSettleMs', 'interrupt', 'rollback', 'fork', 'events', 'containment', 'historyInjection', 'mcp', 'childPolicy', 'planMode', 'contextUsage', 'toolControl', 'autoPermissionMode', 'budgets', 'spendLimits'
+  'steer', 'steerBoundary', 'steerSettleMs', 'interrupt', 'rollback', 'fork', 'events', 'containment', 'historyInjection', 'mcp', 'childPolicy', 'contextUsage', 'toolControl', 'autoPermissionMode', 'budgets', 'spendLimits'
 ] as const satisfies ReadonlyArray<keyof HarnessCaps>
 
 /** What a caller picks to run an agent. */
@@ -116,7 +115,6 @@ export type TurnOrigin = 'interactive' | 'delegated' | 'workflow' | 'definition'
 
 /** Restrictions a run must honour. Turn admission fails closed when an instance cannot enforce them. */
 export interface RunPolicy {
-  mode: 'default' | 'plan'
   /** Absent on bindings recorded before origins existed: they read as `interactive`. */
   origin?: TurnOrigin
   /** Exact tool allowlist (and optional denylist); absent = the instance's normal tools. */
@@ -271,6 +269,11 @@ export const HARNESS_ERROR_CODES = [
   'model_unavailable',
   'model_hidden',
   'policy_unenforceable',
+  /**
+   * A one-shot's agent tried to use a tool, ask a question or leave files behind, and Mousse ended the request. The
+   * entry may still answer another request; Automatic naming moves on to its next model.
+   */
+  'one_shot_tool_refused',
   /** The thread's permission mode needs more control than the instance has (it approves tools itself). */
   'permission_mode_unenforceable',
   'operation_busy',
@@ -364,6 +367,7 @@ const HARNESS_ERROR_CATEGORY: Record<HarnessErrorCode, ErrorCategory> = {
   model_unavailable: 'unavailable',
   model_hidden: 'invalid',
   policy_unenforceable: 'unsupported',
+  one_shot_tool_refused: 'denied',
   permission_mode_unenforceable: 'unsupported',
   operation_busy: 'conflict',
   operation_unknown: 'invalid',
@@ -393,7 +397,7 @@ export function harnessAppError(error: HarnessError): AppError {
 /** `checkPolicy()` result: the policy is enforceable, or the typed reason it is not. */
 export type Enforceability = { ok: true } | { ok: false; error: HarnessError & { code: 'policy_unenforceable' } }
 
-/** Which settings layer a read or write applies to. Device is a ceiling; projects only narrow. */
+/** Which settings layer a read applies to: the computer, or a project (its own default model; on/off is the computer's). */
 export type ProviderScope = { kind: 'device' } | { kind: 'project'; projectId: string }
 
 /** `<profileHome>/harness/scopes.json`. */
@@ -403,6 +407,7 @@ export interface HarnessScopesFile {
 }
 
 export interface ProjectProviderOverrides {
+  /** Per-project on/off switches an older Mousse stored; kept as they are and ignored. */
   instances: Record<string, { enabled?: boolean }>
   defaultSelection?: ProviderSelection
 }
@@ -469,6 +474,8 @@ export interface InstanceModel {
   oneShot?: false
   /** The model an alias runs (`haiku` → `claude-haiku-5-5`), when the agent says (`LlmModelOption.resolvedId`). */
   resolvedId?: string
+  /** A local server's model (`LlmModelOption.local`). */
+  local?: LocalModelFacts
 }
 
 /** Instance settings the Add dialog and editor change. `null` clears a field back to its default. */
@@ -519,7 +526,7 @@ export interface InstanceConfigPatch {
 export const RESERVED_AGENT_IDS: ReadonlySet<string> = new Set(['codex'])
 
 export function reservedAgentMessage(agentId: string): string {
-  return `The registry agent "${agentId}" cannot be added: Mousse runs it as its own entry. Add the ChatGPT subscription provider instead.`
+  return `The registry agent "${agentId}" cannot be added: Mousse runs it as its own entry. Add the Codex provider instead.`
 }
 
 /**
@@ -651,3 +658,17 @@ export type ProviderOperationEvent = ProviderOperationStarted & (
   | { phase: 'failed'; error: HarnessError }
   | { phase: 'cancelled' }
 )
+
+/**
+ * One entry of `providers.events` (Settings → Providers of another computer): an event of an operation this computer
+ * started there, or a notice that its providers changed (read them again with a routed `providers.snapshots`).
+ */
+export type ProviderEventEntry =
+  | { seq: number; kind: 'operation'; event: ProviderOperationEvent }
+  | { seq: number; kind: 'changed' }
+
+/** What `providers.events` answers: the entries after the cursor asked with, and where the entries stand now. */
+export interface ProviderEventsReply {
+  cursor: number
+  events: ProviderEventEntry[]
+}

@@ -6,6 +6,7 @@ import { useAppStore } from '../../stores/appStore'
 import { openFileInPanel } from '../../utils/chatLinks'
 import { scopeKey } from '../review/reviewComments'
 import { ChangesDiff, type HunkActions, type LineRange } from './ChangesDiff'
+import { takeTurnFileDiff } from './turnFileHandoff'
 import './changes.css'
 
 type TurnFileTab = DocumentTab & { turnFile: NonNullable<DocumentTab['turnFile']> }
@@ -36,7 +37,13 @@ export function TurnFileDiff({ tab, tabs }: { tab: TurnFileTab; tabs: ReactNode 
   const selectionRef = useRef<LineRange | null>(null)
   const target = useMemo(() => ({ threadId, scope: WORKTREE }), [threadId])
 
+  const firstRead = useRef(true)
+
   const read = useCallback(async (): Promise<ReviewFileResult> => {
+    // The click that opened the tab already read it; Reload reads again.
+    const handed = firstRead.current ? takeTurnFileDiff(threadId, path) : undefined
+    firstRead.current = false
+    if (handed) return handed
     const result = await window.mousse.review.turnFile({ threadId, path })
     if (result.kind === 'diff') return result.version
     throw new Error(result.kind === 'missing' ? 'This file no longer exists' : 'This file has no uncommitted change')

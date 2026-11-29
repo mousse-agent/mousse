@@ -86,6 +86,7 @@ import GitBranchIcon from '@hugeicons/core-free-icons/GitBranchIcon'
 import GitCommitHorizontalIcon from '@hugeicons/core-free-icons/GitCommitHorizontalIcon'
 import GitCompareIcon from '@hugeicons/core-free-icons/GitCompareIcon'
 import GitForkIcon from '@hugeicons/core-free-icons/GitForkIcon'
+import GithubIcon from '@hugeicons/core-free-icons/GithubIcon'
 import GitMergeIcon from '@hugeicons/core-free-icons/GitMergeIcon'
 import GitPullRequestIcon from '@hugeicons/core-free-icons/GitPullRequestIcon'
 import GitPullRequestClosedIcon from '@hugeicons/core-free-icons/GitPullRequestClosedIcon'
@@ -118,6 +119,9 @@ import MoreHorizontalIcon from '@hugeicons/core-free-icons/MoreHorizontalIcon'
 import MoreVerticalIcon from '@hugeicons/core-free-icons/MoreVerticalIcon'
 import NetworkIcon from '@hugeicons/core-free-icons/NetworkIcon'
 import Notification02Icon from '@hugeicons/core-free-icons/Notification02Icon'
+import NotificationOff02Icon from '@hugeicons/core-free-icons/NotificationOff02Icon'
+import Mail01Icon from '@hugeicons/core-free-icons/Mail01Icon'
+import MailOpen01Icon from '@hugeicons/core-free-icons/MailOpen01Icon'
 import PaletteIcon from '@hugeicons/core-free-icons/PaletteIcon'
 import TextFontIcon from '@hugeicons/core-free-icons/TextFontIcon'
 import TextWrapIcon from '@hugeicons/core-free-icons/TextWrapIcon'
@@ -221,6 +225,9 @@ export const ArrowUpRight = /* @__PURE__ */ createIcon('ArrowUpRight', ArrowUpRi
 export const CircleArrowUp = /* @__PURE__ */ createIcon('CircleArrowUp', CircleArrowUp02Icon)
 export const AtSign = /* @__PURE__ */ createIcon('AtSign', AtIcon)
 export const Bell = /* @__PURE__ */ createIcon('Bell', Notification02Icon)
+export const BellOff = /* @__PURE__ */ createIcon('BellOff', NotificationOff02Icon)
+export const Mail = /* @__PURE__ */ createIcon('Mail', Mail01Icon)
+export const MailOpen = /* @__PURE__ */ createIcon('MailOpen', MailOpen01Icon)
 export const BookOpen = /* @__PURE__ */ createIcon('BookOpen', BookOpen01Icon)
 export const Bot = /* @__PURE__ */ createIcon('Bot', Robot01Icon)
 export const Braces = /* @__PURE__ */ createIcon('Braces', SourceCodeIcon)
@@ -262,6 +269,7 @@ export const GitBranch = /* @__PURE__ */ createIcon('GitBranch', GitBranchIcon)
 export const GitCommitHorizontal = /* @__PURE__ */ createIcon('GitCommitHorizontal', GitCommitHorizontalIcon)
 export const GitCompare = /* @__PURE__ */ createIcon('GitCompare', GitCompareIcon)
 export const GitFork = /* @__PURE__ */ createIcon('GitFork', GitForkIcon)
+export const GitHub = /* @__PURE__ */ createIcon('GitHub', GithubIcon)
 export const GitMerge = /* @__PURE__ */ createIcon('GitMerge', GitMergeIcon)
 export const GitPullRequest = /* @__PURE__ */ createIcon('GitPullRequest', GitPullRequestIcon)
 export const GitPullRequestClosed = /* @__PURE__ */ createIcon('GitPullRequestClosed', GitPullRequestClosedIcon)

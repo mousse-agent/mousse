@@ -2,6 +2,7 @@ import { compareLaunched, launchedActive, launchedRecent, launchedGoing, type Bo
 import { guardTextCharacters } from '../../../shared/bots/personal/modelSlots'
 import { botGroupTime } from './messageGroups'
 import { askNoticeText } from '../../../shared/bots/personal/askText'
+import { botMessageFrom, type BotMessageFrom } from '../../../shared/bots/personal/botMessages'
 
 /**
  * How a bot's chat reads as a messenger: what the renderer infers from the chat's rows alone (`bot_messages`), with
@@ -75,9 +76,67 @@ const noteRow = (note: BotWindowLine): BotChatRow => (note.cut
   ? { kind: 'system', id: note.id, at: note.at, text: note.text, cut: true }
   : { kind: 'system', id: note.id, at: note.at, text: note.text, note: note.error ? 'error' : 'info' })
 
+/**
+ * A run of messages the owner's other bots sent this bot, one after another (`botMessageFrom`), which the chat folds
+ * behind one quiet line ("Coxy sent 2 messages") so they don't crowd out the owner's own conversation. `id`: its first
+ * message's id, which stays as the run grows; `start` and `end`: its rows (`end` exclusive); `senders`: each bot once,
+ * in the order they first wrote.
+ */
+export interface BotExchange { id: string; start: number; end: number; senders: BotMessageFrom[] }
+
+/**
+ * The runs of other bots' messages among `rows`. Any other row ends a run (the bot's reply, the owner's message, a
+ * quiet line), and so does a new day (`days[i]`: the day line above row i, when it has one), so a day line never hides
+ * inside a fold.
+ */
+export function botExchanges(rows: readonly BotChatRow[], days: ReadonlyArray<{ day?: string } | undefined>): BotExchange[] {
+  const runs: BotExchange[] = []
+  let run: BotExchange | undefined
+  rows.forEach((row, index) => {
+    const from = row.kind === 'message' && row.message.author === 'bot' ? botMessageFrom(row.message) : undefined
+    if (!from) { run = undefined; return }
+    if (run && !days[index]?.day) {
+      run.end = index + 1
+      if (!run.senders.some((sender) => sameSender(sender, from))) run.senders.push(from)
+      return
+    }
+    run = { id: (row as Extract<BotChatRow, { kind: 'message' }>).message.id, start: index, end: index + 1, senders: [from] }
+    runs.push(run)
+  })
+  return runs
+}
+
+/** One bot, by its id when both rows keep it, else by the name each holds. */
+const sameSender = (a: BotMessageFrom, b: BotMessageFrom) => (a.botId && b.botId ? a.botId === b.botId : a.name === b.name)
+
 /** The quiet line an answer the owner tapped leaves in place of their bubble: "You answered “Flat B”". */
 export function tappedAnswerLine(label: string): string {
   return `You answered “${label}”`
+}
+
+/**
+ * The work the owner's newest answer set going again (a tap on, or a reply to, the question it asked them), while it
+ * runs or waits its turn and has posted nothing in the chat since. Such an answer starts no chat turn, so without this
+ * the chat shows nothing until the work's next message; `item` is that work as the bot's summary lists it.
+ */
+export function resumedWork(messages: readonly BotChatMessage[], work: readonly BotWorkItem[] | undefined): BotWorkItem | undefined {
+  if (!work?.length) return undefined
+  const spoke = new Set<string>()
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!
+    if (!message.activationId) continue
+    if (message.author === 'bot') { spoke.add(message.activationId); continue }
+    if (!message.answers) continue
+    if (spoke.has(message.activationId)) return undefined
+    const item = work.find((entry) => entry.id === message.activationId)
+    return item && (item.status === 'running' || item.status === 'queued') ? item : undefined
+  }
+  return undefined
+}
+
+/** The quiet line under that answer: "alpha is back on GitHub App", or "alpha will get back to GitHub App" while it waits its turn. */
+export function resumedWorkLine(botName: string, item: Pick<BotWorkItem, 'title' | 'status'>): string {
+  return item.status === 'queued' ? `${botName} will get back to ${item.title}` : `${botName} is back on ${item.title}`
 }
 
 /**

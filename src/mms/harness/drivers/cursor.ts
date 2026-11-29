@@ -8,6 +8,7 @@ import { atomicWriteJsonSync } from '../../data/AtomicFs'
 import type { LoginSession } from '../../providers/LoginSession'
 import { CURSOR_CAPABILITIES, CursorAdapter, type CursorTurnClient } from './cursor/adapter'
 import { CursorHostCallError, CursorHostClient, defaultCursorHostScript, spawnCursorHost, type CursorHostTransport } from '../cursor/hostClient'
+import { cursorOneShotRoute, cursorOneShotTransport } from '../cursor/oneShot'
 import { CURSOR_DEFAULT_MODEL, CursorSessions, type SavedCursorAgent } from '../cursor/session'
 import { decodeInstanceConfig, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver, type LiveProcessHost } from '../driver'
 import type { CursorModel } from '../hosts/cursorProtocol'
@@ -27,8 +28,6 @@ export const CURSOR_LABEL = 'Cursor'
 
 export const CURSOR_CAPS: HarnessCaps = Object.freeze({
   ...CURSOR_CAPABILITIES,
-  // `mode: 'plan'` on the SDK.
-  planMode: true,
   // Usage per turn, but no context window.
   contextUsage: 'none',
   toolControl: 'uncontrolled',
@@ -87,6 +86,12 @@ export interface CursorDriverOptions {
   cancelDeadlineMs?: number
   /** Test seam: how long reopening a saved agent may take. */
   loadDeadlineMs?: number
+  /** Test seam: how long an idle live agent stays open before closing while keeping its saved history. */
+  idleCloseMs?: number
+  /** Test seam: how long an idle delegated child's live agent stays open before closing. */
+  delegateIdleCloseMs?: number
+  /** Test seam: how many idle live agents stay open per instance. */
+  maxIdleAgents?: number
 }
 
 /** The account a key belongs to, without the key itself: an HMAC when Cursor cannot say. */
@@ -119,6 +124,11 @@ function withTimeout<T>(work: Promise<T>, ms: number, signal?: AbortSignal): Pro
   })
 }
 
+/** Variables with a value, as a launch takes them. */
+function stringEnv(env: NodeJS.ProcessEnv): Record<string, string> {
+  return Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
+}
+
 export function cursorDriver(options: CursorDriverOptions = {}): HarnessDriver {
   return {
     kind: 'cursor',
@@ -137,7 +147,8 @@ export function cursorDriver(options: CursorDriverOptions = {}): HarnessDriver {
     caps: () => CURSOR_CAPS,
     versionArgs: () => null,
     updateCommand: () => undefined,
-    create: (context) => createCursorRuntime(context, options)
+    create: (context) => createCursorRuntime(context, options),
+    oneShotRoute: () => cursorOneShotRoute()
   }
 }
 
@@ -223,7 +234,10 @@ function createCursorRuntime(context: DriverContext, options: CursorDriverOption
     signInRequiredMessage: `Sign in to ${label} in Settings → Providers before chatting`,
     notice: (threadId, text) => liveHost?.notice?.(threadId, text),
     ...(options.cancelDeadlineMs !== undefined ? { cancelDeadlineMs: options.cancelDeadlineMs } : {}),
-    ...(options.loadDeadlineMs !== undefined ? { loadDeadlineMs: options.loadDeadlineMs } : {})
+    ...(options.loadDeadlineMs !== undefined ? { loadDeadlineMs: options.loadDeadlineMs } : {}),
+    ...(options.idleCloseMs !== undefined ? { idleCloseMs: options.idleCloseMs } : {}),
+    ...(options.delegateIdleCloseMs !== undefined ? { delegateIdleCloseMs: options.delegateIdleCloseMs } : {}),
+    ...(options.maxIdleAgents !== undefined ? { maxIdleAgents: options.maxIdleAgents } : {})
   })
 
   /** Who a key belongs to: `me`, or the key's HMAC when Cursor cannot be asked. Throws when Cursor refuses the key. */
@@ -395,6 +409,18 @@ function createCursorRuntime(context: DriverContext, options: CursorDriverOption
       save()
     },
     adoptApiKey: (apiKey) => saveApiKey(apiKey),
+    // A host of its own per request, in its place, never the one that runs turns (`cursor/oneShot.ts`).
+    oneShotTransport: (spec) => cursorOneShotTransport({
+      label,
+      instanceId: context.instanceId,
+      profileHome: context.profileHome,
+      hostScript,
+      execPath: process.execPath,
+      apiKey: () => (state.refused ? undefined : effective()?.key),
+      baseEnv: context.env.env,
+      ...(context.config.env ? { entryEnv: context.config.env } : {}),
+      ...(options.hostEnv ? { hostEnv: stringEnv(options.hostEnv) } : {})
+    }, spec),
     forgetConversation: (threadId) => sessions.forgetConversation(threadId),
     terminate: (ref) => sessions.terminate(ref.sessionId),
     setLiveHost: (next) => {

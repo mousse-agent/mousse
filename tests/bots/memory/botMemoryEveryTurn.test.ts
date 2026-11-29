@@ -29,7 +29,7 @@ describe('a memory saved mid-activation', () => {
     // Unchanged memory: the same frozen text, so a prompt cache holds.
     expect(await provider.chatPreamble({ botId: 'ada', activationId: 'act-chat' })).toBe(chat)
     fx.store.save('ada', { lane: 'chat', kind: 'owner', text: WISH, activationId: 'act-chat' })
-    expect(await provider.chatPreamble({ botId: 'ada', activationId: 'act-chat' })).toContain(`[m1 · 7 Nov 2026] ${WISH}`)
+    expect(await provider.chatPreamble({ botId: 'ada', activationId: 'act-chat' })).toContain(`[m1 · 7 Nov 2026, 10:00] ${WISH}`)
     expect(await provider.runPreamble({ botId: 'ada', activationId: 'act-run', input: 'Go' })).toContain(WISH)
     expect(run).not.toContain(WISH)
   })

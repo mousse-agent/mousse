@@ -24,7 +24,8 @@ import { findListedModel, modelLabelParts } from '../../shared/modelChoice'
 import { shortModelName } from '../../shared/modelNames'
 import { resolveModelChoice } from '../lib/modelChoice'
 import { ProviderIcon, providerIconKey, providerMakerId } from '../lib/providerIcons'
-import { instanceBadges } from '../lib/providerSnapshots'
+import { instanceBadges, useProviderSnapshotsStore } from '../lib/providerSnapshots'
+import { refreshLocalModels } from '../lib/localModels'
 import { listingKey, listingServes } from '../../shared/providerInstances'
 import { useAppStore } from '../stores/appStore'
 import { useCommandBindings, useCommandOverlay, useCommands } from '../commands/commandRegistry'
@@ -121,6 +122,8 @@ interface FlatModelEntry {
   key: ModelFavoriteKey
   /** Every model of the family is an older one (`LlmModelOption.older`), folded behind "Show more". */
   older: boolean
+  /** The model a single request sends in its place (`TitleModelListing.runsAs`), for the row's tooltip. */
+  runsAs?: string
 }
 
 function getInitialVariantOptions(
@@ -239,6 +242,8 @@ function ProfileModelFamilyMenu({
   closing = false,
   runSettings
 }: ModelFamilyMenuProps) {
+  // The menu mounts when it opens: local servers' lists are read again then (each at most every few seconds).
+  useEffect(() => refreshLocalModels(useProviderSnapshotsStore.getState().scopes.device?.snapshots), [])
   const favorites = useModelFavorites()
   const { hiddenOf } = favorites
   const groupedProviders = useMemo(
@@ -283,6 +288,7 @@ function ProfileModelFamilyMenu({
           listing: listingKey(provider),
           badge: badges.get(listingKey(provider)),
           olderIds: new Set(provider.models.filter((model) => model.older).map((model) => model.id)),
+          runsAs: new Map(provider.models.flatMap((model) => (model.title?.runsAs ? [[model.id, model.title.runsAs] as const] : []))),
           status: provider.status && provider.status.tone !== 'ready' ? provider.status.headline : undefined
         }
       })
@@ -311,7 +317,11 @@ function ProfileModelFamilyMenu({
           brandLabel: family.brandLabel,
           multiBrand: Boolean(provider.multiBrand),
           key: favoriteKey(provider.instanceId ?? provider.providerId, family.familyId),
-          older: family.variants.every((variant) => provider.olderIds.has(variant.id) || provider.olderIds.has(parseThinkingSuffixFromModelId(variant.id).baseId))
+          older: family.variants.every((variant) => provider.olderIds.has(variant.id) || provider.olderIds.has(parseThinkingSuffixFromModelId(variant.id).baseId)),
+          ...(() => {
+            const runsAs = family.variants.map((variant) => provider.runsAs.get(variant.id)).find(Boolean)
+            return runsAs ? { runsAs } : {}
+          })()
         })
       }
     })
@@ -725,7 +735,7 @@ function ProfileModelFamilyMenu({
           id={`${idPrefix}-model-${index}`}
           aria-selected={selected}
           className="model-picker-row-main"
-          title={[entry.family.familyLabel, entry.providerLabel, entry.providerStatus].filter(Boolean).join(' · ')}
+          title={[entry.family.familyLabel, entry.providerLabel, entry.providerStatus, entry.runsAs ? `Runs as ${entry.runsAs}` : undefined].filter(Boolean).join(' · ')}
           onFocus={(event) => {
             setHighlightIndex(index)
             openVariantPanel(event.currentTarget.parentElement!)
@@ -737,13 +747,15 @@ function ProfileModelFamilyMenu({
         >
           {compactRows ? null : (
             <span className="model-picker-row-icon">
-              <ProviderIcon providerId={entry.brandId === 'anthropic' ? 'claude' : entry.brandId} size={16} />
+              <ProviderIcon providerId={entry.providerId} size={16} />
               {entry.badge ? <span className="model-picker-instance-badge" aria-hidden="true">{entry.badge}</span> : null}
             </span>
           )}
           <span className="model-picker-row-text">
-            {/* Beside the maker's logo, or under its selected rail item, the brand is not repeated ("Opus 5.5"). */}
-            <span className="model-picker-row-title">{shortModelName(entry.family.familyLabel)}</span>
+            {/* Beside its own maker's logo (Claude Code's), the brand is not repeated ("Opus 5.5"); elsewhere it is named in full. */}
+            <span className="model-picker-row-title">
+              {providerMakerId(entry.providerId) === entry.brandId ? shortModelName(entry.family.familyLabel) : entry.family.familyLabel}
+            </span>
             {!subtitle && !entry.providerStatus ? null : (
               <span className="model-picker-row-subtitle">
                 {subtitle ? <span className="model-picker-row-provider">{subtitle}</span> : null}

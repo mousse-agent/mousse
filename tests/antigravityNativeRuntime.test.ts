@@ -1,17 +1,19 @@
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { methods, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 import { AntigravityProviderService } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
-import { antigravityConnectionFactory } from '../src/mms/harness/acp/presets/antigravity'
+import { antigravityConnectionFactory, readAgyAcpFlags } from '../src/mms/harness/acp/presets/antigravity'
 import { antigravityDriver } from '../src/mms/harness/drivers/antigravity'
 import { NATIVE_AGENT_NAME } from '../src/mms/harness/acp/presets/antigravity/nativeRelease'
 import { CliVersionCache } from '../src/mms/harness/cliConfig'
+import { LoginSession } from '../src/mms/providers/LoginSession'
 import type { DriverContext } from '../src/mms/harness/driver'
 
 // An earlier 1.1.1 install is recognised by its real sizes; here a test names where one is.
@@ -22,16 +24,21 @@ vi.mock('../src/mms/harness/acp/presets/antigravity/installation', async (import
 }))
 
 // Only the agent process is replaced, to read what Mousse starts it with.
-const spawned = vi.hoisted(() => ({ calls: [] as Array<{ file: string; args: string[]; env: NodeJS.ProcessEnv; stderr: import('node:stream').PassThrough }> }))
+const spawned = vi.hoisted(() => ({ calls: [] as Array<{ file: string; args: string[]; env: NodeJS.ProcessEnv; cwd?: string; stdin: import('node:stream').PassThrough; stdout: import('node:stream').PassThrough; stderr: import('node:stream').PassThrough; child: import('node:events').EventEmitter }>, help: '' }))
 vi.mock('node:child_process', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:child_process')>()
   return {
     ...original,
-    spawn: vi.fn((file: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
+    spawn: vi.fn((file: string, args: string[], options: { env: NodeJS.ProcessEnv; cwd?: string }) => {
+      const stdin = new PassThrough()
+      const stdout = new PassThrough()
       const stderr = new PassThrough()
-      spawned.calls.push({ file, args, env: options.env, stderr })
-      return Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr, exitCode: null, signalCode: null, kill: vi.fn() })
+      const child = Object.assign(new EventEmitter(), { stdin, stdout, stderr, exitCode: null, signalCode: null, kill: vi.fn() })
+      spawned.calls.push({ file, args, env: options.env, cwd: options.cwd, stdin, stdout, stderr, child })
+      return child
     }),
+    // `agy acp --help`, as `spawned.help` says.
+    execFile: vi.fn((_file: string, _args: string[], _options: unknown, done: (error: Error | null, stdout: string, stderr: string) => void) => done(null, '', spawned.help)),
     spawnSync: vi.fn((_file: string, args: string[]) => ({ status: 0, stdout: '', stderr: `__MOUSSE_ANTIGRAVITY_AUTH_URL__${args[0]}\n` }))
   }
 })
@@ -166,7 +173,7 @@ describe('which Antigravity runs', () => {
     expect(spawned.calls.at(-1)?.args[0] === 'acp').toBe(row.kind === 'native')
   })
 
-  it('offers Update only for Mousse\'s own copy: the user\'s agy updates itself', async () => {
+  it('offers the feed\'s release for Mousse\'s own copy and the user\'s agy, never for a manual path', async () => {
     const first = setup({ feed: '1.5.12' })
     await first.service.install()
     const managed = setup({ home: first.home, feed: '1.5.13' })
@@ -174,12 +181,20 @@ describe('which Antigravity runs', () => {
     await flush()
     // The feed was read (once it was due) and names a newer release: Update reaches it.
     expect(managed.driver.latestVersion).toEqual({ kind: 'pinned', version: '1.5.13' })
-    const user = setup({ home: first.home, userAgy: '1.5.12' })
-    expect(user.driver.latestVersion).toBeUndefined()
+    // The user's agy learns of it too (Update runs `agy update`), and nothing is downloaded over it.
+    const user = setup({ home: first.home, userAgy: '1.5.12', feed: '1.5.13' })
+    void user.driver.latestVersion
     await flush()
-    expect(user.driver.latestVersion).toBeUndefined()
-    expect(user.fetchFile).not.toHaveBeenCalled()
+    expect(user.driver.latestVersion).toEqual({ kind: 'pinned', version: '1.5.13' })
+    expect(user.fetchFile.mock.calls.filter(([url]) => String(url).endsWith('.exe'))).toHaveLength(0)
     expect(user.service.managedRuntime()).toBeUndefined()
+    expect(user.driver.updateCommand?.('standalone')).toBe('agy update')
+    expect(user.driver.updateCommand?.('unknown')).toBeUndefined()
+    const manual = setup({ home: first.home, manual: 'agy', feed: '1.5.13' })
+    void manual.driver.latestVersion
+    await flush()
+    expect(manual.driver.latestVersion).toBeUndefined()
+    expect(manual.fetchFile).not.toHaveBeenCalled()
   })
 
   it('moves an earlier 1.1.1 install to agy: Update installs the feed\'s release, and threads hand their history over', async () => {
@@ -324,6 +339,114 @@ describe('launching each runtime', () => {
     expect(call.env.ANTIGRAVITY_HARNESS_PATH).toBeUndefined()
   })
 
+  describe('a one-shot', () => {
+    const HELP = 'Flags:\n  --cli_dir_name   Subdirectory under app_data_dir\n  --include-default-customizations  Include default customizations (default true)\n'
+    /** A place's id (`oneShot/places.ts`). */
+    const PLACE = '00000000-0000-4000-8000-0000000000a1'
+    /**
+     * A single request launched on `kind`, in a place's `work` folder made as the service makes it, with `agy acp --help`
+     * printing `help`. The place's spawner (`spawnInPlace` in the service) is recorded like any start.
+     */
+    const launchOneShot = async (kind: 'legacy' | 'native', help = HELP, handlers: Record<string, unknown> = {}, extra: { privateHome?: string; onExit?: () => void } = {}) => {
+      const dir = mkdtempSync(join(tmpdir(), 'mousse-agy-launch-'))
+      homes.push(dir)
+      const binary = join(dir, 'agy.exe')
+      writeFileSync(binary, `agy ${help.length}`)
+      spawned.help = help
+      await readAgyAcpFlags(binary)
+      const place = join(dir, 'one-shot', PLACE)
+      const cwd = join(place, 'work')
+      mkdirSync(cwd, { recursive: true })
+      const spawnOneShot = vi.fn((folder: string, launch: { command: string; args: string[]; env: NodeJS.ProcessEnv }) =>
+        spawn(launch.command, launch.args, { cwd: folder, env: launch.env, stdio: ['pipe', 'pipe', 'pipe'] }) as ChildProcessWithoutNullStreams)
+      process.env.MOUSSE_TEST_USER_SECRET = 'kept out'
+      try {
+        const env = vi.fn((base: NodeJS.ProcessEnv) => ({ ...base, USER_VAR: '1' }))
+        const privateHome = extra.privateHome ? join(dir, extra.privateHome) : undefined
+        const connection = antigravityConnectionFactory({ profileDir: dir, profileHome: dir, ...(privateHome ? { privateHome } : {}), runtime: () => ({ kind, binary, source: 'user' }), args: () => ['--user-flag'], env, spawnOneShot })(
+          { purpose: 'one_shot', cwd, handlers: { requestPermission: vi.fn(), ...handlers }, ...(extra.onExit ? { onExit: extra.onExit } : {}) } as never)
+        return { dir, place, cwd, call: spawned.calls.at(-1)!, env, connection, spawnOneShot }
+      } finally {
+        delete process.env.MOUSSE_TEST_USER_SECRET
+      }
+    }
+
+    it("starts agy in its place's folder on the place's empty home with its own settings, an allowlisted environment, and none of the user's flags, variables or skill links", async () => {
+      const { dir, place, cwd, call, env, spawnOneShot } = await launchOneShot('native')
+      const geminiHome = join(dir, 'gemini-home')
+      const home = join(place, 'home')
+      // Started by the place's spawner, in the place's `work` folder.
+      expect(spawnOneShot).toHaveBeenCalledOnce()
+      expect(call.cwd).toBe(cwd)
+      // The home's hooks and MCP servers (`<gemini-dir>/config`) stay out; its app data (sign-in, sessions) is the entry's.
+      expect(call.args).toEqual(['acp', '--gemini-dir', home, '--app-data-dir', join('..', '..', '..', 'gemini-home', 'antigravity-acp'), '--cli_dir_name', `one-shot-${PLACE}`, '--include-default-customizations=false'])
+      // Its temporary folder is the place's too, removed with it.
+      expect(call.env.TEMP ?? call.env.TMPDIR).toBe(join(place, 'tmp'))
+      expect(readdirSync(home)).toEqual([])
+      expect(env).not.toHaveBeenCalled()
+      expect(call.env.MOUSSE_TEST_USER_SECRET).toBeUndefined()
+      expect(call.env.USER_VAR).toBeUndefined()
+      expect(call.env.GEMINI_HOME).toBe(home)
+      expect(call.env.PATH ?? call.env.Path).toBeDefined()
+      const settings = JSON.parse(readFileSync(join(geminiHome, 'antigravity-acp', `one-shot-${PLACE}`, 'settings.json'), 'utf8')) as Record<string, unknown>
+      expect(settings).toMatchObject({ toolPermission: 'strict', allowNonWorkspaceAccess: false, agentMode: '', permissions: { deny: expect.arrayContaining(['command(*)', 'write_file(*)', 'read_file(*)', 'mcp(*)']) } })
+      // The home's own settings and skill links are left as they are.
+      expect(existsSync(join(geminiHome, 'antigravity-acp', 'settings.json'))).toBe(false)
+      expect(existsSync(join(geminiHome, 'config', 'skills'))).toBe(false)
+    })
+
+    it('leaves out default customizations only where agy lists the flag, and refuses an agy that cannot keep its settings apart', async () => {
+      const older = await launchOneShot('native', 'Flags:\n  --cli_dir_name   Subdirectory under app_data_dir\n')
+      expect(older.call.args).not.toContain('--include-default-customizations=false')
+      await expect(launchOneShot('native', 'Flags:\n  --gemini-dir  Path\n')).rejects.toMatchObject({ code: 'wont_run' })
+    })
+
+    it("starts an added entry's single request on its place's empty home, its sign-in still read from its own app data", async () => {
+      const { place, call } = await launchOneShot('native', HELP, {}, { privateHome: join('entry', 'home') })
+      expect(call.args.slice(0, 5)).toEqual(['acp', '--gemini-dir', join(place, 'home'), '--app-data-dir', join('..', '..', '..', 'entry', 'home', 'gemini-home', 'antigravity-acp')])
+      expect(call.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1')
+    })
+
+    it('sees a tool the agent reports after it exits, and counts it ended only once its output has closed', async () => {
+      const observe = vi.fn()
+      const onExit = vi.fn()
+      const { call } = await launchOneShot('native', HELP, { observe }, { onExit })
+      call.child.emit('exit', 0, null)
+      call.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's', update: { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'Write file' } } })}\n`)
+      await vi.waitFor(() => expect(observe).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ update: expect.objectContaining({ sessionUpdate: 'tool_call' }) }) })))
+      expect(onExit).not.toHaveBeenCalled()
+      call.stdout.end()
+      call.child.emit('close', 0, null)
+      expect(onExit).toHaveBeenCalledTimes(1)
+    })
+
+    it("keeps the 1.1.1 server's ordinary launch, in its place", async () => {
+      const { cwd, call } = await launchOneShot('legacy')
+      expect(call.args).toContain('--user-flag')
+      expect(call.cwd).toBe(cwd)
+    })
+
+    it('starts nothing outside a place', () => {
+      const dir = mkdtempSync(join(tmpdir(), 'mousse-agy-launch-'))
+      homes.push(dir)
+      const factory = antigravityConnectionFactory({ profileDir: dir, profileHome: dir, runtime: () => ({ kind: 'native', binary: join(dir, 'agy.exe'), source: 'user' }), args: () => [], env: (base) => base, spawnOneShot: vi.fn() })
+      expect(() => factory({ purpose: 'one_shot', cwd: join(dir, 'one-shot', 'request-1'), handlers: {} } as never)).toThrow('place of its own')
+      expect(spawned.calls).toHaveLength(0)
+    })
+
+    it('refuses a terminal or unknown request that arrives on the wire, and answers it as not found', async () => {
+      const refuseRequest = vi.fn(async () => { throw new Error('This request runs no tools.') })
+      const { call } = await launchOneShot('native', HELP, { refuseRequest })
+      const answers: string[] = []
+      call.stdin.on('data', (chunk: Buffer) => answers.push(chunk.toString()))
+      call.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: '_google/run_workflow', params: {} })}\n`)
+      call.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'terminal/create', params: { sessionId: 's', command: 'ls' } })}\n`)
+      await vi.waitFor(() => expect(answers.join('')).toContain('"id":2'))
+      expect(refuseRequest.mock.calls).toEqual([['_google/run_workflow'], ['terminal/create']])
+      expect(answers.join('')).toContain('"id":1')
+    })
+  })
+
   it('takes the Google sign-in link agy prints on stderr, and no other link', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'mousse-agy-launch-'))
     homes.push(dir)
@@ -338,6 +461,32 @@ describe('launching each runtime', () => {
     expect(onAuthUrl.mock.calls).toEqual([[link]])
   })
 
+  it('starts an added entry on its own home, its sign-in kept there over the user\'s variables; the first entry\'s launch is unchanged', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mousse-agy-launch-'))
+    homes.push(dir)
+    const agy = join(dir, 'agy.exe')
+    writeFileSync(agy, 'agy')
+    const stateDir = join(dir, 'harness', 'antigravity_antigravity-2')
+    // Through the driver, as the gateway builds an added entry: its own service, on its own home.
+    const runtime = antigravityDriver({ builtIn: () => { throw new Error('an added entry never runs on the first entry\'s service') } }).create({
+      instanceId: 'antigravity:antigravity-2', builtIn: false, stateDir, profileHome: dir, installationHome: dir,
+      config: { home: 'private', binaryPath: agy, env: { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '' } },
+      env: { home: join(stateDir, 'home') }, questions: new UserQuestionService(),
+      findBinary: () => agy, changed: () => {}, signedOut: () => false, saveLaunch: async () => {}
+    } as unknown as DriverContext)
+    const session = new LoginSession('one')
+    const signingIn = runtime.signIn!(session, dir)
+    await vi.waitFor(() => expect(spawned.calls).toHaveLength(1))
+    session.abort.abort()
+    await signingIn
+    await runtime.stop()
+    const call = spawned.calls[0]!
+    expect(call.args.slice(0, 3)).toEqual(['acp', '--gemini-dir', join(stateDir, 'home', 'gemini-home')])
+    expect(call.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1')
+    // The first entry keeps this computer's agy sign-in.
+    expect(start('native', agy, dir).env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined()
+  })
+
   it('starts the 1.1.1 server as before', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mousse-agy-launch-'))
     homes.push(dir)
@@ -345,5 +494,33 @@ describe('launching each runtime', () => {
     expect(call.args).toEqual([...(process.platform === 'linux' ? ['--uid='] : []), '--user-flag'])
     expect(call.env.AGY_ACP_FORCE_FILE_STORAGE).toBe('1')
     expect(call.env.ANTIGRAVITY_HARNESS_PATH).toBe(join(dir, process.platform === 'win32' ? 'localharness_external.exe' : 'localharness_external'))
+  })
+})
+
+describe('while agy update replaces the user\'s agy', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('keeps the agy it found until the update ends, then looks it up again', async () => {
+    const first = setup()
+    await first.service.install()
+    // Mousse's own agy is installed too: the copy a missing user agy falls back to.
+    const { service, driver, paths } = setup({ home: first.home, gatewayLookup: true })
+    let found: string | undefined = paths.userAgy
+    const runtime = runtimeOf(driver, () => found)
+    const runs = async () => (await service.cliConfig()).resolvedBinaryPath
+    expect(await runs()).toBe(paths.userAgy)
+
+    vi.useFakeTimers({ toFake: ['Date'] })
+    runtime.holdExecutable?.(true)
+    // The update moved the file aside, for longer than a lookup is kept.
+    found = undefined
+    vi.setSystemTime(Date.now() + 60_000)
+    expect(await runs()).toBe(paths.userAgy)
+    expect(service.managedRuntime()).toBeUndefined()
+
+    // Once it ends, the next read looks again: here the update left no agy, so Mousse's own runs.
+    runtime.holdExecutable?.(false)
+    expect(await runs()).toBe(service.managedRuntime()?.path)
+    expect(service.managedRuntime()).toBeDefined()
   })
 })

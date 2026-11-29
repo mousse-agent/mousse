@@ -184,11 +184,12 @@ Under `approvals: never`, a variant that produces a request is unavailable, unle
 **request**
 - Tools: `question_ask`, `question_withdraw`, `permission_ask` (bots only), `request_answer`.
 - Replaces:
-  - `ask_user`, `ask_owner` and `automation_ask` → `question_ask`;
+  - `ask_user` and `ask_owner` → `question_ask`;
   - `withdraw_question` → `question_withdraw`, which bots get too;
   - `escalate` → `permission_ask`;
   - `answer_subagent`, `approval_respond` and `question_answer` → `request_answer`.
 - `request_answer` takes the request id, its revision and a typed answer.
+- `automation_ask` stays a tool of its own. It asks under an automation draft: the question shows on the draft card, and the answer comes back as a message. `question_ask`'s listing doesn't describe that, and the Automation manager can only call tools it is listed.
 
 **checklist**
 - Tools: `task_list`, `task_create`, `task_update`, `goal_update`.
@@ -252,7 +253,7 @@ Under `approvals: never`, a variant that produces a request is unavailable, unle
 | `thread_update` | `thread`, `expectedRevision`, then `title?`, `hidden?`, `access?` (`readOnly`, mode ceiling, named capabilities), `model?`, `workspace?`, `apply: next_turn\|now` | New revision, access, restart receipt | Metadata: as today. `access`, `model` and `workspace`: the direct parent only, within its current map. |
 | `thread_list` | `scope: family\|all\|bot_work`, filters, `limit`, `cursor` | Each row: `title`, `thread`, `relation` (self, parent, child, sibling, descendant, native), `parentThread`, `state`, `doing` (step and seconds), `access`, `workspace`, `computer`, `model`, `unread`, `tokens`, `elapsedSeconds`, `actions`, and `agentId` for native rows | Everyone. |
 | `thread_read`, `thread_search` | As today, plus `view: delegations` | Subagents and native helpers are included. Search covers them by default; today it skips them (`thread.ts:1474`). | As today. Subagents and mirrors take their root's visibility and secret masking. |
-| `request_answer` | `thread`, `requestId`, `revision`, a typed answer, `clientRequestId` | `answered`, `stale`, `fenced`, `already_answered`, or refused | `canAnswerApproval` unchanged, including the profile-switch branch (`approvalRights.ts:132`): direct parent only, within its mode, never "always", never your own request (`:128`). |
+| `request_answer` | `thread`, `requestId`, `revision`, a typed answer, `clientRequestId` | `answered`, `stale`, `already_answered`, or refused | `canAnswerApproval` unchanged, including the profile-switch branch (`approvalRights.ts:132`): direct parent only, within its mode, never "always", never your own request (`:128`). |
 
 **Old names map as follows.**
 - `delegate_task`, bot `subagent_start`, bot `work_start` and `create_subagent(s)` → `thread_create kind: subagent`. `create_subagent` keeps its reader default, and `create_subagents` returns per-child receipts.
@@ -336,26 +337,8 @@ The real case this fixes: a read-only reviewer has no shell, so the parent is to
 ### 2.5 Corrections, Stop and lifetime
 
 **Corrections.**
-- When the person steers a thread that has live descendants, the daemon records a tree instruction revision.
-- The composer offers "also to subagents". It is on by default for a steer and off for an ordinary or queued message.
-- Each descendant receives: "The person told your parent <title>: … Apply it where it changes your task; do not take on work it gives your parent." It carries no `person` authority.
-- The parent and the person get a delivery record for each child.
-
-**What a correction does to each descendant.**
-
-| Descendant | Effect |
-|---|---|
-| Running | Delivered as in §2.2. One stuck in a long command shows `waiting_on_command`, with Stop on its row. |
-| Queued, not started | Starts with the revision. |
-| Started later from a run older than the revision | Inherits the revision. |
-| Waiting on an approval | The request is fenced (below). |
-
-**Fence.**
-- The fence covers pending actions in the descendants the correction reached.
-- It applies when the answer settles and again immediately before dispatch, whoever answers (`UserQuestionService.ts:435`, `ThreadApprovals.ts:379`).
-- An approval from an older revision can't release the action. The child reads the correction and presents the action again if it still applies.
-- The old card stays visible, marked "correction arrived", so it can be read or rejected.
-- A correction never answers or approves anything.
+- A person's message, steered or sent, reaches only the thread it was sent to. Its subagents hear of a change when that thread's agent passes it on (`thread_send`), and a waiting approval is answered as any other.
+- Mousse once relayed a steer to every live subagent ("Also tell subagents", #1959) and refused approvals asked before it (#1977). Both were removed as more than the job needed. Run DB v30's `tree_revisions` table is still created but nothing writes or reads it.
 
 **Stop.**
 - A person's Stop on a parent stops its subtree, as it does today.
@@ -527,7 +510,6 @@ The real case this fixes: a read-only reviewer has no shell, so the parent is to
 - A tree panel on the root. Each row shows state, what it is doing, access, computer, model, tokens and time, with a Stop on each row and a Stop all.
 - Every request in the tree shown on the root.
 - "Watch-only" on native helpers.
-- Relayed corrections labelled "from you, via <parent>".
 
 ## 3. Issues
 
@@ -579,7 +561,7 @@ Old names stay listed until their family switches.
 | 5 | Browser grants for thread trees: leases, reader rights, chips, takeover, rebind. With #822. | Problem 2, #1052 |
 | 6 | Native helper threads: attribution check, identity rules, Stop, approvals. | Problem 5 |
 | 7 | One ledger for bots, bot port, nesting, live grant and `revoked`, notes, `question_withdraw`, no eviction, removal of bot work-time limits, bot browser. | #1360, #1362, #1364, #1446 |
-| 8 | Requests that park; correction revision and fence. With #1390 and #1403. | #1449, #1363 |
+| 8 | Requests that park. With #1390 and #1403. (The correction revision and fence were built, then removed: §2.5.) | #1449, #1363 |
 | 9 | Names switch family by family, with durable receipts per family. Hidden aliases that still work. The instructions page. | One naming scheme |
 | 10 | Remote expiry and stop intents, running-time deadline, remote browser bindings. With #868 and #871. | #685 |
 
@@ -592,7 +574,6 @@ Aliases stay hidden but callable until a later cleanup PR, once the logs show no
 | One name unifies authority | Per-variant needs; `kind` and ownership fixed at creation; the bot port chosen first. |
 | The compiler changes who holds a tool | PR 2a's parity table, including request policy. |
 | Delivery promised where a runtime can't do it | The runtime table, honest delivery states, pending until presented. |
-| A correction arrives after the old action runs | The tree revision and the dispatch fence, whoever answers. |
 | A helper borrows the parent's authority | Delegable authority only without trusted attribution; `own_request`; namespaced items. |
 | Wrong tab or wrong sign-ins | Tree grant, leases, a fixed backend, per-computer bindings, no copying. |
 | A wake drives the person's tabs unwatched | Grants only within a live person-started tree; timer resumes lose `person`. |

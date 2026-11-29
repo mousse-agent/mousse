@@ -15,6 +15,7 @@ import { EnginePairing } from '../../src/mms/netEngine/pairing'
 import { EngineSessions } from '../../src/mms/netEngine/sessions'
 import { Channel, type EngineConnection } from '../../src/mms/netEngine/session/transport'
 import { EnginePeerStore } from '../../src/mms/netEngine/store'
+import { ENGINE_PRESENCE_TABLE, ensurePresenceTable, PeerPresence } from '../../src/mms/net/presence'
 import { readTicket } from '../../src/mms/netEngine/ticket'
 import { fakeLink } from './fakeLink'
 import { Fabric } from './checks/harness'
@@ -129,7 +130,11 @@ describe('client selection', () => {
 
   it('moves to a newer connection, and says it is in use once the call on the older one is answered', async () => {
     const { sessions, links, inUse } = linked([5, 5], 300)
+    // Reached over Tailscale, then over the same network.
+    Object.assign(links[0]!.outbound, { route: { kind: 'tcp', class: 'tailnet' } })
+    Object.assign(links[1]!.outbound, { route: { kind: 'tcp', class: 'lan' } })
     await sessions.attach(links[0]!.outbound)
+    expect(sessions.route(node)?.class).toBe('tailnet')
     const client = sessions.client(node)
     expect(inUse).toEqual([links[0]!.outbound.id])
     const call = client.rpc('net.info', {}, { id: 'rpc_slow' as never, deadlineMs: 5_000 })
@@ -141,6 +146,8 @@ describe('client selection', () => {
     expect(await call).toEqual({ on: links[0]!.outbound.id })
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(inUse).toEqual([links[0]!.outbound.id, links[1]!.outbound.id])
+    // The row reads the route of the connection in use.
+    expect(sessions.route(node)?.class).toBe('lan')
   })
 
   it('keeps the slot when an older connection closes, and hands it back when the newest does', async () => {
@@ -200,10 +207,13 @@ describe('removal rows', () => {
     const gone = row('gone'),
       kept = row('kept')
     const now = Date.now()
+    ensurePresenceTable(db, ENGINE_PRESENCE_TABLE)
+    const presence = new PeerPresence(db, { now: () => now }, ENGINE_PRESENCE_TABLE)
     for (const node of [gone.localId, kept.localId]) {
+      presence.info(node, { v: 1, version: '0.9.0', platform: 'linux', arch: 'x64', protoMinor: 0 })
       db.database
         .prepare(
-          'INSERT INTO net_node_policy(node,blocked,max_permission_mode,terminal,editor,bots,agent_reach,work,created_at) VALUES(?,0,?,1,0,1,?,1,?)'
+          "INSERT INTO net_node_policy(node,blocked,max_permission_mode,terminal,editor,bots,agent_reach,work,created_at) VALUES(?,0,?,1,0,'use',?,1,?)"
         )
         .run(node, 'ask', 'launched', now)
       const stream = newId('stream') as StreamId
@@ -229,13 +239,16 @@ describe('removal rows', () => {
       count(db, 'SELECT COUNT(*) AS n FROM net_engine_streams WHERE peer_local_id=?', gone.localId)
     ).toBe(0)
     expect(count(db, 'SELECT COUNT(*) AS n FROM net_streams')).toBe(1)
+    // What it said of its version goes with it; the other pairing's stays.
+    expect(presence.get(gone.localId)).toBeUndefined()
+    expect(presence.get(kept.localId)?.version).toBe('0.9.0')
     expect(count(db, 'SELECT COUNT(*) AS n FROM net_node_policy WHERE node=?', kept.localId)).toBe(
       1
     )
     // A late write of an aborted handler under the tombstoned id goes with the sweep, then the tombstone.
     db.database
       .prepare(
-        'INSERT INTO net_node_policy(node,blocked,max_permission_mode,terminal,editor,bots,agent_reach,work,created_at) VALUES(?,0,?,1,0,1,?,1,?)'
+        "INSERT INTO net_node_policy(node,blocked,max_permission_mode,terminal,editor,bots,agent_reach,work,created_at) VALUES(?,0,?,1,0,'use',?,1,?)"
       )
       .run(gone.localId, 'ask', 'launched', now)
     expect(peers.sweep()).toEqual([gone.localId])

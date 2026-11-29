@@ -78,7 +78,8 @@ export class RelayHandler {
   list(credential: CredentialRecord): RelayListedTool[] {
     if (!credential.relay || this.host.readOnlyThread?.(credential.threadId)) return []
     const bot = this.host.botOf?.(credential)
-    if (bot) return (bot.mcpTools ?? []).map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))
+    // A bot's chat on a runtime with `use_tool` reaches them through its catalogue: its listed tools never change with them.
+    if (bot) return bot.lane === 'chat' && bot.catalogue === 'use_tool' ? [] : (bot.mcpTools ?? []).map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))
     return this.host.catalog
       .listing(this.host.projectPathFor(credential.threadId))
       .map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))
@@ -86,7 +87,7 @@ export class RelayHandler {
 
   /**
    * Runs a relayed tool for the credential the request resolved to. The turn is admitted as every
-   * Mousse call is; a bot, definition, read-only or plan turn is refused before anything else (an
+   * Mousse call is; a bot, definition or read-only turn is refused before anything else (an
    * error result in the refusal shape, no ledger row, nobody asked); the tool resolves through the catalogue and the
    * manager re-checks it is enabled now. Under `approvals: 'mousse'` the user is asked unless the
    * run's permission mode is Full access; a rejection runs nothing and writes no ledger row.
@@ -100,8 +101,6 @@ export class RelayHandler {
     if (turn.bot) return this.callForBot(turn.bot, name, args, active, request, turn.toolImages === true)
     if (turn.definition) throw new McpToolError('mousse_scope_denied', 'A definition run cannot call relayed MCP tools.')
     if (this.host.readOnlyThread?.(threadId)) throw new McpToolError('mousse_read_only', `${name} is a relayed MCP tool; a read-only subagent cannot call it.`)
-    if (turn.modeCeiling === 'plan' || credential.modeCeiling === 'plan')
-      throw new McpToolError('mousse_ceiling_exceeded', `${name} is a relayed MCP tool, whose effects are unknown; a plan ceiling cannot call it.`)
     const tool = this.host.catalog.resolve(this.host.projectPathFor(threadId), name)
     if (!tool) throw unknownTool(name)
     const allowed = await this.host.manager.isToolCallAllowed(tool.providerName, turn.projectPath, turn.actor)
@@ -128,6 +127,7 @@ export class RelayHandler {
       outcome = capped(userMcpOutcome(result))
     } catch (error) {
       if (ledgerId) ledger?.failed(ledgerId)
+      if (error instanceof McpToolError) throw error
       return { text: redactSensitiveText(error instanceof Error ? error.message : String(error)).slice(0, MAX_ERROR_CHARS), isError: true }
     }
     if (ledgerId) {
@@ -149,7 +149,7 @@ export class RelayHandler {
     const offered = bot.mcpTools?.find((tool) => tool.name === name)
     const ledger = offered ? this.host.toolLedger?.(active) : undefined
     const ledgerId = ledger?.start({ type: 'toolCall', id: request.toolCallId, name, arguments: bot.maskMcpArguments?.(args) ?? args } as ToolCall)
-    const outcome = await callForBot({ bot, name, args, toolCallId: request.toolCallId, signal: request.signal, mcp, ...(mcp.known ? { known: (relayed: string) => mcp.known!(relayed) } : {}), images })
+    const outcome = await callForBot({ bot, name, args, toolCallId: request.toolCallId, ...(ledgerId ? { invocationId: ledgerId } : {}), signal: request.signal, mcp, ...(mcp.known ? { known: (relayed: string) => mcp.known!(relayed) } : {}), images })
     if (ledgerId) {
       if (outcome.isError) ledger?.failed(ledgerId)
       else ledger?.commit(ledgerId)
@@ -193,6 +193,7 @@ export class RelayHandler {
     }
   }
 }
+
 
 function unknownTool(name: string): McpToolError {
   return new McpToolError('mousse_unknown_tool', `No relayed MCP tool named ${name}.`)

@@ -50,6 +50,15 @@ describe('botManifestDigest', () => {
     expect(botManifestDigest(stored)).toBe('59d7d34674af007da7c383871d8f56723c12ce8121e73025432855e208b35459')
   })
 
+  // "Allow everything" (#1363) is stored only when on: a grant without it, as every stored one is, hashes as before.
+  it('Allow everything is part of the digest only when on', () => {
+    const stored = manifest({ tools: ['read', 'edit', 'shell'], appTools: ['web_search', 'web_fetch', 'bot_schedule_add', 'escalate', 'run_report', 'threads', 'browser'] })
+    expect(botManifestDigest({ ...stored, fullTrust: undefined })).toBe('59d7d34674af007da7c383871d8f56723c12ce8121e73025432855e208b35459')
+    expect(canonicalManifest(stored)).not.toHaveProperty('fullTrust')
+    expect(botManifestDigest({ ...stored, fullTrust: true })).not.toBe(botManifestDigest(stored))
+    expect(manifestProblem({ ...stored, fullTrust: false })).toBe('Allow everything is on, or left out.')
+  })
+
   it('a grant approved with a work time keeps its digest, and a revision without one is a subset of it', () => {
     const old = manifest({ budget: { maxActiveMs: 60 * 60_000, maxToolCalls: 50 } })
     // The same canonical form as when it was approved: work time first, then the other limits.
@@ -97,6 +106,20 @@ describe('the subset rule', () => {
     const unlimited = manifest({ budget: { maxToolCalls: 50 } })
     expect(manifestSubset(unlimited, granted)).toBe(false)
     expect(addedPermissions(unlimited, granted).map((line) => line.text)).toEqual(['No limit on model requests (retries included)'])
+  })
+
+  // What approve() moves work onto (a subset of the new grant) and what it ends (anything the old one gave that the new
+  // one does not): Allow everything and how tightly an MCP tool is held count as permissions too.
+  it.each([
+    ['Allow everything added', manifest({ fullTrust: true }), manifest(), ['Allow everything: every tool and permission a bot can be given, without asking']],
+    ['Allow everything taken away', manifest(), manifest({ fullTrust: true }), []],
+    ['an MCP tool no longer asking first', manifest(), manifest({ mcp: [{ serverId: 'github', tool: 'create_issue', level: 'asks_first' }] }), ['Use the MCP tool `create_issue` without asking first']],
+    ['an MCP tool asking first again', manifest({ mcp: [{ serverId: 'github', tool: 'create_issue', level: 'asks_first' }] }), manifest(), []]
+  ])('%s', (_name, wanted, granted, added) => {
+    expect(addedPermissions(wanted, granted).map((line) => line.text)).toEqual(added)
+    expect(manifestSubset(wanted, granted)).toBe(added.length === 0)
+    // The other way round is the other answer: what one adds, the other takes away.
+    expect(manifestSubset(granted, wanted)).toBe(added.length > 0)
   })
 
   it('with nothing granted, everything is listed', () => {
@@ -167,7 +190,7 @@ describe('round-1 review fixes', () => {
   it('only web, skill and the bot\'s own app tools can be granted: delegation, thread and queue tools are refused at publish', () => {
     expect(manifestProblem(valid({ appTools: ['web_search', 'web_fetch'] }))).toBeUndefined()
     expect(manifestProblem(valid({ appTools: [...BOT_DEFAULT_APP_TOOLS] }))).toBeUndefined()
-    for (const tool of ['delegate_task', 'continue_subagent', 'create_subagents', 'thread_fork', 'thread_merge_back', 'queue_enqueue', 'thread_read', 'ask_user', 'read'])
+    for (const tool of ['delegate_task', 'continue_subagent', 'create_subagents', 'thread_fork', 'thread_merge_back', 'queue_enqueue', 'thread_read', 'question_ask', 'read'])
       expect(manifestProblem(valid({ appTools: [tool] })), tool).toContain(`the Mousse tool ${tool}`)
   })
 
@@ -230,10 +253,10 @@ it('a grant an older build approved with telling_set still reads as well formed 
 })
 
 describe('default app tools (Bot Phase 1 §5.10)', () => {
-  it('every new bot gets the web, its schedules, profile, depth, model, escalate, run_report, the five memory tools and its open items', () => {
+  it('every new bot gets the web, its schedules, profile, depth, model, permission_ask, run_report, the five memory tools and its open items', () => {
     expect([...BOT_DEFAULT_APP_TOOLS].sort()).toEqual([
-      'bot_schedule_add', 'bot_schedule_list', 'bot_schedule_remove', 'escalate', 'item_list', 'item_save', 'memory_forget', 'memory_list', 'memory_read', 'memory_save', 'memory_search',
-      'run_report', 'set_depth', 'set_profile', 'use_model', 'web_fetch', 'web_search'
+      'bot_schedule_add', 'bot_schedule_list', 'bot_schedule_remove', 'item_list', 'item_save', 'memory_forget', 'memory_list', 'memory_read', 'memory_save', 'memory_search',
+      'permission_ask', 'run_report', 'set_depth', 'set_profile', 'use_model', 'web_fetch', 'web_search'
     ])
     for (const tool of BOT_MEMORY_TOOLS) {
       expect(BOT_DEFAULT_APP_TOOLS).toContain(tool)
@@ -244,7 +267,7 @@ describe('default app tools (Bot Phase 1 §5.10)', () => {
   })
 
   it('the bot\'s own tools are not permissions; the web tools are', () => {
-    for (const tool of ['bot_schedule_add', 'set_depth', 'use_model', 'set_profile', 'escalate', ...BOT_MEMORY_TOOLS]) expect(isOwnBotAppTool(tool), tool).toBe(true)
+    for (const tool of ['bot_schedule_add', 'set_depth', 'use_model', 'set_profile', 'permission_ask', ...BOT_MEMORY_TOOLS]) expect(isOwnBotAppTool(tool), tool).toBe(true)
     for (const tool of ['web_search', 'web_fetch', 'consult']) expect(isOwnBotAppTool(tool), tool).toBe(false)
   })
 

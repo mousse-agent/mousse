@@ -14,7 +14,25 @@ export type AuthState = 'signed_in' | 'signed_out' | 'expired' | 'refreshing' | 
 export type CompatibilityState = 'tested' | 'newer_than_tested' | 'too_old' | 'known_broken' | 'unknown'
 export type BinarySource = 'path' | 'managed' | 'override' | 'bundled'
 /** Who installed the binary; one-click update needs a proven owner. */
-export type InstallOwner = 'npm' | 'pnpm' | 'bun' | 'brew' | 'winget' | 'standalone' | 'managed' | 'unknown'
+export type InstallOwner =
+  | 'npm' | 'pnpm' | 'yarn' | 'bun' | 'volta' | 'brew' | 'winget' | 'scoop' | 'choco' | 'mise' | 'nix'
+  | 'standalone' | 'managed' | 'unknown'
+
+/** What installed it, as copy names it ("installed with npm"); absent for `managed` and `unknown`. */
+export const INSTALL_OWNER_LABELS: Partial<Record<InstallOwner, string>> = {
+  npm: 'npm',
+  pnpm: 'pnpm',
+  yarn: 'Yarn',
+  bun: 'Bun',
+  volta: 'Volta',
+  brew: 'Homebrew',
+  winget: 'WinGet',
+  scoop: 'Scoop',
+  choco: 'Chocolatey',
+  mise: 'mise',
+  nix: 'Nix',
+  standalone: 'its own installer'
+}
 
 /** Why the binary does not run. `override_not_found` never falls back to PATH. */
 export type RunsFailure = 'override_not_found' | 'not_on_path' | 'spawn_failed' | 'exited' | 'bad_version' | 'timeout' | 'files_changed' | 'known_broken'
@@ -41,9 +59,12 @@ export type UpdateAffordance =
    * Installed by its owner (npm, brew, the CLI's own installer): Update runs `command`, which can
    * also be copied. `manual`: the command needs rights Mousse does not have, so it is only shown.
    */
-  | { kind: 'advisory'; command: string; latestVersion?: string; untested?: boolean; manual?: boolean }
-  /** A newer version is known, but Mousse cannot say how this copy was installed: no command, no action. */
-  | { kind: 'notice'; latestVersion: string; untested?: boolean }
+  | { kind: 'advisory'; command: string; owner?: InstallOwner; latestVersion?: string; untested?: boolean; manual?: boolean }
+  /**
+   * A newer version is known, but Mousse has no command for it: `owner` says who installed it when
+   * known (Nix, mise), absent when Mousse cannot tell how this copy was installed. No action.
+   */
+  | { kind: 'notice'; latestVersion: string; owner?: InstallOwner; untested?: boolean }
 
 /** The status detail for a known newer version; the provider editor shows its own update chip instead. */
 export function updateAvailableDetail(latestVersion: string): string {
@@ -73,12 +94,10 @@ export interface NextStep {
 
 export interface InstanceEnabled {
   device: boolean
-  /** The project override; absent when the project does not set one or the scope is the device. */
-  project?: boolean
-  /** What applies in the snapshot's scope. Device off is a ceiling a project cannot lift. */
+  /** What applies: the computer's own switch, in every scope. */
   effective: boolean
-  /** The layer that decided `effective`. */
-  setBy: 'device' | 'project'
+  /** The layer that decided `effective`: always the computer. */
+  setBy: 'device'
 }
 
 /** An instance's settings as stored: the editor's name, account home, executable, args and variables. */
@@ -91,6 +110,11 @@ export interface InstanceConfigView {
   binaryPath?: string
   args: string[]
   env: Record<string, string>
+  /**
+   * Set for another computer without terminal access to this one: `args` is left out and `env` keeps only the
+   * variables' names (empty values). Neither can be changed from there.
+   */
+  launchHidden?: true
   loginMethod?: string
   /** The entry this one moved to; it is off, and its threads continue there. */
   movedTo?: string
@@ -216,6 +240,8 @@ export interface InstanceSnapshot {
   update?: UpdateAffordance
   binary?: InstanceBinary
   caps: HarnessCaps
+  /** Why the entry controls fewer tools than its agent can, when it does (Grok: its held launch is not proven yet). */
+  toolControlReason?: string
   /**
    * What limits the permission modes the instance can enforce right now (Claude: the user's
    * settings forbid bypassing permissions). Read on every snapshot; absent when nothing does.
@@ -269,6 +295,11 @@ export interface InstanceSnapshot {
    * whether the user's terminal reads it too, and its modification time (a change reads as new).
    */
   settingsFile?: { path: string; shared: boolean; revision?: number }
+  /**
+   * The entry can run on a model provider its own config selects (Codex's `config.toml`), so its editor reads and
+   * offers one (`providers.instances.modelRoute`). Absent for every other entry.
+   */
+  canRouteModels?: true
 }
 
 /**
@@ -326,6 +357,12 @@ function updateStep(snapshot: InstanceSnapshot): NextStep | null {
   return { action: 'update', label: update.manual ? 'Update manually' : 'Update', command: update.command }
 }
 
+/** The signed-in account's label when it is an email address, which shows only hidden until clicked. */
+export function accountEmail(label: string | undefined): string | undefined {
+  const trimmed = label?.trim()
+  return trimmed && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed) ? trimmed : undefined
+}
+
 function withLabel(headline: string, label: string | undefined): string {
   return label ? `${headline} · ${label}` : headline
 }
@@ -359,7 +396,7 @@ export function describeStatus(snapshot: InstanceSnapshot): StatusDescription {
   if (!enabled.effective) {
     return {
       headline: 'Disabled',
-      detail: enabled.setBy === 'project' ? 'Turned off for this project.' : 'Turned off on this device.',
+      detail: 'Turned off on this device.',
       tone: 'disabled',
       nextStep: step(snapshot, 'enable')
     }
@@ -490,7 +527,8 @@ export function describeStatus(snapshot: InstanceSnapshot): StatusDescription {
   }
 
   const headline = auth.state === 'signed_in'
-    ? withLabel('Signed in', auth.account?.label ?? auth.methodLabel)
+    // An email is never in the headline: the Status row shows it hidden beside it.
+    ? withLabel('Signed in', (accountEmail(auth.account?.label) ? undefined : auth.account?.label) ?? auth.methodLabel)
     : 'Available'
   // Allowed anyway: it runs, and the card keeps saying why it may not work.
   const allowed = problem?.allowed

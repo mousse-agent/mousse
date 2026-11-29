@@ -1,9 +1,10 @@
 import { heldCalls } from '../actions/lifecycle'
 import type { ActionRow } from '../actions/BotActions'
+import { randomUUID } from 'node:crypto'
 import { readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { ProfileDatabase, type Migration, type ProfileDatabaseFault } from '../../run/db/ProfileDatabase'
-import type { BotActivationStatus, BotActivationTrigger, BotLane, BotManifest, BotModelOverride, BotModelPick, BotSchedule } from '../../../shared/bots/personal/definition'
+import type { BotActivationStatus, BotActivationTrigger, BotLane, BotManifest, BotModelOverride, BotModelPick, BotOwnerTurn, BotSchedule } from '../../../shared/bots/personal/definition'
 import { canonicalManifest } from '../../../shared/bots/personal/manifest'
 import type { ActivationLimits } from './scopes'
 import type { BotThreadRole } from '../../../shared/bots/personal/authority'
@@ -18,6 +19,7 @@ import { BOT_JOB_ENDED, THREAD_MESSAGE_KEY_PREFIX, type BotJob, type BotJobAsker
 import { BOT_MEMORY_SCHEMA_SQL } from '../memory/schema'
 import { runProvenance } from '../activation/turnKinds'
 import { narrowPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
+import { deviceToSave, savedDevice, type SavedDevice } from '../../../shared/bots/personal/definition'
 
 /**
  * `<profileHome>/bots/bots.db` (PR 6 §4): personal bots' grants, threads, activations, dispatches
@@ -498,7 +500,78 @@ CREATE INDEX bot_jobs_open ON bot_jobs(thread_id) WHERE ended_at IS NULL;
     sql: `
 ALTER TABLE bot_activations ADD COLUMN provenance TEXT;
 `
+  },
+  {
+    // A work's subagents are delegations in the run database, which keeps their lifecycle, lineage and results. Here is
+    // only each one's place on its work's counts and spend, keyed by (work activation, child run): reserved before its
+    // turn runs, its running time charged once (`charged_at`), and its end recorded as told to the work once
+    // (`delivered_at`), before the run database's inbox row is acknowledged. Older subagents (`bot_dispatches`) are
+    // settled at startup and never written again.
+    version: 15,
+    sql: `
+CREATE TABLE bot_subagent_runs(
+  activation_id TEXT NOT NULL,
+  child_run_id TEXT NOT NULL,
+  delegation_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  main_n INTEGER,
+  spec_json TEXT NOT NULL,
+  reserved_at TEXT NOT NULL,
+  started_at INTEGER,
+  used_ms INTEGER,
+  charged_at TEXT,
+  outcome TEXT CHECK(outcome IN ('done','failed','stopped')),
+  why TEXT,
+  delivered_at TEXT,
+  told_at TEXT,
+  child_pid INTEGER,
+  child_group INTEGER,
+  child_token TEXT,
+  exit_at INTEGER,
+  PRIMARY KEY(activation_id, child_run_id)
+) STRICT;
+CREATE INDEX bot_subagent_runs_by_run ON bot_subagent_runs(child_run_id);
+`
+  },
+  {
+    // A bot's message to another bot, or a wake it set again, held past its chain's limit for the owner's Continue or
+    // Stop (issue #1443). `bot_id` is the bot whose chat shows the card: the sender. It leaves `held` only in the
+    // transaction that sends it, so after a crash Continue finds what was not sent yet, and nothing goes twice.
+    version: 16,
+    sql: `
+CREATE TABLE bot_chain_holds(
+  hold_id TEXT PRIMARY KEY,
+  bot_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('message','wake')),
+  payload_json TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('held','continued','stopped','failed')),
+  reason TEXT,
+  created_at TEXT NOT NULL,
+  settled_at TEXT
+) STRICT;
+CREATE INDEX bot_chain_holds_held ON bot_chain_holds(bot_id, status);
+`
+  },
+  {
+    // A reminder, wake or watcher set in a turn held to another device keeps that device and its limit (`BotOwnerTurn`),
+    // so what it starts later is held to the device too. Older rows have none and start what they started before. The
+    // other v17 columns are added by `V17_ADDED_COLUMNS`, as a build before them already wrote v17.
+    version: 17,
+    sql: `
+ALTER TABLE bot_reminders ADD COLUMN device_json TEXT;
+`
   }
+]
+
+/**
+ * Columns of v17 that a first build of v17 did not add, added when missing each time `bots.db` opens (`BotStore`), so
+ * a profile that build opened gets them too. Empty in an older row: none.
+ * - `bot_actions.answered_from_json`: the device a held call was answered from; its result turn is held to it.
+ * - `bot_jobs.device_json`: the narrowest device of the turns that took part in a job; its notices are held to it.
+ */
+const V17_ADDED_COLUMNS: ReadonlyArray<readonly [table: string, column: string]> = [
+  ['bot_actions', 'answered_from_json'],
+  ['bot_jobs', 'device_json']
 ]
 
 /** The `end_reason` of a queued notice a chat turn took in and answered (`BotDispatchRow.prompt.merged`): it never ran. */
@@ -512,7 +585,7 @@ export const BOT_OFFLINE_REASON = 'waiting_for_internet'
  * run lane) with one of these end reasons, like the internet wait, so an older build still reads `bots.db`:
  * `budget_exhausted` waits for the owner's answer to its limit ask, `room_allowed` was allowed more and goes on when
  * the run lane is free, `usage_limit` goes on when the bot's usage pause ends, `question` waits for the owner's answer
- * to the question it asked (`ask_owner`), and `question_answered` was answered and goes on when the run lane is free.
+ * to the question it asked (`question_ask`), and `question_answered` was answered and goes on when the run lane is free.
  */
 export { BOT_WORK_WAIT_REASONS, workWaits } from '../activation/workWaiting'
 
@@ -520,6 +593,22 @@ export { BOT_WORK_WAIT_REASONS, workWaits } from '../activation/workWaiting'
 export const BOTS_DB_VERSION = BOTS_MIGRATIONS.at(-1)!.version
 /** How many `bots.db.pre-v<n>` copies are kept beside the database. */
 const KEPT_MIGRATION_COPIES = 2
+
+export type BotChainHoldKind = 'message' | 'wake'
+export type BotChainHoldStatus = 'held' | 'continued' | 'stopped' | 'failed'
+/** A row of `bot_chain_holds`. */
+export interface BotChainHold {
+  holdId: string
+  botId: string
+  kind: BotChainHoldKind
+  payload: unknown
+  status: BotChainHoldStatus
+  createdAt: string
+}
+
+function chainHoldOf(row: Row): BotChainHold {
+  return { holdId: String(row.hold_id), botId: String(row.bot_id), kind: row.kind === 'wake' ? 'wake' : 'message', payload: JSON.parse(String(row.payload_json)), status: String(row.status) as BotChainHoldStatus, createdAt: String(row.created_at) }
+}
 
 /** Why a bot's schedules are paused: the owner's Pause, three failed runs, or a usage limit until `pausedUntil`. */
 export type BotPauseReason = 'owner' | 'failures' | 'usage_limit'
@@ -715,6 +804,11 @@ export interface BotReminderRow {
   ownerSet?: boolean | null
   /** The work this timer wakes (v11); existing writers leave it null. */
   workId?: string | null
+  /**
+   * The other device the turn that set it was held to (v17): the work or wake it starts is held to that device too
+   * (`BotEngine.deviceOf`). Absent: set on this computer, or before v17. `readOnly`: saved but unreadable.
+   */
+  device?: SavedDevice
 }
 
 function jsonOf<T>(value: unknown): T | null {
@@ -724,6 +818,21 @@ function jsonOf<T>(value: unknown): T | null {
   } catch {
     return null
   }
+}
+
+/**
+ * A reminder's saved device (v17). None when the column is empty (NULL); one that is there but can't be read (bad JSON,
+ * `{}`, an unknown or empty limit) is read-only (`savedDevice`), never this computer's own.
+ */
+function deviceOf(value: unknown): { device?: SavedDevice } {
+  if (value === null || value === undefined) return {}
+  let parsed: unknown
+  try {
+    parsed = typeof value === 'string' ? JSON.parse(value) : undefined
+  } catch {
+    parsed = undefined
+  }
+  return { device: savedDevice(parsed ?? 'unreadable') }
 }
 
 function reminderOf(row: Row): BotReminderRow {
@@ -747,7 +856,8 @@ function reminderOf(row: Row): BotReminderRow {
     chain: num(row.chain) ?? 0,
     workId: str(row.work_id),
     snoozedFrom: str(row.snoozed_from),
-    ownerSet: num(row.owner_set) === null ? null : num(row.owner_set) === 1
+    ownerSet: num(row.owner_set) === null ? null : num(row.owner_set) === 1,
+    ...deviceOf(row.device_json)
   }
 }
 
@@ -929,7 +1039,8 @@ export interface BotDispatchRow {
     workActionIds?: string[]
     workRefusalIds?: string[]
     /** Carried ids for replay; existing read/applied markers remain independent of confirmation. */
-    workDelivery?: { answers: string[]; notes: number[]; question?: string }
+    /** `question`: one question's answer, as an older build carried it; `questions`: every answer the dispatch carried. */
+    workDelivery?: { answers: string[]; notes: number[]; question?: string; questions?: string[] }
     /**
      * A chat turn's first dispatch: the queued notices it took in with its own input (`BotEngine.noticeBatchInTx`). They
      * stay queued while it runs, and end as `merged` when it ends done (`moveActivation`); else they run after it.
@@ -1108,15 +1219,20 @@ const WORK_TOLD = "(COALESCE(json_extract(d.prompt_json, '$.workTold'), '') IN (
 
 const hasWorkUpdates = (prompt: BotDispatchRow['prompt']): boolean => Boolean(
   prompt.workRefusalIds?.length || prompt.workActionIds?.length || prompt.workWaitIds?.length || prompt.workDelivery?.notes.length ||
-  prompt.workDelivery?.answers.length || prompt.workDelivery?.question
+  prompt.workDelivery?.answers.length || prompt.workDelivery?.question || prompt.workDelivery?.questions?.length
 )
 
-/** Only prompt delivery uses confirmation. Existing read/applied markers keep their carried semantics. */
-const unconfirmedDelivery = (table: string, member: 'notes' | 'answers' | 'question'): string => `
-  EXISTS (SELECT 1 FROM bot_dispatches carried, json_each(carried.prompt_json, '$.workDelivery.${member}') item
-    WHERE carried.activation_id = ${table}.activation_id AND item.value = ${table}.id)
-  AND NOT EXISTS (SELECT 1 FROM bot_dispatches d, json_each(d.prompt_json, '$.workDelivery.${member}') item
-    WHERE d.activation_id = ${table}.activation_id AND item.value = ${table}.id AND ${WORK_TOLD})`
+/**
+ * Only prompt delivery uses confirmation. Existing read/applied markers keep their carried semantics. A row carried under
+ * any of `members` and confirmed under none of them is unconfirmed: a question an older build carried as its single
+ * `question` and a newer one confirmed in `questions` was told once.
+ */
+const unconfirmedDelivery = (table: string, ...members: Array<'notes' | 'answers' | 'question' | 'questions'>): string => {
+  const items = (dispatch: string) => members.map((member) => `SELECT value FROM json_each(${dispatch}.prompt_json, '$.workDelivery.${member}')`).join(' UNION ALL ')
+  return `
+  EXISTS (SELECT 1 FROM bot_dispatches carried WHERE carried.activation_id = ${table}.activation_id AND ${table}.id IN (${items('carried')}))
+  AND NOT EXISTS (SELECT 1 FROM bot_dispatches d WHERE d.activation_id = ${table}.activation_id AND ${table}.id IN (${items('d')}) AND ${WORK_TOLD})`
+}
 
 type Row = Record<string, unknown>
 
@@ -1201,6 +1317,53 @@ export interface BotSubagentSpec {
   at?: number
   /** What it runs without, in the owner's words, because its entry holds that less tightly than the work's (`subagentHold`). */
   lacks?: string[]
+  /**
+   * The work's Stop calls that reached this turn, by tool call, with the state they answered: a retry of one (under
+   * either name, `subagent_stop` or `thread_stop`) answers the same and never stops a later turn.
+   */
+  stops?: Array<{ call: string; state: string }>
+}
+
+/** A work subagent's turn (`bot_subagent_runs`): its lifecycle and result are the run database's delegation. */
+export interface BotSubagentRunRow {
+  activationId: string
+  childRunId: string
+  delegationId: string
+  threadId: string
+  /** The work's main dispatch it was started from. */
+  mainN: number | null
+  spec: BotSubagentSpec
+  reservedAt: string
+  startedAt: number | null
+  usedMs: number | null
+  chargedAt: string | null
+  outcome: 'done' | 'failed' | 'stopped' | null
+  why: string | null
+  deliveredAt: string | null
+  /**
+   * When its work was told it ended: its running turn took the notice in, it read it (`subagent_result`, `subagent_wait`),
+   * or a continuation of the work carried it. Null while delivered but untold, so a crash never loses the notice.
+   */
+  toldAt: string | null
+}
+
+function subagentRunOf(row: Row): BotSubagentRunRow {
+  return {
+    activationId: String(row.activation_id),
+    childRunId: String(row.child_run_id),
+    delegationId: String(row.delegation_id),
+    threadId: String(row.thread_id),
+    mainN: row.main_n === null ? null : Number(row.main_n),
+    spec: JSON.parse(String(row.spec_json)) as BotSubagentSpec,
+    reservedAt: String(row.reserved_at),
+    startedAt: row.started_at === null ? null : Number(row.started_at),
+    usedMs: row.used_ms === null ? null : Number(row.used_ms),
+    chargedAt: str(row.charged_at),
+    outcome: row.outcome === 'done' || row.outcome === 'failed' || row.outcome === 'stopped' ? row.outcome : null,
+    why: str(row.why),
+    deliveredAt: str(row.delivered_at),
+    toldAt: str(row.told_at)
+  }
 }
 
 /** A subagent's dispatch id: `<activationId>:s<n>`; a consult's is `<activationId>:c<n>`. Both are `consult` in `bots.db`. */
@@ -1258,10 +1421,20 @@ export class BotStore {
     try {
       this.copyBeforeMigration()
       this.db.migrate(BOTS_MIGRATIONS)
+      this.addMissingColumns()
     } catch (error) {
       this.db.close()
       throw error
     }
+  }
+
+  /** `V17_ADDED_COLUMNS` that the database lacks, added in one transaction. */
+  private addMissingColumns(): void {
+    const missing = V17_ADDED_COLUMNS.filter(([table, column]) => !this.db.database.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(table, column))
+    if (!missing.length) return
+    this.db.transaction(() => {
+      for (const [table, column] of missing) this.db.database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`)
+    })
   }
 
   /**
@@ -1409,6 +1582,12 @@ export class BotStore {
   activeGrant(botId: string): BotGrantRow | undefined {
     const row = this.get('SELECT * FROM bot_grants WHERE bot_id = ? AND revoked_at IS NULL ORDER BY grant_id DESC LIMIT 1', botId)
     return row ? { botId, digest: row.digest as string, manifest: JSON.parse(row.manifest_json as string) as BotManifest, approvedAt: row.approved_at as string } : undefined
+  }
+
+  /** The grant approved with `digest`, active or replaced since (its latest approval), or undefined. */
+  grantByDigest(botId: string, digest: string): Pick<BotGrantRow, 'digest' | 'manifest'> | undefined {
+    const row = this.get("SELECT digest, manifest_json FROM bot_grants WHERE bot_id = ? AND digest = ? AND (revoked_at IS NULL OR revoked_at NOT LIKE 'off:%') ORDER BY grant_id DESC LIMIT 1", botId, digest)
+    return row ? { digest: row.digest as string, manifest: JSON.parse(row.manifest_json as string) as BotManifest } : undefined
   }
 
   /** Inactive grant snapshots: older builds exclude these through their existing revoked_at check. */
@@ -1571,7 +1750,8 @@ export class BotStore {
     const row = this.activation(id)
     if (!row || row.lane !== 'chat' || row.trigger.kind !== 'manual') return false
     const held = row.trigger.owner?.limit
-    const trigger = { ...row.trigger, owner: { limit: held ? narrowPermissionMode(held, limit) : limit } }
+    // The device it was held to stays named (its limit now still applies), and one that can't be read stays read-only.
+    const trigger = { ...row.trigger, owner: { ...row.trigger.owner, limit: held ? narrowPermissionMode(held, limit) : limit } }
     return this.run('UPDATE bot_activations SET trigger_json = ? WHERE id = ?', JSON.stringify(trigger), id) > 0
   }
 
@@ -1596,9 +1776,11 @@ export class BotStore {
       if (moved && to === 'done') for (const merged of this.dispatch(id, 1)?.prompt.merged ?? []) this.moveActivation(merged, ['queued'], 'cancelled', { endReason: MERGED_END_REASON })
       if (moved) {
         this.withdrawWorkQuestions(id)
-        heldCalls(this.db)?.endWork(id)
+        heldCalls(this.db)?.endWork(id, to)
         const refusalPrefix = `cursor:action-refusal:${id}:`
-        this.run('DELETE FROM bot_memory_state WHERE key IN (?, ?) OR substr(key, 1, ?) = ?', `cursor:action-note:${id}`, `cursor:action-owner:${id}`, refusalPrefix.length, refusalPrefix)
+        // And the requests `work_note` took (`noteWork`): ended work takes no note, so a retry needs no record.
+        const notePrefix = `work-note-request:${id}:`
+        this.run('DELETE FROM bot_memory_state WHERE key IN (?, ?) OR substr(key, 1, ?) = ? OR substr(key, 1, ?) = ?', `cursor:action-note:${id}`, `cursor:action-owner:${id}`, refusalPrefix.length, refusalPrefix, notePrefix.length, notePrefix)
         this.run("UPDATE bot_reminders SET status = 'cancelled', delivered_at = ? WHERE work_id = ? AND status = 'waiting'", this.now(), id)
       }
       return moved
@@ -1628,9 +1810,93 @@ export class BotStore {
   }
 
   deleteActivation(id: string): void {
-    for (const table of ['bot_counters', 'bot_spend', 'bot_spend_reservations', 'bot_unknown_calls', 'bot_turn_usage', 'bot_dispatches'])
+    for (const table of ['bot_counters', 'bot_spend', 'bot_spend_reservations', 'bot_unknown_calls', 'bot_turn_usage', 'bot_dispatches', 'bot_subagent_runs'])
       this.run(`DELETE FROM ${table} WHERE activation_id = ?`, id)
     this.run('DELETE FROM bot_activations WHERE id = ?', id)
+  }
+
+  // -- Work subagents (v15) ----------------------------------------------------------------------
+
+  /**
+   * A work subagent's place on its work's counts and spend (`bot_subagent_runs`), written once per (work, child run):
+   * a second write, from its turn or the startup pass, changes nothing. True when this call wrote it.
+   */
+  reserveSubagentRun(row: { activationId: string; childRunId: string; delegationId: string; threadId: string; mainN: number | null; spec: BotSubagentSpec }): boolean {
+    return this.run(
+      'INSERT OR IGNORE INTO bot_subagent_runs(activation_id, child_run_id, delegation_id, thread_id, main_n, spec_json, reserved_at) VALUES(?, ?, ?, ?, ?, ?, ?)',
+      row.activationId, row.childRunId, row.delegationId, row.threadId, row.mainN, JSON.stringify(row.spec), this.now()
+    ) > 0
+  }
+
+  subagentRun(activationId: string, childRunId: string): BotSubagentRunRow | undefined {
+    const row = this.get('SELECT * FROM bot_subagent_runs WHERE activation_id = ? AND child_run_id = ?', activationId, childRunId)
+    return row ? subagentRunOf(row) : undefined
+  }
+
+  /** The work subagent a child run belongs to, whichever work. */
+  subagentRunByRun(childRunId: string): BotSubagentRunRow | undefined {
+    const row = this.get('SELECT * FROM bot_subagent_runs WHERE child_run_id = ? LIMIT 1', childRunId)
+    return row ? subagentRunOf(row) : undefined
+  }
+
+  /** Subagent turns that started and were never charged: the startup pass charges each once. */
+  unchargedSubagentRuns(): BotSubagentRunRow[] {
+    return this.all('SELECT * FROM bot_subagent_runs WHERE started_at IS NOT NULL AND charged_at IS NULL').map(subagentRunOf)
+  }
+
+  /** A work's subagent turns, oldest first. */
+  subagentRuns(activationId: string): BotSubagentRunRow[] {
+    return this.all('SELECT * FROM bot_subagent_runs WHERE activation_id = ? ORDER BY reserved_at, rowid', activationId).map(subagentRunOf)
+  }
+
+  /** A Stop call that reached this turn (`BotSubagentSpec.stops`): written once per call. */
+  noteSubagentStop(activationId: string, childRunId: string, call: string, state: string): void {
+    const row = this.subagentRun(activationId, childRunId)
+    if (!row || row.spec.stops?.some((stop) => stop.call === call)) return
+    const spec: BotSubagentSpec = { ...row.spec, stops: [...(row.spec.stops ?? []), { call, state }] }
+    this.run('UPDATE bot_subagent_runs SET spec_json = ? WHERE activation_id = ? AND child_run_id = ?', JSON.stringify(spec), activationId, childRunId)
+  }
+
+  /** Its turn began (wall-clock milliseconds): only the first start counts. */
+  markSubagentStarted(activationId: string, childRunId: string, at: number): boolean {
+    return this.run('UPDATE bot_subagent_runs SET started_at = ? WHERE activation_id = ? AND child_run_id = ? AND started_at IS NULL', at, activationId, childRunId) > 0
+  }
+
+  /**
+   * Its running time counted in its work's (`bot_counters.active_ms`), exactly once: the row and the counter move in one
+   * transaction, and only while it is not charged. A count, never a limit. True when this call charged it.
+   */
+  chargeSubagentRun(activationId: string, childRunId: string, usedMs: number): boolean {
+    const used = Math.max(0, Math.ceil(usedMs))
+    return this.db.transaction(() => {
+      if (!this.run('UPDATE bot_subagent_runs SET used_ms = ?, charged_at = ? WHERE activation_id = ? AND child_run_id = ? AND charged_at IS NULL', used, this.now(), activationId, childRunId)) return false
+      this.run('UPDATE bot_counters SET active_ms = active_ms + ? WHERE activation_id = ?', used, activationId)
+      return true
+    })
+  }
+
+  /**
+   * Its end, as its work hears it, recorded once; true when this call recorded it (a repeat is recorded already). `told`:
+   * its work needs no word of it (it stopped the subagent itself).
+   */
+  recordSubagentDelivery(activationId: string, childRunId: string, outcome: 'done' | 'failed' | 'stopped', why: string | null, told = false): boolean {
+    const now = this.now()
+    // A continuation may have told the work already, before the run database handed the end over: that stays told.
+    return this.run('UPDATE bot_subagent_runs SET outcome = ?, why = ?, delivered_at = ?, told_at = COALESCE(told_at, ?) WHERE activation_id = ? AND child_run_id = ? AND delivered_at IS NULL', outcome, why, now, told ? now : null, activationId, childRunId) > 0
+  }
+
+  /** A work's subagent turns that ended and were recorded, but that it has not been told of yet, oldest first. */
+  untoldSubagentRuns(activationId: string): BotSubagentRunRow[] {
+    return this.all('SELECT * FROM bot_subagent_runs WHERE activation_id = ? AND delivered_at IS NOT NULL AND told_at IS NULL ORDER BY delivered_at, rowid', activationId).map(subagentRunOf)
+  }
+
+  /** Its work was told these subagent turns ended (`untoldSubagentRuns`). */
+  markSubagentsTold(activationId: string, childRunIds: readonly string[]): void {
+    if (!childRunIds.length) return
+    const now = this.now()
+    this.db.transaction(() => {
+      for (const childRunId of childRunIds) this.run('UPDATE bot_subagent_runs SET told_at = ? WHERE activation_id = ? AND child_run_id = ? AND told_at IS NULL', now, activationId, childRunId)
+    })
   }
 
   // -- Dispatches ------------------------------------------------------------------------------
@@ -1785,26 +2051,43 @@ export class BotStore {
    * part of it: that row is kept (and touched), and no second one opens. A follow-up the bot did not hand off (no
    * turn: `activationId` empty, opened when the thread worked again) becomes this hand-off: its turn, request and asker
    * are this one's. Returns the job's row.
+   * `device`: the device the job is held to from now on (`bot_jobs.device_json`), whichever row it is: the caller
+   * narrows it with the device of the job it joins (`BotEngine.openJob`). None for this computer's own.
    */
-  openJob(row: Pick<BotJob, 'id' | 'botId' | 'activationId' | 'threadId' | 'title' | 'request' | 'askedBy'> & { project?: string }): BotJob {
+  openJob(row: Pick<BotJob, 'id' | 'botId' | 'activationId' | 'threadId' | 'title' | 'request' | 'askedBy'> & { project?: string; device?: SavedDevice }): BotJob {
     return this.db.transaction(() => {
-      const open = this.get('SELECT * FROM bot_jobs WHERE bot_id = ? AND thread_id = ? AND ended_at IS NULL ORDER BY created_at DESC LIMIT 1', row.botId, row.threadId)
+      const open = this.openJobOn(row.botId, row.threadId)
       const now = this.now()
-      if (open && String(open.activation_id) === '' && row.activationId) {
-        this.run('UPDATE bot_jobs SET updated_at = ?, title = ?, activation_id = ?, request = ?, asked_by = ? WHERE id = ?', now, row.title, row.activationId, row.request, row.askedBy, String(open.id))
-        return this.job(String(open.id))!
+      const device = row.device ? JSON.stringify(deviceToSave(row.device)) : null
+      if (open && open.activationId === '' && row.activationId) {
+        this.run('UPDATE bot_jobs SET updated_at = ?, title = ?, activation_id = ?, request = ?, asked_by = ?, device_json = ? WHERE id = ?', now, row.title, row.activationId, row.request, row.askedBy, device, open.id)
+        return this.job(open.id)!
       }
       if (open) {
-        this.run('UPDATE bot_jobs SET updated_at = ?, title = ? WHERE id = ?', now, row.title, String(open.id))
-        return jobOf({ ...open, updated_at: now, title: row.title })
+        this.run('UPDATE bot_jobs SET updated_at = ?, title = ?, device_json = ? WHERE id = ?', now, row.title, device, open.id)
+        return { ...open, updatedAt: now, title: row.title }
       }
       this.run(
-        `INSERT INTO bot_jobs(id, bot_id, activation_id, thread_id, title, project, request, asked_by, state, created_at, updated_at)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
-        row.id, row.botId, row.activationId, row.threadId, row.title, row.project ?? null, row.request, row.askedBy, now, now
+        `INSERT INTO bot_jobs(id, bot_id, activation_id, thread_id, title, project, request, asked_by, state, created_at, updated_at, device_json)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`,
+        row.id, row.botId, row.activationId, row.threadId, row.title, row.project ?? null, row.request, row.askedBy, now, now, device
       )
       return this.job(row.id)!
     })
+  }
+
+  /** The bot's newest job on `threadId` not ended: the one `openJob` joins. */
+  openJobOn(botId: string, threadId: string): BotJob | undefined {
+    const row = this.get('SELECT * FROM bot_jobs WHERE bot_id = ? AND thread_id = ? AND ended_at IS NULL ORDER BY created_at DESC LIMIT 1', botId, threadId)
+    return row ? jobOf(row) : undefined
+  }
+
+  /**
+   * The device job `id` is held to (`bot_jobs.device_json`); one saved that can't be read is read-only (`savedDevice`).
+   * Undefined when none is saved: this computer's own, or a job an older build opened (`BotEngine.jobDevice`).
+   */
+  jobDevice(id: string): SavedDevice | undefined {
+    return deviceOf(this.get('SELECT device_json FROM bot_jobs WHERE id = ?', id)?.device_json).device
   }
 
   job(id: string): BotJob | undefined {
@@ -1930,15 +2213,15 @@ export class BotStore {
     return this.all(`SELECT * FROM bot_escalations ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at, rowid`, ...params).map(escalationOf)
   }
 
-  /** The walls an activation hit (a run's refused asks never count: they don't stop it). */
-  /** The run asks (`mode = 'ask'`) a bot wrote: of one activation, or since a time. */
-  countNewAsks(botId: string, input: { activationId?: string; since?: string }): number {
-    return Number(this.get("SELECT COUNT(*) AS n FROM bot_escalations WHERE bot_id = ? AND mode = 'ask' AND (? IS NULL OR activation_id = ?) AND created_at >= ?",
-      botId, input.activationId ?? null, input.activationId ?? null, input.since ?? '')?.n ?? 0)
-  }
-
-  countEscalations(activationId: string): number {
-    return Number(this.get("SELECT COUNT(*) AS n FROM bot_escalations WHERE activation_id = ? AND mode = 'wall'", activationId)?.n ?? 0)
+  /**
+   * The bot's Not nows to a fingerprint since the owner last allowed it, newest first: the asks the repeat guard reads.
+   * Only those answered since the owner last wrote (`ownerLastWroteAt`; all of them when they never have): an older one
+   * holds nothing, however few or many came after it.
+   */
+  deniedSinceAllowed(botId: string, fingerprint: string): BotEscalationRow[] {
+    const rows = this.all("SELECT * FROM bot_escalations WHERE bot_id = ? AND fingerprint = ? AND status IN ('allowed_bot', 'allowed_once', 'denied') AND answered_at IS NOT NULL AND answered_at >= ? ORDER BY answered_at DESC, rowid DESC", botId, fingerprint, this.ownerLastWroteAt(botId)).map(escalationOf)
+    const allowed = rows.findIndex((row) => row.status !== 'denied')
+    return allowed < 0 ? rows : rows.slice(0, allowed)
   }
 
   /**
@@ -1992,9 +2275,19 @@ export class BotStore {
     return this.run('UPDATE bot_escalations SET permission_json = ?, fingerprint = ?, title = ?, note = ? WHERE id = ?', JSON.stringify(ask.permission), ask.fingerprint, ask.title, ask.note, id) > 0
   }
 
-  /** Compare-and-set from `open`: false when it was already answered, expired or cancelled. */
-  answerEscalation(id: string, status: Exclude<BotEscalationStatus, 'open'>, amount?: number, cooldownUntil?: string): boolean {
-    return this.run("UPDATE bot_escalations SET status = ?, amount = ?, answered_at = ?, cooldown_until = ? WHERE id = ? AND status = 'open'", status, amount ?? null, this.now(), cooldownUntil ?? null, id) > 0
+  /**
+   * Compare-and-set from `open`: false when it was already answered, expired or cancelled. A Not now keeps where the
+   * owner had last written then, the grant it was said under and `given`, the key of what that grant gave (`denialOf`),
+   * so a repeat of the ask is told apart from one they wrote about, or one under a grant that gives something else.
+   */
+  answerEscalation(id: string, status: Exclude<BotEscalationStatus, 'open'>, amount?: number, cooldownUntil?: string, given?: string): boolean {
+    const moved = this.run("UPDATE bot_escalations SET status = ?, amount = ?, answered_at = ?, cooldown_until = ? WHERE id = ? AND status = 'open'", status, amount ?? null, this.now(), cooldownUntil ?? null, id) > 0
+    const botId = moved && status === 'denied' ? this.get('SELECT bot_id FROM bot_escalations WHERE id = ?', id)?.bot_id : undefined
+    if (typeof botId === 'string') {
+      const denial = { seq: this.ownerLastWroteSeq(botId), grant: this.activeGrant(botId)?.digest ?? '', ...(given !== undefined ? { given } : {}) }
+      this.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, `ask-denied:${id}`, JSON.stringify(denial))
+    }
+    return moved
   }
 
   /**
@@ -2152,12 +2445,15 @@ export class BotStore {
     this.run('UPDATE bot_counters SET limits_json = ? WHERE activation_id = ?', JSON.stringify(limits), activationId)
   }
 
-  /** Moves a bot's unfinished activations from one grant to its wider successor ("Allow for this bot"). */
-  regrant(botId: string, fromDigest: string, toDigest: string, revision: string): void {
+  /**
+   * Moves a bot's unfinished activations from one grant to its wider successor ("Allow for this bot"); with `only`, just
+   * that activation, and the others on the old grant stay where they are.
+   */
+  regrant(botId: string, fromDigest: string, toDigest: string, revision: string, only?: string): void {
     // Their dispatches that have not started move too: `prepare` checks the dispatch's digest.
     this.run(`UPDATE bot_dispatches SET policy_digest = ? WHERE policy_digest = ? AND started_at IS NULL AND activation_id IN
-      (SELECT id FROM bot_activations WHERE bot_id = ? AND grant_digest = ? AND status NOT IN ('done', 'failed', 'cancelled'))`, toDigest, fromDigest, botId, fromDigest)
-    this.run("UPDATE bot_activations SET grant_digest = ?, revision = ? WHERE bot_id = ? AND grant_digest = ? AND status NOT IN ('done', 'failed', 'cancelled')", toDigest, revision, botId, fromDigest)
+      (SELECT id FROM bot_activations WHERE bot_id = ? AND grant_digest = ? AND status NOT IN ('done', 'failed', 'cancelled') AND (? IS NULL OR id = ?))`, toDigest, fromDigest, botId, fromDigest, only ?? null, only ?? null)
+    this.run("UPDATE bot_activations SET grant_digest = ?, revision = ? WHERE bot_id = ? AND grant_digest = ? AND status NOT IN ('done', 'failed', 'cancelled') AND (? IS NULL OR id = ?)", toDigest, revision, botId, fromDigest, only ?? null, only ?? null)
     this.changedLaunch(botId)
   }
 
@@ -2251,6 +2547,7 @@ export class BotStore {
     this.run('DELETE FROM bot_questions WHERE bot_id = ?', botId)
     this.run('DELETE FROM bot_actions WHERE bot_id = ?', botId)
     this.run('DELETE FROM bot_jobs WHERE bot_id = ?', botId)
+    this.dropChainHolds(botId)
     this.run('UPDATE bot_registry SET model_json = NULL, error_json = NULL WHERE bot_id = ?', botId)
   }
 
@@ -2373,9 +2670,14 @@ export class BotStore {
       JSON.stringify(answer), messageId, this.now(), id, ...from) > 0
   }
 
-  /** The owner wrote something else: the bot's open, shown chat questions (but `except`) are moved on; the ones moved. */
-  moveOnQuestions(botId: string, byMessage: string, except?: string): BotQuestionRow[] {
-    const open = this.openChatQuestions(botId).filter((question) => question.id !== except)
+  /**
+   * The owner wrote something else: the bot's open, shown chat questions are moved on; the ones moved. Not `answering`,
+   * nor the questions the same turn asked with it (one batch, shown together): answering one leaves the others open, with
+   * their follow-ups and defaults.
+   */
+  moveOnQuestions(botId: string, byMessage: string, answering?: Pick<BotQuestionRow, 'id' | 'activationId' | 'dispatchN'>): BotQuestionRow[] {
+    const open = this.openChatQuestions(botId).filter((question) => !answering ||
+      (question.id !== answering.id && !(question.activationId === answering.activationId && question.dispatchN === answering.dispatchN)))
     const at = this.now()
     return open.filter((question) => this.run("UPDATE bot_questions SET status = 'moved_on', answer_message = ?, answered_at = ?, next_at = NULL WHERE id = ? AND status = 'open'", byMessage, at, question.id) > 0)
   }
@@ -2383,6 +2685,18 @@ export class BotStore {
   /** An activation's questions it never posted are withdrawn (it ended without a reply, or stopped at a wall). */
   withdrawUnpostedQuestions(activationId: string): number {
     return this.run("UPDATE bot_questions SET status = 'withdrawn', answered_at = ?, next_at = NULL WHERE activation_id = ? AND status = 'open' AND message_id IS NULL", this.now(), activationId)
+  }
+
+  /**
+   * The bot takes back its own open question (`question_withdraw`, issue #1446): compare-and-set on the question, the bot
+   * and the activation that asked it, so no other bot's or other work's question is touched, and an answer that came
+   * first is kept. Read at once: it is not one the owner forgot, and no continuation says to ask it again. False when it
+   * was not this caller's open question.
+   */
+  withdrawOwnQuestion(id: string, botId: string, activationId: string): boolean {
+    const at = this.now()
+    return this.run("UPDATE bot_questions SET status = 'withdrawn', answered_at = ?, read_at = ?, next_at = NULL WHERE id = ? AND bot_id = ? AND activation_id = ? AND status = 'open'",
+      at, at, id, botId, activationId) > 0
   }
 
   /** Every open or moved-on question of a bot is withdrawn (it was deleted). */
@@ -2422,12 +2736,18 @@ export class BotStore {
 
   /**
    * The question work asked and has not carried on from yet: open, or answered (by the owner, or with its default) with
-   * the answer not yet sent to it (`read_at`). At most one (`MAX_OPEN_QUESTIONS_PER_WORK`); the newest when an older build
-   * left more.
+   * the answer not yet sent to it (`read_at`). Work may ask several (issue #1363): an open one it waits on comes first,
+   * then any other open one, then the newest answered one, so work never goes on while a question it waits on is open.
    */
   workQuestion(activationId: string): BotQuestionRow | undefined {
-    const row = this.get("SELECT * FROM bot_questions WHERE activation_id = ? AND lane = 'run' AND read_at IS NULL AND status IN ('open', 'answered', 'defaulted') ORDER BY created_at DESC, rowid DESC LIMIT 1", activationId)
+    const row = this.get(`SELECT * FROM bot_questions WHERE activation_id = ? AND lane = 'run' AND read_at IS NULL AND status IN ('open', 'answered', 'defaulted')
+      ORDER BY CASE WHEN status = 'open' AND json_extract(spec_json, '$.wait') IS NOT 0 THEN 0 WHEN status = 'open' THEN 1 ELSE 2 END, created_at DESC, rowid DESC LIMIT 1`, activationId)
     return row ? questionOf(row) : undefined
+  }
+
+  /** Whether work still has a question open, whose answer it has not had (it waits for every one before it goes on). */
+  workQuestionOpen(activationId: string): boolean {
+    return Boolean(this.get("SELECT 1 FROM bot_questions WHERE activation_id = ? AND lane = 'run' AND status = 'open' LIMIT 1", activationId))
   }
 
   /**
@@ -2468,11 +2788,13 @@ export class BotStore {
 
   // -- Reminders (bot_reminders, v6): a bot's one-off times; repeating ones are schedules in the shared store --------
 
-  insertReminder(row: Omit<BotReminderRow, 'workId' | 'status' | 'deliveredAt' | 'messageId' | 'activationId' | 'wake' | 'event' | 'fired' | 'chain' | 'snoozedFrom' | 'ownerSet'> & Partial<Pick<BotReminderRow, 'wake' | 'event' | 'chain' | 'ownerSet' | 'snoozedFrom' | 'workId'>>): void {
+  insertReminder(row: Omit<BotReminderRow, 'workId' | 'status' | 'deliveredAt' | 'messageId' | 'activationId' | 'wake' | 'event' | 'fired' | 'chain' | 'snoozedFrom' | 'ownerSet' | 'device'> & Partial<Pick<BotReminderRow, 'wake' | 'event' | 'chain' | 'ownerSet' | 'snoozedFrom' | 'workId' | 'device'>>): void {
+    const device = deviceToSave(row.device)
     this.run(
-      "INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, wake, event_json, chain, owner_set, snoozed_from, work_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, wake, event_json, chain, owner_set, snoozed_from, work_id, device_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?)",
       row.id, row.botId, row.dueAt, row.text, row.work?.title ?? null, row.work?.brief ?? null, row.replyTo, row.createdAt,
-      row.wake ? 1 : 0, row.event ? JSON.stringify(row.event) : null, row.chain ?? 0, row.ownerSet == null ? null : row.ownerSet ? 1 : 0, row.snoozedFrom ?? null, row.workId ?? null
+      row.wake ? 1 : 0, row.event ? JSON.stringify(row.event) : null, row.chain ?? 0, row.ownerSet == null ? null : row.ownerSet ? 1 : 0, row.snoozedFrom ?? null, row.workId ?? null,
+      device ? JSON.stringify(device) : null
     )
   }
 
@@ -2540,11 +2862,14 @@ export class BotStore {
       AND status IN ('allowed_bot', 'allowed_once', 'denied') AND (applied_at IS NULL OR (${unconfirmedDelivery('bot_escalations', 'answers')}))
       ORDER BY created_at, rowid`, activationId).map(escalationOf)
   }
-  unreadWorkQuestion(activationId: string): BotQuestionRow | undefined {
-    const row = this.get(`SELECT * FROM bot_questions WHERE activation_id = ? AND lane = 'run'
-      AND status IN ('answered', 'defaulted') AND (read_at IS NULL OR (${unconfirmedDelivery('bot_questions', 'question')}))
-      ORDER BY created_at DESC, rowid DESC LIMIT 1`, activationId)
-    return row ? questionOf(row) : undefined
+  /**
+   * Work's answered questions whose answers it has not had yet, oldest first: unread, or carried by a dispatch that never
+   * confirmed it told the model (`workDelivery.questions`, or an older build's single `question`).
+   */
+  unreadWorkQuestions(activationId: string): BotQuestionRow[] {
+    return this.all(`SELECT * FROM bot_questions WHERE activation_id = ? AND lane = 'run'
+      AND status IN ('answered', 'defaulted') AND (read_at IS NULL OR (${unconfirmedDelivery('bot_questions', 'question', 'questions')}))
+      ORDER BY created_at, rowid`, activationId).map(questionOf)
   }
   /** Notes in a started prompt may have reached the model even without confirmed output. */
   carriedWorkNoteIds(activationId: string): Set<number> {
@@ -2556,6 +2881,72 @@ export class BotStore {
     return this.all(`SELECT id, text, at, from_message FROM bot_work_notes WHERE activation_id = ?
       AND (applied_at IS NULL OR (${unconfirmedDelivery('bot_work_notes', 'notes')})) ORDER BY id`, activationId)
       .map(row => ({ id: num(row.id)!, text: row.text as string, at: row.at as string, fromMessage: str(row.from_message) }))
+  }
+
+  /** A message or wake the bot sent past its chain's limit, kept for the owner's answer (`bot_chain_holds`). */
+  holdChainStep(botId: string, kind: BotChainHoldKind, payload: unknown, holdId = `bhold_${randomUUID()}`): BotChainHold {
+    const hold: BotChainHold = { holdId, botId, kind, payload, status: 'held', createdAt: this.now() }
+    this.run("INSERT INTO bot_chain_holds(hold_id, bot_id, kind, payload_json, status, created_at) VALUES(?, ?, ?, ?, 'held', ?)", hold.holdId, botId, kind, JSON.stringify(payload), hold.createdAt)
+    return hold
+  }
+
+  /** One held step by id, whatever became of it. */
+  chainHold(holdId: string): BotChainHold | undefined {
+    const row = this.get('SELECT * FROM bot_chain_holds WHERE hold_id = ?', holdId)
+    return row ? chainHoldOf(row) : undefined
+  }
+
+  /** What the bot holds for its owner now, oldest first. */
+  heldChainSteps(botId: string): BotChainHold[] {
+    return this.all("SELECT * FROM bot_chain_holds WHERE bot_id = ? AND status = 'held' ORDER BY created_at, rowid", botId).map(chainHoldOf)
+  }
+
+  /** Replaces what a step still held keeps for Continue; false when it is not held any more. */
+  updateHeldChainStep(holdId: string, payload: unknown): boolean {
+    return this.run("UPDATE bot_chain_holds SET payload_json = ? WHERE hold_id = ? AND status = 'held'", JSON.stringify(payload), holdId) > 0
+  }
+
+  /** The held message a repeat under `messageId` joined (its payload's `joined`), whatever became of it since. */
+  chainHoldJoinedBy(botId: string, messageId: string): BotChainHold | undefined {
+    const row = this.get(`SELECT h.* FROM bot_chain_holds h WHERE h.bot_id = ? AND h.kind = 'message'
+      AND EXISTS (SELECT 1 FROM json_each(h.payload_json, '$.joined') j WHERE j.value = ?)`, botId, messageId)
+    return row ? chainHoldOf(row) : undefined
+  }
+
+  /** Moves a held step to its end; false when it had already left `held` (sent, stopped or failed before). */
+  settleChainHold(holdId: string, status: Exclude<BotChainHoldStatus, 'held'>, reason?: string): boolean {
+    return this.run("UPDATE bot_chain_holds SET status = ?, reason = ?, settled_at = ? WHERE hold_id = ? AND status = 'held'", status, reason ?? null, this.now(), holdId) > 0
+  }
+
+  /** Removes everything the bot held for its owner, and its latest Continue (a reset, a delete, the purge). */
+  dropChainHolds(botId: string): void {
+    this.run('DELETE FROM bot_chain_holds WHERE bot_id = ?', botId)
+    this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, 'chain-renewed')
+  }
+
+  /** The owner's Continue gives the bot's chain a new budget from here, as their own message would (`chainBudgetFrom`). */
+  renewChainBudget(botId: string): void {
+    const seq = num(this.get('SELECT MAX(seq) AS seq FROM bot_messages')?.seq) ?? 0
+    this.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, 'chain-renewed', JSON.stringify({ seq, at: this.now() }))
+  }
+
+  /**
+   * Where the bot's chain limits count from: the owner's newest message, or the owner's latest Continue when that came
+   * later (`seq` orders chat rows; `at` is a time, for the wakes it compares).
+   */
+  chainBudgetFrom(botId: string): { seq: number; at: string } {
+    const owner = { seq: this.ownerLastWroteSeq(botId), at: this.ownerLastWroteAt(botId) }
+    const value = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, 'chain-renewed')?.value
+    if (typeof value !== 'string') return owner
+    try {
+      const renewed = JSON.parse(value) as { seq?: unknown; at?: unknown }
+      return {
+        seq: typeof renewed.seq === 'number' && renewed.seq > owner.seq ? renewed.seq : owner.seq,
+        at: typeof renewed.at === 'string' && renewed.at > owner.at ? renewed.at : owner.at
+      }
+    } catch {
+      return owner
+    }
   }
 
   /** When the owner last wrote to a bot (their newest message in its chat), or '' when they never have. */
@@ -2577,6 +2968,39 @@ export class BotStore {
    */
   ownerLastWroteSeq(botId: string): number {
     return num(this.get("SELECT MAX(seq) AS seq FROM bot_messages WHERE bot_id = ? AND author = 'owner'", botId)?.seq) ?? 0
+  }
+
+  /**
+   * Whether the owner wrote to a bot (a message, or a tapped answer) after they said Not now to `ask`: their newest row
+   * comes after the one they had written last then (`answerEscalation`). An ask denied by an older build kept no row, so
+   * its answer's time is compared instead. The repeat guard for asks (issue #1363).
+   */
+  ownerWroteSinceDenial(ask: Pick<BotEscalationRow, 'id' | 'botId' | 'answeredAt'>): boolean {
+    const last = this.ownerLastWroteSeq(ask.botId)
+    const kept = this.denialOf(ask)
+    if (kept) return last > kept.seq
+    return Boolean(ask.answeredAt && this.get("SELECT 1 FROM bot_messages WHERE bot_id = ? AND author = 'owner' AND seq = ? AND at > ?", ask.botId, last, ask.answeredAt))
+  }
+
+  /**
+   * What a Not now to `ask` kept (`answerEscalation`): the `seq` of the owner's newest row then, the digest of the
+   * grant it was said under (absent: kept by a build that wrote only the `seq`), and the key of what that grant gave
+   * (absent: kept before it was written). Undefined when it kept nothing.
+   */
+  denialOf(ask: Pick<BotEscalationRow, 'id' | 'botId'>): { seq: number; grant?: string; given?: string } | undefined {
+    const value = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', ask.botId, `ask-denied:${ask.id}`)?.value
+    if (typeof value !== 'string') return undefined
+    try {
+      const kept = JSON.parse(value) as unknown
+      if (typeof kept === 'number') return { seq: kept }
+      if (kept && typeof kept === 'object' && typeof (kept as { seq?: unknown }).seq === 'number')
+        return {
+          seq: (kept as { seq: number }).seq,
+          ...(typeof (kept as { grant?: unknown }).grant === 'string' ? { grant: (kept as { grant: string }).grant } : {}),
+          ...(typeof (kept as { given?: unknown }).given === 'string' ? { given: (kept as { given: string }).given } : {})
+        }
+    } catch { /* unreadable: kept nothing */ }
+    return undefined
   }
 
   /** How many messages from other bots reached bot `botId`'s chat after row `afterSeq` (the ping-pong guard). */
@@ -2641,11 +3065,15 @@ export class BotStore {
 
   /** The soonest reminder still to come, of any bot. */
   nextReminder(botId?: string): BotReminderRow | undefined {
-    const row = this.get(`SELECT * FROM bot_reminders WHERE status = 'waiting'
+    return this.nextReminders(botId, 1)[0]
+  }
+
+  /** The `limit` soonest reminders still to come, of any bot, soonest first. */
+  nextReminders(botId: string | undefined, limit: number): BotReminderRow[] {
+    return this.all(`SELECT * FROM bot_reminders WHERE status = 'waiting'
       AND bot_id IN (SELECT bot_id FROM bot_registry WHERE deleted_at IS NULL)
       AND (work_id IS NULL OR due_at > ? OR work_id IN (SELECT id FROM bot_activations WHERE status = 'blocked' AND end_reason = 'waiting'))
-      ${botId === undefined ? '' : 'AND bot_id = ?'} ORDER BY due_at, id LIMIT 1`, this.now(), ...(botId === undefined ? [] : [botId]))
-    return row ? reminderOf(row) : undefined
+      ${botId === undefined ? '' : 'AND bot_id = ?'} ORDER BY due_at, id LIMIT ?`, this.now(), ...(botId === undefined ? [] : [botId]), limit).map(reminderOf)
   }
 
   /** Moves a waiting reminder on; false when it was not waiting (delivered or cancelled meanwhile). */

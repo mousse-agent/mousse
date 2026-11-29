@@ -4,8 +4,11 @@ import type { NodeId } from '../../shared/net'
 import type { NetStatus } from '../../shared/net/local'
 import type { NetEngineStatus } from '../../shared/netEngine/local'
 import type { Thread } from '../../shared/types'
+import { qualifyId } from '../../shared/threadRef'
 import { useAppStore } from '../stores/appStore'
 import { lastSeenLabel, type Device } from './netDevices'
+import { profileBound, readWhenIdleAfterBinding } from './readAfterBinding'
+import { tellCutOff } from './versionNotices'
 
 /**
  * One of the user's other computers, as a thread's row names it: the row carries `node`, and this is what
@@ -119,6 +122,8 @@ export function refreshComputers(): Promise<void> {
       // A profile switch during the read: the answer is for the other profile.
       if (useAppStore.getState().profileId !== profile) return
       useComputersStore.setState({ loaded: true, routed, byNode: computersFrom(nodes), devices: nodes })
+      // A device found cut off for its version has its one notice, wherever the window is.
+      if (engine?.on) tellCutOff(engine.devices ?? [])
     } catch {
       // Without an answer the last list stays; a window with Net off has none to begin with.
       if (useAppStore.getState().profileId === profile && !useComputersStore.getState().loaded)
@@ -166,13 +171,63 @@ function start(): () => void {
   }
 }
 
+let following = false
+
+/** How long after the window opens the computers already connected are read, when the window never goes idle first. */
+export const COMPUTERS_FIRST_READ_MS = 10_000
+
+/**
+ * Reads the computers again when one connects or drops, or the window gains focus while there are some, at most once per
+ * `COMPUTERS_REFRESH_MS` (a later change waits for the end of that time). The computers already connected when the
+ * window opened are read once, when it is idle after the profile is bound, so opening the app waits on nothing; there is no
+ * timer after that. A profile switch drops the other profile's list and reads this one's. The update button follows the
+ * computers behind this one with it. Safe to call more than once.
+ */
+export function followComputerChanges(): void {
+  if (following || typeof window === 'undefined' || !window.mousse) return
+  following = true
+  let last = 0
+  let waiting: ReturnType<typeof setTimeout> | undefined
+  // Nothing is read before the profile is bound; the first read after the binding catches up on changes before it.
+  const refresh = () => {
+    if (waiting || !profileBound()) return
+    const wait = last + COMPUTERS_REFRESH_MS - Date.now()
+    const read = () => {
+      waiting = undefined
+      last = Date.now()
+      void refreshComputers()
+    }
+    if (wait <= 0) read()
+    else waiting = setTimeout(read, wait)
+  }
+  readWhenIdleAfterBinding(refresh, COMPUTERS_FIRST_READ_MS)
+  // Focus reads again only once other computers are known: networking's own changes found them.
+  window.addEventListener?.('focus', () => {
+    if (useComputersStore.getState().devices.some((device) => !device.self)) refresh()
+  })
+  window.mousse.net?.onUpdated?.(refresh)
+  window.mousse.netEngine?.onChanged?.((change) => {
+    if (!change.profileId || change.profileId === useAppStore.getState().profileId) refresh()
+  })
+  // The list belongs to one profile: the other one's is never shown under this one's name.
+  useAppStore.subscribe((state, previous) => {
+    if (state.profileId === previous.profileId || !previous.profileReady) return
+    useComputersStore.setState(NO_COMPUTERS)
+    last = 0
+    refresh()
+  })
+}
+
 /**
  * The user's other computers, kept current while any view that uses them is mounted. A view with nothing
- * from another computer to show passes `enabled: false`, so a window of one computer never polls.
+ * from another computer to show passes `enabled: false`, so a window of one computer never polls. Nothing is read
+ * before the window's profile is bound (a warm start can show rows of other computers before it).
  */
 export function useComputers(enabled = true): ComputersState {
+  const bound = useAppStore((state) => state.profileReady)
+  const active = enabled && bound
   useEffect(() => {
-    if (!enabled) return
+    if (!active) return
     if (subscribers++ === 0) stop = start()
     return () => {
       if (--subscribers === 0) {
@@ -180,8 +235,25 @@ export function useComputers(enabled = true): ComputersState {
         stop = undefined
       }
     }
-  }, [enabled])
+  }, [active])
   return useComputersStore()
+}
+
+/**
+ * This computer's node, read while `enabled` (a view that shows something of another computer); undefined until the
+ * devices are read, and while threads of other computers are not routed.
+ */
+export function useSelfNode(enabled: boolean): string | undefined {
+  const { devices } = useComputers(enabled)
+  return devices.find((device) => device.self)?.node
+}
+
+/**
+ * A thread `id` of the computer `node`, named by its id there (`startedFrom.agent.thread`, `AgentOrigin.from.thread`), as
+ * this computer names it: its own id when `node` is this computer, else qualified with that computer.
+ */
+export function threadIdHere(node: string, id: string, self: string | undefined): string {
+  return node === self ? id : qualifyId(node, id)
 }
 
 /** One computer by the `node` of a row; undefined for this computer's own rows and for an unknown node. */

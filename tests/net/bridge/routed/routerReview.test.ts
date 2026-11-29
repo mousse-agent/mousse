@@ -5,6 +5,7 @@
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { AttachedThreads } from '../../../../src/mms/bridge/routed/attachedThreads'
+import { RemoteThreadView } from '../../../../src/mms/bridge/routed/threadView'
 import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
 import { MmsProtocolServer } from '../../../../src/mms/protocol/server'
 import {
@@ -59,6 +60,55 @@ describe('a window is told what the live stream knows, once it arrives', () => {
     expect(cleared.data).toEqual({ requestId: 'old-prompt', threadId: id })
     // It was served once; the next snapshot is an ordinary resync, with nothing left to clear.
     expect(attachment.served).toBeUndefined()
+  })
+
+  it('tells a window what is left to load before the newest part of a long thread, on a resync', async () => {
+    const thread = t.thread()
+    const id = t.qualified(thread.id)
+    const attachment = inside.obtain(t.node, thread.id)
+    focus(thread.id)
+    const newest = [{ id: 'm8', role: 'user', content: 'x' }]
+    inside.onUpdate(attachment, { kind: 'snapshot', value: snapshot(thread.id, { messages: newest, earlier: { before: 'm8', count: 7 } }) })
+    const from = t.events.length
+    inside.onUpdate(attachment, { kind: 'snapshot', value: snapshot(thread.id, { messages: newest, earlier: { before: 'm8', count: 7 } }) })
+    const resync = t.events.slice(from).find((event) => event.threadId === id && event.type === 'thread.messages')!
+    expect(resync.data).toMatchObject({ replace: true, earlier: { before: 'm8', count: 7 } })
+  })
+
+  it("tells a window the owner's turn on a resync, a held chain's card with it, and that the card went", async () => {
+    const thread = t.thread()
+    const id = t.qualified(thread.id)
+    const attachment = inside.obtain(t.node, thread.id)
+    focus(thread.id)
+    const card = { chainId: 'chain:r1', holdId: 'h1', used: 12, held: 1, between: [] }
+    inside.onUpdate(attachment, { kind: 'snapshot', value: snapshot(thread.id, { turnState: { threadId: thread.id, turnId: null, phase: 'idle', updatedAt: '2026-11-27T10:00:00.000Z', chainHold: card } }) })
+    const from = t.events.length
+    inside.onUpdate(attachment, { kind: 'snapshot', value: snapshot(thread.id, { turnState: { threadId: thread.id, turnId: null, phase: 'idle', updatedAt: '2026-11-27T10:00:01.000Z' } }) })
+    const told = t.events.slice(from).filter((event) => event.threadId === id && event.type === 'turn.state')
+    expect(told).toHaveLength(1)
+    expect(told[0]!.data).toMatchObject({ threadId: id, phase: 'idle' })
+    expect((told[0]!.data as { chainHold?: unknown }).chainHold).toBeUndefined()
+  })
+
+  it('forgets what was left to load once the owner replaces the transcript with the whole thread (an undo)', () => {
+    const view = new RemoteThreadView()
+    view.install(snapshot('t', { messages: [{ id: 'm8' }, { id: 'm9' }], earlier: { before: 'm8', count: 7 } }))
+    view.apply('thread.messages', { messages: [{ id: 'm1' }, { id: 'm2' }], replace: true })
+    expect(view.read()?.earlier).toBeUndefined()
+    view.apply('thread.messages', { messages: [{ id: 'm8' }], replace: true, earlier: { before: 'm8', count: 7 } })
+    expect(view.read()?.earlier).toEqual({ before: 'm8', count: 7 })
+  })
+
+  it('takes from a sync of the whole transcript only the messages from the oldest one it holds of a long thread', () => {
+    const view = new RemoteThreadView()
+    const ids = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => ({ id: `m${from + index}` }))
+    view.install(snapshot('t', { messages: ids(2, 201), earlier: { before: 'm2', count: 2 } }))
+    // An owner that sends its whole transcript when a turn completes.
+    const change = view.apply('thread.messages', { messages: ids(0, 202) })
+    expect(view.read()?.messages.map((row) => row.id)).toEqual(ids(2, 202).map((row) => row.id))
+    expect(view.read()?.earlier).toEqual({ before: 'm2', count: 2 })
+    // A window is told the same messages, not the older ones it pages itself.
+    expect(change?.messages?.map((row) => row.id)).toEqual(ids(2, 202).map((row) => row.id))
   })
 
   it('puts a window right after the offline copy, and never lets the copy replace a newer live view', async () => {
@@ -183,12 +233,18 @@ describe('version skew, leases and ids', () => {
         ? { ...(answer as Loose), claimed: [{ id: 'i1', content: 'a', state: 'claimed' }, { id: 'i2', content: 'b', state: 'claimed' }] }
         : answer
     })
-    await vi.waitFor(async () => {
-      const snap = await t.dispatch('thread.snapshot', { threadId: id })
-      expect(snap.queue.map((row: Loose) => row.id)).toEqual(['i1'])
-      expect(snap.claimed.map((row: Loose) => row.id)).toEqual(['i2'])
-    })
-    spy.mockRestore()
+    try {
+      // The queue reaches this computer on the owner's stream, a hop between two computers that takes
+      // most of a second when the machine is busy.
+      await vi.waitFor(async () => {
+        const snap = await t.dispatch('thread.snapshot', { threadId: id })
+        expect(snap.queue.map((row: Loose) => row.id)).toEqual(['i1'])
+        expect(snap.claimed.map((row: Loose) => row.id)).toEqual(['i2'])
+      }, { timeout: 10_000 })
+    } finally {
+      // Restored even when it fails, so a retry wraps the real method and not this spy.
+      spy.mockRestore()
+    }
   }, 60_000)
 
   it('ends a window’s leases when its binding ends', async () => {

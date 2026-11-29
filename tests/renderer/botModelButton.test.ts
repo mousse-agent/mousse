@@ -47,7 +47,7 @@ const button = () => host.querySelector<HTMLButtonElement>('[data-mousse="chat-h
 const ring = () => button()?.querySelector('svg[data-usage-level]')
 const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) }) }
 
-async function open(cached: ProviderUsage | undefined) {
+async function open(cached: ProviderUsage | undefined, bot = summary('pip', { name: 'Pip' })) {
   fake = fakeBots()
   fake.client.model = vi.fn(async () => ({ model: SONNET, models: [], computer: 'this_computer', computers: [{ id: 'this_computer', name: 'Desk' }], providers, slots: rows })) as never
   pushed = []
@@ -58,7 +58,6 @@ async function open(cached: ProviderUsage | undefined) {
     onUsage: (listener: (event: { usage: ProviderUsage }) => void) => { pushed.push(listener); return () => { pushed = pushed.filter((entry) => entry !== listener) } }
   } })
   setBotsClient(fake.client)
-  const bot = summary('pip', { name: 'Pip' })
   fake.bots = [bot]
   await act(async () => useChatsStore.getState().activate('p1'))
   await act(async () => root.render(createElement(ChatWorkspace)))
@@ -88,7 +87,7 @@ afterEach(() => {
 
 it('rings the provider by the usage the CLI API proxy reports, follows each pushed reading, and asks for the refresh', async () => {
   await open(pooled(72))
-  expect(button()?.title).toMatch(/^5-hour.*72% left.*1 of 1 accounts active$/)
+  expect(button()?.title).toMatch(/^5-hour.*72% left\n1 of 1 accounts active$/)
   expect(ring()?.getAttribute('data-usage-level')).toBe('plenty')
   expect(watchUsage).toHaveBeenCalledWith('claude-subscription')
   // It sits just before the side-panel button.
@@ -117,4 +116,33 @@ it('opens the bot\'s four model rows, each on its model', async () => {
   await act(async () => { document.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) })
   await settle()
   expect(host.querySelector('[role="dialog"][aria-label="Pip\'s models"]')).toBeNull()
+})
+
+/** Pip, living on the owner's laptop, as `bots.remote.list` names it here. */
+const remotePip = (level: 'use' | 'full') => summary('n_laptop:b_pip', { name: 'Pip', lives: { node: 'n_laptop', name: 'Laptop', level } })
+
+it('with Full bot access there, a bot of another computer opens its rows read from there, and a pick is saved there by its qualified id', async () => {
+  await open(pooled(72), remotePip('full'))
+  expect(fake.client.model).toHaveBeenCalledWith('n_laptop:b_pip')
+  // The ring reads this computer's providers, which a bot there does not run on.
+  expect(ring()).toBeNull()
+  expect(watchUsage).not.toHaveBeenCalled()
+  await act(async () => button()!.click())
+  const menu = host.querySelector<HTMLElement>('[role="dialog"][aria-label="Pip\'s models"]')!
+  expect([...menu.querySelectorAll('.bot-model-row-label')].map((label) => label.textContent)).toEqual(['Talk', 'Light work', 'Medium work', 'Hard work'])
+  await act(async () => menu.querySelector<HTMLButtonElement>('[aria-label^="Pip\'s Talk model"]')!.click())
+  const opus = [...document.querySelectorAll<HTMLElement>('.composer-model-picker-shell [role="option"]')].find((option) => option.textContent?.includes('Opus 5.5'))!
+  await act(async () => opus.click())
+  await settle()
+  expect(fake.calls).toContainEqual(['setSlots', 'n_laptop:b_pip', { slots: { talk: { instanceId: 'claude', model: 'claude-opus-5-5' } } }])
+})
+
+it('with Use bot access there, its model button shows greyed, saying why, reads nothing there and opens nothing', async () => {
+  await open(pooled(72), remotePip('use'))
+  expect(button()?.getAttribute('aria-disabled')).toBe('true')
+  expect(button()?.title).toBe('Needs Full bot access on Laptop')
+  await act(async () => button()!.click())
+  expect(host.querySelector('[role="dialog"][aria-label="Pip\'s models"]')).toBeNull()
+  expect(fake.client.model).not.toHaveBeenCalled()
+  expect(fake.calls.some(([name]) => name === 'setSlots')).toBe(false)
 })

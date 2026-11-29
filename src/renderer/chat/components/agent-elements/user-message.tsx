@@ -19,6 +19,7 @@ import { promptSegments } from "./prompt-links";
 import { WithSentQuotes } from "../../../components/QuotePill";
 import { Bot, File as FileIcon, IconPhoto } from "../../../lib/icons";
 import { useAppStore } from "../../../stores/appStore";
+import { threadIdHere, useSelfNode } from "../../../lib/computers";
 import { useBotsStore } from "../../../stores/botsStore";
 import { useChatsStore } from "../../../stores/chatsStore";
 import { BotFace } from "../../../components/bots/face/BotFace";
@@ -92,19 +93,22 @@ export const AGENT_FOLD_HEIGHT = 110;
 
 /**
  * The agent or bot that sent this message, from the origin stored with it (never from its text); undefined for anyone
- * else. Its bubble names the sender and offers Copy of its words, never Edit.
+ * else. A sender is a thread of this computer (`threadId`) or an agent on another of the user's computers (`from`). Its
+ * bubble names the sender and offers Copy of its words, never Edit.
  */
 export function agentOriginOfMessage(message: UIMessage): AgentOrigin | undefined {
   const origin = (message.metadata as { origin?: AgentOrigin } | undefined)?.origin;
-  return origin?.kind === "agent" && typeof origin.threadId === "string" ? origin : undefined;
+  if (origin?.kind !== "agent") return undefined;
+  return typeof origin.threadId === "string" || (typeof origin.from === "object" && origin.from !== null) ? origin : undefined;
 }
 
 /**
  * The owner's bot behind a message: the one the origin names (`AgentOrigin.bot`), else, for a message stored before it
- * named one, the bot whose chat thread sent it.
+ * named one, the bot whose chat thread sent it. A sender on another computer names no thread here, so no bot.
  */
 function botOfOrigin<T extends { id: string; homeThreadId?: string }>(origin: AgentOrigin, bots: readonly T[]): T | undefined {
-  return origin.bot ? bots.find((bot) => bot.id === origin.bot!.id) : bots.find((bot) => bot.homeThreadId === origin.threadId);
+  if (origin.bot) return bots.find((bot) => bot.id === origin.bot!.id);
+  return origin.threadId ? bots.find((bot) => bot.homeThreadId === origin.threadId) : undefined;
 }
 
 /**
@@ -112,9 +116,11 @@ function botOfOrigin<T extends { id: string; homeThreadId?: string }>(origin: Ag
  * sender that was deleted shows the title it had when it sent, with nothing to open.
  */
 function AgentSenderHeader({ origin }: { origin: AgentOrigin }) {
-  // A sender on another computer (`origin.from`) names a thread there, never one of this computer's: its title is shown
-  // as it was sent, with nothing to open here.
-  const localId = origin.from ? undefined : origin.threadId;
+  // A sender on another computer (`origin.from`) names its thread by its id there: this computer's own thread when the
+  // sender is here (a message in a thread of another computer), else that computer's row. Either opens when listed here;
+  // anything else shows its title as it was sent, with nothing to open.
+  const self = useSelfNode(Boolean(origin.from));
+  const localId = origin.from ? threadIdHere(origin.from.node, origin.from.thread, self) : origin.threadId;
   const live = useAppStore((state) => (localId ? state.threads.find((thread) => thread.id === localId)?.name : undefined));
   const title = live || origin.from?.title || origin.title;
   return (
@@ -143,14 +149,16 @@ function AgentSenderHeader({ origin }: { origin: AgentOrigin }) {
 
 /**
  * The header inside a bot's bubble: its face, drawn still, its name, and "open", which opens its chat. A bot this window
- * does not list (deleted, or on another computer) shows the name it had when it sent, with nothing to open.
+ * does not list (deleted, or on another computer) shows the name it had when it sent, with nothing to open; a bot of
+ * another computer also shows the face that came with its message.
  */
 function BotSenderHeader({ origin, bot }: { origin: AgentOrigin; bot: BotSummary | undefined }) {
   const name = bot?.name ?? origin.bot?.name ?? "Bot";
+  const look = bot?.look ?? (origin.bot?.look ? normalizeBotLook(origin.bot.look) : undefined);
   return (
     <div className="chat-agent-sender chat-bot-sender" data-find-ignore>
-      {bot ? (
-        <BotFace look={bot.look} state="idle" size={18} view="head" still className="chat-bot-sender-face" />
+      {look ? (
+        <BotFace look={look} state="idle" size={18} view="head" still className="chat-bot-sender-face" />
       ) : (
         <Bot size={13} strokeWidth={2} aria-hidden="true" />
       )}

@@ -1,3 +1,4 @@
+import { registerUpdateRolloutMethods } from './updates/registerRollout'
 import { registerChatMethods } from './chats/registerMethods'
 import { registerChatNetworkMethods } from './chats/network/registerMethods'
 import { registerChatResourceMethods } from './chats/resources/registerMethods'
@@ -35,6 +36,8 @@ import { BotDefinitionError } from './bots/definitions/BotDefinitionStore'
 import { registerBotBrowserMethods } from './bots/browser/registerBotBrowserMethods'
 import { registerAutomationMethods } from './automations/registerMethods'
 import { registerComputerUseMethods } from './computerUse/registerMethods'
+import { registerSourceControlMethods } from './sourceControl/registerMethods'
+import { GitHubAccount } from './git/GitHubAccount'
 import { registerSecretMethods } from './secrets/registerMethods'
 import { registerBugReportMethods } from './bugReports/registerMethods'
 import { registerWorkflowDefinitionMethods } from './workflows/registerDefinitionMethods'
@@ -302,11 +305,12 @@ export class MousseMainService extends MmsProfileServices {
       async profileId => (await profile(profileId)).net,
       async profileId => {
         const services = await profile(profileId)
-        return { peers: services.peers, engine: { isEngine: (node) => services.netEngine.isEngine(node), setPolicy: (node, change) => services.netEngine.setPolicy(node, change) } }
+        return { peers: services.peers, engine: { isEngine: (node) => services.netEngine.isEngine(node), setPolicy: (node, change) => services.netEngine.setPolicy(node, change), updateThere: (params) => services.netEngine.updateThere(params) } }
       }
     )
     registerEditorTunnelMethods(this.domains, async profileId => (await profile(profileId)).net)
     registerNetEngineMethods(this.domains, async profileId => (await profile(profileId)).netEngine)
+    registerUpdateRolloutMethods(this.domains, async profileId => (await profile(profileId)).updateRollouts())
     registerNetEngineSshServe(this.domains, () => this.sshRemote())
     registerBridgeMethods(this.domains, async profileId => (await profile(profileId)).bridge)
     this.domainCleanupSubscriptions.push(
@@ -354,6 +358,9 @@ export class MousseMainService extends MmsProfileServices {
       const { orchestrator } = await profile(profileId)
       return { driver: orchestrator.computerUse(), setup: orchestrator.computerUseSetup() }
     })
+    // Settings → Source control and New project's Clone: this computer's GitHub account, shared by every profile.
+    let githubAccount: GitHubAccount | null = null
+    registerSourceControlMethods(this.domains, () => (githubAccount ??= new GitHubAccount()))
     registerAutomationMethods(this.domains, async (profileId) => {
       const services = await profile(profileId)
       return {

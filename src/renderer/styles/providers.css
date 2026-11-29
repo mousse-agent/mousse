@@ -36,12 +36,6 @@
   white-space: nowrap;
 }
 
-.prov-scope-note {
-  margin: 0;
-  font-size: var(--settings-fs-small);
-  color: var(--text-secondary);
-}
-
 .prov-toolbar-actions {
   display: inline-flex;
   align-items: center;
@@ -331,6 +325,51 @@
   color: var(--text-secondary);
 }
 
+/* The badge with the signed-in email beside it. */
+.prov-status-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-8);
+  max-width: 100%;
+}
+
+/* An email scrambled and blurred until clicked (ui/HiddenEmail). */
+.hidden-email {
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.hidden-email:hover {
+  background: var(--ui-hover);
+}
+
+.hidden-email:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.hidden-email-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  filter: blur(4px);
+  user-select: none;
+  transition: filter calc(360ms * var(--ui-motion-scale, 1)) ease;
+}
+
+.hidden-email.is-revealed .hidden-email-text {
+  filter: none;
+  user-select: text;
+}
+
 html[data-theme='high-contrast'] .prov-status-badge {
   outline: 1px solid var(--prov-tone);
 }
@@ -352,9 +391,6 @@ html[data-theme='high-contrast'] .prov-status-badge {
   background: var(--danger);
 }
 
-/* Project override marker and reset: small icon buttons on their own line under the status,
-   above the row's select target. */
-
 /* Update available: a small button where the version was, above the row's select target. The
    title aligns on text baselines, and an icon has none: the button is centred on the name's line
    instead, and its negative margins keep that line (and the name) where it is in every other row. */
@@ -371,69 +407,9 @@ html[data-theme='high-contrast'] .prov-status-badge {
   cursor: progress;
 }
 
-.prov-item-override {
-  position: relative;
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  align-self: flex-start;
-  margin-left: -3px;
-}
-
 .settings-icon-btn.prov-micro {
   width: 22px;
   height: 22px;
-}
-
-.prov-override {
-  position: relative;
-  display: inline-flex;
-}
-
-.prov-override .settings-icon-btn {
-  color: var(--accent);
-}
-
-.prov-override-pop {
-  position: absolute;
-  top: calc(100% + var(--space-4));
-  left: 0;
-  z-index: 20;
-  min-width: 11rem;
-  margin: 0;
-  padding: var(--space-8);
-  list-style: none;
-  border-radius: var(--ui-card-radius);
-  background: var(--ui-raised);
-  box-shadow: var(--ui-dialog-edge), var(--ui-dialog-drop);
-  font-size: var(--settings-fs-small);
-}
-
-.prov-override-pop li {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-12);
-  padding: var(--space-4) var(--space-8);
-  border-radius: var(--ui-control-radius);
-  color: var(--text-secondary);
-}
-
-.prov-override-pop li.is-effective {
-  background: var(--ui-hover);
-  color: var(--text-primary);
-  font-weight: 500;
-}
-
-.prov-override-value {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.prov-override-pad {
-  width: 13px;
 }
 
 /* Editor sections: heading, then its rows in one minimal card. Setup, Models and Advanced head the
@@ -499,8 +475,7 @@ html[data-theme='high-contrast'] .prov-status-badge {
   padding-top: var(--space-32);
 }
 
-.prov-editor .settings-advanced-body > .prov-editor-section:first-child,
-.prov-editor .settings-advanced-body > .prov-advanced-note + .prov-editor-section {
+.prov-editor .settings-advanced-body > .prov-editor-section:first-child {
   padding-top: var(--space-16);
 }
 
@@ -511,11 +486,6 @@ html[data-theme='high-contrast'] .prov-status-badge {
 .prov-editor .settings-advanced > summary:focus-visible {
   outline: none;
   background-image: var(--ui-focus-layer);
-}
-
-/* The device-wide note above Advanced's groups. */
-.prov-editor .prov-advanced-note {
-  margin: var(--space-8) 0 0;
 }
 
 .prov-secret-mask {
@@ -1057,9 +1027,8 @@ html[data-theme='high-contrast'] .prov-update-chip {
   width: 300px;
 }
 
-/* Inputs and buttons take the select's soft fill, so every control on the page reads as one set. */
-.prov-editor .settings-group-rows .settings-input,
-.prov-editor .settings-btn {
+/* Inputs take the select's soft fill (buttons already have it), so every control on the page reads as one set. */
+.prov-editor .settings-group-rows .settings-input {
   background: color-mix(in srgb, var(--text-primary) 3%, transparent);
 }
 
@@ -1215,7 +1184,6 @@ html[data-theme='high-contrast'] .prov-update-chip {
   border: 0;
   border-radius: var(--ui-card-radius);
   background: var(--settings-surface, var(--ui-hover));
-  box-shadow: var(--settings-surface-edge, none);
   color: var(--text-secondary);
   font: inherit;
   text-align: left;
@@ -1370,4 +1338,73 @@ html[data-theme='high-contrast'] .prov-update-chip {
   margin: 0;
   font-size: var(--settings-fs-small);
   color: color-mix(in srgb, var(--text-primary) 60%, transparent);
+}
+
+/* Local models: a model's window chip opens its window field; an unknown window is the one chip that asks for attention. */
+.prov-model-caps:has(.prov-chip-btn, .prov-text-btn, .settings-input) {
+  align-items: center;
+  overflow: visible;
+}
+
+.prov-chip-btn {
+  border: 0;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.prov-chip-btn:hover {
+  color: var(--text-primary);
+  background: var(--ui-active, var(--ui-hover));
+}
+
+.prov-chip-btn:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.prov-chip-btn.is-attention {
+  color: var(--warning);
+}
+
+.prov-model-caps .prov-text-btn {
+  height: 20px;
+  font-size: 11px;
+}
+
+.settings-input.prov-local-window-input {
+  width: 88px;
+  height: 22px;
+  font-size: 11px;
+}
+
+.prov-local-note {
+  font-size: 11px;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.prov-local-note.is-error {
+  color: var(--danger);
+}
+
+/* Add provider → Local models: one line per server, its state quieter than its name. */
+.prov-local-detail {
+  color: var(--text-secondary);
+}
+
+.prov-local-done {
+  display: inline-flex;
+  color: var(--success);
+}
+
+.prov-local-loading {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-12);
+}
+
+.prov-local-empty {
+  margin: 0;
+  padding: var(--space-8) var(--space-12);
 }

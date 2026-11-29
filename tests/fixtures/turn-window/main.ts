@@ -443,8 +443,8 @@ async function main() {
     // 11. A long thread arrives as its newest part; an earlier page comes in above the turns shown while the reader reads
     // near the top. The paragraph being read stays where it is on every frame: in a windowed list, at the very top and a
     // few turns down; in a list of every row that the page makes windowed; and in one that stays short.
-    const prependAt = async (from: number, to: number, place: string, minTop: number, earlier: number) => {
-      await execute(`qa.mountRange(${from}, ${to})`)
+    const prependAt = async (from: number, to: number, place: string, minTop: number, earlier: number, cut = 0) => {
+      await execute(`qa.mountRange(${from}, ${to}, ${cut})`)
       await leaveEnd()
       await execute(place)
       await delay(200)
@@ -457,6 +457,10 @@ async function main() {
       windowedNear: await prependAt(100, 200, 'qa.goToRow(103, -60)', 100, 0),
       becomesWindowed: await prependAt(170, 200, 'qa.scrollTo(0)', 100, 140),
       short: await prependAt(185, 200, 'qa.scrollTo(0)', 100, 175),
+      // The newest part starts inside a turn (its prompt and first step are older): the reader reads that turn, and the
+      // page completes it from above and brings its prompt.
+      splitWindowed: await prependAt(100, 200, 'qa.scrollTo(0)', 0, 90, 2),
+      splitShort: await prependAt(190, 200, 'qa.scrollTo(0)', 0, 180, 2),
     }
 
     await execute('qa.unmount()')

@@ -309,6 +309,12 @@ export interface StreamStore {
    * empty. Returns how many rows went; 0 when nothing is left.
    */
   retireUnread?(step: DropStep): number
+  /**
+   * Empties a copy of another computer's thread display stream in one transaction, for it to be read afresh: a new
+   * empty active generation from position 0, and every earlier one archived (its records go later, by
+   * `retireUnread` or the caller). A copy dropped part-way is then never read as whole.
+   */
+  resetCopy?(stream: StreamId): void
   /** Begin invisible bounded staging for a fixed target; incomplete work is discarded on crash. */
   beginSnapshot(stream: StreamId, target: StreamHead): SnapshotStage
   /** Bounded convenience wrapper only (<=500 rows/1 MiB); larger inputs throw too_large. */
@@ -778,6 +784,11 @@ export interface SubscriptionHandlers {
   onCaughtUp(): void
   onSnapshotInstalled(cursor: Cursor): void
   onError(code: NetErrorCode): void
+  /**
+   * `bot`: a bot stream (the bots feed, a bot's chat), which an engine session carries on the bot label in places of its
+   * own. Absent: any other stream.
+   */
+  lane?: 'bot'
 }
 
 export interface QualifiedClockEstimate {
@@ -854,7 +865,8 @@ export interface SyncSession {
     }
   ): Promise<unknown>
   /** Query never executes a missing operation; unknown/running is reported explicitly. */
-  rpcResult(id: RpcId, options: { deadlineMs: number; signal?: AbortSignal }): Promise<unknown>
+  /** `method`: the call's, which an engine session uses to ask on the label the call rode on. */
+  rpcResult(id: RpcId, options: { deadlineMs: number; signal?: AbortSignal; method?: string }): Promise<unknown>
   /** Idempotent, authenticated for the original caller; cancellation is not rollback. */
   rpcCancel(id: RpcId): Promise<void>
   sendEphemeral(message: Extract<WireMessage, { t: 'presence' | 'ephemeral' }>): void
@@ -993,9 +1005,10 @@ export interface RpcMethod {
   authorize?(params: unknown, context: RpcContext): void
   /**
    * Refusals that apply only to a new execution. A retry that resolves to a retained execution
-   * skips this and gets its saved result; a refusal fails the admitted execution as a plain error.
+   * skips this and gets its saved result; a refusal fails the admitted execution as a plain error. It may be async (a
+   * check that reads what the computer offers now); it is awaited before the call runs.
    */
-  authorizeNew?(params: unknown, context: RpcContext): void
+  authorizeNew?(params: unknown, context: RpcContext): void | Promise<void>
   /**
    * Checked before a saved result is handed back by request id (`rpc.result.get`), where the call's parameters are no
    * longer at hand: a caller that lost its access since the call ran gets nothing. Throwing refuses the result.

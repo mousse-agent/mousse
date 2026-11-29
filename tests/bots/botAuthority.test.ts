@@ -90,7 +90,7 @@ describe('compileBotThread', () => {
     if (!compiled.ok) throw new Error(compiled.error.message)
     expect(compiled.policy).toEqual({
       // Granted skills bring the skill tools.
-      tools: { allow: ['edit', 'find', 'grep', 'list_skills', 'load_skill', 'ls', 'read', 'running_list', 'web_search', 'write'] },
+      tools: { allow: ['edit', 'find', 'grep', 'ls', 'read', 'running_list', 'skill_list', 'skill_load', 'web_search', 'write'] },
       approvals: 'grants',
       approve: 'host',
       budget: { maxWallMs: 600_000, maxTurns: 40 },
@@ -120,18 +120,18 @@ describe('compileBotThread', () => {
   })
 
   it('refuses delegation and thread tools, even in a stored grant', () => {
-    for (const tool of ['delegate_task', 'thread_fork', 'queue_enqueue', 'create_subagent', 'ask_user'])
+    for (const tool of ['delegate_task', 'thread_fork', 'queue_enqueue', 'create_subagent', 'question_ask'])
       expect(compile({ grant: manifest({ appTools: [tool] }) }), tool).toMatchObject({ ok: false, error: { code: 'policy_unenforceable', reason: expect.stringContaining(tool) } })
   })
 
-  it('compiles the owner\'s MCP tools for work, and none for a chat turn', () => {
+  it('compiles the owner\'s MCP tools for work and for a chat turn, which calls them within its budgets', () => {
     const grant = manifest({ mcp: [{ serverId: 'srv-1', tool: 'create_issue' }, { serverId: 'srv-1', tool: 'list_issues' }] })
     const work = compile({ grant })
     if (!work.ok) throw new Error(work.error.message)
     expect(work.permissions.mcp).toEqual(['srv-1::create_issue', 'srv-1::list_issues'])
     const chat = compile({ grant, botTools: { escalate: true, consult: false, memory: true, frontDesk: true } })
     if (!chat.ok) throw new Error(chat.error.message)
-    expect(chat.permissions.mcp).toEqual([])
+    expect(chat.permissions.mcp).toEqual(['srv-1::create_issue', 'srv-1::list_issues'])
     // The listing of the owner's servers is always on, in both lanes, and never in the grant.
     expect(chat.permissions.appTools).toContain('mcp_servers')
   })
@@ -139,7 +139,7 @@ describe('compileBotThread', () => {
   it('every skill unless switched off for the bot, and a thread narrowed to some skills has just those', () => {
     const all = compile({ grant: manifest({ skills: [] }), allSkills: true })
     if (!all.ok) throw new Error(all.error.message)
-    expect(all.permissions).toMatchObject({ allSkills: true, skills: [], appTools: expect.arrayContaining(['list_skills', 'load_skill']) })
+    expect(all.permissions).toMatchObject({ allSkills: true, skills: [], appTools: expect.arrayContaining(['skill_list', 'skill_load']) })
     expect(authorityOf(all).check({ kind: 'skill', skill: 'any-skill' })).toEqual({ ok: true })
     const narrowed = compile({ grant: manifest({ skills: [] }), allSkills: true, thread: { narrow: { skills: ['release-notes'] } } })
     if (!narrowed.ok) throw new Error(narrowed.error.message)
@@ -148,15 +148,15 @@ describe('compileBotThread', () => {
     expect(authorityOf(narrowed).check({ kind: 'skill', skill: 'any-skill' }).ok).toBe(false)
     const off = compile({ grant: manifest({ skills: [] }), thread: { narrow: { skills: ['release-notes'] } } })
     if (!off.ok) throw new Error(off.error.message)
-    expect(off.permissions).toMatchObject({ skills: [], appTools: expect.not.arrayContaining(['list_skills']) })
+    expect(off.permissions).toMatchObject({ skills: [], appTools: expect.not.arrayContaining(['skill_list']) })
   })
 
-  it('offers secret_fetch in work with no grant, never in the chat', () => {
+  it('offers secret_fetch with no grant, in work and in the chat', () => {
     const grant = manifest()
     for (const frontDesk of [false, true]) {
       const compiled = compile({ grant, botTools: { escalate: true, consult: false, memory: true, owner: true, frontDesk } })
       if (!compiled.ok) throw new Error(compiled.error.message)
-      expect(compiled.permissions.appTools.includes('secret_fetch')).toBe(!frontDesk)
+      expect(compiled.permissions.appTools.includes('secret_fetch')).toBe(true)
     }
   })
 
@@ -165,8 +165,8 @@ describe('compileBotThread', () => {
     const revision = manifest({ tools: ['read'], appTools: [], budget: { maxTurns: 10 } })
     const compiled = compile({ grant, revision })
     if (!compiled.ok) throw new Error(compiled.error.message)
-    expect(compiled.policy.tools).toEqual({ allow: ['list_skills', 'load_skill', 'read', 'running_list'] })
-    expect(compiled.permissions).toMatchObject({ tools: ['read'], appTools: ['list_skills', 'load_skill', 'running_list'] })
+    expect(compiled.policy.tools).toEqual({ allow: ['read', 'running_list', 'skill_list', 'skill_load'] })
+    expect(compiled.permissions).toMatchObject({ tools: ['read'], appTools: ['running_list', 'skill_list', 'skill_load'] })
     // A revision can never name more than the grant: what the grant lacks is dropped.
     const wider = compile({ grant: manifest({ tools: ['read'], appTools: [] }), revision: manifest({ tools: ['read', 'edit'] }) })
     if (!wider.ok) throw new Error(wider.error.message)
@@ -183,11 +183,11 @@ describe('compileBotThread', () => {
 })
 
 describe('host approvals in checkPolicy', () => {
-  const exact = { toolControl: 'exact', budgets: 'hard', spendLimits: 'reserved', planMode: false } as unknown as HarnessCaps
+  const exact = { toolControl: 'exact', budgets: 'hard', spendLimits: 'reserved' } as unknown as HarnessCaps
   const policy = (): RunPolicy => {
     const compiled = compile()
     if (!compiled.ok) throw new Error('compile')
-    return { mode: 'default', origin: 'bot', ...compiled.policy }
+    return { origin: 'bot', ...compiled.policy }
   }
 
   it('holds only where the runtime holds every call to the bot authority', () => {
@@ -222,7 +222,7 @@ describe('host approvals in checkPolicy', () => {
   it('a shell grant holds wherever a bot holds: Pi exactly, Claude Code and Codex through their approvals', () => {
     const compiled = compile({ grant: manifest({ tools: ['read', 'shell'] }) })
     if (!compiled.ok) throw new Error(compiled.error.message)
-    const shell: RunPolicy = { mode: 'default', origin: 'bot', ...compiled.policy }
+    const shell: RunPolicy = { origin: 'bot', ...compiled.policy }
     expect(checkPolicy(exact, shell, 'pi:x', undefined, { hostApprovals: true })).toEqual({ ok: true })
     const approvalOnly = { ...exact, toolControl: 'approval_only' } as HarnessCaps
     for (const instance of ['claude', 'codex']) expect(checkPolicy(approvalOnly, { ...shell, permissionMode: 'ask' }, instance, undefined, { hostApprovals: true, botApprovals: true }), instance).toEqual({ ok: true })
@@ -241,7 +241,7 @@ describe('host approvals in checkPolicy', () => {
     const refused = checkPolicy(exact, policy(), 'pi:x', undefined, { hostApprovals: true, botRuntimeGaps: gaps })
     expect(refused).toMatchObject({ ok: false, error: { code: 'policy_unenforceable', missing: ['containment'], reason: botRuntimeGapReason(gaps) } })
     // Policies without a bot authority are untouched.
-    expect(checkPolicy(exact, { mode: 'default', approvals: 'grants' })).toEqual({ ok: true })
+    expect(checkPolicy(exact, { approvals: 'grants' })).toEqual({ ok: true })
   })
 })
 
@@ -364,11 +364,11 @@ describe('the check points', () => {
     const bot = authorityFor()
     expect(botAppToolRefusal(bot, 'web_search', {})).toBeUndefined()
     expect(botAppToolRefusal(bot, 'delegate_task', {})).toBe('This bot is not allowed to use delegate_task.')
-    expect(botAppToolRefusal(bot, 'load_skill', { skill: 'release-notes' })).toBeUndefined()
+    expect(botAppToolRefusal(bot, 'skill_load', { skill: 'release-notes' })).toBeUndefined()
     // Which skill loads is held by the turn's own skills (granted ids only), by id or by name.
-    expect(botAppToolRefusal(bot, 'load_skill', { skill: 'Release Notes' })).toBeUndefined()
-    expect(botAppToolRefusal(authorityFor(manifest({ skills: [] })), 'load_skill', { skill: 'release-notes' })).toBe('This bot is not allowed to use load_skill.')
-    expect(botAppToolRefusal(authorityFor(manifest({ skills: [] })), 'list_skills', {})).toBe('This bot is not allowed to use list_skills.')
+    expect(botAppToolRefusal(bot, 'skill_load', { skill: 'Release Notes' })).toBeUndefined()
+    expect(botAppToolRefusal(authorityFor(manifest({ skills: [] })), 'skill_load', { skill: 'release-notes' })).toBe('This bot is not allowed to use skill_load.')
+    expect(botAppToolRefusal(authorityFor(manifest({ skills: [] })), 'skill_list', {})).toBe('This bot is not allowed to use skill_list.')
   })
 })
 

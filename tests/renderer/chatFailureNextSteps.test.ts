@@ -179,10 +179,14 @@ describe('a failed turn', () => {
       error: { code: 'provider_request_invalid', message: 'The provider could not accept this request.' }
     }
   ]
-  const shown = (messages: ChatMessage[], send: (content: string, images?: ChatImageAttachment[]) => void) =>
+  const shown = (
+    messages: ChatMessage[],
+    send: (content: string, images?: ChatImageAttachment[]) => void,
+    images: Pick<Parameters<typeof createTurnActions>[0], 'fetchImage' | 'retryFailed'> = {}
+  ) =>
     createElement(
       TurnActionsContext.Provider,
-      { value: createTurnActions({ prompt: (id) => messages.find((message) => message.id === id && message.role === 'user'), send }) },
+      { value: createTurnActions({ prompt: (id) => messages.find((message) => message.id === id && message.role === 'user'), send, ...images }) },
       createElement(MessageList, { messages: mousseToUIMessages(messages), status: chatStatusFromPhase('failed') })
     )
 
@@ -217,6 +221,27 @@ describe('a failed turn', () => {
     expect(host.querySelector('.an-error-meta')!.textContent).toBe('Reference 02fb3fb4-25fbRetryReport')
   })
 
+  it("an app limit says so in Mousse's words and offers ChatGPT's App limits before Retry", () => {
+    const open = vi.fn()
+    vi.stubGlobal('open', open)
+    const limited: ChatMessage[] = [
+      failedThread[0],
+      {
+        id: 's1', role: 'system', timestamp: '2026-11-05T10:00:01.000Z',
+        content: '[provider_app_limit] Codex limit for Mousse reached. Your plan may still have usage.',
+        error: { code: 'provider_app_limit', message: 'Codex limit for Mousse reached. Your plan may still have usage.', details: { provider: 'codex', retries: { attempt: 5, max: 5 } } }
+      }
+    ]
+    render(shown(limited, vi.fn()))
+    expect(text()).toContain('App limit reached')
+    expect(text()).not.toContain('retries')
+    expect(host.querySelector('.an-error-text')!.textContent).toBe('Codex limit for Mousse reached. Your plan may still have usage.' + 'App limits' + 'Retry' + 'Report')
+    const appLimits = [...host.querySelectorAll('button')].find((each) => each.textContent === 'App limits')!
+    expect(appLimits.title).toMatch(/App limits/)
+    act(() => appLimits.click())
+    expect(open).toHaveBeenCalledWith('https://chatgpt.com/settings/usage', '_blank', 'noopener,noreferrer')
+  })
+
   it('titles a failure by what refused it', () => {
     expect(errorTitle({ code: 'provider_api_error' })).toBe('Provider error')
     expect(errorTitle({ code: 'provider_usage_limit' })).toBe('Usage limit reached')
@@ -231,15 +256,32 @@ describe('a failed turn', () => {
     expect(send).toHaveBeenCalledExactlyOnceWith('Fix the staging deploy', undefined)
   })
 
-  it('resends the images it still has and says when some are missing', () => {
+  // b.png came by name only: an older or large image, or a thread of another computer.
+  const withImages: ChatMessage[] = [
+    { ...failedThread[0], images: [{ name: 'a.png', mimeType: 'image/png', data: 'AAAA' }, { name: 'b.png', mimeType: 'image/png', data: '' }] },
+    failedThread[1]
+  ]
+
+  it('sends every image again, fetching one known by name only first', async () => {
     const send = vi.fn()
-    const withImages: ChatMessage[] = [
-      { ...failedThread[0], images: [{ name: 'a.png', mimeType: 'image/png', data: 'AAAA' }, { name: 'b.png', mimeType: 'image/png', data: '' }] },
-      failedThread[1]
-    ]
-    render(shown(withImages, send))
-    act(() => button('Retry (images not resent)')!.click())
-    expect(send).toHaveBeenCalledWith('Fix the staging deploy', [{ name: 'a.png', mimeType: 'image/png', data: 'AAAA' }])
+    const fetchImage = vi.fn(async () => ({ name: 'b.png', mimeType: 'image/png', data: 'BBBB' }))
+    render(shown(withImages, send, { fetchImage }))
+    await act(async () => button('Retry')!.click())
+    expect(fetchImage).toHaveBeenCalledExactlyOnceWith('u1', 1)
+    expect(send).toHaveBeenCalledExactlyOnceWith('Fix the staging deploy', [
+      { name: 'a.png', mimeType: 'image/png', data: 'AAAA' },
+      { name: 'b.png', mimeType: 'image/png', data: 'BBBB' }
+    ])
+  })
+
+  it('sends nothing when an image cannot be fetched, and names it', async () => {
+    const send = vi.fn()
+    const retryFailed = vi.fn()
+    render(shown(withImages, send, { fetchImage: async () => { throw new Error('Studio is offline.') }, retryFailed }))
+    await act(async () => button('Retry')!.click())
+    expect(send).not.toHaveBeenCalled()
+    expect(retryFailed).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('b.png'))
+    expect(retryFailed.mock.calls[0]![0]).not.toContain('a.png')
   })
 
   it('keeps other lines from Mousse out of the transcript', () => {
@@ -262,6 +304,15 @@ describe('a stopped run', () => {
   it('shows no Continue without one, as while a run is going', () => {
     render(createElement(RunInterruptedNotice, {}))
     expect(continueButton()).toBeUndefined()
+  })
+
+  it('keeps Continue off while another run is starting', () => {
+    const onContinue = vi.fn()
+    render(createElement(RunInterruptedNotice, { onContinue, failed: 'Mousse is busy. Try again in a moment.', disabled: true }))
+    expect(text()).toContain("Couldn't continue: Mousse is busy. Try again in a moment.")
+    act(() => continueButton()!.click())
+    expect(continueButton()!.disabled).toBe(true)
+    expect(onContinue).not.toHaveBeenCalled()
   })
 })
 
@@ -304,7 +355,8 @@ describe('a run a restart left uncertain (SPEC §16.4)', () => {
   it('the turn actions continue the run acknowledged, through the window\'s continuation', () => {
     const continueRunOf = vi.fn()
     const actions = createTurnActions({ prompt: () => undefined, send: vi.fn(), continueRunOf })
-    actions.continueUncertain!('run:1')
-    expect(continueRunOf).toHaveBeenCalledWith('run:1')
+    const failed = vi.fn()
+    actions.continueUncertain!('run:1', failed)
+    expect(continueRunOf).toHaveBeenCalledWith('run:1', failed)
   })
 })

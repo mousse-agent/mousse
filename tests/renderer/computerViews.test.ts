@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it } from 'vitest'
-import { ComputerBadgeView, ThreadComputerBadge, computerBadgeTitle } from '../../src/renderer/components/ComputerBadge'
+import { AlsoOnBadge, ComputerBadgeView, ThreadComputerBadge, alsoOnTitle, computerBadgeTitle } from '../../src/renderer/components/ComputerBadge'
 import { computerNotice } from '../../src/renderer/components/ComputerNotice'
 import { ComposerNotice } from '../../src/renderer/components/ComposerNotice'
 import { ComputerSurfaceNote, surfaceNoteFor } from '../../src/renderer/components/ComputerSurfaceNote'
@@ -38,10 +38,18 @@ describe('the computer badge', () => {
     expect(css).toMatch(/\.computer-badge:not\(\[data-state='online'\]\) \.computer-badge-icon::after \{/)
   })
 
-  it('says "Also on" for a project of this computer that another computer holds too', () => {
-    expect(computerBadgeTitle('Studio', 'online', 'Offline', 'also')).toBe('Also on Studio')
-    expect(computerBadgeTitle('Studio', 'offline', 'Offline · last seen 5m ago', 'also')).toBe('Also on Studio · Offline · last seen 5m ago')
-    expect(html(createElement(ComputerBadgeView, { name: 'Studio', state: 'online', of: 'also' }))).toContain('title="Also on Studio"')
+  it('marks the other computers a project is also on with one icon, listing each on hover', () => {
+    const computers = [
+      { name: 'Studio', state: 'online' as const },
+      { name: 'Desk', state: 'offline' as const, offline: 'Offline · last seen 5m ago' }
+    ]
+    expect(alsoOnTitle(computers)).toBe('Also on\n• Studio\n• Desk · Offline · last seen 5m ago')
+    const badge = html(createElement(AlsoOnBadge, { computers }))
+    expect(badge.match(/class="computer-badge-icon"/g)).toHaveLength(1)
+    expect(badge).toContain('data-state="online"')
+    // Struck through only when none of them can be reached.
+    expect(html(createElement(AlsoOnBadge, { computers: [computers[1]] }))).toContain('data-state="offline"')
+    expect(html(createElement(AlsoOnBadge, { computers: [] }))).toBe('')
   })
 
   it('shows nothing for a thread of this computer, and the node-less fallback name for an unknown one', () => {
@@ -109,31 +117,28 @@ describe('the line above the composer', () => {
 })
 
 describe('what the app panel says for a thread of another computer', () => {
-  it('says where the browser runs, and that a thread without a project has no folder to browse', () => {
-    expect(surfaceNoteFor('browser', { node: 'nod_a' }, 'Studio')).toEqual({
-      title: 'The browser for this thread runs on Studio',
-      detail: "Pages the agent opens appear in Studio's window. Screenshots it takes stay in the transcript."
-    })
+  it('says that a thread without a project has no folder to browse', () => {
     expect(surfaceNoteFor('files', { node: 'nod_a' }, 'Studio')?.title).toBe('This thread has no folder on Studio')
   })
 
-  it('says nothing where the surface works: files of a project, Git, the terminal, and every surface of this computer', () => {
+  it('says nothing where the surface works: files of a project, Git, the terminal, the Browser (this computer’s, for every thread), and every surface of this computer', () => {
     expect(surfaceNoteFor('files', { node: 'nod_a', projectId: 'nod_a:p' }, 'Studio')).toBeUndefined()
     expect(surfaceNoteFor('git', { node: 'nod_a' }, 'Studio')).toBeUndefined()
     expect(surfaceNoteFor('terminal', { node: 'nod_a' }, 'Studio')).toBeUndefined()
-    expect(surfaceNoteFor('browser', {}, 'Studio')).toBeUndefined()
-    expect(surfaceNoteFor('browser', undefined, 'Studio')).toBeUndefined()
+    expect(surfaceNoteFor('browser', { node: 'nod_a' }, 'Studio')).toBeUndefined()
+    expect(surfaceNoteFor('files', {}, 'Studio')).toBeUndefined()
+    expect(surfaceNoteFor('files', undefined, 'Studio')).toBeUndefined()
   })
 
   describe('as mounted', () => {
     const initial = useAppStore.getInitialState()
     const seed = (state: Partial<ReturnType<typeof useAppStore.getState>>) => { useAppStore.setState(state); Object.assign(initial, state) }
-    afterEach(() => seed({ activeThreadId: null, threads: [], mainView: 'browser' }))
+    afterEach(() => seed({ activeThreadId: null, threads: [], mainView: 'files' }))
     const thread = (patch: Partial<Thread>) => ({ id: 't', name: 'T', createdAt: '', updatedAt: '', ...patch }) as Thread
 
-    it('covers the browser for a thread of another computer, and not for a local one', () => {
-      seed({ activeThreadId: 'nod_a:t', mainView: 'browser', threads: [thread({ id: 'nod_a:t', node: 'nod_a' } as Partial<Thread>)] })
-      expect(html(createElement(ComputerSurfaceNote))).toContain('The browser for this thread runs on Another computer')
+    it('covers Files for a thread of another computer with no project, and not for a local one', () => {
+      seed({ activeThreadId: 'nod_a:t', mainView: 'files', threads: [thread({ id: 'nod_a:t', node: 'nod_a' } as Partial<Thread>)] })
+      expect(html(createElement(ComputerSurfaceNote))).toContain('This thread has no folder on Another computer')
       seed({ activeThreadId: 't', threads: [thread({})] })
       expect(html(createElement(ComputerSurfaceNote))).toBe('')
     })

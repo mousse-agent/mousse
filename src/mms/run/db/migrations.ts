@@ -767,5 +767,123 @@ CREATE TABLE run_time_limits(
 -- the owner's own messages. That rule was removed: nothing writes or reads the column now; it is kept, unused.
 ALTER TABLE runs ADD COLUMN owner_proof TEXT;
 `
+  },
+  {
+    version: 26,
+    sql: `
+-- Whether the thread an agent launches on another computer stays out of that computer's sidebar (Thread.hidden), sent
+-- with every attempt of the create: 1 for an agent's thread unless it started it as independent (thread_create with
+-- hidden: false), 1 for a remote subagent's. NULL for a launch from before this column, and for a bot's: its attempts
+-- send no hidden, as they always did, so a retry repeats the very same create and that computer shows the thread.
+ALTER TABLE remote_launches ADD COLUMN hidden INTEGER CHECK(hidden IS NULL OR hidden IN (0,1));
+ALTER TABLE remote_subagents ADD COLUMN hidden INTEGER CHECK(hidden IS NULL OR hidden IN (0,1));
+`
+  },
+  {
+    version: 27,
+    sql: `
+-- Whether a remote subagent's thread on its computer must be archived: its stand-in here is archived. Kept until that
+-- computer took it, so the app's Archive made while it is offline reaches it when it answers. One row per subagent, made
+-- the first time its stand-in is archived.
+--   pending:   archived (1, or 0 to unarchive) is not yet so there; generation rises with each change;
+--   sent:      that computer took it (also an agent's archive it answered), or its thread there is gone;
+--   left_open: that computer would not take it (too old, or its person does not let agents here change it); last_error
+--              says why. A later change here tries again.
+-- Each send goes under the key remote-archive:<child>:<generation>.<attempt>: a resend after a lost answer keeps it, so
+-- that computer replays the first answer; a resend after that computer refused (the thread still worked there) takes
+-- the next attempt, since that computer keeps its refusal under the old key.
+CREATE TABLE remote_archive(
+  child_thread_id  TEXT PRIMARY KEY,
+  node             TEXT NOT NULL,
+  remote_thread_id TEXT NOT NULL,
+  archived         INTEGER NOT NULL CHECK(archived IN (0,1)),
+  generation       INTEGER NOT NULL DEFAULT 1,
+  attempt          INTEGER NOT NULL DEFAULT 0,
+  state            TEXT NOT NULL CHECK(state IN ('pending','sent','left_open')),
+  last_error       TEXT,
+  created_at       TEXT NOT NULL,
+  updated_at       TEXT NOT NULL
+) STRICT;
+CREATE INDEX remote_archive_state ON remote_archive(state);
+`
+  },
+  {
+    version: 28,
+    sql: `
+-- Whether a remote subagent's create sends subagent: true, so that computer records its thread as this one's subagent
+-- (ThreadStartedFrom.agent.subagent). 1 for a new task; set to NULL when that computer did not take it on the first
+-- attempt, and NULL for a task from before this column: its attempts send none, so a retry repeats the very same create.
+ALTER TABLE remote_subagents ADD COLUMN subagent INTEGER CHECK(subagent IS NULL OR subagent IN (0,1));
+`
+  },
+  {
+    // A personal bot's work subagents are delegations (issues #1454, #1369): the bot, the work's activation at the root
+    // of the tree (whose counts and spend in bots.db the subagent shares), and what the subagent inherits from that
+    // turn: the limit of the device its owner wrote from, and whether it may only read the owner's threads. Written in
+    // the delegation's own transaction (`RunEngine.commitDelegation`); NULL on every thread's delegation.
+    version: 29,
+    sql: `
+ALTER TABLE delegations ADD COLUMN bot_id TEXT;
+ALTER TABLE delegations ADD COLUMN root_activation_id TEXT;
+ALTER TABLE delegations ADD COLUMN bot_access TEXT;
+ALTER TABLE delegations ADD COLUMN bot_read_only INTEGER;
+CREATE INDEX delegations_by_root_activation ON delegations(root_activation_id) WHERE root_activation_id IS NOT NULL;
+-- A run's delegation by its child run: read when any delegated run ends (whether a bot's subagent did).
+CREATE INDEX delegations_child_run ON delegations(child_run_id);
+`
+  },
+  {
+    // Tree instruction revisions: a person's correction to a thread, relayed to its live subagents ("Also tell
+    // subagents"). That feature was removed (docs/plans/tool-api.md §2.5); nothing writes or reads this table now. The
+    // migration stays because profiles already ran it.
+    version: 30,
+    sql: `
+CREATE TABLE tree_revisions(
+  revision_id TEXT PRIMARY KEY,
+  thread_id   TEXT NOT NULL,
+  title       TEXT,
+  run_id      TEXT,
+  text        TEXT NOT NULL,
+  deliveries  TEXT NOT NULL,
+  created_at  TEXT NOT NULL
+) STRICT;
+CREATE INDEX tree_revisions_thread ON tree_revisions(thread_id, created_at);
+`
+  },
+  {
+    // The chain of agent messages (issue #1442): what a person or a schedule started, followed through every agent
+    // message, wake, settle notice and delegation it led to. A run names its chain in outcome.agentChain; one that names
+    // none starts its own ('chain:<runId>'). used counts messages since the budget began (a person's message or Continue
+    // begins a new one); total counts them all. A hold is a message kept at the budget for the person's Continue or Stop
+    // (issue #1443): held, then continued (sent), stopped (dropped) or failed (Continue could not send it).
+    version: 31,
+    sql: `
+CREATE TABLE agent_chains(
+  chain_id          TEXT PRIMARY KEY,
+  root_thread_id    TEXT NOT NULL,
+  root_run_id       TEXT NOT NULL,
+  used              INTEGER NOT NULL DEFAULT 0 CHECK(used >= 0),
+  total             INTEGER NOT NULL DEFAULT 0 CHECK(total >= 0),
+  budget_started_at TEXT NOT NULL,
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL
+) STRICT;
+CREATE INDEX agent_chains_root ON agent_chains(root_thread_id);
+CREATE TABLE agent_chain_holds(
+  hold_id          TEXT PRIMARY KEY,
+  chain_id         TEXT NOT NULL,
+  request_key      TEXT NOT NULL UNIQUE,
+  kind             TEXT NOT NULL CHECK(kind IN ('work','note')),
+  sender_thread_id TEXT NOT NULL,
+  sender_run_id    TEXT,
+  target_thread_id TEXT NOT NULL,
+  payload          TEXT NOT NULL,
+  status           TEXT NOT NULL CHECK(status IN ('held','continued','stopped','failed')),
+  result           TEXT,
+  created_at       TEXT NOT NULL,
+  settled_at       TEXT
+) STRICT;
+CREATE INDEX agent_chain_holds_chain ON agent_chain_holds(chain_id, status);
+`
   }
 ]

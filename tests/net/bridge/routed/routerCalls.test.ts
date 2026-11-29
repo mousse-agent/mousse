@@ -3,7 +3,8 @@
  * a computer that refused or is older, a lost reply, big replies and queue changes.
  */
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { NetError, type NodeId } from '../../../../src/shared/net'
@@ -182,6 +183,40 @@ it('retries a held status on the owner and rejects an in-flight read from before
   expect(transmitted).toHaveLength(1)
   expect(JSON.stringify(transmitted[0])).not.toMatch(/workspaceGeneration|attempt/)
 }, 60_000)
+
+describe("the person's Archive of a thread on another computer", () => {
+  it('is refused with what it would stop there, and Stop and archive (force) archives it there', async () => {
+    const thread = t.thread()
+    const id = t.qualified(thread.id)
+    t.owner.orchestrator.setProviderBackgroundWork(thread.id, true)
+    const refusal = await t.refused(t.dispatch('threads.archive', { threadId: id, archived: true }))
+    expect(refusal).toMatchObject({ code: 'thread_busy', details: { threadId: id, blockers: [{ kind: 'provider', label: 'Background work' }] } })
+    expect(refusal.message).toBe('Not archived: background work is still running')
+    expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeUndefined()
+    await t.dispatch('threads.archive', { threadId: id, archived: true, force: true })
+    expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeDefined()
+  }, 60_000)
+
+  it('reaches an owner from before Stop and archive without force, which such an owner never refuses', async () => {
+    const thread = t.thread()
+    const transmitted: unknown[] = []
+    const older = clientWith((real) => ({
+      rpc: async (method: string, params: unknown, options: unknown) => {
+        if (method === 'routed.threads.archive') transmitted.push(params)
+        const answer = await real.rpc(method, params, options)
+        if (method !== 'net.info') return answer
+        const info = answer as { routed: Record<string, number> }
+        return { ...info, routed: { ...info.routed, 'threads.archive': 2 } }
+      }
+    }))
+    await withClient(older, async () => {
+      await t.dispatch('threads.archive', { threadId: t.qualified(thread.id), archived: true, force: true })
+    })
+    expect(transmitted).toHaveLength(1)
+    expect(JSON.stringify(transmitted[0])).not.toMatch(/force/)
+    expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeDefined()
+  }, 60_000)
+})
 
 describe('refusals', () => {
   it('reach the window as the ownerâ€™s own error, with its code and details', async () => {
@@ -449,6 +484,48 @@ describe('what a computer refused, in words', () => {
   }, 60_000)
 })
 
+describe('a file a remote thread wrote outside its folder', () => {
+  const wrote = (threadId: string, path: string) =>
+    t.owner.orchestrator.replaceConversationState(threadId, [{
+      id: `w:${path}`, role: 'system', kind: 'tool_call', content: '', timestamp: '2026-11-29T00:00:00.000Z',
+      toolCall: { title: 'Write', summary: 'Write', details: [], status: 'complete', toolName: 'Write', input: { file_path: path, content: 'x' } }
+    }], { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
+
+  it("opens from a window here, read on the thread's computer", async () => {
+    const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), 'routed-turn-file-')))
+    try {
+      const file = join(elsewhere, 'notes.md')
+      writeFileSync(file, 'notes\n')
+      const thread = t.thread()
+      wrote(thread.id, file)
+      await expect(t.dispatch('review.turnFile', { threadId: t.qualified(thread.id), path: file })).resolves.toEqual({ kind: 'plain', path: file })
+    } finally {
+      rmSync(elsewhere, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  it('says to update a computer from before it, and asks that computer nothing', async () => {
+    const thread = t.thread()
+    const sent: string[] = []
+    const older = clientWith((real) => ({
+      rpc: async (method: string, params: unknown, options: unknown) => {
+        sent.push(method)
+        const answer = await real.rpc(method, params, options)
+        if (method !== 'net.info') return answer
+        const { 'review.turnFile': _turnFile, ...routed } = (answer as { routed: Record<string, number> }).routed
+        return { ...(answer as object), routed }
+      }
+    }))
+    await withClient(older, async () => {
+      for (const attempt of [1, 2]) {
+        const refusal = await t.refused(t.dispatch('review.turnFile', { threadId: t.qualified(thread.id), path: '/notes.md' }))
+        expect(refusal, `attempt ${attempt}`).toMatchObject({ code: 'computer_outdated', details: { method: 'review.turnFile' } })
+      }
+    })
+    expect(sent.filter((method) => method !== 'net.info')).toEqual([])
+  }, 60_000)
+})
+
 describe('the Auto permission mode', () => {
   it('is set on a computer that knows it, and reaches an older one as Auto-accept edits', async () => {
     const thread = t.thread()
@@ -564,6 +641,27 @@ describe("a chat's first message, sent from a window on this computer", () => {
     expect(sent).toHaveLength(1)
     expect(JSON.stringify(sent[0])).not.toContain('"window"')
     expect(t.owner.threads.getThread(thread.id)?.firstSendPending).toBe(true)
+  }, 60_000)
+})
+
+describe("the answer to a held chain of agent messages, from a window on this computer", () => {
+  it("is marked a person's by this computer's router, whatever the window says; the owner refuses a routed one without the mark", async () => {
+    const id = t.qualified(t.thread().id)
+    const params = { threadId: id, chainId: 'chain:none', holdId: 'hold:none', answer: 'stop' }
+    // Marked: it reaches the owner's chains, which do not know this one.
+    expect((await t.refused(t.dispatch('threads.chainHold', params))).code).not.toBe('forbidden')
+    expect((await t.refused(t.dispatch('threads.chainHold', { ...params, window: 'nobody' }))).code).not.toBe('forbidden')
+    // A routed call that comes without it (a device's own call, not a window's through its router) is no person's.
+    const unmark = (value: unknown): unknown =>
+      Array.isArray(value) ? value.map(unmark)
+        : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([key, item]) => !(key === 'window' && item === 'person')).map(([key, item]) => [key, unmark(item)]))
+          : value
+    const unmarked = clientWith((real) => ({
+      rpc: async (method: string, given: unknown, options: unknown) => real.rpc(method, method === 'routed.threads.chainHold' ? unmark(given) : given, options)
+    }))
+    await withClient(unmarked, async () => {
+      expect(await t.refused(t.dispatch('threads.chainHold', params))).toMatchObject({ code: 'forbidden' })
+    })
   }, 60_000)
 })
 

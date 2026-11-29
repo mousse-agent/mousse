@@ -9,11 +9,11 @@ import type { AgentToolAccess } from '../../../agents/WorkspaceAccessPolicy'
 import { authorizeDefinitionCall, definitionRefusal, definitionToolGranted, takeAuthorizedCall, withoutTransportFields } from '../../../agentDefinitions/definitionGate'
 import { botMayBeOffered } from '../../../../shared/bots/personal/manifest'
 import { BOT_USE_TOOL } from '../../../../shared/bots/personal/catalogue'
+import { botVariantSays, canonicalToolCall, canonicalToolName, isBotVariant, isRunningVariant, isToolAlias, namesBot, runsUnderOwnName, toolVariants } from '../../../../shared/toolAliases'
 import type { McpToolDescriptor } from '../../../../shared/integrations'
 import type { IntegrationActor } from '../../../../shared/integrations/actor'
 import type { McpToolCallResult } from '../../../../shared/integrations/results'
 import type { McpManager } from '../../../integrations/mcp/McpManager'
-import type { ModeCeiling } from '../../types'
 import type { RelayAdmission, RelayGrant } from '../relay/types'
 import { callForBot, type BotMcp } from '../../../bots/mcp/BotMcp'
 import { localizeIsoTimes } from '../../../bots/memory/render'
@@ -36,6 +36,10 @@ import {
   type ToolTimeline
 } from './types'
 import { asRefusal, readRefusal, refused, refusalText } from './refusal'
+import { threadLink } from '../../../../shared/threadLink'
+import { addressedArgs, familyPage, fanOutCalls, fanOutRow, fanOutRows, notSentRow, OUT_OF_REACH, withAddress, type ThreadAddresses } from './addressedCall'
+import { ADDRESSED_TOOLS, botReachSends, type BotReach } from '../../addressing'
+import { BOT_SEND_TOOL } from '../../../../shared/bots/personal/botMessages'
 import { delegableTurn, hostingTurn, type CallAttribution } from '../../nativeHelpers'
 import {
   compileTool,
@@ -43,7 +47,6 @@ import {
   listsTool,
   offeredThisTurn,
   parentHolds,
-  plannedFromAbove,
   READ_ONLY_TOOL_NAMES,
   toolNeeds,
   userMcpForReader,
@@ -77,7 +80,6 @@ export interface McpCredentialAuthority {
   /** The run the credential is bound to; never re-pointed by a call. */
   runId: string
   provider: string
-  modeCeiling: ModeCeiling
   /** The level the credential recorded for this run (SPEC §15.1); it no longer limits anything. */
   accessLevel: AgentAccessLevel
   binding: McpTurnBinding
@@ -112,13 +114,6 @@ export interface ToolRegistryOptions {
   toolLedger?(runId: string): ToolLedger | undefined
   /** The thread is a read-only (`shared`) delegated child; it may call only `reads` and `readOnlySafe` tools. */
   readOnlyThread?(threadId: string): boolean
-  /** The ceiling a thread's delegations gave it, whatever its current turn's mode (the stable listing). */
-  threadCeiling?(threadId: string): ModeCeiling
-  /**
-   * Narrowing from above, read at every call (docs/plans/tool-api.md §1.3 "Subagents"): `plan` while an ancestor of the
-   * thread runs a Plan turn, so a subtree narrows at its next call. Absent or undefined: nothing above narrows it.
-   */
-  liveCeiling?(threadId: string): ModeCeiling | undefined
   /** The thread is a Mousse subagent, from its lineage: it lists and holds nothing that never passes down. */
   subagentThread?(threadId: string): boolean
   /**
@@ -138,8 +133,8 @@ export interface ToolRegistryOptions {
   /** The turns registered by the `turn.start` executor; MCP calls act only inside one. */
   turns?: AppToolTurns
   /**
-   * The permission mode the caller's run enforces, from its attempt's binding (never from the mode
-   * ceiling). Without it, or when it knows no mode, an `editsWorkspace` or `changesSettings` tool asks as under Ask:
+   * The permission mode the caller's run enforces, from its attempt's binding (never from a
+   * mode). Without it, or when it knows no mode, an `editsWorkspace` or `changesSettings` tool asks as under Ask:
    * a missing mode never lets a change through unasked.
    */
   permissionModeFor?(runId: string): PermissionMode | undefined
@@ -159,6 +154,8 @@ export interface ToolRegistryOptions {
   botMcp?: Pick<BotMcp, 'call'>
   /** The zone a bot's times are told in (its memory's, as its "Now" line); absent or undefined: times stay in UTC. */
   botTimeZone?(): string | undefined
+  /** Resolves the thread tools' `thread` addresses and keeps what each retry key resolved to; absent: `thread` takes ids only. */
+  addresses?: ThreadAddresses
 }
 
 /** What `ToolRegistryOptions.reportLacks` is told. */
@@ -266,52 +263,122 @@ function withRetryKey<T extends JsonSchema | undefined>(schema: T): T {
  * limits) stays current.
  */
 function declaringRetryKey(tool: MousseTool): MousseTool {
-  if (READ_ONLY_TOOL_NAMES.has(tool.name)) return tool
+  if (READ_ONLY_TOOL_NAMES.has(tool.name) && !ADDRESSED_TOOLS[tool.name]) return tool
   return new Proxy(tool, {
     get(target, key, receiver) {
       const value = Reflect.get(target, key, receiver)
-      return key === 'inputSchema' || key === 'botInputSchema' ? withRetryKey(value as JsonSchema | undefined) : value
+      if (key !== 'inputSchema' && key !== 'botInputSchema') return value
+      // A thread tool also takes its thread by address (`addressedCall.ts`).
+      const schema = withAddress(target.name, value as JsonSchema | undefined)
+      return READ_ONLY_TOOL_NAMES.has(target.name) ? schema : withRetryKey(schema)
     }
   })
 }
 
+/**
+ * Which bots `bot:` may name: the owner's other bots for a bot turn that holds `bot_send` (never a bot's subagent); for
+ * any other thread, only the bot that started it, read from the thread, never from the bots' store.
+ */
+export function botReachOf(turn: AppToolTurn): BotReach {
+  if (!turn.bot) return 'own'
+  return turn.bot.appTools.has(BOT_SEND_TOOL) && turn.bot.role !== 'subagent' ? 'others' : 'none'
+}
+
+/** `list_delegations`' rows as `thread_read view: delegations` returns them: the thread they belong to, then the rows. */
+function delegationsView(threadId: string, outcome: ToolOutcome): ToolOutcome {
+  let rows: unknown
+  try {
+    rows = JSON.parse(outcome.text)
+  } catch {
+    return outcome
+  }
+  return Array.isArray(rows) ? { ...outcome, text: JSON.stringify({ threadId, link: threadLink(threadId), view: 'delegations', delegations: rows }) } : outcome
+}
+
 /** Where a call stands once its turn is known (`ToolRegistry.call`). */
 interface CallSite {
+  /** The name the call came under: an old one runs as that old tool, when the turn has it (`variantOf`). */
+  calledAs?: string
   threadId: string
   active: string
   turn: AppToolTurn
   credential: McpCredentialAuthority
   boundToken: string
   request: McpCallRequest
-  /**
-   * A thread above this one switched to Plan after the turn started (`liveCeiling`): the call is checked as a Plan turn's
-   * (`plannedFromAbove`), and what that alone refuses is `revoked`.
-   */
-  narrowed: boolean
+}
+
+/** The app tools a bot's chat calls within its quick-call budgets: they only read, and may take a while. */
+const BOT_CHAT_QUICK_TOOLS: ReadonlySet<string> = new Set(['web_search', 'web_fetch', 'secret_fetch'])
+
+/** What a turn that is no personal bot's is told when it calls a bot's old tool (`isBotVariant`). */
+function notBotsTool(calledAs: string): ToolOutcome {
+  return refused('unknown_tool', `${calledAs} is a personal bot's tool; you have no tool by that name.`)
 }
 
 function notLive(message: string): McpToolError {
   return new McpToolError('mousse_caller_not_live', message)
 }
 
-/** A tool as a personal bot's thread reads it: its `botDescription` and `botInputSchema` where it has them. */
+/** A tool as a personal bot's thread reads it: its `botDescription`, `botInputSchema` and `botClass` where it has them. */
 function asBotTool(tool: MousseTool): MousseTool {
-  return tool.botDescription || tool.botInputSchema
-    ? { ...tool, ...(tool.botDescription ? { description: tool.botDescription } : {}), ...(tool.botInputSchema ? { inputSchema: tool.botInputSchema } : {}) }
+  return tool.botDescription || tool.botInputSchema || tool.botClass
+    ? {
+      ...tool,
+      ...(tool.botDescription ? { description: tool.botDescription } : {}),
+      ...(tool.botInputSchema ? { inputSchema: tool.botInputSchema } : {}),
+      ...(tool.botClass ? { class: tool.botClass } : {})
+    }
     : tool
+}
+
+/**
+ * One schema for a thread tool and its bot variants: every property (the first schema that declares one wins; one that
+ * two of them type differently, as `thread_create`'s `model`, is either), each argument a variant fixes as one more of
+ * its values, and what all of them need. Without the tool's own schema, an argument every variant fixes is needed too,
+ * so a call is always one of them.
+ */
+function botVariantsSchema(own: JsonSchema | undefined, parts: Array<{ variant: MousseTool; fixes: Record<string, unknown> }>): JsonSchema {
+  type PropertySchema = JsonSchema & { enum?: unknown[]; type?: unknown; anyOf?: PropertySchema[] }
+  type ObjectSchema = { properties?: Record<string, PropertySchema>; required?: string[] }
+  const schemas = [...(own ? [own] : []), ...parts.map(({ variant }) => variant.inputSchema)] as ObjectSchema[]
+  const properties: Record<string, PropertySchema> = {}
+  const typeOf = (schema: PropertySchema) => JSON.stringify(schema.type ?? null)
+  for (const schema of schemas)
+    for (const [key, value] of Object.entries(schema.properties ?? {})) {
+      const kept = properties[key]
+      if (!kept) properties[key] = value
+      else if (!(kept.anyOf ?? [kept]).some((one) => typeOf(one) === typeOf(value))) properties[key] = { anyOf: [...(kept.anyOf ?? [kept]), value] }
+    }
+  for (const { fixes } of parts)
+    for (const [key, value] of Object.entries(fixes)) {
+      const declared = properties[key]
+      if (!declared) properties[key] = { type: typeof value === 'number' ? 'integer' : 'string', enum: [value] }
+      else if (declared.enum && !declared.enum.includes(value)) properties[key] = { ...declared, enum: [...declared.enum, value] }
+    }
+  const required = Object.keys(properties).filter((key) =>
+    schemas.every((schema) => schema.required?.includes(key)) || (!own && parts.every(({ fixes }) => key in fixes)))
+  return { type: 'object', properties, ...(required.length ? { required } : {}) }
+}
+
+/** Whether `text` names the thread `threadId` as a whole id (not inside another id, such as a request's). */
+function namesThread(text: string, threadId: string): boolean {
+  const escaped = threadId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`(^|[^\\w-])${escaped}([^\\w-]|$)`).test(text)
 }
 
 /**
  * The tool a `use_tool` call names and its arguments, with the `clientRequestId` a retry gives taken out of them as
  * Mousse's MCP server takes it out of a direct call; or why the call is malformed.
  */
-function useToolCall(args: Record<string, unknown>): { name: string; args: Record<string, unknown>; clientRequestId?: string } | { refused: string } {
-  const name = typeof args.tool === 'string' ? args.tool.trim().replace(/^mcp__mousse__/, '') : ''
-  if (!name) return { refused: 'use_tool needs tool: the name of a tool from tool_catalogue.' }
+function useToolCall(args: Record<string, unknown>): { name: string; calledAs: string; args: Record<string, unknown>; clientRequestId?: string } | { refused: string } {
+  const calledAs = typeof args.tool === 'string' ? args.tool.trim().replace(/^mcp__mousse__/, '') : ''
+  if (!calledAs) return { refused: 'use_tool needs tool: the name of a tool from tool_catalogue.' }
   const given = args.arguments ?? {}
   if (typeof given !== 'object' || given === null || Array.isArray(given)) return { refused: 'use_tool needs arguments as an object: the arguments of the tool it names.' }
   const { clientRequestId, ...rest } = given as Record<string, unknown>
-  return { name, args: rest, ...(typeof clientRequestId === 'string' && clientRequestId.trim() ? { clientRequestId: clientRequestId.trim() } : {}) }
+  // An old name is the tool it was renamed to, with the arguments it adds (`canonicalToolCall`), here as for a direct call.
+  const call = canonicalToolCall(calledAs, rest)
+  return { ...call, calledAs, ...(typeof clientRequestId === 'string' && clientRequestId.trim() ? { clientRequestId: clientRequestId.trim() } : {}) }
 }
 
 /**
@@ -323,6 +390,8 @@ function useToolCall(args: Record<string, unknown>): { name: string; args: Recor
  */
 export class ToolRegistry {
   private readonly tools = new Map<string, MousseTool>()
+  /** Old tools that run as a variant of their new one (`toolVariant`), by old name: never listed, called only as that. */
+  private readonly variants = new Map<string, MousseTool>()
   /**
    * The user MCP tools each run's turn was offered, by the name it was offered them under: a call
    * resolves from here and never lists again (a new listing may name a tool differently).
@@ -342,13 +411,19 @@ export class ToolRegistry {
       throw new Error(
         `Mousse tool ${tool.name} takes a thread id (${uncovered.join(', ')}) that the access check does not cover: make it readsOthers, managesOthers, writesThreads or editsWorkspace (for threadId), or say where it is checked with authorize: checkedInHandler(...)`
       )
-    if (this.tools.has(tool.name)) throw new Error(`Mousse tool ${tool.name} is already registered`)
+    if (this.tools.has(tool.name) || this.variants.has(tool.name)) throw new Error(`Mousse tool ${tool.name} is already registered`)
+    if (isRunningVariant(tool.name)) {
+      this.variants.set(tool.name, declaringRetryKey(tool))
+      return this
+    }
+    if (isToolAlias(tool.name)) throw new Error(`Mousse tool ${tool.name} is an old name of ${canonicalToolName(tool.name)}; register it under that name`)
     this.tools.set(tool.name, declaringRetryKey(tool))
     return this
   }
 
+  /** The tool `name` calls: an old name (`MOUSSE_TOOL_ALIASES`) gives the tool it was renamed to. */
   get(name: string): MousseTool | undefined {
-    return this.tools.get(name)
+    return this.tools.get(canonicalToolName(name))
   }
 
   /** Every registered tool, unlisted ones included. */
@@ -356,13 +431,28 @@ export class ToolRegistry {
     return [...this.tools.values()]
   }
 
+  /** The old tools that run as a variant of their new one (`toolVariant`): never listed, each still callable. */
+  variantTools(): MousseTool[] {
+    return [...this.variants.values()]
+  }
+
   /**
    * The ListTools result of a thread's credential (PR 2 §2 "Tool lists across turns"): stable for
-   * the thread, whatever the turn's mode, so a list a runtime cached on a plan turn still works on
-   * the next agent turn. What a turn may use is checked at call time. The authority compiler decides (`listsTool`).
+   * the thread, whatever the turn's mode, so a list a runtime cached on one turn still works on
+   * the next. What a turn may use is checked at call time. The authority compiler decides (`listsTool`).
    */
   listFor(listing: ToolListing): MousseTool[] {
-    return this.list().filter((tool) => listsTool(tool, listing))
+    return this.list().filter((tool) => listsTool(tool, listing) || this.listsAsVariant(tool, listing))
+  }
+
+  /**
+   * A new tool is listed where one of its old variants would have been (a read-only subagent lists `thread_stop` as it
+   * listed `task_cancel`). Listing it widens nothing: each call is still held to the variant it holds (`variantOf`).
+   */
+  private listsAsVariant(tool: MousseTool, listing: ToolListing): boolean {
+    for (const variant of this.variants.values())
+      if (canonicalToolName(variant.name) === tool.name && listsTool(variant, listing)) return true
+    return false
   }
 
   /** Whether `threadId` is a personal bot's thread. */
@@ -371,29 +461,48 @@ export class ToolRegistry {
   }
 
   /**
-   * `listFor` a thread: its read-only status and the ceiling its delegations gave it, narrowed by a thread above it now
-   * (§1.3 "Listing": the thread's stable ceiling), never the current turn's mode (a Plan turn's narrower ceiling is
-   * enforced at call time). `fallback` is the ceiling when the owner does not say.
+   * `listFor` a thread: its read-only status and lineage (§1.3 "Listing"), never the current turn's mode (a read-only
+   * mode's narrower rights are enforced at call time).
    */
-  listForThread(threadId: string, fallback: ModeCeiling = 'default', runId?: string): MousseTool[] {
+  listForThread(threadId: string, runId?: string): MousseTool[] {
     const bot = this.botListing(threadId)
     // A bot's thread tools follow its turn: what the run's registered turn holds now.
     const turn = bot.botRole && runId ? this.options.turns?.get(runId) : undefined
-    const listed = this.listFor({
+    const listing: ToolListing = {
       threadId,
       readOnly: this.options.readOnlyThread?.(threadId) === true,
-      modeCeiling: this.callCeiling(threadId, this.options.threadCeiling?.(threadId) ?? fallback),
       ...(this.options.subagentThread?.(threadId) === true ? { subagent: true } : {}),
       ...bot,
       ...(turn?.bot && turn.threadId === threadId ? { botTurnTools: turn.bot.appTools, ...(turn.bot.catalogue ? { botCatalogue: turn.bot.catalogue } : {}) } : {})
-    })
+    }
+    const listed = this.listFor(listing)
     // A bot's thread reads each tool as a bot uses it.
-    return bot.botRole ? listed.map(asBotTool) : listed
+    return bot.botRole ? listed.map((tool) => this.asBotListed(tool, listing, turn)) : listed
+  }
+
+  /**
+   * A tool as a bot's thread lists it (`asBotTool`). A thread tool with variants that are the bot's own (its work, its
+   * work's subagents: S7d4a) says what each does and how a call is that variant, after its own text when the turn holds
+   * the tool itself; one entry per variant, the one the turn is offered (`variantOf`).
+   */
+  asBotListed(tool: MousseTool, listing: ToolListing, turn?: AppToolTurn): MousseTool {
+    const parts = new Map<string, { variant: MousseTool; fixes: Record<string, unknown> }>()
+    for (const variant of this.variants.values()) {
+      const said = canonicalToolName(variant.name) === tool.name ? botVariantSays(variant.name) : undefined
+      if (!said || !listsTool(variant, listing)) continue
+      const kept = parts.get(said.says)
+      if (!kept || (turn && !(kept.variant.offered?.(turn) ?? true) && (variant.offered?.(turn) ?? true))) parts.set(said.says, { variant, fixes: said.fixes })
+    }
+    const own = asBotTool(tool)
+    if (!parts.size) return own
+    const holdsOwn = listsTool(tool, listing)
+    const description = [...(holdsOwn ? [own.description] : []), ...[...parts].map(([says, { variant }]) => `With ${says}: ${variant.description}`)].join('\n\n')
+    return { ...own, description, inputSchema: botVariantsSchema(holdsOwn ? own.inputSchema : undefined, [...parts.values()]) }
   }
 
   /**
    * The thread's capability revision (§1.3 "Listing"): a digest of the tools its stable listing holds. It changes only
-   * when that list does: `thread_update access`, a grant or settings change, or narrowing from above. A runtime caches
+   * when that list does: `thread_update access`, or a grant or settings change. A runtime caches
    * its list and the server cannot tell it the list changed, so a new revision starts a new credential epoch at the
    * next turn (the gateway's `generation`), and the runtime lists again. Undefined for a bot's thread, whose list
    * follows its turn's grant and rotates with its policy.
@@ -411,13 +520,8 @@ export class ToolRegistry {
   catalogued(threadId: string, turn: AppToolTurn, names: readonly string[]): MousseTool[] {
     const bot = this.botListing(threadId)
     if (!bot.botRole || !turn.bot) return []
-    const listed = new Map(this.listFor({
-      threadId,
-      readOnly: this.options.readOnlyThread?.(threadId) === true,
-      modeCeiling: this.options.threadCeiling?.(threadId) ?? 'default',
-      ...bot,
-      botTurnTools: turn.bot.appTools
-    }).map((tool) => [tool.name, asBotTool(tool)]))
+    const listing: ToolListing = { threadId, readOnly: this.options.readOnlyThread?.(threadId) === true, ...bot, botTurnTools: turn.bot.appTools }
+    const listed = new Map(this.listFor(listing).map((tool) => [tool.name, this.asBotListed(tool, listing, turn)]))
     return names.flatMap((name) => listed.get(name) ?? [])
   }
 
@@ -430,7 +534,7 @@ export class ToolRegistry {
    * nothing). Any other turn gets the thread's stable listing.
    */
   listForTurn(threadId: string, runId: string | undefined): Array<Pick<MousseTool, 'name' | 'description' | 'inputSchema' | 'class'>> {
-    const listed = this.listForThread(threadId, 'default', runId)
+    const listed = this.listForThread(threadId, runId)
     const turn = runId ? this.options.turns?.get(runId) : undefined
     const plain = (tool: MousseTool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema, class: tool.class })
     if (!turn?.definition || turn.threadId !== threadId) return listed.map(plain)
@@ -456,8 +560,10 @@ export class ToolRegistry {
     // Where the turn's tools come from is the authority compiler's to say (`userMcpSource`).
     const source = userMcpSource(turn, this.options.botMcp !== undefined)
     if (source === 'none') return []
-    // A bot's turn: only the granted tools it was offered (none in a chat turn), each held to its grant when called.
+    // A bot's turn: only the granted tools it was offered, each held to its grant when called.
     if (source === 'bot') {
+      // A chat turn reaches them through its catalogue (`use_tool`), so its listed tools stay the same whatever it holds.
+      if (turn.bot!.lane === 'chat' && turn.bot!.catalogue === 'use_tool') return []
       return (turn.bot!.mcpTools ?? []).filter((tool) => !this.tools.has(tool.providerName)).map((tool) => ({
         id: `${tool.server}:${tool.tool}`, serverId: tool.server, installationId: tool.server, serverName: tool.serverName, toolName: tool.tool,
         providerName: tool.providerName, description: tool.description, inputSchema: tool.inputSchema
@@ -517,13 +623,11 @@ export class ToolRegistry {
 
   /**
    * The tools a turn's preamble names as usable now: the thread's list as the turn's run reads it, less what dispatch
-   * would refuse before any argument (`heldBeforeArguments`), under the turn's ceiling narrowed from above.
+   * would refuse before any argument (`heldBeforeArguments`).
    */
   usableNow(turn: AppToolTurn): string[] {
-    const ceiling = this.callCeiling(turn.threadId, turn.modeCeiling)
-    const inputs = { readOnly: this.options.readOnlyThread?.(turn.threadId) === true, ceiling, person: () => this.personHeld(turn) }
-    const now = ceiling === 'plan' && turn.modeCeiling !== 'plan' ? plannedFromAbove(turn) : turn
-    return this.listForThread(turn.threadId, 'default', turn.runId).filter((tool) => heldBeforeArguments(tool, now, inputs)).map((tool) => tool.name)
+    const inputs = { readOnly: this.options.readOnlyThread?.(turn.threadId) === true, person: () => this.personHeld(turn) }
+    return this.listForThread(turn.threadId, turn.runId).filter((tool) => heldBeforeArguments(tool, turn, inputs)).map((tool) => tool.name)
   }
 
   /**
@@ -532,16 +636,28 @@ export class ToolRegistry {
    * handler write no ledger row. Only the faults (`REFUSAL_FAULT_CODES`: the credential's turn is
    * over, no such tool) are thrown as `McpToolError`s, which the server sends as JSON-RPC errors.
    */
-  async call(name: string, rawArgs: Record<string, unknown>, request: McpCallRequest): Promise<ToolOutcome> {
+  async call(calledAs: string, rawArgs: Record<string, unknown>, request: McpCallRequest): Promise<ToolOutcome> {
+    // An old name is its new one from here on, before any check and before the ledger row or a receipt names the call:
+    // the same checks, the same request key, and a retry under either name is the same request. An old name that became
+    // one variant of its tool adds that variant's arguments (`canonicalToolCall`), so every check judges the variant.
+    const { name, args: callArgs } = canonicalToolCall(calledAs, rawArgs)
     const registered = this.tools.get(name)
     const tool = registered && toolNeeds(registered).callable ? registered : undefined
     // Any other name can only be one of the turn's proxied user MCP tools, looked up once the turn is known.
     if (!tool && (registered || !this.options.userMcp)) throw new McpToolError('mousse_unknown_tool', `No Mousse tool named ${name}.`)
-    const { threadId, active, turn, args, caller, boundToken } = await this.admit(rawArgs, request)
+    const { threadId, active, turn, args, caller, boundToken } = await this.admit(callArgs, request)
+    // A bot's old tool is no other turn's, under its new name's arguments or not.
+    if (!turn.bot && isBotVariant(calledAs)) return notBotsTool(calledAs)
     const { credential } = request
-    const narrowed = caller.modeCeiling === 'plan' && credential.modeCeiling !== 'plan' && turn.modeCeiling !== 'plan'
-    const site: CallSite = { threadId, active, turn, credential, boundToken, request, narrowed }
-    return this.reportingLacks(name, site, await this.dispatch(name, tool, args, caller, site))
+    const site: CallSite = { calledAs, threadId, active, turn, credential, boundToken, request }
+    const outcome = await this.dispatch(name, tool, args, caller, site)
+    // `thread_list scope: family` lists the family, with paging; called by its old name `list_subagents`, it returns
+    // that tool's rows as it always did. A bot's own work list (`scope: bot_work`, `work_list`) is never paged here.
+    const family = name === 'thread_list' && args.scope === 'family' && calledAs !== 'list_subagents' && !outcome.isError ? this.options.addresses?.family?.(caller.threadId) : undefined
+    // `thread_read view: delegations` reads as the thread's other views do; under its old name `list_delegations`, it
+    // returns that tool's bare list.
+    const delegations = name === 'thread_read' && args.view === 'delegations' && calledAs !== 'list_delegations' && !outcome.isError
+    return this.reportingLacks(name, site, family ? familyPage(family, outcome, this.readableBy(caller, turn), caller.threadId, args) : delegations ? delegationsView(caller.threadId, outcome) : outcome)
   }
 
   /** `call` once the call is admitted: a bot catalogue's `use_tool`, a user MCP tool, or an app tool. */
@@ -558,12 +674,12 @@ export class ToolRegistry {
         const named = this.tools.get(inner.name)
         if (!named && this.options.userMcp && turn.bot.mcpTools?.some((offered) => offered.providerName === inner.name))
           return await this.callUserMcp(inner.name, inner.args, { ...site, request: innerRequest })
-        if (!named || !toolNeeds(named).callable || inner.name === BOT_USE_TOOL || !botMayBeOffered(inner.name))
+        if (!named || !toolNeeds(named).callable || inner.name === BOT_USE_TOOL || !(named.variants ?? [named]).some((tool) => botMayBeOffered(tool.name)))
           return refused('unknown_tool', `You have no tool named ${inner.name}. tool_catalogue lists each group's tools.`)
-        return this.inOwnerZone(turn, await this.callAdmitted(inner.name, named, inner.args, caller, { ...site, request: innerRequest }))
+        return this.inOwnerZone(turn, await this.callAddressed(inner.name, named, inner.args, caller, { ...site, calledAs: inner.calledAs, request: innerRequest }))
       }
       if (!tool) return await this.callUserMcp(name, args, site)
-      return this.inOwnerZone(turn, await this.callAdmitted(name, tool, args, caller, site))
+      return this.inOwnerZone(turn, await this.callAddressed(name, tool, args, caller, site))
     } catch (error) {
       const outcome = refusalOutcome(error)
       if (outcome) return outcome
@@ -572,44 +688,172 @@ export class ToolRegistry {
   }
 
   /**
+   * A call of the app tool `tool` once its `thread` address names ids (`addressedArgs`): one target runs as a call that
+   * named its id; several (`children`, `descendants`) run as one call per target, each under a retry key of its own and
+   * through every check, and the result has one row per target.
+   */
+  private async callAddressed(name: string, tool: MousseTool, given: Record<string, unknown>, caller: McpCaller, site: CallSite): Promise<ToolOutcome> {
+    const { turn, request } = site
+    // A bot turn that may not message bots is told so, as `bot_send` always told it, before its address is read.
+    if (turn.bot && name === 'thread_send' && namesBot(given.thread) && !botReachSends(botReachOf(turn))) {
+      const availability = this.variants.get(BOT_SEND_TOOL)?.available?.(turn) ?? true
+      if (availability !== true) return refused('unavailable', availability)
+    }
+    const visible = this.readableBy(caller, turn)
+    const addressed = addressedArgs({ addresses: this.options.addresses, tool: name, args: given, callerThreadId: caller.threadId, toolCallId: request.toolCallId, record: !READ_ONLY_TOOL_NAMES.has(name), visible, bots: botReachOf(turn) })
+    if ('refused' in addressed) return addressed.refused
+    const { args, resolved } = addressed
+    // A call that named a thread by address is the thread tool, before and after it fans out (`variantOf`).
+    const named = given.thread !== undefined
+    if (!resolved?.many) {
+      const called = this.variantOf(name, tool, args, turn, site.calledAs, named)
+      if (!('name' in called)) return called
+      const outcome = await this.callAdmitted(name, called, args, caller, site)
+      // A thread an address named that the caller can't read by id: a refusal says no more than that.
+      const target = resolved?.form === 'thread' && resolved.address !== args.threadId ? (args.threadId as string) : undefined
+      return target && outcome.isError && namesThread(outcome.text, target) && !visible(target) ? OUT_OF_REACH : outcome
+    }
+    if (args.runId !== undefined) return refused('invalid_arguments', `runId names one run; leave it out with thread "${resolved.address}".`)
+    if (args.expectedRevision !== undefined) return refused('invalid_arguments', `expectedRevision is one thread's queue revision; leave it out with thread "${resolved.address}", or name one thread.`)
+    // Each target's key comes from the call's key and the target; the one target of a set is keyed as a call that named it.
+    const keyOf = (threadId: string) => (resolved.targets.length === 1 ? request.toolCallId : `${request.toolCallId}:${threadId}`)
+    const one = async ({ target, args: targetArgs }: ReturnType<typeof fanOutCalls>[number]) => {
+      // Cancelled: no later target is sent anything.
+      if (request.signal.aborted) return notSentRow(target, visible(target.threadId))
+      const each = { ...site, request: { ...request, toolCallId: keyOf(target.threadId) } }
+      let outcome: ToolOutcome
+      try {
+        const called = this.variantOf(name, tool, targetArgs, turn, site.calledAs, named)
+        outcome = 'name' in called ? await this.callAdmitted(name, called, targetArgs, caller, each) : called
+      } catch (error) {
+        const refusedNow = refusalOutcome(error)
+        if (!refusedNow) throw error
+        outcome = refusedNow
+      }
+      return fanOutRow(target, outcome, visible(target.threadId))
+    }
+    const calls = fanOutCalls(name, args, resolved)
+    const rows = new Map<string, Record<string, unknown>>()
+    // Waits run side by side; a send or a Stop runs one target at a time, in the order the address recorded.
+    if (name === 'thread_wait') (await Promise.all(calls.map(one))).forEach((row, index) => rows.set(calls[index].target.threadId, row))
+    else for (const call of calls) rows.set(call.target.threadId, await one(call))
+    const results = fanOutRows(resolved, rows, visible)
+    const note = !results.length ? `"${resolved.address}" names no thread now.` : name === 'thread_stop' ? 'Stopping each of your subagents also stops what it delegated, deepest first.' : undefined
+    return { text: JSON.stringify({ address: resolved.address, results, ...(note ? { note } : {}) }) }
+  }
+
+  /** Whether the caller may read a thread by id, as `thread_read` checks it: what an address may name to it. */
+  private readableBy(caller: McpCaller, turn: AppToolTurn): (threadId: string) => boolean {
+    const read = this.tools.get('thread_read')
+    return (threadId) => {
+      if (threadId === caller.threadId) return true
+      if (!read) return false
+      try {
+        return !('refusal' in this.heldNow(read, { threadId }, caller, { turn }))
+      } catch {
+        return false
+      }
+    }
+  }
+
+  /**
+   * The declaration that runs a call of `name`: the old tool's own when the call is the variant it became (`toolVariant`),
+   * so it is checked and run as that tool always was, whichever name it came under; else `tool`. A definition's turn
+   * runs only the variants every turn has (`queue_enqueue`): a definition delegates nothing. A bot's turn runs its own
+   * tool through the bot port or not at all: never the thread tool in its place (the one of `subagent_start` and
+   * `work_start` the turn is offered). A call that named a thread by address (`addressed`) is the thread tool: on a bot's
+   * turn, never one of its own; it is still `queue_enqueue` when it gives that thread's queue revision, on every turn, so
+   * a retry of `queue_enqueue` under the address is the same request. A call under an old name that runs by name
+   * (`runsUnderOwnName`) is that tool whatever its arguments. A `thread_send` that gives `expectedRevision` and is not
+   * `queue_enqueue` is refused before anything is sent: nothing else reads a revision. The registry's preflight
+   * (`resolveCall`) and its dispatch both choose here, so a gate judges the tool that runs.
+   */
+  private variantOf(name: string, tool: MousseTool, args: Record<string, unknown>, turn: AppToolTurn, calledAs?: string, addressed = false): MousseTool | ToolOutcome {
+    const kind = turn.bot ? 'bot' : turn.definition ? 'definition' : 'thread'
+    const byName = calledAs && canonicalToolName(calledAs) === name && runsUnderOwnName(calledAs, kind) ? this.variants.get(calledAs) : undefined
+    if (byName) return byName
+    // A bot's call that named a thread is never one of its own tools; under a bot tool's own name it is refused below.
+    // One whose address named a bot (`bot`, `addressedArgs`) is its own `bot_send`.
+    const botAddressed = addressed && turn.bot && args.bot === undefined
+    const olds = botAddressed && calledAs && isBotVariant(calledAs) ? [] : toolVariants(name, args, kind).filter((old) => !(botAddressed && isBotVariant(old)))
+    // A bot's old name runs its own tools or none: a thread it can't take is refused, never sent to the thread tool.
+    if (turn.bot && calledAs && isBotVariant(calledAs) && !olds.length)
+      return refused('invalid_arguments', `${calledAs} is your own work's tool and takes no thread. To reach a thread, call ${name}.`)
+    const declared = olds.flatMap((old) => this.variants.get(old) ?? [])
+    if (turn.bot && olds.length && !declared.length) return refused('unavailable', `${olds[0]} is not available here: your bot's tools are not.`)
+    // A call under an old name is that tool and no other (`work_start` never runs as `subagent_start`).
+    const running = declared.find((variant) => variant.name === calledAs) ?? declared.find((variant) => variant.offered?.(turn) ?? true) ?? declared[0] ?? tool
+    if (name === 'thread_send' && args.expectedRevision !== undefined && running.name !== 'queue_enqueue')
+      return refused('invalid_arguments', `expectedRevision applies only when you queue work: a message to your own thread, or to one thread's queue with no runId, subagent or intent "note".`)
+    return running
+  }
+
+  /**
    * A call of the app tool `tool`, admitted (`admit`), held to what the authority compiler compiled for it in this turn
    * (`compileTool`), step by step: the bot's grant, the targets, what the turn lacks, a definition's grants, asking
    * first, then its handler.
    */
-  private async callAdmitted(name: string, tool: MousseTool, args: Record<string, unknown>, caller: McpCaller, site: CallSite): Promise<ToolOutcome> {
+  private async callAdmitted(name: string, called: MousseTool, calledArgs: Record<string, unknown>, caller: McpCaller, site: CallSite): Promise<ToolOutcome> {
+    // A tool of variants: the call is the variant its arguments name, with that variant's authority, under this name.
+    const variant = called.variantOf?.(calledArgs, { threadId: caller.threadId, turn: site.turn, toolCallId: site.request.toolCallId })
+    if (variant && 'refused' in variant) return variant.refused
+    if (!variant?.conceals) return this.callVariant(name, variant ?? { tool: called, args: calledArgs }, caller, site)
+    // The variant read a thread from what the call named: a refusal that would name it (one the caller may not reach)
+    // says only that there is no such request.
+    const { threadId, refusal } = variant.conceals
+    let outcome: ToolOutcome
+    try {
+      outcome = await this.callVariant(name, variant, caller, site)
+    } catch (error) {
+      const refusedNow = refusalOutcome(error)
+      if (!refusedNow) throw error
+      outcome = refusedNow
+    }
+    return outcome.isError && namesThread(outcome.text, threadId) ? refusal : outcome
+  }
+
+  /**
+   * How every gate judges a call before the registry runs it (`ToolHost.resolveAppCall`): the canonical name, the
+   * variant it is (a bot's grant names variants), and the arguments it runs with, read as `callAdmitted` reads them, so
+   * a runtime's gate, a definition's grant and approval digest, and the registry all see the same call.
+   */
+  resolveCall(calledAs: string, rawArgs: Record<string, unknown>, at: { threadId: string; runId: string }): { name: string; variant: string; args: Record<string, unknown> } | { refused: ToolOutcome } {
+    const { clientRequestId, ...given } = rawArgs
+    const { name, args: named } = canonicalToolCall(calledAs, given)
+    // The call's id as the MCP server will key it (`mcp:<clientRequestId>`), so a retry resolves as its receipt says.
+    const key = typeof clientRequestId === 'string' && clientRequestId.trim() ? { toolCallId: `mcp:${clientRequestId.trim()}` } : {}
+    const turn = this.options.turns?.get(at.runId)
+    if (turn && !turn.bot && isBotVariant(calledAs)) return { refused: notBotsTool(calledAs) }
+    // Its `thread` address as the call will resolve it (a gate records nothing), so a gate judges the ids it names.
+    const caller: McpCaller = { threadId: at.threadId, runId: at.runId, provider: '', accessLevel: 'manage' }
+    const addressed = addressedArgs({
+      addresses: this.options.addresses, tool: name, args: named, callerThreadId: at.threadId, toolCallId: key.toolCallId, record: false,
+      visible: turn ? this.readableBy(caller, turn) : () => false, bots: turn ? botReachOf(turn) : 'none'
+    })
+    if ('refused' in addressed) return { refused: addressed.refused }
+    const { args } = addressed
+    const tool = this.tools.get(name)
+    // A bot's own tool that this call is (`variantOf`): the gate judges it by that name, as the bot's grant does.
+    const running = tool && turn ? this.variantOf(name, tool, args, turn, calledAs, named.thread !== undefined) : undefined
+    if (running && !('name' in running)) return { refused: running }
+    if (running && running !== tool) return { name, variant: running.name, args }
+    if (!tool?.variantOf || !turn) return { name, variant: name, args }
+    const variant = tool.variantOf(args, { threadId: at.threadId, turn, ...key })
+    return 'refused' in variant ? variant : { name, variant: variant.tool.name, args: variant.args }
+  }
+
+  /** `callAdmitted` once the call is its variant. */
+  private async callVariant(name: string, variant: { tool: MousseTool; args: Record<string, unknown> }, caller: McpCaller, site: CallSite): Promise<ToolOutcome> {
     const { active, turn, request } = site
+    const { tool, args } = variant
     // A native helper's call holds none of what the run is offered only because it is not a subagent (asking the person,
     // goals, tasks, secrets, quick actions): availability alone would let it call them.
     if (request.helper && tool.offered && tool.offered(turn) !== true && tool.offered(hostingTurn(turn)) === true)
       return refused('unavailable', `${name} belongs to the run that hosts this helper; a helper cannot use it.`)
-    // Narrowed from above since the turn started: checked as a Plan turn's, mode facts included.
-    const compiled = this.compiled(tool, site.narrowed ? plannedFromAbove(turn) : turn, caller)
-    // A bot's thread tool ("use your threads"): its grant first, which this turn holds only in the lanes that may use the
-    // tool and only while this computer allows it (a refusal there is the bot's ask, never a scope error), then where the
-    // call may reach, decided by the bot's rules.
-    if (compiled.botThreads) {
-      const refusal = compiled.grantRefusal(args)
-      if (refusal) return refusal
-    }
-    // Targets are checked first: a refused call asks nobody anything and leaves no ledger row.
-    let scope: ReturnType<typeof compiled.authorize>
-    try {
-      scope = compiled.authorize(caller, args, this.options.access)
-    } catch (error) {
-      const outcome = refusalOutcome(error)
-      if (!outcome) throw error
-      return this.revokedIfNarrowed(outcome, tool, args, caller, site)
-    }
-    const lacks = compiled.lacks()
-    if (lacks) return this.revokedIfNarrowed(lacks, tool, args, caller, site)
-    // A variant only a turn a person started may make (§1.3 "Provenance").
-    const person = compiled.personRefusal(args)
-    if (person) return person
-    // A bot turn: every other app tool is held to the bot's grant, on every call. A thread tool was checked above.
-    if (!compiled.botThreads) {
-      const refusal = compiled.grantRefusal(args)
-      if (refusal) return refusal
-    }
+    const held = this.heldNow(tool, args, caller, site)
+    if ('refusal' in held) return held.refusal
+    const { compiled } = held
+    let { scope } = held
     // A definition run: its grants, policy and approvals hold for every call, as in the in-process loop.
     // A call the runtime's gate already authorized in full (approval included, before it was
     // charged) is revalidated without asking again; any other call is authorized here.
@@ -623,6 +867,11 @@ export class ToolRegistry {
     if (ask) {
       const refusal = await this.askFirst(tool, caller, request.signal, args, ask, request.helper)
       if (refusal) return refusal
+      // Asking took time: a bot's grant may have narrowed while the person answered. The call runs only under what holds
+      // now, never the authority it had when it asked.
+      const still = this.heldNow(tool, args, caller, site)
+      if ('refusal' in still) return still.refusal
+      scope = still.scope
     }
     const ctx: ToolCallContext = { caller, turn, toolCallId: request.toolCallId, signal: request.signal, transport: 'mcp', ...(scope ? { scope } : {}) }
     const ledger = this.options.toolLedger?.(active)
@@ -631,7 +880,12 @@ export class ToolRegistry {
     turn.bot?.callRuns?.()
     let outcome: ToolOutcome
     try {
-      outcome = await this.runHandler(tool, args, ctx, turn.toolAccess)
+      // A bot chat's call of the web or a bound service runs within the chat's budgets (`BotQuickCalls`): it only reads,
+      // so it stops at its deadline or when the owner writes.
+      const quick = BOT_CHAT_QUICK_TOOLS.has(name) ? turn.bot?.quickCalls : undefined
+      outcome = quick
+        ? await quick.run({ tool: name, readOnly: true, signal: ctx.signal, call: (signal) => this.runHandler(tool, args, { ...ctx, signal }, turn.toolAccess) })
+        : await this.runHandler(tool, args, ctx, turn.toolAccess)
     } catch (error) {
       if (ledgerId) ledger?.failed(ledgerId)
       if (error instanceof McpToolError) throw error
@@ -643,6 +897,43 @@ export class ToolRegistry {
     }
     // A handler's own error result says why in words: it is put in the refusal shape here, once for every tool.
     return asRefusal(outcome)
+  }
+
+  /**
+   * What the call holds for `caller` now, checked step by step: the bot's grant, the targets, what the turn
+   * lacks, a person's provenance. The refusal, or the compiled tool and its scope. Run when the call is admitted, and
+   * again once a person answered its ask (`askFirst`), so what changed while it waited holds.
+   */
+  private heldNow(tool: MousseTool, args: Record<string, unknown>, caller: McpCaller, site: Pick<CallSite, 'turn'>): { refusal: ToolOutcome } | { compiled: CompiledTool; scope: ReturnType<CompiledTool['authorize']> } {
+    const { turn } = site
+    const compiled = this.compiled(tool, turn, caller)
+    // A bot's thread tool ("use your threads"): its grant first, which this turn holds only in the lanes that may use the
+    // tool and only while this computer allows it (a refusal there is the bot's ask, never a scope error), then where the
+    // call may reach, decided by the bot's rules.
+    if (compiled.botThreads) {
+      const refusal = compiled.grantRefusal(args)
+      if (refusal) return { refusal }
+    }
+    // Targets are checked first: a refused call asks nobody anything and leaves no ledger row.
+    let scope: ReturnType<CompiledTool['authorize']>
+    try {
+      scope = compiled.authorize(caller, args, this.options.access)
+    } catch (error) {
+      const outcome = refusalOutcome(error)
+      if (!outcome) throw error
+      return { refusal: outcome }
+    }
+    const lacks = compiled.lacks()
+    if (lacks) return { refusal: lacks }
+    // A variant only a turn a person started may make (§1.3 "Provenance").
+    const person = compiled.personRefusal(args)
+    if (person) return { refusal: person }
+    // A bot turn: every other app tool is held to the bot's grant, on every call. A thread tool was checked above.
+    if (!compiled.botThreads) {
+      const refusal = compiled.grantRefusal(args)
+      if (refusal) return { refusal }
+    }
+    return { compiled, scope }
   }
 
   /**
@@ -664,11 +955,10 @@ export class ToolRegistry {
   }
 
   /** `tool`'s authority in `turn` for this caller (`compileTool`). */
-  private compiled(tool: MousseTool, turn: AppToolTurn, caller: McpCaller, ceiling: ModeCeiling = caller.modeCeiling): CompiledTool {
+  private compiled(tool: MousseTool, turn: AppToolTurn, caller: McpCaller): CompiledTool {
     return compileTool(tool, {
       turn,
       readOnly: this.options.readOnlyThread?.(caller.threadId) === true,
-      ceiling,
       permissionMode: () => this.options.permissionModeFor?.(caller.runId),
       // A native helper's view of its run is a subagent's (`delegableTurn`): it never holds person either.
       person: () => turn.subagent !== true && this.personHeld(caller)
@@ -683,28 +973,6 @@ export class ToolRegistry {
     } catch {
       return false
     }
-  }
-
-  /**
-   * A refusal of a call narrowed from above (`CallSite.narrowed`): `revoked` when the turn as it started, under its
-   * credential's ceiling, would have held the call, since what the turn lost during the work is never retried in it
-   * (§2.4). Any other refusal stays as it is.
-   */
-  private revokedIfNarrowed(outcome: ToolOutcome, tool: MousseTool, args: Record<string, unknown>, caller: McpCaller, site: CallSite): ToolOutcome {
-    if (!site.narrowed) return outcome
-    const refusal = readRefusal(outcome.text)
-    if (!refusal) return outcome
-    const before = this.compiled(tool, site.turn, caller, site.credential.modeCeiling)
-    try {
-      before.authorize(caller, args, this.options.access)
-    } catch {
-      return outcome
-    }
-    if (before.lacks()) return outcome
-    return refused('revoked', `${refusal.message} A thread above this one switched to Plan during this work.`, {
-      ...(refusal.lacks ? { lacks: refusal.lacks } : {}),
-      data: { reason: 'narrowed_from_above' }
-    })
   }
 
   /**
@@ -738,7 +1006,7 @@ export class ToolRegistry {
     return { ...outcome, text: refusalText(code, `${message} ${told}`, { ...rest, data: { ...(data ?? {}), told: to } }) }
   }
 
-  /** What `threadId` holds now (`parentHolds`): its lineage, its ceiling narrowed from above, its run's provenance. */
+  /** What `threadId` holds now (`parentHolds`): its lineage and its run's provenance. */
   private holderState(threadId: string): Parameters<typeof parentHolds>[1] {
     let active: string | null = null
     try {
@@ -746,11 +1014,8 @@ export class ToolRegistry {
     } catch {
       active = null
     }
-    const turn = active ? this.options.turns?.get(active) : undefined
-    const ceiling = turn?.modeCeiling ?? this.options.threadCeiling?.(threadId) ?? 'default'
     return {
       readOnly: this.options.readOnlyThread?.(threadId) === true,
-      ceiling: this.callCeiling(threadId, ceiling),
       subagent: this.options.subagentThread?.(threadId) === true,
       person: active !== null && this.personHeld({ threadId, runId: active })
     }
@@ -793,20 +1058,8 @@ export class ToolRegistry {
         : turnToken === turn.turnToken
       if (!tagged) throw notLive(`This call was made for an earlier turn of thread ${threadId}; it was not run.`)
     }
-    // The credential's ceiling, narrowed by what is above the thread now: an ancestor that switched to Plan narrows this
-    // call even though the credential was minted before.
-    const caller: McpCaller = { threadId, runId: active, provider: credential.provider, modeCeiling: this.callCeiling(threadId, credential.modeCeiling), accessLevel: credential.accessLevel }
+    const caller: McpCaller = { threadId, runId: active, provider: credential.provider, accessLevel: credential.accessLevel }
     return { threadId, active, turn, args, caller, boundToken }
-  }
-
-  /** `ceiling` narrowed by the thread's ancestors now (`liveCeiling`); one that cannot be read narrows to `plan`. */
-  private callCeiling(threadId: string, ceiling: ModeCeiling): ModeCeiling {
-    if (ceiling === 'plan' || !this.options.liveCeiling) return ceiling
-    try {
-      return this.options.liveCeiling(threadId) === 'plan' ? 'plan' : ceiling
-    } catch {
-      return 'plan'
-    }
   }
 
   /**
@@ -882,7 +1135,7 @@ export class ToolRegistry {
     const checked = withoutTransportFields(args)
     const ledger = this.options.toolLedger?.(at.active)
     const ledgerId = ledger?.start({ type: 'toolCall', id: at.request.toolCallId, name, arguments: bot.maskMcpArguments?.(checked) ?? checked } as ToolCall)
-    const outcome = await callForBot({ bot, name, args: checked, toolCallId: at.request.toolCallId, signal: at.request.signal, mcp, images: at.turn.toolImages === true })
+    const outcome = await callForBot({ bot, name, args: checked, toolCallId: at.request.toolCallId, ...(ledgerId ? { invocationId: ledgerId } : {}), signal: at.request.signal, mcp, images: at.turn.toolImages === true })
     if (ledgerId) {
       if (outcome.isError) ledger?.failed(ledgerId)
       else ledger?.commit(ledgerId)
@@ -906,7 +1159,7 @@ export class ToolRegistry {
         caller.threadId,
         [{
           id: 'permission',
-          prompt: (typeof tool.approvalPrompt === 'function' ? tool.approvalPrompt(args) : tool.approvalPrompt) ?? (tool.name === 'thread_merge_back'
+          prompt: (typeof tool.approvalPrompt === 'function' ? tool.approvalPrompt(args) : tool.approvalPrompt) ?? (tool.name === 'thread_return'
             ? "Allow Mousse to hand this fork's work back to the thread it was forked from?"
             : 'Allow this Mousse tool to change files in this workspace?'),
           options: [{ id: 'allow', label: 'Allow once' }, { id: 'reject', label: 'Reject' }]

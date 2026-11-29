@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { methods } from '@agentclientprotocol/sdk'
-import { RESERVED_AGENT_IDS, type HarnessCaps, type HarnessDriverKind, type RuntimeFacts } from '../../../shared/harness/types'
+import { harnessAppError, RESERVED_AGENT_IDS, type HarnessCaps, type HarnessDriverKind, type RuntimeFacts } from '../../../shared/harness/types'
 import type { ProviderLoginResult } from '../../../shared/providerAuth'
 import type { LlmModelOption } from '../../../shared/settings'
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
@@ -24,6 +24,10 @@ import { resolveCommand } from '../env'
 import { ptyAvailable, runInPty, signInPrompts, type PtySpawn } from '../pty'
 import { spawnHarness } from '../spawn'
 import { fingerprintOf } from '../status'
+import { GENERIC_ACP_ARGUMENTS, sealedEnv } from '../oneShot/launch'
+import { releasePlace, reservePlace, spawnInPlace, type Place, type PlaceProcess } from '../oneShot/places'
+import type { OneShotRouteDecision, OneShotRouteId } from '../oneShot/route'
+import { GENERIC_ACP_FACTS } from '../oneShot/routes'
 
 /**
  * Any agent that speaks the Agent Client Protocol, run from a command the user chose
@@ -36,6 +40,14 @@ import { fingerprintOf } from '../status'
  */
 
 const LABEL = 'ACP agent'
+
+/** `acp:generic`: best-effort, from its facts. */
+const GENERIC_ACP_ROUTE: OneShotRouteDecision = Object.freeze({ route: Object.freeze({ id: 'acp:generic' as const, facts: GENERIC_ACP_FACTS }) })
+/** In a single request's place: the folder the agent works in (checked afterwards) and the one its roots point into. */
+const ONE_SHOT_WORK = 'work'
+const ONE_SHOT_ROOT = 'root'
+/** A preset's inputs written for one request (`AcpRuntimeHooks.oneShot`), beside the place's reserved roots. */
+const ONE_SHOT_INPUTS = 'inputs'
 
 /** What `<stateDir>/acp.json` keeps. */
 interface AcpState {
@@ -53,6 +65,8 @@ interface AcpState {
   signedOut?: boolean
   /** The installed files (of the install record `hash`) no longer match it. */
   filesChanged?: { hash: string; message: string }
+  /** The home the saved sessions were made in (`AcpRuntimeHooks.sessionsHome`). */
+  sessionsHome?: string
 }
 
 export interface AcpDriverOptions {
@@ -83,6 +97,8 @@ export interface AcpRuntimeHooks {
   program?(purpose: AcpPurpose): { resolved: CliLaunch; launch?: AcpLaunch; track?: () => () => void } | undefined
   /** The variables of a process, last (the instance's secrets win). */
   env?(env: NodeJS.ProcessEnv, purpose: AcpPurpose): NodeJS.ProcessEnv
+  /** Every process, whatever its executable came from, just before it starts; a throw stops the launch. */
+  launching?(purpose: AcpPurpose, executable: string): void
   /**
    * The preset's own file check, run wherever a registry agent's install is checked: before every
    * new process (turns, checks, sign-in and sign-out included) and on Recheck. A throw stops the launch.
@@ -90,6 +106,22 @@ export interface AcpRuntimeHooks {
   checkInstall?(options: { signal?: AbortSignal; reuse: boolean }): Promise<void>
   /** Whether sign-out may ask the agent to sign out (`logout`); false leaves the agent's own sign-in alone. */
   agentLogout?(): boolean
+  /**
+   * The home the agent keeps its sessions in, when its turns run on one of the preset's choosing (Grok's held home).
+   * Sessions saved under another home cannot be reopened there: they are forgotten, and each thread's next turn hands
+   * its history to a new session.
+   */
+  sessionsHome?: string
+  /**
+   * The single requests of a driver built on this runtime (`acpOneShot` with its preset's inputs): the route its places
+   * are named after, and the narrow inputs its sealed launch adds (named variables or files, never a whole folder;
+   * written under `root`, the place's own folder for them). Without it, only an agent known by its command runs single
+   * requests here.
+   */
+  oneShot?: {
+    route: OneShotRouteId
+    inputs(root: string): Record<string, string>
+  }
 }
 
 /**
@@ -181,11 +213,11 @@ export function acpDriver(options: AcpDriverOptions = {}): HarnessDriver {
     relay: { approvals: 'runtime' },
     decodeConfig: decodeAcpConfig,
     versionArgs: (config) => preset.versionArgs?.(config) ?? null,
-    caps: (_config, _version, facts?: RuntimeFacts): HarnessCaps => {
-      const caps = { ...preset.staticCaps }
-      return facts && preset.capsFromFacts ? preset.capsFromFacts(caps, facts) : caps
-    },
+    caps: (): HarnessCaps => ({ ...preset.staticCaps }),
     updateCommand: () => undefined,
+    // Any agent known only by its command names threads on `acpOneShot`, best-effort (`GENERIC_ACP_FACTS`). Other
+    // presets keep their own drivers' routes.
+    ...(preset === GENERIC_ACP_PRESET ? { oneShotRoute: () => GENERIC_ACP_ROUTE } : {}),
     create: (context) => createAcpRuntime(context, preset, options, ptyRuns)
   }
 }
@@ -197,6 +229,8 @@ export interface AcpRuntime extends DriverRuntime {
 }
 
 export function createAcpRuntime(context: DriverContext, preset: AcpPreset, options: AcpDriverOptions, ptyRuns: () => boolean, hooks: AcpRuntimeHooks = {}): AcpRuntime {
+  // An agent known by its command runs single requests here, and a driver built on this runtime that names its inputs.
+  const oneShotRoute: AcpRuntimeHooks['oneShot'] = hooks.oneShot ?? (preset === GENERIC_ACP_PRESET && !hooks.driver ? { route: 'acp:generic', inputs: () => ({}) } : undefined)
   const statePath = join(context.stateDir, 'acp.json')
   let state: AcpState = {}
   try {
@@ -208,6 +242,12 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
   const save = () => {
     mkdirSync(context.stateDir, { recursive: true, mode: 0o700 })
     atomicWriteJsonSync(statePath, state, { mode: 0o600 })
+  }
+  if (hooks.sessionsHome !== undefined && state.sessionsHome !== hooks.sessionsHome) {
+    const had = Boolean(state.sessions && Object.keys(state.sessions).length) || state.sessionsHome !== undefined
+    state.sessions = {}
+    state.sessionsHome = hooks.sessionsHome
+    if (had) save()
   }
   const source = acpSourceOf(context.config)
   const registrySource = source?.kind === 'registry' ? source : undefined
@@ -295,8 +335,47 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
     verified = { hash: installed.hash, atMs: Date.now() }
   }
 
-  const spawnAgent = (request: AcpLaunchRequest): AcpConnection => {
+  /** The places of the single requests running now, by the folder each runs in (`oneShotTransport`). */
+  const oneShotPlaces = new Map<string, { place: Place; proc?: PlaceProcess; launching(executable: string): void }>()
+
+  /**
+   * A single request's agent (`acpOneShot`): in its place only, on the sealed launch (`oneShot/launch.ts`): the
+   * allowlisted environment, the entry's own variables, its enforced ones, and every config and temporary root pointed
+   * into the place. Its whole tree ends with the request (`PlaceProcess.stop`).
+   */
+  const spawnOneShot = (request: AcpLaunchRequest): AcpConnection => {
+    const held = request.cwd ? oneShotPlaces.get(request.cwd) : undefined
+    if (!held) throw new Error(`${label} runs a single request only in a place of its own.`)
     const { resolved, launch, root, track } = launchOf(request.purpose)
+    if (root && (!verified || verified.hash !== installedNow()?.hash || Date.now() - verified.atMs > 60_000))
+      throw new Error(`Mousse did not check the files of ${label} before starting it.`)
+    // The program as it resolves now must be the one admitted (`OneShotEvents.launching`), or nothing starts.
+    held.launching(resolved.path)
+    const inputs = oneShotRoute?.inputs(join(held.place.dir, ONE_SHOT_INPUTS)) ?? {}
+    const env = sealedEnv({ base: context.env.env, entry: launch.env, preset: { ...(context.env.enforced ?? {}), ...inputs }, root: join(held.place.dir, ONE_SHOT_ROOT) })
+    const proc = spawnInPlace(held.place, { command: resolved.command, args: [...resolved.args, ...GENERIC_ACP_ARGUMENTS(launch.args)], env, purpose: 'acp-one_shot', instanceId: context.instanceId, cwd: request.cwd! })
+    held.proc = proc
+    const untrack = root && agents ? agents.track(root) : track?.()
+    const connection = connectAcpProcess(proc.child, request.handlers, {
+      onExit: () => {
+        untrack?.()
+        request.onExit?.()
+      }
+    })
+    // Ending the connection ends the whole tree, with proof (`PlaceProcess.stop`).
+    const child = proc.child
+    child.kill = () => {
+      void proc.stop().catch(() => undefined)
+      return true
+    }
+    connection.child = child
+    return connection
+  }
+
+  const spawnAgent = (request: AcpLaunchRequest): AcpConnection => {
+    if (request.purpose === 'one_shot') return spawnOneShot(request)
+    const { resolved, launch, root, track } = launchOf(request.purpose)
+    hooks.launching?.(request.purpose, resolved.path)
     // Every registry launch follows a file check (`beforeLaunch`); none starts without one.
     if (root && (!verified || verified.hash !== installedNow()?.hash || Date.now() - verified.atMs > 60_000))
       throw new Error(`Mousse did not check the files of ${label} before starting it.`)
@@ -336,6 +415,7 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
     quirks: preset.quirks,
     ...(options.promptSilenceMs !== undefined ? { promptSilenceMs: options.promptSilenceMs } : {}),
     ...(preset.classifyOption ? { classifyOption: preset.classifyOption } : {}),
+    ...(preset.allowsUnasked ? { allowsUnasked: preset.allowsUnasked } : {}),
     ...(preset.initializeMeta ? { initializeMeta: preset.initializeMeta } : {}),
     urlElicitation: true,
     formElicitation: true,
@@ -525,8 +605,7 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
   const adapter = new AcpAdapter(() => client, {
     driver: hooks.driver ?? 'acp',
     label,
-    capabilities: preset.staticCaps,
-    planMode: () => Boolean(state.facts?.modes?.some((mode) => /^(plan|architect)$/i.test(mode.id) || /^(plan|architect)$/i.test(mode.name)))
+    capabilities: preset.staticCaps
   })
   const standaloneWorkspace = (threadId: string): string => {
     const directory = join(context.stateDir, 'workspaces', createHash('sha256').update(threadId).digest('hex'))
@@ -646,6 +725,51 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
       state.sessions = {}
       save()
     },
+    /**
+     * `acp:generic` (`acpOneShot`), or a driver's own ACP route with its preset's inputs (`AcpRuntimeHooks.oneShot`,
+     * Grok's `acp:grok`): the runner's request on a fresh agent process and session in a place of its own
+     * (`oneShot/places.ts`): its record first, then its folder; the session's workspace and the process's folder are
+     * its `work` folder, with no MCP server; every permission, file, terminal, question or unknown request and every
+     * tool the agent reports ends the request (`AcpSessions.oneShot`). Once the tree has gone, with proof, anything
+     * written in `work` fails the request, and the place is removed; without proof it is left to the sweep.
+     */
+    ...(oneShotRoute ? {
+      oneShotTransport: (spec) => ({
+        send: async (wire, events, signal) => {
+          signal.throwIfAborted()
+          if (state.signedOut) throw harnessAppError({ code: 'signed_out', message: `Sign in to ${label} in Settings → Providers.`, instanceId: context.instanceId })
+          const place = reservePlace(context.profileHome, { route: oneShotRoute.route, instanceId: context.instanceId })
+          const work = join(place.dir, ONE_SHOT_WORK)
+          const held: { place: Place; proc?: PlaceProcess; launching(executable: string): void } = { place, launching: (executable) => events.launching(executable) }
+          let text = ''
+          let failure: unknown
+          try {
+            mkdirSync(work, { recursive: true, mode: 0o700 })
+            oneShotPlaces.set(work, held)
+            text = await sessions.oneShot({
+              cwd: work,
+              model: spec.model,
+              system: wire.system,
+              prompt: wire.prompt,
+              signal,
+              onActivity: () => events.activity(),
+              onText: (chunk) => events.text(chunk),
+              beforePrompt: () => events.sending()
+            })
+          } catch (error) {
+            failure = error
+          } finally {
+            oneShotPlaces.delete(work)
+          }
+          const released = await releasePlace(place, held.proc, [], { written: ONE_SHOT_WORK })
+          if (failure) throw failure
+          if (!released.reaped) throw harnessAppError({ code: 'protocol', message: `The ${label} process did not end after its request.`, instanceId: context.instanceId })
+          if (released.written)
+            throw harnessAppError({ code: 'one_shot_tool_refused', reason: 'tool_detected', message: `${label} left ${released.written} in the empty folder of a request that runs no tools, so Mousse did not use its answer.`, instanceId: context.instanceId })
+          return text
+        }
+      })
+    } satisfies Pick<DriverRuntime, 'oneShotTransport'> : {}),
     forgetConversation: (threadId) => sessions.forgetConversation(threadId),
     terminate: (ref) => sessions.terminate(ref.sessionId),
     setLiveHost: (host) => {

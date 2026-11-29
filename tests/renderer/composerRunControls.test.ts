@@ -27,6 +27,7 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   document.body.innerHTML = ''
+  useAppStore.setState({ hidePermissionsWhileRunning: true })
 })
 
 const opus: LlmModelOption = { id: 'opus', label: 'Opus 5.5', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode'], defaultEffort: 'medium', thinkingOff: false }
@@ -196,8 +197,8 @@ describe('composer model picker', () => {
     act(() => level('Medium').click())
     expect(onModelSelect).toHaveBeenCalledWith('antigravity', 'gemini-4-neon:medium', undefined)
 
-    // Clicking Claude Opus 5.5 selects it at its default level.
-    clickModel('Opus 5.5')
+    // Clicking Claude Opus 5.5 selects it at its default level. Beside Antigravity's logo it is named in full.
+    clickModel('Claude Opus 5.5')
     expect(onModelSelect).toHaveBeenLastCalledWith('antigravity', 'claude-opus-5-5:high', undefined)
 
     // Claude Opus 5.5 shows its three levels and notes that a saved Extra high runs at the default.
@@ -534,7 +535,7 @@ describe('composer model picker', () => {
     const visibleAtFocus: boolean[] = []
     const spy = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options?: FocusOptions) {
       const menu = this.closest<HTMLElement>('.composer-permission-menu')
-      if (menu) visibleAtFocus.push(menu.style.visibility === 'visible')
+      if (menu) visibleAtFocus.push(menu.style.visibility !== 'hidden')
       focus.call(this, options)
     })
     act(() => { permissionButton().dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 })) })
@@ -588,11 +589,16 @@ describe('composer model picker', () => {
     expect(permissionMenu()).toBeNull()
   })
 
-  it('opens the permission menu above the composer, not over the draft', () => {
+  it('pins the permission menu just above its chip, left-aligned to it, as the model picker sits above its button', () => {
+    // The composer (top 500) has room above it, but the menu still sits by the chip that opened it.
     asComposer()
     render({ open: false })
+    permissionButton().getBoundingClientRect = () => ({ x: 12, y: 560, top: 560, left: 12, right: 38, bottom: 586, width: 26, height: 26, toJSON: () => ({}) })
     openPermissions()
-    expect(permissionMenu()!.style.getPropertyValue('--floating-anchor-width')).toBe('640px')
+    const menu = permissionMenu()!
+    expect(menu.style.left).toBe('12px')
+    expect(menu.style.bottom).toBe(`${window.innerHeight - 560 + 6}px`)
+    expect(menu.style.top).toBe('')
   })
 
   it('hides Auto on an agent without an auto mode and shows a thread set to Auto as Auto-accept edits', () => {
@@ -630,6 +636,36 @@ describe('composer model picker', () => {
     render({ readOnly: true, permission: false, open: false })
     expect(modelButton().disabled).toBe(true)
     expect(host.querySelector('.composer-permission-chip')).toBeNull()
+  })
+
+  it('hides the permission chip and closes its menu while running or stoppable, then shows it again when idle', () => {
+    render({ mode: 'ask', open: false })
+    expect(host.querySelector('.composer-permission-chip')).not.toBeNull()
+    openPermissions()
+    expect(permissionMenu()).not.toBeNull()
+
+    // Running: chip and open menu go away; the model button stays.
+    render({ mode: 'ask', open: false, footer: { loading: true } })
+    expect(host.querySelector('.composer-permission-chip')).toBeNull()
+    expect(permissionMenu()).toBeNull()
+    expect(modelButton()).not.toBeNull()
+
+    // Waiting on an approval or question (stoppable without loading): still hidden.
+    render({ mode: 'ask', open: false, footer: { loading: false, stoppable: true } })
+    expect(host.querySelector('.composer-permission-chip')).toBeNull()
+
+    // Turning the Labs toggle off shows the chip even while running or stoppable.
+    act(() => useAppStore.setState({ hidePermissionsWhileRunning: false }))
+    expect(host.querySelector('.composer-permission-chip')).not.toBeNull()
+    render({ mode: 'ask', open: false, footer: { loading: true } })
+    expect(host.querySelector('.composer-permission-chip')).not.toBeNull()
+
+    // Turning it back on hides the chip again until the run stops or finishes.
+    act(() => useAppStore.setState({ hidePermissionsWhileRunning: true }))
+    expect(host.querySelector('.composer-permission-chip')).toBeNull()
+    render({ mode: 'ask', open: false, footer: { loading: false, stoppable: false } })
+    expect(host.querySelector('.composer-permission-chip')).not.toBeNull()
+    expect(permissionMenu()).toBeNull()
   })
 })
 

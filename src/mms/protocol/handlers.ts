@@ -1,4 +1,6 @@
 import { repositoryIdentitiesFor } from '../bridge/remote/repositoryIdentity'
+import { BOT_MARK_KINDS, type BotMark } from '../../shared/bots/personal/marks'
+import { isBotRef } from '../bots/marks/BotMarksStore'
 import { requestWorkScope } from '../execution/workScope'
 import { agentMessageWords } from '../../shared/agentMessageWords'
 import { expiryRefusal, isThreadExpired } from '../../shared/threadExpiry'
@@ -71,7 +73,8 @@ import {
   botProviderOptions,
   buildAgentTypesFromCatalogs,
   lastUsedChatModel,
-  type MousseSettingsUpdate
+  type MousseSettingsUpdate,
+  type TitleOptions
 } from '../../shared/settings'
 import type { HarnessGateway } from '../harness/gateway'
 import { usageText } from '../providers/usageText'
@@ -81,7 +84,6 @@ import {
   asAfterSequence,
   asAnswersMap,
   asOptionalAnswerAttachments,
-  asEnabledForScope,
   asInstanceConfigPatch,
   asInstanceId,
   asModelPrefsPatch,
@@ -118,6 +120,8 @@ import { localOnlyThreadIds, threadFolderIsLocalOnly } from '../data/localOnlyTh
 import { threadFolderExpired } from '../data/expiredThreads'
 import { isLocalOnlyThread, isSideChatThread } from '../../shared/threadLineage'
 import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
+import { archiveBusyMessage } from '../../shared/archiveBlockers'
+import { unqualifyRoutedParams } from '../../shared/bridge/routedIds'
 import { resolveThreadProjectPath } from '../data/resolveActiveProjectPath'
 import { ThreadJournal } from '../data/ThreadJournal'
 import { PROJECT_FOLDER_PUBLISH_REASON, PROJECT_FOLDER_REASON, threadPlacement } from '../workspace/threadPlacement'
@@ -129,7 +133,7 @@ import { clearStaleLeftMerges, liveCheckpointTest, recoveryErrorText, threadReco
 import { resolveEditorFolder } from '../workspace/editorFolder'
 import type { NodeId } from '../../shared/net/ids'
 import { scheduledJobOptionsDepsFrom, validateScheduledJobOptions, type ScheduledJobOptionsDeps } from '../scheduled/validateJobOptions'
-import { isExecutableJobEdit, jobPermissionRequest, JobPermissionRefused, permissionAboveCeiling, permissionsAfterEdit } from '../scheduled/jobPermission'
+import { isExecutableJobEdit, JobPermissionRefused, permissionAboveCeiling, permissionsAfterEdit } from '../scheduled/jobPermission'
 import { ScheduledWebhookError } from '../scheduled/ScheduledJobService'
 import { runNowRefusal } from '../scheduled/runNowRefusal'
 import { computeNextRun } from '../scheduled/computeNextRun'
@@ -168,8 +172,9 @@ import { devGuiBridge } from '../devgui/DevGuiBridge'
 import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs'
 import { access, realpath as realpathNative } from 'node:fs/promises'
 import { FILE_ASSET_PIECE_BYTES, SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
+import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, replyImagePath } from '../../shared/replyImages'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { clearMarker, type SelectionPlace } from '../git/gitSelection'
 import { FolderNotAnsweringError, waitForFolderAccess } from '../files/folderAccess'
 import { listFilesPlaces } from '../files/drives'
@@ -187,7 +192,7 @@ import { parseChatReference } from '../../shared/chatReferences'
 import type { ReviewFilesResult, ReviewRange, ReviewScope } from '../../shared/review'
 import { repoRelativePaths } from '../git/repoPaths'
 import { isGitRepository, listChangedFiles, readFileVersions, worktreeRange } from '../git/reviewDiff'
-import { locateTurnFile, threadWroteFile, turnFilePath } from '../git/turnFile'
+import { locateTurnFile, routedTurnFileRefusal, threadWroteFile, turnFilePath } from '../git/turnFile'
 import { writtenFilePaths } from '../../shared/turnFiles'
 import { resolveReviewScope } from '../actions/reviewRange'
 
@@ -427,8 +432,8 @@ function isPerson(connection: HandlerContext['connection']): boolean {
 }
 
 /**
- * A person who writes in a thread one of their bots keeps out of the sidebar (`Thread.hidden`) is following it now, so it
- * shows there again. Only a person's message from a window: an agent's or a bot's (thread_send, which reaches the
+ * A person who writes in a thread an agent or one of their bots keeps out of the sidebar (`Thread.hidden`) is following
+ * it now, so it shows there again. Only a person's message from a window: an agent's or a bot's (thread_send, which reaches the
  * orchestrator without a window's connection) leaves it hidden.
  */
 function showWrittenThread(ctx: HandlerContext, threadId: string): void {
@@ -930,6 +935,13 @@ async function wallpaperCall(ctx: HandlerContext, method: string, params: unknow
     }
   }
   throw new DomainRpcError('method_not_allowed', method)
+}
+
+/** The words a reply shows: its text, and the text between the applets of a reply that has them. */
+function replyTexts(message: ChatMessage): string[] {
+  const texts = [message.content]
+  for (const part of message.presentationParts ?? []) if (part.type === 'text') texts.push(part.text)
+  return texts
 }
 
 /**
@@ -2021,6 +2033,12 @@ function jobRefused(message: string): AppError {
   return knownAppError({ code: 'scheduled_job_refused', message }, { category: 'invalid', retryable: false })
 }
 
+/** A draft whose request URL came or went: what keeps Turn on off is worked out again, and the draft read back. */
+function recheckedDraft(ctx: HandlerContext, id: string): ScheduledJob | undefined {
+  ctx.mms.automationDrafts?.recheck(id)
+  return ctx.mms.scheduled.getJob(id) ?? undefined
+}
+
 /** Runs a webhook request; the service's refusals ("already has a webhook", "agent-created jobs ...") reach the caller as readable errors. */
 async function withWebhookRefusals<T>(run: () => Promise<T>): Promise<T> {
   try {
@@ -2076,7 +2094,8 @@ function checkJobOptions(ctx: HandlerContext, job: Parameters<typeof validateSch
 function refuseAboveDeviceLimit(ctx: HandlerContext, job: ScheduledJob | undefined): void {
   const limit = deviceLimit(ctx)
   if (!limit || !job) return
-  const runs = jobPermissionRequest(job) ?? ctx.mms.orchestrator.scheduledCreatorCeiling(job.threadId)
+  // A job a bot made for another device is held to that device now too (`ScheduledJobService.permissionRequestNow`).
+  const runs = ctx.mms.scheduled.permissionRequestNow(job) ?? ctx.mms.orchestrator.scheduledCreatorCeiling(job.threadId)
   if (!isStricter(limit, runs)) return
   throw new DomainRpcError('permission_mode_above_ceiling', `It runs in ${describePermissionMode(runs)}; this computer lets your device run ${describePermissionMode(limit)} at most. Lower its mode there, or raise the limit for this device on that computer, in Settings, Devices.`, { id: job.id, limit, reason: 'device_limit' })
 }
@@ -2174,12 +2193,65 @@ function requestFolders(ctx: HandlerContext, params: unknown, allowPath: boolean
   return folders
 }
 
+/**
+ * `bots.marks.*`: what this computer marks on the bots it lists (pin, hide, mute, marked unread), its own bots and the
+ * other computers' alike. Kept here and never routed, so a qualified bot id names the bot, not where the call goes. Only
+ * a window on this computer reads or sets them.
+ */
+function botMarksMethod(ctx: HandlerContext, method: 'bots.marks.list' | 'bots.marks.set', params: unknown): unknown {
+  const p = isObject(params) ? params : {}
+  if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)
+    throw new DomainRpcError('forbidden', 'Only a Mousse window on this computer marks bots.')
+  if (method === 'bots.marks.list') {
+    rejectUnknownKeys(p, ['profileId'])
+    // A bot of this computer that is gone for good takes its marks with it.
+    const engine = ctx.mms.personalBots
+    if (engine) ctx.mms.botMarks.dropLocal((botId) => engine.botName(botId) !== undefined)
+    return { marks: ctx.mms.botMarks.list() }
+  }
+  rejectUnknownKeys(p, ['profileId', 'botId', 'mark', 'on'])
+  const botId = asString(p.botId, 'botId', 256)
+  if (!isBotRef(botId)) throw new DomainRpcError('invalid_params', 'botId is not a bot.')
+  if (!BOT_MARK_KINDS.includes(p.mark as BotMark)) throw new DomainRpcError('invalid_params', 'mark is not one of pinned, hidden, muted or unread.')
+  if (typeof p.on !== 'boolean') throw new DomainRpcError('invalid_params', 'on must be true or false.')
+  // Another computer's bot is marked only while it is listed here: a mark on one already gone would never be dropped.
+  // Clearing a mark is always allowed.
+  if (p.on && parseQualifiedId(botId) && !(ctx.mms.botRouter?.list(ctx) ?? []).some((bot) => bot.id === botId))
+    throw new DomainRpcError('bot_not_found', 'That bot is not on your other computers any more.', { botId })
+  const marks = ctx.mms.botMarks.set(botId, p.mark as BotMark, p.on)
+  ctx.mms.botMarksChanged?.()
+  // This computer's other windows show the change too.
+  ctx.mms.events.emit({ channel: 'protocol:event', data: { type: 'bots.changed', data: { marks: true } } })
+  return { marks }
+}
+
 async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
+  if (method === 'bots.marks.list' || method === 'bots.marks.set') return botMarksMethod(ctx, method, params)
   // A call that names a thread (or project) of another of the user's computers goes to that computer.
   // This runs inside the profile's request barrier, so such calls drain with the profile.
+  // A bot of another computer (a qualified `botId`, or a computer named by `node`) is that computer's: its call goes
+  // there through the bot router, never the thread router.
+  if (ctx.mms.botRouter && method !== 'bots.focus') {
+    const routed = await ctx.mms.botRouter.dispatch(ctx, method, params)
+    if (routed) return routed.result
+  }
   if (ctx.mms.threadRouter) {
     const routed = await ctx.mms.threadRouter.dispatch(ctx, method, params)
     if (routed) return routed.result
+  } else if (
+    method !== 'threads.focus' &&
+    method !== 'bots.focus' &&
+    isObject(params) &&
+    !((method === 'threads.reorder' || method === 'projects.reorder') && ctx.connection?.clientType === 'gui')
+  ) {
+    const split = unqualifyRoutedParams(params)
+    if (split.nodes.length) {
+      throw new DomainRpcError(
+        'computer_offline',
+        'Your other computers are not connected. Turn on networking in Settings, Devices.',
+        { node: split.nodes[0] }
+      )
+    }
   }
   if (method !== 'git.heads') checkGitReadParams(method, params)
   if (isObject(params) && typeof params.threadId === 'string' &&
@@ -2212,6 +2284,45 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         return { routed: false, focused: false }
       }
       return ctx.mms.threadRouter?.focus(ctx, threadId, focused) ?? { routed: false, focused: false }
+    }
+    case 'bots.focus': {
+      // A window shows the chat of a bot of another computer (its chat stream is open while one does), or lets go.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['botId', 'focused'])
+      const botId = asString(p.botId, 'botId', 256)
+      const focused = asOptionalBoolean(p.focused, 'focused') !== false
+      // A bot of this computer streams to its windows anyway.
+      if (!parseQualifiedId(botId)) return { routed: false, focused: false }
+      return ctx.mms.botRouter?.focus(ctx, botId, focused) ?? { routed: false, focused: false }
+    }
+    case 'bots.remote.list': {
+      // The other computers' bots a window lists beside this computer's own; none without Bridge.
+      rejectUnknownKeys(isObject(params) ? params : {}, ['profileId'])
+      const router = ctx.mms.botRouter
+      return { bots: router?.list(ctx) ?? [], computers: router?.computers?.(ctx) ?? [] }
+    }
+    case 'bots.remote.file': {
+      // A picture or file another computer's bot has in its chat, copied here for the window to show.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['profileId', 'botId', 'path'])
+      const botId = asString(p.botId, 'botId', 256)
+      const path = asString(p.path, 'path', 1024)
+      if (!ctx.mms.botRouter) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
+      return ctx.mms.botRouter.file(ctx, botId, path)
+    }
+    case 'bots.remote.applet':
+    case 'bots.remote.appletState': {
+      // An applet another computer's bot's message shows: opened (its source and state read there, or the copy here while
+      // that computer is away), or its state saved there. The bot's computer checks the message is that bot's, and shows
+      // that applet at that revision.
+      const p = isObject(params) ? params : {}
+      const saving = method === 'bots.remote.appletState'
+      rejectUnknownKeys(p, ['profileId', 'botId', 'messageId', 'appletId', 'revisionId', ...(saving ? ['state'] : [])])
+      const botId = asString(p.botId, 'botId', 256)
+      const ids = { messageId: asString(p.messageId, 'messageId', 200), appletId: asString(p.appletId, 'appletId', 80), revisionId: asString(p.revisionId, 'revisionId', 80) }
+      const router = ctx.mms.botRouter
+      if (!router?.applet || !router.appletSave) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
+      return saving ? router.appletSave(ctx, botId, ids, p.state) : router.applet(ctx, botId, ids)
     }
     case 'threads.markSeen': {
       // A window opened the thread or showed it in focus: it is no longer Done (finished and unseen).
@@ -2564,19 +2675,30 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return { thread, threads: listedThreadsFor(ctx, threads), version }
     }
     case 'threads.setHidden': {
-      // Show in sidebar, and hiding again: a thread one of the owner's bots started (`Thread.hidden`). The bot's chat lists
-      // it either way, so only such a thread can be hidden.
+      // Show in sidebar, and hiding again: a thread an agent started (`Thread.hidden`): one of the owner's bots (its chat
+      // lists it), an agent here (the side panel of the thread that launched it lists it) or an agent on another computer.
+      // A thread the person started themselves is never hidden: nothing else would list it.
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, ['threadId', 'hidden'])
       const threadId = asString(p.threadId, 'threadId', 256)
       const hidden = asOptionalBoolean(p.hidden, 'hidden') === true
       const current = ctx.mms.threads.getThread(threadId)
       if (!current) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      if (hidden && !current.startedByBot) throw new DomainRpcError('invalid_params', 'Only a thread a bot started can be hidden: its bot\'s chat lists it.', { threadId })
+      if (hidden && !current.startedByBot && !current.createdByThreadId && !current.startedFrom?.agent)
+        throw new DomainRpcError('invalid_params', 'Only a thread an agent or a bot started can be hidden.', { threadId })
       const thread = ctx.mms.threads.setThreadHidden(threadId, hidden)
       const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
       ctx.emitEvent?.('threads.updated', { threads })
       return { thread, threads: listedThreadsFor(ctx, threads), version }
+    }
+    case 'threads.dismissArchiveKept': {
+      // The person dismissed the notice of an archive the thread's agent asked for that was kept (`Thread.archiveKept`).
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      ctx.mms.orchestrator.dismissArchiveKept(threadId)
+      return { thread: ctx.mms.threads.getThread(threadId) }
     }
     // `threads.settle` is the legacy name, still called by a phone or a computer that runs an older Mousse.
     case 'threads.archive':
@@ -2586,8 +2708,21 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const archived = method === 'threads.archive'
         ? asOptionalBoolean(p.archived, 'archived') === true
         : asOptionalBoolean(p.settled, 'settled') === true
+      const force = method === 'threads.archive' && asOptionalBoolean(p.force, 'force') === true
       // Archiving a thread (the sidebar's Archive) is a Stop: what it still runs ends with it (`archiveThread`, which a
-      // bot's `thread_archive` uses too).
+      // bot's `thread_archive` uses too). So the person's Archive is refused, naming what it would stop
+      // (`archiveBlockers`), unless they asked to stop it (`force`, Stop and archive). The legacy name, from a caller
+      // that could not offer that, archives as it always did. The check and the archive have no wait between them.
+      if (archived && !force && method === 'threads.archive' && !ctx.mms.threads.getThread(threadId)?.archivedAt) {
+        const blockers = ctx.mms.orchestrator.archiveBlockers(threadId)
+        // A refusal's details keep only the fields a window shows (`safeErrorDetails`).
+        if (blockers.length)
+          throw new DomainRpcError('thread_busy', archiveBusyMessage(blockers), {
+            threadId,
+            blockers: blockers.map(({ kind, label, at, count }) => ({ kind, label, ...(at ? { at } : {}), ...(count !== undefined ? { count } : {}) }))
+          })
+      }
+      // The answer and the list go out once it is marked archived; the Stop ends after.
       const thread = await ctx.mms.orchestrator.archiveThread(threadId, archived)
       const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
       ctx.emitEvent?.('threads.updated', { threads })
@@ -2615,13 +2750,20 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'threads.search': {
       const p = isObject(params) ? params : {}
       const query = asString(p.query, 'query', 512)
-      // `perThread`: which threads match (the sidebar's filter), one message hit each, from this computer only; it may
-      // ask for every thread of the profile.
+      // `perThread`: which threads match (the sidebar's filter), one message hit each, from this computer only; a window
+      // may ask for every thread of the profile. With `others`, a window's filter asks the user's other computers
+      // instead (each with a short deadline), apart from this computer's answer, so a slow computer never holds it.
       const perThread = p.perThread === true
+      const others = perThread && p.others === true
       const limit =
         typeof p.limit === 'number' && Number.isFinite(p.limit) && p.limit > 0
-          ? Math.min(Math.floor(p.limit), perThread ? SEARCH_PER_THREAD_MAX_LIMIT : 200)
+          ? Math.min(Math.floor(p.limit), perThread && connectionIsLocal(ctx.connection) ? SEARCH_PER_THREAD_MAX_LIMIT : 200)
           : 50
+      if (others) {
+        if (ctx.connection?.clientType !== 'gui' || !ctx.mms.remoteLists) return { results: [] }
+        const remote = await ctx.mms.remoteLists.search(ctx.connection.id, query, Math.min(limit, 200), { perThread })
+        return { results: remote.results, ...(remote.skipped.length ? { skipped: remote.skipped } : {}) }
+      }
       // Search hides subagents for every client, the desktop app included: a subagent is reached
       // through its parent's Lineage, not as a result of its own.
       // A computer asked by another of the user's computers reads the transcripts of its newest threads only,
@@ -2686,6 +2828,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const pageOnly = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId) &&
         (!withTranscript || (page !== undefined && !page.messages.some(isOpenActivityRow)))
       if (pageOnly) {
+        // Masked as a loaded thread's messages are: a value registered as a secret after a message was saved too.
+        if (page) ctx.mms.orchestrator.maskThreadMessages(threadId, page.messages)
         const items = ctx.mms.threads.loadMessageQueue(threadId)
         return {
           ...common,
@@ -2739,7 +2883,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         if (settle) ctx.mms.orchestrator.getOrCreateSession(threadId)
         const messages = ctx.mms.orchestrator.getMessages(threadId)
         page = before !== undefined ? messagesBefore(messages, before, limit, ROUTED_MESSAGES_PAGE_BYTES) : messagesAfter(messages, after!, limit, ROUTED_MESSAGES_PAGE_BYTES)
-      }
+      } else if (page) ctx.mms.orchestrator.maskThreadMessages(threadId, page.messages)
       if (!page) throw new DomainRpcError('message_not_found', 'That message is not in this thread.', { threadId, ...(before !== undefined ? { before } : { after: cursor }) })
       // Images are loaded one at a time when they are shown (`thread.messageImage`).
       return {
@@ -2759,6 +2903,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       if (!ctx.mms.threads.usesThreadDb(threadId)) return { reset: true, messages: [], removed: [] }
       const changes = await ctx.mms.threads.readMessageChanges(threadId, seq, epoch)
+      ctx.mms.orchestrator.maskThreadMessages(threadId, changes.messages)
       return { ...changes, messages: changes.messages.map(withoutImageBytes) }
     }
     case 'thread.messageImage': {
@@ -2781,6 +2926,40 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const image = imageAt(owner, index)
       if (!image) throw new DomainRpcError('image_not_found', 'There is no such image.', { threadId, ...(messageId !== undefined ? { messageId } : { queueItemId }), index })
       return image
+    }
+    case 'thread.replyImage': {
+      // A picture file a reply shows by its path (`![…](C:\…\shot.png)`), in pieces. Only a source the named reply's own
+      // text shows qualifies, never a person's prompt, and the file must be a picture by its name and by its first bytes:
+      // a window of another computer reads what the transcript already shows, and nothing else of this computer's disk.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'messageId', 'src', 'offset', 'length'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const messageId = asString(p.messageId, 'messageId', 256)
+      const src = asString(p.src, 'src', 4096)
+      const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: REPLY_IMAGE_MAX_BYTES }) ?? 0
+      const length = asOptionalBoundedInt(p.length, 'length', { min: 1, max: FILE_ASSET_PIECE_BYTES }) ?? FILE_ASSET_PIECE_BYTES
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      const unloaded = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+      const reply = unloaded
+        ? await ctx.mms.threads.readMessage(threadId, messageId)
+        : ctx.mms.orchestrator.getMessages(threadId).find((message) => message.id === messageId)
+      const path = reply?.role === 'assistant'
+        ? replyTexts(reply).map((text) => replyImagePath(text, src)).find((found) => found !== null) ?? null
+        : null
+      if (!path) throw new DomainRpcError('image_not_found', 'That reply shows no such picture.', { threadId, messageId })
+      return await fileCall(ctx, async () => {
+        const root = dirname(path)
+        const name = basename(path)
+        const guard = guardFor(ctx)
+        const head = await ctx.mms.fileService.readAssetRange(root, name, 0, 16, guard)
+        if (head.size > REPLY_IMAGE_MAX_BYTES) throw new DomainRpcError('image_too_large', 'That picture is too large to show from another computer.')
+        const mimeType = imageTypeOfBytes(head.data)
+        if (!mimeType) throw new DomainRpcError('not_an_image', 'That file is not a picture.')
+        const { data, size, mtimeMs } = offset === 0 && length <= head.data.length
+          ? head
+          : await ctx.mms.fileService.readAssetRange(root, name, offset, length, guard)
+        return { mimeType, size, ...(typeof mtimeMs === 'number' ? { mtimeMs } : {}), offset, data: Buffer.from(data).toString('base64') }
+      })
     }
     case 'threads.regenerateTitle': {
       const p = isObject(params) ? params : {}
@@ -3201,11 +3380,31 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const text = action === 'set' || action === 'adopt' ? asString(p.text, 'text', MAX_GOAL_TEXT) : undefined
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       try {
-        return ctx.mms.orchestrator.threadGoal(threadId, action, text)
+        // From another computer (a routed call): every turn the goal starts runs at no more than that device's limit here.
+        return ctx.mms.orchestrator.threadGoal(threadId, action, text, deviceLimit(ctx))
       } catch (error) {
         if (error instanceof GoalError) throw new DomainRpcError(error.code === 'not_found' ? 'thread_not_found' : error.code === 'invalid' ? 'invalid_params' : 'conflict', error.message, { threadId })
         throw error
       }
+    }
+    case 'threads.chainHold': {
+      // The person's Continue or Stop on a chain of agent messages held at its budget (issue #1443), asked on the thread
+      // the chain started in. Only a person answers it: an agent, an automation or the CLI never lets a chain go on.
+      // A routed call counts only when the calling computer's router marked it a window's (`ROUTED_SEND_WINDOW_KEY`), as it
+      // does for a window and for nothing else: an authenticated device alone is not a person.
+      const p = isObject(params) ? params : {}
+      const routed = ctx.connection?.clientType === 'bridge'
+      if (!isPerson(ctx.connection) || (routed && p[ROUTED_SEND_WINDOW_KEY] !== 'person'))
+        throw new DomainRpcError('forbidden', 'Only a person at a Mousse window answers a held chain of agent messages')
+      rejectUnknownKeys(p, ['threadId', 'chainId', 'holdId', 'answer', ...(routed ? [ROUTED_SEND_WINDOW_KEY] : [])])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const chainId = asString(p.chainId, 'chainId', 256)
+      const holdId = asString(p.holdId, 'holdId', 256)
+      const answer = asString(p.answer, 'answer', 16)
+      if (answer !== 'continue' && answer !== 'stop') throw new DomainRpcError('invalid_params', 'answer must be continue or stop')
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      const limit = deviceLimit(ctx)
+      return asRpcRejection(() => ctx.mms.orchestrator.answerChainHold(threadId, chainId, answer, { holdId, ...(limit ? { deviceLimit: limit } : {}) }))
     }
     case 'runs.cancelPause': {
       // End a pause without continuing: the run is cancelled and the thread's held messages go on.
@@ -3816,10 +4015,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         threadId: patch.threadId === undefined ? existing.threadId : patch.threadId ?? undefined,
         projectId: patch.projectId === undefined ? existing.projectId : patch.projectId ?? undefined,
         selection: patch.selection === undefined ? existing.selection : patch.selection ?? undefined,
-        mode: patch.mode === undefined ? existing.mode : patch.mode ?? undefined,
         workspace: patch.workspace === undefined ? existing.workspace : patch.workspace ?? undefined
       }
-      const touchesOptions = ['selection', 'mode', 'workspace', 'threadId', 'projectId'].some((key) => (patch as Record<string, unknown>)[key] !== undefined)
+      const touchesOptions = ['selection', 'workspace', 'threadId', 'projectId'].some((key) => (patch as Record<string, unknown>)[key] !== undefined)
       const checked = touchesOptions ? checkJobOptions(ctx, merged) : {}
       // An edit never raises the job's ceiling above what the editor holds now. The person editing here may raise it
       // to their own mode by choosing a mode on purpose (see `permissionsAfterEdit`). It is worked out inside the store's
@@ -3860,7 +4058,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ...(patch.projectId !== undefined ? { projectId: patch.projectId === null ? undefined : patch.projectId } : {}),
         ...(patch.selection !== undefined ? { selection: patch.selection === null ? undefined : checked.selection ?? patch.selection } : {}),
         ...(patch.agent !== undefined ? { agent: patch.agent === null ? undefined : patch.agent } : {}),
-        ...(patch.mode !== undefined ? { mode: patch.mode === null ? undefined : patch.mode } : {}),
         ...(patch.workspace !== undefined ? { workspace: patch.workspace === null ? undefined : patch.workspace } : {}),
         ...(patch.tellMe !== undefined ? { tellMe: patch.tellMe } : {}),
         ...(patch.keys !== undefined ? { keys: patch.keys?.length ? patch.keys : undefined } : {}),
@@ -3963,7 +4160,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const id = asString(p.id, 'id', 256)
       const port = p.port === undefined ? undefined : asBoundedInt(p.port, 'port', { min: 1024, max: 65535 })
-      return withWebhookRefusals(async () => ({ ...(await ctx.mms.enableScheduledWebhook(id, { port })), jobs: ctx.mms.scheduled.listJobs() }))
+      return withWebhookRefusals(async () => {
+        const grant = await ctx.mms.enableScheduledWebhook(id, { port })
+        // A draft that waited for its request URL can be turned on now.
+        const job = grant.job.draft ? recheckedDraft(ctx, id) ?? grant.job : grant.job
+        return { ...grant, job, jobs: ctx.mms.scheduled.listJobs() }
+      })
     }
     case 'scheduled.webhook.rotate': {
       const p = isObject(params) ? params : {}
@@ -3973,7 +4175,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'scheduled.webhook.disable': {
       const p = isObject(params) ? params : {}
       const id = asString(p.id, 'id', 256)
-      return withWebhookRefusals(async () => ({ job: ctx.mms.scheduled.disableWebhook(id), jobs: ctx.mms.scheduled.listJobs() }))
+      return withWebhookRefusals(async () => {
+        const off = ctx.mms.scheduled.disableWebhook(id)
+        const job = off.draft ? recheckedDraft(ctx, id) ?? off : off
+        return { job, jobs: ctx.mms.scheduled.listJobs() }
+      })
     }
     case 'scheduled.webhook.deliveries': {
       const p = isObject(params) ? params : {}
@@ -4138,6 +4344,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // Fan-out so all clients observe the same daemon-owned settings immediately.
       ctx.emitEvent?.('settings.changed', { settings })
       return { settings }
+    }
+    case 'settings.titleOptions': {
+      // Settings → Agents → Thread titles, from cached state only: no provider check, no bot model read is waited for.
+      const harness = ctx.mms.harness
+      const titleOptions: TitleOptions = {
+        llmProviders: harness?.listedLlmProviders({ kind: 'device' }) ?? [],
+        ...(harness?.titleListing ? { titleListing: harness.titleListing(ctx.mms.settings.get().title) } : {})
+      }
+      return { titleOptions }
     }
     case 'settings.getOptions': {
       await ctx.mms.providerAuth.init()
@@ -4330,8 +4545,41 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // Present while the profile's stored instance map cannot be read (nothing is overwritten).
       return { scope, snapshots, ...(instancesError ? { instancesError } : {}) }
     }
+    // Answered by the computer a window's page shows (`ProviderEventRelay` there): this computer's own page has events.
+    case 'providers.events':
+      throw new DomainRpcError('invalid_params', 'providers.events names another computer.')
     case 'providers.catalog.addOptions':
       return { options: harnessGateway(ctx).catalog.addOptions() }
+    // Local model servers on this computer (Add provider → Local models). Detection runs only on this call.
+    case 'providers.local.detect':
+      await ctx.mms.providerAuth.init()
+      return { rows: await ctx.mms.providerAuth.local.detect() }
+    case 'providers.local.connect': {
+      const p = isObject(params) ? params : {}
+      await ctx.mms.providerAuth.init()
+      const apiKey = asOptionalString(p.apiKey, 8192)?.trim()
+      const result = await ctx.mms.providerAuth.local.connect({
+        address: asString(p.address, 'address', 2048),
+        ...(apiKey ? { apiKey } : {}),
+        ...(p.allowCleartext === true ? { allowCleartext: true } : {})
+      })
+      if (result.ok) ctx.mms.providerAuth.localChanged()
+      return result
+    }
+    case 'providers.local.setModel': {
+      const p = isObject(params) ? params : {}
+      const window = p.window === null ? null : typeof p.window === 'number' && Number.isSafeInteger(p.window) && p.window > 0 ? p.window : undefined
+      if (window === undefined) throw new DomainRpcError('invalid_params', 'window must be a positive integer or null')
+      const ok = ctx.mms.providerAuth.local.setWindow(asString(p.providerId, 'providerId', 128), asString(p.modelId, 'modelId', 512), window)
+      if (ok) ctx.mms.providerAuth.localChanged()
+      return { ok }
+    }
+    case 'providers.local.checkTools': {
+      const p = isObject(params) ? params : {}
+      const result = await ctx.mms.providerAuth.local.checkTools(asString(p.providerId, 'providerId', 128), asString(p.modelId, 'modelId', 512))
+      if (result.ok) ctx.mms.providerAuth.localChanged()
+      return result
+    }
     case 'providers.instances.add': {
       // A fixed-id entry that exists already comes back unchanged (`existed`), so adding is idempotent.
       const { snapshot, existed } = await harnessGateway(ctx).instances.addInstance(asAddInstanceInput(params))
@@ -4355,9 +4603,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'providers.instances.setEnabled': {
       const p = isObject(params) ? params : {}
       const instanceId = asInstanceId(p.instanceId)
-      const scope = asProviderScope(p.scope)
-      const enabled = asEnabledForScope(p.enabled, scope)
-      return { snapshot: await harnessGateway(ctx).instances.setEnabled(instanceId, scope, enabled) }
+      // On or off for the whole computer; per-project switches are gone (an older window's device scope is accepted).
+      if (p.scope !== undefined && asProviderScope(p.scope).kind !== 'device')
+        throw new DomainRpcError('invalid_params', 'A provider is turned on or off for the whole computer, not for one project.')
+      return { snapshot: await harnessGateway(ctx).instances.setEnabled(instanceId, asBoolean(p.enabled, 'enabled')) }
     }
     // Install, update and sign-in return an operation id at once; progress, prompts and the
     // outcome arrive as `providers.operation` events, so no request waits on them.
@@ -4429,6 +4678,21 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           ...(p.confirmShared === true ? { confirmShared: true } : {})
         })
       }
+    }
+    // A Codex entry's model provider (docs/plans/codex-own-provider.md): read from and agreed to on
+    // its own computer only, like the settings file it comes from. The key is only ever masked.
+    case 'providers.instances.modelRoute': {
+      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', "A provider's model provider is read on its own computer")
+      const p = isObject(params) ? params : {}
+      return { route: harnessGateway(ctx).instances.modelRoute(asInstanceId(p.instanceId)) ?? null }
+    }
+    case 'providers.instances.setModelRoute': {
+      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', "A provider's model provider is chosen on its own computer")
+      const p = isObject(params) ? params : {}
+      const raw = p.route
+      if (raw !== null && !isObject(raw)) throw new DomainRpcError('invalid_params', 'route must be an object or null')
+      const route = raw === null ? null : { table: asString(raw.table, 'route.table', 256), baseUrl: asString(raw.baseUrl, 'route.baseUrl', 2048) }
+      return { route: await harnessGateway(ctx).instances.setModelRoute({ instanceId: asInstanceId(p.instanceId), route }) }
     }
     case 'providers.instances.refreshModels': {
       const p = isObject(params) ? params : {}
@@ -4644,11 +4908,14 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'review.turnFile': {
       // A file the thread's agent wrote, wherever it is on this computer: the changed-files summary under a turn opens
-      // it as a diff against its own repository, or as a file. Read-only, from a window of this computer, and only
-      // for a path the thread's own Edit and Write calls name.
+      // it as a diff against its own repository, or as a file. Read-only, and only for a path the thread's own Edit and
+      // Write calls name. A window of this computer asks for any such file; another of the user's computers (a routed
+      // call, as a person there) never for one on a network share, in a folder of sign-ins and keys, or in Mousse's data
+      // folders outside the thread's own folder (`routedTurnFileRefusal`). The CLI and agents' shells are refused.
       const p = isObject(params) ? params : {}
-      if (!isLocalWindow(ctx) || ctx.connection?.bridgeCaller)
-        throw new DomainRpcError('forbidden', 'Only a Mousse window on this computer opens the files a thread wrote')
+      const routed = ctx.connection?.clientType === 'bridge' && ctx.connection.bridgeCaller !== undefined
+      if (!routed && (!isLocalWindow(ctx) || ctx.connection?.bridgeCaller))
+        throw new DomainRpcError('forbidden', 'Only a Mousse window opens the files a thread wrote')
       const lookup = threadLookupContext(ctx, p)
       const requested = asString(p.path, 'path', 4096)
       if (requested.includes('\0')) throw new DomainRpcError('invalid_params', 'That is not a file path.')
@@ -4663,6 +4930,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const written = writtenFilePaths(ctx.mms.orchestrator.getMessagesForPersistence(lookup.threadId))
       if (!threadWroteFile(written, path, folder))
         throw new DomainRpcError('forbidden', 'Only a file this thread’s agent wrote opens here')
+      if (routed) {
+        const refusal = await routedTurnFileRefusal(path, { folder, dataFolders: [ctx.mms.getHomeDir(), ctx.mms.getProfileHomeDir()] })
+        if (refusal) throw new DomainRpcError('forbidden', refusal)
+      }
       return await locateTurnFile(path)
     }
     case 'actions.undoLatest': {
@@ -5081,6 +5352,36 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       } finally {
         if (lease) releaseExecutionLeaseHandle(lease)
       }
+    }
+    case 'files.save': {
+      // The Files panel's save from another computer, the counterpart of `files.writeDirect` for a window here: the
+      // file as typed, with no action recorded (the turn's Undo stays as it is) and no execution lease, so a running
+      // turn or an open terminal never holds it up. It saves into the folder the routed `files.read` reads the thread's
+      // files from, held there by the routed guard. Every other caller keeps `files.write`.
+      if (!ctx.connection?.bridgeCaller) throw new DomainRpcError('forbidden', 'Only another of your computers saves a file with files.save')
+      const p = isObject(params) ? params : {}
+      asString(p.threadId, 'threadId', 256)
+      // An empty file is a valid save, so this is not `asString`. A large file arrives staged, at most what staging holds.
+      if (typeof p.content !== 'string') throw new DomainRpcError('invalid_params', 'content must be a string')
+      if (p.content.length > ROUTED_STAGE_ITEM_BYTES) throw new DomainRpcError('file_too_large', 'This file is too large to save from another computer. Nothing was written.')
+      const content = p.content
+      return await fileCall(ctx, async () => {
+        const root = await filesRootContext(ctx, p)
+        const guard = guardFor(ctx)
+        const wanted = asString(p.path, 'path', 4096)
+        // What the repository says about hooks and configuration is looked up first, without blocking the daemon.
+        await guard.prepare?.(root, wanted, 'write').catch(() => undefined)
+        let guarded: GuardedPath
+        try {
+          guarded = guard.resolve(root, wanted, 'write')
+        } catch (error) {
+          throw refusedPath(error)
+        }
+        const lines = await ctx.mms.fileService.writeFile(root, guarded.relative, content, guard, guarded)
+        ctx.mms.lineEditStats.record('manual', lines)
+        getWorkspaceIndexRegistry().invalidate(root)
+        return { path: guarded.relative }
+      })
     }
     case 'files.stat': {
       const p = isObject(params) ? params : {}

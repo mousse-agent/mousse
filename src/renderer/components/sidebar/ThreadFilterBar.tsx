@@ -26,10 +26,10 @@ export interface ComputerOption extends FilterOption {
   local?: boolean
 }
 
-/** Three lines, shorter each: the filter button's glyph. */
-function FilterLines() {
+/** Three lines, shorter each: the filter button's glyph (the Bots list's filter uses it too). */
+export function FilterLines({ size = 16 }: { size?: number }) {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
       <path d="M4 7h16M7 12h10M10 17h4" />
     </svg>
   )
@@ -63,8 +63,8 @@ const EMPTY_COMPUTERS: readonly ComputerOption[] = []
  * - Typing narrows the list by title, project, bot and computer, and suggests matching projects, bots and computers
  *   above it; picking one (click, or Enter on the highlighted one) makes it a filter.
  * - The button opens a short menu: Show, "Project ›", "Bot ›" and (when other computers exist) "Computer ›" (each a
- *   small searchable list beside it), and Archived. In the Projects tab the menu lists the projects instead, ticked;
- *   unticking one leaves it out of the tree.
+ *   small searchable list beside it), and Archived. In the Projects tab the menu ticks the projects instead (up to
+ *   five in place, more in a "Projects ›" list of checkboxes); unticking one leaves it out of the tree.
  *
  * The swap button after it switches the Threads tab between the Projects tree and the list of cards (`onSwapView`).
  */
@@ -86,12 +86,11 @@ export function ThreadFilterBar({ view, projects, bots, computers = EMPTY_COMPUT
   useEffect(() => setActive(0), [filter.query])
   const projectOption = projects.find((option) => option.id === filter.projectId)
   const botOption = bots.find((option) => option.id === filter.botId)
-  const computerOption = computers.find((option) => option.id === filter.computerId)
 
   const pick = (suggestion: FilterSuggestion) => {
     if (suggestion.kind === 'project') filter.setProject(suggestion.id)
     else if (suggestion.kind === 'bot') filter.setBot(suggestion.id)
-    else filter.setComputer(suggestion.id)
+    else filter.addComputer(suggestion.id)
     filter.setQuery('')
     fieldRef.current?.focus()
   }
@@ -121,10 +120,16 @@ export function ThreadFilterBar({ view, projects, bots, computers = EMPTY_COMPUT
       key: 'project', icon: projectOption ? <ProjectMark option={projectOption} size={13} /> : <Folder size={13} aria-hidden="true" />,
       label: projectOption?.name ?? 'Project', title: 'Project', clear: () => filter.setProject(null)
     }] : []),
-    ...(filter.computerId !== null ? [{
-      key: 'computer', icon: computerOption ? <ComputerMark option={computerOption} size={13} /> : <Server size={13} aria-hidden="true" />,
-      label: computerOption?.name ?? 'Computer', title: 'Computer', clear: () => filter.setComputer(null)
-    }] : []),
+    ...filter.computerIds.map((id) => {
+      const option = computers.find((entry) => entry.id === id)
+      return {
+        key: `computer:${id}`,
+        icon: option ? <ComputerMark option={option} size={13} /> : <Server size={13} aria-hidden="true" />,
+        label: option?.name ?? 'Computer',
+        title: 'Computer',
+        clear: () => filter.removeComputer(id)
+      }
+    }),
     ...(filter.show !== 'mine' && filter.botId === null ? [{
       key: 'show', icon: <Bot size={13} aria-hidden="true" />, label: filter.show === 'all' ? 'All threads' : SHOW_LABELS[filter.show], title: 'Show', clear: () => filter.setShow('mine')
     }] : []),
@@ -133,7 +138,7 @@ export function ThreadFilterBar({ view, projects, bots, computers = EMPTY_COMPUT
       key: 'hidden', icon: <EyeOff size={13} aria-hidden="true" />, label: `${hiddenCount} hidden`, title: 'Hidden projects', clear: filter.clearHiddenProjects
     }] : [])
   ]
-  const menuSet = filter.show !== 'mine' || filter.archived || filter.projectId !== null || filter.botId !== null || filter.computerId !== null || hiddenCount > 0
+  const menuSet = filter.show !== 'mine' || filter.archived || filter.projectId !== null || filter.botId !== null || filter.computerIds.length > 0 || hiddenCount > 0
 
   return (
     <div className="thread-filter">
@@ -231,7 +236,6 @@ export function ThreadFilterBar({ view, projects, bots, computers = EMPTY_COMPUT
           computers={computers}
           projectOption={projectOption}
           botOption={botOption}
-          computerOption={computerOption}
           onClose={(refocus) => {
             setMenuOpen(false)
             if (refocus) buttonRef.current?.focus()
@@ -242,9 +246,12 @@ export function ThreadFilterBar({ view, projects, bots, computers = EMPTY_COMPUT
   )
 }
 
-type SubKind = 'project' | 'bot' | 'computer'
+type SubKind = 'project' | 'shown' | 'bot' | 'computer'
 
-function FilterMenu({ view, anchorRef, projects, bots, computers, projectOption, botOption, computerOption, onClose }: {
+/** The Projects tab's menu ticks this many projects in place; with more, they move into "Projects ›". */
+const INLINE_PROJECTS = 5
+
+function FilterMenu({ view, anchorRef, projects, bots, computers, projectOption, botOption, onClose }: {
   view: 'projects' | 'threads'
   anchorRef: React.RefObject<HTMLButtonElement | null>
   projects: readonly ProjectOption[]
@@ -252,7 +259,6 @@ function FilterMenu({ view, anchorRef, projects, bots, computers, projectOption,
   computers: readonly ComputerOption[]
   projectOption?: ProjectOption
   botOption?: BotOption
-  computerOption?: ComputerOption
   onClose(refocus: boolean): void
 }) {
   const filter = useThreadFilterStore()
@@ -277,6 +283,7 @@ function FilterMenu({ view, anchorRef, projects, bots, computers, projectOption,
   }, [anchorRef, onClose])
 
   const hidden = new Set(filter.hiddenProjects)
+  const hiddenCount = projects.filter((option) => hidden.has(option.id)).length
   const closeSub = () => {
     setSub(null)
     menuRef.current?.querySelector<HTMLElement>('[aria-expanded="true"][data-sub]')?.focus()
@@ -285,7 +292,9 @@ function FilterMenu({ view, anchorRef, projects, bots, computers, projectOption,
     anyLabel: string
     searchLabel: string
     options: readonly FilterOption[]
-    selected: string | null
+    selected: readonly string[]
+    multiple?: boolean
+    anyChecked?: boolean
     mark(option: FilterOption): ReactNode
     pick(id: string | null): void
   }> = {
@@ -293,15 +302,28 @@ function FilterMenu({ view, anchorRef, projects, bots, computers, projectOption,
       anyLabel: 'All projects',
       searchLabel: 'Search projects',
       options: projects,
-      selected: filter.projectId,
+      selected: filter.projectId !== null ? [filter.projectId] : [],
       mark: (option) => <ProjectMark option={option as ProjectOption} />,
       pick: (id) => filter.setProject(id)
+    },
+    shown: {
+      anyLabel: 'All projects',
+      searchLabel: 'Search projects',
+      options: projects,
+      selected: projects.filter((option) => !hidden.has(option.id)).map((option) => option.id),
+      multiple: true,
+      anyChecked: hiddenCount === 0,
+      mark: (option) => <ProjectMark option={option as ProjectOption} />,
+      pick: (id) => {
+        if (id === null) filter.clearHiddenProjects()
+        else filter.setProjectHidden(id, !hidden.has(id))
+      }
     },
     bot: {
       anyLabel: 'Any bot',
       searchLabel: 'Search bots',
       options: bots,
-      selected: filter.botId,
+      selected: filter.botId !== null ? [filter.botId] : [],
       mark: (option) => <BotMark option={option as BotOption} />,
       pick: (id) => filter.setBot(id)
     },
@@ -309,11 +331,20 @@ function FilterMenu({ view, anchorRef, projects, bots, computers, projectOption,
       anyLabel: 'All computers',
       searchLabel: 'Search computers',
       options: computers,
-      selected: filter.computerId,
+      selected: filter.computerIds,
+      multiple: true,
       mark: (option) => <ComputerMark option={option as ComputerOption} />,
-      pick: (id) => filter.setComputer(id)
+      pick: (id) => {
+        if (id === null) filter.clearComputers()
+        else filter.toggleComputer(id)
+      }
     }
   }
+  const computerValue = filter.computerIds.length === 0
+    ? 'All'
+    : filter.computerIds.length === 1
+      ? (computers.find((option) => option.id === filter.computerIds[0])?.name ?? 'Computer')
+      : `${filter.computerIds.length} selected`
   const subTrigger = (kind: SubKind, label: string, value: string) => {
     const config = subConfig[kind]
     return (
@@ -345,10 +376,12 @@ function FilterMenu({ view, anchorRef, projects, bots, computers, projectOption,
             searchLabel={config.searchLabel}
             options={config.options}
             selected={config.selected}
+            multiple={config.multiple}
+            anyChecked={config.anyChecked}
             mark={config.mark}
             onPick={(id) => {
               config.pick(id)
-              onClose(true)
+              if (!config.multiple) onClose(true)
             }}
             onBack={closeSub}
           />
@@ -392,7 +425,7 @@ function FilterMenu({ view, anchorRef, projects, bots, computers, projectOption,
           </button>
         ))}
         <div className="threads-context-menu-separator thread-filter-menu-separator" role="separator" />
-        {view === 'projects' ? (
+        {view === 'projects' && projects.length > INLINE_PROJECTS ? subTrigger('shown', 'Projects', hiddenCount === 0 ? 'All' : `${projects.length - hiddenCount} of ${projects.length}`) : view === 'projects' ? (
           <>
             <div className="thread-filter-menu-label" role="presentation">Projects</div>
             <div className="thread-filter-menu-projects">
@@ -411,10 +444,12 @@ function FilterMenu({ view, anchorRef, projects, bots, computers, projectOption,
                 </button>
               ))}
             </div>
+            {/* Ends the "Projects" group, so Bot and Computer below do not read as part of it. */}
+            <div className="threads-context-menu-separator thread-filter-menu-separator" role="separator" />
           </>
         ) : subTrigger('project', 'Project', projectOption?.name ?? 'All')}
         {subTrigger('bot', 'Bot', botOption?.name ?? 'Any')}
-        {computers.length > 0 && subTrigger('computer', 'Computer', computerOption?.name ?? 'All')}
+        {computers.length > 0 && subTrigger('computer', 'Computer', computerValue)}
         <div className="threads-context-menu-separator thread-filter-menu-separator" role="separator" />
         <button
           type="button"
@@ -435,12 +470,15 @@ function FilterMenu({ view, anchorRef, projects, bots, computers, projectOption,
  * "Project ›", "Bot ›" and "Computer ›": a search line, then "Recent" (the few used last) and the rest by name; it
  * scrolls. Arrows move from the search line into the list and back; Escape or the left arrow go back to the menu.
  */
-function FilterSubList({ label, anyLabel, searchLabel, options, selected, mark, onPick, onBack }: {
+function FilterSubList({ label, anyLabel, searchLabel, options, selected, multiple = false, anyChecked, mark, onPick, onBack }: {
   label: string
   anyLabel: string
   searchLabel: string
   options: readonly FilterOption[]
-  selected: string | null
+  selected: readonly string[]
+  multiple?: boolean
+  /** Whether the first row ("All …") is ticked; by default, when nothing is selected. */
+  anyChecked?: boolean
   mark(option: FilterOption): ReactNode
   onPick(id: string | null): void
   onBack(): void
@@ -450,6 +488,9 @@ function FilterSubList({ label, anyLabel, searchLabel, options, selected, mark, 
   const listRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const { recent, rest } = useMemo(() => orderOptions(options, search), [options, search])
+  const selectedSet = useMemo(() => new Set(selected), [selected])
+  const itemRole = multiple ? 'menuitemcheckbox' : 'menuitemradio'
+  const anyTicked = anyChecked ?? selectedSet.size === 0
 
   useLayoutEffect(() => {
     const list = listRef.current
@@ -457,20 +498,23 @@ function FilterSubList({ label, anyLabel, searchLabel, options, selected, mark, 
     inputRef.current?.focus()
   }, [])
 
-  const item = (option: FilterOption) => (
-    <button
-      key={option.id}
-      type="button"
-      role="menuitemradio"
-      aria-checked={selected === option.id}
-      className="threads-context-menu-item thread-filter-menu-item"
-      onClick={() => onPick(option.id)}
-    >
-      <span className="thread-filter-check" aria-hidden="true">{selected === option.id && <Check size={14} strokeWidth={2.2} />}</span>
-      {mark(option)}
-      <span className="thread-filter-option-name">{option.name}</span>
-    </button>
-  )
+  const item = (option: FilterOption) => {
+    const checked = selectedSet.has(option.id)
+    return (
+      <button
+        key={option.id}
+        type="button"
+        role={itemRole}
+        aria-checked={checked}
+        className="threads-context-menu-item thread-filter-menu-item"
+        onClick={() => onPick(option.id)}
+      >
+        <span className="thread-filter-check" aria-hidden="true">{checked && <Check size={14} strokeWidth={2.2} />}</span>
+        {mark(option)}
+        <span className="thread-filter-option-name">{option.name}</span>
+      </button>
+    )
+  }
 
   return (
     <div
@@ -526,12 +570,12 @@ function FilterSubList({ label, anyLabel, searchLabel, options, selected, mark, 
       <div className="thread-filter-sublist-items">
         <button
           type="button"
-          role="menuitemradio"
-          aria-checked={selected === null}
+          role={itemRole}
+          aria-checked={anyTicked}
           className="threads-context-menu-item thread-filter-menu-item"
           onClick={() => onPick(null)}
         >
-          <span className="thread-filter-check" aria-hidden="true">{selected === null && <Check size={14} strokeWidth={2.2} />}</span>
+          <span className="thread-filter-check" aria-hidden="true">{anyTicked && <Check size={14} strokeWidth={2.2} />}</span>
           <span>{anyLabel}</span>
         </button>
         {recent.length > 0 && <div className="thread-filter-menu-label" role="presentation">Recent</div>}

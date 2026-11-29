@@ -2,11 +2,13 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -65,7 +67,7 @@ function runtimeContext(): Record<string, unknown> {
     runtime: `${process.version}/${process.platform}/${process.arch}/esbuild-${esbuildVersion}`,
     config: CONFIG_FILES.map((path) => [
       path,
-      existsSync(join(projectRoot, path)) ? fileDigest(join(projectRoot, path)) : null
+      existsSync(resolve(projectRoot, path)) ? fileDigest(resolve(projectRoot, path)) : null
     ])
   }
 }
@@ -81,20 +83,44 @@ function sourceTreeDigest(): string {
   return hash.digest('hex')
 }
 
-let cacheRootPath: string | undefined
-function cacheRoot(): string {
-  if (cacheRootPath) return cacheRootPath
-  const root = join(realpathSync(tmpdir()), 'mousse-test-builds')
-  mkdirSync(root, { recursive: true })
-  // Bundles keep runtime dependencies external, so they resolve from the real installation.
-  const modules = join(root, 'node_modules')
-  if (!existsSync(modules)) {
+/**
+ * Points the link `modules` at `target`. A link left pointing elsewhere, or at an installation since removed (a
+ * dangling link, which `existsSync` reports as missing), is replaced: bundles beside it would not find their imports.
+ */
+function linkModules(modules: string, target: string): void {
+  let current: string | undefined
+  try {
+    current = realpathSync(modules)
+  } catch {
+    current = undefined
+  }
+  if (current === target) return
+  const type = process.platform === 'win32' ? 'junction' : 'dir'
+  if (process.platform === 'win32') {
+    // A junction cannot be renamed over another: remove the stale one (`rmdirSync` never follows it), then link.
+    if (lstatSync(modules, { throwIfNoEntry: false })) rmdirSync(modules)
     try {
-      symlinkSync(realpathSync(join(projectRoot, 'node_modules')), modules, process.platform === 'win32' ? 'junction' : 'dir')
+      symlinkSync(target, modules, type)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
     }
+    return
   }
+  // Another worker may be linking at once: each makes its own link and renames it into place.
+  const fresh = `${modules}.${process.pid}`
+  rmSync(fresh, { force: true })
+  symlinkSync(target, fresh, type)
+  renameSync(fresh, modules)
+}
+
+let cacheRootPath: string | undefined
+function cacheRoot(): string {
+  if (cacheRootPath) return cacheRootPath
+  // One folder per checkout: its bundles resolve that checkout's own installation, never another's.
+  const root = join(realpathSync(tmpdir()), 'mousse-test-builds', sha256(projectRoot).slice(0, 16))
+  mkdirSync(root, { recursive: true })
+  // Bundles keep runtime dependencies external, so they resolve from the real installation.
+  linkModules(join(root, 'node_modules'), realpathSync(join(projectRoot, 'node_modules')))
   const manifest = join(root, 'package.json')
   if (!existsSync(manifest)) writeFileSync(manifest, JSON.stringify({ type: 'module' }) + '\n')
   cacheRootPath = root
@@ -293,7 +319,7 @@ async function productEntry(root: string, productName: string, source: string, r
       const recorded = JSON.parse(readFileSync(inputsPath, 'utf8')) as { inputs: Record<string, string> }
       if (!existsSync(output)) return undefined
       for (const [path, digest] of Object.entries(recorded.inputs)) {
-        if (fileDigest(join(projectRoot, path)) !== digest) return undefined
+        if (fileDigest(resolve(projectRoot, path)) !== digest) return undefined
       }
       return output
     } catch {
@@ -317,12 +343,13 @@ async function productEntry(root: string, productName: string, source: string, r
       logLevel: 'silent',
       metafile: true
     })
+    // An input on another drive (node_modules linked from one) is recorded by its absolute path, so it is resolved, not joined.
     const inputs: Record<string, string> = {}
     for (const input of Object.keys(result.metafile.inputs)) {
       const path = resolve(projectRoot, input)
       if (existsSync(path)) inputs[relative(projectRoot, path)] = fileDigest(path)
     }
-    const consistent = Object.keys(inputs).every((path) => statSync(join(projectRoot, path)).mtimeMs < started)
+    const consistent = Object.keys(inputs).every((path) => statSync(resolve(projectRoot, path)).mtimeMs < started)
     renameSync(temporary, output)
     if (consistent) writeFileSync(inputsPath, JSON.stringify({ inputs }))
     else rmSync(inputsPath, { force: true })
@@ -350,7 +377,7 @@ export async function sharedBuild(options: BuildOptions & { entryPoints: [string
       const output = join(directory, recorded.output)
       if (!existsSync(output)) return undefined
       for (const [path, digest] of Object.entries(recorded.inputs)) {
-        if (fileDigest(join(projectRoot, path)) !== digest) return undefined
+        if (fileDigest(resolve(projectRoot, path)) !== digest) return undefined
       }
       return output
     } catch {
@@ -374,7 +401,7 @@ export async function sharedBuild(options: BuildOptions & { entryPoints: [string
       inputs[relative(projectRoot, path)] = fileDigest(path)
     }
     // An input edited during compilation would certify a bundle nobody can reproduce.
-    const consistent = Object.keys(inputs).every((path) => statSync(join(projectRoot, path)).mtimeMs < started)
+    const consistent = Object.keys(inputs).every((path) => statSync(resolve(projectRoot, path)).mtimeMs < started)
     mkdirSync(dirname(output), { recursive: true })
     renameSync(temporary, output)
     for (const extra of readdirSync(directory)) {

@@ -3,6 +3,7 @@ import { normalizeProfilerSettings, type ProfilerSettings } from './diagnostics/
 import { normalizeDriverPath } from './computerUse'
 import type { MousseIntegrationsSettings, SkillModelSettings } from './integrations'
 import { isExpiryPreset, type ExpiryPreset } from './threadExpiry'
+import type { LocalModelFacts } from './localServers'
 import { normalizeGoalTurnLimit } from './threadGoal'
 import { MOUSSE_BUILTIN_TOOL_IDS } from './integrations'
 import type { ChatMode } from './types'
@@ -337,6 +338,12 @@ export interface AgentAccessSettings {
    */
   computers: string[]
   /**
+   * "Threads started from other devices": a thread another of the user's devices started here (or a subagent
+   * under one) may reach the computers above beyond the device that started it. Off, the default: such a thread reaches
+   * only the device that started it, so work never chains on to a third computer unless the person here allows it.
+   */
+  fromOtherDevices: boolean
+  /**
    * Computer use (Settings → Computer use): threads' agents may see and operate apps on this computer through Cua
    * Driver. On unless turned off; a bot still needs "use the computer" (`src/shared/computerUse.ts`).
    */
@@ -373,6 +380,7 @@ export function normalizeAgentAccessSettings(raw?: Partial<AgentAccessSettings> 
     answerApprovals: raw?.answerApprovals === true,
     remoteSubagents: raw?.remoteSubagents === true,
     computers,
+    fromOtherDevices: raw?.fromOtherDevices === true,
     computerUse: raw?.computerUse !== false,
     ...((driver) => (driver ? { computerDriver: driver } : {}))(normalizeDriverPath(raw?.computerDriver))
   }
@@ -463,6 +471,8 @@ export interface ExperimentalSettings {
   sidebarAnimations: boolean
   newChatAnimations: boolean
   shimmerAnimations: boolean
+  /** Hide the composer's permissions button while a thread runs (Settings → Labs). On by default. */
+  hidePermissionsWhileRunning: boolean
   /** The profiler (Settings → Labs). */
   profiler: ProfilerSettings
 }
@@ -476,6 +486,7 @@ export function normalizeExperimentalSettings(raw?: Partial<ExperimentalSettings
     sidebarAnimations: raw?.sidebarAnimations !== false,
     newChatAnimations: raw?.newChatAnimations !== false,
     shimmerAnimations: raw?.shimmerAnimations !== false,
+    hidePermissionsWhileRunning: raw?.hidePermissionsWhileRunning !== false,
     profiler: normalizeProfilerSettings(raw?.profiler)
   }
 }
@@ -654,6 +665,8 @@ export interface LlmModelOption {
   speeds?: Array<'fast' | 'slow'>
   /** `false`: this model cannot run a single request (chat titles) even though its provider can. */
   oneShot?: false
+  /** Whether and how it can name threads (`HarnessGateway.titleListing`); set on device listings. */
+  title?: TitleModelListing
   /**
    * The model an alias runs, when it differs from `id` (Claude Code's `haiku` → `claude-haiku-5-5`): what Mousse's
    * model catalog knows it by, for Automatic naming's ranking.
@@ -668,6 +681,8 @@ export interface LlmModelOption {
    * it and a check showed it runs. The picker folds it behind "Show more".
    */
   older?: true
+  /** A model of a local server (Add provider → Local models): its window, tools, images and whether it runs elsewhere. */
+  local?: LocalModelFacts
 }
 
 export interface LlmProviderOption {
@@ -676,19 +691,50 @@ export interface LlmProviderOption {
   instanceId?: string
   label: string
   models: LlmModelOption[]
-  /**
-   * The instance runs a single request with no tools (chat titles, pull request drafts, commit
-   * messages). Set by the gateway on every listing; runtimes that only run turns are `false`.
-   */
-  oneShot?: boolean
 }
 
-/** The title model choices: instances that run one-shots, without the models that cannot. */
-export function oneShotProviderOptions(providers: readonly LlmProviderOption[]): LlmProviderOption[] {
-  return providers
-    .filter((provider) => provider.oneShot === true)
-    .map((provider) => ({ ...provider, models: provider.models.filter((model) => model.oneShot !== false) }))
-    .filter((provider) => provider.models.length > 0)
+/**
+ * One model in thread titles' listing (`HarnessGateway.titleListing`): admitted (`held` or `best_effort`) or
+ * `unavailable` with its reason.
+ */
+export interface TitleModelListing {
+  state: 'held' | 'best_effort' | 'unavailable'
+  /** Why it cannot name threads now (`unavailable`). */
+  reason?: string
+  /** The route it runs on, when admitted (`pi:direct`, `acp:generic`). */
+  route?: string
+  /** What a best-effort route does not hold, in words for its tooltip. */
+  facts?: string[]
+  /** The model it sends in place of this one, when the route resolves one (Grok's "Agent default" on an API key). */
+  runsAs?: string
+}
+
+export interface TitleListingEntry {
+  instanceId: string
+  driver: string
+  label: string
+  models: Array<{ id: string; label: string } & TitleModelListing>
+  /** Why none of its models can name threads, when it lists none (turned off, signed out, no route). */
+  reason?: string
+}
+
+/** The saved title choice, shown as a row of its own with its exact reason, even when nothing live matches it. */
+export interface TitleListingSaved extends TitleModelListing {
+  instanceId: string
+  model: string
+  label: string
+}
+
+/** Thread titles' listing: every entry, from cached state only. */
+export interface TitleListing {
+  entries: TitleListingEntry[]
+  saved?: TitleListingSaved
+}
+
+/** What Settings → Agents → Thread titles reads (`settings.titleOptions`): the cached listings, never a check. */
+export interface TitleOptions {
+  llmProviders: LlmProviderOption[]
+  titleListing?: TitleListing
 }
 
 export interface AgentTypeOption {
@@ -968,7 +1014,7 @@ export function getDefaultSettings(): MousseSettings {
       replyPacing: true,
       interfaceFont: { ...DEFAULT_FONT_CHOICE },
       codeFont: { ...DEFAULT_FONT_CHOICE },
-      threadProjectColors: 'fill',
+      threadProjectColors: 'off',
       replyPreviews: false,
       threadPathInTitleBar: true,
       animationSpeed: 'normal',

@@ -200,4 +200,23 @@ describe('managed Cloudflare tunnel', () => {
     await vi.waitFor(() => expect(fixture.processes).toHaveLength(1))
     expect(fixture.create.mock.lastCall?.[0]).not.toBe(label)
   })
+
+  it('retries verification instead of permanently failing when advertise throws transiently during reconnect', async () => {
+    const first = origin(47101)
+    first.test.mockResolvedValue(true)
+    await connection.useOrigin(first)
+    connection.start()
+    await vi.waitFor(() => expect(fixture.processes).toHaveLength(1))
+    fixture.processes[0].ready()
+    await vi.waitFor(() => expect(connection.status()?.state).toBe('connected'))
+
+    // Simulate an edge outage followed by a transient advertise failure on recovery.
+    fixture.processes[0].lost()
+    await vi.waitFor(() => expect(connection.status()?.state).toBe('reconnecting'))
+    first.advertise.mockRejectedValueOnce(new Error('helper busy'))
+    first.advertise.mockResolvedValue(undefined)
+    fixture.processes[0].ready()
+    await vi.waitFor(() => expect(connection.status()?.state).toBe('connected'), { timeout: 5_000 })
+    expect(fixture.processes[0].stop).not.toHaveBeenCalled()
+  })
 })

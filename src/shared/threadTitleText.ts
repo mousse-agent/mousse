@@ -1,6 +1,7 @@
 import { agentMessageWords } from './agentMessageWords'
 import { extractChatReferences } from './chatReferences'
 import { replaceAttachedFilesMarkers } from './attachedFilesMarker'
+import { findSentChips } from './inlineAttachments'
 import type { ChatMessage } from './types'
 
 /**
@@ -8,13 +9,23 @@ import type { ChatMessage } from './types'
  *
  * A title says what the person asked for in a short phrase ("Support pasting videos into composer"), not a
  * bare topic ("Video paste"). The sidebar shows about 22 characters at its default width (260px); the rest
- * ends in an ellipsis, with the full name in a tooltip, so a title may run past that, up to
- * {@link TITLE_MAX_CHARS}, cut at a word. The model sees a small cleaned summary of the thread, never code,
+ * ends in an ellipsis, with the full name in a tooltip. The model is asked for at most {@link TITLE_MAX_CHARS}
+ * and its answer is kept whole up to {@link MODEL_TITLE_MAX_CHARS}; a title taken from the person's message is
+ * cut at a word at {@link TITLE_MAX_CHARS}. The model sees a small cleaned summary of the thread, never code,
  * pasted logs, diffs, file trees, browser HTML or tool output: those are dropped here, in plain code.
  */
 
-/** Longest title kept, in characters as a person counts them (grapheme clusters). */
+/**
+ * The length the title model is asked to stay under, and the longest title taken from the person's own message
+ * (`heuristicTitle`), in characters as a person counts them (grapheme clusters).
+ */
 export const TITLE_MAX_CHARS = 40
+/**
+ * Longest title model answer kept. An answer a little over {@link TITLE_MAX_CHARS} stays whole: the sidebar ends a
+ * long name in an ellipsis and shows all of it in a tooltip, while cutting it leaves half a phrase ("Update all
+ * providers once, not per"). This cap only stops an answer that runs on into a sentence.
+ */
+export const MODEL_TITLE_MAX_CHARS = 80
 /** Longest prompt the title model is sent, system and user prompt together. */
 export const TITLE_PROMPT_BUDGET = 2200
 /** The answer the model gives when nothing names a topic. */
@@ -97,9 +108,57 @@ function basename(path: string): string {
   return parts[parts.length - 1] || path
 }
 
+/** A name an app gives a pasted or captured image ("paste-1795680902893.png", "image.png"), which says nothing. */
+const GENERATED_IMAGE = /^(?:paste|pasted|image|clipboard|screenshot|capture)[\s\d._:-]*\.(?:png|jpe?g|gif|webp|bmp)$/i
+
 function addFile(hints: TitleHints, name: string): void {
   const base = basename(name.trim())
+  if (GENERATED_IMAGE.test(base)) {
+    hints.images++
+    return
+  }
   if (base && !hints.files.includes(base) && hints.files.length < 3) hints.files.push(base)
+}
+
+/**
+ * The words a link reads as in a title: a GitHub pull request, issue or commit by its number or short hash
+ * ("PR #1901"), as its chip shows it, and any other address by its host.
+ */
+function linkWords(address: string): string {
+  let url: URL
+  try {
+    url = new URL(address.replace(/[.,;:!?'")\]]+$/, ''))
+  } catch {
+    return ''
+  }
+  if (url.hostname.toLowerCase() === 'github.com') {
+    const [, , kind, id = ''] = url.pathname.split('/').filter(Boolean)
+    if (kind === 'pull' && /^\d+$/.test(id)) return `PR #${id}`
+    if (kind === 'issues' && /^\d+$/.test(id)) return `issue #${id}`
+    if (kind === 'commit' && /^[0-9a-f]{7,40}$/i.test(id)) return `commit ${id.slice(0, 7)}`
+  }
+  return url.host
+}
+
+/**
+ * The inline chips the composer wrote into the text (`[image 1: before.png]`, `[file: a.ts]`) as their names,
+ * or nothing for an image with a generated name. Every name also goes to the hints.
+ */
+function replaceSentChips(text: string, hints: TitleHints): string {
+  let out = ''
+  let last = 0
+  for (const chip of findSentChips(text)) {
+    out += text.slice(last, chip.index)
+    last = chip.index + chip.length
+    if (chip.kind === 'image' && GENERATED_IMAGE.test(basename(chip.name))) continue
+    if (chip.kind === 'file' || chip.kind === 'folder' || chip.kind === 'image') {
+      addFile(hints, chip.name)
+      out += basename(chip.name)
+    } else {
+      out += chip.name
+    }
+  }
+  return out + text.slice(last)
 }
 
 function addOmitted(hints: TitleHints, kind: string): void {
@@ -180,10 +239,10 @@ export function cleanTitleText(content: string, max = REQUEST_BUDGET): CleanedTi
       hints.browserElement = true
       return '\n\n'
     })
-  let text = replaceAttachedFilesMarkers(withoutElements, (entries) => {
+  let text = replaceSentChips(replaceAttachedFilesMarkers(withoutElements, (entries) => {
     for (const entry of entries) addFile(hints, entry.name)
     return '\n\n'
-  })
+  }), hints)
     .replace(/\[(?:Voice message \([^)]+\)(?:, )?)+\]/g, '\n\n')
     // Fenced code, including a fence the message never closes.
     .replace(/(^|\n)[ \t]*(```|~~~)[^\n]*\n[\s\S]*?(\n[ \t]*\2[ \t]*(?=\n|$)|$)/g, () => {
@@ -208,8 +267,9 @@ export function cleanTitleText(content: string, max = REQUEST_BUDGET): CleanedTi
   const prose = kept.join('\n')
     .replace(/`([^`\n]{1,40})`/g, '$1')
     .replace(/`[^`\n]*`/g, ' ')
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\bhttps?:\/\/([^/\s?#]+)[^\s]*/gi, '$1')
+    // A link labelled with a bare number, like the chip of a pull request, reads as what it points at.
+    .replace(/!?\[([^\]]*)\]\(([^)]*)\)/g, (_, label: string, address: string) => /^#\d+$/.test(label.trim()) && linkWords(address).endsWith(label.trim()) ? linkWords(address) : label)
+    .replace(/\bhttps?:\/\/[^\s]+/gi, (address) => linkWords(address))
     // A path becomes its file name: one with a root (C:\, /, ./, ~/) or with at least two separators, so
     // "and/or" or "TCP/IP" stay as written.
     .replace(/(?:(?:[A-Za-z]:\\|\\\\|~\/|\.{1,2}[\\/]|(?<![\w.])\/)(?:[\w.@-]+[\\/])*[\w.@-]+|[\w.@-]+(?:[\\/][\w.@-]+){2,})/g, (path) => basename(path))
@@ -265,15 +325,17 @@ export function heuristicTitle(content: string): string {
 
 /**
  * The title model's answer as a sidebar name: the first line, without a "Title:" label, bullets, quotes,
- * markdown, emoji or ending punctuation, without a generic opener ("Help with"), and fitted to
- * {@link TITLE_MAX_CHARS} at a word. Null when there is nothing usable or the model said {@link UNTITLED}.
+ * markdown, emoji or ending punctuation, and without a generic opener ("Help with"). Kept whole, unless it runs
+ * past {@link MODEL_TITLE_MAX_CHARS}, where it is cut at a word. Null when there is nothing usable or the model
+ * said {@link UNTITLED}.
  */
 export function normalizeTitle(raw: string): string | null {
   let text = raw.split('\n').map((line) => line.trim()).find(Boolean) ?? ''
   text = text
     .replace(/^(?:title|label|name)\s*:\s*/i, '')
     .replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, '')
-    .replace(/[*_`#]+/g, '')
+    // A `#` before a number stays: "Review PR #1901".
+    .replace(/[*_`]+|#+(?!\d)/g, '')
     .replace(/^["'“”‘’«»]+|["'“”‘’«»]+$/g, '')
     .replace(/\p{Extended_Pictographic}️?/gu, '')
     .replace(/\s+/g, ' ')
@@ -283,7 +345,7 @@ export function normalizeTitle(raw: string): string | null {
   if (!text || text.toUpperCase() === UNTITLED) return null
   const withoutOpener = text.replace(GENERIC_OPENERS, '')
   if (withoutOpener && withoutOpener !== text) text = capitalizeFirst(withoutOpener)
-  const fitted = fitTitle(text)
+  const fitted = fitTitle(text, MODEL_TITLE_MAX_CHARS)
   return fitted || null
 }
 
@@ -347,7 +409,7 @@ export const TITLE_PROMPT_MAX = 500
 /**
  * The title model's system prompt: the rules, then the person's own title prompt when they wrote one.
  * Theirs comes last and wins where it differs, so "use emoji" or "always English" takes effect; the
- * length limit still holds because `normalizeTitle` fits every answer to the sidebar.
+ * length limit still holds because `normalizeTitle` cuts an answer that runs on.
  */
 export function titleSystemPrompt(custom?: string): string {
   const own = custom?.trim().slice(0, TITLE_PROMPT_MAX)
@@ -378,7 +440,8 @@ export function buildTitlePrompt(context: TitleContext): string {
     .filter((text) => !isVagueTitleText(text))
     .slice(-2)
   const reply = context.reply ? replyGist(context.reply) : ''
-  const hints = hintLine(request.hints, context.images ?? 0)
+  // Pasted images come inline (counted by the caller) or as attached files with generated names (counted here).
+  const hints = hintLine(request.hints, Math.max(context.images ?? 0, request.hints.images))
   const build = (fields: { later: string[]; reply: string; request: string }): string => [
     'Write the sidebar title for this thread.',
     `Request: ${fields.request || '(no words, only attachments or a paste)'}`,

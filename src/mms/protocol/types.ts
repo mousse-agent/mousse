@@ -309,7 +309,15 @@ export const PROTOCOL_METHODS = [
   'threads.setHidden',
   'threads.archive',
   'threads.settle',
+  'threads.dismissArchiveKept',
   'threads.focus',
+  'bots.focus',
+  'bots.remote.list',
+  'bots.remote.file',
+  'bots.remote.applet',
+  'bots.remote.appletState',
+  'bots.marks.list',
+  'bots.marks.set',
   'threads.markSeen',
   'threads.reorder',
   'threads.search',
@@ -327,6 +335,7 @@ export const PROTOCOL_METHODS = [
   'thread.snapshot',
   'thread.messages',
   'thread.messageImage',
+  'thread.replyImage',
   'thread.changesSince',
   'orchestrator.send',
   'orchestrator.sendAccepted',
@@ -348,6 +357,7 @@ export const PROTOCOL_METHODS = [
   'runs.resumeNow',
   'runs.cancelPause',
   'threads.goal',
+  'threads.chainHold',
   'thread.fork',
   'thread.mergeBack',
   'orchestrator.answerQuestions',
@@ -435,6 +445,7 @@ export const PROTOCOL_METHODS = [
   'settings.get',
   'settings.set',
   'settings.getOptions',
+  'settings.titleOptions',
   'providers.getUsage',
   'providers.getSubscriptionUsage',
   'providers.usageSlots',
@@ -450,6 +461,7 @@ export const PROTOCOL_METHODS = [
   // Harness gateway: instance snapshots and commands. Long operations return an operation id
   // and report through `providers.operation` events.
   'providers.snapshots',
+  'providers.events',
   'providers.instances.add',
   'providers.instances.setSecret',
   'providers.instances.remove',
@@ -466,12 +478,19 @@ export const PROTOCOL_METHODS = [
   'providers.instances.recheck',
   'providers.instances.vendorSettings',
   'providers.instances.setVendorSetting',
+  'providers.instances.modelRoute',
+  'providers.instances.setModelRoute',
   'providers.instances.refreshModels',
   'providers.instances.refreshAllModels',
   'providers.instances.setModelPrefs',
   'providers.instances.move',
   'providers.registry.search',
   'providers.catalog.addOptions',
+  // Local model servers (Add provider → Local models): detection on request, connect, a model's window, the tool check.
+  'providers.local.detect',
+  'providers.local.connect',
+  'providers.local.setModel',
+  'providers.local.checkTools',
   'webTools.getCredentialStatus',
   'webTools.setApiKey',
   'webTools.clearApiKey',
@@ -506,6 +525,7 @@ export const PROTOCOL_METHODS = [
   'files.list',
   'files.read',
   'files.write',
+  'files.save',
   'files.stat',
   'files.root',
   'files.drives',
@@ -608,6 +628,7 @@ export type ProtocolEventType =
   | 'chats.changed'
   | 'bots.message'
   | 'bots.activity'
+  | 'bots.reply'
   | 'run.event'
   | 'run.stop-requested'
   | 'run.steer-accepted'

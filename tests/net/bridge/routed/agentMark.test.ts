@@ -13,6 +13,8 @@ import { normalizeQueuedMessages } from '../../../../src/mms/queue/ThreadMessage
 import { validateRemoteParams } from '../../../../src/mms/bridge/remote/dto'
 import { AGENT_MESSAGE_END, AGENT_MESSAGE_PREFIX } from '../../../../src/mms/run/mcp/appTools/agentMessage'
 import { agentMessageWords } from '../../../../src/shared/agentMessageWords'
+import { remoteSubagentPreamble } from '../../../../src/mms/run/delegation/guidance'
+import { AGENT_MESSAGE_MAX_HOPS } from '../../../../src/mms/orchestrator/OrchestratorService'
 import { registerNetMethods } from '../../../../src/mms/net/registerMethods'
 import { DomainHandlerRegistry } from '../../../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../../../src/mms/protocol/handlers'
@@ -89,13 +91,90 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     const title = thread.startedFrom!.agent!.title
     expect(title).not.toMatch(/[‮​]/)
     expect(title).not.toContain(AGENT_MESSAGE_PREFIX)
-    // A thread started this way cannot start subagents on a third computer.
-    const refused = await (t.owner.orchestrator as unknown as Loose).delegateRemoteTask(id, 'run-x', { computer: 'any', prompt: 'p', workspace: 'isolated', role: 'implement', title: 'T' }, { toolCallId: 'c' }, { accessLevel: 'manage' })
-    expect(refused).toMatchObject({ started: false, code: 'remote_from_remote' })
+    // A thread started this way starts subagents back on the computer whose agent started it: the chain rule lets that
+    // through to this computer's own switch (off here). A third computer is refused until the person here allows it.
+    const orchestrator = t.owner.orchestrator as unknown as Loose
+    const delegate = (computer: string, call: string) =>
+      orchestrator.delegateRemoteTask(id, 'run-x', { computer, prompt: 'p', workspace: 'isolated', role: 'implement', title: 'T' }, { toolCallId: call }, { accessLevel: 'manage' })
+    expect(await delegate(t.callerNode, 'c-back')).toMatchObject({ started: false, code: 'remote_subagents_off' })
+    const findComputer = orchestrator.findComputer.bind(orchestrator)
+    vi.spyOn(orchestrator, 'findComputer').mockImplementation(((ref: string) =>
+      ref === 'Third' ? { ok: true, computer: { node: 'nod_third', name: 'Third', online: true } } : findComputer(ref)) as never)
+    expect(await delegate('Third', 'c-third')).toMatchObject({ started: false, code: 'remote_from_remote' })
+    expect(await orchestrator.listModels(id, { computer: 'Third' })).toMatchObject({ listed: false, code: 'remote_from_remote' })
+    const access = t.owner.settings.get().agentAccess
+    t.owner.settings.set({ agentAccess: { ...access, fromOtherDevices: true } } as never)
+    try {
+      expect(await delegate('Third', 'c-third-allowed')).toMatchObject({ started: false, code: 'remote_subagents_off' })
+    } finally {
+      t.owner.settings.set({ agentAccess: access } as never)
+    }
     // A person's create, unmarked, records no agent.
     const person = await call('threads.create', { name: 'By a person' })
     expect(t.owner.threads.getThread(person.thread.id)!.startedFrom).toEqual({ node: t.callerNode })
     expect(audit.recent(5, t.callerNode).find((row) => row.method === 'threads.create' && row.actor === 'agent')).toBeDefined()
+  }, 120_000)
+
+  it('shows an agent\'s thread whatever its create asks, and keeps a hidden ask only for a bot\'s first message (#2004)', async () => {
+    standInForTurns()
+    // A computer that runs an older Mousse sends a marked create with no hidden: the thread shows here, as it did then.
+    const older = await launched('From an older computer')
+    expect(t.owner.threads.getThread(older)!.hidden).toBeUndefined()
+    expect(t.owner.threads.getThread(older)!.startedFrom?.agent).not.toHaveProperty('hidden')
+    // An agent's thread is a handoff and shows; the ask is kept with the agent, for a personal bot's first message to hide it.
+    const asked = await call('threads.create', { name: 'Hidden', hidden: true, agent: mark() })
+    expect(t.owner.threads.getThread(asked.thread.id)!.hidden).toBeUndefined()
+    expect(asked.thread.hidden).toBeUndefined()
+    expect(t.owner.threads.getThread(asked.thread.id)!.startedFrom?.agent).toMatchObject({ hidden: true })
+    // The agent's first message, not a bot's, leaves it shown.
+    await call('orchestrator.send', { threadId: asked.thread.id, content: 'Run the tests', mode: 'agent', clientRequestId: 'hidden-ask-1', agent: mark() })
+    expect(t.owner.threads.getThread(asked.thread.id)!.hidden).toBeUndefined()
+    const independent = await call('threads.create', { name: 'Independent', hidden: false, agent: mark() })
+    expect(t.owner.threads.getThread(independent.thread.id)!.hidden).toBeUndefined()
+    expect(t.owner.threads.getThread(independent.thread.id)!.startedFrom?.agent).not.toHaveProperty('hidden')
+  }, 120_000)
+
+  it('keeps a subagent out of the sidebar only when its create asks: hidden false or none shows', async () => {
+    // A subagent is reached through its parent, so one its create asks to hide is hidden from the start.
+    const asked = await call('threads.create', { name: 'Hidden subagent', hidden: true, subagent: true, agent: mark() })
+    expect(asked.thread.hidden).toBe(true)
+    expect(t.owner.threads.getThread(asked.thread.id)!.hidden).toBe(true)
+    for (const hidden of [false, undefined]) {
+      const shown = await call('threads.create', { name: `Subagent ${hidden}`, ...(hidden === undefined ? {} : { hidden }), subagent: true, agent: mark() })
+      expect(shown.thread.hidden, String(hidden)).toBeUndefined()
+      const stored = t.owner.threads.getThread(shown.thread.id)!
+      expect(stored.startedFrom?.agent, String(hidden)).toMatchObject({ subagent: true })
+      expect(stored.hidden, String(hidden)).toBeUndefined()
+    }
+  }, 120_000)
+
+  it('records the thread as the agent\'s subagent only when its create says so, and never from a person\'s create', async () => {
+    const subagent = await call('threads.create', { name: 'Subagent', hidden: true, subagent: true, agent: mark() })
+    expect(t.owner.threads.getThread(subagent.thread.id)!.startedFrom?.agent).toMatchObject({ thread: 'sender-thread', subagent: true })
+    // `thread_create` there, or a computer from before `subagent`: started by that agent, not its subagent.
+    const own = await launched('Own thread')
+    expect(t.owner.threads.getThread(own)!.startedFrom?.agent).not.toHaveProperty('subagent')
+    const person = await call('threads.create', { name: 'By a person', subagent: true })
+    expect(t.owner.threads.getThread(person.thread.id)!.startedFrom).toEqual({ node: t.callerNode })
+    expect(await refusal(call('threads.create', { name: 'Bad', subagent: 'yes', agent: mark() }))).toBe('invalid_params')
+  }, 120_000)
+
+  it('leaves the guidance before a subagent\'s task out of the chat when the agent that started the thread sends it', async () => {
+    standInForTurns()
+    const id = await launched()
+    const task = `${remoteSubagentPreamble('Planner', `${t.callerNode}:sender-thread`)}\n\nRun the tests`
+    await call('orchestrator.send', { threadId: id, content: task, mode: 'agent', clientRequestId: 'preamble-1', agent: mark() })
+    await vi.waitFor(() => expect(startTurn).toHaveBeenCalledTimes(1))
+    const first = startTurn.mock.calls.at(-1)![0] as Loose
+    // The model reads the guidance with the parent's id; the chat shows the task.
+    expect(String(first.input.content)).toContain(`thread_read ${t.callerNode}:sender-thread`)
+    expect(agentMessageWords(String(first.input.content), first.agent)).toBe('Run the tests')
+    // Another agent of that computer did not start the thread: its words show as it wrote them.
+    const other = await launched('Other')
+    await call('orchestrator.send', { threadId: other, content: task, mode: 'agent', clientRequestId: 'preamble-2', agent: mark({ thread: 'another-thread' }) })
+    await vi.waitFor(() => expect(startTurn).toHaveBeenCalledTimes(2))
+    const second = startTurn.mock.calls.at(-1)![0] as Loose
+    expect(agentMessageWords(String(second.input.content), second.agent)).toBe(task)
   }, 120_000)
 
   it('runs a message as an agent\'s: source mcp, its sender stored as from, a narrowed mode, the computer recorded', async () => {
@@ -168,16 +247,16 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
   it('takes the larger hop count: its own count of agent runs in a row, not only what the caller says', async () => {
     standInForTurns()
     policy.set(t.callerNode, { agentReach: 'all' })
-    // A thread whose latest run is the third agent message in a row.
+    // A thread whose latest run is the last agent message in a row the limit allows.
     const thread = t.thread('Busy with agents')
-    const earlier = await t.owner.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'chain', source: 'mcp', actor: { kind: 'agent', threadId: 'x', runId: 'y', toolCallId: 'z', hops: 3 } })
+    const earlier = await t.owner.runEngine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'chain', source: 'mcp', actor: { kind: 'agent', threadId: 'x', runId: 'y', toolCallId: 'z', hops: AGENT_MESSAGE_MAX_HOPS } })
     if (earlier.status !== 'accepted') throw new Error('not accepted')
     t.owner.runEngine.markStarting(earlier.runId)
     t.owner.runEngine.markTerminal(earlier.runId, 'completed')
     expect(await refusal(call('orchestrator.send', { threadId: thread.id, content: 'one more', clientRequestId: 'hop-1', agent: mark({ hops: 1 }) }))).toBe('agent_hops_exceeded')
     // A carried count past the limit is refused too.
     const fresh = await launched()
-    expect(await refusal(call('orchestrator.send', { threadId: fresh, content: 'deep', clientRequestId: 'hop-2', agent: mark({ hops: 4 }) }))).toBe('agent_hops_exceeded')
+    expect(await refusal(call('orchestrator.send', { threadId: fresh, content: 'deep', clientRequestId: 'hop-2', agent: mark({ hops: AGENT_MESSAGE_MAX_HOPS + 1 }) }))).toBe('agent_hops_exceeded')
   }, 120_000)
 
   it('changes only threads the device\'s agents may reach, and never as a window or a phone', async () => {

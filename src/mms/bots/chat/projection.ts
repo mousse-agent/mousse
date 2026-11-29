@@ -11,7 +11,7 @@ import { launchedActive, withAppletNames, type BotAskCard, type BotAskStatus, ty
 import { BOT_MODEL_SLOT_KEYS, type BotDefinition, type BotLane, type BotManifest } from '../../../shared/bots/personal/definition'
 import { isPinned, limitOnPick, slotsOf, stuckRowsOf } from '../../../shared/bots/personal/modelSlots'
 import { askFingerprint, BOT_BUDGET_WALL_KEYS, isSpecialAsk, mcpAskTools, type BotAskRequest, type BotEscalationStatus, type BotPermissionRequest } from '../../../shared/bots/personal/escalation'
-import { BOT_AUTOMATION_APP_TOOLS, BOT_RETIRED_APP_TOOLS, BOT_THREADS_PERMISSION, botStarterManifest, canonicalManifest, isOwnBotAppTool } from '../../../shared/bots/personal/manifest'
+import { BOT_AUTOMATION_APP_TOOLS, BOT_RETIRED_APP_TOOLS, BOT_THREADS_PERMISSION, botStarterManifest, canonicalManifest, isOwnBotAppTool, withFullTrust } from '../../../shared/bots/personal/manifest'
 import type { BotJournalKind } from '../../../shared/bots/personal/memory'
 import { botState } from '../../../shared/bots/personal/state'
 import { normalizeBotLook } from '../../../shared/bots/personal/look'
@@ -180,8 +180,8 @@ function chatCards(cards: readonly BotCard[] | undefined): BotChatCard[] {
 }
 
 /**
- * The pictures a message's galleries show, as its files too (`card`), so a phone reads them through
- * `bots.chat.attachment` and an older app shows them: each once, after the files it has, while there is room.
+ * The pictures a message's galleries show, as its files too (`card`), so another device reads them through
+ * `bots.chat.file` and an older app shows them: each once, after the files it has, while there is room.
  */
 function galleryFiles(cards: readonly BotCard[], files: ReadonlyArray<{ path: string }>): Array<{ name: string; path: string; card: true }> {
   const added: Array<{ name: string; path: string; card: true }> = []
@@ -649,7 +649,14 @@ export class BotChatProjection {
       : String(approval?.text ?? 'Send this action?').split('\n')[0]
     const waitingOn = this.store.waitingQuestions(definition.id)
     const chatQuestions = this.store.openChatQuestions(definition.id)
-    const needsOwner = !paused && (asks.length + waitingOn.length + chatQuestions.length > 0
+    const held = this.store.heldChainSteps(definition.id)
+    const chainHold = held[0] ? {
+      holdId: held[0].holdId,
+      held: held.length,
+      to: [...new Set(held.flatMap((hold) => hold.kind === 'message' ? [String((hold.payload as { toName?: unknown }).toName ?? '')] : []))].filter(Boolean),
+      wakes: held.filter((hold) => hold.kind === 'wake').length
+    } : undefined
+    const needsOwner = !paused && (asks.length + waitingOn.length + chatQuestions.length > 0 || held.length > 0
       || parkedNeedsOwner(this.store.activationsIn(definition.id, ['blocked']), { store: () => this.store }))
     // Threads it started that still work keep it busy: it manages them. Those that ended are listed, never counted.
     const threads = this.launchedOf(definition.id)
@@ -692,6 +699,7 @@ export class BotChatProjection {
       unread: this.store.unread(definition.id, registry?.readSeq ?? 0),
       createdAt: registry?.createdAt ?? new Date(now).toISOString(),
       ...(registry?.homeThreadId ? { homeThreadId: registry.homeThreadId } : {}),
+      ...(chainHold ? { chainHold } : {}),
       ...(chatTurn ? { chat: { activationId: chatTurn.id, ...(chatTurn.offline ? { offline: true as const } : {}) } } : {}),
       ...(work.length ? { work } : {}),
       ...(threads.length ? { threads } : {}),
@@ -710,16 +718,15 @@ export class BotChatProjection {
   }
 
   /**
-   * The subagents of a piece of work that run now (a subagent turn not ended), each by its title and model, for its line.
-   * Read from `bots.db`, where each of their turns names what it runs as.
+   * The subagents of a piece of work that run now (a turn neither charged nor told to the work yet), each by its title
+   * and model, for its line. Read from `bots.db` (`bot_subagent_runs`), where each of their turns names what it runs as.
    */
   private runningSubagents(activationId: string): { subagents?: Array<{ title: string; model: string; lacks?: string[] }> } {
     const running = new Map<string, { title: string; model: string; lacks?: string[] }>()
-    for (const dispatch of this.store.dispatches(activationId)) {
-      const spec = dispatch.prompt.subagent
+    for (const entry of this.store.subagentRuns(activationId)) {
       // Its model names its entry ("Opus 5.5 on Claude Code"): which provider does this part; and what it runs without.
-      if (dispatch.kind === 'subagent' && dispatch.endedAt === null && spec)
-        running.set(dispatch.threadId, { title: spec.title, model: spec.model, ...(spec.lacks?.length ? { lacks: spec.lacks } : {}) })
+      if (entry.chargedAt === null && entry.deliveredAt === null)
+        running.set(entry.threadId, { title: entry.spec.title, model: entry.spec.model, ...(entry.spec.lacks?.length ? { lacks: entry.spec.lacks } : {}) })
     }
     return running.size ? { subagents: [...running.values()] } : {}
   }
@@ -740,14 +747,20 @@ export class BotChatProjection {
     const reminders: BotReminderItem[] = this.store.waitingReminders(definition.id).filter((reminder) => !reminder.workId).map((reminder) => (
       { id: reminder.id, dueAt: reminder.dueAt, text: reminder.text, ownerSet: reminder.ownerSet, ...(reminder.work ? { work: true as const } : {}), ...(reminder.wake ? { wake: reminder.event ? wakeEventLabel(reminder.event) : '' } : {}) }
     ))
+    const disabled = grant ? this.store.disabledPermissions(definition.id) : []
+    // While "Allow everything" is on, a tool it gives can be switched off but not removed: it would come straight back.
+    const given = grant?.manifest.fullTrust === true ? new Set(grantedPermissions(withFullTrust(grant.manifest)).filter((item) => 'tool' in item).map(permissionId)) : undefined
+    const trusted = (item: BotPermissionItem) => given?.has(item.id) ? { fromFullTrust: true as const } : {}
     return {
       summary: this.summary(definition, now),
       permissions: grant ? [
         ...(this.options.defaultItems?.(definition.id) ?? []),
         ...(this.options.aloneItems?.(definition.id) ?? []),
-        ...this.permissionItems(definition.id, grant.manifest, grant.approvedAt).filter((item) => !this.store.disabledPermissions(definition.id).some((off) => off.id === item.id)).map((item) => ({ ...item, enabled: true })),
-        ...this.store.disabledPermissions(definition.id).flatMap((off) => this.permissionItems(definition.id, off.manifest, grant.approvedAt).filter((item) => item.id === off.id).map((item) => ({ ...item, enabled: false, note: `Switched off for this bot. ${item.note}` })))
+        // Each permission "Allow everything" gives is a row of its own, so the owner can switch one off and keep the rest.
+        ...this.permissionItems(definition.id, withFullTrust(grant.manifest), grant.approvedAt).filter((item) => !disabled.some((off) => off.id === item.id)).map((item) => ({ ...item, enabled: true, ...trusted(item) })),
+        ...disabled.flatMap((off) => this.permissionItems(definition.id, withFullTrust(off.manifest), grant.approvedAt).filter((item) => item.id === off.id).map((item) => ({ ...item, enabled: false, note: `Switched off for this bot. ${item.note}`, ...trusted(item) })))
       ] : [],
+      ...(grant ? { fullTrust: grant.manifest.fullTrust === true } : {}),
       runs,
       reminders,
       ...((usage) => (usage ? { usage } : {}))(turnUsageSummary(this.store.turnUsageSince(definition.id, 'chat', now - BOT_USAGE_WINDOW_MS))),
@@ -776,6 +789,14 @@ export class BotChatProjection {
 /** A permission's id in About: its ask fingerprint (a limit's without its amount). */
 export function permissionId(permission: BotPermissionRequest): string {
   return askFingerprint('budget' in permission ? { budget: { key: permission.budget.key } } : permission)
+}
+
+/**
+ * The permission a switched-off row names, from the manifest it kept. "Allow everything" is expanded first, so a
+ * permission only it gave (Run commands on a bot that never asked) is found too.
+ */
+export function switchedOffPermission(off: { id: string; manifest: BotManifest }): BotPermissionRequest | undefined {
+  return grantedPermissions(withFullTrust(off.manifest)).find((item) => permissionId(item) === off.id)
 }
 
 /** The fingerprint of an ask: at most one is open per bot and fingerprint (a limit's without its amount). */

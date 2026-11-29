@@ -1,6 +1,7 @@
 import type { BotReachPort } from '../../protocol/botReachPort'
-import { botDeviceAllowed, HIDDEN_BOT_NAME, type BotDeviceAccess } from '../../../shared/bots/personal/deviceAccess'
+import { botDeviceAllowed, HIDDEN_BOT_NAME, type StoredBotDeviceAccess } from '../../../shared/bots/personal/deviceAccess'
 import type { NodeDelegation, NodeId, Roster } from '../../../shared/net'
+import { isBotLevel, type BotLevel } from '../../../shared/net/local'
 import type { NetIdentityService } from '../../net/identity/NetIdentityService'
 import type { BotDeviceAccessStore } from '../../bots/definitions/BotDeviceAccessStore'
 
@@ -32,14 +33,14 @@ export function accountDevices(
 }
 
 /**
- * The one test of which device reaches which bot here. `access` is the bot's Devices choice (About), `deviceOn` the
- * device's switch for bots (Settings, Devices), `devices` the account's other devices that may read this computer's
+ * The one test of which device reaches which bot here. `access` is the bot's Devices choice (About), `level` the
+ * device's bot level (Settings, Devices), `devices` the account's other devices that may read this computer's
  * streams (not blocked here). The device list is read again after any of `changes` fires.
  */
 export function createBotReach(options: {
-  access(botId: string): BotDeviceAccess
-  choices(): { others: BotDeviceAccess; bots: BotDeviceAccess[] }
-  deviceOn(node: string): boolean
+  access(botId: string): StoredBotDeviceAccess
+  choices(): { others: StoredBotDeviceAccess; bots: StoredBotDeviceAccess[] }
+  level(node: string): BotLevel
   devices(): readonly string[] | undefined
   changes: Array<(listener: () => void) => () => void>
 }): Omit<BotReachPort, 'devices'> & { close(): void } {
@@ -60,14 +61,16 @@ export function createBotReach(options: {
     }
   }
   const offs = options.changes.map((subscribe) => subscribe(changed))
-  const deviceOn = (node: string): boolean => {
+  const level = (node: string): BotLevel => {
     try {
-      return options.deviceOn(node)
+      const read = options.level(node)
+      return isBotLevel(read) ? read : 'off'
     } catch {
-      return false
+      return 'off'
     }
   }
-  const access = (botId: string): BotDeviceAccess => {
+  const deviceOn = (node: string): boolean => level(node) !== 'off'
+  const access = (botId: string): StoredBotDeviceAccess => {
     try {
       return options.access(botId)
     } catch {
@@ -81,18 +84,18 @@ export function createBotReach(options: {
   }
   /** Whether no stored choice holds a bot from `node` (from every device, without one): then nothing needs looking at. */
   const noneHeld = (node?: string): boolean => {
-    let choices: { others: BotDeviceAccess; bots: BotDeviceAccess[] }
+    let choices: { others: StoredBotDeviceAccess; bots: StoredBotDeviceAccess[] }
     try {
       choices = options.choices()
     } catch {
       return false
     }
-    const allows = (choice: BotDeviceAccess): boolean => (node === undefined ? choice.mode === 'all' : botDeviceAllowed(choice, node))
+    const allows = (choice: StoredBotDeviceAccess): boolean => (node === undefined ? choice.mode === 'all' : botDeviceAllowed(choice, node))
     return allows(choices.others) && choices.bots.every(allows)
   }
   return {
     canReach,
-    deviceOn,
+    level,
     everyone,
     hiddenFor: (reader) => {
       if (reader !== undefined) {
@@ -122,11 +125,11 @@ export function createBotReach(options: {
  */
 export function keepMakerInReach(
   store: Pick<BotDeviceAccessStore, 'saved' | 'set'>,
-  reach: Pick<BotReachPort, 'canReach' | 'deviceOn'>,
+  reach: Pick<BotReachPort, 'canReach' | 'level'>,
   changed?: (botId: string) => void
 ): (botId: string, node: string) => void {
   return (botId, node) => {
-    if (store.saved(botId) || reach.canReach(botId, node) || !reach.deviceOn(node)) return
+    if (store.saved(botId) || reach.canReach(botId, node) || reach.level(node) === 'off') return
     store.set(botId, { mode: 'chosen', nodes: [node] })
     changed?.(botId)
   }
@@ -140,11 +143,11 @@ const SKIPPED = new Set(['messages', 'content', 'text', 'images', 'scrollback'])
 /**
  * A thread one of the owner's bots started names the bot (`Thread.startedByBot`, and its launcher, the bot's chat thread,
  * `createdByThreadId`). Where `hidden` says the reader may not see that bot, the thread says "a bot" instead, with no
- * bot id and no launcher, so the app shows "Started by a bot". Everything else is left as it is; a value with nothing to
- * change is returned as it was.
+ * bot id and no launcher, so the app shows "Started by a bot". A bot of another computer (`startedByBot.node`) is always
+ * "a bot": this computer cannot tell which devices may see it (its own computer names it again, `MergedLists.withBot`).
+ * Everything else is left as it is; a value with nothing to change is returned as it was.
  */
 export function withHiddenBots<T>(value: T, hidden: ((botId: string) => boolean) | undefined): T {
-  if (!hidden) return value
   const walk = (item: Json, depth: number): Json => {
     if (depth > 32 || item === null || typeof item !== 'object') return item
     if (Array.isArray(item)) {
@@ -157,8 +160,8 @@ export function withHiddenBots<T>(value: T, hidden: ((botId: string) => boolean)
     }
     const record = item as Record<string, Json>
     let copy: Record<string, Json> | undefined
-    const started = record.startedByBot as { botId?: unknown } | undefined
-    if (started && typeof started === 'object' && typeof started.botId === 'string' && started.botId !== '' && hidden(started.botId)) {
+    const started = record.startedByBot as { botId?: unknown; node?: unknown } | undefined
+    if (started && typeof started === 'object' && typeof started.botId === 'string' && started.botId !== '' && (started.node !== undefined || hidden?.(started.botId))) {
       const { createdByThreadId: _launcher, ...rest } = record
       copy = { ...rest, startedByBot: { botId: '', name: HIDDEN_BOT_NAME } }
     }

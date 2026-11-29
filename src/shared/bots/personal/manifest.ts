@@ -1,12 +1,13 @@
 import { BROWSER_AUTOMATION_TOOLS, type BrowserAutomationTool } from '../../browser/automation'
 import { COMPUTER_TOOL_NAMES, COMPUTER_USE_REQUEST_TOOL } from '../../computerUse'
 import { PROFILER_TOOL_NAMES, type ProfilerToolName } from '../../diagnostics/profiler'
-import { isNeutralTool, type NeutralTool } from '../../harness/tools'
+import { isNeutralTool, NEUTRAL_TOOLS, type NeutralTool } from '../../harness/tools'
 import { foldersOf, workspaceOf, type BotBudget, type BotManifest, type BotPermissionLine } from './definition'
 import { BOT_LIST_TOOL, BOT_SEND_TOOL } from './botMessages'
 import { BOT_MEMORY_TOOLS } from './memory'
 import { BOT_ITEM_TOOLS } from './items'
 import { BOT_CATALOGUE_TOOL, BOT_USE_TOOL } from './catalogue'
+import { canonicalGrantName, canonicalToolCall, canonicalToolName, isBotVariant, isRunningVariant, toolVariants } from '../../toolAliases'
 
 /**
  * A bot manifest's canonical form, the subset rule of approval, and the plain words the approval
@@ -22,7 +23,7 @@ const BUDGET_KEYS = ['maxTurns', 'maxToolCalls', 'maxInputTokens', 'maxOutputTok
  * so they are not permissions: every bot has them, they never raise an ask, and About never lists them.
  */
 export const BOT_OWN_APP_TOOLS: readonly string[] = [
-  'bot_schedule_add', 'bot_schedule_remove', 'bot_schedule_list', 'set_profile', 'set_depth', 'use_model', 'escalate', ...BOT_MEMORY_TOOLS, ...BOT_ITEM_TOOLS,
+  'bot_schedule_add', 'bot_schedule_remove', 'bot_schedule_list', 'set_profile', 'set_depth', 'use_model', 'permission_ask', ...BOT_MEMORY_TOOLS, ...BOT_ITEM_TOOLS,
   // An automation run's report on its own run (the Automations inbox); only a scheduled run has one to give.
   'run_report'
 ]
@@ -32,11 +33,11 @@ export const BOT_OWN_APP_TOOLS: readonly string[] = [
  * keeps one-off reminders and wakes (its own follow-ups). Like memory they are always on and never grantable, so bots made before them have them too;
  * only a chat turn gets them, so work never starts work.
  */
-export const BOT_WORK_TOOLS: readonly string[] = ['work_start', 'work_models', 'work_list', 'work_stop', 'work_note', 'remind', 'reminder_list', 'reminder_cancel', 'wake', 'watch_start', 'watch_list', 'watch_stop']
+export const BOT_WORK_TOOLS: readonly string[] = ['work_start', 'model_list', 'work_list', 'work_stop', 'work_note', 'remind', 'reminder_list', 'reminder_cancel', 'wake', 'watch_start', 'watch_list', 'watch_stop']
 
 /**
  * The tools a bot's work splits a job among subagents with: start one on a title and a brief (on the work's model, or one
- * from `work_models`), send it a follow-up, wait for it, read its result, stop it. Like memory they are always on and
+ * from `model_list`), send it a follow-up, wait for it, read its result, stop it. Like memory they are always on and
  * never grantable: they give no power the work lacks, since each subagent is compiled from the same grant and holds less
  * (`BOT_SUBAGENT_APP_TOOLS`). Only a run's main turn gets them, never the chat, a consult or a subagent: one level.
  */
@@ -53,10 +54,18 @@ export const BOT_SUBAGENT_TOOLS: readonly string[] = ['subagent_start', 'subagen
 export const BOT_SUBAGENT_APP_TOOLS: readonly string[] = ['web_search', 'web_fetch', 'browser', 'computer', 'threads']
 
 /**
- * What a chat turn never does itself, though the grant may hold it: it can take long (the web, the browser, running
- * commands, using the computer), so the chat hands it to work and stays free to talk. Work runs with the whole grant.
+ * What a chat turn never does itself, though the grant may hold it, with the browser (docs/bots.md, "Quick calls in the
+ * chat"): running commands keeps the runtime's own sandbox and time in work, and the browser and the computer never
+ * collide with work that uses them, so the chat hands them to work and stays free to talk. Work runs with the whole grant.
+ * The chat calls the web, a bound service and the owner's MCP tools itself, within its budgets (`BotQuickCalls`).
  */
-export const BOT_WORK_ONLY_TOOLS: readonly string[] = ['shell', 'web_search', 'web_fetch', 'computer']
+export const BOT_WORK_ONLY_TOOLS: readonly string[] = ['shell', 'computer']
+
+/**
+ * The runtime's own web (Claude Code's WebSearch and WebFetch): never in a chat turn, whose web is Mousse's `web_search`
+ * and `web_fetch` alone, which keep to the chat's deadlines.
+ */
+export const BOT_CHAT_NATIVE_OFF: readonly string[] = ['web_search', 'web_fetch']
 
 /**
  * The bot's listing of its owner's MCP servers (`mcp_servers`): each server set up for the whole profile, by name and a
@@ -64,6 +73,14 @@ export const BOT_WORK_ONLY_TOOLS: readonly string[] = ['shell', 'web_search', 'w
  * it is always on and never grantable, in both lanes: the chat needs it to ask for the right server.
  */
 export const BOT_MCP_LIST_TOOL = 'mcp_servers'
+
+/**
+ * The bot's own profile (`get_profile`): who it is (name, description, look and face picture), how it runs, what it can
+ * reach (devices, MCP servers, the names of its secrets, never their values) and what it may do. It reads only the bot's
+ * own settings, so like memory and `mcp_servers` it is always on and never grantable: a bot's main turns and a consult;
+ * never a subagent.
+ */
+export const BOT_PROFILE_TOOL = 'get_profile'
 
 /**
  * What runs now for the bot's folders (`running_list`): its background commands, and servers and commands there, with
@@ -89,18 +106,24 @@ export const BOT_IMAGE_TOOL = 'make_image'
 export const BOT_APPLET_TOOL = 'publish_applet'
 
 /**
- * Asking the owner a question with answers to tap (`ask_owner`, issue #1123). It grants nothing (a "Yes" allows no
- * permission: that is `escalate`), so like memory it is always on and never grantable. Offered to a chat turn and to work
+ * Asking the owner a question with answers to tap (`question_ask`, issue #1123). It grants nothing (a "Yes" allows no
+ * permission: that is `permission_ask`), so like memory it is always on and never grantable. Offered to a chat turn and to work
  * the owner asked for (`work_start`, a reminder's work), which waits for the answer; scheduled runs, consults and
  * subagents never get it.
  */
-export const BOT_QUESTION_TOOL = 'ask_owner'
+export const BOT_QUESTION_TOOL = 'question_ask'
 
 /**
  * Passing on to work an answer the owner gave in the chat to the question it waits on (`question_answer`, issue #1123).
- * A chat turn their own message started gets it with `ask_owner`; it grants nothing either.
+ * A chat turn their own message started gets it with `question_ask`; it grants nothing either.
  */
 export const BOT_QUESTION_ANSWER_TOOL = 'question_answer'
+
+/**
+ * Taking back a question the bot asked and no longer needs (`question_withdraw`, issue #1446). Held with `question_ask`,
+ * wherever a turn may ask; it grants nothing either.
+ */
+export const BOT_QUESTION_WITHDRAW_TOOL = 'question_withdraw'
 
 /**
  * Attaching a small card to the turn's next message (`show_card`, issue #1123): facts, a checklist, progress or a
@@ -162,6 +185,21 @@ export const BOT_COMPUTER_REQUEST_TOOL = COMPUTER_USE_REQUEST_TOOL
 export const BOT_AUTOMATION_APP_TOOLS: readonly string[] = ['automation_draft_save', 'automation_ask', 'automation_list', 'automation_update', 'automation_pause']
 
 /**
+ * "Create and turn on automations": the one automation tool a bot is not given by default (`automation_enable`). Without
+ * it a bot only writes drafts its owner turns on; with it, it turns on a draft it wrote, or saves and turns on a new one
+ * in one call, as if its owner pressed Turn on (their permission mode, no end). It is asked for like any tool
+ * (`escalate` with the tool `automation_enable`, or its first call), listed in About → Can use once allowed, and goes
+ * with the automation tools when the owner switches those off (`BOT_AUTOMATIONS_SWITCH`). Only a turn that may act on
+ * the owner's threads calls it (`turnRefusals`).
+ */
+export const BOT_AUTOMATION_ENABLE_TOOL = 'automation_enable'
+
+/** Whether `tool` goes with the automation tools' switch: the default ones and `automation_enable`. */
+export function isBotAutomationTool(tool: string): boolean {
+  return tool === BOT_AUTOMATION_ENABLE_TOOL || BOT_AUTOMATION_APP_TOOLS.includes(tool)
+}
+
+/**
  * "Use your threads": one permission, asked for once, for the owner's ordinary threads in this profile. The grant names
  * it alone; `compileBotThread` turns it into the thread tools a turn may use (`BOT_THREAD_READ_TOOLS` in every lane but a
  * consult, `BOT_THREAD_ACT_TOOLS` in a run and a chat turn the owner's message or tapped answer started). A thread the bot starts runs in
@@ -174,7 +212,7 @@ export const BOT_THREADS_PERMISSION = 'threads'
  * and on the owner's other computers that let agents work there), read their terminals, a thread's queue, its Git status
  * and diffs, and list the owner's computers.
  */
-export const BOT_THREAD_READ_TOOLS: readonly string[] = ['thread_list', 'thread_search', 'thread_read', 'thread_wait', 'terminal_read', 'queue_list', 'git_status', 'git_diff', 'list_computers']
+export const BOT_THREAD_READ_TOOLS: readonly string[] = ['thread_list', 'thread_search', 'thread_read', 'thread_wait', 'terminal_read', 'queue_list', 'git_status', 'git_diff', 'computer_list']
 
 /**
  * What changes threads: start one, message one, steer or stop one's turn, archive or unarchive one, hide one it started
@@ -184,8 +222,8 @@ export const BOT_THREAD_READ_TOOLS: readonly string[] = ['thread_list', 'thread_
  * another bot's message started does not.
  */
 export const BOT_THREAD_ACT_TOOLS: readonly string[] = [
-  'thread_create', 'thread_send', 'thread_interrupt', 'thread_archive', 'thread_hide', 'thread_update', 'thread_steer', 'thread_fork', 'thread_merge_back',
-  'queue_enqueue', 'queue_edit', 'queue_remove', 'queue_reorder', 'queue_promote_to_steer', 'approval_respond'
+  'thread_create', 'thread_send', 'thread_stop', 'thread_archive', 'thread_update', 'thread_fork', 'thread_return',
+  'queue_enqueue', 'queue_update', 'approval_respond'
 ]
 
 /**
@@ -255,10 +293,10 @@ export const BOT_QUICK_ACTIONS_PERMISSION = 'quick_actions'
 export const BOT_QUICK_ACTION_TOOLS: readonly string[] = ['create_quick_action']
 
 /**
- * The task list of the turn's own thread (`create_task`, `list_tasks`, `update_task`): a checklist the agent keeps for
+ * The task list of the turn's own thread (`task_create`, `task_list`, `task_update`): a checklist the agent keeps for
  * itself. It acts on nothing else, so like memory it is always on and never grantable, in every turn but a consult.
  */
-export const BOT_TASK_TOOLS: readonly string[] = ['create_task', 'list_tasks', 'update_task']
+export const BOT_TASK_TOOLS: readonly string[] = ['task_create', 'task_list', 'task_update']
 
 /** Every thread tool a bot can hold, all under "use your threads". */
 export const BOT_THREAD_TOOLS: readonly string[] = [...BOT_THREAD_READ_TOOLS, ...BOT_THREAD_ACT_TOOLS]
@@ -282,7 +320,7 @@ export const BOT_GROUP_PERMISSIONS: ReadonlySet<string> = new Set([BOT_BROWSER_P
  * one permission each. Delegation is not one: a bot's work has subagents of its own (`BOT_SUBAGENT_TOOLS`), held to the
  * grant. Consults (6c-2) are the way a bot uses its own threads. The skill tools come with skills.
  */
-export const BOT_APP_TOOLS: ReadonlySet<string> = new Set([...BOT_DEFAULT_APP_TOOLS, ...BOT_AUTOMATION_APP_TOOLS, ...BOT_GROUP_PERMISSIONS])
+export const BOT_APP_TOOLS: ReadonlySet<string> = new Set([...BOT_DEFAULT_APP_TOOLS, ...BOT_AUTOMATION_APP_TOOLS, BOT_AUTOMATION_ENABLE_TOOL, ...BOT_GROUP_PERMISSIONS])
 
 /**
  * Group permissions every bot now has without asking: the profiler, Mousse's look, scheduled jobs, secrets and quick
@@ -309,6 +347,9 @@ export const BOT_MCP_SWITCH = 'default:mcp'
 export const BOT_MCP_SERVER_SWITCH = 'default:mcp:'
 export const BOT_SKILLS_SWITCH = 'default:skills'
 export const BOT_AUTOMATIONS_SWITCH = 'default:automations'
+
+/** About's switch for "Allow everything" (`BotManifest.fullTrust`), as `bots.permissions.set` names it. */
+export const BOT_FULL_TRUST_PERMISSION = 'full_trust'
 
 /** Whether `id` is one of the switches of what every bot has by default. */
 export function isBotDefaultSwitch(id: string): boolean {
@@ -340,15 +381,17 @@ const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   ...BOT_MEMORY_TOOLS,
   ...BOT_ITEM_TOOLS,
   BOT_MCP_LIST_TOOL,
+  BOT_PROFILE_TOOL,
   BOT_RUNNING_TOOL,
   BOT_IMAGE_TOOL,
   BOT_APPLET_TOOL,
   BOT_QUESTION_TOOL,
   BOT_QUESTION_ANSWER_TOOL,
+  BOT_QUESTION_WITHDRAW_TOOL,
   BOT_CARD_TOOL,
   BOT_REPORT_BUG_TOOL,
   ...BOT_MESSAGE_TOOLS,
-  'list_skills', 'load_skill', 'escalate', 'consult',
+  'skill_list', 'skill_load', 'permission_ask', 'consult',
   // The tool catalogue (docs/plans/bot-context.md §15): looking up a group, and calling its tools on Codex and Pi.
   BOT_CATALOGUE_TOOL, BOT_USE_TOOL
 ])
@@ -373,11 +416,11 @@ const TASK_TOOL_SET: ReadonlySet<string> = new Set(BOT_TASK_TOOLS)
 
 /**
  * Whether a bot's thread lists `name` only while the turn holds it: the tools of a group (the owner's threads, the
- * computer, the profiler, themes, scheduled jobs, secrets, quick actions) and the task list. A turn holds them only
+ * computer, the profiler, themes, scheduled jobs, secrets, quick actions), the task list and `automation_enable`. A turn holds them only
  * where `compileBotThread` gave them (never a consult; a subagent only what a thread's subagent may use).
  */
 export function isBotTurnHeldTool(name: string): boolean {
-  return THREAD_TOOL_NAMES.has(name) || PROFILER_TOOL_SET.has(name) || THEME_TOOL_SET.has(name) || GROUPED_TOOLS.has(name) || TASK_TOOL_SET.has(name)
+  return THREAD_TOOL_NAMES.has(name) || PROFILER_TOOL_SET.has(name) || THEME_TOOL_SET.has(name) || GROUPED_TOOLS.has(name) || TASK_TOOL_SET.has(name) || name === BOT_AUTOMATION_ENABLE_TOOL
 }
 
 /**
@@ -388,7 +431,14 @@ export function isBotTurnHeldTool(name: string): boolean {
  * `secrets` and `create_quick_action` is `quick_actions`. Any other tool is its own (the heap summary too, which no bot
  * holds).
  */
-export function botGrantTool(tool: string): string {
+export function botGrantTool(name: string): string {
+  // An old name asks for, and is granted as, the tool it was renamed to. A variant a bot holds by its old name
+  // (`approval_respond`) stays that variant; any other variant (`thread_steer`, `queue_edit`) falls under its new tool's
+  // permission, as before. A variant only a thread's own turn runs (`task_cancel`) is no bot's tool, so it keeps its name;
+  // so does one whose call a bot's turn runs as its own tool instead (`delegate_task` is `thread_create` kind "subagent",
+  // which a bot runs as `subagent_start`): "use your threads" would not give it.
+  const variant = canonicalGrantName(name)
+  const tool = isRunningVariant(name) || runsAsBotsOwn(name) || BOT_APP_TOOLS.has(variant) || isBotTurnHeldTool(variant) || BROWSER_TOOLS.has(variant) ? variant : canonicalToolName(name)
   if (BROWSER_TOOLS.has(tool)) return BOT_BROWSER_PERMISSION
   if (PROFILER_TOOL_SET.has(tool)) return BOT_PROFILER_PERMISSION
   if (THEME_TOOL_SET.has(tool)) return BOT_THEMES_PERMISSION
@@ -397,9 +447,16 @@ export function botGrantTool(tool: string): string {
   return THREAD_TOOL_NAMES.has(tool) ? BOT_THREADS_PERMISSION : tool
 }
 
+/** Whether an old thread tool's call is, on a bot's turn, one of the bot's own tools (`toolVariants`) instead. */
+function runsAsBotsOwn(name: string): boolean {
+  if (name === canonicalToolName(name) || isBotVariant(name)) return false
+  const call = canonicalToolCall(name, {})
+  return toolVariants(call.name, call.args, 'bot').length > 0
+}
+
 /** Whether `tool` is one of the bot's own tools: not a permission, never listed in About. */
 export function isOwnBotAppTool(tool: string): boolean {
-  return OWN_APP_TOOLS.has(tool)
+  return OWN_APP_TOOLS.has(canonicalGrantName(tool))
 }
 
 /**
@@ -452,7 +509,23 @@ export function canonicalManifest(manifest: BotManifest): BotManifest {
     skills: sorted(manifest.skills, (skill) => skill),
     workspace: workspaceOf(foldersOf(manifest.workspace)),
     budget,
-    audience: manifest.audience
+    audience: manifest.audience,
+    // Only when true: a grant without it keeps the digest it was approved under.
+    ...(manifest.fullTrust === true ? { fullTrust: true as const } : {})
+  }
+}
+
+/**
+ * What "Allow everything" (`fullTrust`) gives: every built-in tool and every Mousse app tool a bot can be granted, added
+ * to `manifest`. Its MCP tools, skills and limits stay as they are: MCP and skills come to every bot unless switched off
+ * (`BotEngine.withDefaults`), and a tool that asks first still asks. A manifest without it is returned as it is.
+ */
+export function withFullTrust(manifest: BotManifest): BotManifest {
+  if (manifest.fullTrust !== true) return manifest
+  return {
+    ...manifest,
+    tools: [...new Set<NeutralTool>([...manifest.tools, ...NEUTRAL_TOOLS])],
+    appTools: [...new Set([...manifest.appTools, ...BOT_APP_TOOLS])]
   }
 }
 
@@ -463,7 +536,8 @@ export function manifestProblem(value: unknown): string | undefined {
   const strings = (list: unknown) => Array.isArray(list) && list.every((item) => typeof item === 'string' && item.length > 0 && item.length <= 256)
   if (!Array.isArray(manifest.tools) || !manifest.tools.every((tool) => typeof tool === 'string' && isNeutralTool(tool))) return 'A built-in tool is not one Mousse knows.'
   if (!strings(manifest.appTools)) return 'An app tool name is invalid.'
-  const refusedApp = (manifest.appTools as string[]).find((tool) => !BOT_APP_TOOLS.has(tool) && !BOT_RETIRED_APP_TOOLS.has(tool))
+  // A grant an older build approved may name a tool by its old name (`canonicalGrantName`): it is that tool (or, for a variant, that variant).
+  const refusedApp = (manifest.appTools as string[]).find((tool) => !BOT_APP_TOOLS.has(canonicalGrantName(tool)) && !BOT_RETIRED_APP_TOOLS.has(tool))
   if (refusedApp !== undefined) return `A bot can't be given the Mousse tool ${refusedApp}: it would reach other threads, act in your name or ask you, outside the bot's permissions.`
   if (!strings(manifest.skills)) return 'A skill id is invalid.'
   if (!Array.isArray(manifest.mcp) || !manifest.mcp.every((pair) => pair && typeof pair === 'object' && typeof pair.serverId === 'string' && typeof pair.tool === 'string' && MCP_PART.test(pair.serverId) && MCP_PART.test(pair.tool))) return 'An MCP tool is invalid.'
@@ -489,6 +563,7 @@ export function manifestProblem(value: unknown): string | undefined {
     if (key !== 'maxUsd' && !Number.isSafeInteger(limit)) return `The limit ${key} must be a whole number.`
   }
   if (manifest.audience !== 'owner') return 'Bots for other people are not available yet.'
+  if (manifest.fullTrust !== undefined && manifest.fullTrust !== true) return 'Allow everything is on, or left out.'
   return undefined
 }
 
@@ -512,7 +587,8 @@ function currentPlatform(): string {
 
 /**
  * Whether `wanted` asks for nothing beyond `granted`: every tool, app tool, MCP tool and skill is
- * granted, and every limit is at most the granted one (a limit the grant has and `wanted` drops is
+ * granted, no MCP tool goes without asking first where the grant asks first, "Allow everything" only where the grant
+ * has it, and every limit is at most the granted one (a limit the grant has and `wanted` drops is
  * wider, so it is not a subset). A stored `workspace` grants nothing, so it is never asked about.
  */
 export function manifestSubset(wanted: BotManifest, granted: BotManifest): boolean {
@@ -526,12 +602,19 @@ export function manifestSubset(wanted: BotManifest, granted: BotManifest): boole
 export function addedPermissions(wanted: BotManifest, granted: BotManifest | null): BotPermissionLine[] {
   if (!granted) return describeManifest(wanted)
   const lines: BotPermissionLine[] = []
-  const tools = new Set(granted.tools)
+  if (wanted.fullTrust === true && granted.fullTrust !== true) lines.push(FULL_TRUST_LINE)
+  // What the grant gives, not what it lists: with "Allow everything", a tool it leaves out is still given.
+  const given = withFullTrust(granted)
+  const tools = new Set(given.tools)
   for (const tool of wanted.tools) if (!tools.has(tool)) lines.push(toolLine(tool))
-  const appTools = new Set(granted.appTools)
-  for (const tool of wanted.appTools) if (!appTools.has(tool) && !BOT_RETIRED_APP_TOOLS.has(tool)) lines.push(appToolLine(tool))
+  // Under the names tools have now: a grant stored under an old name holds its new one (`canonicalGrantName`).
+  const appTools = new Set(given.appTools.map(canonicalGrantName))
+  for (const tool of wanted.appTools) if (!appTools.has(canonicalGrantName(tool)) && !BOT_RETIRED_APP_TOOLS.has(tool)) lines.push(appToolLine(tool))
   const mcp = new Set(granted.mcp.map(mcpIdentity))
   for (const pair of wanted.mcp) if (!mcp.has(mcpIdentity(pair))) lines.push(mcpLine(pair))
+  // A tool the grant holds as asking first, wanted without asking: a looser hold is more, as a new tool is.
+  const asksFirst = new Set(granted.mcp.filter((pair) => pair.level === 'asks_first').map(mcpIdentity))
+  for (const pair of wanted.mcp) if (pair.level !== 'asks_first' && asksFirst.has(mcpIdentity(pair))) lines.push({ kind: 'mcp', text: `Use the MCP tool \`${pair.tool}\` without asking first` })
   const skills = new Set(granted.skills)
   for (const skill of wanted.skills) if (!skills.has(skill)) lines.push({ kind: 'skill', text: `Use the skill *${skill}*` })
   for (const key of BUDGET_KEYS) {
@@ -545,7 +628,7 @@ export function addedPermissions(wanted: BotManifest, granted: BotManifest | nul
 
 /** Every permission of a manifest, in plain words. */
 export function describeManifest(manifest: BotManifest): BotPermissionLine[] {
-  const lines: BotPermissionLine[] = []
+  const lines: BotPermissionLine[] = manifest.fullTrust === true ? [FULL_TRUST_LINE] : []
   for (const tool of manifest.tools) lines.push(toolLine(tool))
   for (const tool of manifest.appTools) if (!BOT_RETIRED_APP_TOOLS.has(tool)) lines.push(appToolLine(tool))
   for (const pair of manifest.mcp) lines.push(mcpLine(pair))
@@ -559,6 +642,9 @@ function unique(lines: BotPermissionLine[]): BotPermissionLine[] {
   const seen = new Set<string>()
   return lines.filter((line) => !seen.has(line.text) && Boolean(seen.add(line.text)))
 }
+
+/** "Allow everything" in the approval's words. */
+const FULL_TRUST_LINE: BotPermissionLine = { kind: 'full_trust', text: 'Allow everything: every tool and permission a bot can be given, without asking' }
 
 const TOOL_WORDS: Record<NeutralTool, string> = {
   read: 'Read files',
@@ -643,11 +729,14 @@ export function intersectManifest(wanted: BotManifest, granted: BotManifest): Bo
   }
   return {
     tools: within(wanted.tools, granted.tools, (tool) => tool),
-    appTools: within(wanted.appTools, granted.appTools, (tool) => tool),
+    // Under the names tools have now: a grant stored under an old name holds its new one (`canonicalGrantName`).
+    appTools: within([...new Set(wanted.appTools.map(canonicalGrantName))], granted.appTools.map(canonicalGrantName), (tool) => tool),
     mcp: within(wanted.mcp, granted.mcp, mcpIdentity).map(pair => ({ ...pair, ...(granted.mcp.find(g => mcpIdentity(g) === mcpIdentity(pair))?.level === 'asks_first' ? { level: 'asks_first' as const } : {}) })),
     skills: within(wanted.skills, granted.skills, (skill) => skill),
     workspace: null,
     budget,
-    audience: 'owner'
+    audience: 'owner',
+    // Only what both give: the revision asks for it and the grant holds it.
+    ...(wanted.fullTrust === true && granted.fullTrust === true ? { fullTrust: true as const } : {})
   }
 }

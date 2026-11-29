@@ -19,7 +19,7 @@ function snapshot(overrides: Overrides = {}): InstanceSnapshot {
     binary: { path: '/usr/local/bin/claude', version: '2.1.0', source: 'path' },
     caps: {
       steer: 'native', interrupt: true, rollback: 'none', fork: 'native', events: 'rich',
-      containment: 'weak', historyInjection: 'native', mcp: true, childPolicy: 'enforced', planMode: true, contextUsage: 'reported'
+      containment: 'weak', historyInjection: 'native', mcp: true, childPolicy: 'enforced', contextUsage: 'reported'
     },
     models: { entries: [], source: 'live' },
     checkedAt: '2026-10-25T10:00:00.000Z',
@@ -39,9 +39,9 @@ function snapshot(overrides: Overrides = {}): InstanceSnapshot {
 describe('describeStatus', () => {
   const cases: Array<[string, Overrides, { headline: string; tone: string; action: string | null }]> = [
     ['signed in shows the account', {}, { headline: 'Signed in · Max plan', tone: 'ready', action: null }],
+    ['an email account shows the sign-in method instead', { auth: { state: 'signed_in', account: { id: 'acct-1', label: 'me@example.com' }, methodLabel: 'Claude subscription' } }, { headline: 'Signed in · Claude subscription', tone: 'ready', action: null }],
     ['no sign-in needed is available', { auth: { state: 'not_required', account: undefined } }, { headline: 'Available', tone: 'ready', action: null }],
     ['off on the device', { enabled: { device: false, effective: false, setBy: 'device' } }, { headline: 'Disabled', tone: 'disabled', action: 'enable' }],
-    ['off for the project', { scope: { kind: 'project', projectId: 'p1' }, enabled: { device: true, project: false, effective: false, setBy: 'project' } }, { headline: 'Disabled', tone: 'disabled', action: 'enable' }],
     ['installing', { install: { state: 'installing', operationId: 'op-1', progress: { message: 'Downloading 40%' } } }, { headline: 'Installing', tone: 'neutral', action: 'cancel_install' }],
     ['never checked', { checkedAt: undefined, lastGoodAt: undefined }, { headline: 'Checking status', tone: 'neutral', action: null }],
     ['override that does not run', { runs: { state: 'no', failure: 'override_not_found' }, binary: { path: 'C:\\tools\\claude.exe', source: 'override' } }, { headline: 'Override not found', tone: 'error', action: 'fix_override' }],

@@ -1,4 +1,6 @@
 import { Bot, CircleAlert, CircleCheck, User, X } from '../../lib/icons'
+import { UNKNOWN_COMPUTER_NAME, useComputer } from '../../lib/computers'
+import { useAppStore } from '../../stores/appStore'
 import type { AttachedTabActivity } from '../../../shared/browser/attached'
 import type { InAppBrowserState } from '../../../shared/browser/inApp'
 import { MousseLogoOutline } from '../MousseLogoOutline'
@@ -94,13 +96,19 @@ export function BrowserDeviceToolbar({ presetId, onChange }: { presetId: string;
 
 /**
  * The app-owned page a new tab shows. It sits over the hidden blank webview and uses the app
- * theme; visited sites keep their own appearance.
+ * theme; visited sites keep their own appearance. The Browser is this computer's for every thread: in a thread of
+ * another computer the page also says where that thread's agent browses, since its pages never show here.
  */
 export function BrowserStartPage() {
+  const node = useAppStore((state) => state.threads.find((thread) => thread.id === state.activeThreadId)?.node)
+  const computer = useComputer(node)
   return (
     <div className="browser-blank">
       <MousseLogoOutline className="browser-blank-logo" />
-      <p className="browser-blank-copy">Enter an address above</p>
+      <div className="browser-blank-text">
+        <p className="browser-blank-copy">Enter an address above</p>
+        {node && <p className="browser-blank-copy">The agent’s browser runs on {computer?.name ?? UNKNOWN_COMPUTER_NAME}</p>}
+      </div>
     </div>
   )
 }

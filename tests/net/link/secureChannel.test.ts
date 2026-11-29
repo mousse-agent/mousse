@@ -201,6 +201,21 @@ describe('pinned TLS channel', () => {
     ).rejects.toMatchObject({ code: 'bad_request' })
     expect(next.a.destroyed).toBe(true)
   })
+  it.each(['ECONNRESET', 'ETIMEDOUT', 'ERR_SSL_UNEXPECTED_EOF_WHILE_READING'])(
+    'maps %s during TLS handshake to retryable route_unreachable instead of bad_request',
+    async (code) => {
+      const pair = memoryPair()
+      const pending = openSecureChannel(pair.a, {
+        role: 'client',
+        credentials: credentials[0],
+        expectedPeerFingerprint: fingerprint(credentials[1].publicKeySpki),
+        deadlineMs: 1_000
+      })
+      pair.a.destroy(Object.assign(new Error(`socket ${code}`), { code }))
+      await expect(pending).rejects.toMatchObject({ code: 'route_unreachable' })
+      pair.cut()
+    }
+  )
   it('rejects an outbound connection without a pin before any raw I/O', async () => {
     const pair = memoryPair()
     let written = 0

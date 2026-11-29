@@ -4,7 +4,7 @@ import type { ProviderSelection } from '../../harness/types'
 import type { BotMessageSender } from './botMessages'
 import type { BotEscalationSummary } from './escalation'
 import type { BotLook } from './look'
-import type { PermissionMode } from '../../permissionMode'
+import { isPermissionMode, isStricter, type PermissionMode } from '../../permissionMode'
 
 /**
  * A personal bot (PR 6 §4): a role, the thread it works in on each activation, and the permissions
@@ -31,6 +31,13 @@ export interface BotManifest {
   budget: BotBudget
   /** Personal bots work for their owner only; bots for other people are not available yet. */
   audience: 'owner'
+  /**
+   * "Allow everything" (issue #1363), a bot's Full access: every capability a personal bot can be granted
+   * (`withFullTrust`), without asking. Only `true` is ever stored, so a grant without it hashes as before. It never
+   * passes the owner's switches, Settings and Labs, what each kind of turn may do, a subagent's narrower set, or asks
+   * first; limits stay as they are.
+   */
+  fullTrust?: true
 }
 
 export interface BotWorkspace {
@@ -321,16 +328,60 @@ export interface BotOwnerTurn {
    * ignore it.
    */
   node?: string
+  /**
+   * The device was saved but can't be read (a bad saved value): the turn, and what it sets up, only reads the owner's
+   * threads (`savedDevice`). `limit` is then the strictest, for builds that ignore this.
+   */
+  readOnly?: true
+}
+
+/** A device as it is saved (`BotOwnerTurn` with a known limit). */
+export type SavedDevice = { limit: PermissionMode; node?: string; readOnly?: true }
+
+/** What a device that is saved but can't be read is kept as: read-only here, the strictest limit for older builds. */
+export const UNREADABLE_DEVICE: SavedDevice = { limit: 'ask', readOnly: true }
+
+/**
+ * A saved device (a trigger's `owner`, a reminder's, a schedule's) as this build reads it: undefined when none was saved.
+ * One that is there but can't be read (not an object, `{}`, an unknown or empty limit) is read-only
+ * (`UNREADABLE_DEVICE`): a bad value never reads as this computer's own, held to no device.
+ */
+export function savedDevice(value: unknown): SavedDevice | undefined {
+  if (value === undefined || value === null) return undefined
+  const saved = (typeof value === 'object' && !Array.isArray(value) ? value : {}) as { limit?: unknown; node?: unknown; readOnly?: unknown }
+  const node = typeof saved.node === 'string' && saved.node ? { node: saved.node } : {}
+  if (!isPermissionMode(saved.limit) || saved.readOnly !== undefined) return { ...UNREADABLE_DEVICE, ...node }
+  return { limit: saved.limit, ...node }
+}
+
+/**
+ * The narrower of two saved devices, for what several turns took part in (a bot's job): none is the widest (this
+ * computer's own); between two, the lower limit and that device's node (the first's on a tie); read-only if either is.
+ */
+export function narrowerDevice(a: SavedDevice | undefined, b: SavedDevice | undefined): SavedDevice | undefined {
+  if (!a) return b
+  if (!b) return a
+  const pick = isStricter(b.limit, a.limit) ? b : a
+  if (a.readOnly || b.readOnly) return { ...UNREADABLE_DEVICE, ...(pick.node ? { node: pick.node } : {}) }
+  return { limit: pick.limit, ...(pick.node ? { node: pick.node } : {}) }
+}
+
+/** The device to write with what a turn sets up or starts (`savedDevice` reads it back); undefined for none. */
+export function deviceToSave(owner: BotOwnerTurn | undefined): SavedDevice | undefined {
+  if (!owner?.limit) return undefined
+  return { limit: owner.limit, ...(owner.node ? { node: owner.node } : {}), ...(owner.readOnly ? { readOnly: true as const } : {}) }
 }
 
 export type BotActivationTrigger =
   /**
    * `fromBot`: the turn was started by a message from another of the owner's bots (`bot_send`), never by the owner: who
    * sent it and which turn in a row without the owner it is. `fast`: a notice that starts without waiting for others to
-   * settle (a thread the bot started waits on it, `NOTICE_SETTLE_MS`).
+   * settle (a thread the bot started waits on it, `NOTICE_SETTLE_MS`). `threadsReadOnly`: a held call's result
+   * (`action_result`) whose call a turn held that could only read the owner's threads: its own turn reads them only too.
    */
-  | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; fast?: true }
-  | { kind: 'schedule'; input: string; scheduleId: string; occurrenceAt: string; missed?: ScheduledMissedRuns; removedTelling?: { tellMe: TellMe }; completed?: { why: string; name: string; tellMe?: TellMe; removed?: true } }
+  | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; fast?: true; threadsReadOnly?: 'not_owner' }
+  /** `owner`: the other device the schedule was added for (`ScheduledJobBot.device`): the run is held to its limit. */
+  | { kind: 'schedule'; input: string; scheduleId: string; occurrenceAt: string; owner?: BotOwnerTurn; missed?: ScheduledMissedRuns; removedTelling?: { tellMe: TellMe }; completed?: { why: string; name: string; tellMe?: TellMe; removed?: true } }
   /**
    * Work the chat handed off (`work_start`) or a reminder started (docs/plans/bot-always-free.md): a run beside the
    * chat, whose report answers `replyTo`, the owner's message that asked for it. `from`: the chat activation or
@@ -464,7 +515,7 @@ export interface BotApprovalView {
 
 /** A permission of a manifest, as the approval dialog states it. */
 export interface BotPermissionLine {
-  kind: 'tool' | 'app_tool' | 'mcp' | 'skill' | 'workspace' | 'budget'
+  kind: 'tool' | 'app_tool' | 'mcp' | 'skill' | 'workspace' | 'budget' | 'full_trust'
   text: string
 }
 

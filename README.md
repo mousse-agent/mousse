@@ -1,60 +1,54 @@
 <p align="center">
-  <img src="docs/images/readme-hero.jpg" alt="Mousse. Ship a week's work before lunch." width="100%" />
+  <img src="docs/images/readme-hero.jpg" alt="Mousse. Every agent. One window." width="100%" />
 </p>
 
 <h1 align="center">Mousse</h1>
 
 <p align="center">
-  <strong>Your agents, always on. Reach them from any machine, any chat, any hour.</strong>
+  <strong>Run AI agents on your own machines — reach them from any device, any time.</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/mousse-agent/mousse/releases"><strong>Download</strong></a> ·
+  <a href="https://github.com/mousse-agent/mousse/releases"><strong>Download Desktop</strong></a> ·
+  <a href="https://github.com/mousse-agent/mousse-client"><strong>Mobile &amp; Web</strong></a> ·
+  <a href="https://github.com/mousse-agent/mousse-net"><strong>Networking</strong></a> ·
   <a href="https://mousse.work">Website</a> ·
   <a href="docs/">Docs</a>
 </p>
 
-Mousse is a free desktop app for owning your agents. They run on your machines, with your keys, and you reach them from wherever you are. Start a job at your desk, check on it from your phone, let it run overnight on the box with the GPU. The agents stay where your code is. You don't have to.
+<p align="center">
+  <a href="https://github.com/mousse-agent/mousse/actions/workflows/ci.yml"><img src="https://github.com/mousse-agent/mousse/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI" /></a>
+  <a href="https://github.com/mousse-agent/mousse/actions/workflows/nightly.yml"><img src="https://github.com/mousse-agent/mousse/actions/workflows/nightly.yml/badge.svg" alt="Nightly" /></a>
+  <a href="https://github.com/mousse-agent/mousse/releases/latest"><img src="https://img.shields.io/github/v/release/mousse-agent/mousse?label=release" alt="Latest Release" /></a>
+  <a href="https://github.com/mousse-agent/mousse/commits/master"><img src="https://img.shields.io/github/commit-activity/m/mousse-agent/mousse" alt="Commit Activity" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/mousse-agent/mousse" alt="MIT License" /></a>
+</p>
 
-It drives Claude Code, Codex, Google Antigravity, and any agent that speaks [ACP](https://agentclientprotocol.com), and can also run on an API key from Anthropic, OpenAI, Grok, Amazon Bedrock, or Google Vertex AI.
+Mousse is a free, open-source desktop app for working with AI agents on your own hardware. Your files and keys stay on your machines, while you control everything from your desk, another computer, or your phone.
 
-## Why Mousse
+- **Everywhere you are** — Link computers over encrypted peer-to-peer or self-hosted relay connections ([`mousse-net`](https://github.com/mousse-agent/mousse-net)) and check in from Android, iOS, or the web ([`mousse-client`](https://github.com/mousse-agent/mousse-client)).
+- **Bring your own AI** — Works with Claude Code, Codex, Google Antigravity, any [ACP](https://agentclientprotocol.com) agent, or API keys (Anthropic, OpenAI, Grok, Bedrock, Vertex AI).
+- **Automate & share** — Schedule background jobs, save repeatable workflows, and bring teammates and bots together in **Spaces** using one owner's setup.
+- **Yours to keep** — MIT licensed, no paywalls, no device limits, no lock-in.
 
-Chat apps for agents already exist. They stop at the edge of your laptop.
+> **Built with Mousse, every day.** We live in Mousse to develop Mousse itself — shipping daily nightlies and catching rough edges fast. It's still early, so [issues and PRs](https://github.com/mousse-agent/mousse/issues) are always welcome.
 
-Mousse doesn't. Link your machines and every thread, on any of them, shows up in one list. Reach them from your phone with the Mousse app. Put a bot into a Space with your teammates, and it answers them using your machine and your keys. Hand the boring work to an automation that runs at 3 a.m., and in the morning read only the runs that need you. Turn the things you do every week into workflows you run with one message.
+## Get started
 
-It is for your teammates too. A Space is a chat where people and bots sit together, so the conversation about the work and the work itself happen in one place. One subscription on one machine can serve a whole small team, because the bots run on their owner's computer with the owner's keys. The goal is simple: you open Mousse in the morning and never have to leave it.
+1. Download **Mousse** for Windows, macOS, or Linux from [Releases](https://github.com/mousse-agent/mousse/releases) *(daily nightlies included; on macOS, allow first launch in System Settings → Privacy & Security)*.
+2. Connect an agent CLI ([Claude Code](https://claude.com/product/claude-code), [Codex](https://developers.openai.com/codex/cli), etc.) or an API key in **Settings → Providers**.
+3. Optional: pair your phone or browser with [**mousse-client**](https://github.com/mousse-agent/mousse-client).
 
-All of it lives in the same window: the threads, the bots, the automations, and the diffs they produce. Your code and your keys never leave your machines.
+## For developers
 
-And it is yours to keep. No paywalls, no device limits, no feature behind a plan. It is MIT licensed, so you can run it on every machine you own, hand it to your whole team, and fork it the day you disagree with us. We are building it to still work in ten years, not to lock you in next quarter.
-
-## Install
-
-Download the latest build for Windows, macOS, or Linux from [GitHub Releases](https://github.com/mousse-agent/mousse/releases). Nightlies ship daily as prereleases. The macOS builds are not notarized yet, so on first launch choose **Open Anyway** in System Settings → Privacy & Security.
-
-Then install and sign in to at least one agent CLI, such as [Claude Code](https://claude.com/product/claude-code) or [Codex](https://developers.openai.com/codex/cli), add it under **Settings → Providers**, point Mousse at a repo, and hand off the work.
-
-Mousse is early. Expect bugs, and please report them.
-
-## Build from source
-
-Requires Node 24 and Git.
+Requires Node 24+ and Git:
 
 ```bash
-git clone https://github.com/mousse-agent/mousse.git
-cd mousse
-npm install
-npm run dev
+git clone https://github.com/mousse-agent/mousse.git && cd mousse
+npm install && npm run dev
 ```
 
-The [docs](docs/) cover [architecture](docs/ARCHITECTURE.md), [configuration](docs/CONFIGURATION.md), the [headless CLI](docs/CLI.md), and [releases](docs/releases.md).
-
-## Contributing
-
-Open an issue before a large change. Small fixes are welcome as pull requests. Conventions are in [docs/team-workflow.md](docs/team-workflow.md). Security issues go through GitHub Security Advisories, not public issues.
-
-## License
-
-[MIT](LICENSE)
+- **Ecosystem:** [mousse-client](https://github.com/mousse-agent/mousse-client) (Android, iOS & Web) · [mousse-net](https://github.com/mousse-agent/mousse-net) (open Rust engine for encrypted device pairing, routing & self-hosted relays)
+- **Docs:** [Architecture](docs/ARCHITECTURE.md) · [Configuration](docs/CONFIGURATION.md) · [Headless CLI](docs/CLI.md) · [Releases](docs/releases.md)
+- **Contributing:** Open an issue before large changes; small PRs are welcome ([conventions](docs/team-workflow.md)). Report security bugs via GitHub Security Advisories.
+- **License:** [MIT](LICENSE)

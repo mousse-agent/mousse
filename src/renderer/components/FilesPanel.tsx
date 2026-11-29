@@ -7,10 +7,14 @@ import type { editor } from 'monaco-editor'
 import { AlertTriangle, ArrowShrink, ChevronRight, Code2, Eye, Maximize, Search, WrapText, X } from '../lib/icons'
 import { profilePreferenceKey } from '../lib/profilePreferences'
 import { useCommand } from '../commands/commandRegistry'
-import { useFilesRoot } from '../hooks/useActiveProjectPath'
+import { remoteFilesRoot, useFilesRoot } from '../hooks/useActiveProjectPath'
+import { isQualifiedId } from '../../shared/threadRef'
+import { UNKNOWN_COMPUTER_NAME, useComputersStore } from '../lib/computers'
+import { ipcErrorLine } from '../lib/errorText'
 import { isNewEmptyThread, localWorkspaceFor } from '../lib/newThread'
 import type { FileGrepMatch, FileText } from '../../shared/types'
 import { useAppStore } from '../stores/appStore'
+import { selectOrSettle } from '../lib/threadActions'
 import { registerAutosaveFlush } from '../services/reloadWindow'
 import { registerFileLinkOpener } from '../services/fileLinks'
 import { useMonacoCodeFont } from '../lib/monacoCodeFont'
@@ -71,8 +75,18 @@ interface OpenFileDetail {
   projectId?: string
 }
 
+/**
+ * A file of this computer's thread is saved only into the folder it was read from (`workspaceRoot`). A thread of
+ * another computer is not bound here: that computer keeps its reads and saves inside the thread's folder itself.
+ */
 function lacksWorkspaceBinding(file: OpenFileState): boolean {
-  return Boolean(file.threadId && !file.workspaceRoot && !file.target.root)
+  return Boolean(file.threadId && !isQualifiedId(file.threadId) && !file.workspaceRoot && !file.target.root)
+}
+
+/** A linked path that is not inside `root` once made relative to it: absolute elsewhere, or climbing out of it. */
+function outsideFolder(path: string, root: string): boolean {
+  const relative = normalizeWorkspacePath(path, root)
+  return isAbsolutePath(relative) || relative === '..' || relative.startsWith('../')
 }
 
 function basename(path: string): string {
@@ -87,8 +101,9 @@ function logicalFilePath(target: FileTabTarget): string {
   return target.root ? joinFolder(target.root, target.path) : target.path
 }
 
+/** A failure's own words, without the IPC prefix ("Mac mini is offline.", the size limit of a save). */
 function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  return ipcErrorLine(error) || (error instanceof Error ? error.message : String(error))
 }
 
 /** A refresh read the file again after one failed: its error goes, unless a failed save shows its own. */
@@ -220,7 +235,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
   const deactivateFile = useFileWorkspaceStore((s) => s.deactivateFile)
   const openPaths = workspace?.openPaths ?? []
   const selectedPath = workspace?.activePath ?? null
-  const { root: filesRoot, loading: filesRootLoading } = useFilesRoot()
+  const { root: filesRoot, loading: filesRootLoading, unavailable: filesRootUnavailable } = useFilesRoot()
   // A thread of another computer shows its own folder; so does an app whose main process cannot browse others yet.
   const remote = Boolean(thread?.node) || typeof window.mousse.fs.listDrives !== 'function'
   // Where the person went in this panel, per thread; a thread they never moved in follows its own folder.
@@ -610,6 +625,8 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
           continue
         }
         if (file.binary) continue
+        // A file of another computer's thread is read there: only the tab on screen is checked, like a preview.
+        if (isQualifiedId(file.threadId) && key !== selectedKeyRef.current) continue
         const savedAtReadStart = file.savedContent
         revalidating.current.add(key)
         void readText(file.target, file.threadId, file.workspaceRoot).then(({ content: diskContent }) => {
@@ -639,9 +656,16 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     const openLink = async (link: unknown): Promise<void> => {
       const detail = link as OpenFileDetail | undefined
       if (!detail?.path) return
+      const requestSequence = ++openRequestSequence.current
+      // A failed open says so, unless a later open has replaced it.
+      await openLinkNow(detail, requestSequence).catch((error: unknown) => {
+        if (openRequestSequence.current !== requestSequence) return
+        showToast({ key: 'file-link-failed', tone: 'error', message: 'Couldn’t open the file.', detail: ipcErrorLine(error) || undefined })
+      })
+    }
+    const openLinkNow = async (detail: OpenFileDetail, requestSequence: number): Promise<void> => {
       const store = useAppStore.getState()
       const ownerProfileId = store.profileId
-      const requestSequence = ++openRequestSequence.current
       let expectedThreadId = store.activeThreadId
       const stillCurrent = () => {
         const current = useAppStore.getState()
@@ -660,18 +684,38 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
       if (targetThreadId && targetThreadId !== store.activeThreadId) {
         expectedThreadId = targetThreadId
         useAppStore.getState().switchToThread(targetThreadId)
-        await window.mousse.threads.select(targetThreadId)
+        await selectOrSettle(targetThreadId)
         if (!stillCurrent()) return
       }
-      const targetRoot = await window.mousse.app.getFilesRoot(targetThreadId)
-      if (!stillCurrent()) return
       const linkedPath = detail.path.trim()
-      if (/^[\\/]{2}/.test(linkedPath) && pathInside(linkedPath, targetRoot) === null) {
-        showToast({ key: 'unc-file-link', tone: 'error', message: 'Map the share to a drive letter first' })
-        return
+      const remote = Boolean(targetThreadId && isQualifiedId(targetThreadId))
+      let targetRoot: string
+      if (remote) {
+        // A thread of another computer: its folder comes from that computer (`files.root` answers a window there only),
+        // which reads and saves files inside that folder only.
+        const found = await remoteFilesRoot(ownerProfileId, targetThreadId!)
+        if (!stillCurrent()) return
+        const computer = (targetThread?.node && useComputersStore.getState().byNode[targetThread.node]?.name) || UNKNOWN_COMPUTER_NAME
+        const refusal = !found.root
+          ? { message: `The thread’s folder on ${computer} is unavailable.`, detail: found.unavailable ? ipcErrorLine(found.unavailable) : undefined }
+          : outsideFolder(linkedPath, found.root)
+            ? { message: `This file is outside the thread’s folder on ${computer}.`, detail: linkedPath }
+            : null
+        if (refusal) {
+          showToast({ key: 'remote-file-link', tone: 'error', ...refusal })
+          return
+        }
+        targetRoot = found.root
+      } else {
+        targetRoot = await window.mousse.app.getFilesRoot(targetThreadId)
+        if (!stillCurrent()) return
+        if (/^[\\/]{2}/.test(linkedPath) && pathInside(linkedPath, targetRoot) === null) {
+          showToast({ key: 'unc-file-link', tone: 'error', message: 'Map the share to a drive letter first' })
+          return
+        }
       }
       const targetScope = fileWorkspaceScope(ownerProfileId, targetThreadId, targetProjectId)
-      const localProject = Boolean(targetProjectId && !targetThread?.node && typeof window.mousse.fs.listDrives === 'function')
+      const localProject = Boolean(targetProjectId && !remote && !targetThread?.node && typeof window.mousse.fs.listDrives === 'function')
       const path = tabPathFor(linkedPath, targetRoot, targetScope, localProject)
       const currentStore = useAppStore.getState()
       currentStore.openSurfaceKind('files')
@@ -982,9 +1026,12 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
       onOpenFile={searchHandlers.onOpenFile} onOpenLine={searchHandlers.onOpenLine} />}
     {/* Hidden, not unmounted, while results show: the tree keeps its open folders. */}
     <div className="files-browse" hidden={searchShowsResults}>
-      <FileTree key={`${navKey}|${browseRoot}`} memory={treeMemories.current.get(`${navKey}|${browseRoot}`)} filesRoot={browseRoot} listRoot={listRoot} threadId={activeThreadId}
+      {/* The lookup finished with no folder (another computer offline, a thread with none): say so, never load forever. */}
+      {!browseRoot && filesRootUnavailable && !(draftWorktree && !remote)
+        ? <div className="file-tree-empty" role="status" title={filesRootUnavailable}>The thread’s folder is unavailable.</div>
+        : <FileTree key={`${navKey}|${browseRoot}`} memory={treeMemories.current.get(`${navKey}|${browseRoot}`)} filesRoot={browseRoot} listRoot={listRoot} threadId={activeThreadId}
         selectedPath={treePathOf(selectedLocation)} refreshKey={refreshKey}
-        onSelectFile={(path) => openInPanel(joinFolder(browseRoot, path), browseRoot)} />
+        onSelectFile={(path) => openInPanel(joinFolder(browseRoot, path), browseRoot)} />}
     </div>
   </div>
 
@@ -1076,7 +1123,7 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
           : selected && selected.kind === 'markdown' && !(selectedKey && positions[selectedKey]) ? <MarkdownDocumentEditor key={selectedKey} path={selectedKey ?? selected.path} keepModel value={selected.content} readOnly={lacksWorkspaceBinding(selected)} onChange={updateContent} onSave={() => void flushPath(selectedKey)} onEditorMount={onMarkdownMount} showViewTabs={false} wordWrap={wordWrap} minimap={false} viewMode={(selectedKey && markdownViews[selectedKey]) || 'preview'} onViewModeChange={(mode) => selectedKey && setMarkdownViews((views) => ({ ...views, [selectedKey]: mode }))} aria-label={selected.path} />
           : selected && selected.kind === 'html' && selectedPreview ? <iframe className="files-asset-preview files-html-preview" srcDoc={selected.content} sandbox="" title={`HTML preview: ${selected.path}`} />
           : selected ? <div className="files-monaco-editor"><Editor path={selectedKey ?? selected.path} value={selected.content} language={languageForPath(selected.path, availableLanguageIds)} theme={MOUSSE_EDITOR_THEME} keepCurrentModel beforeMount={beforeMount} onMount={onMount} onChange={(value) => updateContent(value ?? '')} options={{ readOnly: lacksWorkspaceBinding(selected), automaticLayout: true, bracketPairColorization: { enabled: true }, matchBrackets: 'always', minimap: { enabled: false }, lineNumbers: 'on', scrollBeyondLastLine: false, fontFamily: codeFont, ariaLabel: selected.path, fontSize: 13, tabSize: 2, detectIndentation: true, wordWrap: wordWrap ? 'on' : 'off' }} /></div>
-          : !remote && projectId && !filesRoot && !filesRootLoading ? <div className="files-editor-empty">The thread’s folder is unavailable.</div>
+          : !filesRoot && !filesRootLoading && (filesRootUnavailable || (!remote && projectId)) ?<div className="files-editor-empty">The thread’s folder is unavailable.</div>
           : <DelayedLoader label={`Opening ${basename(selectedPath)}`} className="files-editor-loader" />}
       </div>}
     </div>

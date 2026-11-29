@@ -336,14 +336,14 @@ describe('the transcript', () => {
     expect(panel()!.querySelector('.bot-about')).toBeNull()
     expect(useBotsStore.getState().aboutOpen).toBe(false)
     expect(panel()!.textContent).toContain('Inbox helper hasn’t used its browser yet.')
-    // A view already open is brought to the front, not opened twice.
+    // A view already open is brought to the front, not opened twice: the picker gives way to its tab.
     await click(button('New tab', panel()!))
     await click(pick('Files'))
-    expect(tabs()).toEqual(['Files', 'Agent settings', 'Browser', 'New tab'])
+    expect(tabs()).toEqual(['Files', 'Agent settings', 'Browser'])
     expect(panel()!.getAttribute('data-view')).toBe('files')
     await click(tab('Agent settings'))
     await click(button('Close Agent settings', panel()!))
-    expect(tabs()).toEqual(['Files', 'Browser', 'New tab'])
+    expect(tabs()).toEqual(['Files', 'Browser'])
     expect(useBotsStore.getState().aboutOpen).toBe(false)
     await click(button('Close side panel'))
     expect(button('Show side panel')?.getAttribute('aria-expanded')).toBe('false')
@@ -1620,7 +1620,7 @@ describe('the composer', () => {
     expect(send[4]).toEqual([
       { name: 'march.pdf', path: '/home/me/Desktop/march.pdf' },
       { name: 'sheet.csv', path: '/home/me/Desktop/sheet.csv' },
-      { name: expect.stringMatching(/^paste-.*\.png$/), path: expect.stringMatching(/^\/tmp\/mousse-bot-attachments\/1\/paste-.*\.png$/) }
+      { name: 'image-1.png', path: '/tmp/mousse-bot-attachments/1/image-1.png' }
     ])
     expect(vi.mocked(fake.events.attachmentPath!).mock.calls.map(([file]) => file)).toEqual([picked, dropped, expect.objectContaining({ type: 'image/png' })])
     expect(composer().querySelector('.composer-attachments')).toBeNull()
@@ -1630,7 +1630,7 @@ describe('the composer', () => {
       '/home/me/.mousse/bots/files/inbox/attachments/2026-11-08/sheet.csv'
     ])
     // The pasted screenshot shows as a picture, named on hover.
-    expect([...sent.querySelectorAll('.bot-images .bot-image')].map((tile) => tile.getAttribute('title'))).toEqual([expect.stringMatching(/^paste-.*\.png$/)])
+    expect([...sent.querySelectorAll('.bot-images .bot-image')].map((tile) => tile.getAttribute('title'))).toEqual(['image-1.png'])
   })
 
   it('sends a long text paste as a text file, which the composer names by its lines', async () => {
@@ -2429,7 +2429,9 @@ describe('loading and labels', () => {
 describe('memory', () => {
   const entry = (id: string, kind: 'owner' | 'note' | 'run_note', text: string, learnedAt = AT) => ({ id, version: 1, ref: id, kind, text, since: learnedAt, learnedAt, by: 'you said' as const, status: 'active' as const })
   const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')
-  const group = (label: string) => [...dialog()!.querySelectorAll<HTMLElement>('section')].find((element) => element.getAttribute('aria-label') === label)
+  // One side shows at a time: the list is named after the chosen tab.
+  const group = (label: string) => dialog()!.querySelector<HTMLElement>(`ul[aria-label="${label}"]`)
+  const tab = (label: string) => [...dialog()!.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((element) => element.textContent?.startsWith(label))!
   const texts = (scope: ParentNode | null | undefined) => [...(scope?.querySelectorAll('.bot-memory-text') ?? [])].map((element) => element.textContent)
   const entryOf = (text: string) => [...dialog()!.querySelectorAll<HTMLElement>('li')].find((element) => element.querySelector('.bot-memory-text')?.textContent === text)!
   beforeEach(() => {
@@ -2441,16 +2443,41 @@ describe('memory', () => {
     ]
   })
 
-  it("About's one row opens Memory: the owner's wishes, then the bot's notes, newest first, each with its date", async () => {
+  it("About's one row opens Memory on the owner's wishes; the other tab has the bot's notes, newest first, each with its date", async () => {
     await open()
     await click(button('About Inbox helper'))
     const row = host.querySelector<HTMLButtonElement>('[data-testid="bot-about-memory"]')!
     expect(row.textContent).toBe('Memory2 wishes · 2 notes')
     await click(row)
     expect(dialog()?.querySelector('h2')?.textContent).toBe('Memory')
+    expect(tab('Your wishes').getAttribute('aria-checked')).toBe('true')
     expect(texts(group('Your wishes'))).toEqual(['Call me Sam.', 'No em dashes in my messages.'])
-    expect(texts(group("Inbox helper's notes"))).toEqual(['The Lisbon host replied twice.', 'The owner reads mail at 8.'])
     expect(entryOf('Call me Sam.').querySelector('time')?.getAttribute('dateTime')).toBe('2026-11-05T09:00:00.000Z')
+    await click(tab("Inbox helper's notes"))
+    expect(group('Your wishes')).toBeNull()
+    expect(texts(group("Inbox helper's notes"))).toEqual(['The Lisbon host replied twice.', 'The owner reads mail at 8.'])
+  })
+
+  it("opens on the bot's notes when the owner has no wishes", async () => {
+    fake.memory.inbox = fake.memory.inbox!.filter((item) => item.kind !== 'owner')
+    await open()
+    await act(async () => useBotsStore.getState().openMemory('inbox'))
+    await settle()
+    expect(tab("Inbox helper's notes").getAttribute('aria-checked')).toBe('true')
+    expect(texts(group("Inbox helper's notes"))).toEqual(['The Lisbon host replied twice.', 'The owner reads mail at 8.'])
+  })
+
+  it('shows a web address in an entry as a link without its scheme, opened in the browser outside the app', async () => {
+    fake.memory.inbox = [entry('m5', 'owner', 'The guide (https://example.com/guide/start).')]
+    const opened = vi.spyOn(window, 'open').mockReturnValue(null)
+    await open()
+    await act(async () => useBotsStore.getState().openMemory('inbox'))
+    await settle()
+    const link = dialog()!.querySelector<HTMLAnchorElement>('.bot-memory-text a')!
+    expect(link.closest('.bot-memory-text')?.textContent).toBe('The guide (example.com/guide/start).')
+    expect(link.textContent).toBe('example.com/guide/start')
+    await click(link)
+    expect(opened).toHaveBeenCalledWith('https://example.com/guide/start', '_blank', 'noopener,noreferrer')
   })
 
   it('/memory in the composer opens Memory and sends nothing', async () => {
@@ -2462,12 +2489,15 @@ describe('memory', () => {
     expect(box().value).toBe('')
   })
 
-  it('search narrows both groups', async () => {
+  it('search narrows both sides and each tab counts its matches', async () => {
     await open()
     await act(async () => useBotsStore.getState().openMemory('inbox'))
     await settle()
+    expect([tab('Your wishes').textContent, tab("Inbox helper's notes").textContent]).toEqual(['Your wishes 2', "Inbox helper's notes 2"])
     await type(dialog()!.querySelector<HTMLInputElement>('input[aria-label="Search memory"]')!, 'the')
-    expect(texts(group('Your wishes'))).toEqual([])
+    expect([tab('Your wishes').textContent, tab("Inbox helper's notes").textContent]).toEqual(['Your wishes 0', "Inbox helper's notes 2"])
+    expect(dialog()!.textContent).toContain('Nothing matches.')
+    await click(tab("Inbox helper's notes"))
     expect(texts(group("Inbox helper's notes"))).toEqual(['The Lisbon host replied twice.', 'The owner reads mail at 8.'])
     await type(dialog()!.querySelector<HTMLInputElement>('input[aria-label="Search memory"]')!, 'zebra')
     expect(dialog()!.textContent).toContain('Nothing matches.')
@@ -2507,17 +2537,18 @@ describe('memory', () => {
     await type(box(), 'Why?')
     await act(async () => useBotsStore.getState().openMemory('inbox'))
     await settle()
+    await click(tab("Inbox helper's notes"))
     await click(button('Ask Inbox helper about this', entryOf('The owner reads mail at 8.')))
     expect(dialog()).toBeNull()
     expect(box().value).toMatch(/^Why\? \u2068\u2003\u00a0“The\u00a0owner\u00a0reads\u00a0mail\u00a0at\u00a08\.”\u2069 $/)
     expect(fake.calls.some(([name]) => name === 'send')).toBe(false)
     await press('Enter')
-    expect(vi.mocked(fake.client.send).mock.calls.at(-1)?.[1]).toBe('Why?\n\n"The owner reads mail at 8."')
-    // The bubble shows the quote as a pill, not the quote marks and blank lines the bot got.
+    expect(vi.mocked(fake.client.send).mock.calls.at(-1)?.[1]).toBe('Why?\n\n> The owner reads mail at 8.')
+    // The bubble shows the quote as a pill, not the Markdown quote the bot got.
     await settle()
     const bubble = [...transcript().querySelectorAll('.bot-you-bubble')].at(-1)!
     expect(bubble.querySelector('.sent-quote-pill')?.textContent).toBe('Replying to: The owner reads mail at 8.')
-    expect(bubble.textContent).not.toContain('"The owner reads mail at 8."')
+    expect(bubble.textContent).not.toContain('> The owner')
   })
 
   it('a reply whose turn saved a memory has a "Saved to memory" tag that opens Memory at that entry', async () => {
@@ -2649,18 +2680,18 @@ it('shows complete stored action arguments as guarded text, with an in-place bod
   expect(card.querySelectorAll('[aria-label="Hidden value that will be sent"]')).toHaveLength(1)
   expect(button('Send', card)?.autofocus).toBe(false)
 })
-it('answers only the card id, digest and choice, then redraws a changed card with live buttons', async () => {
+it('answers only the bot, the card id, digest and choice, then redraws a changed card with live buttons', async () => {
   fake.chats.inbox = [held()]
   const answer = vi.fn(async () => { fake.chats.inbox = [held({ digest: 'new-digest', title: 'Changed email' })]; throw Object.assign(new Error('This changed since you saw it'), { code: 'bot_action_changed' }) })
   Object.assign(fake.client, { answerAction: answer })
   await open()
   await click(button('Send', host.querySelector('[aria-label="Action to review"]')!))
-  expect(answer).toHaveBeenCalledWith('held-1', 'shown-digest', 'send')
+  expect(answer).toHaveBeenCalledWith('inbox', 'held-1', 'shown-digest', 'send')
   expect(host.textContent).toContain('This changed since you saw it')
   expect(host.textContent).toContain('Changed email')
   expect(button('Send', host.querySelector('[aria-label="Action to review"]')!)?.disabled).toBe(false)
   await click(button('Not now'))
-  expect(answer).toHaveBeenLastCalledWith('held-1', 'new-digest', 'not_now')
+  expect(answer).toHaveBeenLastCalledWith('inbox', 'held-1', 'new-digest', 'not_now')
 })
 it.each([
   ['open', 'Send'], ['approved', 'Waiting for Mail…'], ['running', 'Sending'], ['done', 'Sent ·'],
@@ -2721,7 +2752,7 @@ it('passes exactly the shown action identity through the real client transport, 
   Object.assign(fake.client, { answerAction: createPersonalBotsClient({ request } as never).answerAction })
   await open()
   await click(button('Send', host.querySelector('[aria-label="Action to review"]')!))
-  expect(request).toHaveBeenCalledExactlyOnceWith('bots.actions.answer', { actionId: 'held-1', digest: 'shown-digest', answer: 'send' })
+  expect(request).toHaveBeenCalledExactlyOnceWith('bots.actions.answer', { botId: 'inbox', actionId: 'held-1', digest: 'shown-digest', answer: 'send' })
   const card = host.querySelector('[aria-label="Action to review"]')!
   expect(card.textContent).toContain('The tool reported an error')
   expect(card.querySelector('[aria-label="Tool result"]')?.textContent).toBe('<error>Partial delivery</error>')
@@ -3008,7 +3039,7 @@ it.each([
   Object.assign(fake.client, { answerAction: createPersonalBotsClient({ request } as never).answerAction })
   await open()
   await click(button('Send', host.querySelector('[aria-label="Action to review"]')!))
-  expect(request).toHaveBeenCalledExactlyOnceWith('bots.actions.answer', { actionId: 'held-1', digest: 'shown-digest', answer: 'send' })
+  expect(request).toHaveBeenCalledExactlyOnceWith('bots.actions.answer', { botId: 'inbox', actionId: 'held-1', digest: 'shown-digest', answer: 'send' })
   expect(host.textContent).toContain(reason === 'expired' ? 'Expired · not sent' : text)
   const card = host.querySelector('[aria-label="Action to review"]')
   if (reason === 'gone') expect(card).toBeNull()
@@ -3038,10 +3069,10 @@ it('C4 integration approved review names what it will send while waiting for the
   expect(card.textContent).not.toContain('What it is sending')
 })
 
-it.each(['Send', 'Not now'])('keeps the stored review intact when the device Work gate refuses %s', async label => {
+it.each(['Send', 'Not now'])('keeps the stored review intact when the device bot level refuses %s', async label => {
   fake.chats.inbox = [held()]
-  const text = 'Home lets this computer view threads and chat with bots only.'
-  Object.assign(fake.client, { answerAction: vi.fn(async () => { throw Object.assign(new Error(text), { code: 'forbidden', details: { reason: 'work_off' } }) }) })
+  const text = "Home doesn't let this device reach its bots."
+  Object.assign(fake.client, { answerAction: vi.fn(async () => { throw Object.assign(new Error(text), { code: 'forbidden', details: { reason: 'bots_off' } }) }) })
   await open()
   await click(button(label, host.querySelector('[aria-label="Action to review"]')!))
   const card = host.querySelector('[aria-label="Action to review"]')!
@@ -3050,7 +3081,7 @@ it.each(['Send', 'Not now'])('keeps the stored review intact when the device Wor
   expect(button('Send', card)?.disabled).toBe(false)
   expect(button('Not now', card)?.disabled).toBe(false)
   expect(card.querySelector('[aria-label="Tool result"]')).toBeNull()
-  expect(fake.client.answerAction).toHaveBeenCalledExactlyOnceWith('held-1', 'shown-digest', label === 'Send' ? 'send' : 'not_now')
+  expect(fake.client.answerAction).toHaveBeenCalledExactlyOnceWith('inbox', 'held-1', 'shown-digest', label === 'Send' ? 'send' : 'not_now')
 })
 
 it('six adjacent expired schedule cards fold to one quiet line, keeping the waiting row', async () => {
@@ -3242,21 +3273,149 @@ it.each(['local', 'device'])('keeps the changed-schedule sentence and closes but
   expect(button('Send', transcript())).toBeUndefined()
 })
 
-describe('a message from another of the owner\'s bots', () => {
-  const alpha = summary('bot-alpha', { name: 'Alpha', look: { colour: 'green', accessory: 'beret' } })
-  const text = '**Message from your bot Alpha**\n\n> The Mac nightly passed.\n>\n> The DMG is in `nightly/`.'
-  async function openWith(row: { id: string; text: string }, sender = alpha) {
-    fake.bots = [inbox, sender]
-    fake.chats[inbox.id] = [
-      message(1, { author: 'owner', text: 'Ask Alpha about the nightly.' }),
-      message(2, { id: row.id, kind: 'notice', text: row.text }),
-      message(3, { text: 'Alpha says the nightly passed.' })
-    ]
+describe('tagging another of the owner\'s bots with @', () => {
+  const coxy = summary('coxy', { name: 'Coxy', description: 'Reviews pull requests.', look: { colour: 'teal', accessory: 'cap' } })
+  const cobalt = summary('cobalt', { name: 'Cobalt', look: { colour: 'blue', accessory: 'beret' } })
+  // A bot of another computer: this bot can't message it, so it is not offered.
+  const far = summary('far', { name: 'Comet', lives: { node: 'node-b', name: 'Laptop' } })
+  const list = () => host.querySelector('#composer-command-suggestions')
+  /** The words a person reads: the faces' drawings (and their titles) left out. */
+  const words = (element: Element | null | undefined) => {
+    const copy = element?.cloneNode(true) as Element | undefined
+    copy?.querySelectorAll('svg, canvas').forEach((drawing) => drawing.remove())
+    return copy?.textContent
+  }
+  const rows = () => [...(list()?.querySelectorAll('[role="option"]') ?? [])].map(words)
+  // A chip's words without the invisible marks and slots its token is made of.
+  const chips = () => [...composer().querySelectorAll('.composer-bot-chip')].map((chip) => words(chip)?.replace(/[^\w]/g, ''))
+
+  async function openWithBots() {
+    fake.bots = [inbox, coxy, cobalt, far]
     await act(async () => useChatsStore.getState().activate('p1'))
     await act(async () => root.render(createElement(ChatWorkspace)))
     await act(async () => useChatsStore.getState().openBot(inbox.id))
   }
+
+  it('@ lists the owner\'s other bots here, typing narrows them, and a pick leaves the bot\'s chip among the words', async () => {
+    await openWithBots()
+    await type(box(), 'ask @')
+    expect(list()?.getAttribute('aria-label')).toBe('Bots to tag')
+    // Not the bot this chat is with, nor one on another computer.
+    expect(rows()).toEqual(['CoxyReviews pull requests.', 'CobaltWhat cobalt does.'])
+    await type(box(), 'ask @cox')
+    expect(rows()).toEqual(['CoxyReviews pull requests.'])
+    await press('Enter')
+    expect(list()).toBeNull()
+    expect(chips()).toEqual(['Coxy'])
+    expect(box().value.startsWith('ask ')).toBe(true)
+    expect(box().value.endsWith(' ')).toBe(true)
+  })
+
+  it('sends the tag, which names the bot exactly; the sent message shows its face and name, which open its chat', async () => {
+    await openWithBots()
+    await type(box(), 'ask @Co')
+    await press('Enter')
+    await type(box(), `${box().value}for a second opinion`)
+    await press('Enter')
+    await settle()
+    expect(fake.client.send).toHaveBeenCalledWith('inbox', 'ask [@Coxy](mousse://bot/coxy) for a second opinion', expect.any(String), [], undefined)
+    const tag = transcript().querySelector<HTMLButtonElement>('.bot-you .bot-tag')
+    expect(words(tag)).toBe('Coxy')
+    expect(tag?.title).toBe("Open Coxy's chat")
+    await click(tag)
+    await settle()
+    expect(useChatsStore.getState().activeBotId).toBe('coxy')
+  })
+
+  it('brings a sent tag back as its chip with Up; a tag of a bot that is gone reads as its name', async () => {
+    fake.chats.inbox = [
+      message(1, { author: 'owner', text: 'and [@Old](mousse://bot/gone) too' }),
+      message(2, { author: 'owner', text: 'ask [@Coxy](mousse://bot/coxy) about it' })
+    ]
+    await openWithBots()
+    await settle()
+    expect(transcript().querySelector('.bot-you .bot-tag.is-gone')?.textContent).toBe('@Old')
+    await press('ArrowUp')
+    await settle()
+    expect(chips()).toEqual(['Coxy'])
+    expect(box().value).not.toContain('mousse://bot/')
+  })
+
+  it('edits as one character: Copy takes the tag, and Backspace right after the chip takes it out whole', async () => {
+    await openWithBots()
+    await type(box(), 'ask @cox')
+    await press('Enter')
+    const value = box().value
+    box().setSelectionRange(0, value.length)
+    const setData = vi.fn()
+    await fire(box(), 'copy', 'clipboardData', { setData, getData: () => '' })
+    expect(setData).toHaveBeenCalledWith('text/plain', 'ask [@Coxy](mousse://bot/coxy) ')
+    // The caret right after the chip, before the space the pick left.
+    box().setSelectionRange(value.length - 1, value.length - 1)
+    await press('Backspace')
+    expect(chips()).toEqual([])
+    expect(box().value.trim()).toBe('ask')
+  })
+
+  it('a tag in the bot\'s own reply is the same face and name', async () => {
+    fake.chats.inbox = [message(1, { text: 'Sent it to [@Coxy](mousse://bot/coxy).' })]
+    await openWithBots()
+    await settle()
+    expect(words(transcript().querySelector('.bot-message .bot-tag'))).toBe('Coxy')
+  })
+})
+
+describe('a message from another of the owner\'s bots', () => {
+  const alpha = summary('bot-alpha', { name: 'Alpha', look: { colour: 'green', accessory: 'beret' } })
+  const text = '**Message from your bot Alpha**\n\n> The Mac nightly passed.\n>\n> The DMG is in `nightly/`.'
+  /** Opens the inbox's chat with these rows between the owner's ask and the bot's answer, the fold opened unless `folded`. */
+  async function openWith(row: { id: string; text: string } | Array<{ id: string; text: string }>, sender = alpha, folded = false) {
+    fake.bots = [inbox, sender, beta]
+    const between = Array.isArray(row) ? row : [row]
+    fake.chats[inbox.id] = [
+      message(1, { author: 'owner', text: 'Ask Alpha about the nightly.' }),
+      ...between.map((entry, index) => message(2 + index, { id: entry.id, kind: 'notice', text: entry.text })),
+      message(2 + between.length, { id: 'answer', text: 'Alpha says the nightly passed.' })
+    ]
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => useChatsStore.getState().openBot(inbox.id))
+    if (!folded) await click(fold())
+  }
+  const beta = summary('bot-beta', { name: 'Beta', look: { colour: 'blue', accessory: 'cap' } })
   const sent = (id: string) => host.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!
+  const fold = () => host.querySelector<HTMLButtonElement>('.bot-exchange-line button')
+  const ID = 'bm_botmsg_bot-alpha_6f1c2a3b-0d4e-4f5a-9b6c-7d8e9f0a1b2c'
+  const SECOND = 'bm_botmsg_bot-beta_7a2d3b4c-1e5f-4a6b-8c7d-9e0f1a2b3c4d'
+  const fromBeta = '**Message from your bot Beta**\n\n> Verdict: tighten, don\'t revert.'
+
+  it('folds behind one line that says who sent how many, which opens the run and folds it again; the chat around it stays', async () => {
+    await openWith([{ id: ID, text }, { id: SECOND, text: fromBeta }], alpha, true)
+    expect(fold()!.textContent).toContain('Alpha and Beta sent 2 messages')
+    expect(fold()!.getAttribute('aria-expanded')).toBe('false')
+    expect(host.querySelector(`[data-message-id="${ID}"]`)).toBeNull()
+    expect(host.querySelector(`[data-message-id="${SECOND}"]`)).toBeNull()
+    expect(transcript().textContent).toContain('Ask Alpha about the nightly.')
+    expect(transcript().textContent).toContain('Alpha says the nightly passed.')
+    const line = fold()
+    await click(line)
+    // The same button, so the focus a keyboard opened it with stays on it.
+    expect(fold()).toBe(line)
+    expect(fold()!.getAttribute('aria-expanded')).toBe('true')
+    expect(sent(ID).textContent).toContain('The Mac nightly passed.')
+    expect(sent(SECOND).textContent).toContain('Verdict: tighten')
+    await click(fold())
+    expect(host.querySelector(`[data-message-id="${ID}"]`)).toBeNull()
+    expect(fold()!.textContent).toContain('Alpha and Beta sent 2 messages')
+  })
+
+  it('opens its run when find or a quote lands on a folded message', async () => {
+    await openWith({ id: ID, text }, alpha, true)
+    expect(host.querySelector(`[data-message-id="${ID}"]`)).toBeNull()
+    expect(await botMessageScroller(inbox.id)(ID, { isCurrent: () => true })).toBe(true)
+    expect(sent(ID).textContent).toContain('The Mac nightly passed.')
+    expect(fold()!.getAttribute('aria-expanded')).toBe('true')
+  })
 
   it('reads as that bot\'s own message: its name on top and its words, with no header or quote, and Copy takes the words alone', async () => {
     const id = 'bm_botmsg_bot-alpha_6f1c2a3b-0d4e-4f5a-9b6c-7d8e9f0a1b2c'
@@ -3486,7 +3645,7 @@ it('keeps a private draft across bot switches and merges applet text and memory 
   const field=()=>host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')!
   await type(field(), `Please use ${key} tomorrow`)
   const {botAppletConversation}=await import('../../src/renderer/components/bots/BotApplets')
-  await act(async()=>{botAppletConversation('inbox','home').addToDraft('Add the report');useBotsStore.getState().askAboutMemory('inbox','A remembered preference')})
+  await act(async()=>{botAppletConversation('inbox',{threadId:'home'}).addToDraft('Add the report');useBotsStore.getState().askAboutMemory('inbox','A remembered preference')})
   expect(field().value).toContain('Add the report')
   fake.bots.push(summary('other'))
   await act(async()=>useBotsStore.setState({bots:[...fake.bots]}))

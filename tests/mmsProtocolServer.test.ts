@@ -14,6 +14,7 @@ import { MMS_PROTOCOL_MAX_COMPLETED_REQUEST_IDS, MMS_PROTOCOL_MAX_COMPLETED_RESP
 import { ROUTED_METHODS } from '../src/shared/bridge/routed'
 import { parseEnvelope, asChatMode, asChatImages, asStringArray } from '../src/mms/protocol/validators'
 import { scriptTurns } from './net/bridge/hub/fixture'
+import { qualifyId } from '../src/shared/threadRef'
 
 /** Turns run on a scripted pi adapter that answers with `chatImpl` (or a short default reply). */
 function mockLlm(mms: MousseMainService, chatImpl?: () => Promise<string>): void {
@@ -1048,6 +1049,25 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     } finally { await Promise.all(clients.map(c => c.close())) }
   })
 
+  it('replays a chat with a bot of another computer to a window only, as it is delivered live', async () => {
+    const services = await mms.getProfileServices(mms.profileId)
+    const botId = qualifyId('nod_6h8qvnjq3drmygp263madh9dv7', 'bot_remote')
+    for (const type of ['bots.message', 'bots.changed', 'bots.activity'])
+      services.events.emit({ channel: 'protocol:event', data: { type, data: { botId, message: { id: 'm', text: 'away' } } } })
+    const cli = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'cli' })
+    const gui = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' })
+    try {
+      await cli.connect()
+      await gui.connect()
+      const ofBot = (replay: Array<{ type: string; data?: unknown }>) =>
+        replay.filter((event) => (event.data as { botId?: unknown } | undefined)?.botId === botId).map((event) => event.type)
+      expect(ofBot((await cli.subscribe(0)).replay)).toEqual([])
+      expect(ofBot((await gui.subscribe(0)).replay)).toEqual(['bots.message', 'bots.changed', 'bots.activity'])
+    } finally {
+      await Promise.all([cli.close(), gui.close()])
+    }
+  })
+
   it('keeps legacy-only rows pending and consumes their receipts silently when a new window joins', async () => {
     const { botFixture, createBot } = await import('./bots/botFixture')
     const fixture = botFixture()
@@ -1228,15 +1248,15 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
 
     // A change of chat mode alone leaves the message the agent's, with its limit.
     const moded = await client.request<{ item: { mode?: string; origin?: unknown; permissionMode?: string } }>('queue.edit', {
-      threadId: thread.id, itemId: a.id, mode: 'plan', expectedRevision: first.revision
+      threadId: thread.id, itemId: a.id, mode: 'build', expectedRevision: first.revision
     })
-    expect(moded.item).toMatchObject({ mode: 'plan', permissionMode: 'ask', origin: { kind: 'agent', threadId: 'other' } })
+    expect(moded.item).toMatchObject({ mode: 'build', permissionMode: 'ask', origin: { kind: 'agent', threadId: 'other' } })
     // New words from a person make it the person's message: no agent origin, but the limit it carried stays.
     const afterMode = await list()
     const edited = await client.request<{ item: { content: string; mode?: string; origin?: unknown; permissionMode?: string }; items: unknown[] }>('queue.edit', {
       threadId: thread.id, itemId: a.id, content: 'a, edited', expectedRevision: afterMode.revision
     })
-    expect(edited.item).toMatchObject({ content: 'a, edited', mode: 'plan', permissionMode: 'ask' })
+    expect(edited.item).toMatchObject({ content: 'a, edited', mode: 'build', permissionMode: 'ask' })
     expect(edited.item.origin).toBeUndefined()
     const second = await list()
     expect(second.revision).not.toBe(first.revision)

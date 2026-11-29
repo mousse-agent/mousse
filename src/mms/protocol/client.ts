@@ -150,6 +150,7 @@ export const SHARED_READ_METHODS: ReadonlySet<string> = new Set([
   'queue.list',
   'settings.get',
   'settings.getOptions',
+  'settings.titleOptions',
   'skills.list',
   'storage.policy',
   'subagents.list',
@@ -213,6 +214,8 @@ export interface LocalMmsClientOptions {
   requestTimeoutMs?: number
   /** How long the service has to answer the handshake (`HELLO_TIMEOUT_MS`); tests shorten it. */
   helloTimeoutMs?: number
+  /** How long the service may pause partway through a chunked envelope before the connection is dropped; tests shorten it. */
+  envelopeTimeoutMs?: number
   /** Identical concurrent calls of a `SHARED_READ_METHODS` method share one request (GUI windows). */
   shareIdenticalReads?: boolean
 }
@@ -244,7 +247,7 @@ function sharedReadKey(method: string, params: unknown, timeoutMs: number | unde
 export class LocalMmsClient implements MmsClient {
   private socket: Socket | null = null
   private decoder = new FrameDecoder()
-  private assembler = new EnvelopeAssembler(() => this.onDisconnect(new FrameDecodeError('Envelope transfer timed out')))
+  private readonly assembler: EnvelopeAssembler
   private pending = new Map<string, Pending>()
   /** Requests waiting, in call order, for one of the in-flight slots. */
   private slotWaiters: SlotWaiter[] = []
@@ -270,7 +273,9 @@ export class LocalMmsClient implements MmsClient {
   private subscribeInFlight = 0
   private subscribeEventBuffer: ProtocolEvent[] = []
 
-  constructor(private readonly opts: LocalMmsClientOptions) {}
+  constructor(private readonly opts: LocalMmsClientOptions) {
+    this.assembler = new EnvelopeAssembler(() => this.onDisconnect(new FrameDecodeError('Envelope transfer timed out')), opts.envelopeTimeoutMs)
+  }
 
   /**
    * When anything last arrived from the service on this connection (the handshake answer, a response, an event, a part
@@ -881,7 +886,7 @@ export class LocalMmsClient implements MmsClient {
     }
     this._connected = false
     if (wasConnected) this.notifyConnectionClosed(err)
-    this.rejectAllPending(err)
+    this.rejectAllPending(lostConnectionError(err))
     this.teardownSocket()
     // Keep priorConnection / lastSequence / needsResnapshot for reconnect decisions.
     this._hello = null
@@ -917,6 +922,18 @@ export class LocalMmsClient implements MmsClient {
     }
     this.pending.clear()
   }
+}
+
+/**
+ * What requests already written fail with when the connection drops. When this client dropped it over what the service
+ * sent (a frame it could not decode, an envelope the service stopped sending partway, a frame too large to read), they
+ * fail as `Connection closed`, with the reason as its cause: callers then say the service stopped answering instead of
+ * handing out an internal error, and never mistake an inbound frame too large for a request too large to send. Any
+ * other reason (the socket's own error, the service's protocol error, a bug here) stays as it is.
+ */
+function lostConnectionError(err: Error): Error {
+  if (!(err instanceof FrameDecodeError || err instanceof FrameTooLargeError)) return err
+  return new Error('Connection closed', { cause: err })
 }
 
 export function createLocalMmsClient(opts: LocalMmsClientOptions): MmsClient {

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BOT_JOURNAL_ERROR, BotEngine } from '../../src/mms/bots/activation/BotEngine'
 import { botFixture, chatOf, createBot, finish, flush, runDispatch, start, type BotFixture } from './botFixture'
 import type { BotWakeEvent } from '../../src/shared/bots/personal/wakes'
@@ -233,7 +233,7 @@ it.each(['note', 'answer'] as const)('an owner %s resets the work wait chain', a
   const next = await start(f, workId, 2)
   if (input === 'note') f.bots.tools.work.note(botId, workId, 'Check the changelog too.', chat.id)
   else {
-    f.bots.askOwner(botId, workId, { question: 'Which release?', choices: [{ label: 'A' }, { label: 'B' }] })
+    f.bots.askOwner(botId, workId, [{ spec: { question: 'Which release?', choices: [{ label: 'A' }, { label: 'B' }] } }])
     await finish(f, next.payload, 'completed', { text: '' })
     await f.bots.service.answerQuestion({ botId, questionId: f.store.workQuestion(workId)!.id, choice: 'A', clientRequestId: 'chain-answer' })
     await flush()
@@ -385,7 +385,7 @@ it.each(['allow', 'not_now'] as const)('carries a permission wall %s and its wai
 
 it('keeps notes and question answers unread until the wait continuation starts', async () => {
   const { workId, turn, chat } = await work()
-  f.bots.askOwner(botId, workId, { question: 'Which release?', choices: [{ label: 'A' }, { label: 'B' }] })
+  f.bots.askOwner(botId, workId, [{ spec: { question: 'Which release?', choices: [{ label: 'A' }, { label: 'B' }] } }])
   const questionId = f.store.workQuestion(workId)!.id
   await wait(workId)
   await finish(f, turn.payload, 'completed', { text: '' })
@@ -431,7 +431,7 @@ it('tells an earlier wall answer before the later wait event', async () => {
 
 it('keeps wait additions through a usage hold before the dispatch starts and a restart', async () => {
   const { workId, turn, chat } = await work()
-  f.bots.askOwner(botId, workId, { question: 'Which release?', choices: [{ label: 'A' }, { label: 'B' }] })
+  f.bots.askOwner(botId, workId, [{ spec: { question: 'Which release?', choices: [{ label: 'A' }, { label: 'B' }] } }])
   const questionId = f.store.workQuestion(workId)!.id
   await wait(workId)
   await finish(f, turn.payload, 'completed', { text: '' })
@@ -491,7 +491,7 @@ it.each([
   ['reload', { reload: true }, 'Your settings changed.'],
   ['internet back', { network: true }, 'The internet connection dropped while you were working; it is back now.'],
   ['usage reset', { usageReset: true }, 'A usage limit stopped you while you were working; it has reset now.'],
-  ['question re-asked', { askAgain: ['Which release?'] }, 'Ask it again with ask_owner if you still need to know.'],
+  ['question re-asked', { askAgain: ['Which release?'] }, 'Ask it again with question_ask if you still need to know.'],
   ['never ran replay', { restart: true }, 'The original task never reached the provider.'],
   ['updated report', { afterReport: true }, 'Your last message is your updated report: lead with what changed, in plain words.'],
   ['permission switched off', { switchCut: true }, 'Your turn stopped; carry on without it and do not ask for it.']
@@ -555,7 +555,7 @@ it.each(['question', 'wall'] as const)('uses the master opening when an owner %s
   await flush()
   const next = await start(f, workId, 2)
   if (kind === 'question') {
-    f.bots.askOwner(botId, workId, { question: 'Which flat?', choices: [{ label: 'A' }, { label: 'B' }] })
+    f.bots.askOwner(botId, workId, [{ spec: { question: 'Which flat?', choices: [{ label: 'A' }, { label: 'B' }] } }])
     const questionId = f.store.workQuestion(workId)!.id
     await finish(f, next.payload, 'completed', { text: '' })
     await f.bots.service.answerQuestion({ botId, questionId, choice: 'A', clientRequestId: 'after-wait-question' })
@@ -569,9 +569,28 @@ it.each(['question', 'wall'] as const)('uses the master opening when an owner %s
   expect(f.store.dispatch(workId, 3)?.prompt.text).toBe(golden.prompts[key])
 })
 
+it('N2 tells an answer once when an older build carried it as its single question and a newer one confirmed it', async () => {
+  const { workId, turn } = await work()
+  f.bots.askOwner(botId, workId, [{ spec: { question: 'Which release?', choices: [{ label: 'A' }, { label: 'B' }] } }])
+  const questionId = f.store.workQuestion(workId)!.id
+  await finish(f, turn.payload)
+  await f.bots.service.answerQuestion({ botId, questionId, choice: 'A', clientRequestId: 'old-field' })
+  await flush()
+  const next = await start(f, workId, 2)
+  await finish(f, next.payload, 'failed', { outcome: { error: 'network_error' } })
+  // The dispatch that carried it and never confirmed is an older build's: its single `question`, no `questions`.
+  f.store.run("UPDATE bot_dispatches SET prompt_json = json_remove(json_set(prompt_json, '$.workDelivery.question', ?), '$.workDelivery.questions') WHERE activation_id = ? AND n = 2", questionId, workId)
+  await (f.bots as any).continueWith(workId, [f.store.activation(workId)!.status], { network: true })
+  await flush()
+  const retry = f.store.lastMainDispatch(workId)!
+  expect(retry.prompt.workDelivery?.questions).toContain(questionId)
+  ;((await start(f, workId, retry.n)).prepared as any).modelOutput?.()
+  expect(f.store.unreadWorkQuestions(workId)).toEqual([])
+})
+
 it.each(['restart', 'network', 'usage_retry'] as const)('N2 repeats a wait, note and answer after %s until output confirms them', async failure => {
   const { workId, turn, chat } = await work()
-  f.bots.askOwner(botId, workId, { question: 'Which release?', choices: [{ label: 'A' }, { label: 'B' }] })
+  f.bots.askOwner(botId, workId, [{ spec: { question: 'Which release?', choices: [{ label: 'A' }, { label: 'B' }] } }])
   const questionId = f.store.workQuestion(workId)!.id
   await wait(workId)
   await finish(f, turn.payload)
@@ -583,7 +602,7 @@ it.each(['restart', 'network', 'usage_retry'] as const)('N2 repeats a wait, note
   const next = await start(f, workId, 2)
   expect(f.store.unreadWorkWaits(workId)).toHaveLength(1)
   expect(f.store.unreadWorkNotes(workId)).toHaveLength(1)
-  expect(f.store.unreadWorkQuestion(workId)?.id).toBe(questionId)
+  expect(f.store.unreadWorkQuestions(workId).at(-1)?.id).toBe(questionId)
   if (failure === 'restart') {
     // Simulate the previous build's eager read markers as well as a fresh interrupted dispatch.
     f.store.run('UPDATE bot_work_notes SET applied_at = ? WHERE activation_id = ?', f.store.now(), workId)
@@ -608,7 +627,7 @@ it.each(['restart', 'network', 'usage_retry'] as const)('N2 repeats a wait, note
   ;(running.prepared as any).modelOutput?.()
   expect(f.store.unreadWorkWaits(workId)).toEqual([])
   expect(f.store.unreadWorkNotes(workId)).toEqual([])
-  expect(f.store.unreadWorkQuestion(workId)).toBeUndefined()
+  expect(f.store.unreadWorkQuestions(workId)).toEqual([])
   await finish(f, running.payload, 'failed', { outcome: { error: 'network_error' } })
   await (f.bots as any).continueWith(workId, [f.store.activation(workId)!.status], { network: true })
   const later = f.store.lastMainDispatch(workId)!.prompt.text
@@ -656,4 +675,57 @@ it.each(['restart', 'network'] as const)('N2 keeps a note without any wait histo
   const receiving = await start(f, workId, retry.n)
   ;(receiving.prepared as any).modelOutput?.()
   expect(f.store.unreadWorkNotes(workId)).toEqual([])
+})
+
+// A wait on a pull request past its deadline is read once more before the work goes on, wherever it falls due.
+describe('a pull request wait past its deadline is read once more before the work resumes', () => {
+  const pr = { kind: 'pr', repo: 'acme/app', number: 12 } as const
+  const waitOnPr = (workId: string) => f.bots.tools.wakes!.wait!(botId, workId, { brief: 'Ship once merged.', event: pr, hours: 1 })
+
+  it('restart: the pull request merged before the deadline while Mousse was off, and the work resumes with the merge', async () => {
+    const setAt = f.clock.now
+    let merged = false
+    f.host.pullRequestState = async () => merged ? { state: 'merged', title: 'Release', mergedAt: new Date(setAt + 30 * 60_000).toISOString() } : { state: 'open', title: 'Release' }
+    const { workId, turn } = await work()
+    const set = await waitOnPr(workId)
+    await finish(f, turn.payload, 'completed', { text: '' })
+    f.bots.close()
+    merged = true
+    f.clock.now = setAt + 2 * 60 * 60_000
+    f.bots = new BotEngine(f.host)
+    await f.bots.reconcileOnStartup()
+    await flush()
+    await f.bots.deliverDueReminders()
+    await flush()
+    expect(f.store.reminder(set.wakeId)).toMatchObject({ status: 'delivered', fired: { kind: 'pr', number: 12, state: 'merged' } })
+    await start(f, workId, 2)
+    expect(f.store.dispatch(workId, 2)?.prompt.text).not.toContain("didn't happen in time")
+    expect(f.store.dispatches(workId)).toHaveLength(2)
+  })
+
+  it('parking while the deadline read is under way: the work resumes once, with what that read showed', async () => {
+    const setAt = f.clock.now
+    let answer: ((read: { state: 'merged'; title: string; mergedAt: string }) => void) | undefined
+    f.host.pullRequestState = async () => ({ state: 'open', title: 'Release' })
+    const { workId, turn } = await work()
+    const set = await waitOnPr(workId)
+    // The deadline comes while the turn that set the wait still runs: its last read starts and waits on GitHub.
+    f.host.pullRequestState = () => new Promise((resolve) => { answer = resolve })
+    f.clock.now = setAt + 60 * 60_000 + 1_000
+    await f.bots.deliverDueReminders()
+    await flush()
+    expect(answer).toBeTypeOf('function')
+    await finish(f, turn.payload, 'completed', { text: '' })
+    expect(f.store.reminder(set.wakeId)?.status).toBe('waiting')
+    answer!({ state: 'merged', title: 'Release', mergedAt: new Date(setAt + 50 * 60_000).toISOString() })
+    await flush()
+    f.clock.now += 2 * 60_000
+    await f.bots.deliverDueReminders()
+    await flush()
+    expect(f.store.reminder(set.wakeId)).toMatchObject({ status: 'delivered', fired: { kind: 'pr', number: 12, state: 'merged' } })
+    await start(f, workId, 2)
+    await f.bots.deliverDueReminders()
+    await flush()
+    expect(f.store.dispatches(workId)).toHaveLength(2)
+  })
 })

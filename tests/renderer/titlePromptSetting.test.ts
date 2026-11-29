@@ -10,13 +10,13 @@ import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
 import { SettingsStore } from '../../src/mms/settings/SettingsStore'
 import { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
 import type { OneShotRequest } from '../../src/mms/harness/gateway'
-import { getDefaultSettings, type LlmProviderOption, type SettingsOptions } from '../../src/shared/settings'
+import { getDefaultSettings, type LlmProviderOption, type SettingsOptions, type TitleOptions } from '../../src/shared/settings'
 import { TITLE_SYSTEM_PROMPT } from '../../src/shared/threadTitleText'
 import type { ChatMessage } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const CLAUDE = { id: 'claude-subscription', instanceId: 'claude', label: 'Claude Code', oneShot: true, models: [{ id: 'haiku', label: 'Haiku 5.5' }] } as LlmProviderOption
+const CLAUDE = { id: 'claude-subscription', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'haiku', label: 'Haiku 5.5', title: { state: 'held', route: 'claude:cli' } }] } as LlmProviderOption
 const OPTIONS: SettingsOptions = { themes: [], accentColors: [], llmProviders: [CLAUDE], agentTypes: [], botProviders: [CLAUDE] }
 
 describe('the title prompt row', () => {
@@ -228,5 +228,112 @@ describe('a title request with a title prompt', () => {
     const { orch, oneShot } = orchestrator()
     await orch.generateThreadTitle(messages, 't1')
     expect(oneShot.mock.calls[0]![0].system).toBe(TITLE_SYSTEM_PROMPT)
+  })
+})
+
+describe('the Thread titles row with Antigravity connected', () => {
+  const ANTIGRAVITY = { id: 'antigravity', instanceId: 'antigravity', label: 'Antigravity', models: [{ id: 'gemini-flash', label: 'Gemini Flash', title: { state: 'best_effort', route: 'acp:antigravity', facts: ['Its own tools could still run before Mousse stops them.'] } }] } as LlmProviderOption
+  let root: Root
+  let host: HTMLElement
+  beforeEach(() => {
+    host = document.createElement('div')
+    document.body.append(host)
+    root = createRoot(host)
+  })
+  afterEach(() => {
+    act(() => root.unmount())
+    host.remove()
+  })
+  const note = (providers: LlmProviderOption[], title: Partial<ReturnType<typeof getDefaultSettings>['title']> = {}) => {
+    const settings = getDefaultSettings()
+    act(() => root.render(createElement(AgentsSettings, {
+      settings: { ...settings, title: { ...settings.title, ...title } },
+      options: { ...OPTIONS, llmProviders: providers },
+      updateSettings: async () => {}
+    })))
+    return [...host.querySelectorAll<HTMLElement>('[data-settings-anchor="agents-title-model"] span[title]')].find((span) => span.textContent?.includes('best-effort'))
+  }
+
+  it('says Antigravity naming is best-effort, with why in its tooltip, when Automatic may pick it or it is chosen', () => {
+    expect(note([CLAUDE, ANTIGRAVITY])?.title).toContain('could still run')
+    expect(note([CLAUDE, ANTIGRAVITY], { llmProvider: 'antigravity', instanceId: 'antigravity', model: 'gemini-flash' })).toBeDefined()
+  })
+
+  it('says nothing of it when Antigravity cannot name threads: not connected, another model chosen, or First line only', () => {
+    expect(note([CLAUDE])).toBeUndefined()
+    expect(note([CLAUDE, ANTIGRAVITY], { llmProvider: 'claude-subscription', instanceId: 'claude', model: 'haiku' })).toBeUndefined()
+    expect(note([CLAUDE, ANTIGRAVITY], { mode: 'off' })).toBeUndefined()
+  })
+})
+
+describe('the Thread titles row reads the cached title listing', () => {
+  const AGENT = {
+    id: 'acp:scripted', instanceId: 'acp:scripted', label: 'Scripted agent',
+    models: [{ id: 'default', label: 'Agent default', title: { state: 'best_effort', route: 'acp:generic', facts: ['The agent has tools of its own.'] } }]
+  } as LlmProviderOption
+  const UNABLE = { ...AGENT, id: 'acp:other', instanceId: 'acp:other', label: 'Other agent', models: [{ id: 'default', label: 'Agent default', title: { state: 'unavailable', reason: 'Other agent has not been checked yet.' } }] } as LlmProviderOption
+  const OFF = { instanceId: 'acp:off', driver: 'acp', label: 'Turned-off agent', models: [], reason: 'Turned-off agent is turned off.' }
+  let root: Root
+  let host: HTMLElement
+  const mousse = (globalThis as { window: { mousse?: unknown } }).window
+  beforeEach(() => {
+    host = document.createElement('div')
+    document.body.append(host)
+    root = createRoot(host)
+  })
+  afterEach(() => {
+    act(() => root.unmount())
+    host.remove()
+    delete mousse.mousse
+  })
+  /** Settings → Agents with the daemon's cached listing (`settings.titleOptions`); `getOptions` still waits on checks. */
+  const show = async (titleOptions: TitleOptions, title: Partial<ReturnType<typeof getDefaultSettings>['title']> = {}) => {
+    const getTitleOptions = vi.fn(async () => titleOptions)
+    mousse.mousse = { settings: { getTitleOptions } }
+    const settings = getDefaultSettings()
+    await act(async () => root.render(createElement(AgentsSettings, {
+      settings: { ...settings, title: { ...settings.title, ...title } },
+      // The slow listing has nothing yet: the row reads the cached one alone.
+      options: { ...OPTIONS, llmProviders: [] },
+      updateSettings: async () => {}
+    })))
+    const row = host.querySelector<HTMLElement>('[data-settings-anchor="agents-title-model"]')!
+    return { row, spans: [...row.querySelectorAll<HTMLElement>('span[title]')], getTitleOptions }
+  }
+
+  it('a best-effort model says so, with the facts behind it in its tooltip, from the cached listing alone', async () => {
+    const { spans, getTitleOptions } = await show({ llmProviders: [CLAUDE, AGENT] }, { llmProvider: 'acp:scripted', instanceId: 'acp:scripted', model: 'default' })
+    expect(getTitleOptions).toHaveBeenCalled()
+    expect(spans.find((span) => span.textContent?.includes('best-effort'))?.title).toBe('The agent has tools of its own.')
+  })
+
+  it('entries that cannot name threads are listed in the picker with their reason', async () => {
+    const entries = [{ instanceId: 'acp:other', driver: 'acp', label: 'Other agent', models: [{ id: 'default', label: 'Agent default', state: 'unavailable' as const, reason: 'Other agent has not been checked yet.' }] }, OFF]
+    const { row } = await show({ llmProviders: [CLAUDE, UNABLE], titleListing: { entries } })
+    await act(async () => row.querySelector<HTMLButtonElement>('#agents-title-model')!.click())
+    const disabled = [...document.querySelectorAll<HTMLElement>('[role="option"][aria-disabled="true"]')].map((option) => option.title)
+    expect(disabled).toEqual(expect.arrayContaining(['Other agent has not been checked yet.', 'Turned-off agent is turned off.']))
+  })
+
+  it("a model whose request runs as another names that model in its row's tooltip", async () => {
+    const GROK = { id: 'grok', instanceId: 'grok', label: 'Grok', models: [{ id: 'default', label: 'Agent default', title: { state: 'held', route: 'grok:direct', runsAs: 'grok-4.7' } }] } as LlmProviderOption
+    // One provider: the menu shows a single list, with no rail to choose from.
+    const { row } = await show({ llmProviders: [GROK] })
+    await act(async () => row.querySelector<HTMLButtonElement>('#agents-title-model')!.click())
+    const titles = [...document.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => option.title)
+    expect(titles).toEqual([expect.stringContaining('Runs as grok-4.7')])
+  })
+
+  it('a saved choice that cannot name threads shows its exact reason; a reason read for an earlier choice is not shown', async () => {
+    const saved = { instanceId: 'acp:other', model: 'default', label: 'Other default', state: 'unavailable' as const, reason: 'Other agent has not been checked yet.' }
+    const listing = { llmProviders: [CLAUDE, UNABLE], titleListing: { entries: [], saved } }
+    const now = await show(listing, { llmProvider: 'acp:other', instanceId: 'acp:other', model: 'default' })
+    expect(now.row.textContent).toContain("Other default can't name threads here")
+    expect(now.spans.some((span) => span.title === 'Other agent has not been checked yet.')).toBe(true)
+    act(() => root.unmount())
+    root = createRoot(host)
+    // Haiku chosen since: the listing read before still describes the old choice.
+    const later = await show(listing, { llmProvider: 'claude-subscription', instanceId: 'claude', model: 'haiku' })
+    expect(later.row.textContent).not.toContain("can't name threads")
   })
 })

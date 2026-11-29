@@ -469,7 +469,7 @@ export class AttachedThreads {
               {
                 type,
                 data: qualified(type, {
-                  messages: data.messages,
+                  messages: change?.messages ?? data.messages,
                   ...(data.replace ? { replace: true } : {})
                 })
               }
@@ -507,6 +507,10 @@ export class AttachedThreads {
       case 'thread.title-generation-failed':
       case 'steer.now':
         return [{ type, data: qualified(type, isRecord(data) ? { threadId: owner, ...data } : data) }]
+      // The whole picture, with the thread's id qualified; one too large to send says only that it changed
+      // (`omitted`), and the window reads it again.
+      case 'thread.backgroundWork':
+        return isRecord(data) ? [{ type, data: qualified(type, { ...data, threadId: owner }) }] : []
       // The thread's row is a row of the merged lists: it is updated there, and windows hear it as `threads.updated`.
       case 'thread.metadata':
         if (isRecord(data) && isRecord(data.thread)) this.options.onMetadata?.(attachment.node, data.thread)
@@ -527,7 +531,16 @@ export class AttachedThreads {
     const owner = attachment.threadId
     this.push(attachment, {
       type: 'thread.messages',
-      data: qualifyRoutedEvent('thread.messages', { messages: state.messages, replace: true }, context)
+      // A long thread's older part is still there to load: the window keeps its "Load earlier messages".
+      data: qualifyRoutedEvent(
+        'thread.messages',
+        {
+          messages: state.messages,
+          replace: true,
+          ...(state.earlier !== undefined ? { earlier: state.earlier } : {})
+        },
+        context
+      )
     })
     this.push(attachment, {
       type: 'queue.updated',

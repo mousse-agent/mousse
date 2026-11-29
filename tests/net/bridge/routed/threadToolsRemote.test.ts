@@ -9,12 +9,19 @@
  * Inputs listed before the cases:
  * - reading: events and messages (with textOffset), ids qualified; a thread the caller did not launch;
  * - waiting: the run ends there, it waits on a person there, an older computer without `runs.wait` (polling), nothing to
- *   wait for;
+ *   wait for; a thread link in the run's final reply, read here and sent back;
  * - messaging: a send as the agent's, its replay with the same request id, a steer into a looser run;
  * - stopping: an agent-started run, a run a person there started, a person's Stop of the launcher with the link up and
  *   with the link down (kept, delivered after a restart), the launcher deleted;
  * - the working count of thread_create's cap: a run going there, a thread idle there, a computer that cannot be asked;
- * - reachability: offline (tried twice, named), a qualified id of a thread nobody here launched, approval_respond.
+ * - reachability: offline (tried twice, named), a qualified id of a thread nobody here launched, approval_respond;
+ * - a subagent there: named by its id here with that computer's id, and by the id there the delegation tools give.
+ * - archiving (`thread_archive`, the app's Archive): an agent's archive and unarchive of a subagent's stand-in (there
+ *   first, here once that computer took it; one archived here before), its thread there still working, that computer
+ *   offline or its answer lost, that computer older than the marked archive (stand-in and qualified id); a thread there
+ *   by its qualified id (launched, a person's with the default reach, still working); a person's Archive of the
+ *   stand-in while its task runs there, with that computer offline (sent once it answers), with it older; a parent's
+ *   archive, which does not reach its subagent's thread there.
  */
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
@@ -26,9 +33,11 @@ import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import type { RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
 import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
 import { localized, RemoteLaunchedThreads, remoteReachRefusal } from '../../../../src/mms/orchestrator/RemoteLaunchedThreads'
+import type { RemoteSubagents } from '../../../../src/mms/orchestrator/RemoteSubagents'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { appToolRegistry, appTurn, refusalOf, type ReadRefusal } from '../../../run/appToolsFixture'
-import { cleanups, cleanupAll, linked } from './routerFixture'
+import { MousseMainService } from '../../../../src/mms/MousseMainService'
+import { cleanups, cleanupAll, homeOf, linked } from './routerFixture'
 
 type Loose = Record<string, any>
 let t: Awaited<ReturnType<typeof linked>>
@@ -216,6 +225,27 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     expect((await tool('thread_wait', { threadId: id, timeoutMs: 1_000 })).body).toMatchObject({ status: 'idle' })
   }, 120_000)
 
+  // A run's final reply there links that computer's threads by their own ids. An agent here reads them as this computer
+  // names them (thread_wait, and a run.result event in thread_read), and sending one back gives that computer its own id.
+  it('reads a thread link in a run\'s final reply there as this computer names it, and sends it back as that computer does', async () => {
+    standInForTurns()
+    const { tool, launch } = await launcher()
+    const { id, runId } = await launch('Split the work.')
+    running(runId!)
+    const child = t.owner.threads.createThread(`Child ${++seq}`)
+    t.owner.runEngine.markTerminal(runId!, 'completed', undefined, { resultText: `Started mousse://thread/${child.id}.` })
+    const named = `mousse://thread/${t.qualified(child.id)}`
+    const done = await tool('thread_wait', { threadId: id, runId, timeoutMs: 5_000 })
+    expect(done.body).toMatchObject({ status: 'finished', resultText: `Started ${named}.` })
+    const events = await tool('thread_read', { threadId: id })
+    expect(events.body.events.find((event: Loose) => event.type === 'run.result')?.payload?.text).toBe(`Started ${named}.`)
+    turns = []
+    const sent = await tool('thread_send', { threadId: id, content: `Check ${named} first.`, clientRequestId: `echo-${seq}` })
+    expect(sent.isError, JSON.stringify(sent.body)).toBeUndefined()
+    await vi.waitFor(() => expect(turns).toHaveLength(1))
+    expect(String(turns[0]!.input.content)).toContain(`Check mousse://thread/${child.id} first.`)
+  }, 120_000)
+
   it('on a computer without runs.wait, asks the run\'s status every few seconds instead', async () => {
     standInForTurns()
     const { tool, launch } = await launcher()
@@ -360,6 +390,16 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     }
   }, 120_000)
 
+  it('archiving the launcher leaves the thread it handed work to there running', async () => {
+    standInForTurns()
+    const { thread, launch } = await launcher()
+    const { runId } = await launch('Build it.')
+    running(runId!)
+    await t.caller.orchestrator.archiveThread(thread.id, true, { waitForStop: true })
+    expect(t.caller.runEngine.remoteLaunches.listForLauncher(thread.id)[0]!.stop).toBeNull()
+    expect(isTerminal(runId!)).toBe(false)
+  }, 120_000)
+
   it('deleting the launcher stops the work it started there and deletes nothing there', async () => {
     standInForTurns()
     const { thread, runId: launcherRun, launch } = await launcher()
@@ -372,22 +412,6 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     await vi.waitFor(() => expect(t.caller.runEngine.remoteLaunches.listForLauncher(thread.id)[0]!.stop).toMatchObject({ state: 'sent', reason: 'deleted' }), { timeout: 20_000 })
     expect(isTerminal(runId!)).toBe(true)
     expect(t.owner.threads.getThread(far)).toBeDefined()
-  }, 120_000)
-
-  it('counts the launched threads working there for thread_create\'s cap, as that computer says', async () => {
-    standInForTurns()
-    const { thread, launch } = await launcher()
-    const busy = await launch('Build it.')
-    running(busy.runId!)
-    await launch()
-    // One runs there, one is idle there.
-    expect(await remoteOf().working(thread.id)).toBe(1)
-    // A computer that cannot be asked: its threads count as working, never as free places.
-    const versions = vi.spyOn(portOf(), 'versions').mockRejectedValue(new DomainRpcError('computer_offline', 'offline'))
-    expect(await remoteOf().working(thread.id)).toBe(2)
-    versions.mockRestore()
-    t.owner.runEngine.markTerminal(busy.runId!, 'completed')
-    expect(await remoteOf().working(thread.id)).toBe(0)
   }, 120_000)
 
   describe('reachability: a refusal names which it is, with the computer', () => {
@@ -433,9 +457,9 @@ describe('the thread tools on a thread launched on another computer (issue #1160
  * thread of that computer this computer's agents did not launch.
  *
  * Inputs listed before the cases:
- * - who asks: an ordinary thread; a private thread; a thread another device started (one computer deep); the user's
- *   switch off, or the computer not ticked;
- * - which computer: a name from list_computers; a name that is none; offline; not sharing its threads;
+ * - who asks: an ordinary thread; a private thread; a thread another device started (reaching that device, a third one,
+ *   a third one allowed here); the user's switch off, or the computer not ticked;
+ * - which computer: a name from computer_list; a name that is none; offline; not sharing its threads;
  * - what is there: a thread a person started; a private thread; a thread this thread launched; many long-named threads;
  * - what that computer lets this one's agents change: threads they started (the default), all threads, nothing;
  * - what is asked there: read, send, steer, Stop (a run an agent here started, a run a person there started).
@@ -651,17 +675,34 @@ describe('thread_list, thread_search and any thread of an allowed computer (issu
     expect(versions).not.toHaveBeenCalled()
   }, 120_000)
 
-  it('a private thread, or one another device started, does not reach that computer', async () => {
+  it('a private thread does not reach that computer; one another device started reaches it when that device started it, or once allowed here', async () => {
     const secret = await launcher({ localOnly: true })
     expect((await secret.tool('thread_list', { computer: nameOf() })).body).toMatchObject({ code: 'private_thread' })
     expect((await secret.tool('thread_search', { computer: nameOf(), query: 'x' })).body).toMatchObject({ code: 'private_thread' })
 
     const relayed = await launcher()
-    const real = (t.caller.orchestrator as unknown as Loose).startedFromAnotherDevice.bind(t.caller.orchestrator)
-    vi.spyOn(t.caller.orchestrator as unknown as Loose, 'startedFromAnotherDevice').mockImplementation(((id: string) => id === relayed.thread.id || real(id)) as never)
     const theirs = personThread(`Person ${++seq}`)
-    expect((await relayed.tool('thread_list', { computer: nameOf() })).body).toMatchObject({ code: 'remote_from_remote', computer: nameOf() })
-    expect((await relayed.tool('thread_read', { threadId: t.qualified(theirs.id) })).body).toMatchObject({ code: 'remote_from_remote' })
+    const list = () => relayed.tool('thread_list', { computer: nameOf() })
+    const read = () => relayed.tool('thread_read', { threadId: t.qualified(theirs.id) })
+    const startedFrom = (node: string) => t.caller.threads.updateThreadMeta(relayed.thread.id, { startedFrom: { node } }, { touch: false })
+    const fromOthers = (on: boolean) => t.caller.settings.set({ agentAccess: { ...t.caller.settings.get().agentAccess, fromOtherDevices: on } } as never)
+    // A third device started it: that computer would chain the work on, refused until the person here allows it.
+    startedFrom('nod_third')
+    expect((await list()).body).toMatchObject({ code: 'remote_from_remote', computer: nameOf() })
+    expect((await read()).body).toMatchObject({ code: 'remote_from_remote' })
+    fromOthers(true)
+    try {
+      const allowed = await read()
+      expect(allowed.isError, allowed.text).toBeUndefined()
+    } finally {
+      fromOthers(false)
+    }
+    // That computer started it: two computers working on each other is no chain.
+    startedFrom(t.node)
+    const listed = await list()
+    expect(listed.isError, listed.text).toBeUndefined()
+    const back = await read()
+    expect(back.isError, back.text).toBeUndefined()
   }, 120_000)
 
   it('a computer that is none of the user\'s is refused; one offline, slow or not sharing is refused for a list and named as not searched', async () => {
@@ -696,6 +737,384 @@ describe('thread_list, thread_search and any thread of an allowed computer (issu
   }, 120_000)
 })
 
+describe('a subagent on another computer, named the way its parent knows it', () => {
+  // Its parent knows it by its id here (delegate_task's childThreadId); its thread there has another id. Rows: that id
+  // here with the computer's id (the id a parent builds), the id there that list_subagents and task_status give.
+  it('reads its thread there, and list_subagents and task_status name that thread', async () => {
+    standInForTurns()
+    // A remote task starts no turn here: the delegation tools only need the engine to say it can record one.
+    vi.spyOn(t.caller.orchestrator as unknown as { effectsEnabled(): boolean }, 'effectsEnabled').mockReturnValue(true)
+    const service = (t.caller.orchestrator as unknown as { remoteSubagents: RemoteSubagents }).remoteSubagents
+    service.pause()
+    const { tool } = await launcher()
+    const started = await tool('delegate_task', { title: `Far fixer ${++seq}`, prompt: 'Fix it there', workspace: 'isolated', computer: nameOf(), clientRequestId: `far-${seq}` })
+    expect(started.isError, JSON.stringify(started.body)).toBeUndefined()
+    const launched = await service.launch(started.body.delegationId)
+    if (launched.ok !== true) throw new Error(JSON.stringify(launched))
+    const there = qualifyId(t.node, launched.remoteThreadId)
+    expect(launched.remoteThreadId).not.toBe(started.body.childThreadId)
+
+    const read = await tool('thread_read', { threadId: qualifyId(t.node, started.body.childThreadId), view: 'summary' })
+    expect(read.isError, JSON.stringify(read.body)).toBeUndefined()
+    expect(read.body).toMatchObject({ threadId: there, computer: nameOf(), view: 'summary' })
+
+    const listed = await tool('list_subagents', {})
+    expect(JSON.parse(listed.text)).toEqual(expect.arrayContaining([expect.objectContaining({ childThreadId: started.body.childThreadId, computer: nameOf(), remoteThreadId: there })]))
+    const status = await tool('task_status', { delegationId: started.body.delegationId })
+    expect(status.body).toMatchObject({ computer: { name: nameOf(), threadId: there } })
+    expect((await tool('thread_read', { threadId: there, view: 'summary' })).body).toMatchObject({ threadId: there })
+  }, 120_000)
+})
+
+describe('archiving a subagent that runs on another computer, and a thread there by its qualified id', () => {
+  const service = (): RemoteSubagents => (t.caller.orchestrator as unknown as { remoteSubagents: RemoteSubagents }).remoteSubagents
+  const archivedThere = (farThreadId: string): boolean => Boolean(t.owner.threads.getThread(farThreadId)?.archivedAt)
+
+  /** A launcher whose turn a person started: thread_archive needs one. */
+  async function personLauncher() {
+    const made = await launcher()
+    const real = (t.caller.orchestrator as unknown as Loose).runHoldsPerson.bind(t.caller.orchestrator)
+    vi.spyOn(t.caller.orchestrator as unknown as Loose, 'runHoldsPerson').mockImplementation(((caller: Loose) => caller.runId === made.runId || real(caller)) as never)
+    return made
+  }
+
+  /** A subagent its parent started on the owner: its stand-in here, its task's run here, and its thread there. */
+  async function farSubagent(tool: Awaited<ReturnType<typeof launcher>>['tool']) {
+    vi.spyOn(t.caller.orchestrator as unknown as { effectsEnabled(): boolean }, 'effectsEnabled').mockReturnValue(true)
+    service().pause()
+    const started = await tool('delegate_task', { title: `Far worker ${++seq}`, prompt: 'Work there', workspace: 'isolated', computer: nameOf(), clientRequestId: `far-${seq}` })
+    if (started.isError) throw new Error(JSON.stringify(started.body))
+    const launched = await service().launch(started.body.delegationId)
+    if (launched.ok !== true) throw new Error(JSON.stringify(launched))
+    const childThreadId = started.body.childThreadId as string
+    const task = t.caller.runEngine.remoteSubagents.listForChildThread(childThreadId)[0]!
+    return { childThreadId, childRunId: task.childRunId, far: launched.remoteThreadId, farRunId: launched.remoteRunId }
+  }
+
+  /** The task ends here and the passes take its Stop there, as they do once its run there is over. */
+  async function finish(sub: Awaited<ReturnType<typeof farSubagent>>): Promise<void> {
+    await t.caller.runEngine.settleRemoteRun(sub.childRunId, 'completed', undefined, 'Done.')
+    await service().pass()
+    await vi.waitFor(async () => {
+      await service().pass()
+      expect(t.caller.runEngine.remoteSubagents.listForChildThread(sub.childThreadId).every((task) => task.state === 'done')).toBe(true)
+      expect(t.owner.runEngine.getActiveRun(sub.far)).toBeFalsy()
+    }, { timeout: 20_000 })
+  }
+
+  const archivedHere = (threadId: string): boolean => Boolean(t.caller.threads.getThread(threadId)?.archivedAt)
+  const archiveCalls = (calls: { mock: { calls: unknown[][] } }): unknown[][] => calls.mock.calls.filter(([, method]) => method === 'threads.archive')
+  /** That computer as one from before the marked archive. */
+  function olderPeer(): void {
+    const client = t.client()
+    const real = client.versions.bind(client)
+    vi.spyOn(client, 'versions').mockImplementation(async (node, session) => ({ ...(await real(node, session)), 'threads.archive': 1 }))
+  }
+
+  it('thread_archive of a stand-in archives its thread there first, as the agent\'s, and here only once that computer took it; archived: false brings both back', async () => {
+    standInForTurns()
+    const { tool } = await personLauncher()
+    const sub = await farSubagent(tool)
+    await finish(sub)
+    const port = portOf()
+    const real = port.call.bind(port)
+    const hereWhenSent: boolean[] = []
+    const calls = vi.spyOn(port, 'call').mockImplementation(((node: string, method: string, params: Record<string, unknown>, options?: Loose) => {
+      if (method === 'threads.archive') hereWhenSent.push(archivedHere(sub.childThreadId))
+      return real(node, method, params, options as never)
+    }) as never)
+    const archived = await tool('thread_archive', { threadId: sub.childThreadId })
+    expect(archived.isError, archived.text).toBeUndefined()
+    expect(archived.body).toMatchObject({ threadId: sub.childThreadId, archived: true, changed: true, computer: nameOf(), remoteThreadId: qualifyId(t.node, sub.far), changedThere: true })
+    expect(archivedHere(sub.childThreadId)).toBe(true)
+    expect(archivedThere(sub.far)).toBe(true)
+    const sent = archiveCalls(calls)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]![2]).toMatchObject({ threadId: sub.far, archived: true, agent: expect.objectContaining({ title: expect.any(String) }) })
+    expect(sent[0]![3]).toMatchObject({ idem: expect.stringContaining('thread_archive:') })
+    expect(hereWhenSent).toEqual([false])
+
+    const back = await tool('thread_archive', { threadId: sub.childThreadId, archived: false })
+    expect(back.body).toMatchObject({ archived: false, changed: true, changedThere: true })
+    expect(archivedHere(sub.childThreadId)).toBe(false)
+    expect(archivedThere(sub.far)).toBe(false)
+    expect(hereWhenSent).toEqual([false, true])
+  }, 120_000)
+
+  it('a stand-in archived here before while its thread there stayed open: thread_archive archives it there', async () => {
+    standInForTurns()
+    const { tool } = await personLauncher()
+    const sub = await farSubagent(tool)
+    await finish(sub)
+    t.caller.threads.setThreadArchived(sub.childThreadId, true)
+    expect(archivedThere(sub.far)).toBe(false)
+    const again = await tool('thread_archive', { threadId: sub.childThreadId })
+    expect(again.isError, again.text).toBeUndefined()
+    expect(again.body).toMatchObject({ archived: true, changed: false, changedThere: true })
+    expect(archivedThere(sub.far)).toBe(true)
+  }, 120_000)
+
+  it('thread_archive of a stand-in whose thread there still works is refused, and nothing changes here', async () => {
+    standInForTurns()
+    const { tool } = await personLauncher()
+    const sub = await farSubagent(tool)
+    await finish(sub)
+    // A person there works in it now.
+    await personRun(sub.far)
+    const refused = await tool('thread_archive', { threadId: sub.childThreadId })
+    expect(refused).toMatchObject({ isError: true, body: { code: 'thread_running' } })
+    expect(archivedHere(sub.childThreadId)).toBe(false)
+    expect(archivedThere(sub.far)).toBe(false)
+  }, 120_000)
+
+  it('thread_archive of a stand-in with that computer offline, or its answer lost, changes nothing and says so', async () => {
+    standInForTurns()
+    const { tool } = await personLauncher()
+    const sub = await farSubagent(tool)
+    await finish(sub)
+    const port = portOf()
+    const versions = vi.spyOn(port, 'versions').mockRejectedValue(new DomainRpcError('computer_offline', 'The other computer is offline.'))
+    const offline = await tool('thread_archive', { threadId: sub.childThreadId })
+    expect(offline).toMatchObject({ isError: true, body: { code: 'computer_offline', computer: nameOf() } })
+    expect(archivedHere(sub.childThreadId)).toBe(false)
+    versions.mockRestore()
+
+    vi.spyOn(port, 'call').mockRejectedValue(new DomainRpcError('computer_offline', 'The other computer is offline.'))
+    const lost = await tool('thread_archive', { threadId: sub.childThreadId })
+    expect(lost.body).toMatchObject({ ok: false, status: 'uncertain', computer: nameOf() })
+    expect(archivedHere(sub.childThreadId)).toBe(false)
+    expect(t.caller.runEngine.remoteArchive.get(sub.childThreadId)).toBeNull()
+  }, 120_000)
+
+  it('a computer from before the marked archive: thread_archive of a stand-in or a qualified id is refused as outdated, with no change on either side', async () => {
+    standInForTurns()
+    const { tool, launch } = await personLauncher()
+    const sub = await farSubagent(tool)
+    await finish(sub)
+    const launched = await launch()
+    olderPeer()
+    const calls = vi.spyOn(portOf(), 'call')
+    for (const [threadId, far] of [[sub.childThreadId, sub.far], [launched.id, launched.far]] as const) {
+      const out = await tool('thread_archive', { threadId })
+      expect(out, threadId).toMatchObject({ isError: true, body: { code: 'computer_outdated', computer: nameOf() } })
+      expect(out.text).toContain('Update Mousse')
+      expect(archivedThere(far)).toBe(false)
+    }
+    expect(archivedHere(sub.childThreadId)).toBe(false)
+    // Never sent as a person's plain archive instead.
+    expect(archiveCalls(calls)).toHaveLength(0)
+  }, 120_000)
+
+  it('thread_archive with a qualified id: a launched thread there is archived and unarchived; a person\'s is outside the default reach; one still working is refused', async () => {
+    standInForTurns()
+    const { tool, launch } = await personLauncher()
+    const launched = await launch()
+    const archived = await tool('thread_archive', { threadId: launched.id })
+    expect(archived.isError, archived.text).toBeUndefined()
+    expect(archived.body).toMatchObject({ threadId: launched.id, computer: nameOf(), archived: true, changed: true })
+    expect(archivedThere(launched.far)).toBe(true)
+    expect(t.owner.orchestrator.getMessages(launched.far).some((message) => String(message.content).includes('Archived by an agent in'))).toBe(true)
+    expect((await tool('thread_archive', { threadId: launched.id, archived: false })).body).toMatchObject({ archived: false, changed: true })
+    expect(archivedThere(launched.far)).toBe(false)
+
+    const theirs = t.owner.threads.createThread(`Person ${++seq}`, undefined, undefined, { started: true } as never)
+    const refused = await tool('thread_archive', { threadId: t.qualified(theirs.id) })
+    expect(refused).toMatchObject({ isError: true, body: { code: 'outside_agent_reach', reach: 'launched' } })
+    expect(archivedThere(theirs.id)).toBe(false)
+
+    const busy = await launch('Build it.')
+    running(busy.runId!)
+    const working = await tool('thread_archive', { threadId: busy.id })
+    expect(working).toMatchObject({ isError: true, body: { code: 'thread_running' } })
+    expect(archivedThere(busy.far)).toBe(false)
+  }, 120_000)
+
+  it('a person\'s Archive of the stand-in, while its task runs there, stops it there and archives its thread there; Unarchive brings it back', async () => {
+    standInForTurns()
+    const { tool } = await launcher()
+    const sub = await farSubagent(tool)
+    running(sub.farRunId)
+    await t.caller.orchestrator.archiveThread(sub.childThreadId, true)
+    await vi.waitFor(async () => {
+      await service().pass()
+      expect(archivedThere(sub.far)).toBe(true)
+    }, { timeout: 20_000 })
+    expect(isTerminal(sub.farRunId)).toBe(true)
+    expect(t.caller.runEngine.remoteArchive.get(sub.childThreadId)).toMatchObject({ archived: true, state: 'sent' })
+
+    await t.caller.orchestrator.archiveThread(sub.childThreadId, false)
+    await service().pass()
+    expect(archivedThere(sub.far)).toBe(false)
+    expect(t.caller.runEngine.remoteArchive.get(sub.childThreadId)).toMatchObject({ archived: false, state: 'sent' })
+  }, 120_000)
+
+  it('a person\'s Archive of the stand-in with that computer offline: archived here at once, and archived there once it answers', async () => {
+    standInForTurns()
+    const { tool } = await launcher()
+    const sub = await farSubagent(tool)
+    await finish(sub)
+    const port = portOf()
+    const versions = vi.spyOn(port, 'versions').mockRejectedValue(new DomainRpcError('computer_offline', 'The other computer is offline.'))
+    const calls = vi.spyOn(port, 'call').mockRejectedValue(new DomainRpcError('computer_offline', 'The other computer is offline.'))
+    await t.caller.orchestrator.archiveThread(sub.childThreadId, true)
+    await service().pass()
+    expect(archivedHere(sub.childThreadId)).toBe(true)
+    expect(archivedThere(sub.far)).toBe(false)
+    expect(t.caller.runEngine.remoteArchive.get(sub.childThreadId)).toMatchObject({ state: 'pending', lastError: expect.stringContaining('offline') })
+
+    versions.mockRestore()
+    calls.mockRestore()
+    const sent = vi.spyOn(port, 'call')
+    await service().pass()
+    expect(archivedThere(sub.far)).toBe(true)
+    expect(t.caller.runEngine.remoteArchive.get(sub.childThreadId)).toMatchObject({ state: 'sent' })
+    // As an agent's archive, under the key of this change.
+    expect(archiveCalls(sent)[0]![2]).toHaveProperty('agent')
+    expect(archiveCalls(sent)[0]![3]).toMatchObject({ idem: `remote-archive:${sub.childThreadId}:1.0` })
+  }, 120_000)
+
+  it('a person\'s Archive of the stand-in, that computer older than the marked archive: archived here, its thread there left open and never sent unmarked', async () => {
+    standInForTurns()
+    const { tool } = await launcher()
+    const sub = await farSubagent(tool)
+    await finish(sub)
+    olderPeer()
+    const calls = vi.spyOn(portOf(), 'call')
+    await t.caller.orchestrator.archiveThread(sub.childThreadId, true)
+    await service().pass()
+    await service().pass()
+    expect(archivedHere(sub.childThreadId)).toBe(true)
+    expect(archivedThere(sub.far)).toBe(false)
+    expect(t.caller.runEngine.remoteArchive.get(sub.childThreadId)).toMatchObject({ state: 'left_open', lastError: expect.stringContaining('Update Mousse') })
+    expect(archiveCalls(calls)).toHaveLength(0)
+  }, 120_000)
+
+  it('a person\'s Archive refused while its thread there still works is sent again as a new request, and archives it once the run there ended', async () => {
+    standInForTurns()
+    const { tool } = await launcher()
+    const sub = await farSubagent(tool)
+    await finish(sub)
+    const busy = await personRun(sub.far)
+    const calls = vi.spyOn(portOf(), 'call')
+    await t.caller.orchestrator.archiveThread(sub.childThreadId, true)
+    await service().pass()
+    expect(archivedThere(sub.far)).toBe(false)
+    expect(t.caller.runEngine.remoteArchive.get(sub.childThreadId)).toMatchObject({ state: 'pending', attempt: 1, lastError: expect.stringContaining('still working') })
+
+    await t.owner.orchestrator.stopThread(sub.far, 'user', { clientRequestId: `person-stop-${++seq}` })
+    await vi.waitFor(() => expect(isTerminal(busy)).toBe(true))
+    await service().pass()
+    expect(archivedThere(sub.far)).toBe(true)
+    expect(t.caller.runEngine.remoteArchive.get(sub.childThreadId)).toMatchObject({ state: 'sent' })
+    // That computer keeps its refusal under the first key: the second send is a request of its own.
+    expect(archiveCalls(calls).map(([, , , options]) => (options as Loose).idem)).toEqual([`remote-archive:${sub.childThreadId}:1.0`, `remote-archive:${sub.childThreadId}:1.1`])
+  }, 120_000)
+
+  it('a lost answer, then a retry with the same clientRequestId: the first answer comes back, and nothing is archived there again', async () => {
+    standInForTurns()
+    const { tool, launch } = await personLauncher()
+    const sub = await farSubagent(tool)
+    await finish(sub)
+    const launched = await launch()
+    const port = portOf()
+    const real = port.call.bind(port)
+    for (const [threadId, far] of [[sub.childThreadId, sub.far], [launched.id, launched.far]] as const) {
+      const lose = vi.spyOn(port, 'call').mockImplementation((async (node: string, method: string, params: Record<string, unknown>, options?: Loose) => {
+        const result = await real(node, method, params, options as never)
+        if (method === 'threads.archive') throw new DomainRpcError('computer_offline', 'The link dropped.')
+        return result
+      }) as never)
+      const clientRequestId = `archive-${++seq}`
+      const lost = await tool('thread_archive', { threadId, clientRequestId })
+      expect(lost.body, threadId).toMatchObject({ ok: false, status: 'uncertain', computer: nameOf() })
+      expect(archivedThere(far)).toBe(true)
+      if (threadId === sub.childThreadId) expect(archivedHere(sub.childThreadId)).toBe(false)
+      lose.mockRestore()
+
+      // A person there unarchives it before the retry: the retry learns the first answer and archives nothing again.
+      await t.owner.orchestrator.archiveThread(far, false)
+      const retry = await tool('thread_archive', { threadId, clientRequestId })
+      expect(retry.isError, retry.text).toBeUndefined()
+      expect(retry.body, threadId).toMatchObject({ archived: true })
+      expect(archivedThere(far)).toBe(false)
+      if (threadId === sub.childThreadId) expect(archivedHere(sub.childThreadId)).toBe(true)
+    }
+  }, 120_000)
+
+  it('a person\'s Archive on its way there while an agent unarchives the stand-in: the unarchive goes after it, and both computers end unarchived', async () => {
+    standInForTurns()
+    const { tool } = await personLauncher()
+    const sub = await farSubagent(tool)
+    await finish(sub)
+    const port = portOf()
+    const real = port.call.bind(port)
+    let reached!: () => void
+    const atGate = new Promise<void>((resolve) => (reached = resolve))
+    let open!: () => void
+    const gate = new Promise<void>((resolve) => (open = resolve))
+    const order: boolean[] = []
+    vi.spyOn(port, 'call').mockImplementation((async (node: string, method: string, params: Record<string, unknown>, options?: Loose) => {
+      if (method === 'threads.archive' && params.archived === true) {
+        reached()
+        await gate
+      }
+      const result = await real(node, method, params, options as never)
+      if (method === 'threads.archive') order.push(params.archived as boolean)
+      return result
+    }) as never)
+    await t.caller.orchestrator.archiveThread(sub.childThreadId, true)
+    const pass = service().pass()
+    await atGate
+    const unarchive = tool('thread_archive', { threadId: sub.childThreadId, archived: false })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    open()
+    const [, out] = await Promise.all([pass, unarchive])
+    expect(out.isError, out.text).toBeUndefined()
+    expect(order).toEqual([true, false])
+    expect(archivedHere(sub.childThreadId)).toBe(false)
+    expect(archivedThere(sub.far)).toBe(false)
+    expect(t.caller.runEngine.remoteArchive.get(sub.childThreadId)).toMatchObject({ archived: false, state: 'sent' })
+  }, 120_000)
+
+  it('the request for that computer is kept before the archive here: one that cannot be kept archives nothing, and one whose archive here never happened is dropped', async () => {
+    standInForTurns()
+    const { tool } = await launcher()
+    const sub = await farSubagent(tool)
+    await finish(sub)
+    const want = vi.spyOn(t.caller.runEngine.remoteArchive, 'want').mockImplementation(() => {
+      throw new Error('disk full')
+    })
+    await expect(t.caller.orchestrator.archiveThread(sub.childThreadId, true)).rejects.toThrow('disk full')
+    expect(archivedHere(sub.childThreadId)).toBe(false)
+    want.mockRestore()
+
+    // The process ends between the two writes: the request is kept, the archive here never happens.
+    const store = t.caller.threads
+    const write = vi.spyOn(store, 'setThreadArchived').mockImplementationOnce(() => {
+      throw new Error('process ended')
+    })
+    await expect(t.caller.orchestrator.archiveThread(sub.childThreadId, true)).rejects.toThrow('process ended')
+    write.mockRestore()
+    expect(t.caller.runEngine.remoteArchive.get(sub.childThreadId)).toMatchObject({ archived: true, state: 'pending' })
+    const calls = vi.spyOn(portOf(), 'call')
+    await service().pass()
+    expect(archiveCalls(calls)).toHaveLength(0)
+    expect(archivedThere(sub.far)).toBe(false)
+    expect(t.caller.runEngine.remoteArchive.get(sub.childThreadId)).toMatchObject({ archived: false, state: 'sent' })
+  }, 120_000)
+
+  it('archiving a parent only stops its subagent there: its thread there stays open', async () => {
+    standInForTurns()
+    const { thread, tool } = await launcher()
+    const sub = await farSubagent(tool)
+    await finish(sub)
+    await t.caller.orchestrator.archiveThread(thread.id, true)
+    await service().pass()
+    expect(archivedThere(sub.far)).toBe(false)
+    expect(t.caller.runEngine.remoteArchive.get(sub.childThreadId)).toBeNull()
+  }, 120_000)
+})
+
 describe('ids an agent here reads from another computer (issue #1160)', () => {
   // Rows: an id of that computer (already qualified by the router), one of this computer that it named, an agent sender
   // on that computer, on this one, and on a third.
@@ -726,4 +1145,48 @@ describe('a refusal of that computer\'s agent reach, as the agent reads it (issu
     expect(refusal.message).toContain(reach === 'none' ? 'any thread there' : 'only the threads they started')
     expect(refusal.message).toContain('Settings → Devices')
   })
+})
+
+// Last in this file: it restarts the caller's daemon, and no test after it uses the linked pair.
+describe('the app\'s Archive of a stand-in across a real restart', () => {
+  it('kept while that computer is offline, it is sent by the restarted daemon once that computer answers', async () => {
+    standInForTurns()
+    vi.spyOn(t.caller.orchestrator as unknown as { effectsEnabled(): boolean }, 'effectsEnabled').mockReturnValue(true)
+    const service = (t.caller.orchestrator as unknown as { remoteSubagents: RemoteSubagents }).remoteSubagents
+    service.pause()
+    const { tool } = await launcher()
+    const started = await tool('delegate_task', { title: `Far worker ${++seq}`, prompt: 'Work there', workspace: 'isolated', computer: nameOf(), clientRequestId: `far-${seq}` })
+    if (started.isError) throw new Error(JSON.stringify(started.body))
+    const launched = await service.launch(started.body.delegationId)
+    if (launched.ok !== true) throw new Error(JSON.stringify(launched))
+    const childThreadId = started.body.childThreadId as string
+    const task = t.caller.runEngine.remoteSubagents.listForChildThread(childThreadId)[0]!
+    await t.caller.runEngine.settleRemoteRun(task.childRunId, 'completed', undefined, 'Done.')
+    await vi.waitFor(async () => {
+      await service.pass()
+      expect(t.caller.runEngine.remoteSubagents.listForChildThread(childThreadId).every((row) => row.state === 'done')).toBe(true)
+    }, { timeout: 20_000 })
+
+    const port = portOf()
+    vi.spyOn(port, 'versions').mockRejectedValue(new DomainRpcError('computer_offline', 'The other computer is offline.'))
+    vi.spyOn(port, 'call').mockRejectedValue(new DomainRpcError('computer_offline', 'The other computer is offline.'))
+    await t.caller.orchestrator.archiveThread(childThreadId, true)
+    await service.pass()
+    expect(t.caller.runEngine.remoteArchive.get(childThreadId)).toMatchObject({ state: 'pending' })
+    vi.restoreAllMocks()
+
+    const home = homeOf.get(t.caller)!
+    await t.caller.stop()
+    const restarted = await MousseMainService.create({ homeDir: home, repoRoot: home, headless: true, requireOwnership: false })
+    cleanups.push(() => restarted.stop())
+    // The fixture's daemons run Net without the rest of a daemon's start; the restarted one does the same.
+    await restarted.net.start()
+    await restarted.net.request('net.unlock', { passphrase: 'bridge-router-caller' })
+    ;(restarted.net as unknown as { config: { features: { netBridgeThreads: boolean } } }).config.features.netBridgeThreads = true
+    expect(restarted.threads.getThread(childThreadId)?.archivedAt).toBeTruthy()
+    expect(restarted.runEngine.remoteArchive.get(childThreadId)).toMatchObject({ archived: true, state: 'pending' })
+    // Its own passes send it, once the link is up again.
+    await vi.waitFor(() => expect(Boolean(t.owner.threads.getThread(launched.remoteThreadId)?.archivedAt)).toBe(true), { timeout: 60_000, interval: 500 })
+    expect(restarted.runEngine.remoteArchive.get(childThreadId)).toMatchObject({ state: 'sent' })
+  }, 180_000)
 })

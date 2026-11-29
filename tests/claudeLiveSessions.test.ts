@@ -759,25 +759,6 @@ describe('a live Claude query', () => {
     session.close()
   })
 
-  it('switches the permission mode for each turn: a read-only plan turn, then bypass on the same process', async () => {
-    const { cli, turn } = fixture()
-    await turn({ mode: 'plan' })
-    const process = cli.last
-    // A plan turn is read-only by Mousse's hook and allowlist, in Claude Code's default mode (not its plan mode).
-    expect(process.options.permissionMode).toBe('default')
-    // A live query that may switch to bypass later is created with the flag even for a plan turn.
-    expect(process.options.allowDangerouslySkipPermissions).toBe(true)
-    const hook = (name: string) => process.options.hooks!.PreToolUse![0].hooks[0](
-      { hook_event_name: 'PreToolUse', tool_use_id: 't', tool_name: name, tool_input: {} } as never, 't', { signal: new AbortController().signal }
-    )
-    expect(await hook('Read')).toMatchObject({ hookSpecificOutput: { permissionDecision: 'ask' } })
-    await turn({ mode: 'default' })
-    expect(cli.processes).toHaveLength(1)
-    expect(process.permissionModes).toEqual(['bypassPermissions'])
-    // The hook reads the turn that is running, not the one that created the query.
-    expect(await hook('Read')).toEqual({})
-  })
-
   it('follows a change of the thread\'s permission mode from the next turn, on the same process', async () => {
     const { cli, turn } = fixture()
     await turn({ permissionMode: 'ask' })
@@ -1559,6 +1540,33 @@ describe('idle release and the cap on live processes', () => {
     busy.answer(busy.uuid(0), 'busy done')
     expect(await running).toBe('busy done')
   })
+
+  it('evicts idle delegated children before older interactive threads and closes idle delegates after the shorter grace (unless background work is pending)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const f = fixture({ idleCloseMs: 15 * 60_000, delegateIdleCloseMs: 2 * 60_000, idleReleaseMs: 30 * 60_000, maxIdleSessions: 2 })
+    await f.turn({ threadId: 'interactive-old' })
+    vi.advanceTimersByTime(1000)
+    await f.turn({ threadId: 'child-evict', child: { readOnly: false } })
+    vi.advanceTimersByTime(1000)
+    await f.turn({ threadId: 'interactive-new' })
+    await Promise.resolve()
+    // Cap is 2: the newer delegated child is evicted before the older interactive thread.
+    expect(f.service.liveThreadIds().sort()).toEqual(['interactive-new', 'interactive-old'])
+
+    // A delegated child with no background work closes after delegateIdleCloseMs, while interactive stays warm;
+    // a delegated child holding background work is NOT closed early.
+    const g = fixture({ idleCloseMs: 15 * 60_000, delegateIdleCloseMs: 2 * 60_000, idleReleaseMs: 30 * 60_000, maxIdleSessions: 4 })
+    await g.turn({ threadId: 'interactive' })
+    await g.turn({ threadId: 'child-idle', child: { readOnly: false } })
+    g.cli.reply = (message, process) => {
+      process.emit(roster({ id: 'bash-1' }))
+      process.answer(String(message.uuid), 'running bg')
+    }
+    await g.turn({ threadId: 'child-bg', child: { readOnly: false } })
+
+    await vi.advanceTimersByTimeAsync(2 * 60_000 + 1)
+    expect(g.service.liveThreadIds().sort()).toEqual(['child-bg', 'interactive'])
+  })
 })
 
 describe('result routing and steering edge cases', () => {
@@ -1683,14 +1691,14 @@ describe('result routing and steering edge cases', () => {
 
   it('a steer collected while the process is still being set up is delivered after the turn is pushed', async () => {
     const f = fixture()
-    await f.turn({ mode: 'plan', history: 'h' }, 'h')
+    await f.turn({ permissionMode: 'ask', history: 'h' }, 'h')
     const process = f.cli.last
     // The turn switches the permission mode before it pushes its prompt; that takes a while.
     process.permissionGate = later(250)
     silent(f.cli)
     const drainSteer = vi.fn<() => string | undefined>().mockReturnValueOnce('early steer').mockReturnValue(undefined)
     const onSteer = vi.fn()
-    const turn = f.chat({ mode: 'default', history: 'h', drainSteer, onSteer })
+    const turn = f.chat({ history: 'h', drainSteer, onSteer })
     await later(150)
     // Nothing was collected, or dropped, while the prompt was not pushed yet.
     expect(drainSteer).not.toHaveBeenCalled()
@@ -2654,8 +2662,9 @@ describe('result routing and steering edge cases', () => {
       process.emit(resultFrame({ uuids: [String(message.uuid)], error: 'rate limit' }))
     f.cli.reply = failing as never
     await expect(f.chat({ history: 'h' })).rejects.toThrow('rate limit')
-    // The adapter reports what the failed turn left: the history with its request in it.
-    f.service.commitFailed('thread', 'h + failed request')
+    // The adapter reports what the failed turn left: the history with its request in it. The process holds it, so a
+    // turn that continues the failed one may go on there.
+    expect(f.service.commitFailed('thread', 'h + failed request')).toBe(true)
     f.cli.reply = (message, process) => process.answer(String(message.uuid), 'again')
     // The conversation was undone back to before the failed request: the process still holds it.
     await expect(f.chat({ history: 'h' })).rejects.toMatchObject({ message: expect.stringContaining('conversation changed') })
@@ -2669,11 +2678,11 @@ describe('result routing and steering edge cases', () => {
   it('the idle release cannot close the process between acquiring it and pushing the turn', async () => {
     vi.useFakeTimers()
     const f = fixture({ idleCloseMs: 1000 })
-    await f.turn({ mode: 'plan', history: 'h' }, 'h')
+    await f.turn({ permissionMode: 'ask', history: 'h' }, 'h')
     const process = f.cli.last
     process.permissionGate = new Promise((resolve) => setTimeout(resolve, 5000))
     f.cli.reply = (message, self) => self.answer(String(message.uuid), 'ok')
-    const turn = f.chat({ mode: 'default', history: 'h' })
+    const turn = f.chat({ history: 'h' })
     await vi.advanceTimersByTimeAsync(2500)
     expect(process.closed).toBe(false)
     await vi.advanceTimersByTimeAsync(4000)

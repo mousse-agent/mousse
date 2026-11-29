@@ -108,6 +108,8 @@ describe('a hidden store keeps exact bytes', () => {
     previousGlobal = process.env.GIT_CONFIG_GLOBAL
     process.env.GIT_CONFIG_GLOBAL = path
   }
+  /** A path as Git's config reads it: a backslash there starts an escape, so a Windows path is written with forward slashes. */
+  const configPath = (path: string): string => path.replace(/\\/g, '/')
   afterEach(() => {
     if (previousGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL
     else process.env.GIT_CONFIG_GLOBAL = previousGlobal
@@ -120,7 +122,7 @@ describe('a hidden store keeps exact bytes', () => {
   it('ignores a clean filter in the person’s global config and the folder’s attributes, and Undo restores the original', async () => {
     const attributes = join(root, 'global.gitattributes')
     writeFileSync(attributes, '* filter=upper\n')
-    globalConfig(`[filter "upper"]\n\tclean = tr a-z A-Z\n\tsmudge = cat\n[core]\n\tattributesFile = ${attributes}\n`)
+    globalConfig(`[filter "upper"]\n\tclean = tr a-z A-Z\n\tsmudge = cat\n[core]\n\tattributesFile = ${configPath(attributes)}\n`)
     const work = folder('work')
     write(work, 'a.txt', 'original lowercase\n')
     write(work, '.gitattributes', '*.md filter=upper\n')
@@ -140,7 +142,7 @@ describe('a hidden store keeps exact bytes', () => {
     for (const name of ['reference-transaction', 'post-index-change', 'pre-auto-gc', 'post-checkout']) {
       writeFileSync(join(hooks, name), `#!/bin/sh\necho ${name} >> '${marker}'\n`, { mode: 0o755 })
     }
-    globalConfig(`[core]\n\thooksPath = ${hooks}\n[gc]\n\tauto = 1\n`)
+    globalConfig(`[core]\n\thooksPath = ${configPath(hooks)}\n[gc]\n\tauto = 1\n`)
     const work = folder('work')
     write(work, 'a.txt', 'a\n')
     const t = (await thread('a', work, 'project-1'))

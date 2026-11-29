@@ -37,7 +37,7 @@ afterEach(() => {
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true })
 })
 
-function setup(connect: NonNullable<NonNullable<Parameters<typeof cursorDriver>[0]>['connect']>, initial?: (home: string) => unknown, extra: { loadDeadlineMs?: number; questions?: UserQuestionService } = {}) {
+function setup(connect: NonNullable<NonNullable<Parameters<typeof cursorDriver>[0]>['connect']>, initial?: (home: string) => unknown, extra: { loadDeadlineMs?: number; idleCloseMs?: number; delegateIdleCloseMs?: number; maxIdleAgents?: number; questions?: UserQuestionService } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'mousse-cursor-driver-'))
   homes.push(home)
   const stateDir = instanceStateDir(home, INSTANCE)
@@ -52,7 +52,7 @@ function setup(connect: NonNullable<NonNullable<Parameters<typeof cursorDriver>[
   harness.setLiveHost({ notice: (threadId, text) => notices.push([threadId, text]) })
   harnesses.push(harness)
   const texts = new Map<string, string>()
-  const spec = (threadId: string, binding: TurnSpec['binding'], options: { prompt?: string; history?: string; cwd?: string | null; signal?: AbortSignal; mcp?: { url: string; token: string }; tool?: (event: StreamingLlmToolEvent) => void; hold?: HoldControl; sink?: TurnSpec['sink'] } = {}): TurnSpec => ({
+  const spec = (threadId: string, binding: TurnSpec['binding'], options: { prompt?: string; history?: string; cwd?: string | null; child?: TurnInput['child']; signal?: AbortSignal; mcp?: { url: string; token: string }; tool?: (event: StreamingLlmToolEvent) => void; hold?: HoldControl; sink?: TurnSpec['sink'] } = {}): TurnSpec => ({
     binding,
     input: {
       threadId,
@@ -62,6 +62,7 @@ function setup(connect: NonNullable<NonNullable<Parameters<typeof cursorDriver>[
       mode: 'agent',
       prompt: options.prompt ?? 'hi',
       cwd: options.cwd === undefined ? home : options.cwd,
+      ...(options.child ? { child: options.child } : {}),
       nativeHistory: options.history ?? '',
       signal: options.signal ?? new AbortController().signal
     } as unknown as TurnInput,
@@ -202,7 +203,7 @@ describe('Cursor behind the gateway', () => {
     })
     const { harness, turn, notices } = setup(host.connect)
     const selection = { instanceId: INSTANCE, llmProvider: '', model: 'default' }
-    expect(harness.resolveStored(selection, { purpose: 'composer' })).toMatchObject({ caps: { toolControl: 'uncontrolled', planMode: true, events: 'rich' } })
+    expect(harness.resolveStored(selection, { purpose: 'composer' })).toMatchObject({ caps: { toolControl: 'uncontrolled', events: 'rich' } })
     expect(() => harness.resolveStored(selection, { purpose: 'delegate_task' })).toThrow(expect.objectContaining({ code: 'policy_unenforceable' }))
     await (await turn('thread')).result
     await (await turn('thread')).result
@@ -322,7 +323,7 @@ describe("the hold: a person's steer cuts in at once; an agent's steer waits for
     }
   }
 
-  it.each([['an agent\'s, held for a command before', true], ['a person\'s, sent while it asks', false]] as const)('Mousse\'s ask_user over MCP does not hold a steer (%s): it cancels the run and answers the question', async (_name, heldBefore) => {
+  it.each([['an agent\'s, held for a command before', true], ['a person\'s, sent while it asks', false]] as const)('Mousse\'s question_ask over MCP does not hold a steer (%s): it cancels the run and answers the question', async (_name, heldBefore) => {
     const c = held()
     const handle = await c.turn()
     await c.running(1)
@@ -332,7 +333,7 @@ describe("the hold: a person's steer cuts in at once; an agent's steer waits for
       await vi.waitFor(() => expect(c.hold.held()).toBe(true))
       c.toolDone('run-1', 'call-1')
     }
-    c.mcpStart('run-1', 'ask-1', 'ask_user')
+    c.mcpStart('run-1', 'ask-1', 'question_ask')
     await vi.waitFor(() => expect(c.events()).toContain('tool:start:ask-1'))
     const answer = c.questions.requestAnswers([{ id: 'q', prompt: 'Which package manager?', options: [{ id: 'npm', label: 'npm' }, { id: 'skip', label: 'Skip' }] }], 'thread')
     answer.catch(() => undefined)
@@ -841,5 +842,64 @@ describe("Cursor rows keep the agent's words", () => {
       { kind: 'text', content: '\n\n    next' },
       { kind: 'text', content: '    more' }
     ])
+  })
+})
+
+describe('Cursor idle live agent retention', () => {
+  it('bounds idle live agents (evicting delegated children first), closes them without losing saved history, and resumes on the next turn', async () => {
+    let created = 0
+    let runs = 0
+    const host = new FakeCursorHost({
+      create: () => ({ agentId: `agent-${++created}` }),
+      resume: (params) => ({ agentId: params.agentId as string }),
+      send: (params, fake) => {
+        const runId = `run-${++runs}`
+        setImmediate(() => {
+          fake.emit({ event: 'delta', runId, update: { type: 'text-delta', text: `reply:${params.agentId}` } })
+          fake.emit({ event: 'run_end', runId, status: 'finished' })
+        })
+        return { runId }
+      }
+    })
+    const { turn, state } = setup(host.connect, undefined, { idleCloseMs: 60_000, delegateIdleCloseMs: 60_000, maxIdleAgents: 2 })
+
+    await (await turn('i1')).result
+    await (await turn('i2')).result
+    expect(host.calls('close')).toEqual([])
+
+    // Delegated child completes while 2 interactive agents are idle: the child is evicted first via `close`,
+    // yet its saved session keeps its historyKey so a follow-up resumes via `resume` rather than `create`.
+    await (await turn('child', { child: { readOnly: false } })).result
+    expect(host.calls('close')).toEqual([{ agentId: 'agent-3' }])
+    expect(state().sessions.child?.agentId).toBe('agent-3')
+    expect(state().sessions.child?.historyKey).toBeTruthy()
+    expect(host.calls('prune')).toEqual([])
+
+    // Resuming the evicted child reopens agent-3 via `resume` (not `create`).
+    await (await turn('child', { child: { readOnly: false }, history: 'reply:agent-3' })).result
+    expect(host.calls('resume')).toContainEqual(expect.objectContaining({ agentId: 'agent-3' }))
+    expect(created).toBe(3)
+  })
+
+  it('closes an idle delegated agent after delegateIdleCloseMs while keeping interactive agents warm', async () => {
+    let created = 0
+    let runs = 0
+    const host = new FakeCursorHost({
+      create: () => ({ agentId: `agent-${++created}` }),
+      send: (_params, fake) => {
+        const runId = `run-${++runs}`
+        setImmediate(() => {
+          fake.emit({ event: 'delta', runId, update: { type: 'text-delta', text: 'ok' } })
+          fake.emit({ event: 'run_end', runId, status: 'finished' })
+        })
+        return { runId }
+      }
+    })
+    const { turn, state } = setup(host.connect, undefined, { idleCloseMs: 60_000, delegateIdleCloseMs: 40, maxIdleAgents: 4 })
+
+    await (await turn('interactive')).result
+    await (await turn('child', { child: { readOnly: false } })).result
+    await vi.waitFor(() => expect(host.calls('close')).toEqual([{ agentId: 'agent-2' }]))
+    expect(state().sessions.child?.agentId).toBe('agent-2')
   })
 })

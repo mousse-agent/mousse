@@ -1,6 +1,7 @@
 import { isIP } from 'node:net'
 import {
   isAgentReach,
+  isBotLevel,
   NET_LOCAL_CAPABILITY,
   NET_LOCAL_METHODS,
   type NetLocalMethod
@@ -12,6 +13,7 @@ import {
 import { isId, NODE_CAPABILITIES, NET_ERRORS, NetError, type NodeId } from '../../shared/net'
 import type { NodePolicyChange } from './store/nodePolicy'
 import { isJoinVia } from '../../shared/net/via'
+import { validateUpdateThere, type UpdateThereParams } from '../updates/askUpdate'
 import { AppError } from '../../shared/errors'
 import { isPermissionMode } from '../../shared/permissionMode'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../protocol/domainRegistry'
@@ -30,6 +32,7 @@ export interface NetBridgeRoutes {
   engine: {
     isEngine(node: NodeId): boolean
     setPolicy(node: NodeId, change: NodePolicyChange): unknown
+    updateThere(params: UpdateThereParams): Promise<unknown>
   }
 }
 const keys: Record<NetLocalMethod, readonly string[]> = {
@@ -103,8 +106,8 @@ const keys: Record<NetLocalMethod, readonly string[]> = {
   'bridge.disconnect': ['node'],
   'bridge.allow': ['node'],
   'bridge.access.there': ['node'],
+  'net.update.there': ['node', 'step', 'version', 'rollout', 'job', 'runningTurns'],
   'bridge.workOnThreads': ['enabled'],
-  'bridge.shareBots': ['enabled'],
   'bridge.editorServer': ['system']
 }
 const SSH_ID = /^[A-Za-z0-9_-]{1,64}$/u
@@ -277,6 +280,7 @@ function validate(method: NetLocalMethod, value: unknown): Record<string, unknow
       'bridge.disconnect',
       'bridge.allow',
       'bridge.access.there',
+      'net.update.there',
       'net.editor.probe',
       'net.authority.transfer'
     ].includes(method) &&
@@ -288,7 +292,7 @@ function validate(method: NetLocalMethod, value: unknown): Record<string, unknow
   if (method === 'bridge.setCaps' && params.caps === undefined)
     throw new DomainRpcError('invalid_params', 'A capability list is required')
   if (
-    (method === 'bridge.workOnThreads' || method === 'bridge.shareBots') &&
+    method === 'bridge.workOnThreads' &&
     params.enabled !== undefined &&
     typeof params.enabled !== 'boolean'
   )
@@ -318,8 +322,8 @@ function validate(method: NetLocalMethod, value: unknown): Record<string, unknow
       throw new DomainRpcError('invalid_params', 'terminal must be boolean')
     if (params.editor !== undefined && typeof params.editor !== 'boolean')
       throw new DomainRpcError('invalid_params', 'editor must be boolean')
-    if (params.bots !== undefined && typeof params.bots !== 'boolean')
-      throw new DomainRpcError('invalid_params', 'bots must be boolean')
+    if (params.bots !== undefined && !isBotLevel(params.bots))
+      throw new DomainRpcError('invalid_params', 'bots must be off, use or full')
     if (params.maxPermissionMode !== undefined && !isPermissionMode(params.maxPermissionMode))
       throw new DomainRpcError('invalid_params', 'Unknown permission mode')
     if (params.agentReach !== undefined && !isAgentReach(params.agentReach))
@@ -526,6 +530,11 @@ export function registerNetMethods(
       async handle(_context, params, binding) {
         try {
           if (routes && method === 'bridge.nodes') return await (await routes(binding!.profileId)).peers.nodes()
+          if (routes && method === 'net.update.there') {
+            const { engine } = await routes(binding!.profileId)
+            const p = validateUpdateThere(params as Record<string, unknown>)
+            if (engine.isEngine(p.node as NodeId)) return await engine.updateThere(p)
+          }
           if (routes && method === 'bridge.policy') {
             const { engine } = await routes(binding!.profileId)
             const { node, ...change } = params as { node: NodeId } & NodePolicyChange

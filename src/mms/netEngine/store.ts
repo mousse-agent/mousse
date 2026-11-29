@@ -2,6 +2,8 @@ import { NetError } from '../../shared/net/errors'
 import { newId, type NodeId, type StreamId } from '../../shared/net'
 import { parsePrivateKey } from '../bridge/remote/privateStreams'
 import type { NetDatabase } from '../net/store/database'
+import type { AccessPresetFields } from '../../shared/net/accessPresets'
+import { ENGINE_PRESENCE_TABLE } from '../net/presence'
 
 /**
  * Where a pairing is in its life. Only the serving states may call, be served or be read from disk. The `ssh_*`
@@ -37,7 +39,7 @@ export interface EngineSshJournal {
   target?: string
   host?: string
   user?: string
-  /** A: the remote shell form (`sh`). */
+  /** A: the remote shell B's SSH server runs commands in (`sh`, `cmd` or `powershell`); none means `sh`. */
   shell?: string
   /** A: the row has been `connected`; after that, `prepare` is never repeated (§3.4 retry safety). */
   everConnected?: boolean
@@ -200,6 +202,36 @@ export const streamBoundElsewhere = (): NetError =>
     details: { reason: 'stream_bound_elsewhere' }
   })
 
+/** The owner's Allow on one Pair with IP request (`EnginePeerStore.directChoice`). */
+export interface EngineDirectChoice {
+  request: string
+  invitation: string
+  identity: string
+  name: string
+  /** The level picked; none when Allow named none (the device takes the level its role was sent for). */
+  access?: AccessPresetFields
+  /** The grant its enrollment made, once enrolled. */
+  grant?: string
+}
+
+function directChoiceOf(row: Record<string, unknown> | undefined): EngineDirectChoice | undefined {
+  if (!row) return undefined
+  let access: AccessPresetFields | undefined
+  try {
+    access = typeof row.access === 'string' ? (JSON.parse(row.access) as AccessPresetFields) : undefined
+  } catch {
+    access = undefined
+  }
+  return {
+    request: String(row.request),
+    invitation: String(row.invitation),
+    identity: String(row.identity),
+    name: String(row.name),
+    ...(access ? { access } : {}),
+    ...(typeof row.grant === 'string' ? { grant: row.grant } : {})
+  }
+}
+
 /**
  * The engine's rows in this profile's `net.db`: one per pairing (`net_engine_peers`) and the binding of each
  * stream this computer reads from one of them (`net_engine_streams`). They live in `net/`, so Start over moves
@@ -209,7 +241,7 @@ export class EnginePeerStore {
   constructor(private readonly db: NetDatabase) {
     db.transaction(() => {
       db.database.exec(
-        'CREATE TABLE IF NOT EXISTS net_engine_peers(local_id TEXT PRIMARY KEY,endpoint TEXT NOT NULL,fingerprint TEXT NOT NULL,grant TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,receipt TEXT,paired_at INTEGER NOT NULL,invitation TEXT,ticket TEXT,addresses TEXT,source TEXT,approved TEXT,share TEXT,offered TEXT,ssh TEXT,link TEXT,ways TEXT,one_way TEXT,revoking TEXT,stopped_using TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_pending_access(invitation TEXT PRIMARY KEY,local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_streams(stream TEXT PRIMARY KEY,peer_local_id TEXT NOT NULL) STRICT; CREATE INDEX IF NOT EXISTS net_engine_streams_peer ON net_engine_streams(peer_local_id)'
+        'CREATE TABLE IF NOT EXISTS net_engine_peers(local_id TEXT PRIMARY KEY,endpoint TEXT NOT NULL,fingerprint TEXT NOT NULL,grant TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,receipt TEXT,paired_at INTEGER NOT NULL,invitation TEXT,ticket TEXT,addresses TEXT,source TEXT,approved TEXT,share TEXT,offered TEXT,ssh TEXT,link TEXT,ways TEXT,one_way TEXT,revoking TEXT,stopped_using TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_pending_access(invitation TEXT PRIMARY KEY,local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_streams(stream TEXT PRIMARY KEY,peer_local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_direct_choices(request TEXT PRIMARY KEY,invitation TEXT NOT NULL,identity TEXT NOT NULL,name TEXT NOT NULL,access TEXT,grant TEXT) STRICT; CREATE INDEX IF NOT EXISTS net_engine_streams_peer ON net_engine_streams(peer_local_id)'
       )
       // A table from before the journal or address columns gets them.
       const columns = new Set(
@@ -424,6 +456,92 @@ export class EnginePeerStore {
     })
   }
 
+  // ---------------------------------------------------------------- Pair with IP: the owner's answer per request
+
+  /**
+   * The owner's Allow on a Pair with IP request, kept on disk from the moment it is sent until its grant commits or
+   * the request ends: the name and access picked, and the grant once the helper enrolled it. Nothing sweeps it at a
+   * start, so a restart between enrollment and commit keeps it.
+   */
+  directChoice(request: string): EngineDirectChoice | undefined {
+    return directChoiceOf(
+      this.db.database.prepare('SELECT * FROM net_engine_direct_choices WHERE request=?').get(request)
+    )
+  }
+
+  /** The Allow on `invitation` from `identity`, the device the helper enrolled. */
+  directChoiceFor(invitation: string, identity: string): EngineDirectChoice | undefined {
+    return directChoiceOf(
+      this.db.database
+        .prepare('SELECT * FROM net_engine_direct_choices WHERE invitation=? AND identity=?')
+        .get(invitation, identity)
+    )
+  }
+
+  /** The Allow whose enrollment made `grant`. */
+  directChoiceByGrant(grant: string): EngineDirectChoice | undefined {
+    return directChoiceOf(
+      this.db.database.prepare('SELECT * FROM net_engine_direct_choices WHERE grant=?').get(grant)
+    )
+  }
+
+  /** Every Allow kept for `invitation`. */
+  directChoicesOf(invitation: string): EngineDirectChoice[] {
+    return this.db.database
+      .prepare('SELECT * FROM net_engine_direct_choices WHERE invitation=?')
+      .all(invitation)
+      .map(directChoiceOf)
+      .filter((choice): choice is EngineDirectChoice => !!choice)
+  }
+
+  /** Keeps an Allow before it is sent. Throws when one is kept for that request already: the first answer stands. */
+  addDirectChoice(choice: Omit<EngineDirectChoice, 'grant'>): void {
+    this.db.transaction(() => {
+      this.db.charge(1)
+      this.db.database
+        .prepare('INSERT INTO net_engine_direct_choices(request,invitation,identity,name,access,grant) VALUES(?,?,?,?,?,NULL)')
+        .run(
+          choice.request,
+          choice.invitation,
+          choice.identity,
+          choice.name,
+          choice.access ? JSON.stringify(choice.access) : null
+        )
+    })
+  }
+
+  /** The helper enrolled this Allow's device under `grant` (provisional until its first stream). */
+  setDirectChoiceGrant(request: string, grant: string): void {
+    this.db.transaction(() => {
+      this.db.charge(1)
+      this.db.database.prepare('UPDATE net_engine_direct_choices SET grant=? WHERE request=?').run(grant, request)
+    })
+  }
+
+  /** Drops the Allow on `request`. */
+  dropDirectChoice(request: string): void {
+    this.db.transaction(() => {
+      this.db.charge(1)
+      this.db.database.prepare('DELETE FROM net_engine_direct_choices WHERE request=?').run(request)
+    })
+  }
+
+  /**
+   * Drops the Allows whose request ended before an enrollment: those on `invitation`, or every one when it is
+   * omitted (the helper that held the requests went away). An Allow whose device was enrolled stays for its commit.
+   */
+  dropUnenrolledDirectChoices(invitation?: string): void {
+    this.db.transaction(() => {
+      this.db.charge(1)
+      if (invitation === undefined)
+        this.db.database.prepare('DELETE FROM net_engine_direct_choices WHERE grant IS NULL').run()
+      else
+        this.db.database
+          .prepare('DELETE FROM net_engine_direct_choices WHERE grant IS NULL AND invitation=?')
+          .run(invitation)
+    })
+  }
+
   /** Every row in `state`, oldest first. */
   inState(state: EnginePeerState): EnginePeerRow[] {
     return this.all().filter((row) => row.state === state)
@@ -496,6 +614,9 @@ export class EnginePeerStore {
     const streams = new Set<string>()
     if (has('net_node_policy'))
       database.prepare('DELETE FROM net_node_policy WHERE node=?').run(localId)
+    // What the pairing said of itself (its version, whether it updates itself).
+    if (has(ENGINE_PRESENCE_TABLE))
+      database.prepare(`DELETE FROM ${ENGINE_PRESENCE_TABLE} WHERE node=?`).run(localId)
     for (const row of database
       .prepare('SELECT stream FROM net_engine_streams WHERE peer_local_id=?')
       .all(localId))

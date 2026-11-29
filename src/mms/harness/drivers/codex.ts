@@ -1,6 +1,8 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { InstallOwner } from '../../../shared/harness/status'
+import type { CodexModelRoute } from '../../../shared/harness/modelRoute'
+export { codexModelRouteView } from '../vendors/codex/routeRuntime'
 import type { HarnessCaps } from '../../../shared/harness/types'
 import type { PermissionLimits } from '../../../shared/permissionMode'
 import type { ProviderLoginResult } from '../../../shared/providerAuth'
@@ -13,8 +15,9 @@ import { CODEX_CAPABILITIES, CodexAdapter } from './codex/adapter'
 import { cliNames, ownedLaunchEnv, ownedUserArgs, ownedUserEnv } from '../env'
 import { telemetryOf } from '../telemetry'
 import { reportedUsageWindows, snapshotPlan, snapshotResets, usageWindows } from '../vendors/codex/rateLimits'
-import { decodeInstanceConfig, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver, type InstanceConfig, type RuntimeUsage } from '../driver'
+import { decodeInstanceConfig, realPathOf, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver, type InstanceConfig, type RuntimeUsage } from '../driver'
 import { createManagedCodexRuntime } from '../vendors/codex/managedRuntime'
+import { codexModelRouteView, ROUTE_METHOD_LABEL, ROUTE_USAGE, routeAuthReading } from '../vendors/codex/routeRuntime'
 import { ownedHomeProblem } from '../ownedHome'
 import { ptyAvailable, redactSignIn, runInPty, terminalText, transcriptLinks, type PtyRun, type PtySpawn } from '../pty'
 import { recordHarnessSpawn, runHarness } from '../spawn'
@@ -23,10 +26,17 @@ import { compatibilityFields } from '../compatibility'
 import { CODEX_NATIVE_TOOLS } from '../vendors/codex/botApprovals'
 import { CODEX_BOT_CHECKED_VERSIONS } from '../vendors/codex/childPolicy'
 import { codexBotRunsOnNote } from '../../../shared/harness/codexBotVersion'
+import { CODEX_APP_SERVER_FACTS, CODEX_DIRECT_FACTS } from '../oneShot/routes'
+import type { OneShotRouteDecision } from '../oneShot/route'
+import { codexSettingsFile } from '../vendors/codex/codexConfigFile'
+
+/** OpenAI's own provider with Codex's ChatGPT sign-in: a direct request with no tools (`runCodexDirectOneShot`). */
+const CODEX_DIRECT_ROUTE: OneShotRouteDecision = Object.freeze({ route: Object.freeze({ id: 'codex:direct' as const, facts: CODEX_DIRECT_FACTS }) })
+/** A managed entry, on its own provider: an app-server turn whose native tools config cannot all remove. */
+const CODEX_APP_SERVER_ROUTE: OneShotRouteDecision = Object.freeze({ route: Object.freeze({ id: 'codex:app_server' as const, facts: CODEX_APP_SERVER_FACTS }) })
 
 export const CODEX_CAPS: HarnessCaps = Object.freeze({
   ...CODEX_CAPABILITIES,
-  planMode: true,
   contextUsage: 'reported',
   // Codex asks Mousse before each tool under the approval policy Mousse sets.
   toolControl: 'approval_only',
@@ -135,6 +145,7 @@ interface OwnedSignIn {
 }
 
 function readAuth(service: CodexProviderService, status: Awaited<ReturnType<CodexProviderService['status']>>, owned?: OwnedSignIn): AuthReading {
+  if (service.customRoute()) return routeAuthReading(service, status)
   const methodLabel = 'ChatGPT sign-in'
   switch (status.state) {
     case 'connected': {
@@ -156,7 +167,15 @@ function readAuth(service: CodexProviderService, status: Awaited<ReturnType<Code
           ...(owned.command ? { signInCommand: owned.command } : {}),
           ...(owned.inApp ? { canSignIn: true } : {})
         }
-      return { state: 'signed_out', methodLabel, message: status.message, signInCommand: SIGN_IN_COMMAND }
+      // The user's own home: Codex's browser sign-in from Mousse (`service.login`), with `codex login` kept as the fallback.
+      // A Codex signed in with an API key keeps saying so: signing in replaces that sign-in with ChatGPT.
+      return {
+        state: 'signed_out',
+        methodLabel,
+        message: status.state === 'signed_out' && status.message && /without a ChatGPT account/.test(status.message) ? status.message : 'Not signed in. Choose Sign in to sign in.',
+        signInCommand: SIGN_IN_COMMAND,
+        canSignIn: true
+      }
     default:
       return { state: 'unknown', methodLabel, ...(status.message ? { message: status.message } : {}) }
   }
@@ -167,6 +186,7 @@ function readAuth(service: CodexProviderService, status: Awaited<ReturnType<Code
  * shows). When Codex cannot be asked now, the last snapshot it sent stands in and says so.
  */
 async function readUsage(service: CodexProviderService, signal: AbortSignal): Promise<RuntimeUsage> {
+  if (service.customRoute()) return ROUTE_USAGE
   const limits = await service.rateLimits(signal)
   const windows = limits.live ? usageWindows(limits.snapshot) : reportedUsageWindows(limits.snapshot, Date.now())
   if (!windows.length) return { status: 'unavailable', windows: [], message: 'Codex reported no usage limits for this plan.' }
@@ -187,9 +207,66 @@ async function readUsage(service: CodexProviderService, signal: AbortSignal): Pr
 export function decodeCodexConfig(raw: Record<string, unknown> | undefined, instanceId?: string): InstanceConfig {
   const managed = raw?.setup === 'managed'
   const config = decodeInstanceConfig(raw, { privateHome: true })
-  if (managed) return { ...config, setup: 'managed', home: 'private' }
+  const modelRoute = decodeModelRoute(raw?.modelRoute)
+  // A managed entry runs in its private home, on its ChatGPT plan or the provider its own config.toml offers.
+  if (managed) return { ...config, setup: 'managed', home: 'private', ...(modelRoute ? { modelRoute } : {}) }
   if (instanceId === CODEX_INSTANCE_ID) config.home = 'default'
-  return { ...config, ...(raw?.setup === 'existing' ? { setup: 'existing' as const } : {}) }
+  return { ...config, ...(raw?.setup === 'existing' ? { setup: 'existing' as const } : {}), ...(modelRoute ? { modelRoute } : {}) }
+}
+
+/** A stored model route; anything else is ChatGPT. */
+function decodeModelRoute(raw: unknown): CodexModelRoute | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const { kind, table, baseUrl } = raw as Record<string, unknown>
+  return kind === 'custom' && typeof table === 'string' && table && typeof baseUrl === 'string' && baseUrl ? { kind, table, baseUrl } : undefined
+}
+
+/**
+ * The command that updates a Codex its owner installed. Homebrew has a cask and a formula both
+ * named `codex`: the one the executable comes from is upgraded. Nix and mise pin their versions in
+ * the user's own configuration, so Mousse has no command for them.
+ */
+export function codexUpdateCommand(owner: InstallOwner, _pkg?: string, path?: string): string | undefined {
+  switch (owner) {
+    // The standalone installer's Codex reinstalls itself from OpenAI's install script.
+    case 'standalone':
+      return 'codex update'
+    case 'npm':
+      return 'npm install -g @openai/codex@latest'
+    case 'pnpm':
+      return 'pnpm add -g @openai/codex@latest'
+    case 'yarn':
+      return 'yarn global add @openai/codex@latest'
+    case 'bun':
+      return 'bun add -g @openai/codex@latest'
+    case 'volta':
+      return 'volta install @openai/codex@latest'
+    case 'brew':
+      return path && isCask(path) ? 'brew upgrade --cask codex' : 'brew upgrade codex'
+    case 'winget':
+      return 'winget upgrade --id OpenAI.Codex --exact --source winget --silent --accept-source-agreements --accept-package-agreements --disable-interactivity'
+    case 'scoop':
+      return 'scoop update codex'
+    case 'choco':
+      return 'choco upgrade codex -y'
+    default:
+      return undefined
+  }
+}
+
+function isCask(path: string): boolean {
+  return [path, realPathOf(path)].some((candidate) => candidate?.replace(/\\/g, '/').toLowerCase().includes('/caskroom/'))
+}
+
+/**
+ * `codex update` updates the standalone install under the CODEX_HOME it reads: the home the
+ * executable sits in (`<home>/packages/standalone/...`), never a private home Mousse gave the entry.
+ */
+export function codexUpdateEnv(owner: InstallOwner, path: string): Record<string, string> | undefined {
+  if (owner !== 'standalone') return undefined
+  const target = realPathOf(path) ?? path
+  const match = /^(.*?)[\\/]packages[\\/]standalone[\\/]/i.exec(target)
+  return match?.[1] ? { CODEX_HOME: match[1] } : undefined
 }
 
 export interface CodexDriverOptions {
@@ -219,7 +296,8 @@ interface OwnedService {
 }
 
 /**
- * Codex through `codex app-server`. The built-in entry reuses the terminal `codex login`; a managed
+ * Codex through `codex app-server`. The built-in entry signs in on the user's own home with Codex's
+ * app-server browser sign-in (an older Codex: the terminal `codex login`, then a check); a managed
  * entry (`setup: managed`) runs Mousse's pinned Codex in its own home and signs in with ChatGPT in
  * Mousse (`codex/managedRuntime.ts`). Any other added entry runs the user's own Codex CLI: with a
  * home of its own (another account) it signs in and out there from Mousse with Codex's own device
@@ -291,9 +369,13 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
     privateHomeFor: (config) => (config.setup === 'managed' ? 'required' : 'allowed'),
     canInstall: true,
     customModels: true,
-    // Chat titles, pull request drafts and commit messages: one turn on an ephemeral thread (`service.oneShot`).
-    oneShot: true,
-    methodLabel: 'ChatGPT sign-in',
+    // Thread titles, branch names, pull request drafts, commit messages (`service.oneShotTransport`). An entry on the
+    // user's own Codex runs on OpenAI's provider with a ChatGPT sign-in (Mousse treats any other sign-in as signed out):
+    // a direct request, held. A managed entry runs on its own provider: an app-server turn, best-effort.
+    // An entry on its own model provider runs them as app-server turns too: the direct request is ChatGPT's.
+    oneShotRoute: ({ config }) => (config.setup === 'managed' || config.modelRoute ? CODEX_APP_SERVER_ROUTE : CODEX_DIRECT_ROUTE),
+    methodLabel: (config) => (config.modelRoute ? ROUTE_METHOD_LABEL : 'ChatGPT sign-in'),
+    settingsFile: codexSettingsFile,
     // Codex forks a loaded thread when its bearer changes, so the bearer is kept after turns proven drained.
     mcpTurnBinding: 'drained_turn',
     userMcp: 'native',
@@ -317,13 +399,8 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
     // switched off (`codexBotSandboxConfig`, checked on the real binaries in `codexBotTools.test.ts`).
     botHold: () => ({ runtime: 'codex', hostedSearch: 'off_without_web' }),
     nativeToolNames: (neutral) => CODEX_NATIVE_TOOLS[neutral] ?? [],
-    updateCommand: (owner: InstallOwner) => {
-      if (owner === 'npm') return 'npm install -g @openai/codex@latest'
-      if (owner === 'pnpm') return 'pnpm add -g @openai/codex@latest'
-      if (owner === 'bun') return 'bun add -g @openai/codex@latest'
-      if (owner === 'brew') return 'brew upgrade codex'
-      return undefined
-    },
+    updateCommand: codexUpdateCommand,
+    updateEnv: codexUpdateEnv,
     create(context: DriverContext): DriverRuntime {
       // A managed entry keeps its own runtime and ChatGPT sign-in.
       if (context.config.setup === 'managed') return options.managed ? options.managed(context) : managedRuntime(context)
@@ -347,7 +424,7 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
   }
 
   /** What every Codex runtime does with its service: turns, listings, usage, refresh. */
-  function serviceRuntime(service: CodexProviderService): Pick<DriverRuntime, 'adapter' | 'configured' | 'configuredProvider' | 'llmProvider' | 'models' | 'modelsRefreshedAt' | 'usage' | 'useLimitReset' | 'permissionLimits' | 'refreshModels' | 'forgetConversation' | 'compactConversation' | 'oneShot'> {
+  function serviceRuntime(service: CodexProviderService): Pick<DriverRuntime, 'adapter' | 'configured' | 'configuredProvider' | 'llmProvider' | 'models' | 'modelsRefreshedAt' | 'usage' | 'useLimitReset' | 'permissionLimits' | 'refreshModels' | 'forgetConversation' | 'compactConversation' | 'oneShotTransport' | 'releaseExecutable' | 'modelRoute' | 'modelRouteChanged'> {
     return {
       adapter: new CodexAdapter(() => service),
       configured: () => service.configured(),
@@ -366,7 +443,11 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
       forgetConversation: (threadId) => service.forgetConversation(threadId),
       // Codex compacts with no focus of its own.
       compactConversation: (request) => service.compactConversation(request.threadId, request.history, request.instanceId, request.signal),
-      oneShot: (spec, signal) => service.oneShot(spec, signal)
+      oneShotTransport: (spec) => service.oneShotTransport(spec),
+      // Codex's app-server stays open between turns and holds codex.exe; an update needs it closed.
+      releaseExecutable: () => service.stopAll('Codex is being updated.'),
+      modelRoute: () => codexModelRouteView(service.agreedRoute(), service.codexHome()),
+      modelRouteChanged: () => service.modelRouteChanged()
     }
   }
 
@@ -375,7 +456,7 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
    * process of it (status checks, turns, the sign-in and the sign-out) runs with its own
    * `CODEX_HOME` and without any credential from Mousse's environment or its own settings
    * (`ownedLaunchEnv`), and Mousse signs it in with `codex login --device-auth` and out with
-   * `codex logout` there. On the user's home it runs as the built-in does, with the terminal sign-in.
+   * `codex logout` there. On the user's home it runs as the built-in does, with Codex's browser sign-in.
    */
   function ownedRuntime(context: DriverContext): DriverRuntime {
     const privateHome = context.env.home
@@ -410,6 +491,7 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
           telemetry: () => telemetryOf(live()),
           signedOut: () => live().signedOut(),
           saveLaunch: (patch) => live().saveLaunch(patch),
+          modelRoute: () => live().config.modelRoute,
           ...(privateHome
             ? {
                 // Plain `codex login` would sign in the user's own home: every message names this account's sign-in instead.

@@ -6,6 +6,7 @@
  */
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../src/shared/net'
+import { EnginePairing } from '../../src/mms/netEngine/pairing'
 import { roleForLevel, type EngineLevel } from '../../src/mms/netEngine/roles'
 import { accessPreset, type AccessPresetId } from '../../src/shared/net/accessPresets'
 import { Fabric, REAL_HELPER, codeOf, connectedBothWays, eventually, rowFor, type Computer } from './checks/harness'
@@ -82,6 +83,22 @@ interface Internals {
   roles: { stop(): void }
 }
 const internals = (on: Computer) => (on.mms.netEngine as unknown as { started: Internals }).started
+
+/** Each pairing's latest recovery (run after every helper hello, not awaited by the start), to wait for. */
+const recoveries = new WeakMap<EnginePairing, Promise<void>>()
+const recover = EnginePairing.prototype.recover
+vi.spyOn(EnginePairing.prototype, 'recover').mockImplementation(function (this: EnginePairing) {
+  const run = recover.call(this)
+  recoveries.set(this, run)
+  return run
+})
+
+/** Once `on`'s start has finished its recovery: its owed rows written from the grants its helper held then. */
+async function recovered(on: Computer): Promise<void> {
+  const { pairing } = (on.mms.netEngine as unknown as { started: { pairing: EnginePairing } }).started
+  await eventually(() => expect(recoveries.has(pairing)).toBe(true))
+  await recoveries.get(pairing)
+}
 
 /** `host`'s level table, written directly, as an older build that made every grant `owner` left it. */
 function writeLevel(host: Computer, node: NodeId, level: AccessPresetId): void {
@@ -192,6 +209,12 @@ describe("a grant's role follows the device's level", () => {
 
     await setLevel(host, node, 'full')
     expect(await roleOn(host, caller)).toBe('owner')
+    // The bot level alone is not part of Full control: lowering it leaves the grant as it is.
+    const owner = await grantOf(host, caller)
+    for (const bots of ['use', 'off', 'full']) {
+      await host.dispatch('bridge.policy', { node, bots }, true)
+      expect(await grantOf(host, caller), bots).toEqual(owner)
+    }
     // Blocked is not an owner, whatever its rights.
     await host.dispatch('bridge.policy', { node, blocked: true }, true)
     expect(await roleOn(host, caller)).not.toBe('owner')
@@ -288,7 +311,9 @@ describe("a grant's role follows the device's level", () => {
   it.skipIf(REAL_HELPER)('joining back is done only once a grant the host held here already takes its level', async () => {
     const host = await computer(fabric, 'back-host'),
       caller = await computer(fabric, 'back-caller')
-    // An earlier join's grant, its row lost: the helper answers it as it is, `owner`.
+    // An earlier join's grant, its row lost since the start: the helper answers it as it is, `owner`. Made once the
+    // start's recovery has read the grants, or it owes the grant a row itself (`connected` at `owner`), before the join.
+    await recovered(caller)
     fabric.network.heldAlready(caller.endpoint, host.endpoint)
     const roleThere = () => fabric.network.grantsAt(caller.endpoint).find((one) => one.caller === host.endpoint)?.role
     fabric.network.setRoleFailing.set(caller.endpoint, 1)

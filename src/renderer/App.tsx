@@ -29,6 +29,7 @@ import { CommandPalette } from './components/CommandPalette'
 import { NewProjectDialog } from './components/NewProjectDialog'
 import { SelectionReplyButton } from './components/SelectionReplyButton'
 import { ToastHost } from './components/ui/Toast'
+import { RemoteUpdateToast } from './components/updates/RemoteUpdateToast'
 import { PairLinkHost } from './components/netEngine/PairLinkHost'
 import { BugReportDialogHost } from './components/bugReports/BugReportDialog'
 import { useBugReportStore } from './stores/bugReportStore'
@@ -286,11 +287,12 @@ export default function App() {
       if (isCurrentProfile()) apply(value)
     }
     let liveSettingsReceived = false
-    const applyAnimationSettings = (settings: Awaited<ReturnType<typeof window.mousse.settings.get>>) => {
+    const applyExperimentalSettings = (settings: Awaited<ReturnType<typeof window.mousse.settings.get>>) => {
       useAppStore.setState({
         sidebarAnimations: settings?.experimental?.sidebarAnimations !== false,
         newChatAnimations: settings?.experimental?.newChatAnimations !== false,
-        shimmerAnimations: settings?.experimental?.shimmerAnimations !== false
+        shimmerAnimations: settings?.experimental?.shimmerAnimations !== false,
+        hidePermissionsWhileRunning: settings?.experimental?.hidePermissionsWhileRunning !== false
       })
     }
     const finishHydration = (): void => {
@@ -363,7 +365,7 @@ export default function App() {
 
     // The bound profile's shortcut overrides, bot-thread notifications and new-chat worktree default; later changes arrive through settings.onChanged below.
     window.mousse.settings.get().then(applyIfCurrent((settings) => {
-      if (!liveSettingsReceived) applyAnimationSettings(settings)
+      if (!liveSettingsReceived) applyExperimentalSettings(settings)
       setShortcuts(settings.shortcuts ?? {})
       useAppStore.getState().setNotifyBotThreads(settings.notifications?.botThreads === true)
       useAppStore.getState().setRunDefaults(normalizeRunSettings(settings.runs))
@@ -439,6 +441,14 @@ export default function App() {
         hydrationReceived = true
         finishHydration()
       }),
+      // The thread the window opened on is on a computer that cannot be reached: the window opens, and the thread says
+      // it could not be read, with Retry.
+      window.mousse.threads.onViewFailed(({ threadId, reason }) => {
+        if (!isCurrentProfile() || !isSelectedThread(threadId)) return
+        useAppStore.getState().failLoadedTranscript(threadId, reason)
+        hydrationReceived = true
+        finishHydration()
+      }),
       // Live agent/task registry updates for the selected thread (not the select path).
       window.mousse.agents.onUpdated(applyIfCurrent(setAgents)),
       window.mousse.tasks.onUpdated(applyIfCurrent(setTasks)),
@@ -456,7 +466,7 @@ export default function App() {
       // Keep the default provider current; subagent rows of threads on the default draw its logo.
       window.mousse.settings.onChanged(applyIfCurrent((settings) => {
         liveSettingsReceived = true
-        applyAnimationSettings(settings)
+        applyExperimentalSettings(settings)
         const info = useAppStore.getState().appInfo
         const llmProvider = settings?.provider?.llmProvider ?? ''
         if (info && info.llmProvider !== llmProvider) setAppInfo({ ...info, llmProvider })
@@ -778,6 +788,7 @@ export default function App() {
       {/* A `mousse://pair` link that opened Mousse: the profile that joins, then Enter link. */}
       {profileReady && <PairLinkHost />}
       <ToastHost />
+      <RemoteUpdateToast />
       <BugReportDialogHost />
 
     </div>

@@ -38,6 +38,7 @@ import type {
   ThreadSentFrom,
   ThreadStartedFrom
 } from '../../shared/types'
+import type { ThreadArchiveKept } from '../../shared/archiveBlockers'
 import { isDefaultThreadName } from '../../shared/threadTitle'
 import { visibleThreads } from '../../shared/threadLineage'
 import { normalizeQueuedMessages } from '../queue/ThreadMessageQueue'
@@ -98,7 +99,7 @@ interface ThreadMeta {
   /** The thread whose agent launched this one with `thread_create`; not a subagent relation. */
   createdByThreadId?: string
   /** See `Thread.startedByBot`. */
-  startedByBot?: { botId: string; name: string }
+  startedByBot?: { botId: string; name: string; node?: string }
   /** See `Thread.hidden`. */
   hidden?: true
   startedFrom?: ThreadStartedFrom
@@ -591,6 +592,14 @@ export class ThreadDataStore extends EventEmitter {
     return { messages: gauge.latest === undefined ? [] : [JSON.parse(gauge.latest) as ChatMessage], llmContext, estimates: gauge.estimates }
   }
 
+  /**
+   * How many times this process saved the thread's database. Read from memory: a caller that read a page off the event
+   * loop compares two counts to learn whether this process changed the thread since, without loading it.
+   */
+  threadDbSaveCount(id: string): number {
+    return this.threadDb().saveCount(this.getThreadDir(id))
+  }
+
   /** The thread database's change sequence and epoch, or undefined for a JSON thread. */
   threadDbPosition(id: string): { seq: number; epoch: number } | undefined {
     const dir = this.getThreadDir(id)
@@ -633,6 +642,14 @@ export class ThreadDataStore extends EventEmitter {
     if (!store) return
     try { store.client.callSync('closeAll') } catch { /* the workers may be gone */ }
     store.forgetAll()
+  }
+
+  /**
+   * Closes the search index after `closeThreadStorage`, once the index has the final notices that call sent. Nothing
+   * in the profile's folder stays open after this.
+   */
+  async closeSearchIndex(): Promise<void> {
+    await this.threadDbStore?.client.closeIndex()
   }
 
   private readonly importState = new Map<string, { running?: Promise<ThreadImportOutcome>; failures: number; retryAt: number }>()
@@ -1484,14 +1501,15 @@ export class ThreadDataStore extends EventEmitter {
    * used it: its directory, standalone index entry and lifecycle registration. Refuses a thread
    * that already has messages (that is a real thread; trash it through the lifecycle coordinator).
    * An owned subagent is discarded only while its registration still names the owner its lineage
-   * says started it; anything else is refused before a file is touched.
+   * says started it, or the owner its maker names (`ownedBy`: an execution thread, which has no
+   * lineage until its first run); anything else is refused before a file is touched.
    */
-  discardUnusedThread(id: string): void {
+  discardUnusedThread(id: string, opts?: { ownedBy?: string }): void {
     const meta = this.getThread(id)
     if (!meta) return
     const threadDir = this.resolveThreadDir(meta)
     const owner = this.lifecycleStore.get(id)?.parentTaskId
-    if (owner && owner !== meta.lineage?.parentThreadId)
+    if (owner && owner !== meta.lineage?.parentThreadId && owner !== opts?.ownedBy)
       throw new Error(`Thread ${id} is owned by ${owner}; only an unused new subagent can be discarded`)
     if (this.messageCountAt(threadDir))
       throw new Error(`Thread ${id} has messages; only an unused new thread can be discarded`)
@@ -1929,6 +1947,26 @@ export class ThreadDataStore extends EventEmitter {
   }
 
   /**
+   * Keeps or clears why the thread its agent asked to archive stayed open (`Thread.archiveKept`). Not activity:
+   * `updatedAt` stays. Writes and announces the list only when it changed; a missing thread is left alone.
+   */
+  setThreadArchiveKept(id: string, kept: ThreadArchiveKept | undefined): boolean {
+    const thread = this.getThread(id)
+    if (!thread || (!thread.archiveKept && !kept) || JSON.stringify(thread.archiveKept) === JSON.stringify(kept)) return false
+    const updated = this.writeThreadMeta(thread, (base) => {
+      const next: Thread = { ...base }
+      if (kept) next.archiveKept = kept
+      else delete next.archiveKept
+      return next
+    })
+    if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
+    this.patchListCache(updated)
+    this.emit('updated', updated)
+    this.emit('list-changed', { id })
+    return true
+  }
+
+  /**
    * Keeps how the thread's latest run ended (`Thread.lastRun`); undefined clears it. Not activity: `updatedAt` stays.
    * Writes and announces the list only when it changed; a missing thread is left alone.
    */
@@ -2014,7 +2052,10 @@ export class ThreadDataStore extends EventEmitter {
     return updated
   }
 
-  /** Archives (`archived`) or unarchives a thread; an archived thread is unpinned. */
+  /**
+   * Archives (`archived`) or unarchives a thread; an archived thread is unpinned, and an archive its agent asked for that
+   * was kept no longer stands (`Thread.archiveKept`).
+   */
   setThreadArchived(id: string, archived: boolean): Thread {
     const thread = this.getThread(id)
     if (!thread) {
@@ -2027,6 +2068,7 @@ export class ThreadDataStore extends EventEmitter {
       if (archived) {
         next.archivedAt = now
         delete next.pinnedAt
+        delete next.archiveKept
       } else {
         delete next.archivedAt
       }
@@ -2077,6 +2119,21 @@ export class ThreadDataStore extends EventEmitter {
       else delete next.hidden
       return next
     })
+    if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
+    this.patchListCache(updated)
+    this.emit('list-changed', { id })
+    return updated
+  }
+
+  /**
+   * Records the bot of another computer that started the thread there (`Thread.startedByBot` with `node`), named by its
+   * first message. `updatedAt` is kept, as for `setThreadHidden`. A thread that already names a bot keeps it.
+   */
+  setRemoteStartedByBot(id: string, bot: { botId: string; name: string; node: string }): Thread {
+    const thread = this.getThread(id)
+    if (!thread) throw new Error(`Thread not found: ${id}`)
+    if (thread.startedByBot) return thread
+    const updated = this.writeThreadMeta(thread, (base) => ({ ...base, startedByBot: { botId: bot.botId, name: bot.name, node: bot.node } }))
     if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
     this.patchListCache(updated)
     this.emit('list-changed', { id })

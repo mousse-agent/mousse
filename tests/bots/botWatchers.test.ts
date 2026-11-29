@@ -14,6 +14,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
 import { BotWatchers, watcherMatchProblem } from '../../src/mms/bots/watchers'
+import { registerPersonalBotMethods } from '../../src/mms/bots/registerMethods'
+import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
+import type { HandlerContext } from '../../src/mms/protocol/handlers'
+import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
+import type { RpcContext } from '../../src/mms/net/contracts'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
@@ -84,6 +89,24 @@ async function watch(mode: string, extra: { match?: string; minutes?: number } =
   return { ...started, pidFile, turn }
 }
 
+/** Stop on a command's line, or `/stop`, from this computer's window: `bots.work.stop` with the watcher's id. */
+async function windowStop(bot: string, workId: string): Promise<unknown> {
+  const domains = new DomainHandlerRegistry()
+  registerPersonalBotMethods(domains, () => f.bots.service)
+  const gui = { connection: { id: 'c', binding: { profileId: 'p1', epoch: 1 }, capabilities: new Set<string>(), clientType: 'gui' } } as unknown as HandlerContext
+  return domains.dispatch(gui, 'bots.work.stop', { botId: bot, workId })
+}
+
+/** The same from another of the owner's devices: the remote row, as the dispatcher runs a new call. */
+async function remoteStop(bot: string, workId: string): Promise<unknown> {
+  const method = remoteBotMethods({ bots: () => f.bots.service }).find((entry) => entry.method === 'bots.work.stop')!
+  const device = { caller: { node: 'n', user: 'u' } } as unknown as RpcContext
+  const params = method.validate!({ botId: bot, workId })
+  method.authorize?.(params, device)
+  await method.authorizeNew?.(params, device)
+  return method.handle(params, device)
+}
+
 /** The wake a watcher fired, delivered: its chat turn's input. */
 async function woken(watcherId: string): Promise<string> {
   await until(() => f.store.reminder(watcherId)?.fired !== null)
@@ -94,6 +117,19 @@ async function woken(watcherId: string): Promise<string> {
 
 describe('a watcher ends and wakes the bot once', () => {
   beforeEach(allowCommands)
+
+  it('one started in a turn held to another device keeps that device: the wake it ends with is held to it too', async () => {
+    const pidFile = join(dir, `phone-${Math.random().toString(16).slice(2)}.pid`)
+    await f.bots.service.chatSend({ botId, text: 'From my phone: watch the build', clientRequestId: 'phone-watch', from: { limit: 'ask', node: 'n_phone' } })
+    const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+    const turn = await start(f, activation.id)
+    const { watcherId } = f.bots.tools.watchers!.start(botId, activation.id, { command: command('exit', pidFile), brief: 'Tell them how the build went.', title: 'Nightly build' })
+    await finish(f, turn.payload, 'completed', { text: "I'll tell you when the build is done." })
+    expect(f.store.reminder(watcherId)!.device).toEqual({ limit: 'ask', node: 'n_phone' })
+    await until(() => f.store.reminder(watcherId)?.fired !== null)
+    await f.bots.deliverDueReminders()
+    expect(f.bots.ownerTurn(wakeTurn(watcherId)!.id)).toEqual({ limit: 'ask' })
+  })
 
   it('when its command exits: with the exit code and the end of its output, framed as data; its card shows on the reply', async () => {
     const { watcherId, turn } = await watch('exit')
@@ -165,6 +201,8 @@ describe('a watcher stopped wakes nothing and leaves no process', () => {
   it.each([
     ['by the bot (watch_stop)', () => (id: string) => f.bots.tools.watchers!.stop(botId, id)],
     ['by the owner (Stop in the chat)', () => (id: string) => void f.bots.stopWork(botId, id)],
+    ['by the owner from this computer’s window (bots.work.stop)', () => (id: string) => void windowStop(botId, id)],
+    ['by the owner from another device (`/stop` on a bot of another computer)', () => (id: string) => void remoteStop(botId, id)],
     ['by pausing the bot', () => () => f.bots.pauseBot(botId)]
   ])('%s', async (_name, how) => {
     const { watcherId, pidFile } = await watch('sleep')
@@ -176,6 +214,18 @@ describe('a watcher stopped wakes nothing and leaves no process', () => {
     expect(f.store.reminder(watcherId)).toMatchObject({ status: 'cancelled' })
     expect(wakeTurn(watcherId)).toBeUndefined()
     expect(f.bots.service.list().bots.find((bot) => bot.id === botId)?.watchers).toBeUndefined()
+  })
+
+  it('a Stop that names another bot stops nothing, from this computer’s window or another device', async () => {
+    const { watcherId, pidFile } = await watch('sleep')
+    const pid = await pidOf(pidFile)
+    const other = (await createBot(f, { name: 'Other', reply: 'Hi.' })).botId
+    expect(await remoteStop(other, watcherId)).toEqual({ stopped: false })
+    await expect(windowStop(other, watcherId)).rejects.toMatchObject({ code: 'work_not_found' })
+    expect(alive(pid)).toBe(true)
+    expect(f.store.reminder(watcherId)?.status).not.toBe('cancelled')
+    await f.bots.stopWork(botId, watcherId)
+    await until(() => !alive(pid))
   })
 })
 

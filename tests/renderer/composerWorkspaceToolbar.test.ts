@@ -41,16 +41,16 @@ function deviceProps(devices: Device[]): ComposerDeviceProps {
   }
 }
 
-function renderSettings(workspace: ComposerWorkspace, device?: ComposerDeviceProps, extra: { onPrivateChange?: (localOnly: boolean) => void } = {}) {
+function renderSettings(workspace: ComposerWorkspace, device?: ComposerDeviceProps, extra: { onPrivateChange?: (localOnly: boolean) => void; onExpiryChange?: (ms: number | null, stopsRun: boolean) => void } = {}) {
   const onChange = vi.fn()
   act(() => root.render(createElement(ComposerThreadSettings, { workspace, disabled: false, device, onChange, ...extra })))
   return { onChange }
 }
 
-function renderPicker(workspace: ComposerWorkspace) {
+function renderPicker(workspace: ComposerWorkspace, projects: Project[] = [project]) {
   const onChange = vi.fn()
   act(() => root.render(createElement(ComposerProjectPicker, {
-    projects: [project],
+    projects,
     workspace,
     disabled: false,
     onChange,
@@ -80,6 +80,93 @@ describe('new thread project picker', () => {
     act(() => host.querySelector<HTMLButtonElement>('[aria-label="Project"]')!.click())
     const add = document.querySelector('[role="menu"][aria-label="Select project"] [data-project-id="__open_project__"]')
     expect(add!.textContent).toBe('Add project')
+  })
+
+  it('names the folder beside each project whose name another one has, and only those', () => {
+    const at = (id: string, name: string, path: string): Project => ({ ...project, id, name, path })
+    renderPicker({ projectId: 'home', worktreeEnabled: false }, [
+      project,
+      at('home', 'mousse', '/Users/ana/code/mousse'),
+      at('drive', 'Mousse', '/Volumes/work/mousse'),
+      at('deep', 'mousse', '/Volumes/work/clients/2026/archive/nested/projects/mousse')
+    ])
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label="Project"]')!.click())
+    const row = (id: string) => document.querySelector<HTMLButtonElement>(`[role="menu"][aria-label="Select project"] [data-project-id="${id}"]`)!
+    expect(row('p1').textContent).toBe('acme-web')
+    expect(row('home').textContent).toBe('mousse~/code/mousse')
+    expect(row('drive').textContent).toBe('Mousse/Volumes/work/mousse')
+    // A long folder keeps its start and its last folders; the tooltip keeps all of it.
+    expect(row('deep').textContent).toBe('mousse/Volumes/…/nested/projects/mousse')
+    expect(row('deep').title).toBe('/Volumes/work/clients/2026/archive/nested/projects/mousse')
+  })
+})
+
+describe('Add project on another computer', () => {
+  it('browses that computer’s folders and adds the one picked there', async () => {
+    const browse = vi.fn(async (_method: string, params: { node?: string; path?: string }) => {
+      if (!params.path) return { path: null, parent: null, folders: [{ name: 'Home', path: '/home/me' }] }
+      if (params.path === '/home/me') return { path: '/home/me', parent: '/home', folders: [{ name: 'code', path: '/home/me/code' }] }
+      return { path: params.path, parent: '/home/me', folders: [] }
+    })
+    ;(window as unknown as { mousse: unknown }).mousse = { platformRequest: { request: browse } }
+    const onOpenRemoteProject = vi.fn(async (_path: string): Promise<string | undefined> => undefined)
+    const device = { ...deviceProps([computer('n-self', 'Studio Mac', true), computer('n-mini', 'Mac mini')]), onOpenRemoteProject }
+    act(() => root.render(createElement(ComposerProjectPicker, {
+      projects: [],
+      workspace: { node: 'n-mini' as NodeId, worktreeEnabled: false },
+      disabled: false,
+      device,
+      onChange: vi.fn(),
+      onOpenProject: async () => {},
+      onError: () => {}
+    })))
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label="Project"]')!.click())
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-project-id="__open_project__"]')!.click())
+    const folders = () => document.querySelector<HTMLElement>('[aria-label="Folders on Mac mini"]')!
+    const folder = (name: string) => [...folders().querySelectorAll('button')].find((button) => button.textContent === name)!
+    expect(browse).toHaveBeenCalledWith('folders.browse', { node: 'n-mini' })
+    await act(async () => folder('Home').click())
+    await act(async () => folder('code').click())
+    expect(browse).toHaveBeenLastCalledWith('folders.browse', { node: 'n-mini', path: '/home/me/code' })
+    // The folder browsed to is the one added: nothing was typed.
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Folder path on Mac mini"]')!.value).toBe('/home/me/code')
+    const add = [...document.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Add')!
+    await act(async () => add.click())
+    expect(onOpenRemoteProject).toHaveBeenCalledWith('/home/me/code')
+  })
+
+  it('holds Add while a folder loads, and a folder that fails keeps the one shown before', async () => {
+    let release: (value: unknown) => void = () => {}
+    const browse = vi.fn(async (_method: string, params: { node?: string; path?: string }) => {
+      if (!params.path) return { path: '/home/me', parent: '/home', folders: [{ name: 'code', path: '/home/me/code' }, { name: 'locked', path: '/home/me/locked' }] }
+      if (params.path === '/home/me/locked') throw Object.assign(new Error('That folder cannot be read.'), { code: 'forbidden' })
+      return new Promise((resolve) => { release = resolve })
+    })
+    ;(window as unknown as { mousse: unknown }).mousse = { platformRequest: { request: browse } }
+    const onOpenRemoteProject = vi.fn(async (_path: string): Promise<string | undefined> => undefined)
+    const device = { ...deviceProps([computer('n-self', 'Studio Mac', true), computer('n-mini', 'Mac mini')]), onOpenRemoteProject }
+    act(() => root.render(createElement(ComposerProjectPicker, {
+      projects: [],
+      workspace: { node: 'n-mini' as NodeId, worktreeEnabled: false },
+      disabled: false,
+      device,
+      onChange: vi.fn(),
+      onOpenProject: async () => {},
+      onError: () => {}
+    })))
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label="Project"]')!.click())
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-project-id="__open_project__"]')!.click())
+    const folder = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('[aria-label="Folders on Mac mini"] button')].find((button) => button.textContent === name)!
+    const add = () => [...document.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'Add')!
+    await act(async () => folder('locked').click())
+    expect(document.body.textContent).toContain('That folder cannot be read.')
+    expect(folder('code')).toBeDefined()
+    await act(async () => folder('code').click())
+    // Still on /home/me until /home/me/code arrives: Add would add the folder shown before.
+    expect(add().disabled).toBe(true)
+    await act(async () => release({ path: '/home/me/code', parent: '/home/me', folders: [] }))
+    expect(add().disabled).toBe(false)
+    expect(document.querySelector<HTMLInputElement>('input[aria-label="Folder path on Mac mini"]')!.value).toBe('/home/me/code')
   })
 })
 
@@ -213,6 +300,18 @@ describe('new thread settings row', () => {
     expect(host.querySelector('button[aria-label="Make private"]')!.getAttribute('aria-pressed')).toBe('true')
   })
 
+  it('offers Archive after for a chat on another computer, as for one on this computer', () => {
+    const devices = deviceProps([computer('n-self', 'Studio Mac', true), computer('n-mini', 'Mac mini')])
+    for (const node of [undefined, 'n-mini' as NodeId]) {
+      const onExpiryChange = vi.fn()
+      renderSettings({ worktreeEnabled: false, ...(node ? { node } : {}) }, devices, { onExpiryChange })
+      act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Archive this thread after a while"]')!.click())
+      const hour = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitemradio"]')].find((item) => item.textContent === 'After 1 hour')!
+      act(() => hour.click())
+      expect(onExpiryChange).toHaveBeenCalledWith(60 * 60 * 1000, false)
+    }
+  })
+
   it('reads "This computer", not a menu, when there is no other one to pick', () => {
     for (const device of [undefined, deviceProps([computer('n-self', 'Studio Mac', true)])]) {
       renderSettings({ projectId: 'p1', worktreeEnabled: false }, device)
@@ -230,5 +329,23 @@ describe('new thread settings row', () => {
     expect(computerButton()!.textContent).toBe('Studio Mac')
     expect(computerButton()!.getAttribute('aria-haspopup')).toBe('menu')
     expect(host.querySelector('[aria-label="Runs on this computer"]')).toBeNull()
+  })
+
+  it('with a project, lists only the computers that have it, then Add to machine', () => {
+    const onAddToMachine = vi.fn()
+    const devices = [computer('n-self', 'Studio Mac', true), computer('n-linux', 'Build Linux'), computer('n-mini', 'Mac mini')]
+    renderSettings({ projectId: 'p1', worktreeEnabled: false }, { ...deviceProps(devices), projectComputers: new Set(['n-linux']), onAddToMachine })
+    act(() => computerButton()!.click())
+    const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Run on"] button')]
+    expect(items.map((item) => item.textContent)).toEqual(['Studio Mac', 'Build Linux', 'Add to machine'])
+    act(() => items[2]!.click())
+    expect(onAddToMachine).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers Add to machine even when no other computer has the project yet', () => {
+    const devices = [computer('n-self', 'Studio Mac', true), computer('n-mini', 'Mac mini')]
+    renderSettings({ projectId: 'p1', worktreeEnabled: false }, { ...deviceProps(devices), projectComputers: new Set(), onAddToMachine: () => {} })
+    act(() => computerButton()!.click())
+    expect([...document.querySelectorAll('[role="menu"][aria-label="Run on"] button')].map((item) => item.textContent)).toEqual(['Studio Mac', 'Add to machine'])
   })
 })

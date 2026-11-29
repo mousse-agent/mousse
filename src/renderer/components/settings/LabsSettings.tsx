@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { PROFILER_TOOL_LABELS, PROFILER_TOOL_NAMES, type ProfilerSettings } from '../../../shared/diagnostics/profiler'
 import type { MousseSettings, MousseSettingsUpdate } from '../../../shared/settings'
-import { Cloud, Cpu, Gauge } from '../../lib/icons'
+import { Cloud, Cpu, Gauge, MessageSquare } from '../../lib/icons'
 import { showToast } from '../ui/Toast'
 import { MemoryRows } from './MemoryRows'
 import { SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from './SettingsRow'
@@ -103,6 +103,22 @@ export function LabsSettings({ settings, onUpdate }: { settings: MousseSettings;
           }
         />
       </SettingsGroup>
+      <SettingsGroup title="Composer" icon={MessageSquare}>
+        <SettingsRow
+          title="Hide permissions while running"
+          anchor="labs-hide-permissions-while-running"
+          htmlFor="labs-hide-permissions-while-running"
+          description="Hide the composer's permissions button while a thread runs; show it again once it stops."
+          control={
+            <Switch
+              id="labs-hide-permissions-while-running"
+              label="Hide permissions while running"
+              checked={settings.experimental.hidePermissionsWhileRunning}
+              onChange={(hidePermissionsWhileRunning) => void onUpdate({ experimental: { hidePermissionsWhileRunning } })}
+            />
+          }
+        />
+      </SettingsGroup>
       <SettingsGroup title="Profiler" icon={Cpu}>
         <SettingsRow
           title="Profiler"
@@ -141,7 +157,7 @@ function ProfilerAdvancedRows({ profiler, set, notices, setNotices }: {
         title="Memory notices"
         anchor="labs-memory-notices"
         htmlFor="labs-memory-notices"
-        description={<span title="At most once a day, with Report. The numbers are logged either way.">When memory goes out of bounds.</span>}
+        description={<span title="At most once a day, with Report. The numbers are logged either way.">When memory goes above target.</span>}
         control={<Switch id="labs-memory-notices" label="Memory notices" checked={notices} onChange={(on) => void setNotices(on)} />}
       />
       <HeapSnapshotRow />

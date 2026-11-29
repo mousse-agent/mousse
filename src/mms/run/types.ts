@@ -1,6 +1,7 @@
 import type { ExecutionBinding } from '../../shared/harness/types'
 import type { AgentAccessLevel } from '../../shared/settings'
 import type { PermissionMode } from '../../shared/permissionMode'
+import type { BotLook } from '../../shared/bots/personal/look'
 export type RunStatus =
   | 'queued'
   | 'starting'
@@ -69,7 +70,7 @@ export interface RunOutcome {
   usageLimitKind?: string
   /**
    * `bot_wall`: a personal bot's dispatch ended at a wall (PR 6 §5); the run engine never retries it.
-   * `agent`: another thread's agent stopped the run (`thread_interrupt`); it settles as a user's Stop does (`stoppedByPerson`).
+   * `agent`: another thread's agent stopped the run (`thread_stop`); it settles as a user's Stop does (`stoppedByPerson`).
    */
   interruptedBy?: 'user' | 'agent' | 'daemon_restart' | 'provider' | 'bot_wall'
   uncertainReason?: string
@@ -82,6 +83,12 @@ export interface RunOutcome {
    */
   sentByAgent?: true
   agentHops?: number
+  /**
+   * The chain of agent messages this run belongs to (`AgentChains`): the chain of the agent message that started it, or
+   * of the run it carries on (a wake, a settle notice, a provider's continuation, a resume, a subagent's task). Absent on
+   * a run a person or a schedule started: it starts a chain of its own (`chainIdOf`).
+   */
+  agentChain?: string
   /** SPEC §16.4: the interrupted run this send continues ("Continue" after a restart). */
   continuationOf?: string
   /** Set while the run is `paused`, and kept after the pause ended. */
@@ -386,8 +393,6 @@ export interface DelegationRecord {
   result: DelegationResult | null
   createdAt: string
   completedAt: string | null
-  /** The most the child may do (SPEC §15.1); null when the delegation set none. */
-  modeCeiling: ModeCeiling | null
   /**
    * The agent access level the delegation passes to its child (SPEC §15.1): the caller's effective
    * level when it started the task. Null on rows from before version 11, which read as `lineage`.
@@ -397,15 +402,24 @@ export interface DelegationRecord {
   workspace: DelegationWorkspace | null
   /** The requested role (`research`, `review`, `implement`, …); null when none was given. */
   role: string | null
+  /** Set only on a personal bot's work subagent (`BotDelegation`): the bot's tree it belongs to. */
+  bot?: BotDelegation
+}
+
+/**
+ * A bot subagent's place in its bot's work (Run DB v29): the bot, the work activation at the root of the tree (its counts
+ * and spend in bots.db are the subagent's too), and the narrowing the subagent inherits from the turn that started it.
+ */
+export interface BotDelegation {
+  botId: string
+  rootActivationId: string
+  /** The limit of the device the owner wrote from (`BotOwnerTurn.limit`), or null: none. */
+  access: PermissionMode | null
+  /** The subagent only reads the owner's threads (`threadsReadOnly` of the turn that started it). */
+  readOnly: boolean
 }
 
 export type DelegationWorkspace = 'isolated' | 'shared'
-
-/**
- * What a run's Mousse MCP credential may do (SPEC §15.1): `plan` is read-only planning (no
- * writes, no integration, children stay `plan`); `default` is the thread's ordinary authority.
- */
-export type ModeCeiling = 'plan' | 'default'
 
 /**
  * The agent behind a change to another thread (SPEC §15.1): the thread and run that called the tool
@@ -418,6 +432,8 @@ export interface AgentActor {
   toolCallId: string
   /** How many agent messages in a row led to this one (the sender's own count plus one); set by the thread owner. */
   hops?: number
+  /** The chain of agent messages it belongs to (`AgentChains`); set by the thread owner for a sender on this computer. */
+  chain?: string
   /**
    * Set when the agent is on another of the user's computers (a routed call marked as an agent's): `threadId` and `runId`
    * are then its ids on that computer, and nothing about the sender is looked up here. `node` is the calling computer
@@ -425,7 +441,14 @@ export interface AgentActor {
    * cleaned title, and `mode` the most the sender may do here: the narrowest of the mode it carried and the limit this
    * computer set for that device. `hops` is already the owner's own count (the larger of the carried count and its own).
    */
-  remote?: { node: string; computer: string; title: string; mode: PermissionMode }
+  remote?: {
+    node: string
+    computer: string
+    title: string
+    mode: PermissionMode
+    /** The calling computer's personal bot that sent it (`ROUTED_AGENT_BOT_KEY`), cleaned: shown on its message, never trusted. */
+    bot?: { id: string; name: string; look: BotLook }
+  }
 }
 
 /** `pr_update` is no longer written (see `isRetiredInboxRow`). */
@@ -508,10 +531,13 @@ export interface AgentNotePayload {
   senderThreadId: string
   senderRunId: string
   senderTitle: string | null
-  /** What the sender may do, for the label: a read-only subagent, a Plan ceiling, or an agent that may change files. */
-  senderAccess: 'read_only' | 'plan' | 'agent'
-  /** Who the sender is to the receiver; `bot` is the owner's personal bot that started the receiving thread. */
-  from: 'parent' | 'ancestor' | 'subagent' | 'sibling' | 'bot'
+  /** What the sender may do, for the label: a read-only subagent, or an agent that may change files. */
+  senderAccess: 'read_only' | 'agent'
+  /**
+   * Who the sender is to the receiver; `bot` is the owner's personal bot that started the receiving thread. `relay`:
+   * Mousse's own quiet note to the sender, such as what became of a message held at its chain's budget.
+   */
+  from: 'parent' | 'ancestor' | 'subagent' | 'sibling' | 'bot' | 'relay'
   text: string
   /** `needed` starts a notice turn on an idle thread; `none` waits for the thread's next turn. */
   attention: 'needed' | 'none'
@@ -614,7 +640,17 @@ export interface BotTurnPayload {
   runId: string
   threadId: string
   activationId: string
+  /** The bot dispatch the run carries; 0 for a work subagent's turn, which is a delegation (`delegationId`) instead. */
   dispatchN: number
+  /**
+   * A work subagent's turn (Run DB v29): the delegation it runs for, under `activationId` (the work at the root). A build
+   * without it reads dispatch 0, which no activation has, and refuses the turn.
+   */
+  delegationId?: string
+  /** What the work started the subagent with (its title and model), for the bot engine; opaque to the run engine. */
+  subagent?: unknown
+  /** A work subagent's brief: what its turn is asked. */
+  prompt?: string
 }
 
 export function isBotTurnPayload(payload: unknown): payload is BotTurnPayload {

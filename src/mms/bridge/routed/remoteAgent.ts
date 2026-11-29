@@ -1,14 +1,16 @@
 import { createHash } from 'node:crypto'
 import { NetError, type NodeId } from '../../../shared/net'
-import { isPermissionMode, isStricter, narrowPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
+import { isPermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 import {
   ROUTED_AGENT_BODY_MAX,
+  ROUTED_AGENT_BOT_KEY,
   ROUTED_AGENT_KEY,
   ROUTED_AGENT_METHODS,
   ROUTED_AGENT_TITLE_MAX,
   ROUTED_DEADLINE_KEY,
   type RoutedAgentMark
 } from '../../../shared/bridge/routed'
+import { normalizeBotLook, type KnownBotLook } from '../../../shared/bots/personal/look'
 import type { Thread } from '../../../shared/types'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { AGENT_MESSAGE_MAX_HOPS } from '../../orchestrator/OrchestratorService'
@@ -64,16 +66,44 @@ export function parseRoutedAgentMark(value: unknown): RoutedAgentMark & { mode: 
   return { thread: id('thread'), run: id('run'), title: value.title, hops: value.hops as number, mode: isPermissionMode(value.mode) ? value.mode : 'ask' }
 }
 
+const LOOK_KEYS = ['colour', 'accessory', 'kind', 'eyes', 'eyeColour'] as const
+
+/**
+ * The personal bot behind an agent's message (`ROUTED_AGENT_BOT_KEY`), as the owner shows it: an id of short text, a
+ * name cleaned and cut like a sender's title, and a look of known values only (`normalizeBotLook`). Display only: it
+ * changes how the message is labelled, never what the call may do.
+ */
+export function parseRoutedAgentBot(value: unknown): { id: string; name: string; look: KnownBotLook } {
+  const bad = (): NetError => new NetError('bad_request', `${ROUTED_AGENT_BOT_KEY} is not valid.`)
+  if (!isRecord(value)) throw bad()
+  for (const key of Object.keys(value)) if (!['id', 'name', 'look'].includes(key)) throw bad()
+  if (typeof value.id !== 'string' || !value.id || value.id.length > MARK_ID_MAX || value.id.includes('\0')) throw bad()
+  if (typeof value.name !== 'string' || value.name.length > 4 * ROUTED_AGENT_TITLE_MAX) throw bad()
+  const name = cleanRemoteSenderTitle(value.name, ROUTED_AGENT_TITLE_MAX)
+  if (!name) throw bad()
+  const look = value.look
+  if (look !== undefined) {
+    if (!isRecord(look)) throw bad()
+    for (const [key, field] of Object.entries(look))
+      if (!(LOOK_KEYS as readonly string[]).includes(key) || typeof field !== 'string' || field.length > 32) throw bad()
+  }
+  return { id: value.id, name, look: normalizeBotLook(look as Record<string, string> | undefined) }
+}
+
 /** The keys a marked call may carry besides the target and the mark; anything else a person's call takes is refused. */
 const MARKED_KEYS: Readonly<Record<string, readonly string[]>> = {
-  'threads.create': ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId'],
+  'threads.create': ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', 'hidden', 'subagent', 'inheritDefault'],
   'threads.setModel': ['threadId', 'model', 'ifRevision'],
   'threads.setPermissionMode': ['threadId', 'mode', 'ifRevision'],
-  'orchestrator.send': ['threadId', 'content', 'mode', 'clientRequestId', 'requestId', 'refuseWhilePaused', 'forceQueue', ROUTED_DEADLINE_KEY],
+  'orchestrator.send': ['threadId', 'content', 'mode', 'clientRequestId', 'requestId', 'refuseWhilePaused', 'forceQueue', ROUTED_DEADLINE_KEY, ROUTED_AGENT_BOT_KEY],
   'queue.enqueue': ['threadId', 'content', 'mode', 'requestId'],
   'orchestrator.steer': ['threadId', 'text', 'runId', 'clientRequestId'],
-  'orchestrator.abort': ['threadId', 'runId', 'clientRequestId']
+  'orchestrator.abort': ['threadId', 'runId', 'clientRequestId'],
+  'threads.archive': ['threadId', 'archived']
 }
+
+/** Whether `method` takes the mark here: the rows of `ROUTED_AGENT_METHODS`, and `threads.archive` (`ROUTED_AGENT_ARCHIVE_SINCE`). */
+const takesMark = (method: string): boolean => ROUTED_AGENT_METHODS[method] !== undefined || method === 'threads.archive'
 
 export interface RemoteAgentDeps {
   services: MmsProfileServices
@@ -99,7 +129,7 @@ export class RemoteAgentCalls {
 
   /** Runs one marked call. `params` no longer carries the mark. Throws a refusal with its own code. */
   async run(method: string, params: Record<string, unknown>, call: RemoteAgentCall): Promise<unknown> {
-    if (ROUTED_AGENT_METHODS[method] === undefined) throw new NetError('bad_request', `${method} does not take ${ROUTED_AGENT_KEY}.`)
+    if (!takesMark(method)) throw new NetError('bad_request', `${method} does not take ${ROUTED_AGENT_KEY}.`)
     for (const key of Object.keys(params))
       if (!MARKED_KEYS[method]!.includes(key))
         throw new DomainRpcError('invalid_params', `An agent's ${method} from another computer does not take ${key}.`)
@@ -131,15 +161,30 @@ export class RemoteAgentCalls {
       case 'queue.enqueue': {
         const content = String(params.content)
         this.assertBody(content)
+        // An older computer asks for `plan` to keep its task read-only; this version has no such mode, so it refuses
+        // rather than run the task as an agent that may edit.
+        if (params.mode !== undefined && params.mode !== 'agent')
+          throw new DomainRpcError('mode_not_supported', 'This computer no longer runs read-only (plan) tasks for another computer. Send it as an agent task.')
         const deadline = params[ROUTED_DEADLINE_KEY]
         if (deadline !== undefined && (method !== 'orchestrator.send' || !Number.isSafeInteger(deadline) || (deadline as number) < 1))
           throw new DomainRpcError('invalid_params', `${ROUTED_DEADLINE_KEY} must be a whole number of minutes, at least 1.`)
         const key = this.requestKey(call, params, method === 'queue.enqueue' ? 'requestId' : 'clientRequestId')
-        const actor = this.actor(call, mode, this.hops(threadId, call, launchedBySender))
+        // A personal bot's message shows its name and face here; anything else it carries is not taken from it.
+        const bot = params[ROUTED_AGENT_BOT_KEY] !== undefined ? parseRoutedAgentBot(params[ROUTED_AGENT_BOT_KEY]) : undefined
+        // A bot there that started this thread (not as its subagent) makes it that bot's here too, for display: the Bot
+        // threads filter, its Started-by bar and, while hidden, quiet. Hidden only now, when its create asked: an agent's
+        // thread is a handoff and shows (#2004). Before the send, so its first turn is quiet already.
+        if (bot && launchedBySender && !thread.startedFrom?.agent?.subagent && !thread.startedByBot) {
+          services.threads.setRemoteStartedByBot(threadId, { botId: bot.id, name: bot.name, node: call.node })
+          if (thread.startedFrom?.agent?.hidden) services.threads.setThreadHidden(threadId, true)
+        }
+        const actor = this.actor(call, mode, this.hops(threadId, call, launchedBySender), bot)
         if (!this.replay(key)) this.assertLimits(call, threadId, true)
-        const sent = await services.orchestrator.sendForRemoteAgent(threadId, { content, mode: params.mode === 'plan' ? 'plan' : 'agent' }, {
+        const sent = await services.orchestrator.sendForRemoteAgent(threadId, { content }, {
           clientRequestId: key,
           actor,
+          // The agent that started the thread sends its tasks: the guidance before a subagent's task stays out of the chat.
+          ...(launchedBySender ? { fromLauncher: true } : {}),
           ...(method === 'queue.enqueue' || params.forceQueue === true ? { forceQueue: true } : {}),
           ...(params.refuseWhilePaused === true ? { refuseWhilePaused: true } : {}),
           // The running time the run may use here: this computer counts it and stops the run (`RunTimeLimits`).
@@ -170,6 +215,18 @@ export class RemoteAgentCalls {
             return { ok: false, ignored: true, reason: result.reason, runId }
         }
       }
+      case 'threads.archive': {
+        if (params.archived !== undefined && typeof params.archived !== 'boolean') throw new DomainRpcError('invalid_params', 'archived must be true or false.')
+        const archived = params.archived !== false
+        const result = await services.orchestrator.archiveForRemoteAgent(threadId, archived, {
+          actor: this.actor(call, mode, 1),
+          // The app's own Archive, as a person's call from the device runs it, so every window hears of it. Its own check
+          // above decides: it may follow the app's Archive of that subagent's stand-in there, which stops its work.
+          archive: () => call.asPerson(method, { threadId, archived, force: true })
+        })
+        if (result.status === 'rejected') throw new DomainRpcError('thread_running', `Thread ${threadId} is still working, so it was not archived.`, { threadId })
+        return { ok: true, threadId, archived, changed: result.changed }
+      }
       case 'orchestrator.abort': {
         const key = this.requestKey(call, params, 'clientRequestId')
         const actor = this.actor(call, mode, 1)
@@ -183,13 +240,23 @@ export class RemoteAgentCalls {
   /**
    * A thread an agent on the device starts: held at once, with the thread, to the sender's mode narrowed to the device
    * limit, and marked as started by that agent (`startedFrom.agent`), so a launch cut off after this call has already
-   * left a thread no wider than its launcher. `createdByThreadId` stays unset (the sender is not a thread here).
+   * left a thread no wider than its launcher. `createdByThreadId` stays unset (the sender is not a thread here). With
+   * `subagent: true` the thread is recorded as the sender's subagent (`ThreadStartedFrom.agent.subagent`).
    */
   private async create(params: Record<string, unknown>, call: RemoteAgentCall, mode: PermissionMode, reach: AgentReach): Promise<unknown> {
     if (reach === 'none')
       throw new DomainRpcError('agent_reach', 'This computer does not let agents on that computer work here.', { reach })
+    if (params.subagent !== undefined && typeof params.subagent !== 'boolean') throw new DomainRpcError('invalid_params', 'subagent must be true or false.')
+    if (params.inheritDefault !== undefined && typeof params.inheritDefault !== 'boolean') throw new DomainRpcError('invalid_params', 'inheritDefault must be true or false.')
     const title = cleanRemoteSenderTitle(call.mark.title)
-    return call.createThread(params, { agent: { thread: call.mark.thread, title, mode }, permissionMode: mode })
+    const { subagent, inheritDefault, ...create } = params
+    const threadMode = inheritDefault
+      ? narrowPermissionMode(mode, normalizePermissionMode(this.deps.services.settings.get().permissions.defaultMode))
+      : mode
+    return call.createThread(create, {
+      agent: { thread: call.mark.thread, title, mode: threadMode, ...(subagent === true ? { subagent: true as const } : {}) },
+      permissionMode: threadMode
+    })
   }
 
   private assertReach(thread: Thread, node: NodeId, reach: AgentReach): void {
@@ -227,7 +294,7 @@ export class RemoteAgentCalls {
     return hops
   }
 
-  private actor(call: RemoteAgentCall, mode: PermissionMode, hops: number): AgentActor {
+  private actor(call: RemoteAgentCall, mode: PermissionMode, hops: number, bot?: { id: string; name: string; look: KnownBotLook }): AgentActor {
     return {
       kind: 'agent',
       threadId: call.mark.thread,
@@ -238,7 +305,8 @@ export class RemoteAgentCalls {
         node: call.node,
         computer: cleanRemoteSenderTitle(this.deps.deviceName(call.node)) || 'another computer',
         title: cleanRemoteSenderTitle(call.mark.title),
-        mode
+        mode,
+        ...(bot ? { bot } : {})
       }
     }
   }

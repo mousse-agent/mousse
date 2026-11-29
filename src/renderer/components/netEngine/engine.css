@@ -6,17 +6,118 @@
   gap: var(--space-8);
 }
 
-/* The row whose Access is open: a background mark only, never an edge bar. */
-.engine-row-selected {
-  background: var(--ui-hover);
-}
-
 .engine-row-line > span[title] {
   cursor: default;
 }
 
+/* Settings → Devices: the devices on the left, the chosen one's detail on the right, on Providers' pane
+   (providers.css), as wide as Providers. Selection is the list row's background fill, never an edge bar. */
+.settings-content:has(> #connections .engine-devices-pane) {
+  --settings-content-w: var(--settings-content-wide-w);
+}
+
+.engine-devices .prov-toolbar {
+  margin-bottom: var(--space-4);
+}
+
+.engine-toolbar-end {
+  margin-left: auto;
+}
+
+.engine-devices > .devices-group {
+  margin-bottom: var(--space-8);
+}
+
+/* The state and the direction under a name: a dot, words only when it is not simply connected. */
+.engine-device-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+  font-size: var(--settings-fs-small);
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.engine-device-line > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.engine-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--text-secondary);
+}
+
+.engine-dot.is-ok { background: var(--success); }
+.engine-dot.is-warn { background: var(--warning); }
+.engine-dot.is-off { background: transparent; box-shadow: inset 0 0 0 1px var(--text-secondary); }
+
+/* "⇄ Both ways": the icon only adds to the words. */
+.engine-direction {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  white-space: nowrap;
+}
+
+.engine-direction svg {
+  flex-shrink: 0;
+}
+
+.engine-device-icon {
+  display: inline-flex;
+  color: var(--text-secondary);
+}
+
+.engine-device-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-12);
+  padding-bottom: var(--space-8);
+}
+
+.engine-device-title {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.engine-device-name {
+  overflow-wrap: anywhere;
+  font-size: var(--settings-fs-heading);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* The detail's panels sit on its sections' cards as Providers' rows do: lined up with the card's edge, with no line
+   between rows (nor above a panel's first row). */
+.engine-device-detail .settings-group-rows > .settings-item.indent {
+  padding-left: var(--settings-surface-x);
+}
+
+.engine-device-detail .settings-group-rows > :not(.settings-item) .settings-item.indent {
+  padding-left: 0;
+}
+
+.engine-device-detail .settings-group-rows .settings-item {
+  border-top: 0;
+}
+
 .engine-row-line svg {
   vertical-align: -1px;
+}
+
+/* Where to update a computer behind when not from here: one more muted line under its version (rule 12). */
+.device-update-hint {
+  display: block;
 }
 
 
@@ -27,19 +128,16 @@
   min-width: 280px;
 }
 
-/* Use another computer: the paste field, then Scan its code and Connect over SSH. */
-.engine-dialog-home {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-12);
+/* Let a device in and Use another computer: compact, one column. */
+.engine-pair-modal .modal {
+  width: 440px;
 }
 
-.engine-dialog-home .engine-qr .engine-paste {
-  align-self: stretch;
-}
-
-.engine-dialog-home .settings-input {
+/* Every field in the pairing dialogs is a row control: one height, one border, one text size. */
+.engine-dialog .settings-input {
+  box-sizing: border-box;
   max-width: none;
+  width: 100%;
   height: var(--settings-control-h, 28px);
   padding: 0 var(--space-8);
   border: 1px solid var(--ui-line-strong);
@@ -48,14 +146,110 @@
   font-size: var(--settings-fs-small, 12.5px);
 }
 
-.engine-dialog-alt {
+.engine-dialog .engine-code-box {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  font-size: 18px;
+}
+
+/* The ways to share a code, or to reach the other computer, across the top. */
+.engine-dialog > .settings-seg {
   display: flex;
-  flex-wrap: wrap;
+}
+
+.engine-dialog > .settings-seg button {
+  flex: 1;
+}
+
+/* "Connects over" and the way's menu: one row under the code, set off by a hairline. */
+.engine-pair-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  padding-top: var(--space-12);
+  border-top: 1px solid var(--ui-line);
+  font-size: var(--settings-fs-small, 12.5px);
+}
+
+/* The last line: a muted note on the left, the one action on the right. */
+.engine-pair-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-12);
+}
+
+.engine-pair-foot > .engine-hint {
+  flex: 1;
+  min-width: 0;
+}
+
+/* A field's label sits close to it; the footer keeps its distance. */
+.engine-pair-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.engine-pair-form > .engine-pair-foot {
+  margin-top: var(--space-8);
+}
+
+.engine-field-label {
+  color: var(--text-secondary);
+  font-size: var(--settings-fs-small, 12.5px);
+}
+
+/* An uncommon action that should not compete with the dialog's own: muted text, no border. */
+.engine-quiet-btn {
+  height: var(--settings-control-h, 28px);
+  padding: 0 var(--space-8);
+  border: 0;
+  border-radius: var(--ui-control-radius);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--settings-fs-small, 12.5px);
+  cursor: pointer;
+}
+
+/* Last in its row, its text lines up with the controls above rather than its padding. */
+.engine-pair-foot > .engine-quiet-btn:last-child {
+  margin-right: calc(-1 * var(--space-8));
+}
+
+.engine-quiet-btn:hover {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.engine-quiet-btn:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+/* An on/off in a dialog: its words on the left, the switch on the right. */
+.engine-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  min-height: var(--settings-control-h, 28px);
+}
+
+.engine-back {
+  margin-left: calc(-1 * var(--space-8));
+}
+
+/* Back sits by the title, as in the speech models dialog. */
+.engine-pair-modal .modal-header {
   gap: var(--space-8);
 }
 
 /* Buttons in the Devices dialogs share the row control size, as they do in Settings rows. */
-:is(.devices-dialog-actions, .engine-paste, .engine-dialog-alt, .engine-link-ended, .engine-check-blocked) > .settings-btn {
+:is(.devices-dialog-actions, .engine-paste, .engine-pair-foot, .engine-link-ended, .engine-check-blocked) > .settings-btn {
   height: var(--settings-control-h, 28px);
   border-radius: var(--ui-control-radius);
   font-size: var(--settings-fs-small, 12.5px);
@@ -71,12 +265,6 @@
   flex-direction: column;
   align-items: flex-start;
   gap: var(--space-4);
-}
-
-.engine-dialog-more {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-12);
 }
 
 .engine-choice-hint {
@@ -487,12 +675,6 @@
   text-align: center;
 }
 
-.engine-check-box {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-8);
-}
-
 .engine-ssh-effects {
   display: flex;
   flex-direction: column;
@@ -508,4 +690,71 @@
   margin: 0;
   padding-left: var(--space-16, 16px);
   color: var(--text-muted);
+}
+
+/* Pair with IP: the address over the code, read out; the code in its three groups. */
+.engine-direct,
+.engine-direct-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-8);
+}
+
+.engine-direct p,
+.engine-direct-progress p {
+  margin: 0;
+}
+
+.engine-direct-address {
+  font-family: var(--font-mono);
+  font-size: 15px;
+  text-align: center;
+  user-select: all;
+}
+
+.engine-direct-others {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: var(--settings-fs-small, 12.5px);
+}
+
+.engine-direct > .engine-text-btn {
+  align-self: center;
+}
+
+.engine-direct-code {
+  font-size: 24px;
+  white-space: nowrap;
+}
+
+.engine-direct > .engine-code-line {
+  text-align: center;
+}
+
+.engine-direct-code-input {
+  font-family: var(--font-mono);
+  letter-spacing: 0.06em;
+}
+
+.engine-direct-step {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.engine-allow-device {
+  margin: 0;
+}
+
+/* The short device id both computers show, to compare: one look wherever it shows. */
+.engine-device-id {
+  font-family: var(--font-mono);
+}
+
+/* A second field's label keeps its distance from the field above it. */
+.engine-pair-form > .settings-input + .engine-field-label {
+  margin-top: var(--space-8);
 }

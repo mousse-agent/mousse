@@ -5,6 +5,7 @@ import { isAbsolute, win32 } from 'node:path'
 import { NetError, isBlobId, isId, type NodeId, type RpcArtifactRef } from '../../../shared/net'
 import type { NodeCapability } from '../../../shared/net'
 import {
+  ROUTED_AGENT_BOT_KEY,
   ROUTED_AGENT_KEY,
   ROUTED_FORBIDDEN_KEYS,
   ROUTED_JOB_METHODS,
@@ -35,6 +36,7 @@ import {
 } from '../../../shared/bridge/routed'
 import { WORKFLOW_RUN_CAPABILITY } from '../../../shared/workflowRunPlatform'
 import { isProjectShellAgentId } from '../../../shared/types'
+import { choosesProgram, withHiddenLaunchSettings, type ProviderEventRelay } from './providerEvents'
 import {
   AppError,
   errorDiagnostic,
@@ -65,18 +67,22 @@ import type { RoutedStaging } from './staging'
 import { RoutedTerminals, type TerminalClaim } from './terminals'
 import { withHiddenBots } from '../remote/botReach'
 import { withLegacySettledAtIn } from '../../../shared/archivedAt'
-import { parseRoutedAgentMark, RemoteAgentCalls, type RemoteAgentCall } from './remoteAgent'
+import { parseRoutedAgentBot, parseRoutedAgentMark, RemoteAgentCalls, type RemoteAgentCall } from './remoteAgent'
 
 /** Ids are text of this length at most, as in the protocol handlers. */
 const ID_MAX = 256
 
 /** The private streams a computer can open on this one. Implemented by the Bridge profile service. */
 export interface RoutedStreamsPort {
-  /** Opens (or reopens) the stream `caller` reads and nobody else may. */
+  /**
+   * Opens (or reopens) the stream `caller` reads and nobody else may. A thread stream may first read its transcript off
+   * the event loop; `stillAllowed` then runs again before the stream opens, and throws when the caller no longer may.
+   */
   open(
     caller: NodeId,
-    request: { kind: RoutedStreamKind; threadId?: string; ptyId?: string }
-  ): RoutedStreamOpened
+    request: { kind: RoutedStreamKind; threadId?: string; ptyId?: string },
+    stillAllowed?: () => void
+  ): RoutedStreamOpened | Promise<RoutedStreamOpened>
   /** Stops serving the stream `caller` opened, which it no longer reads. Its records stay; it can open it again. */
   close(caller: NodeId, request: { kind: RoutedStreamKind; threadId?: string; ptyId?: string }): void
   /** Where the stream `caller` holds open for `threadId` is now, if it holds one. */
@@ -85,7 +91,11 @@ export interface RoutedStreamsPort {
 
 export interface OwnerRoutesOptions {
   services: MmsProfileServices
-  rpc: RpcDispatcher
+  /**
+   * `authorizedMethod` checks a caller again as a call is checked when it arrives (the delegation current, the grant,
+   * the device not blocked); a stream that opens after a read off the event loop is checked with it once more.
+   */
+  rpc: RpcDispatcher & { authorizedMethod(name: string, caller: RpcContext['caller']): unknown }
   /** What this computer lets each device do here. */
   policy: Pick<SqliteNodePolicy, 'get' | 'list' | 'onChange'>
   audit: Pick<SqliteBridgeAudit, 'record' | 'countRead' | 'has' | 'countAgentCalls'>
@@ -123,6 +133,11 @@ export interface OwnerRoutesOptions {
    * what that computer can now do and where to limit it. Written to the audit too (`thread.first_use`).
    */
   onFirstUse?: (info: { node: NodeId; name: string; threadId?: string }) => void
+  /**
+   * Settings → Providers of this computer from another one: checks a call that names an operation, and learns of
+   * each providers call that went through (`ProviderEventRelay`).
+   */
+  providerEvents?: Pick<ProviderEventRelay, 'admit' | 'called' | 'read'>
   /**
    * The first folder a device registers as a project here (`projects.open`): a desktop notice for the owner, and a
    * row of its own in the audit (`project.first_open`). It stands in for the first-use notice when both are due.
@@ -209,6 +224,11 @@ export function validateRoutedParams(
   // The agent mark's shape is checked with the call's, before the ledger: a malformed mark is a bad request, never a
   // call whose outcome is unknown.
   if (value[ROUTED_AGENT_KEY] !== undefined) parseRoutedAgentMark(value[ROUTED_AGENT_KEY])
+  // The bot behind an agent's message comes only with the mark: a person's call never names one.
+  if (value[ROUTED_AGENT_BOT_KEY] !== undefined) {
+    if (value[ROUTED_AGENT_KEY] === undefined) throw new NetError('bad_request', `${ROUTED_AGENT_BOT_KEY} comes only with ${ROUTED_AGENT_KEY}.`)
+    parseRoutedAgentBot(value[ROUTED_AGENT_BOT_KEY])
+  }
   const threadKey = row.threadIds?.[0] ?? 'threadId'
   switch (row.target) {
     case 'thread':
@@ -483,10 +503,21 @@ export class OwnerRoutes {
       }
       need('threadId', request.kind === 'thread' || request.kind === 'terminal')
       need('ptyId', request.kind === 'terminal')
-      if (request.threadId && !this.sharedThread(request.threadId))
-        throw new DomainRpcError('thread_not_found', 'Thread not found', {
-          threadId: request.threadId
-        })
+      const shared = (): void => {
+        if (request.threadId && !this.sharedThread(request.threadId))
+          throw new DomainRpcError('thread_not_found', 'Thread not found', {
+            threadId: request.threadId
+          })
+      }
+      shared()
+      // Checked again once a thread's transcript has been read, before the stream opens: the call was not given up
+      // (its session closed), the caller may still make it (its delegation may have expired meanwhile, or the
+      // device was blocked), and the thread is still one this computer shares.
+      const stillAllowed = (): void => {
+        if (context.signal.aborted) throw new NetError('cancelled')
+        this.options.rpc.authorizedMethod(routedNetMethod('stream.open'), context.caller)
+        shared()
+      }
       if (request.kind === 'terminal') {
         // The device's terminal switch decides whether it may see terminal output, here and on every record.
         if (!policy.get(node).terminal)
@@ -497,7 +528,7 @@ export class OwnerRoutes {
         )
           throw notFoundFor('pty', request.ptyId!, request.threadId!)
       }
-      const opened = streams!.open(node, request)
+      const opened = await streams!.open(node, request, stillAllowed)
       audit.countRead(node, 0)
       return { ok: true, result: opened }
     } catch (error) {
@@ -576,7 +607,7 @@ export class OwnerRoutes {
       // A save sent staged is a large one (up to 25 MiB): its text, its bytes and the file it replaces are all in memory
       // together, so a computer saves one at a time. A refusal, not a wait: the caller tries again when the first is done.
       if (
-        method === 'files.write' &&
+        (method === 'files.write' || method === 'files.save') &&
         isPlainObject(params[ROUTED_STAGED_KEY]) &&
         Object.hasOwn(params[ROUTED_STAGED_KEY] as object, 'content')
       ) {
@@ -607,6 +638,24 @@ export class OwnerRoutes {
         params = rest
       }
       await this.assertOwned(method, row, params)
+      if (method.startsWith('providers.')) {
+        this.options.providerEvents?.admit(node, method, params)
+        // Which program an agent is, and what it runs with, decide what runs here: as much as a terminal, so the same switch.
+        const entry = (instanceId: string) => this.options.services.providerInstances?.get(instanceId)?.config
+        if (choosesProgram(method, params, entry) && !this.options.policy.get(node).terminal)
+          throw new DomainRpcError(
+            'forbidden',
+            "Choosing, installing or removing the program an agent runs there needs terminal access to that computer."
+          )
+      }
+      // Connecting GitHub here installs GitHub CLI and signs it in to an account every agent here then uses: as much as a
+      // terminal, so the same switch.
+      if (method === 'sourceControl.connect' && !this.options.policy.get(node).terminal)
+        throw new DomainRpcError('forbidden', 'Connecting GitHub on that computer needs terminal access to it.')
+      // Trusting a repository's Git settings lets Mousse run the programs its filters name (git-crypt, a local Git LFS)
+      // whenever it uses Git there: as much as a terminal, so the same switch.
+      if (method === 'projects.trustGitSettings' && !this.options.policy.get(node).terminal)
+        throw new DomainRpcError('forbidden', "Trusting a repository's Git settings on that computer needs terminal access to it.")
       // Terminals: a device types into, resizes and stops only the ones it opened, takes a slot before it starts one,
       // and each numbered input is applied once.
       if (method === 'pty.create') slot = this.terminals.claim(node, thread!, String(params.agentId))
@@ -627,7 +676,17 @@ export class OwnerRoutes {
           } satisfies RoutedReply
         const sent = typeof params.data === 'string' ? Buffer.byteLength(params.data) : 0
         result = await verdict.apply(sent, () => this.dispatch(method, row, params, context, head))
-      } else result = marked ? await this.remoteAgent.run(method, params, marked) : await this.dispatch(method, row, params, context, head, slot)
+      } else if (method === 'providers.events')
+        // What happened to the provider operations this computer started here, from memory (never the ledger or disk).
+        result = this.options.providerEvents?.read(node, params.after) ?? { cursor: 0, events: [] }
+      else result = marked ? await this.remoteAgent.run(method, params, marked) : await this.dispatch(method, row, params, context, head, slot)
+      if (method.startsWith('providers.')) {
+        this.options.providerEvents?.called(node, method, result)
+        // Launch arguments and variable values often hold keys: a computer that may not use a terminal here reads only
+        // the variables' names. A change's reply is kept in the request ledger and answered again to a retry, maybe
+        // after that access is gone, so it never carries them: the page reads them with the list, checked each time.
+        if (row.durable || !this.options.policy.get(node).terminal) result = withHiddenLaunchSettings(result)
+      }
       // A thread a bot started names that bot only to a computer that reaches it ("Started by a bot" otherwise).
       if (!row.sequenced) result = withHiddenBots(result, this.options.services.botReach?.hiddenFor(node))
       // A caller that runs an older Mousse reads a thread's archive time only as `settledAt`.
@@ -914,7 +973,7 @@ export class OwnerRoutes {
     // A folder call on a thread without a folder has nothing to read or change; say so instead of failing inside Git.
     // A save names its thread only, but it needs the thread's folder just the same.
     if (
-      (row.target === 'folder' || method === 'files.write') &&
+      (row.target === 'folder' || method === 'files.write' || method === 'files.save') &&
       typeof threadId === 'string' &&
       !resolveThreadProjectPath(services.projects, services.threads, threadId)
     )

@@ -12,7 +12,8 @@ import { permissionModeAllows } from '../../../shared/permissionMode'
 import { permissionActionForWrite } from '../../files/gitMetadataWrite'
 import { harnessAppError } from '../../../shared/harness/types'
 import type { CredentialKind } from '../../../shared/harness/status'
-import { parseThinkingSuffixFromModelId } from '../../../shared/modelVariants'
+import { parseListedModelId } from '../../../shared/modelVariants'
+import { LOCAL_AGENT_MIN_WINDOW, localChatOnly, localEffectiveWindow, localToolsUnattended, type LocalModelFacts } from '../../../shared/localServers'
 import type { ChatImageAttachment } from '../../../shared/types'
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../../data/AtomicFs'
 import { normalizeProviderError } from '../../orchestrator/providerErrors'
@@ -32,6 +33,7 @@ import type { ProviderRef } from '../../run/types'
 import type { InstanceEnv } from '../env'
 import { killTree } from '../spawn'
 import { COMMAND_DEADLINE_MS, INTERRUPT_DEADLINE_MS, READY_DEADLINE_MS } from '../supervise'
+import { DELEGATE_IDLE_CLOSE_MS } from '../idleCloseFromEnv'
 import { logWarn } from '../../log/diag'
 import { PiBridge, type PiBridgeRegistration } from './bridge'
 import { longerTtl, writtenCacheTtl } from '../promptCache'
@@ -97,6 +99,8 @@ export const CLEANUP_DEADLINE_MS = 30_000
 export const PI_BOT_MARKER = 'MOUSSE_BOT_ACTIVATION'
 /** How long a thread's process stays after its turn ended (successfully or not). */
 export const PI_WARM_MS = 10 * 60_000
+/** Idle Pi RPC processes kept per instance; excess idle delegated children close first, then oldest idle ones. */
+export const PI_MAX_IDLE_SESSIONS = 4
 /** How long Pi may take to accept a prompt: its preflight can run a compaction (a model request). */
 export const PI_PROMPT_DEADLINE_MS = 120_000
 /** Pi's thinking levels (`--thinking`); Mousse efforts map onto them. */
@@ -130,6 +134,13 @@ export interface PiRpcEngineOptions {
   stateDir: string
   runtime: () => PiRuntimePaths
   catalog: () => PiEngineCatalog
+  /**
+   * A local server's facts for one of its models (`LocalConnections.facts`), for the turn policy: `Chat only` runs
+   * tool-free and never for bots, agent definitions or delegated work; an agent turn needs a known window.
+   */
+  localModel?: (modelId: string) => LocalModelFacts | undefined
+  /** Reads a local server's models again at dispatch; `signal` ends its reads at the bound, its failure ignored. */
+  refreshLocal?: (signal: AbortSignal) => Promise<unknown>
   /** The stored key of the instance; it reaches Pi only in the factory's catalogue answer. */
   apiKey?: () => string | undefined
   /**
@@ -154,6 +165,10 @@ export interface PiRpcEngineOptions {
    */
   userMcpTools?: (threadId: string, runId?: string) => Promise<PiMousseTool[]>
   warmMs?: number
+  /** How long an idle delegated child's Pi process stays warm (`DELEGATE_IDLE_CLOSE_MS`). */
+  delegateWarmMs?: number
+  /** How many idle Pi processes stay open per instance (`PI_MAX_IDLE_SESSIONS`). */
+  maxIdleSessions?: number
   readyDeadlineMs?: number
   commandDeadlineMs?: number
   promptDeadlineMs?: number
@@ -318,6 +333,9 @@ function toolCallsOf(message: unknown): Array<{ id: string; name: string; argume
 function linesOf(text: unknown): number {
   return typeof text === 'string' && text ? text.split('\n').length : 0
 }
+
+/** How long a dispatch waits for a local server's list (one loopback read). */
+const LOCAL_DISPATCH_REFRESH_MS = 400
 
 /** Resolves after `promise` settles or `ms` passes, whichever is first. */
 function within(promise: Promise<unknown>, ms: number): Promise<void> {
@@ -599,6 +617,10 @@ class PiThreadProcess {
   /** Reservations not settled yet, by id, with the turn and budget they were made for. */
   readonly reservations = new Map<string, { turn: PiTurn; budget: TurnBudget }>()
   warm: ReturnType<typeof setTimeout> | undefined
+  /** True when this thread is a delegated child: shorter warm grace and evicted first under cap pressure. */
+  delegated = false
+  /** Monotonic order when this process became idle, for LRU trimming past `PI_MAX_IDLE_SESSIONS`. */
+  idleOrder = 0
   sessionId: string | undefined
   /** The stored key it was started with (a rotated key restarts it). */
   keyFingerprint = ''
@@ -684,6 +706,7 @@ export class PiRpcEngine implements ProviderAdapter {
   /** Processes killed or dead whose tree has not finished closing; `stop()` waits for them. */
   private readonly closing = new Set<PiThreadProcess>()
   private readonly starts = new Set<Promise<unknown>>()
+  private idleSeq = 0
   private stopped = false
   /**
    * The `refresh` Pi holds in `auth.json`: opaque, for this instance and this engine only. Every
@@ -811,6 +834,34 @@ export class PiRpcEngine implements ProviderAdapter {
     for (const thread of [...this.threads.values()]) if (thread.warm && !thread.turn && !thread.starting) void this.kill(thread)
   }
 
+  /** Arms the warm idle close timer for `thread` after a turn ends (shorter grace for delegated children). */
+  private armWarm(thread: PiThreadProcess): void {
+    if (thread.warm) clearTimeout(thread.warm)
+    thread.warm = undefined
+    if (!thread.alive || thread.ephemeral || this.stopped) return
+    thread.idleOrder = ++this.idleSeq
+    const delay = thread.delegated
+      ? (this.options.delegateWarmMs ?? DELEGATE_IDLE_CLOSE_MS)
+      : (this.options.warmMs ?? PI_WARM_MS)
+    thread.warm = setTimeout(() => void this.kill(thread), delay)
+    thread.warm.unref?.()
+  }
+
+  /** Closes idle processes past `PI_MAX_IDLE_SESSIONS`, evicting idle delegated children first, then oldest idle ones. */
+  private trimIdle(exclude?: PiThreadProcess): void {
+    const cap = this.options.maxIdleSessions ?? PI_MAX_IDLE_SESSIONS
+    if (this.stopped || !Number.isFinite(cap)) return
+    const idle = [...this.threads.values()].filter(
+      (candidate) => candidate !== exclude && candidate.alive && !candidate.ephemeral && !candidate.turn && !candidate.starting && candidate.warm !== undefined
+    )
+    if (idle.length <= cap) return
+    idle.sort((a, b) => {
+      if (a.delegated !== b.delegated) return a.delegated ? -1 : 1
+      return a.idleOrder - b.idleOrder
+    })
+    for (const victim of idle.slice(0, idle.length - cap)) void this.kill(victim)
+  }
+
   /** Pi's private `auth.json` (an OAuth access token) is removed. */
   private removeAuthFile(): void {
     const home = this.options.env().home
@@ -883,7 +934,7 @@ export class PiRpcEngine implements ProviderAdapter {
    * carry (the thinking budget plus the answer room on budget-thinking models, else 256).
    */
   spendModel(model: string): SpendModelFacts | undefined {
-    const { baseId, effort } = parseThinkingSuffixFromModelId(model)
+    const { baseId, effort } = this.parseModel(model)
     const entry = this.options.catalog().provider.models.find((candidate) => candidate.id === baseId)
     if (!entry) return undefined
     const level = piThinkingLevel(effort)
@@ -900,8 +951,13 @@ export class PiRpcEngine implements ProviderAdapter {
     }
   }
 
+  /** A model id and its effort; an id the catalogue lists exactly is never split (`phi3:medium` on a local server). */
+  private parseModel(model: string): { baseId: string; effort?: string } {
+    return parseListedModelId(model, (id) => this.options.catalog().provider.models.some((candidate) => candidate.id === id))
+  }
+
   private thinkingFor(model: string): { modelId: string; thinking: PiThinkingLevel } {
-    const { baseId, effort } = parseThinkingSuffixFromModelId(model)
+    const { baseId, effort } = this.parseModel(model)
     const thinking = piThinkingLevel(effort)
     return { modelId: baseId, thinking }
   }
@@ -951,6 +1007,7 @@ export class PiRpcEngine implements ProviderAdapter {
     const existing = this.threads.get(processKey)
     if (existing && existing.alive && existing.ready && existing.cwd === cwd && !existing.turn && resume && existing.sessionId === resume && existing.keyFingerprint === keyFingerprint) {
       starting.thread = existing
+      existing.delegated = Boolean(input.child)
       if (existing.warm) clearTimeout(existing.warm)
       existing.warm = undefined
       if (existing.model !== modelId) {
@@ -968,9 +1025,11 @@ export class PiRpcEngine implements ProviderAdapter {
     // Stopped while the old process went: no replacement.
     if (starting.cancelled || this.stopped) throw protocolError(this.options.instanceId, `${this.options.label} was stopped while it started.`)
     const thread = new PiThreadProcess(processKey, cwd, modelId, thinking, Boolean(ephemeral), ephemeral?.bot)
+    thread.delegated = Boolean(input.child)
     thread.keyFingerprint = keyFingerprint
     starting.thread = thread
     this.threads.set(processKey, thread)
+    this.trimIdle(thread)
     const started = this.start(thread, resume, () => starting.cancelled)
     thread.starting = started
     this.starts.add(started)
@@ -1185,11 +1244,49 @@ export class PiRpcEngine implements ProviderAdapter {
 
   // -- Turns --------------------------------------------------------------------------------------
 
+  /** Whether a local server's model runs this turn tool-free (`Chat only`). */
+  private chatOnly(model: string): boolean {
+    const facts = this.options.localModel?.(this.parseModel(model).baseId)
+    return facts !== undefined && localChatOnly(facts)
+  }
+
+  /**
+   * A local server's model, checked before anything starts (the list read again first, within {@link LOCAL_DISPATCH_REFRESH_MS}):
+   * a `Chat only` model runs a person's thread tool-free and is refused for bots, agent definitions and delegated work;
+   * those need a passed tool check; an agent turn needs a window that is known and large enough for Mousse's tools.
+   */
+  private async checkLocalTurn(input: TurnInput, host: AdapterHost): Promise<void> {
+    if (!this.options.localModel) return
+    // The bound stops the reads too, not only the wait: a slow server gets no more requests after it.
+    if (this.options.refreshLocal) await within(this.options.refreshLocal(AbortSignal.timeout(LOCAL_DISPATCH_REFRESH_MS)), LOCAL_DISPATCH_REFRESH_MS)
+    const model = this.parseModel(input.model).baseId
+    const facts = this.options.localModel(model)
+    const refuse = (message: string): never => {
+      throw harnessAppError({ code: 'unsupported', message, instanceId: this.options.instanceId })
+    }
+    // Only what the server lists runs: an unlisted id (a custom model) has no checked tools and no known window.
+    if (!facts) refuse(`${this.options.label} does not list ${model}. Load it on the server, then refresh in Settings → Providers.`)
+    const unattended = Boolean(host.bot || host.definition || input.child)
+    const who = host.bot ? 'Bots' : host.definition ? 'Agent definitions' : 'Delegated work'
+    if (localChatOnly(facts!)) {
+      if (unattended) refuse(`${model} is Chat only: it cannot call tools. ${who} need a model that can. Choose another model.`)
+      return
+    }
+    if (unattended && !localToolsUnattended(facts!.tools))
+      refuse(`${who} need a model whose tools passed a check. Run Check tools on ${model} in Settings → Providers → ${this.options.label}.`)
+    const window = localEffectiveWindow(facts!)
+    if (!window) refuse(`${model}'s window is unknown. Set it in Settings → Providers → ${this.options.label} before agent turns.`)
+    if (window! < LOCAL_AGENT_MIN_WINDOW)
+      refuse(`${model} runs with a ${Math.round(window! / 1024)}K window; agent turns need at least ${LOCAL_AGENT_MIN_WINDOW / 1024}K. Raise it in the server's settings, then refresh.`)
+  }
+
   private turnFor(thread: PiThreadProcess): PiTurnResponse {
     const turn = thread.turn
     const catalogRevision = this.options.catalog().revision
     if (!turn) return { attemptToken: '', sessionInstructions: '', tools: [], activeBuiltins: [], mcp: null, catalogRevision }
-    const tools: PiTurnTool[] = turn.tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema, class: tool.class }))
+    // A `Chat only` local model runs with no tool at all, Pi's own included.
+    const chatOnly = this.chatOnly(turn.input.model)
+    const tools: PiTurnTool[] = chatOnly ? [] : turn.tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema, class: tool.class }))
     // An agent definition's system prompt (with its granted skills, as the loop sends them) replaces
     // Pi's as written: none of Mousse's chat instructions (orchestration, applets) is added.
     const instructions = turn.input.instructions?.placement === 'replace' ? turn.input.instructions.text : undefined
@@ -1198,7 +1295,7 @@ export class PiRpcEngine implements ProviderAdapter {
       sessionInstructions: instructions === undefined ? turn.host.bridge?.sessionInstructions ?? '' : '',
       ...(instructions !== undefined ? { systemPrompt: instructions } : {}),
       tools,
-      activeBuiltins: [...turn.active].filter((name) => Object.hasOwn(BUILTIN_CLASSES, name)),
+      activeBuiltins: chatOnly ? [] : [...turn.active].filter((name) => Object.hasOwn(BUILTIN_CLASSES, name)),
       mcp: turn.host.bridge?.mcp ?? null,
       catalogRevision
     }
@@ -1230,7 +1327,7 @@ export class PiRpcEngine implements ProviderAdapter {
     if (!budget?.reserves) return { ok: true }
     const spend = request.spend
     const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0
-    const modelId = parseThinkingSuffixFromModelId(turn.input.model).baseId
+    const modelId = this.parseModel(turn.input.model).baseId
     const entry = this.options.catalog().provider.models.find((candidate) => candidate.id === modelId)
     const rates = entry ? reservationRates(entry.api, entry.cost, fallbackModels(entry).map((fallback) => fallback.cost)) : undefined
     const refuse = (): PiRequestResponse => {
@@ -1296,8 +1393,12 @@ export class PiRpcEngine implements ProviderAdapter {
     const definition = turn.host.definition
     let input = request.input
     let rewritten: Record<string, unknown> | undefined
+    // An app tool is judged as the registry will run it (`resolveAppCall`): its variant, with the arguments the variant
+    // takes (Pi's extension sends Pi's call id as the clientRequestId, which the registry keys a retry by).
+    const app = builtin ? undefined : turn.host.tools.resolveAppCall?.(request.toolName, { ...request.input, clientRequestId: request.toolCallId })
+    if (app && 'refused' in app) return { allow: false, reason: app.refused.text }
     // An app or MCP tool is approved as the registry will run it: without transport fields.
-    if (definition && !builtin) input = withoutTransportFields(request.input)
+    if (definition && !builtin) input = withoutTransportFields(app?.args ?? request.input)
     if (access || ((definition || turn.host.bot) && builtin)) {
       input = { ...request.input }
       const argument = PI_PATH_ARGUMENTS[request.toolName]
@@ -1335,7 +1436,7 @@ export class PiRpcEngine implements ProviderAdapter {
         const decided = bot.check({ kind: 'mcp', server: mcp.server, tool: mcp.tool, serverName: mcp.serverName, args })
         if (!decided.ok) return refuse('not_granted', checkMessage(decided))
       } else {
-        const refusal = botAppToolRefusal(bot, request.toolName, args)
+        const refusal = botAppToolRefusal(bot, app?.variant ?? request.toolName, app ? withoutTransportFields(app.args) : args)
         if (refusal) return refuse('not_granted', refusal)
       }
     }
@@ -1479,9 +1580,10 @@ export class PiRpcEngine implements ProviderAdapter {
         missing: ['toolControl'],
         instanceId: this.options.instanceId
       })
+    // The turn registers itself in the same tick as the dispatch, so a Stop sent right after it reaches the starting
+    // turn, also while a local server's list is read again below.
     const key = randomUUID()
     const ref: ProviderRef = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model, nativeTurnId: key }
-    sink.providerRef(ref)
     const starting: StartingTurn = { threadId: input.threadId, cancelled: false }
     this.turns.set(key, starting)
     const startedAt = Date.now()
@@ -1491,6 +1593,25 @@ export class PiRpcEngine implements ProviderAdapter {
       if (!starting.turn && starting.thread) void this.kill(starting.thread)
     }
     input.signal.addEventListener('abort', onEarlyAbort, { once: true })
+    if (this.options.localModel) {
+      // A Stop meanwhile ends the turn aborted before anything starts or changes.
+      let refused: unknown
+      try {
+        await this.checkLocalTurn(input, host)
+      } catch (error) {
+        refused = error
+      }
+      const stopped = input.signal.aborted || starting.cancelled
+      if (refused !== undefined || stopped) {
+        input.signal.removeEventListener('abort', onEarlyAbort)
+        this.turns.delete(key)
+        if (stopped) return this.abortedResult(input, ref, startedAt)
+        throw refused
+      }
+    }
+    // The ref is published once the turn may run: a refused turn leaves none on its attempt, so a later switch never
+    // plans a handoff from it. For any other instance this is still the dispatch's tick.
+    sink.providerRef(ref)
     if (definitionTurn || host.bot) {
       try {
         return await this.ephemeralTurn(key, ref, starting, startedAt, input, sink, ctl, host)
@@ -1606,7 +1727,7 @@ export class PiRpcEngine implements ProviderAdapter {
   ): Promise<TurnResult> {
     const ref: ProviderRef = { ...baseRef, ...(thread.sessionId ? { sessionId: thread.sessionId } : {}) }
     if (thread.sessionId) sink.providerRef(ref)
-    let builtins = !input.cwd ? [] : input.mode === 'plan' || input.child?.readOnly ? PI_READ_ONLY_BUILTINS : PI_ALL_BUILTINS
+    let builtins = !input.cwd ? [] : input.child?.readOnly ? PI_READ_ONLY_BUILTINS : PI_ALL_BUILTINS
     let tools = host.bridge?.mcp ? this.options.mousseTools?.(input.threadId, input.runId) ?? [] : []
     // The user's own MCP servers reach Pi's agent through Mousse's MCP server, like the app tools.
     if (host.bridge?.mcp && host.bridge.userMcp === 'proxy' && this.options.userMcpTools) {
@@ -1621,7 +1742,7 @@ export class PiRpcEngine implements ProviderAdapter {
       builtins = builtins.filter((name) => allowed.has(name))
     }
     // A bot's turn offers only its granted built-ins: an ungranted one does not exist for the model,
-    // as on the locked Claude turn (`escalate` is how it asks). `bash` comes with "run commands",
+    // as on the locked Claude turn (`permission_ask` is how it asks). `bash` comes with "run commands",
     // granted as a whole; it runs in the locked environment, from the bot's files folder.
     if (host.bot) {
       const granted = new Set([...host.bot.tools].flatMap((tool) => PI_NATIVE_TOOLS[tool] ?? []))
@@ -1665,11 +1786,9 @@ export class PiRpcEngine implements ProviderAdapter {
     if (thread.turn === turn) thread.turn = undefined
     // Every ended turn, failed or not, leaves its process for the warm period only (a definition's
     // or a bot's process goes when its turn ends: `ephemeralTurn`).
-    if (thread.alive && !thread.ephemeral) {
-      thread.warm = setTimeout(() => void this.kill(thread), this.options.warmMs ?? PI_WARM_MS)
-      thread.warm.unref?.()
-    }
+    if (thread.alive && !thread.ephemeral) this.armWarm(thread)
     if (failure !== undefined && !stopped) {
+      this.trimIdle()
       if (thread.fatal) throw protocolError(this.options.instanceId, `${this.options.label} could not register its providers, so the turn was stopped before any request.`)
       throw failure
     }
@@ -1684,6 +1803,7 @@ export class PiRpcEngine implements ProviderAdapter {
         // The gauge waits for the next turn.
       }
     }
+    this.trimIdle()
     const totalResponseTimeMs = Math.max(0, Date.now() - turn.startedAt)
     const totalTokensUsed = turn.hasUsage
       ? turn.usage.input + turn.usage.output + turn.usage.cacheRead + turn.usage.cacheWrite
@@ -2656,7 +2776,7 @@ export class PiRpcEngine implements ProviderAdapter {
    * steer answers the questions the turn asks them, as the person (docs/design/steer-and-interruptions.md §2.1).
    */
   private releaseGate(turn: PiTurn, answer: boolean): void {
-    // Every question pending on the thread, Mousse's own (`ask_user`, a quick action's approval) as well as Pi's, as
+    // Every question pending on the thread, Mousse's own (`question_ask`, a quick action's approval) as well as Pi's, as
     // a steer on the other agents does (§2.1).
     if (answer) {
       try {

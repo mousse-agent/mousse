@@ -1,8 +1,9 @@
 import { accessSync, constants, realpathSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { AuthState, CredentialKind, InstallOwner, PromptCacheHour } from '../../shared/harness/status'
-import type { AddOptionMethod, CustomModel, HarnessCaps, HarnessDriverKind, InstanceConfigPatch, RemoveInstallResult, RuntimeFacts, TelemetrySetting } from '../../shared/harness/types'
+import type { AddOptionMethod, CustomModel, HarnessCaps, HarnessDriverKind, InstanceConfigPatch, InstanceModel, RemoveInstallResult, RuntimeFacts, TelemetrySetting, BinaryFingerprint } from '../../shared/harness/types'
 import type { NeutralTool } from '../../shared/harness/tools'
+import type { CodexModelRoute, ModelRouteView } from '../../shared/harness/modelRoute'
 import type { PermissionLimits } from '../../shared/permissionMode'
 import type { CliProviderConfigPatch, ConfiguredProvider, ProviderLoginResult, ProviderUsage, UseLimitResetResponse } from '../../shared/providerAuth'
 import type { LlmModelOption, LlmProviderOption } from '../../shared/settings'
@@ -18,6 +19,21 @@ import type { BotRuntimeHold } from '../../shared/bots/personal/subagentHold'
 import type { LatestVersionSource } from './latest'
 import type { SpendModelFacts } from './policy'
 import type { VendorMirror } from './vendorMirror'
+import type { OneShotRouteDecision, OneShotTransport } from './oneShot/route'
+import type { VendorSettingsView } from '../../shared/harness/vendorSettings'
+
+/** A CLI's own settings file (`HarnessDriver.settingsFile`). Every method throws `SettingsFileError` for a refusal it words. */
+export interface DriverSettingsFile {
+  /** The file an entry's processes read, from their launch environment; undefined when there is no one file. */
+  path(env: NodeJS.ProcessEnv, config: InstanceConfig): string | undefined
+  read(path: string, options: { shared: boolean; confirmed?: boolean }): VendorSettingsView
+  write(path: string, key: string, value: string | null, expectedRevision: string): void
+  /**
+   * Whether this change, once written, ends a model route an entry reading the file agreed to
+   * (removing the provider or its key): the gateway then clears that agreement.
+   */
+  endsRoute?(key: string, value: string | null): boolean
+}
 
 /**
  * A driver is a kind of runtime (Claude Code, Codex, Antigravity, the pi loop). The gateway asks
@@ -56,6 +72,11 @@ export interface InstanceConfig {
   env?: Record<string, string>
   /** Where an ACP agent comes from (the `acp` driver); derived from the fields above when absent. */
   source?: AcpSource
+  /**
+   * OpenCode: the ACP registry id its managed copy was installed under, when not `opencode` (an entry
+   * moved from the ACP list that came from the registry's `opencode-v2` alias).
+   */
+  registryAgentId?: string
   /** The entry this one moved to (`instances.move`): turned off, and its threads continue there. */
   movedTo?: string
   /**
@@ -74,6 +95,8 @@ export interface InstanceConfig {
    * Mousse's grant gate on every call. Chosen when the entry is added; absent for every other entry.
    */
   profile?: 'locked'
+  /** Codex: the model provider the person chose instead of ChatGPT (docs/plans/codex-own-provider.md); absent = ChatGPT. */
+  modelRoute?: CodexModelRoute
 }
 
 /** Whether an entry runs in a Mousse-owned home: it must, it may, or it must not. */
@@ -194,7 +217,7 @@ export interface ProviderTaskEnd {
 export type NamingOrigin = 'new_thread' | 'send' | 'regenerate'
 
 /**
- * One model request with no tools and no session (a chat title), run by the gateway's `oneShot`.
+ * One model request with no tools and no session (a chat title), run by the gateway's `oneShot` on a route's transport.
  * The gateway resolved and admitted the selection and owns the timeout; the driver makes exactly one
  * request and never retries.
  */
@@ -214,6 +237,13 @@ export interface OneShotSpec {
   namingOrigin?: NamingOrigin
   /** Called on every event the provider sends; the gateway's inactivity timeout restarts. */
   onActivity(): void
+  /** Each new part of the answer as it streams (the runner's streaming cap), where the runtime can report it. */
+  onText?(chunk: string): void
+  /**
+   * Called once, right before the request leaves for the provider, after the runtime's own preparation (a credential
+   * read): the runner checks the entry is still the admitted one. A throw stops the request unsent.
+   */
+  beforeSend?(): void
 }
 
 /**
@@ -229,6 +259,16 @@ export const ONE_SHOT_TASK_TEXT: Readonly<Record<OneShotTask, string>> = {
   commit_message: 'write commit messages',
   chat_digest: "summarise a bot's chat",
   branch_name: 'name branches'
+}
+
+/** What a driver's `oneShotRoute` reads: the entry, its installed version and the model, all as cached. */
+export interface OneShotRouteInput {
+  config: InstanceConfig
+  installedVersion: string | undefined
+  instanceId: string
+  model: string
+  /** The model as the entry lists it, when it does. */
+  listed?: InstanceModel
 }
 
 /**
@@ -287,10 +327,11 @@ export interface DriverRuntime {
   /** The turn runtime of this instance. */
   readonly adapter: ProviderAdapter
   /**
-   * One request with no tools (`HarnessDriver.oneShot`). Throws the provider's failure; `signal`
-   * aborts it (the caller stopped, or the gateway's inactivity timeout).
+   * The transport of its single-request route (`HarnessDriver.oneShotRoute`): it carries the runner's request once and reports
+   * what comes back (`oneShot/runner.ts`). `spec` names the model and what the request is for; its text comes from the
+   * runner.
    */
-  oneShot?(spec: OneShotSpec, signal: AbortSignal): Promise<{ text: string }>
+  oneShotTransport?(spec: Omit<OneShotSpec, 'system' | 'prompt' | 'onActivity'>): OneShotTransport
   /** The models this entry can make pictures with in Mousse's own process (#1088); absent or empty: none. */
   imageModels?(): readonly ImageModelFacts[]
   /**
@@ -415,6 +456,21 @@ export interface DriverRuntime {
   /** The instance is being removed: it lets go of shared installs (its files stay unless deleted). */
   release?(): Promise<void>
   /**
+   * Closes the processes that keep the CLI's executable open, so its owner's update can replace it
+   * (Windows refuses to overwrite a running program). Called only once no turn runs; the next turn
+   * starts them again.
+   */
+  releaseExecutable?(): Promise<void>
+  /**
+   * Its owner's update is replacing the CLI's executable (`true`), or has ended (`false`). The file
+   * can be missing for a moment in between: the runtime keeps the executable it found until then.
+   */
+  holdExecutable?(held: boolean): void
+  /** Codex: the model provider the entry runs on, or the one its config offers (`providers.instances.modelRoute`). */
+  modelRoute?(): ModelRouteView
+  /** Codex: the entry's model route was changed; every process and token on the old one ends. */
+  modelRouteChanged?(): Promise<void>
+  /**
    * The instance is being removed: deletes the sign-ins Mousse keeps for it, after stopping
    * everything that used them, and revokes them. It resolves only once nothing in the instance's
    * folder is needed any more; when it throws, the instance is kept so removing it again retries.
@@ -445,6 +501,13 @@ export interface DriverRuntime {
    * Recheck and after install, never on the periodic probe. Throws when the runtime cannot start.
    */
   handshake?(signal: AbortSignal): Promise<void>
+  /**
+   * A check of the entry finished and found this executable version (absent when it read none), at this fingerprint.
+   * Work it starts runs in the background, never on the check's own path (Grok's held check on a version it has no
+   * record for); `soon` is a check a person asked for (Add, Check again, an install), else the work waits a while.
+   * Checks Mousse makes for its own model listings do not report here.
+   */
+  probed?(installedVersion: string | undefined, info: { fingerprint?: BinaryFingerprint; soon: boolean }): void
   /** A runtime with live processes per thread reports to `host` (null detaches it). */
   setLiveHost?(host: LiveProcessHost | null): void
   /** The turn the thread's live process started itself and is running now, if any. */
@@ -511,12 +574,29 @@ export interface HarnessDriver {
   /** Runs a model the user adds by id (custom models); otherwise only the models it lists. */
   readonly customModels: boolean
   /**
-   * Its runtimes run a single request with no tools (`DriverRuntime.oneShot`), so its models can name
-   * chats. Without it, its runtimes run turns only (absent = false).
+   * How an entry runs a single request with no tools on `model` (a thread title, a draft): its route, or why it
+   * cannot now. Read from cached state only, at every admission (`oneShot/admission.ts`). Absent: its runtimes run
+   * turns only.
    */
-  readonly oneShot?: boolean
-  /** How the driver's instances sign in, for display. */
-  readonly methodLabel?: string
+  oneShotRoute?(input: OneShotRouteInput): OneShotRouteDecision
+  /**
+   * Why the entry's tool control is less than its driver can reach, in words for the user (Grok: its held launch is not
+   * proven for this version). The card and every refusal of a mode or purpose the entry cannot hold say it.
+   */
+  toolControlReason?(config: InstanceConfig, installedVersion: string | undefined, instanceId: string): string | undefined
+  /**
+   * Its caps are proven for one executable (Grok's held check): every admission stats the executable again, and one that
+   * changed since its last check is refused until it is checked again, as a known-broken version's is.
+   */
+  readonly binaryBoundCaps?: boolean
+  /** How the driver's instances sign in, for display; per entry when it depends on the entry's config (`methodLabelOf`). */
+  readonly methodLabel?: string | ((config: InstanceConfig) => string)
+  /**
+   * The CLI's own settings file, which Settings → Providers shows and edits (Claude Code's
+   * `settings.json`, Codex's `config.toml`). The gateway finds the entry's launch environment and
+   * keeps the "also changes your terminal" consent; the driver knows the file and its format.
+   */
+  readonly settingsFile?: DriverSettingsFile
   /**
    * How the runtime's Mousse MCP calls are tied to the turn that made them (PR 2 §2): `per_call`
    * (every call carries the turn's token), `drained_turn` (the bearer is reused only after a turn
@@ -609,7 +689,7 @@ export interface HarnessDriver {
   retired?(instanceId: string): RetiredPrompt | undefined
   /**
    * Capabilities for an instance at an installed version. `facts` (when the runtime reported them)
-   * refine what a preset cannot know statically: fork, plan mode, models.
+   * refine what a preset cannot know statically: fork, models.
    */
   /** `instanceId`: the entry, for caps that depend on what was read for it (a locked entry's policy). */
   caps(config: InstanceConfig, installedVersion?: string, facts?: RuntimeFacts, instanceId?: string): HarnessCaps
@@ -665,9 +745,15 @@ export interface HarnessDriver {
   create(context: DriverContext): DriverRuntime
   /**
    * The command that updates a binary installed by `owner`, when there is one. `pkg`: the package
-   * or formula the copy came from (`packageOf`), for a driver that reads it.
+   * or formula the copy came from (`packageOf`), for a driver that reads it. `path`: the executable
+   * (a Homebrew cask and formula of one name update differently).
    */
-  updateCommand?(owner: InstallOwner, pkg?: string): string | undefined
+  updateCommand?(owner: InstallOwner, pkg?: string, path?: string): string | undefined
+  /**
+   * Variables the owner's update command needs over the entry's own environment: `codex update`
+   * updates the install under the CODEX_HOME it reads, which is not a private home's.
+   */
+  updateEnv?(owner: InstallOwner, path: string): Record<string, string> | undefined
 }
 
 /** The owners whose copies come from a package or formula (`HarnessDriver.packageOf`). */
@@ -714,21 +800,59 @@ export function compareVersions(a: string, b: string): number {
   return 0
 }
 
-/** The install owner a binary path proves, from where package managers put their executables. */
+/**
+ * Folders a CLI's own installer writes, whose CLI updates itself (`claude update`, `codex update`,
+ * `agy update`): the shared `~/.local` folders, Codex's standalone packages and its Windows folder,
+ * and Google's Windows folder for `agy`. Lowercase, with forward slashes.
+ */
+const STANDALONE_FOLDERS = [
+  '/.local/bin/', '/.local/share/', '/.grok/bin/', '/.opencode/bin/',
+  '/.codex/packages/standalone/', '/appdata/local/programs/openai/codex/',
+  '/appdata/local/agy/'
+]
+
+/** Any of `folders` in `normalized` (lowercase, forward slashes). */
+function under(normalized: string, folders: string[]): boolean {
+  return folders.some((folder) => normalized.includes(folder))
+}
+
+/**
+ * The install owner a binary path proves, from where package managers put their executables. The
+ * order matters: a manager that installs npm packages itself (mise, Volta, Yarn) is checked before
+ * npm's own folders, npm's global folder before Homebrew's (npm run by Homebrew's Node is npm's),
+ * and every package manager before the shared folders an installer writes.
+ */
 export function installOwner(path: string | undefined, source: 'path' | 'managed' | 'override' | 'bundled'): InstallOwner {
   if (source === 'managed') return 'managed'
   if (!path) return 'unknown'
   const normalized = path.replace(/\\/g, '/').toLowerCase()
-  if (normalized.includes('/homebrew/') || normalized.includes('/cellar/') || normalized.includes('/caskroom/') || normalized.includes('/linuxbrew/')) return 'brew'
+  if (under(normalized, ['/nix/store/', '/.nix-profile/', '/nix/var/nix/profiles/'])) return 'nix'
+  // npm's global folder under a Node that mise installed is npm's.
+  if (under(normalized, ['/mise/installs/', '/mise/shims/']) && !under(normalized, ['/mise/installs/node/', '/mise/installs/nodejs/'])) return 'mise'
+  if (under(normalized, ['/.volta/', '/appdata/local/volta/'])) return 'volta'
+  if (under(normalized, ['/yarn/global/', '/yarn/data/global/', '/yarn/bin/', '/.yarn/bin/'])) return 'yarn'
+  const cellar = under(normalized, ['/cellar/', '/caskroom/'])
+  if (normalized.includes('/lib/node_modules/') && !cellar) return 'npm'
+  if (cellar || under(normalized, ['/homebrew/', '/linuxbrew/'])) return 'brew'
   if (normalized.includes('/pnpm/')) return 'pnpm'
   if (normalized.includes('/.bun/')) return 'bun'
+  // Scoop's own shims and apps; an npm package under Scoop's Node is npm's.
+  if (normalized.includes('/scoop/shims/') || (normalized.includes('/scoop/apps/') && !normalized.includes('/node_modules/') && !normalized.endsWith('.cmd'))) return 'scoop'
+  if (normalized.includes('/chocolatey/')) return 'choco'
   if (normalized.includes('/node_modules/') || normalized.includes('/npm/') || normalized.endsWith('.cmd')) return 'npm'
   if (normalized.includes('/winget/')) return 'winget'
-  if (normalized.includes('/.local/bin/') || normalized.includes('/.local/share/') || normalized.includes('/.grok/bin/') || normalized.includes('/.opencode/bin/')) return 'standalone'
+  if (under(normalized, STANDALONE_FOLDERS)) return 'standalone'
   return 'unknown'
 }
 
-function realPathOf(path: string): string | undefined {
+/** The executable a link leads to, when it can be read. */
+/** How an entry signs in, for display: the driver's label, for that entry's config when it depends on it. */
+export function methodLabelOf(driver: Pick<HarnessDriver, 'methodLabel'>, config: InstanceConfig | undefined): string | undefined {
+  if (typeof driver.methodLabel !== 'function') return driver.methodLabel
+  return config ? driver.methodLabel(config) : undefined
+}
+
+export function realPathOf(path: string): string | undefined {
   try {
     return realpathSync(path)
   } catch {
@@ -739,7 +863,9 @@ function realPathOf(path: string): string | undefined {
 /**
  * The install owner of the executable a link on PATH leads to, else of the link itself.
  * `/usr/local/bin/codex` is npm's when it links into `lib/node_modules`; `/opt/homebrew/bin/claude`
- * is Homebrew's cask; `~/.local/bin/claude` is the native installer's.
+ * is Homebrew's cask; `~/.local/bin/claude` is the native installer's. A version manager's shim
+ * (mise, Volta, Scoop) is that manager's, though it links to the manager's own program, which
+ * Homebrew or an installer may own.
  */
 export function installOwnerOf(
   path: string | undefined,
@@ -747,6 +873,8 @@ export function installOwnerOf(
   realpath: (path: string) => string | undefined = realPathOf
 ): InstallOwner {
   if (source === 'managed' || !path) return installOwner(path, source)
+  const own = installOwner(path, source)
+  if (own === 'mise' || own === 'volta' || own === 'scoop') return own
   const target = realpath(path)
   const owner = target && target !== path ? installOwner(target, source) : 'unknown'
   return owner !== 'unknown' ? owner : installOwner(path, source)
@@ -771,19 +899,28 @@ function writable(path: string): boolean {
   }
 }
 
+/** Windows folders only an administrator writes: a machine-wide WinGet, Chocolatey or global Scoop install. */
+const WINDOWS_ADMIN_FOLDERS = ['/program files/', '/program files (x86)/', '/programdata/']
+
 /**
  * Updating the executable needs rights this user lacks: the folder of the link on PATH or the
  * package manager's folder is not writable (an npm prefix owned by root). Mousse never runs sudo;
- * such an update is shown to run by hand. Windows folder rights cannot be read this way.
+ * such an update is shown to run by hand. Windows folder rights cannot be read this way, so there
+ * an install under Program Files or ProgramData (and any Chocolatey install) counts as one.
  */
 export function updateNeedsElevation(
   path: string | undefined,
   owner: InstallOwner | undefined,
   options: { platform?: NodeJS.Platform; realpath?: (path: string) => string | undefined; canWrite?: (path: string) => boolean } = {}
 ): boolean {
-  if (!path || !owner || owner === 'managed' || owner === 'unknown' || (options.platform ?? process.platform) === 'win32') return false
-  const canWrite = options.canWrite ?? writable
+  if (!path || !owner || owner === 'managed' || owner === 'unknown') return false
   const target = (options.realpath ?? realPathOf)(path) ?? path
+  if ((options.platform ?? process.platform) === 'win32') {
+    if (owner === 'choco') return true
+    // Where the files really are: nvm-windows links `C:\Program Files\nodejs` to the user's own folder.
+    return under(target.replace(/\\/g, '/').toLowerCase(), WINDOWS_ADMIN_FOLDERS)
+  }
+  const canWrite = options.canWrite ?? writable
   return !canWrite(dirname(path)) || !canWrite(installRoot(target))
 }
 

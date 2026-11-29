@@ -22,6 +22,15 @@ import {
 import type { LlmModelOption } from '../src/shared/settings'
 
 describe('modelVariants', () => {
+  it("lists a local server's ids as models of their own: phi3:medium is not phi3 at medium", () => {
+    const families = groupModelsByFamily('pi:local-ollama', [{ id: 'phi3', label: 'phi3' }, { id: 'phi3:medium', label: 'phi3:medium' }, { id: 'qwen3:fast', label: 'qwen3:fast' }])
+    expect(families.map((family) => [family.familyLabel, family.variants.map((variant) => variant.id), family.efforts, family.hasSubOptions]).sort()).toEqual([
+      ['phi3', ['phi3'], [], false],
+      ['phi3:medium', ['phi3:medium'], [], false],
+      ['qwen3:fast', ['qwen3:fast'], [], false]
+    ])
+  })
+
   it('offers standard speed and resolves it explicitly alongside fast variants', () => {
     const [family] = groupModelsByFamily('openai', [
       { id: 'gpt-5:fast', label: 'GPT-5 (fast)' },
@@ -52,6 +61,25 @@ describe('modelVariants', () => {
     expect(fable?.variants).toHaveLength(3)
     expect(fable?.hasSubOptions).toBe(true)
     expect(fable?.contexts).toEqual(['1m', '300k'])
+  })
+
+  it('keeps models named only by a different word in brackets as families of their own', () => {
+    const labelsOf = (models: LlmModelOption[]) => groupModelsByFamily('antigravity', models).map((family) => family.familyLabel).sort()
+    // Three models agy lists, nothing but the bracketed name tells them apart.
+    expect(labelsOf([
+      { id: 'gemini-pro-orchestrator-neon', label: 'Orchestrator (Neon)' },
+      { id: 'gemini-pro-orchestrator', label: 'Orchestrator (Carbon)' },
+      { id: 'gemini-pro-orchestrator-argon', label: 'Orchestrator (Argon)' }
+    ])).toEqual(['Orchestrator (Argon)', 'Orchestrator (Carbon)', 'Orchestrator (Neon)'])
+    // A nickname beside the plain name, or levels the brackets spell out, stay one family.
+    expect(labelsOf([
+      { id: 'fable-5', label: 'Fable 5' },
+      { id: 'fable', label: 'Fable 5 (fable)' }
+    ])).toEqual(['Claude Fable 5'])
+    expect(labelsOf([
+      { id: 'gemini-3-pro-low', label: 'Gemini 3 Pro (Low)' },
+      { id: 'gemini-3-pro-high', label: 'Gemini 3 Pro (High)' }
+    ])).toEqual(['Gemini 3 Pro'])
   })
 
   it('parses effort and speed suffixes from ids', () => {

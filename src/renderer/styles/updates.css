@@ -27,3 +27,38 @@
 .update-error-text { display: flex; flex: 1; flex-direction: column; gap: var(--space-4); min-width: 0; font-size: var(--settings-fs-small); }
 .update-error-text strong { font-weight: 600; }
 .update-error-text span { color: var(--text-secondary); overflow-wrap: anywhere; }
+
+/* Update everywhere's confirmation: one compact row per computer. */
+.rollout-rows { display: flex; flex-direction: column; gap: 2px; margin: 0 0 12px; padding: 0; list-style: none; }
+.rollout-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 28px;
+  font-size: 12.5px;
+}
+.rollout-row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
+.rollout-row-version { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.rollout-row-status { min-width: 96px; text-align: right; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.rollout-row[data-tone='ok'] .rollout-row-status { color: var(--success); }
+.rollout-row[data-tone='bad'] .rollout-row-status { color: var(--danger); }
+.rollout-row[data-tone='warn'] .rollout-row-status { color: var(--warning); }
+.rollout-row[data-tone='muted'] { opacity: 0.6; }
+.rollout-error { color: var(--danger); }
+
+/* The restart prompt and Update everywhere's confirmation: one line or a few rows, buttons at the control height. */
+.update-prompt:not(.update-everywhere) .modal { width: 420px; }
+.update-prompt-line { margin: 0; color: var(--text-secondary); }
+.update-prompt .rollout-rows:last-child { margin-bottom: 0; }
+.update-prompt .rollout-row-status { min-width: 0; }
+/* The control tokens live on page scopes; a dialog sits outside them, so each falls back to the same value. */
+.update-prompt .modal-footer .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--settings-control-h, 28px);
+  padding: 0 var(--space-12, 12px);
+  border-radius: var(--ui-control-radius);
+  font-size: var(--settings-fs-small, 12.5px);
+}

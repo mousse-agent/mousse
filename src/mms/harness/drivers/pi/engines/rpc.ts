@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { HarnessCaps } from '../../../../../shared/harness/types'
+import type { LocalModelFacts } from '../../../../../shared/localServers'
 import { hasContainmentEvidence, PI_RPC_EVIDENCE_ITEMS, PI_RPC_NO_SHELL_ITEMS, type ContainmentEvidence } from '../../../compatibility'
 import type { DriverContext, DriverRuntime, LiveProcessHost } from '../../../driver'
 import { PiRpcEngine, type PiEngineCatalog, type PiMousseTool, type PiRpcEngineOptions } from '../../../pi/engine'
@@ -8,7 +9,7 @@ import type { PiRuntimePaths } from '../../../pi/launch'
 import type { PiOAuthSource } from '../../../pi/oauthBroker'
 import { piShellPath } from '../../../pi/settings'
 import { instanceStateDir } from '../../../instances'
-import { piInstanceRuntime, type PiCredentials } from '../instance'
+import { piInstanceRuntime, type PiCredentials, type PiWorkerContext } from '../instance'
 
 /**
  * Pi's agent as its own process (PR 2 §4): every `pi:*` instance, except the retired providers
@@ -46,7 +47,6 @@ export const PI_RPC_CAPS: HarnessCaps = Object.freeze({
   historyInjection: 'prompt',
   mcp: true,
   childPolicy: 'enforced',
-  planMode: true,
   contextUsage: 'reported',
   toolControl: 'approval_only',
   autoPermissionMode: false,
@@ -129,6 +129,12 @@ export interface PiRpcDriverOptions {
   catalog(providerId: string): PiEngineCatalog
   /** The stored key of a provider, if it has one. */
   apiKey?(providerId: string): string | undefined
+  /** Local servers: a model's facts for the turn policy, and a bounded read of the list at dispatch (`PiRpcEngineOptions.localModel`). */
+  local?: {
+    facts(providerId: string, modelId: string): LocalModelFacts | undefined
+    has(providerId: string): boolean
+    refresh(providerId: string, options?: { signal?: AbortSignal }): Promise<unknown>
+  }
   /** Mousse's tools for a thread, with their class; as `runId`'s turn is offered them when given (`ToolRegistry.listForTurn`). */
   mousseTools?(threadId: string, runId?: string): PiMousseTool[]
   /** The user's own MCP tools a turn is offered, proxied through Mousse's MCP server (`userMcp: 'proxy'`). */
@@ -154,7 +160,7 @@ export interface PiRpcDriverOptions {
   platform?: NodeJS.Platform
   evidence?: readonly ContainmentEvidence[]
   /** Test seams passed through to the engine. */
-  engine?: Partial<Pick<PiRpcEngineOptions, 'warmMs' | 'readyDeadlineMs' | 'commandDeadlineMs' | 'settings' | 'host' | 'adjustLaunch' | 'onCommand' | 'testEnv'>>
+  engine?: Partial<Pick<PiRpcEngineOptions, 'warmMs' | 'delegateWarmMs' | 'maxIdleSessions' | 'readyDeadlineMs' | 'commandDeadlineMs' | 'settings' | 'host' | 'adjustLaunch' | 'onCommand' | 'testEnv'>>
 }
 
 /** The evidence inputs of a profile's RPC options. */
@@ -168,7 +174,7 @@ export function piRpcEvidenceOf(options: PiRpcDriverOptions): PiRpcEvidenceInput
   return { platform: options.platform ?? process.platform, piVersion, ...(options.evidence ? { evidence: options.evidence } : {}) }
 }
 
-export function createRpcRuntime(context: DriverContext, providerId: string, label: string, credentials: () => PiCredentials | undefined, options: PiRpcDriverOptions): DriverRuntime {
+export function createRpcRuntime(context: DriverContext, providerId: string, label: string, credentials: () => PiCredentials | undefined, options: PiRpcDriverOptions, worker?: PiWorkerContext): DriverRuntime {
   const capabilities = piRpcCaps(piRpcEvidenceOf(options))
   const notice = engineNotice(context, label)
   const engine = new PiRpcEngine({
@@ -192,6 +198,9 @@ export function createRpcRuntime(context: DriverContext, providerId: string, lab
     stateDir: context.stateDir,
     runtime: () => options.runtime(),
     catalog: () => options.catalog(providerId),
+    ...(options.local?.has(providerId)
+      ? { localModel: (modelId: string) => options.local!.facts(providerId, modelId), refreshLocal: (signal: AbortSignal) => options.local!.refresh(providerId, { signal }) }
+      : {}),
     ...(options.apiKey ? { apiKey: () => options.apiKey!(providerId) } : {}),
     ...(options.oauth ? { oauth: options.oauth } : {}),
     extraEnv: () => ({ ...(options.credentialEnv?.(providerId) ?? {}), ...(context.config.env ?? {}) }),
@@ -224,7 +233,7 @@ export function createRpcRuntime(context: DriverContext, providerId: string, lab
       return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
     }
   })
-  const base = piInstanceRuntime(context.instanceId, providerId, credentials, adapter)
+  const base = piInstanceRuntime(context.instanceId, providerId, credentials, adapter, worker)
   const credential = credentialChanges(engine, () => options.identity?.(providerId), Boolean(options.identity))
   return {
     ...base,

@@ -133,6 +133,8 @@ const MODE: Phrase = phrase('Changed the permission mode', 'changed the permissi
 const RULES: Phrase = phrase('Cleared "Always" rules', 'cleared "Always" rules', 'cleared "Always" rules {n} times')
 const PAUSE: Phrase = phrase('Resumed or cancelled a paused turn', 'resumed or cancelled a paused turn', 'resumed or cancelled {n} paused turns')
 const AGENTS: Phrase = phrase('Stopped subagents', 'stopped subagents', 'stopped subagents {n} times')
+/** Continue or Stop on a held chain of agent messages (`threads.chainHold`). */
+const CHAIN_HOLD: Phrase = phrase('Continued or stopped held agent messages', 'continued or stopped held agent messages', 'continued or stopped held agent messages {n} times')
 const TASKS: Phrase = phrase('Changed a task', 'changed a task', 'changed {n} tasks')
 const APPLET: Phrase = phrase('Saved an applet', 'saved an applet', 'saved {n} applets')
 const WORKFLOW: Phrase = phrase('Worked on a workflow run', 'worked on a workflow run', 'worked on workflow runs {n} times')
@@ -146,6 +148,8 @@ const UNDO: Phrase = phrase('Undid a turn', 'undid a turn', 'undid {n} turns')
 const REDO: Phrase = phrase('Redid a turn', 'redid a turn', 'redid {n} turns')
 const REVERT: Phrase = phrase('Reverted code', 'reverted code', 'reverted code {n} times')
 const CONTEXT: Phrase = phrase('Cleared or compacted a thread’s context', 'cleared or compacted a thread’s context', 'cleared or compacted a thread’s context {n} times')
+/** `/goal` and the goal marker's buttons: show, set, continue, stop or clear a thread's goal. */
+const GOAL: Phrase = phrase('Worked on a thread’s goal', 'worked on a thread’s goal', 'worked on thread goals {n} times')
 const HISTORY: Phrase = phrase('Changed the thread’s history', 'changed a thread’s history', 'changed a thread’s history {n} times')
 const WORKSPACE: Phrase = phrase('Restored a workspace', 'restored a workspace', 'restored a workspace {n} times')
 const OPERATION: Phrase = phrase('Handled a Git operation in progress', 'handled a Git operation in progress', 'handled Git operations in progress {n} times')
@@ -168,9 +172,15 @@ const TERMINAL: Phrase = phrase('Opened a terminal', 'opened a terminal', 'opene
 const TERMINAL_KILL: Phrase = phrase('Closed a terminal', 'closed a terminal', 'closed {n} terminals')
 const CREATE: Phrase = phrase('Created a thread', 'created a thread', 'created {n} threads')
 const PROJECT: Phrase = phrase('Changed a project', 'changed a project', 'changed projects {n} times')
+const TRUST_GIT: Phrase = phrase("Trusted a repository’s Git settings", "trusted a repository’s Git settings", "trusted repositories’ Git settings {n} times")
 const PROJECT_OPEN: Phrase = phrase('Opened a folder as a project', 'opened a folder as a project', 'opened {n} folders as projects')
+const CLONE: Phrase = phrase('Cloned a repository as a project', 'cloned a repository as a project', 'cloned {n} repositories as projects')
+const SOURCE_CONTROL: Phrase = phrase('Connected GitHub', 'connected GitHub', 'connected GitHub {n} times')
 const AUTOMATION: Phrase = phrase('Changed an automation', 'changed an automation', 'changed automations {n} times')
 const AUTOMATION_RUN: Phrase = phrase('Ran an automation', 'ran an automation', 'ran automations {n} times')
+const PROVIDER: Phrase = phrase('Changed a provider', 'changed a provider', 'changed providers {n} times')
+const PROVIDER_KEY: Phrase = phrase("Saved a provider's key", "saved a provider's key", 'saved provider keys {n} times')
+const PROVIDER_SIGN_IN: Phrase = phrase('Signed a provider in or out', 'signed a provider in or out', 'signed providers in or out {n} times')
 const OTHER: Phrase = phrase('Made a change', 'made a change', 'made {n} other changes')
 
 /** A change that is a notice to the owner, not a thing to count. */
@@ -221,6 +231,7 @@ const PHRASES: Record<string, Phrase> = {
   'runs.cancelPause': PAUSE,
   'subagents.stopAll': AGENTS,
   'threads.stopBackground': AGENTS,
+  'threads.chainHold': CHAIN_HOLD,
   'agents.stop': AGENTS,
   'tasks.create': TASKS,
   'tasks.update': TASKS,
@@ -236,13 +247,17 @@ const PHRASES: Record<string, Phrase> = {
   'threads.archive': ORGANIZE,
   // Legacy name of `threads.archive`, from an older Mousse.
   'threads.settle': ORGANIZE,
+  // Dismissing the notice of an archive the thread's agent asked for that was kept.
+  'threads.dismissArchiveKept': ORGANIZE,
   'threads.delete': DELETE,
   'threads.regenerateTitle': RENAME,
   'threads.clearContext': CONTEXT,
   'threads.compact': CONTEXT,
   'threads.stopCompaction': CONTEXT,
+  'threads.goal': GOAL,
   'threads.setWorktreeEnabled': THREAD_SETTING,
   'threads.setExpiry': THREAD_SETTING,
+  'threads.setHidden': THREAD_SETTING,
   'thread.fork': FORK,
   'thread.mergeBack': MERGE_BACK,
   'actions.undoLatest': UNDO,
@@ -258,6 +273,7 @@ const PHRASES: Record<string, Phrase> = {
   'operations.abort': OPERATION,
   'operations.recover': OPERATION,
   'files.write': SAVE,
+  'files.save': SAVE,
   'publish.start': PUBLISH,
   'git.checkout': BRANCH,
   'git.commit': COMMIT,
@@ -293,13 +309,36 @@ const PHRASES: Record<string, Phrase> = {
   'projects.rename': PROJECT,
   'projects.pin': PROJECT,
   'projects.remove': PROJECT,
+  'projects.trustGitSettings': TRUST_GIT,
   'projects.open': PROJECT_OPEN,
+  'sourceControl.clone': CLONE,
+  'sourceControl.connect': SOURCE_CONTROL,
+  'sourceControl.cancel': SOURCE_CONTROL,
   'scheduled.create': AUTOMATION,
   'scheduled.update': AUTOMATION,
   'scheduled.pause': AUTOMATION,
   'scheduled.resume': AUTOMATION,
   'scheduled.delete': AUTOMATION,
-  'scheduled.run': AUTOMATION_RUN
+  'scheduled.run': AUTOMATION_RUN,
+  'providers.instances.add': PROVIDER,
+  'providers.instances.remove': PROVIDER,
+  'providers.instances.configure': PROVIDER,
+  'providers.instances.setEnabled': PROVIDER,
+  'providers.instances.install': PROVIDER,
+  'providers.instances.removeInstall': PROVIDER,
+  'providers.instances.cancelInstall': PROVIDER,
+  'providers.instances.update': PROVIDER,
+  'providers.instances.allowKnownProblem': PROVIDER,
+  'providers.instances.refreshModels': PROVIDER,
+  'providers.instances.refreshAllModels': PROVIDER,
+  'providers.instances.setModelPrefs': PROVIDER,
+  'providers.instances.setSecret': PROVIDER_KEY,
+  'providers.local.connect': PROVIDER,
+  'providers.local.setModel': PROVIDER,
+  'providers.local.checkTools': PROVIDER,
+  'providers.instances.signIn': PROVIDER_SIGN_IN,
+  'providers.instances.respondSignIn': PROVIDER_SIGN_IN,
+  'providers.instances.signOut': PROVIDER_SIGN_IN
 }
 
 /** Every method the owner audits as a change that has words of its own; the test checks it against the routed table. */

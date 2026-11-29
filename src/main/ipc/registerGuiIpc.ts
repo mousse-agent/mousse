@@ -1,3 +1,4 @@
+import { ROLLOUT_METHOD_LIST } from '../../shared/updateRollout'
 import type { BotTelling } from '../../shared/bots/personal/telling'
 import { registerAppletIpc } from '../applets/registerAppletIpc'
 import { registerMemoryDiagnosticsIpc } from '../diagnostics/memoryIpc'
@@ -7,6 +8,7 @@ import { registerLinuxWindowResizeIpc } from '../linuxWindowResizeIpc'
 import type { SubagentSummary } from '../../shared/subagents'
 import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { SetVendorSettingInput } from '../../shared/harness/vendorSettings'
+import type { SetModelRouteInput } from '../../shared/harness/modelRoute'
 import { CHAT_METHODS } from '../../shared/chats'
 import { CHAT_RESOURCE_METHODS } from '../../shared/chatResources'
 import { CHAT_NETWORK_METHODS } from '../../shared/chatsNetwork'
@@ -16,13 +18,15 @@ import { BRIDGE_HUB_LOCAL_METHODS } from '../../shared/bridge/types'
 import { BRIDGE_ACTIVITY_METHODS } from '../../shared/bridge/deviceActivity'
 import { SPACES_LOCAL_METHODS } from '../../shared/spaces/local'
 import { BOTS_LOCAL_METHODS } from '../../shared/bots/space/local'
-import { BOTS_PERSONAL_V2_METHODS, BOTS_WORK_METHODS } from '../../shared/bots/personal/methods'
+import { BOTS_ELSEWHERE_METHODS, BOTS_PERSONAL_V2_METHODS, BOTS_WORK_METHODS } from '../../shared/bots/personal/methods'
 import { BOT_DEVICE_METHODS } from '../../shared/bots/personal/deviceAccess'
+import { BOT_MARK_METHODS } from '../../shared/bots/personal/marks'
 import { BOTS_BROWSER_METHODS } from '../../shared/bots/personal/browser'
 import type { BotChatMessage } from '../../shared/bots/personal/chat'
 import { AUTOMATIONS_METHODS, type ScheduledRunEnded } from '../../shared/automations'
 import { SECRET_METHODS } from '../../shared/secretRequests'
 import { COMPUTER_USE_METHODS } from '../../shared/computerUse'
+import { SOURCE_CONTROL_METHODS } from '../../shared/sourceControl'
 import { BUG_REPORT_METHODS } from '../../shared/bugReports'
 import { SPACE_ARCHIVE_METHODS } from '../../shared/spaces/archive'
 /**
@@ -100,6 +104,7 @@ import {
 import { surfaceToWindowBackground } from '../../shared/accentPalette'
 import { appearanceSurfaceBase } from '../../shared/themeSurfaces'
 import { showCopyMenu, writePngToClipboard } from '../contextMenu'
+import { setPageKeyboard } from '../zoomShortcuts'
 import { pickExecutable } from './pickExecutable'
 import { stageBotAttachment, stageThreadAttachment } from './botAttachments'
 import { chooseBrowserViewFiles, type BrowserViewFilesDeps } from './browserViewFiles'
@@ -168,6 +173,7 @@ import type {
   MainView,
   OrchestratorContextUsageInput,
   OrchestratorSendInput,
+  OrchestratorSteerResult,
   PermissionMode,
   ScheduledJobPatch,
   ScheduledSettingsUpdate,
@@ -191,6 +197,8 @@ import { resnapshotTurnState } from '../mms/resnapshotTurnState'
 import type { GuiConnectionLog } from '../mms/guiConnectionLog'
 import { describeLinkError } from '../mms/guiConnectionLog'
 import { QuietTurnWatch } from '../mms/quietTurnWatch'
+import { ComputerWait } from '../mms/computerWait'
+import { waitsForComputer } from '../../shared/bridge/computerErrors'
 import { createDevTurnEndDropper } from '../mms/devTurnEndDropper'
 import { isQualifiedId, parseQualifiedId, unqualifyId } from '../../shared/threadRef'
 import type { UsageHistoryRequest } from '../../shared/usageHistory'
@@ -252,6 +260,13 @@ let warmStartViewListening = false
 const UNDELIVERED_CATCH_UP_DELAY_MS = 1_000
 
 /**
+ * Messages in one page of a long thread's older messages. A turn of agent work is often more than a hundred of them
+ * (each tool call is one), so the service's default of 100 brought less than a turn per page. The service also caps a
+ * page's bytes, and takes at most 500.
+ */
+const EARLIER_PAGE_MESSAGES = 300
+
+/**
  * The renderer feature bridge is deliberately smaller than the legacy GUI IPC
  * surface. New profile-scoped feature clients may only invoke registrations
  * owned by the platform domain layer through this list.
@@ -262,17 +277,21 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...CHAT_NETWORK_METHODS,
   ...NET_LOCAL_METHODS.filter(method => !['net.plus.bind','net.plus.connect'].includes(method)),
   ...NET_ENGINE_LOCAL_METHODS,
+  ...ROLLOUT_METHOD_LIST,
   ...BRIDGE_HUB_LOCAL_METHODS,
   ...BRIDGE_ACTIVITY_METHODS,
   ...SPACES_LOCAL_METHODS,
   ...BOTS_LOCAL_METHODS,
   ...BOTS_PERSONAL_V2_METHODS,
+  ...BOTS_ELSEWHERE_METHODS,
+  ...BOT_MARK_METHODS,
   ...BOTS_WORK_METHODS,
   ...BOT_DEVICE_METHODS,
   ...BOTS_BROWSER_METHODS,
   ...AUTOMATIONS_METHODS,
   ...SECRET_METHODS,
   ...COMPUTER_USE_METHODS,
+  ...SOURCE_CONTROL_METHODS,
   ...BUG_REPORT_METHODS,
   ...SPACE_ARCHIVE_METHODS,
   ...SPEECH_HOST_METHODS,
@@ -296,7 +315,8 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'skills.importPackage', 'skills.exportPackage',
   'mcp.create', 'mcp.update', 'mcp.read', 'mcp.enable', 'mcp.delete',
   'mcp.testConnection', 'mcp.beginAuth', 'mcp.cancelAuth', 'mcp.revokeAuth',
-  'orchestrator.sendAccepted', 'runs.resumeNow', 'runs.cancelPause', 'threads.goal', 'threads.setHidden'
+  'orchestrator.sendAccepted', 'runs.resumeNow', 'runs.cancelPause', 'threads.goal', 'threads.setHidden', 'threads.chainHold',
+  'threads.dismissArchiveKept'
 ])
 
 class PlatformRequestError extends AppError {
@@ -457,6 +477,40 @@ function pullRequestScopeParams(scope: PullRequestScope | undefined): Record<str
     ...(typeof scope?.branch === 'string' ? { expectedBranch: scope.branch } : {})
   }
 }
+
+/** A renderer's object argument, or none (the daemon validates every field). */
+function objectParams(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
+}
+
+/** The provider calls a window may send to another computer, and the field of the answer it returns (`.`: all of it). */
+export const REMOTE_PROVIDER_RESULTS: Readonly<Record<string, string>> = Object.freeze({
+  'providers.snapshots': 'snapshots',
+  'providers.events': '.',
+  'providers.catalog.addOptions': 'options',
+  'providers.registry.search': 'agents',
+  'providers.instances.add': 'snapshot',
+  'providers.instances.setSecret': 'snapshot',
+  'providers.instances.remove': '.',
+  'providers.instances.configure': 'snapshot',
+  'providers.instances.setEnabled': 'snapshot',
+  'providers.instances.install': 'operation',
+  'providers.instances.removeInstall': 'result',
+  'providers.instances.cancelInstall': 'cancelled',
+  'providers.instances.update': 'operation',
+  'providers.instances.signIn': 'operation',
+  'providers.instances.respondSignIn': 'ok',
+  'providers.instances.signOut': 'snapshot',
+  'providers.instances.allowKnownProblem': 'snapshot',
+  'providers.instances.recheck': 'snapshot',
+  'providers.instances.refreshModels': 'snapshot',
+  'providers.instances.refreshAllModels': 'results',
+  'providers.instances.setModelPrefs': 'snapshot',
+  'providers.local.detect': 'rows',
+  'providers.local.connect': '.',
+  'providers.local.setModel': 'ok',
+  'providers.local.checkTools': '.'
+})
 
 export function registerGuiIpc(
   services: GuiIpcServices,
@@ -1217,6 +1271,13 @@ export function registerGuiIpc(
       return
     }
     if (!binding || (event.profileId && event.profileId !== binding.profileId)) return
+    // A network change (a device connected or dropped) or an update from the thread itself: the computer of a shown
+    // thread that could not be reached may be back.
+    if (
+      event.type === 'net.updated' ||
+      (event.type === 'ui.notify' && (event.data as { kind?: unknown } | null)?.kind === 'net-engine') ||
+      (event.threadId && computerWait.waiting(senderId, event.threadId))
+    ) computerWait.wake(senderId)
     // Installation events are already bridged by the base session. Personal
     // events, including Default, need this exact window's presentation state.
     if (!event.profileId) return
@@ -1463,7 +1524,10 @@ export function registerGuiIpc(
   const catchUpWindow = coalescedRunner(async (senderId: number) => {
     const reasons = takeReasons(catchUpReasons, senderId)
     const win = windowBySender(senderId)
-    if (!win) return
+    if (!win) {
+      computerWait.clear(senderId)
+      return
+    }
     const binding = guiMms.getWindowBindingForSender(senderId)
     if (!binding) {
       // A profile switch reads the new profile in full when it ends: nothing to catch up.
@@ -1481,6 +1545,8 @@ export function registerGuiIpc(
     const profileId = binding.profileId
     const presentation = presentationForSender(senderId)
     const activeId = presentation.getActiveThreadId()
+    // The shown thread's computer cannot be reached: its own wait reads it (`COMPUTER_RETRY`), not every gap.
+    const threadWaits = computerWait.waiting(senderId, activeId) && !reasons.includes(COMPUTER_RETRY)
     const target = (channel: string, data: unknown): void => {
       if (win.isDestroyed()) return
       warmStart?.observe(profileId, channel, data)
@@ -1495,7 +1561,7 @@ export function registerGuiIpc(
     // The missed events may have changed any thread's status (a turn ended, the service restarted): read them all
     // again, so the sidebar's Working and Done marks are the service's.
     try {
-      const moved = await readStatuses(senderId, profileId, !activeId)
+      const moved = await readStatuses(senderId, profileId, !activeId || threadWaits)
       if (moved) changed.push(`activity:${moved}`)
       target('threads:activity', tracker.getSnapshot())
     } catch (error) {
@@ -1504,7 +1570,8 @@ export function registerGuiIpc(
     }
     let turnAfter: TurnState | undefined
     let messages: number | undefined
-    if (activeId) {
+    let waitMs: number | undefined
+    if (activeId && !threadWaits) {
       try {
         const instance = guiMms.instanceForSender?.(senderId)
         const snap = await guiMms.snapshotThreadForSender(senderId, activeId)
@@ -1516,9 +1583,14 @@ export function registerGuiIpc(
           messages = Array.isArray(snap.messages) ? snap.messages.length : undefined
           if (turnBefore?.phase !== turnAfter.phase || turnBefore?.turnId !== turnAfter.turnId) changed.push('turn')
         }
+        computerWait.clear(senderId)
       } catch (error) {
         failed = describeLinkError(error)
-        console.error('window thread could not be read again:', failed)
+        if (isQualifiedId(activeId) && waitsForComputer(error)) waitMs = computerWait.failed(senderId, activeId)
+        else {
+          computerWait.clear(senderId)
+          console.error('window thread could not be read again:', failed)
+        }
       }
     }
     if (reasons.some((reason) => LIST_REREAD_REASONS.has(reason))) {
@@ -1538,9 +1610,24 @@ export function registerGuiIpc(
       // The answer was older than an update already applied: the update stays.
       kept: kept.length ? kept : undefined,
       messages,
-      error: failed
+      error: failed,
+      // The thread's computer cannot be reached: the next read waits this long, or until that computer may be back.
+      retryInMs: waitMs,
+      waiting: threadWaits || undefined
     })
     noteShown(senderId)
+  })
+
+  /** The reason a catch-up carries when the wait for the shown thread's computer is over. */
+  const COMPUTER_RETRY = 'computer-retry'
+  const computerWait = new ComputerWait({
+    onRetry: (senderId, threadId) => {
+      if (presentationForSender(senderId).getActiveThreadId() !== threadId) {
+        computerWait.clear(senderId)
+        return
+      }
+      requestCatchUp(senderId, COMPUTER_RETRY)
+    }
   })
 
   const catchUpTimers = new Map<number, ReturnType<typeof setTimeout>>()
@@ -1605,6 +1692,7 @@ export function registerGuiIpc(
       const win = windowBySender(senderId)
       if (!win) {
         quietWatch.forget(senderId)
+        computerWait.clear(senderId)
         return
       }
       const binding = guiMms.getWindowBindingForSender(senderId)
@@ -1615,6 +1703,19 @@ export function registerGuiIpc(
       }
       const activeId = presentationForSender(senderId).getActiveThreadId()
       const answersGap = reasons.includes('gap')
+      if (activeId && computerWait.waiting(senderId, activeId)) {
+        // The shown thread's computer cannot be reached and its own wait reads it again. A gap reads every thread's
+        // status, which answers the gap flag: the flag a failed read left would otherwise ask again on every update.
+        if (answersGap) {
+          try {
+            await readStatuses(senderId, binding.profileId, true)
+            if (!win.isDestroyed()) win.webContents.send('threads:activity', activityTrackerFor(binding.profileId).getSnapshot())
+          } catch (error) {
+            linkLog.write('check.failed', { window: senderId, reasons, read: 'activity', error: describeLinkError(error) })
+          }
+        }
+        return
+      }
       if (!activeId) {
         // With no thread open, a gap is answered by reading every thread's status (it clears the gap flag).
         if (answersGap) {
@@ -1658,10 +1759,14 @@ export function registerGuiIpc(
       for (const reason of reasons) addCatchUpReason(senderId, catchUpReasonOfCheck(reason))
       await catchUpWindow(senderId)
     } catch (error) {
-      linkLog.write('check.failed', { window: senderId, reasons, error: describeLinkError(error) })
+      const activeId = presentationForSender(senderId).getActiveThreadId()
+      // The shown thread's computer cannot be reached: reading it in full now would fail the same way. Its wait reads
+      // it once that computer may be back.
+      const retryInMs = activeId && isQualifiedId(activeId) && waitsForComputer(error) ? computerWait.failed(senderId, activeId) : undefined
+      linkLog.write('check.failed', { window: senderId, reasons, error: describeLinkError(error), retryInMs })
       // A failed status check cannot say that the transcript is current. Read it in full or let the window's
       // reopening do so if the connection closed.
-      if (reasons.includes('gap')) requestCatchUp(senderId, 'live-gap')
+      if (retryInMs === undefined && reasons.includes('gap')) requestCatchUp(senderId, 'live-gap')
     } finally {
       if (reasons.includes('quiet')) quietWatch.checked(senderId)
     }
@@ -1956,8 +2061,9 @@ export function registerGuiIpc(
     return res.requests
   })
   // Every thread's waiting questions and approval requests, so the sidebar can tell which threads wait for an approval.
-  registerHandler('orchestrator:pendingQuestions', async () => {
-    const res = await guiMms.request<{ pending: PendingUserQuestions[] }>('orchestrator.pendingQuestions', {})
+  // Given a thread, only its own: a thread of another computer is read there (`orchestrator.pendingQuestions` routes).
+  registerHandler('orchestrator:pendingQuestions', async (_e, threadId?: string) => {
+    const res = await guiMms.request<{ pending: PendingUserQuestions[] }>('orchestrator.pendingQuestions', withThreadId({}, threadId))
     return res.pending
   })
 
@@ -1968,17 +2074,23 @@ export function registerGuiIpc(
     return res.ok
   })
 
-  registerHandler('orchestrator:steer', async (_e, text: string, threadId?: string) => {
+  registerHandler('orchestrator:steer', async (_e, text: string, threadId?: string): Promise<OrchestratorSteerResult> => {
     const id = threadId ?? currentPresentation().getActiveThreadId()
     if (!id) return false
-    const res = await guiMms.request<{ ok: boolean; steered?: boolean; queued?: boolean }>('orchestrator.steer', {
-      threadId: id,
-      text: String(text ?? ''),
-      source: 'gui-steer'
-    })
-    // Queued instead (the running turn could not take it): said apart, so the composer does not call it steered.
-    if (res.ok && res.steered === false && res.queued) return 'queued'
-    return res.ok
+    try {
+      const res = await guiMms.request<{ ok: boolean; steered?: boolean; queued?: boolean }>('orchestrator.steer', {
+        threadId: id,
+        text: String(text ?? '')
+      })
+      // Queued instead (the running turn could not take it): said apart, so the composer does not call it steered.
+      if (res.ok && res.steered === false && res.queued) return 'queued'
+      return res.ok
+    } catch (err) {
+      noteUncertainOutcome(err)
+      const error = guiChatRequestError(err)
+      if (error.code === 'outcome_uncertain' || error.code === 'workspace_connection_lost') return 'uncertain'
+      return { refused: true, code: error.code, message: error.message }
+    }
   })
 
   registerHandler('orchestrator:steerNow', async (_e, request: { threadId: string; runId: string; holdGeneration: number; itemIds: string[]; clientRequestId: string }) => {
@@ -2491,8 +2603,8 @@ export function registerGuiIpc(
     // A private thread stays on this computer; the daemon refuses one sent to another computer.
     ...(opts?.localOnly === true ? { localOnly: true } : {}),
     ...(typeof opts?.expiresAt === 'string' ? { expiresAt: opts.expiresAt, ...(opts.expiryStopsRun === true ? { expiryStopsRun: true } : {}) } : {}),
-    // A worktree started from another branch is made on this computer only.
-    ...(typeof opts?.baseBranch === 'string' && opts.baseBranch && !opts.node ? { baseBranch: opts.baseBranch } : {}),
+    // A new worktree started from another branch, on this computer or another (one too old to take it refuses the create).
+    ...(typeof opts?.baseBranch === 'string' && opts.baseBranch ? { baseBranch: opts.baseBranch } : {}),
     // A new chat of this window takes its project's remembered choices; another computer is never asked to.
     ...(opts?.rememberedChoices === true && !opts.node ? { rememberedChoices: true } : {}),
     // The model and mode the composer shows; another computer's create takes neither, so they are set there afterwards.
@@ -2537,7 +2649,7 @@ export function registerGuiIpc(
   registerHandler('threads:loadEarlier', async (_e, threadId: string, before: string) =>
     guiMms.request<{ messages: unknown[]; earlier?: { before: string; count: number } }>(
       'thread.messages',
-      withThreadId({ before }, threadId)
+      withThreadId({ before, limit: EARLIER_PAGE_MESSAGES }, threadId)
     )
   )
   registerHandler('threads:messageImage', async (_e, threadId: string, messageId: string, index: number) =>
@@ -2550,6 +2662,12 @@ export function registerGuiIpc(
     guiMms.request<{ name: string; mimeType: string; data: string }>(
       'thread.messageImage',
       withThreadId({ queueItemId, index }, threadId)
+    )
+  )
+  // A picture a reply of another computer's thread shows by its file's path: that computer reads it, in pieces.
+  registerHandler('threads:replyImage', async (_e, threadId: string, messageId: string, src: string): Promise<FileAsset> =>
+    readAssetInPieces((offset, length) =>
+      guiMms.request<AssetPiece>('thread.replyImage', withThreadId({ messageId, src, offset, length }, threadId))
     )
   )
 
@@ -2624,9 +2742,9 @@ export function registerGuiIpc(
     return { threadId: forked.threadId }
   })
 
-  // A side chat: a fork of the thread as it is now, kept in its side panel. The open thread stays open.
+  // A side chat: a fork of the thread as it is now, kept in its side panel. The open thread stays open. A side chat of a
+  // thread on another computer is made there, and reaches this computer's lists with that computer's next list.
   registerHandler('threads:newSideChat', async (_e, threadId: string) => {
-    if (isQualifiedId(threadId)) throw new Error('Side chats are for threads on this computer.')
     const forked = await guiMms.request<{ threadId: string }>('thread.fork', {
       sourceThreadId: threadId,
       atRunOrdinal: 'latest_stable',
@@ -2635,6 +2753,14 @@ export function registerGuiIpc(
       clientRequestId: randomUUID()
     })
     return { threadId: forked.threadId }
+  })
+
+  // A window shows a thread of another computer that is not its selected one (an open side chat): its live events reach
+  // this computer only while a window holds it (`threads.focus`), as selecting a thread does. A thread of this computer
+  // reaches every window anyway.
+  registerHandler('threads:focus', async (_e, threadId: string, focused: boolean) => {
+    if (!isQualifiedId(threadId)) return
+    await guiMms.request('threads.focus', { threadId, focused: focused === true })
   })
 
   registerHandler('threads:clearContext', async (_e, threadId: string) => {
@@ -2757,10 +2883,20 @@ export function registerGuiIpc(
     broadcastIfRouted([threadId], res)
     return res.thread
   })
-  registerHandler('threads:archive', async (_e, threadId: string, archived: boolean) => {
-    const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>('threads.archive', { threadId, archived })
-    broadcastIfRouted([threadId], res)
-    return res.thread
+  registerHandler('threads:archive', async (_e, threadId: string, archived: boolean, options?: { force?: boolean }) => {
+    try {
+      // `force`: Stop and archive. A service from before it takes no such key and archives as it always did.
+      const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>('threads.archive', { threadId, archived, ...(options?.force === true ? { force: true } : {}) })
+      broadcastIfRouted([threadId], res)
+      return res.thread
+    } catch (error) {
+      // Answered, not thrown, so the window gets what still runs: it offers Stop and archive.
+      if (error instanceof MmsProtocolError && error.code === 'thread_busy') {
+        const blockers = (error.details as { blockers?: unknown } | undefined)?.blockers
+        return { ok: false, code: error.code, message: error.message, blockers: Array.isArray(blockers) ? blockers : [] }
+      }
+      throw error
+    }
   })
   registerHandler(
     'threads:reorder',
@@ -2773,11 +2909,12 @@ export function registerGuiIpc(
       return res.threads
     }
   )
-  registerHandler('threads:search', async (_e, query: string, limit?: number, options?: { perThread?: boolean }) => {
+  registerHandler('threads:search', async (_e, query: string, limit?: number, options?: { perThread?: boolean; others?: boolean }) => {
     const res = await guiMms.request<ThreadSearchResponse>('threads.search', {
       query,
       limit,
-      ...(options?.perThread === true ? { perThread: true } : {})
+      ...(options?.perThread === true ? { perThread: true } : {}),
+      ...(options?.perThread === true && options.others === true ? { others: true } : {})
     })
     // The computers that were not searched are named with the matches of the others.
     return { results: res.results, ...(res.skipped?.length ? { skipped: res.skipped } : {}) }
@@ -3811,6 +3948,10 @@ export function registerGuiIpc(
     const res = await guiMms.request<{ options: unknown }>('settings.getOptions')
     return res.options
   })
+  registerHandler('settings:getTitleOptions', async () => {
+    const res = await guiMms.request<{ titleOptions: unknown }>('settings.titleOptions')
+    return res.titleOptions
+  })
 
   registerHandler('lineEdits:getStats', () => guiMms.request('stats.lineEdits'))
   registerHandler('usageStats:getStats', () => guiMms.request('stats.usage'))
@@ -3962,6 +4103,8 @@ export function registerGuiIpc(
   const recheckInstance = instanceCommand('providers.instances.recheck', 'snapshot')
   const instanceVendorSettings = instanceCommand('providers.instances.vendorSettings', 'settings')
   const setInstanceVendorSetting = instanceCommand('providers.instances.setVendorSetting', 'settings')
+  const instanceModelRoute = instanceCommand('providers.instances.modelRoute', 'route')
+  const setInstanceModelRoute = instanceCommand('providers.instances.setModelRoute', 'route')
   const allowKnownProblem = instanceCommand('providers.instances.allowKnownProblem', 'snapshot')
   const moveInstance = instanceCommand('providers.instances.move', 'result')
   const removeInstanceInstall = instanceCommand('providers.instances.removeInstall', 'result')
@@ -3980,8 +4123,8 @@ export function registerGuiIpc(
   })
   registerHandler('providers:instances:configure', async (_e, instanceId: string, patch: unknown) =>
     configureInstance({ instanceId, patch }))
-  registerHandler('providers:instances:setEnabled', async (_e, instanceId: string, scope: unknown, enabled: unknown) =>
-    setInstanceEnabled({ instanceId, scope, enabled }))
+  registerHandler('providers:instances:setEnabled', async (_e, instanceId: string, enabled: unknown) =>
+    setInstanceEnabled({ instanceId, enabled }))
   registerHandler('providers:instances:install', async (_e, instanceId: string) => installInstance({ instanceId }))
   registerHandler('providers:instances:cancelInstall', async (_e, operationId: string) =>
     cancelInstanceInstall({ operationId }))
@@ -4002,6 +4145,13 @@ export function registerGuiIpc(
       expectedRevision: input?.expectedRevision,
       ...(input?.confirmShared === true ? { confirmShared: true } : {})
     }))
+  // A Codex entry's model provider, on this computer's service only; the key comes back masked.
+  registerHandler('providers:instances:modelRoute', async (_e, instanceId: string) => instanceModelRoute({ instanceId }))
+  registerHandler('providers:instances:setModelRoute', async (_e, input: SetModelRouteInput) =>
+    setInstanceModelRoute({
+      instanceId: input?.instanceId,
+      route: input?.route ? { table: input.route.table, baseUrl: input.route.baseUrl } : null
+    }))
   registerHandler('providers:instances:allowKnownProblem', async (_e, instanceId: string, version: string) =>
     allowKnownProblem({ instanceId, version }))
   registerHandler('providers:instances:move', async (_e, instanceId: string, toInstanceId: string, options?: { copyKey?: boolean }) =>
@@ -4014,6 +4164,22 @@ export function registerGuiIpc(
   registerHandler('providers:instances:refreshAllModels', async () => refreshAllInstanceModels({}))
   registerHandler('providers:instances:setModelPrefs', async (_e, instanceId: string, patch: unknown) =>
     setInstanceModelPrefs({ instanceId, patch }))
+  // Local model servers (Add provider → Local models). A server's key goes to the daemon only; it is never logged.
+  registerHandler('providers:local:detect', async () => (await guiMms.request<{ rows: unknown[] }>('providers.local.detect', {})).rows)
+  registerHandler('providers:local:connect', async (_e, input: unknown) => guiMms.request('providers.local.connect', objectParams(input)))
+  registerHandler('providers:local:setModel', async (_e, input: unknown) =>
+    (await guiMms.request<{ ok: boolean }>('providers.local.setModel', objectParams(input))).ok)
+  registerHandler('providers:local:checkTools', async (_e, input: unknown) => guiMms.request('providers.local.checkTools', objectParams(input)))
+  // Settings → Providers of another computer: the call goes to that computer through this computer's service, which
+  // routes only the rows the routed table offers. A key in `params` is passed on and never kept or logged here.
+  registerHandler('providers:remote', async (_e, node: unknown, method: unknown, params: unknown) => {
+    const key = typeof method === 'string' ? REMOTE_PROVIDER_RESULTS[method] : undefined
+    if (!key) throw new Error('Not a provider call another computer takes.')
+    if (typeof node !== 'string' || !node) throw new Error('Choose a computer.')
+    const body = params && typeof params === 'object' && !Array.isArray(params) ? (params as Record<string, unknown>) : {}
+    const res = await guiMms.request<Record<string, unknown>>(method as never, { ...body, node } as never)
+    return key === '.' ? res : res[key]
+  })
   // A bot's "export your memory" ask and its chat's Attach pick here, with the system's pickers.
   registerHandler('dialog:pickFolder', async (event, request: unknown) => {
     const win = BrowserWindow.fromWebContents(event.sender) ?? getWindow()
@@ -4157,6 +4323,7 @@ export function registerGuiIpc(
     showCopyMenu(getWindow, x, y, text)
   })
   registerHandler('clipboard:writeImage', (_e, png: unknown) => { writePngToClipboard(png) })
+  registerHandler('zoom:pageKeyboard', (event, on: unknown) => { setPageKeyboard(event.sender.id, on === true) })
 
   return { syncDaemonTurnSnapshot }
 }

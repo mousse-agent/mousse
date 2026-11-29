@@ -3,6 +3,7 @@ import type { AppletReference } from './applets'
 import type { ModelOverride } from './providerInstances'
 import type { ThreadPullRequestLink } from './pullRequests'
 import type { PermissionMode } from './permissionMode'
+import type { BotLook } from './bots/personal/look'
 import type { ProviderRetryState } from './providerRetry'
 export type { PermissionMode } from './permissionMode'
 export type { GitPullRequestInfo, GitPullRequestLookup, PullRequestCheckState } from './pullRequests'
@@ -66,7 +67,6 @@ export interface ScheduledJobRunRecord {
   queueItemId?: string
   /** The model the run actually used (the run's binding), not the job's field. */
   selection?: ModelOverride
-  mode?: 'agent' | 'plan'
   /** The permission mode the run's binding enforced (the stricter of the job, its ceiling and the thread). */
   permissionMode?: PermissionMode
   workspace?: ScheduledJobWorkspace
@@ -125,6 +125,26 @@ export interface ScheduledJobBot {
    * runs run there or not at all. Absent on one saved by name only, which is matched by name as before.
    */
   pick?: { instanceId: string; model: string; effort?: string; credential?: 'subscription' | 'api_key' | 'ambient'; account?: string }
+  /**
+   * The other device it was added for: from that device (`bots.schedules.add`), or by the bot in a turn held to that
+   * device's limit (`bot_schedule_add`). Its runs act on the owner's threads no wider than `limit` and that device's
+   * limit at each run, and only read them once the device no longer reaches the bot. `node` is absent when the device
+   * was not named. Absent: added on this computer, and its runs are held to no device. One that is there but can't be
+   * read (`readOnly`, or no known limit) only reads them.
+   */
+  device?: { node?: string; limit: PermissionMode; readOnly?: true }
+}
+
+/**
+ * The bot and other device a job an agent made was held to (`schedule_create` in a bot's turn held to that device's
+ * limit). Each run is held to the narrower of `limit` and that device's limit then, and runs at Ask once the device no
+ * longer reaches the bot or can't be read (`readOnly`).
+ */
+export interface ScheduledJobHeldTo {
+  botId: string
+  node?: string
+  limit: PermissionMode
+  readOnly?: true
 }
 
 /** The saved agent a job's runs use (`ScheduledJob.agent`): its latest published revision at each run. */
@@ -303,7 +323,6 @@ export interface ScheduledJob {
   bot?: ScheduledJobBot
   /** A bot's occurrence that did not start, and why (the bot was paused, or its last run still waited). Cleared when one starts. */
   botSkip?: { at: string; reason: string }
-  mode?: 'agent' | 'plan'
   workspace?: ScheduledJobWorkspace
   /** How much the job's runs may do without asking; never wider than `permissionCeiling`. Absent = the thread's mode. */
   permissionMode?: PermissionMode
@@ -312,6 +331,8 @@ export interface ScheduledJob {
    * sets it; no protocol request can. A run is the stricter of this, `permissionMode` and the thread's mode.
    */
   permissionCeiling?: PermissionMode
+  /** Daemon-only: made by a bot in a turn held to another device, whose limit then holds each run too. */
+  heldTo?: ScheduledJobHeldTo
   /**
    * The thread and run of the agent that created the job; absent for jobs people create. `requestId` is the
    * creating call's key, so a retried call finds the job it already made.
@@ -373,6 +394,11 @@ export interface AutomationDraftState {
   ask?: { question: string; options: string[]; at: string }
   /** Turn on gives it one reusable thread for every run (Result: reuse). */
   reuseThread?: true
+  /**
+   * A signed request starts it (an `http` trigger). Its URL and secret are set up by the person (`scheduled.webhook.enable`),
+   * which a draft may have before Turn on; until then it shows as On request and cannot be turned on.
+   */
+  request?: true
 }
 
 /** Profile settings of the scheduler that people choose on the Scheduled page. */
@@ -411,12 +437,13 @@ export interface CreateScheduledJobInput {
   createThread?: boolean
   selection?: ModelOverride
   agent?: ScheduledJobAgent
-  mode?: 'agent' | 'plan'
   workspace?: ScheduledJobWorkspace
   permissionMode?: PermissionMode
   tellMe?: TellMe
   /** Daemon-only: the protocol refuses it, and the daemon sets it from the creator's mode. */
   permissionCeiling?: PermissionMode
+  /** Daemon-only, like `permissionCeiling`: the device a bot's turn that made it was held to. */
+  heldTo?: ScheduledJobHeldTo
   createdBy?: ScheduledJob['createdBy']
   accessCap?: import('./settings').AgentAccessLevel
   /** Daemon-only, like `accessCap`: the protocol refuses it. */
@@ -445,7 +472,6 @@ export interface ScheduledJobPatch {
   selection?: ModelOverride | null
   /** `null` clears it: a model (the selection, else the default agent) does the work again. */
   agent?: ScheduledJobAgent | null
-  mode?: 'agent' | 'plan' | null
   /** `null` clears it: the run follows its thread's mode again. The job's ceiling is not part of a patch. */
   permissionMode?: PermissionMode | null
   workspace?: ScheduledJobWorkspace | null
@@ -669,7 +695,7 @@ export interface PendingUserQuestions {
    */
   helper?: { agentId: string }
   /**
-   * `false`: the agent asked without waiting (`ask_user` with `wait: false`) and keeps working. The question stays
+   * `false`: the agent asked without waiting (`question_ask` with `wait: false`) and keeps working. The question stays
    * open until it is answered, dismissed or withdrawn; a new message does not close it.
    */
   wait?: false
@@ -882,6 +908,8 @@ export interface ThreadMessagesSnapshot {
   threadId: string
   messages: ChatMessage[]
   replace?: boolean
+  /** With `replace`: a long thread of another computer was sent as its newest part; the rest loads from `before`. */
+  earlier?: { before: string; count: number }
 }
 
 /** A model as a message records it: the provider, the model as listed, its level and its name. */
@@ -1171,6 +1199,17 @@ export interface OrchestratorResponse {
   accepted?: boolean
 }
 
+/**
+ * Outcome of a composer steer (`orchestrator:steer`): `true` joined the running turn, `'queued'` waits at the end,
+ * `false` means no turn took it, `'uncertain'` means the reply was lost so it may have arrived, and `{ refused: true }`
+ * was refused before it ran.
+ */
+export type OrchestratorSteerResult =
+  | boolean
+  | 'queued'
+  | 'uncertain'
+  | { refused: true; code?: string; message: string }
+
 /** Intent of a durable thread message queue entry. */
 export type QueuedMessageIntent = 'normal' | 'steer'
 
@@ -1238,9 +1277,11 @@ export interface QueuedMessage {
   settleNotice?: import('./settleNotice').SettleNoticeItem[]
   /** With `settleNotice`: the count of agent messages in a row of the runs the notices are about; the turn carries it. */
   settleHops?: number
+  /** With `settleNotice`: the chain of the messages the notices are about (issue #1442); the turn stays in it. */
+  settleChain?: string
   /**
-   * A settle notice that must not start a turn by itself (its thread is a subagent, the person stopped it, it is kept in
-   * Plan, or the notice says Mousse stopped watching): it waits until a person sends it (Send now), a notice that may
+   * A settle notice that must not start a turn by itself (its thread is a subagent, the person stopped it, or the notice
+   * says Mousse stopped watching): it waits until a person sends it (Send now), a notice that may
    * start a turn joins it, or a person's turn of the thread starts and it runs after that turn.
    */
   heldNotice?: true
@@ -1343,6 +1384,8 @@ export interface AgentOrigin {
    * plus one). A message that would pass the limit is refused, so a chain of agents cannot run unwatched.
    */
   hops?: number
+  /** The chain of agent messages it belongs to, so a queued message keeps it until it runs. */
+  chain?: string
   /**
    * Where the sending agent's own words sit in the stored text: after the header Mousse wrote and before its closing
    * line (`agentMessageWords`). Lengths, not positions: text another computer reads is re-encoded inside the words,
@@ -1363,6 +1406,11 @@ export interface AgentOrigin {
 export interface AgentOriginBot {
   id: string
   name: string
+  /**
+   * Its face, for a bot of another computer: a window there has no record of it (`ROUTED_AGENT_BOT_KEY`). Absent on a
+   * bot of this computer, whose window reads its face from the bots it lists.
+   */
+  look?: BotLook
 }
 
 /** The length of the header before an agent's words (`head`) and of the closing line after them (`tail`). */
@@ -1584,8 +1632,15 @@ export interface ThreadStartedFrom {
    * thread there (its id on that device, never rewritten), its title then, and the mode the thread was held to when it
    * was made. A marked `threads.setPermissionMode` never goes above that mode. `createdByThreadId` stays unset: a foreign
    * id there would be rewritten to a thread of this computer that does not exist.
+   *
+   * `subagent` is set when that agent started the thread as its subagent (`delegate_task` with `computer`), not as a
+   * thread of its own (`thread_create`): only such a thread shows below the agent's thread in the title bar's path. A
+   * computer from before it sends none.
+   *
+   * `hidden` is set when that agent's create asked to hide the thread here. It shows all the same: only a personal bot's
+   * is hidden, once its first message names the bot (#2004, #2003).
    */
-  agent?: { thread: string; title: string; mode: PermissionMode }
+  agent?: { thread: string; title: string; mode: PermissionMode; subagent?: true; hidden?: true }
 }
 
 /** The computer a thread's latest routed message came from. */
@@ -1677,14 +1732,20 @@ export interface Thread {
    * Set on a thread one of the owner's bots started ("use your threads"): the bot and its name then, so the thread still
    * says who started it after the bot is renamed or deleted ("Started by Alpha (deleted)"). `createdByThreadId` is the
    * bot's chat thread.
+   *
+   * `node` is set when the bot is one of another computer's (`startedFrom.node`): it started this thread there with
+   * `computer`, and its first message named it (`ROUTED_AGENT_BOT_KEY`). Display only: no bot here has that id, so
+   * nothing that decides what a thread may do reads such a bot (`ownBotOf`).
    */
-  startedByBot?: { botId: string; name: string }
+  startedByBot?: { botId: string; name: string; node?: string }
   /**
-   * Set on a thread kept out of the owner's sidebar: a personal bot started it hidden, or hid it later (a short background
-   * job). It is not in the thread lists of this computer or the owner's other devices; the bot's chat lists it, it opens
-   * like any thread, and Show in sidebar (`threads.setHidden`) clears the mark. Search and links still reach it. Until it is
-   * shown, it and its subagents notify nothing (no banner, sound, toast, Needs me or app badge) unless the person turned
-   * on `notifications.botThreads`.
+   * Set on a thread kept out of the owner's sidebar: an agent started it (`thread_create`, here or from another computer)
+   * and did not start it as independent, or a personal bot started it hidden or hid it later (a short background job).
+   * It is not in the sidebar's My threads on this computer or the owner's other devices; All lists it, so does the bot's
+   * chat or the side panel of the thread that started it, it opens like any thread, and Show in sidebar
+   * (`threads.setHidden`) or a message the person writes in it clears the mark. Search and links still reach it. Until it
+   * is shown, a bot's hidden thread and its subagents notify nothing (no banner, sound, toast, Needs me or app badge)
+   * unless the person turned on `notifications.botThreads`; an agent's notifies like any thread.
    */
   hidden?: true
   /** Set on a thread another of the user's devices created through Bridge. */
@@ -1775,6 +1836,12 @@ export interface Thread {
    * say why; Retry sends that message again on this thread, once. Cleared when a turn sets the worktree up, or on Retry.
    */
   setupFailure?: ThreadSetupFailure
+  /**
+   * Its agent asked to archive it when its turn ended, and it stayed open: archiving would have stopped what it still
+   * runs (`OrchestratorService.archiveBlockers`). The composer and the sidebar row say what; Stop and archive archives it
+   * anyway. Cleared when the thread is archived, when a new turn starts in it, or when the person dismisses the notice.
+   */
+  archiveKept?: import('./archiveBlockers').ThreadArchiveKept
   /** The pull request this thread created, started from, or watches; set by the daemon, never inferred from a branch name. */
   pullRequest?: ThreadPullRequestLink
   /**
@@ -1870,6 +1937,28 @@ export interface TurnState {
    * In memory, like `step`; set only while the turn is active.
    */
   heldSteer?: HeldSteer
+  /**
+   * A chain of agent messages that started in this thread reached its budget, and its messages wait for the person's
+   * Continue or Stop (issue #1443). Shown through every phase of the thread's own turns, and after a restart, until it
+   * is decided; one chain at a time, the one held longest.
+   */
+  chainHold?: ChainHoldView
+}
+
+/** What the card of a held chain of agent messages shows (`TurnState.chainHold`). */
+export interface ChainHoldView {
+  chainId: string
+  /**
+   * The batch the card answers: its oldest held message. The answer names it, so one that comes after this batch was
+   * settled (a late click, another computer's) is refused (`hold_settled`) and never acts on what the chain held later.
+   */
+  holdId: string
+  /** Messages the agents sent each other since the chain's budget began. */
+  used: number
+  /** Messages waiting for the decision. */
+  held: number
+  /** The threads of the held messages, senders and receivers, with their titles: who is talking. */
+  between: Array<{ threadId: string; title: string | null }>
 }
 
 /** What a held steer waits for (`TurnState.heldSteer`). */

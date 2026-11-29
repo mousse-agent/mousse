@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import { isAbsolute, join, relative } from 'node:path'
 import { methods, type NewSessionResponse } from '@agentclientprotocol/sdk'
 import type { CliProviderConfig, CliProviderConfigPatch, ConfiguredProvider, ProviderLoginOption, ProviderLoginResult } from '../../../../../shared/providerAuth'
 import type { LlmModelOption, LlmProviderOption } from '../../../../../shared/settings'
@@ -11,9 +12,10 @@ import { harnessAppError } from '../../../../../shared/harness/types'
 import { compareVersions, type LiveProcessHost, type OneShotSpec, type RuntimeUsage } from '../../../driver'
 import { agyStandalonePaths, cliNames, findOnPath } from '../../../env'
 import { isAuthRequired } from '../../auth'
-import type { AcpConnectionFactory } from '../../connection'
+import { initializeAgent } from '../../capabilities'
+import { closeAcpConnection, type AcpConnectionFactory } from '../../connection'
 import { hasAvailableModelList, mergeModelOptions, modelOptions, thoughtConfigOption } from '../../models'
-import { ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_AUTH_METHOD, ANTIGRAVITY_LABEL, ANTIGRAVITY_QUIRKS, antigravityConnectionFactory, forwardAntigravityCallback, scrubbedAntigravityEnv, type AntigravityRuntimeChoice } from '../antigravity'
+import { ANTIGRAVITY_APP_DATA_DIR, ANTIGRAVITY_AUTH_METHOD, ANTIGRAVITY_LABEL, ANTIGRAVITY_QUIRKS, antigravityConnectionFactory, antigravityGeminiHome, readAgyAcpFlags, forwardAntigravityCallback, privateSignInEnv, scrubbedAntigravityEnv, type AntigravityRuntimeChoice } from '../antigravity'
 import { keepOption } from '../../permissions'
 import { AcpSessions, type AcpChatInput, type AcpProcess, type SavedAcpSession } from '../../session'
 import type { LoginSession } from '../../../../providers/LoginSession'
@@ -23,6 +25,9 @@ import { directLaunch } from '../../../resolveWindowsShim'
 import { ANTIGRAVITY_RELEASE, antigravityInstallState, cancelAntigravityInstall, installedAntigravityBinary, manualAntigravityRuntime, onAntigravityInstallEvent, runSharedAntigravityInstall, type AntigravityInstallProgress } from './installation'
 import { activeNativeRuntime, installNativeAntigravity, readVendorFeed, type NativeRuntime, type NativeVerifier } from './nativeInstall'
 import { NATIVE_FEED_BASE, NATIVE_MIN_VERSION, WITHDRAWN_NATIVE_VERSIONS, nativeReleaseRefusal, nativeTarget, parseVendorFeed, type NativeRelease, type NativeTarget } from './nativeRelease'
+import { ANTIGRAVITY_LEFTOVER_RULES, sessionLeftovers, settingsLeftover } from './oneShotGuards'
+import { addLeftover, releasePlace, reservePlace, spawnInPlace, type Place, type PlaceProcess } from '../../../oneShot/places'
+import type { OneShotTransport } from '../../../oneShot/route'
 import { AgyUsageTurnError, agyUsageRefusal, parseAgyUsage, runAgy, type AgyRunner } from './usage'
 
 /** The 1.1.1 ACP server's version, as Mousse reports it. */
@@ -64,13 +69,39 @@ type ProfileSettings = {
   sessionsRuntime?: AntigravityRuntimeChoice['kind']
   /** The `agy` whose limits reply reported a turn: its limits are not read again. */
   usageStopped?: { binary: string; version: string }
+  /** An entry with a home of its own completed a sign-in in that home, which is still there (`AntigravityEntry`). */
+  homeSignIn?: boolean
 }
-/** The notice `agy` sends as its reply when the model's quota is used up (seen on agy 1.5.13). */
-const AGY_QUOTA_NOTICE = /^\s*(⚠\s*)?Individual quota reached(\s|\.|$)/i
+/**
+ * Said when a home of its own, never signed in, opens a session anyway: this `agy` read a sign-in kept outside the
+ * home (the computer's keyring), so the entry would run as another entry's account.
+ */
+export const SHARED_SIGN_IN_MESSAGE = 'This agy keeps one Google sign-in for the whole computer, so this entry cannot have an account of its own. Update agy, then sign in again.'
+/** The folders of a home that link to the user's own `~/.gemini` skills: unlinked, never followed, when the home is deleted. */
+const SKILL_LINKS = [['config', 'skills'], ['antigravity-cli', 'skills']]
+
+/**
+ * An Antigravity entry added after the first: its settings and saved sessions in its state folder, and the agent's
+ * folders (its Google sign-in included) in a home of its own, which nothing else reads.
+ */
+export interface AntigravityEntry {
+  instanceId: string
+  /** `<profileHome>/harness/<id>`: settings.json, workspaces and the browser helper. */
+  stateDir: string
+  /** `<stateDir>/home`: `gemini-home` and `bot-gemini-home`. */
+  home: string
+}
 const NOT_INSTALLED_MESSAGE = 'Install Antigravity first, then sign in'
 const SIGN_IN_REQUIRED_MESSAGE = 'Sign in to Antigravity in Settings before chatting'
 
 export interface AntigravityServiceOptions {
+  /** An entry added after the first, with a home of its own; absent for the first entry (the profile's). */
+  entry?: AntigravityEntry
+  /**
+   * Test seam: opens agent connections on the agent folders under `geminiRoot` (the ACP process boundary). Used for
+   * the check of an entry's sign-in in a scratch home (`signInOutsideHome`), and for everything when `connect` is unset.
+   */
+  connectIn?: (geminiRoot: string) => AcpConnectionFactory
   /** Test seam: opens agent connections instead of starting the agent (the ACP process boundary). */
   connect?: AcpConnectionFactory
   /**
@@ -106,6 +137,11 @@ export interface AntigravityServiceOptions {
 export class AntigravityProviderService {
   private readonly settingsPath: string
   private readonly profileDir: string
+  /** Where `gemini-home` and `bot-gemini-home` are: the entry's own home, else `profileDir`. */
+  private readonly geminiRoot: string
+  private readonly instanceId: string
+  /** Why this entry's home cannot keep a sign-in of its own (`SHARED_SIGN_IN_MESSAGE`), once seen. */
+  private isolationError?: string
   private settings: ProfileSettings
   /** Set when settings.json exists but cannot be read; blocks every write until the next start. */
   private settingsError?: string
@@ -124,6 +160,8 @@ export class AntigravityProviderService {
   private feedReading?: Promise<NativeRelease | undefined>
   /** The user's own `agy` as last looked up, and when. */
   private userAgyFound?: { path: string | undefined; at: number }
+  /** The user's `agy` kept while its own update replaces the file (`holdExecutable`). */
+  private heldAgy?: { path: string | undefined }
   /** Versions of the user's `agy`, by executable fingerprint: one too old is passed over. */
   private readonly userAgyVersions = new Map<string, string | null>()
   /** The gateway's lookup of the user's `agy` (its login-shell PATH too), set by the driver. */
@@ -137,7 +175,9 @@ export class AntigravityProviderService {
 
   constructor(private readonly profileHome: string, private readonly installationHome: string, questions: UserQuestionService,
     private readonly versions: CliVersionCache = sharedCliVersions, private readonly options: AntigravityServiceOptions = {}) {
-    this.profileDir = join(profileHome, 'providers', 'antigravity')
+    this.profileDir = options.entry?.stateDir ?? join(profileHome, 'providers', 'antigravity')
+    this.geminiRoot = options.entry?.home ?? this.profileDir
+    this.instanceId = options.entry?.instanceId ?? ANTIGRAVITY_INSTANCE_ID
     this.settingsPath = join(this.profileDir, 'settings.json')
     this.settings = {}
     // Only a missing file counts as new settings: an unreadable one is never overwritten.
@@ -152,7 +192,7 @@ export class AntigravityProviderService {
     this.acp = new AcpSessions({
       label: ANTIGRAVITY_LABEL,
       usageLimitProvider: ANTIGRAVITY_PROVIDER_ID,
-      defaultInstanceId: ANTIGRAVITY_INSTANCE_ID,
+      defaultInstanceId: this.instanceId,
       questions,
       quirks: ANTIGRAVITY_QUIRKS,
       // Antigravity's own option labels; it asks for every tool.
@@ -160,13 +200,7 @@ export class AntigravityProviderService {
       // Advertise ACP form elicitation so `agy` routes `ask_question` through Mousse's question widget instead of dumping markdown choices in chat.
       formElicitation: true,
       clientCapabilities: () => ({ elicitation: { form: {} } }),
-      connect: options.connect ?? antigravityConnectionFactory({
-        profileDir: this.profileDir,
-        profileHome,
-        runtime: () => this.runtime(),
-        args: () => storedCliArgs(this.launchSettings()),
-        env: (base) => withUserEnv(base, storedCliEnv(this.launchSettings()))
-      }),
+      connect: options.connect ?? this.connectionsIn(options.entry?.home),
       store: {
         // A session opened on the other runtime is not resumed: the thread hands its history over instead.
         saved: (threadId) => this.sessionsRuntime() === this.runtimeKind() ? this.settings.sessions?.[threadId] : undefined,
@@ -206,6 +240,35 @@ export class AntigravityProviderService {
         // This service's own install reports once its settings have changed (see `install`).
       } else this.notifyChanged()
     })
+  }
+
+  /** Agent processes on the folders under `privateHome` (an entry's own home, or a scratch home); the profile's without it. */
+  private connectionsIn(privateHome: string | undefined): AcpConnectionFactory {
+    if (privateHome && this.options.connectIn) return this.options.connectIn(privateHome)
+    if (!privateHome && this.options.connectIn) return this.options.connectIn(this.profileDir)
+    return antigravityConnectionFactory({
+      profileDir: this.profileDir,
+      profileHome: this.profileHome,
+      ...(privateHome ? { privateHome } : {}),
+      runtime: () => this.runtime(),
+      args: () => storedCliArgs(this.launchSettings()),
+      env: (base) => withUserEnv(base, storedCliEnv(this.launchSettings())),
+      spawnOneShot: (cwd, launch) => this.spawnOneShot(cwd, launch)
+    })
+  }
+
+  /** The places of the single requests running now, by their `work` folder (`oneShotTransport`). */
+  private readonly oneShotPlaces = new Map<string, { place: Place; proc?: PlaceProcess; launching(executable: string): void }>()
+
+  /** Starts a single request's agent in its place: its tree is recorded before it runs (`spawnInPlace`). */
+  private spawnOneShot(cwd: string, launch: { command: string; args: string[]; env: NodeJS.ProcessEnv }) {
+    const held = this.oneShotPlaces.get(cwd)
+    if (!held) throw new Error('An Antigravity single request runs only in a place of its own.')
+    // The program as it resolves now must be the one admitted (`OneShotEvents.launching`), or nothing starts.
+    held.launching(launch.command)
+    const proc = spawnInPlace(held.place, { ...launch, purpose: 'antigravity-one_shot', instanceId: this.instanceId, cwd })
+    held.proc = proc
+    return proc.child
   }
 
   private save(): void {
@@ -264,6 +327,7 @@ export class AntigravityProviderService {
    * up at most every `USER_AGY_TTL_MS`; its version is read once per executable, in the background.
    */
   private userAgy(): string | undefined {
+    if (this.heldAgy) return this.heldAgy.path
     const now = Date.now()
     if (!this.userAgyFound || now - this.userAgyFound.at > USER_AGY_TTL_MS) {
       // Under test only a lookup the test hands in runs: never this computer's own agy.
@@ -293,6 +357,23 @@ export class AntigravityProviderService {
     }
     const version = this.userAgyVersions.get(key)
     return version && compareVersions(version, NATIVE_MIN_VERSION) < 0 ? undefined : path
+  }
+
+  /**
+   * `agy update` is replacing the user's `agy` (`held`), or has ended. In between the file is missing
+   * for a moment: the `agy` found before keeps running, instead of an older install of Mousse's (and
+   * its sign-in) or Mousse's own download. Afterwards it is looked up again, and idle processes
+   * restart on the new one.
+   */
+  holdExecutable(held: boolean): void {
+    if (held) {
+      this.heldAgy ??= { path: this.userAgy() }
+      return
+    }
+    if (!this.heldAgy) return
+    this.heldAgy = undefined
+    this.userAgyFound = undefined
+    this.runtimeChanged()
   }
 
   /** Looks the user's `agy` up the way the gateway does, so both name the same executable. */
@@ -404,6 +485,10 @@ export class AntigravityProviderService {
       })().catch(() => undefined)
       await this.acp.initialize(process)
       let newSession = native ? await this.openSignedIn(process, cwd) : undefined
+      if (newSession && await this.sharesSignIn(cwd)) {
+        this.isolationError = SHARED_SIGN_IN_MESSAGE
+        throw new Error(SHARED_SIGN_IN_MESSAGE)
+      }
       if (!newSession) {
         if (native) session.emitEvent({ sessionId: session.sessionId, type: 'progress', message: 'Starting Google sign-in…' })
         await process.connection.agent.request(methods.agent.authenticate, { methodId: ANTIGRAVITY_AUTH_METHOD })
@@ -461,12 +546,49 @@ export class AntigravityProviderService {
     }
   }
 
+  /**
+   * An entry's own home opened a session before Mousse recorded a sign-in there. Either the sign-in is in the home (a
+   * sign-in `agy` saved before Mousse could record it: it was interrupted, or listing the models failed), or it came
+   * from outside every home (the computer's keyring, for an `agy` that ignores `AGY_FILE_TOKEN_ENV`). A scratch home
+   * with nothing in it tells them apart: when it opens a session too, the sign-in is not the entry's and is refused.
+   */
+  private async sharesSignIn(cwd: string): Promise<boolean> {
+    if (!this.options.entry || this.settings.homeSignIn) return false
+    return this.signInOutsideHome(cwd)
+  }
+
+  /** Whether `agy` opens a session in a new, empty home: then its sign-in is kept outside every home. */
+  private async signInOutsideHome(cwd: string): Promise<boolean> {
+    const scratch = join(this.profileDir, 'sign-in-check', randomUUID())
+    mkdirSync(scratch, { recursive: true, mode: 0o700 })
+    const active = this.connectionsIn(scratch)({ purpose: 'models', handlers: { requestPermission: async () => ({ outcome: { outcome: 'cancelled' } }) } })
+    try {
+      await initializeAgent(active.connection, { clientFs: false, label: ANTIGRAVITY_LABEL, strictProtocol: true })
+      try {
+        await active.connection.agent.request(methods.agent.session.new, { cwd, mcpServers: [] })
+        return true
+      } catch (error) {
+        if (isAuthRequired(error)) return false
+        throw error
+      }
+    } finally {
+      closeAcpConnection(active)
+      await removeAgentHome(scratch).catch(() => undefined)
+    }
+  }
+
+  /** Why the entry cannot be signed in to an account of its own, when a check found that. */
+  isolationProblem(): string | undefined {
+    return this.isolationError
+  }
+
   /** Records a sign-in the agent confirmed with the account's models; false when it listed none. */
   private recordSignIn(models: LlmModelOption[]): boolean {
     if (!models.length) return false
     this.signInGeneration += 1
     const signedInFlag = this.runtimeKind() === 'native' ? { nativeSignedIn: true } : { signedIn: true }
-    this.settings = { ...this.settings, ...signedInFlag, models, modelsRefreshedAt: new Date().toISOString(), modelsEffortsChecked: true }
+    this.isolationError = undefined
+    this.settings = { ...this.settings, ...signedInFlag, ...(this.options.entry ? { homeSignIn: true } : {}), models, modelsRefreshedAt: new Date().toISOString(), modelsEffortsChecked: true }
     this.save()
     return true
   }
@@ -484,6 +606,11 @@ export class AntigravityProviderService {
       try {
         await this.acp.initialize(active)
         const opened = await this.openSignedIn(active, cwd)
+        if (opened && await this.sharesSignIn(cwd)) {
+          this.isolationError = SHARED_SIGN_IN_MESSAGE
+          this.notifyChanged()
+          return false
+        }
         if (!opened || !this.recordSignIn(await this.listedModels(active, opened))) return false
         this.notifyChanged()
         return true
@@ -527,22 +654,58 @@ export class AntigravityProviderService {
   }
 
   /**
-   * One request with no tools (`DriverRuntime.oneShot`): a chat title, a pull request draft or a commit message. Its
-   * own agent process and session in a new empty folder, removed afterwards (`AcpSessions.oneShot`).
+   * `acp:antigravity` (`acpOneShot` with this preset's launch): the runner's request on a fresh agent process and
+   * session in a place of its own (`oneShot/places.ts`), its record first, then its folder. The session's workspace and
+   * the process's folder are the place's `work`; on `agy` its `--gemini-dir` is the place's empty `home` and it reads
+   * settings of its own (`antigravityConnectionFactory`, #1936). Every permission, file, terminal, question or unknown
+   * request and every tool reported ends the request (`AcpSessions.oneShot`), and so does a quota notice sent as the
+   * answer. The settings folder and the session's files are the place's typed leftovers
+   * (`ANTIGRAVITY_LEFTOVER_RULES`). Once the tree has gone, with proof, anything written in `work` fails the request and
+   * the place is removed with its leftovers; without proof all of it is left to the places sweep.
    */
-  async oneShot(spec: OneShotSpec, signal: AbortSignal): Promise<{ text: string }> {
-    signal.throwIfAborted()
-    if (!this.configured()) throw harnessAppError({ code: 'signed_out', message: SIGN_IN_REQUIRED_MESSAGE })
-    const cwd = join(this.profileDir, 'one-shot', randomUUID())
-    mkdirSync(cwd, { recursive: true, mode: 0o700 })
-    try {
-      const text = await this.acp.oneShot({ cwd, model: spec.model, system: spec.system, prompt: spec.prompt, signal, onActivity: () => spec.onActivity() })
-      // `agy` answers a model whose quota is used up with a notice as the reply ("⚠ Individual quota reached. …"): never an answer.
-      if (AGY_QUOTA_NOTICE.test(text)) throw harnessAppError({ code: 'rate_limited', scope: 'model', message: `Antigravity's quota for this model is used up: ${text.trim().replace(/^⚠\s*/, '')}` })
-      return { text }
-    } finally {
-      // The ended process may hold the folder a moment longer on Windows: a leftover empty folder is harmless.
-      try { rmSync(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }) } catch { /* kept */ }
+  oneShotTransport(spec: Pick<OneShotSpec, 'model'>): OneShotTransport {
+    return {
+      send: async (wire, events, signal) => {
+        signal.throwIfAborted()
+        if (!this.configured()) throw harnessAppError({ code: 'signed_out', message: SIGN_IN_REQUIRED_MESSAGE })
+        const runtime = this.runtime()
+        const native = runtime?.kind === 'native'
+        // Its own launch reads which flags this `agy` takes, once per executable (`antigravityOneShotArgs`).
+        if (native && !this.options.connect && !this.options.connectIn) await readAgyAcpFlags(runtime.binary)
+        signal.throwIfAborted()
+        const place = reservePlace(this.profileHome, { route: 'acp:antigravity', instanceId: this.instanceId })
+        const work = join(place.dir, 'work')
+        const appData = join(antigravityGeminiHome(this.geminiRoot), ANTIGRAVITY_APP_DATA_DIR)
+        const held: { place: Place; proc?: PlaceProcess; launching(executable: string): void } = { place, launching: (executable) => events.launching(executable) }
+        let text = ''
+        let failure: unknown
+        try {
+          mkdirSync(work, { recursive: true, mode: 0o700 })
+          // Recorded before `agy` can write it: its settings folder, named after the place.
+          if (native) addLeftover(place, settingsLeftover(appData, place.id))
+          this.oneShotPlaces.set(work, held)
+          text = await this.acp.oneShot({
+            cwd: work, model: spec.model, system: wire.system, prompt: wire.prompt, signal,
+            onActivity: () => events.activity(),
+            onText: (chunk) => events.text(chunk),
+            beforePrompt: () => events.sending(),
+            // The session's files are this place's once its saved conversation names the place.
+            ...(native ? { onSession: (sessionId: string) => { for (const leftover of sessionLeftovers(appData, sessionId)) addLeftover(place, leftover) } } : {}),
+            // An added entry's sign-in is a file kept in its app data, which its single-request launch keeps; not seen on a real one.
+            ...(this.options.entry ? { signInUnverified: true } : {})
+          })
+        } catch (error) {
+          failure = error
+        } finally {
+          this.oneShotPlaces.delete(work)
+        }
+        const released = await releasePlace(place, held.proc, ANTIGRAVITY_LEFTOVER_RULES, { written: 'work' })
+        if (failure) throw failure
+        if (!released.reaped) throw harnessAppError({ code: 'protocol', message: 'The Antigravity process did not end after its request.' })
+        if (released.written)
+          throw harnessAppError({ code: 'one_shot_tool_refused', reason: 'tool_detected', message: `Antigravity left ${released.written} in the empty folder of a request that runs no tools, so Mousse did not use its answer.` })
+        return text
+      }
     }
   }
 
@@ -632,12 +795,18 @@ export class AntigravityProviderService {
     return this.settings.modelsRefreshedAt
   }
 
-  /** Signs the agent out. On `agy` that is this computer's `agy` sign-in, which every profile shares. */
+  /**
+   * Signs the agent out. On the first entry's `agy` that is this computer's `agy` sign-in, which every profile shares.
+   * An entry with a home of its own deletes the agent's folders in that home instead (its sign-in file with them):
+   * `agy`'s own sign-out may also clear the computer's keyring, which is another entry's sign-in.
+   */
   async logout(): Promise<void> {
     for (const session of this.loginSessions) session.abort.abort()
     this.closeAll()
+    // A sign-in file still in the home would stay signed in: a failed delete fails the sign-out, and nothing is reset.
+    if (this.options.entry) await this.deleteAgentFolders()
     try {
-      if (this.binary()) {
+      if (!this.options.entry && this.binary()) {
         const active = this.acp.launch('sign_out')
         try {
           await this.acp.initialize(active)
@@ -649,6 +818,8 @@ export class AntigravityProviderService {
     } finally {
       this.settings.signedIn = false
       this.settings.nativeSignedIn = false
+      delete this.settings.homeSignIn
+      this.isolationError = undefined
       this.settings.models = []
       delete this.settings.modelsRefreshedAt
       delete this.settings.modelsEffortsChecked
@@ -657,6 +828,27 @@ export class AntigravityProviderService {
       this.notifyChanged()
     }
   }
+
+  /**
+   * Deletes the entry's agent folders (`gemini-home`, `bot-gemini-home`) with the sign-in file in them, after its
+   * processes were closed. The links to the user's skills are removed first, so the delete never follows them.
+   */
+  private async deleteAgentFolders(): Promise<void> {
+    await removeAgentHome(this.geminiRoot, ['gemini-home', 'bot-gemini-home'])
+  }
+
+  /**
+   * Removing an entry with a home of its own deletes that home, the agent's folders and its Google sign-in with it,
+   * and nothing outside it. The first entry has no home of its own: its removal deletes nothing of `agy`'s.
+   */
+  async deleteHome(): Promise<void> {
+    if (!this.options.entry) return
+    for (const session of this.loginSessions) session.abort.abort()
+    this.closeAll()
+    await this.deleteAgentFolders()
+    await rm(this.options.entry.home, { recursive: true, force: true, maxRetries: 25, retryDelay: 200 })
+  }
+
   /**
    * The account's plan limits, as `agy -p /usage --output-format json` reports them: the same `agy`
    * and the same folders as Mousse's runs, so it answers for the same sign-in on every system (on
@@ -674,13 +866,14 @@ export class AntigravityProviderService {
     if (!runtime) throw new Error(NOT_INSTALLED_MESSAGE)
     if (runtime.kind !== 'native') return { status: 'unavailable', windows: [], message: 'Google\'s 1.1.1 ACP server reports no limits. Run agy to see them.' }
     const env = withUserEnv(scrubbedAntigravityEnv(process.env), storedCliEnv(this.launchSettings()))
+    if (this.options.entry) privateSignInEnv(env, runtime.kind)
     const managed = this.managedRuntime()
     const version = managed?.path === runtime.binary ? managed.version : await this.versions.version(directLaunch(runtime.binary), env)
     const refusal = agyUsageRefusal(version)
     if (refusal) throw new Error(refusal)
     const stopped = this.settings.usageStopped
     if (stopped && stopped.binary === runtime.binary && stopped.version === version) throw new AgyUsageTurnError()
-    const geminiHome = join(this.profileDir, 'gemini-home')
+    const geminiHome = join(this.geminiRoot, 'gemini-home')
     const cwd = join(this.profileDir, 'usage')
     const temp = join(this.profileHome, 'antigravity-tmp', randomUUID())
     for (const dir of [geminiHome, cwd, temp]) mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -820,14 +1013,22 @@ export class AntigravityProviderService {
   }
 
   /**
+   * Whether Update can bring what runs to the feed's release: Mousse's own install, or the user's own
+   * `agy` (its owner command, `agy update`). A manual path is the user's to keep.
+   */
+  private feedApplies(): boolean {
+    return this.managesRuntime() || this.runtime()?.source === 'user'
+  }
+
+  /**
    * The release Google's feed names for this computer, read at most every `FEED_TTL_MS` unless
    * `now`. Undefined when it could not be read or names no usable release. Read only while Mousse's
-   * own install is what runs. When it names a newer release than the one that runs and no turn is
-   * running, the update installs on its own.
+   * own install or the user's own `agy` is what runs. When it names a newer release than Mousse's own
+   * install and no turn is running, the update installs on its own; the user's `agy` waits for Update.
    */
   private readFeed(now = false): Promise<NativeRelease | undefined> {
     const target = this.nativeTarget()
-    if (!target || (!now && !this.managesRuntime())) return Promise.resolve(this.feed?.value)
+    if (!target || (!now && !this.feedApplies())) return Promise.resolve(this.feed?.value)
     const clock = this.options.native?.now ?? Date.now
     if (!now && this.feed && clock() - this.feed.at < FEED_TTL_MS) return Promise.resolve(this.feed.value)
     if (this.feedReading) return this.feedReading
@@ -848,7 +1049,7 @@ export class AntigravityProviderService {
 
   /** Installs the feed's release on its own when Mousse's install runs, is older, and nothing is running. */
   private updateWhenIdle(): void {
-    if (this.stopped || this.installing || this.acp.busy() || !this.updateAvailable()) return
+    if (this.stopped || this.heldAgy || this.installing || this.acp.busy() || !this.updateAvailable()) return
     void this.install().catch(() => undefined)
   }
 
@@ -862,12 +1063,12 @@ export class AntigravityProviderService {
   }
 
   /**
-   * The version Update installs, while Mousse's own install is what runs: the feed's release. The
-   * user's own `agy` updates itself and a manual path is the user's, so neither gets one. Reading it
-   * starts a feed check when one is due.
+   * The version Update brings, while Mousse's own install or the user's own `agy` is what runs: the
+   * feed's release. A manual path is the user's, so it gets none. Reading it starts a feed check when
+   * one is due.
    */
   latestVersion(): string | undefined {
-    if (!this.managesRuntime()) return undefined
+    if (!this.feedApplies()) return undefined
     void this.readFeed()
     const release = this.feed?.value
     if (!release || nativeReleaseRefusal(release, this.withdrawn())) return undefined
@@ -894,4 +1095,29 @@ export class AntigravityProviderService {
     for (const session of this.loginSessions) session.abort.abort()
     this.acp.stop()
   }
+}
+
+/**
+ * Deletes the agent folders `folders` of a home Mousse owns (every one when absent: the home itself). The links to the
+ * user's skills are unlinked first, but only where the folder holding the link really is inside the home: a folder
+ * that is itself a link (`gemini-home/config` to the user's own config folder) leads outside, and nothing there is
+ * touched. The delete then removes links as entries, never following them.
+ */
+async function removeAgentHome(home: string, folders?: readonly string[]): Promise<void> {
+  let realHome: string
+  try { realHome = realpathSync(home) } catch { return }
+  for (const folder of folders ?? ['gemini-home', 'bot-gemini-home']) {
+    const dir = join(home, folder)
+    for (const part of SKILL_LINKS) {
+      const link = join(dir, ...part)
+      try {
+        const parent = relative(realHome, realpathSync(join(dir, ...part.slice(0, -1))))
+        if (parent.startsWith('..') || isAbsolute(parent)) continue
+        if (lstatSync(link).isSymbolicLink()) unlinkSync(link)
+      } catch { /* no link there */ }
+    }
+    // A closing agent may hold its files a moment longer on Windows.
+    if (folders) await rm(dir, { recursive: true, force: true, maxRetries: 25, retryDelay: 200 })
+  }
+  if (!folders) await rm(home, { recursive: true, force: true, maxRetries: 25, retryDelay: 200 })
 }

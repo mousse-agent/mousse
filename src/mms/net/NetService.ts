@@ -69,6 +69,7 @@ import type {
   BridgeAccessThere,
   BridgeNodeConnection,
   BridgeNodePolicy,
+  BotLevel,
   EditorProbeResult,
   NetInitInput,
   NetLinkCheck,
@@ -76,10 +77,12 @@ import type {
   NetLinkPasted,
   NetLocalMethod,
   NetStartOverCheck,
-  NetStatus
+  NetStatus,
+  SshUpdateResult
 } from '../../shared/net/local'
+import { isBotLevel } from '../../shared/net/local'
 import type { PermissionMode } from '../../shared/permissionMode'
-import { routedVersions } from '../../shared/bridge/routed'
+import { isBotStreamKind, routedVersions, type PrivateStreamKind } from '../../shared/bridge/routed'
 import { bridgeRemoteMethodNames } from '../bridge/remote/capabilities'
 import { remoteBotVersions } from '../bridge/remote/RemoteBots'
 import type { AgentReach, NodePolicy } from './store/nodePolicy'
@@ -110,6 +113,7 @@ import {
   type ConnectionEvent,
   type ConnectionState
 } from './store/connections'
+import { SqliteUpdateRollout } from './store/updateRollout'
 import { SqliteLanMemory, lanAddress } from './store/lanMemory'
 import { SqliteBridgeAudit } from './store/audit'
 import { SqliteRemoteLists } from './store/remoteLists'
@@ -165,9 +169,12 @@ import {
 } from './transports/phoneWebRtc'
 import { lookup } from 'node:dns/promises'
 import { NET_PROTO_MINOR, WEBRTC_SDP_MAX_BYTES } from '../../shared/net/limits'
-import { isOlderVersion } from '../../shared/net/version'
 import { mousseVersion } from '../appVersion'
-import { PEER_PRESENCE_SCHEMA, PeerPresence, parsePeerInfo, type PeerLink } from './presence'
+import type { SelfUpdateReport } from '../../shared/updates'
+import { ensurePresenceTable, PeerPresence, parsePeerInfo, versionStanding, type PeerInfo, type PeerLink } from './presence'
+import { isReleaseVersion, UPDATE_NET_METHODS, type UpdateNetMethod } from '../../shared/remoteUpdates'
+import type { RemoteUpdates } from '../updates/remoteUpdates'
+import { askUpdate, validateUpdateThere, type UpdateThereParams } from '../updates/askUpdate'
 import type { TransportConfiguration } from './transports/registry'
 import type { RelayIdentity } from './relay/protocol'
 import { inviteRequiresProtection } from './enrollment/service'
@@ -213,12 +220,6 @@ interface NetConfiguration {
    */
   workOnThreads?: boolean
   /**
-   * "Share bots with other devices": the owner's personal bots of this computer are listed for, and used from, the
-   * user's phones and other computers unless this is turned off (on when absent). Read on every call and every lists
-   * push, so turning it off also ends what an open lists stream shows.
-   */
-  shareBots?: boolean
-  /**
    * "Use this computer's SSH server" for editor connections from other computers: the owner's choice for this
    * computer. Off when absent: Mousse's own SSH endpoint answers. It is written only while it is on, so a profile
    * that never used it stays readable by an earlier version.
@@ -254,6 +255,8 @@ const JOIN_CLOCK_LIMIT_MS = 30_000
  * members keep moving the role (list sync, renewals and routes travel as session messages, not calls).
  */
 const CONTROL_METHOD = /^authority\.transfer\./
+/** `net_local_markers`: "Share bots" was off and only the devices known without the user's list were switched off yet. */
+const BOTS_UNSHARED_PARTIAL = 'bots-unshared.partial'
 /** The refusal of a device of this user's list that is not connected here. */
 const notConnected = () =>
   new NetError('forbidden', undefined, { details: { reason: 'not_connected' } })
@@ -347,19 +350,14 @@ export interface NetRuntime {
  * The network layer asks which stream is one, and ends them when their reader may no longer have them.
  */
 export interface PrivateStreamsControl {
-  access(
-    stream: StreamId
-  ):
-    { reader: NodeId; kind: 'thread' | 'lists' | 'channel' | 'terminal'; open: boolean } | undefined
+  access(stream: StreamId): { reader: NodeId; kind: PrivateStreamKind; open: boolean } | undefined
   /** Stops serving private streams (of one reader, of one kind, or all); returns the ones that were open. */
-  close(filter?: {
-    reader?: NodeId
-    kind?: 'thread' | 'lists' | 'channel' | 'terminal'
-  }): StreamId[]
+  close(filter?: { reader?: NodeId; kind?: PrivateStreamKind }): StreamId[]
   /**
    * Lets go of everything held for computers that may no longer work on threads here: their private
    * streams, the results waiting to be fetched in pages and the values they staged. `granted` says
-   * which computers may; with none, every computer is let go of (the owner switch is off).
+   * which computers may; with none, every computer is let go of (the owner switch is off). Bot streams
+   * stand apart from thread sharing and are kept: their bot level and each bot's Devices decide them.
    */
   release(granted?: (node: NodeId) => boolean): StreamId[]
 }
@@ -423,8 +421,11 @@ export class NetService {
   private webrtcBlockedFor = ''
   private stopped = false
   private disabled = false
+  /** "Share bots" was off and the user's list could not be read yet: `shareBots: false` stays stored (`keepBotsUnshared`). */
+  private botsUnsharedPending = false
   private disabling?: Promise<NetStatus>
   private lastError?: keyof typeof NET_ERRORS
+  private readyTransportIds = new Set<string>()
   private renewal?: { cancel(): void }
   private rosterListener?: () => void
   private policyListener?: () => void
@@ -458,7 +459,6 @@ export class NetService {
   /** The tunnels `mousse-cli net ssh-proxy` holds on this computer's local connections. */
   private localTunnelStore?: LocalEditorTunnels
   private readonly editorFirstOpen = new Set<(node: NodeId) => void>()
-  private readonly shareBotsListeners = new Set<() => void>()
   /** Loopback listeners that exist only while a remote machine joins; never persisted. */
   private readonly enrollmentListeners = new Set<DirectTransport>()
   /**
@@ -472,6 +472,10 @@ export class NetService {
     private readonly options: {
       profileDir: string
       clock?: Clock
+      /** Whether this computer's Mousse updates itself, as `net.info` tells other computers. */
+      selfUpdate?(): SelfUpdateReport
+      /** Update requests from the user's other computers (`update.*`), shared by every profile of the service. */
+      remoteUpdates?: RemoteUpdates
       onChanged?(status: NetStatus): void
       composeRuntime?(runtime: NetRuntime): NetDomainComposition | void
       hosted?: HostedNetModule
@@ -553,13 +557,15 @@ export class NetService {
     if (this.state) return this.state
     setAsideKeychainNetwork(this.options.profileDir)
     const db = new NetDatabase({ profileDir: this.options.profileDir, clock: this.clock })
+    let botsUnshared = false
+    this.botsUnsharedPending = false
     try {
       db.transaction(() =>
         db.database.exec(
           'CREATE TABLE IF NOT EXISTS net_service_config(singleton INTEGER PRIMARY KEY CHECK(singleton=1),value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS net_peer_routes(node TEXT PRIMARY KEY,signed TEXT NOT NULL)'
         )
       )
-      db.transaction(() => db.database.exec(PEER_PRESENCE_SCHEMA))
+      ensurePresenceTable(db)
       const row = db.database
         .prepare('SELECT value FROM net_service_config WHERE singleton=1')
         .get()
@@ -582,8 +588,13 @@ export class NetService {
         delete cfg.preparedForJoin
         if (cfg.workOnThreads !== undefined && typeof cfg.workOnThreads !== 'boolean')
           throw new NetError('storage_corrupt')
-        if (cfg.shareBots !== undefined && typeof cfg.shareBots !== 'boolean')
+        // "Share bots with other devices" is gone: a computer that had it off keeps every device out of its bots
+        // through each device's own bot level, Off (`keepBotsUnshared`, below), and the key is dropped.
+        const legacy = cfg as NetConfiguration & { shareBots?: unknown }
+        if (legacy.shareBots !== undefined && typeof legacy.shareBots !== 'boolean')
           throw new NetError('storage_corrupt')
+        botsUnshared = legacy.shareBots === false
+        delete legacy.shareBots
         if (cfg.editorSystemSsh !== undefined && typeof cfg.editorSystemSsh !== 'boolean')
           throw new NetError('storage_corrupt')
         if (
@@ -684,6 +695,7 @@ export class NetService {
         const listed = listedOwnNodes(identity)
         if (listed) connections.migrate(listed)
       }
+      if (botsUnshared) this.keepBotsUnshared(db, identity, policy)
       const rpc = new DurableRpcDispatcher({
           db,
           identity,
@@ -797,7 +809,7 @@ export class NetService {
             throw new NetError('bad_request')
           return params
         },
-        handle: async () => ({
+        handle: async (_params, context) => ({
           v: 1,
           version: mousseVersion(),
           platform: process.platform,
@@ -812,9 +824,13 @@ export class NetService {
           // of reach for a bot it makes). Absent: an older computer.
           bots: remoteBotVersions(),
           // `bridge.access.mine` is here, so a refusal of it is a refusal, not an older build.
-          access: 1
+          access: 1,
+          // Its channel and whether it updates itself, so another computer can say how to update it. Absent: an
+          // older computer, which is never assumed either way, and a caller this computer blocks.
+          ...(this.options.selfUpdate && !policy.isBlocked(context.caller.node) ? { update: this.selfUpdateNow() } : {})
         })
       })
+      this.registerUpdateMethods(rpc)
       // What this computer lets the caller do here, for the caller's Settings, Devices. No family, so a blocked caller
       // is told it is blocked; one not connected here is refused above, like every call that is not control traffic.
       rpc.register({
@@ -971,12 +987,65 @@ export class NetService {
       throw error
     }
   }
+  /**
+   * Ensures the shared Net runtime and its composed Bridge domain are live for the network engine.
+   * After a v1 `net.disable`, v1 stays disabled (`this.disabled`), while a cleanly closed runtime and domain
+   * are replaced so the engine composes a fresh Bridge domain without requiring a daemon restart.
+   */
+  async ensureEngineRuntime(): Promise<NetRuntime> {
+    if (this.stopped) throw new NetError('cancelled')
+    if (this.disabling) await this.disabling.catch(() => {})
+    if (this.domainClosing) await this.domainClosing.catch(() => {})
+    if (this.stopped) throw new NetError('cancelled')
+    if (this.state && this.domainClosed) {
+      if (this.lastError === 'outcome_uncertain') throw new NetError('outcome_uncertain')
+      await this.closeRuntime()
+    }
+    return this.runtime()
+  }
   private saveConfig(): void {
-    const { db } = this.runtime()
+    this.writeConfig(this.runtime().db)
+  }
+  /**
+   * Once, for a computer that had "Share bots with other devices" off: every device it knows (its user's list, every
+   * device with a record here, every engine pairing) gets its bot level Off, so none reaches a bot it could not reach
+   * before, and the configuration is saved without the old switch in the same transaction, so this never runs again.
+   * A list that cannot be read now is left for the next start, as the connections record does: the devices known
+   * otherwise are set to Off at once, `shareBots: false` stays stored with the `bots-unshared.partial` marker, and each
+   * later start sets to Off the listed devices that still have no row of their own (a device with one has the owner's
+   * choice since, or the level the bot level migration gave its switch), until the list reads.
+   */
+  private keepBotsUnshared(db: NetDatabase, identity: NetIdentityService, policy: SqliteNodePolicy): void {
+    const listed = listedOwnNodes(identity)
+    const partial = !!db.database
+      .prepare('SELECT 1 FROM net_local_markers WHERE name=?')
+      .get(BOTS_UNSHARED_PARTIAL)
+    const nodes = new Set<string>(listed ?? [])
+    if (partial) for (const row of policy.list()) nodes.delete(row.node)
+    else {
+      for (const row of policy.list()) nodes.add(row.node)
+      for (const row of db.database.prepare('SELECT node FROM net_connections').all()) nodes.add(String(row.node))
+      if (db.database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='net_engine_peers'").get())
+        for (const row of db.database.prepare('SELECT local_id FROM net_engine_peers').all()) nodes.add(String(row.local_id))
+    }
+    db.transaction(() => {
+      for (const node of nodes) if (isId('node', node)) policy.set(node as NodeId, { bots: 'off' })
+      this.botsUnsharedPending = listed === undefined
+      if (this.botsUnsharedPending)
+        db.database
+          .prepare('INSERT OR IGNORE INTO net_local_markers VALUES(?,?)')
+          .run(BOTS_UNSHARED_PARTIAL, Math.trunc(this.clock.now()))
+      else db.database.prepare('DELETE FROM net_local_markers WHERE name=?').run(BOTS_UNSHARED_PARTIAL)
+      this.writeConfig(db)
+    })
+  }
+  private writeConfig(db: NetDatabase): void {
     // An earlier version rejects any other key in `features` as corrupt storage and then fails to load Net
     // at all. The routing flag is on by default, so it is written only while it is off: a profile that
     // never turned it off can go back to an earlier build.
-    const { features, ...rest } = this.config
+    const { features, ...config } = this.config
+    // Kept while the update that replaced it waits for the user's list (`keepBotsUnshared`); an earlier build reads it.
+    const rest = this.botsUnsharedPending ? { ...config, shareBots: false } : config
     const stored: NetConfiguration = features
       ? {
           ...rest,
@@ -1122,6 +1191,7 @@ export class NetService {
     // which adds the engine's pairings; this stays for in-process callers of the v1 view.
     if (method === 'bridge.nodes') return this.nodesView()
     if (method === 'bridge.access.there') return this.track(this.accessThere(params.node as NodeId))
+    if (method === 'net.update.there') return this.track(this.updateThere(validateUpdateThere(params)))
     if (method === 'net.editor.probe') return this.track(this.editorProbe(params.node as NodeId))
     if (method.startsWith('net.ssh.')) return this.track(this.sshRequest(method, params))
     if (method.startsWith('net.plus.') && !this.hosted) throw this.plusUnavailable()
@@ -1300,7 +1370,7 @@ export class NetService {
               : { maxPermissionMode: params.maxPermissionMode as PermissionMode }),
             ...(params.terminal === undefined ? {} : { terminal: params.terminal as boolean }),
             ...(params.editor === undefined ? {} : { editor: params.editor as boolean }),
-            ...(params.bots === undefined ? {} : { bots: params.bots as boolean }),
+            ...(params.bots === undefined ? {} : { bots: params.bots as BotLevel }),
             ...(params.work === undefined ? {} : { work: params.work as boolean }),
             ...(params.agentReach === undefined
               ? {}
@@ -1368,19 +1438,6 @@ export class NetService {
           this.requireEnrolled()
           if (params.enabled !== undefined) this.setWorkOnThreads(params.enabled === true)
           return { enabled: this.config.workOnThreads !== false }
-        }
-        case 'bridge.shareBots': {
-          // "Share bots with other devices". Any computer sets it for itself; the bot methods and the lists read it
-          // on every call and push, so turning it off takes effect at once.
-          this.requireEnrolled()
-          if (params.enabled !== undefined) {
-            const was = this.config.shareBots !== false
-            this.config = { ...this.config, shareBots: params.enabled === true }
-            this.saveConfig()
-            if (was !== (params.enabled === true)) for (const listener of [...this.shareBotsListeners]) listener()
-            this.emit()
-          }
-          return { enabled: this.config.shareBots !== false }
         }
         case 'bridge.editorServer': {
           // "Use this computer's SSH server" for editor connections from other computers. Any computer sets it
@@ -1582,6 +1639,12 @@ export class NetService {
       },
       hostedListening: () => this.transport?.hasPlusRelayListener() === true,
       directPathChanged: () => this.syncPhoneWebRtc(),
+      hostedRecovered: () => {
+        if (signal.aborted || this.stopped || this.disabled || !this.config.enabled) return
+        void this.refreshAddon(HOSTED_RELAY_TRANSPORT)
+        for (const supervisor of this.supervisors.values()) supervisor.retryIfWaiting()
+        this.emit()
+      },
       relayIdentity: () => this.relayIdentity(),
       issueRendezvousInvite: (input) => this.issueRendezvousInvite(input),
       revokeUnsentInvite: (invite, error) => this.revokeUnsentInvite(invite, error),
@@ -1841,6 +1904,7 @@ export class NetService {
     this.supervisors.clear()
     this.gateways.clear()
     this.routes = undefined
+    this.readyTransportIds.clear()
     this.localSignedRoutes = undefined
     try {
       await Promise.all([
@@ -2086,9 +2150,20 @@ export class NetService {
       onChanged: () => {
         if (this.stopped || this.disabled || !this.config.enabled || !this.routes) return
         try {
+          const readyIds = new Set(
+            (this.transport?.statuses() ?? [])
+              .filter((row) => row.state === 'ready' && row.routes.length > 0)
+              .map((row) => row.id)
+          )
+          const recovered = [...readyIds].some((id) => !this.readyTransportIds.has(id))
+          this.readyTransportIds = readyIds
           this.localSignedRoutes = undefined
           this.signedRoutes()
           this.syncPhoneWebRtc()
+          if (recovered) {
+            this.refreshPeers()
+            for (const supervisor of this.supervisors.values()) supervisor.retryIfWaiting()
+          }
           this.emit()
         } catch (error) {
           this.lastError = error instanceof NetError ? error.code : 'internal'
@@ -2142,6 +2217,12 @@ export class NetService {
         )
     }
     this.localSignedRoutes = undefined
+    this.readyTransportIds = new Set(
+      transport
+        .statuses()
+        .filter((row) => row.state === 'ready' && row.routes.length > 0)
+        .map((row) => row.id)
+    )
     this.signedRoutes()
     this.syncPhoneWebRtc()
     this.lastError = undefined
@@ -2473,7 +2554,7 @@ export class NetService {
     // A device this computer blocked reads, fetches and writes none of its Bridge streams. A device of this user's
     // list that is not connected here has none of its streams, its Spaces' included (another user's device is
     // governed by its Space membership alone).
-    // A stream whose kind is work (none is today) is not for a device that may only view and chat with bots; the
+    // A stream whose kind is work (none is today) is not for a device that may only view threads; the
     // class is read first, so the record-by-record check costs no query for the kinds every device reads.
     const streamWorkOff = (stream: StreamId, peer: { node: NodeId }): boolean => {
       const kind = store.getStream(stream)?.kind
@@ -2488,10 +2569,12 @@ export class NetService {
         (rt.policy.isBlocked(peer.node) || streamWorkOff(stream, peer)))
     // A private stream is read by its computer only, while the owner's switch for other computers is on
     // (read on every record, so turning it off is also a kill switch) and, for a terminal, the device's
-    // terminal switch is on. The authority checks the reader and "Works on threads".
+    // terminal switch is on. The authority checks the reader and "Works on threads". A bot stream stands
+    // apart from that switch: its bot level and the bot's Devices decide it (`access.open`).
     const privateReadable = (stream: StreamId, peer: { node: NodeId }): boolean => {
       const access = this.domain?.privateStreams?.access(stream)
       if (!access) return true
+      if (isBotStreamKind(access.kind)) return access.open
       if (this.config.workOnThreads === false) return false
       return access.kind !== 'terminal' || rt.policy.get(peer.node).terminal
     }
@@ -3096,7 +3179,7 @@ export class NetService {
    * `bridge.access.mine`: what this computer lets `caller` do here now. Each answer is a real call's checks, run through
    * the dispatcher's own authorization (the grant, connected here, the block, "Let my other computers work here", the
    * per-device switches) without running anything, plus the checks a method makes in its handler: an editor
-   * connection's (`deviceRefusal`) and the bots' (Share bots and the device's Bots switch).
+   * connection's (`deviceRefusal`) and the bots' (the device's bot level, which `remoteBotMethods` checks).
    */
   private accessMine(caller: RpcCaller): BridgeAccessMine {
     const rt = this.requireEnrolled(),
@@ -3121,10 +3204,28 @@ export class NetService {
         threads &&
         passes('routed.editor.folder') &&
         (isEngineCaller(caller) || this.deviceRefusal(caller.node) === undefined),
-      bots: passes('bots.chat.list') && this.sharesBots() && policy.bots,
+      // The level the gate lets through: Off where no bot call passes (blocked, or no read in the grant), and Full only
+      // where a Full call passes too (its grant has write), else Use.
+      bots: !passes('bots.chat.list') ? 'off' : policy.bots === 'full' && !passes('bots.update') ? 'use' : policy.bots,
       maxPermissionMode: policy.maxPermissionMode,
       agentReach: policy.agentReach
     }
+  }
+  /** `net.update.there` for a device of the old networking: its version asked again, or one step of updating it. */
+  private async updateThere(params: UpdateThereParams): Promise<unknown> {
+    const rt = this.requireEnrolled()
+    const node = params.node as NodeId
+    if (node === rt.identity.self()?.node) throw new NetError('bad_request')
+    const session = this.session(node)
+    if (params.step === 'refresh' || params.step === 'version') {
+      const info = await this.readPeerInfo(session, node)
+      this.emit()
+      if (params.step === 'refresh') return { ok: true }
+      // What it answered just now, never what was kept from before: no answer is an error.
+      if (!info) throw new NetError('peer_offline')
+      return { version: info.version, ...(info.update ? { update: info.update } : {}) }
+    }
+    return askUpdate((method, body, options) => session.rpc(method, body, options), params)
   }
   /** `bridge.access.there`: `bridge.access.mine` asked of `node`, with a refusal or an older build as a result. */
   private async accessThere(node: NodeId): Promise<BridgeAccessThere> {
@@ -3139,7 +3240,9 @@ export class NetService {
     try {
       const answer = (await session.rpc('bridge.access.mine', {}, { id: newId('rpc'), deadlineMs: 10_000 })) as BridgeAccessMine
       if (answer?.v !== 1) return { state: 'unknown', reason: 'older' }
-      return { state: 'known', access: answer }
+      // An answer without a bot level gives no bot access.
+      const bots: BotLevel = isBotLevel(answer.bots) ? answer.bots : 'off'
+      return { state: 'known', access: { ...answer, bots } }
     } catch (error) {
       if (error instanceof NetError && error.code === 'forbidden') {
         const reason = forbiddenReason(error.details)
@@ -4347,7 +4450,6 @@ export class NetService {
         enabled: this.config.enabled,
         features: { ...this.config.features! },
         workOnThreads: this.config.workOnThreads !== false,
-        shareBots: this.config.shareBots !== false,
         editorServer: this.editorServerView(),
         ...(this.disabled ? { restartRequired: true } : {}),
         keystore: rt.keys.state(),
@@ -4387,15 +4489,6 @@ export class NetService {
     ) {
       throw new NetError('disabled')
     }
-  }
-  /** "Share bots with other devices" (on unless this computer turned it off). */
-  sharesBots(): boolean {
-    return this.config.shareBots !== false
-  }
-  /** Called when "Share bots with other devices" turns on or off. */
-  onShareBotsChanged(listener: () => void): () => void {
-    this.shareBotsListeners.add(listener)
-    return () => this.shareBotsListeners.delete(listener)
   }
   featureEnabled(feature: keyof NetFeatureFlags): boolean {
     return (
@@ -4438,6 +4531,7 @@ export class NetService {
     for (const session of this.sessions) session.close()
     this.supervisors.clear()
     this.routes = undefined
+    this.readyTransportIds.clear()
     this.localSignedRoutes = undefined
     const teardown = this.track(Promise.resolve().then(() => this.transport?.teardown()))
     const domainDrain = this.closeDomain()
@@ -4624,9 +4718,71 @@ export class NetService {
         throw new NetError('bad_request')
     }
   }
+  /** Update everywhere: updates a machine this computer installed over SSH to exactly `version`. */
+  sshUpdateTo(id: string, version: string): Promise<SshUpdateResult> {
+    this.requireEnrolled()
+    return this.track(this.bootstrap().update(id, version))
+  }
+  /** Where Update everywhere keeps its rollout: this profile's Net database. */
+  updateRolloutStore(): { read(): unknown; write(value: unknown): void } {
+    return {
+      read: () => new SqliteUpdateRollout(this.runtime().db).read(),
+      write: (value) => new SqliteUpdateRollout(this.runtime().db).write(value)
+    }
+  }
   private editorSsh(): EditorSshConfig | undefined {
     if (!this.options.editorSsh) return undefined
     return (this.editorSshConfig ??= new EditorSshConfig(this.options.editorSsh))
+  }
+  /** This computer's update report, saying it takes update requests while its app is registered for them. */
+  private selfUpdateNow(): SelfUpdateReport {
+    const report = this.options.selfUpdate!()
+    return report.self && this.options.remoteUpdates?.accepts() ? { ...report, requests: true } : report
+  }
+  /**
+   * `update.*`: another of the user's computers updates this one (#476). Each call is held to Full control here and
+   * no block (`checkNodePolicy`), on both networks; the request keeps the caller and asks again before installing.
+   */
+  private registerUpdateMethods(rpc: DurableRpcDispatcher): void {
+    const updates = this.options.remoteUpdates
+    if (!updates) return
+    const named = (node: NodeId): string =>
+      this.liveComputers().find((computer) => computer.node === node)?.name || 'another computer'
+    for (const method of UPDATE_NET_METHODS)
+      rpc.register({
+        method,
+        // A computer's grant: a phone never reaches it.
+        capability: 'write',
+        requires: ['settings'],
+        mutating: method !== 'update.status',
+        ...(method === 'update.status' ? { ephemeral: true } : {}),
+        validate: (params) => validateUpdateParams(method, params),
+        handle: async (params, context) => {
+          const p = params as { job?: string; version?: string; rollout?: string; runningTurns?: number }
+          const caller = context.caller
+          switch (method) {
+            case 'update.prepare':
+              return updates.prepare(
+                {
+                  node: caller.node,
+                  name: named(caller.node),
+                  stillAllowed: () => {
+                    rpc.authorizedMethod('update.install', caller)
+                    return true
+                  }
+                },
+                p.version!,
+                p.rollout
+              )
+            case 'update.status':
+              return updates.status(caller.node, p.job!)
+            case 'update.install':
+              return updates.install(caller.node, p.job!, p.runningTurns!)
+            case 'update.cancel':
+              return updates.cancel(caller.node, p.job!)
+          }
+        }
+      })
   }
   /** The other computers of this user, for the aliases an editor opens. Phones have no folders to open. */
   private liveComputers(): LiveComputer[] {
@@ -4880,7 +5036,9 @@ export class NetService {
         version: current,
         platform: process.platform,
         arch: process.arch,
+        ...(this.options.selfUpdate ? { update: this.selfUpdateNow() } : {}),
         olderThanThis: false,
+        newerThanThis: false,
         routes: []
       }
     let row: ReturnType<PeerPresence['get']>
@@ -4897,6 +5055,7 @@ export class NetService {
         // Not authenticated yet.
       }
     }
+    const standing = versionStanding(row && { ...row, legacy: row.legacy && this.canRead() }, current)
     const link = open ? (this.sessionLinks.get(open) ?? row?.link) : undefined,
       error = open ? undefined : this.supervisors.get(node)?.lastError(),
       lastSeenAt = open ? this.clock.now() : row?.lastSeenAt
@@ -4916,12 +5075,12 @@ export class NetService {
       routes: this.routes?.health(node) ?? [],
       ...(error ? { error } : {}),
       ...(lastSeenAt !== undefined ? { lastSeenAt } : {}),
+      ...(row?.update ? { update: row.update } : {}),
       // A build with no version has nothing to compare with, so it never calls a peer old. A
       // "too old to answer" verdict only counts for a device this one is allowed to ask.
-      olderThanThis:
-        current !== '0.0.0' &&
-        !!row &&
-        ((row.legacy && this.canRead()) || isOlderVersion(row.version, current))
+      olderThanThis: standing === 'behind',
+      newerThanThis: standing === 'newer',
+      ...(standing === 'channel' ? { otherChannel: true } : {})
     }
   }
   /** Notes an open session with one of the user's own devices and asks it for its version. */
@@ -4964,12 +5123,14 @@ export class NetService {
       return false
     }
   }
-  private async readPeerInfo(session: NetSyncSession, node: NodeId): Promise<void> {
+  /** Asks `node` what it runs and keeps the answer; returns it, or undefined when there was none. */
+  private async readPeerInfo(session: Pick<NetSyncSession, 'rpc'>, node: NodeId): Promise<PeerInfo | undefined> {
     try {
       const info = parsePeerInfo(
         await session.rpc('net.info', {}, { id: newId('rpc'), deadlineMs: 10_000 })
       )
       if (info) this.presences().info(node, info)
+      return info
     } catch (error) {
       // Unknown method: an older daemon. Any other failure (a closed session, a timeout) leaves
       // what was known before. A phone reached over the relay answers the same way, but it
@@ -4987,6 +5148,7 @@ export class NetService {
           // The service is shutting down.
         }
       }
+      return undefined
     }
   }
   /** One timer for every session: keeps "last seen" within a minute while a device is connected. */
@@ -5158,4 +5320,25 @@ export class NetService {
     )
     return drain
   }
+}
+
+const UPDATE_JOB = /^[0-9A-Za-z-]{1,64}$/
+
+/** `update.*` parameters: exactly the fields each takes, each of its type. */
+function validateUpdateParams(method: UpdateNetMethod, params: unknown): unknown {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) throw new NetError('bad_request')
+  const p = params as Record<string, unknown>
+  const keys =
+    method === 'update.prepare' ? ['version', 'rollout'] : method === 'update.install' ? ['job', 'runningTurns'] : ['job']
+  if (Object.keys(p).some((key) => !keys.includes(key))) throw new NetError('bad_request')
+  if (method === 'update.prepare') {
+    if (!isReleaseVersion(p.version)) throw new NetError('bad_request')
+    if (p.rollout !== undefined && (typeof p.rollout !== 'string' || !UPDATE_JOB.test(p.rollout)))
+      throw new NetError('bad_request')
+    return p
+  }
+  if (typeof p.job !== 'string' || !UPDATE_JOB.test(p.job)) throw new NetError('bad_request')
+  if (method === 'update.install' && (!Number.isSafeInteger(p.runningTurns) || (p.runningTurns as number) < 0))
+    throw new NetError('bad_request')
+  return p
 }

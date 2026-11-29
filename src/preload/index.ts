@@ -19,8 +19,10 @@ import type { LocalTtsModelId, LocalTtsModelStatus, NativeSpeechResult, Provider
 import type { LocalSttModelId, LocalSttModelStatus, ProviderTranscriptionRequest, ProviderTranscriptionResult } from '../shared/dictation'
 import type { WindowResizeEdge } from '../shared/windowResize'
 import { UPDATE_IPC, type UpdateChannel, type UpdateState } from '../shared/updates'
+import { REMOTE_UPDATE_IPC, type RemoteUpdateToast } from '../shared/remoteUpdates'
 import type { SubagentSummary, SubagentsUpdatedEvent } from '../shared/subagents'
 import type { ThreadBackgroundWork } from '../shared/backgroundWork'
+import type { ThreadArchiveRefusal } from '../shared/archiveBlockers'
 import type {
   Agent,
   BrowserBounds,
@@ -29,6 +31,7 @@ import type {
   ThreadMessagesSnapshot,
   OrchestratorContextUsageInput,
   OrchestratorSendInput,
+  OrchestratorSteerResult,
   ContextUsageSnapshot,
   FileAsset,
   EditorInfo,
@@ -123,7 +126,7 @@ import type {
 } from '../shared/pullRequests'
 import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '../shared/profiles/types'
 import type { WarmStartView } from '../shared/warmStart'
-import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent } from '../shared/settings'
+import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent, TitleOptions } from '../shared/settings'
 import type { LineEditStatsSnapshot, UsageStatsSnapshot } from '../shared/lineEditStats'
 import type {
   McpConfigSourceDescriptor,
@@ -137,7 +140,9 @@ import type { LimitTrendRange, LimitTrendsResponse } from '../shared/limitTrends
 import type { CliInstallEvent, ProviderUsage, UsageForResponse, UsageProxyKeyResult, UsageSlotsResponse, UseLimitResetResponse } from '../shared/providerAuth'
 import type { InstanceSnapshot, ModelRefreshResult, ProviderSnapshotsEvent } from '../shared/harness/status'
 import type { SetVendorSettingInput, VendorSettingsView } from '../shared/harness/vendorSettings'
+import type { ModelRouteView, SetModelRouteInput } from '../shared/harness/modelRoute'
 import type { MoveResult } from '../shared/harness/move'
+import type { LocalCheckToolsInput, LocalCheckToolsResult, LocalConnectInput, LocalConnectResult, LocalServerRow, LocalSetModelInput } from '../shared/localServers'
 import type {
   AddInstanceInput,
   InstanceConfigPatch,
@@ -150,7 +155,7 @@ import type {
   RemoveInstallResult,
   SignInResponse
 } from '../shared/harness/types'
-import type { BotsPersonalV2EventData } from '../shared/bots/personal/methods'
+import type { BotReplyEvent, BotsPersonalV2EventData } from '../shared/bots/personal/methods'
 import type { BotBrowserFrameEvent, BotBrowserView } from '../shared/bots/personal/browser'
 import type { ThreadBrowserFrameEvent } from '../shared/browser/threadView'
 import type { PlatformRequestApi, PlatformRequestErrorShape, PlatformRequestMethod, PlatformResponse } from '../shared/platform'
@@ -248,10 +253,8 @@ const api = {
   applets: {
     get: input => ipcRenderer.invoke('applets:get', input),
     mount: input => ipcRenderer.invoke('applets:mount', input),
-    update: input => ipcRenderer.invoke('applets:update', input),
+    visible: input => ipcRenderer.invoke('applets:visible', input),
     appearance: input => ipcRenderer.invoke('applets:appearance', input),
-    snapshot: input => ipcRenderer.invoke('applets:snapshot', input),
-    suspend: input => ipcRenderer.invoke('applets:suspend', input),
     unmount: input => ipcRenderer.invoke('applets:unmount', input),
     export: input => ipcRenderer.invoke('applets:export', input),
     onEvent: callback => {
@@ -383,13 +386,16 @@ const api = {
     /** The thread's saved approval requests, oldest first, with the answers they got. */
     approvalRequests: (threadId: string): Promise<ThreadApprovalRequest[]> =>
       ipcRenderer.invoke('orchestrator:approvalRequests', threadId),
-    /** Every thread's waiting questions and approval requests. */
-    pendingQuestions: (): Promise<PendingUserQuestions[]> =>
-      ipcRenderer.invoke('orchestrator:pendingQuestions'),
+    /**
+     * Every thread's waiting questions and approval requests on this computer, or, given a thread, that thread's own:
+     * a thread of another computer is read there.
+     */
+    pendingQuestions: (threadId?: string): Promise<PendingUserQuestions[]> =>
+      ipcRenderer.invoke('orchestrator:pendingQuestions', threadId),
     abort: (threadId?: string): Promise<boolean> =>
       ipcRenderer.invoke('orchestrator:abort', threadId),
-    /** `true`: the running turn takes it. `'queued'`: it could not, and is queued at the end instead. */
-    steer: (text: string, threadId?: string): Promise<boolean | 'queued'> =>
+    /** `true`: the running turn takes it. `'queued'`: queued at the end. `'uncertain'`: reply lost. `{ refused: true }`: refused before running. */
+    steer: (text: string, threadId?: string): Promise<OrchestratorSteerResult> =>
       ipcRenderer.invoke('orchestrator:steer', text, threadId),
     isTurnActive: (threadId?: string): Promise<boolean> =>
       ipcRenderer.invoke('orchestrator:isTurnActive', threadId),
@@ -839,6 +845,8 @@ const api = {
     set: (partial: MousseSettingsUpdate): Promise<MousseSettings> =>
       ipcRenderer.invoke('settings:set', partial),
     getOptions: (): Promise<SettingsOptions> => ipcRenderer.invoke('settings:getOptions'),
+    /** Thread titles' choices from the daemon's cached state: it never waits for a provider check. */
+    getTitleOptions: (): Promise<TitleOptions> => ipcRenderer.invoke('settings:getTitleOptions'),
     onChanged: (cb: (settings: MousseSettings) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, settings: MousseSettings) => cb(settings)
       ipcRenderer.on('settings:changed', handler)
@@ -919,6 +927,12 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, event: BotsPersonalV2EventData['bots.activity']) => cb(event)
       ipcRenderer.on('bots:activity', handler)
       return () => ipcRenderer.removeListener('bots:activity', handler)
+    },
+    /** A bot of another computer writing its reply, while this window shows its chat (`bots.reply`). */
+    onReply: (cb: (event: BotReplyEvent) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, event: BotReplyEvent) => cb(event)
+      ipcRenderer.on('bots:reply', handler)
+      return () => ipcRenderer.removeListener('bots:reply', handler)
     },
     /** A picture of a bot's browser this window watches (`bots.browser.watch`), pushed as the page paints. */
     onBrowserFrame: (cb: (event: BotBrowserFrameEvent) => void): (() => void) => {
@@ -1091,6 +1105,9 @@ const api = {
     /** One image of a queued message that arrived without its bytes (a queue list sends large ones by name). */
     queueImage: (threadId: string, queueItemId: string, index: number): Promise<{ name: string; mimeType: string; data: string }> =>
       ipcRenderer.invoke('threads:queueImage', threadId, queueItemId, index),
+    /** A picture a reply of another computer's thread shows by its file's path (`src`, as the reply writes it). */
+    replyImage: (threadId: string, messageId: string, src: string): Promise<FileAsset> =>
+      ipcRenderer.invoke('threads:replyImage', threadId, messageId, src),
     /** Deletes an archived thread and its subagent threads for good; a thread that is not archived is refused. */
     delete: (threadId: string): Promise<void> => storageInvoke('threads:delete', threadId),
     rename: (threadId: string, name: string): Promise<Thread> =>
@@ -1108,6 +1125,8 @@ const api = {
     fork: (threadId: string, options?: { atRunId?: string }): Promise<{ threadId: string }> => ipcRenderer.invoke('threads:fork', threadId, options),
     /** A side chat of the thread: a fork of it as it is now, not selected (`Thread.lineage.relationship: 'side'`). */
     newSideChat: (threadId: string): Promise<{ threadId: string }> => ipcRenderer.invoke('threads:newSideChat', threadId),
+    /** Holds a thread of another computer in view while this window shows it unselected (an open side chat), or lets go. */
+    focus: (threadId: string, focused: boolean): Promise<void> => ipcRenderer.invoke('threads:focus', threadId, focused),
     setModel: (
       threadId: string,
       model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }
@@ -1137,16 +1156,22 @@ const api = {
       ipcRenderer.invoke('threads:applySettings', threadId, settings, ifRevision),
     setPermissionMode: (threadId: string, mode: PermissionMode): Promise<Thread> =>
       ipcRenderer.invoke('threads:setPermissionMode', threadId, mode),
-    /** Archives (`archived`) or unarchives the thread. */
-    archive: (threadId: string, archived: boolean): Promise<Thread> =>
-      ipcRenderer.invoke('threads:archive', threadId, archived),
+    /**
+     * Archives (`archived`) or unarchives the thread. An archive that would stop what the thread still runs is refused
+     * with what that is (`thread_busy`), unless `force` (Stop and archive).
+     */
+    archive: (threadId: string, archived: boolean, options?: { force?: boolean }): Promise<Thread | ThreadArchiveRefusal> =>
+      ipcRenderer.invoke('threads:archive', threadId, archived, options),
     /** When the thread archives itself (`Thread.expiresAt`); null: never. */
     setExpiry: (threadId: string, expiresAt: string | null, stopsRun?: boolean): Promise<Thread> =>
       ipcRenderer.invoke('threads:setExpiry', threadId, expiresAt, stopsRun),
     reorder: (projectId: string | undefined, threadIds: string[]): Promise<Thread[]> =>
       ipcRenderer.invoke('threads:reorder', projectId, threadIds),
-    /** `perThread`: which threads match, one message hit each, from this computer only (the sidebar's filter). */
-    search: (query: string, limit?: number, options?: { perThread?: boolean }): Promise<ThreadSearchResponse> =>
+    /**
+     * `perThread`: which threads match, one message hit each, from this computer only (the sidebar's filter); with
+     * `others`, from the user's other computers only.
+     */
+    search: (query: string, limit?: number, options?: { perThread?: boolean; others?: boolean }): Promise<ThreadSearchResponse> =>
       ipcRenderer.invoke('threads:search', query, limit, options),
     /** Saves that moved only these threads' `updatedAt` (`threads.touched`), throttled by the service. */
     onTouched: (cb: (touches: Array<{ id: string; updatedAt: string }>) => void): (() => void) => {
@@ -1204,6 +1229,12 @@ const api = {
       ) => cb(payload)
       ipcRenderer.on('thread:view', handler)
       return () => ipcRenderer.removeListener('thread:view', handler)
+    },
+    /** The thread a window opened on at load could not be read (its computer cannot be reached); no view follows. */
+    onViewFailed: (cb: (payload: { threadId: string; reason?: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, payload: { threadId: string; reason?: string }) => cb(payload)
+      ipcRenderer.on('thread:view-failed', handler)
+      return () => ipcRenderer.removeListener('thread:view-failed', handler)
     },
     onActivity: (cb: (activity: ThreadActivitySnapshot) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, activity: ThreadActivitySnapshot) =>
@@ -1324,6 +1355,12 @@ const api = {
      * Provider instance commands. Mutations resolve with the instance's snapshot; install, update
      * and sign-in resolve at once with an operation id and report through `onOperation`.
      */
+    /**
+     * Settings → Providers of another computer (`node`): one of the provider calls that computer takes, answered
+     * with the same value the call of this computer's own API answers. A key goes to that computer only.
+     */
+    remote: <T = unknown>(node: string, method: string, params: Record<string, unknown>): Promise<T> =>
+      ipcRenderer.invoke('providers:remote', node, method, params),
     /** The ACP agent registry ("More ACP agents"): agents that fit this computer, best match first. */
     registry: {
       search: (query: string): Promise<RegistryAgentView[]> => ipcRenderer.invoke('providers:registry:search', query)
@@ -1338,9 +1375,9 @@ const api = {
       remove: (instanceId: string): Promise<void> => ipcRenderer.invoke('providers:instances:remove', instanceId),
       configure: (instanceId: string, patch: InstanceConfigPatch): Promise<InstanceSnapshot> =>
         ipcRenderer.invoke('providers:instances:configure', instanceId, patch),
-      /** `null` clears a project override; the device scope takes a boolean. */
-      setEnabled: (instanceId: string, scope: ProviderScope, enabled: boolean | null): Promise<InstanceSnapshot> =>
-        ipcRenderer.invoke('providers:instances:setEnabled', instanceId, scope, enabled),
+      /** Turns the instance on or off on this computer. */
+      setEnabled: (instanceId: string, enabled: boolean): Promise<InstanceSnapshot> =>
+        ipcRenderer.invoke('providers:instances:setEnabled', instanceId, enabled),
       install: (instanceId: string): Promise<ProviderOperationStarted> =>
         ipcRenderer.invoke('providers:instances:install', instanceId),
       /** Deletes the files Mousse downloaded for it; other entries using them block it unless `force`. */
@@ -1370,6 +1407,12 @@ const api = {
       /** Sets or removes (`value: null`) one setting there; a file shared with the terminal needs `confirmShared`. */
       setVendorSetting: (input: SetVendorSettingInput): Promise<VendorSettingsView> =>
         ipcRenderer.invoke('providers:instances:setVendorSetting', input),
+      /** A Codex entry's model provider, or the one its config.toml offers (key masked); null for other agents. */
+      modelRoute: (instanceId: string): Promise<ModelRouteView | null> =>
+        ipcRenderer.invoke('providers:instances:modelRoute', instanceId),
+      /** Agrees to the offered provider (as shown), or `route: null` for ChatGPT again. */
+      setModelRoute: (input: SetModelRouteInput): Promise<ModelRouteView> =>
+        ipcRenderer.invoke('providers:instances:setModelRoute', input),
       /**
        * Moves a model API entry to the agent that now serves it; lists the defaults rewritten.
        * `copyKey` gives the agent the entry's saved API key.
@@ -1384,6 +1427,13 @@ const api = {
       /** Each present field replaces the stored one. */
       setModelPrefs: (instanceId: string, patch: ModelPrefsPatch): Promise<InstanceSnapshot> =>
         ipcRenderer.invoke('providers:instances:setModelPrefs', instanceId, patch)
+    },
+    /** Local model servers of this computer (Add provider → Local models). Detection runs only when called. */
+    local: {
+      detect: (): Promise<LocalServerRow[]> => ipcRenderer.invoke('providers:local:detect'),
+      connect: (input: LocalConnectInput): Promise<LocalConnectResult> => ipcRenderer.invoke('providers:local:connect', input),
+      setModel: (input: LocalSetModelInput): Promise<boolean> => ipcRenderer.invoke('providers:local:setModel', input),
+      checkTools: (input: LocalCheckToolsInput): Promise<LocalCheckToolsResult> => ipcRenderer.invoke('providers:local:checkTools', input)
     }
   },
   readAloud: {
@@ -1593,11 +1643,27 @@ const api = {
     check: (): Promise<UpdateState> => ipcRenderer.invoke(UPDATE_IPC.check),
     download: (): Promise<UpdateState> => ipcRenderer.invoke(UPDATE_IPC.download),
     install: (): Promise<UpdateState> => ipcRenderer.invoke(UPDATE_IPC.install),
+    /** The turns a restart of this computer stops, in every profile; null when the service can't say. */
+    runningTurns: (): Promise<number | null> => ipcRenderer.invoke(UPDATE_IPC.runningTurns),
     setChannel: (channel: UpdateChannel): Promise<UpdateState> => ipcRenderer.invoke(UPDATE_IPC.setChannel, channel),
     onState: (cb: (state: UpdateState) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, state: UpdateState) => cb(state)
       ipcRenderer.on(UPDATE_IPC.state, handler)
       return () => ipcRenderer.removeListener(UPDATE_IPC.state, handler)
+    },
+    /** Another computer is updating this one: its countdown (null when none). */
+    remoteToast: (): Promise<RemoteUpdateToast | null> => ipcRenderer.invoke(REMOTE_UPDATE_IPC.get),
+    onRemoteToast: (cb: (toast: RemoteUpdateToast | null) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, toast: RemoteUpdateToast | null) => cb(toast)
+      ipcRenderer.on(REMOTE_UPDATE_IPC.toast, handler)
+      return () => ipcRenderer.removeListener(REMOTE_UPDATE_IPC.toast, handler)
+    },
+    cancelRemote: (job: string): Promise<void> => ipcRenderer.invoke(REMOTE_UPDATE_IPC.cancel, job),
+    /** Update everywhere of a profile changed: read `updates.rollout.get` again. */
+    onRolloutChanged: (cb: (change: { profileId?: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, change: { profileId?: string }) => cb(change)
+      ipcRenderer.on('updates:rollout-changed', handler)
+      return () => ipcRenderer.removeListener('updates:rollout-changed', handler)
     }
   },
   mousseId: {
@@ -1634,6 +1700,10 @@ const api = {
       ipcRenderer.invoke('clipboard:showCopyMenu', x, y, text),
     /** Puts a picture, as PNG bytes, on the clipboard as an image that other apps paste. */
     writeImage: (png: Uint8Array): Promise<void> => ipcRenderer.invoke('clipboard:writeImage', png)
+  },
+  zoom: {
+    /** A page the window draws (a browser without a window) has the keyboard, or no longer: its zoom keys are its own then. */
+    pageKeyboard: (on: boolean): Promise<void> => ipcRenderer.invoke('zoom:pageKeyboard', on === true)
   },
   dialog: {
     /** Native open-file dialog; resolves to the chosen absolute path, or null when cancelled. */

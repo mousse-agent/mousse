@@ -21,6 +21,7 @@ import type { RemoteListsPort } from '../../protocol/remoteListsPort'
 import type { BridgeHub } from '../hub'
 import type { ListsSnapshot } from '../remote/MmsListsSource'
 import { PRIVATE_LISTS_SUBJECT } from '../remote/privateStreams'
+import { marksOf, type ListsMarks } from '../remote/turnMarks'
 import { repositoryIdentitiesFor, type RepositoryIdentity } from '../remote/repositoryIdentity'
 import type { ComputerRef } from './computerErrors'
 import {
@@ -56,10 +57,35 @@ const SAME_AS_TTL_MS = 10 * 60_000
 const READ_POLL_MS = 30_000
 const RETRY_MIN_MS = 5_000
 const RETRY_MAX_MS = 5 * 60_000
+/**
+ * How long a lists stream stays up after catching up before a failure counts as a new run of failures: until then
+ * the backoff keeps growing and the copy on disk is not dropped again.
+ */
+const STEADY_MS = 60_000
 /** The copy of a computer's lists is written at most this often, and only when it changed. */
 const CACHE_SETTLE_MS = 30_000
 /** After a failed match the other computer is asked again no sooner than this. */
 const MATCH_RETRY_MS = 60_000
+/**
+ * Errors of the copy this computer keeps of a computer's lists, rather than of the computer: it holds another stream
+ * than the one the computer now offers (`conflict`, also a stream read through another pairing), it lost its place
+ * (`snapshot_required`, `stream_unknown`), or a record in it does not check (`bad_signature`, `forbidden`). The copy is
+ * only a cache: it is dropped, and the lists are read fresh.
+ */
+const COPY_ERRORS: ReadonlySet<string> = new Set([
+  'conflict',
+  'snapshot_required',
+  'stream_unknown',
+  'bad_signature',
+  'forbidden'
+])
+/** The code of an error, for the log and the computer's status. */
+const codeOf = (error: unknown): string =>
+  error instanceof NetError || error instanceof DomainRpcError
+    ? error.code
+    : error instanceof Error
+      ? error.name
+      : 'internal'
 
 interface Computer {
   node: NodeId
@@ -72,6 +98,8 @@ interface Computer {
   positionsLoaded: boolean
   /** The order the computer itself gave each thread, to see when it moves one to its front. */
   ownerOrders: Map<string, number>
+  /** Its rows are hidden: it is cut off for its version (`MergedListsOptions.cutOff`). */
+  hidden?: boolean
   /** The newest snapshot, as the computer wrote it, for the offline cache. */
   snapshot?: unknown
   /** What was last written to disk, so an unchanged copy is not written again. */
@@ -80,7 +108,11 @@ interface Computer {
   refused: boolean
   /** Threads placed on first sight and not moved by a person since: they are placed again once their project's match is known. */
   seeded: Set<string>
-  matchRetryAt: number
+  /**
+   * When the computer is next asked which of its projects match: a minute after a match that did not finish (a call
+   * failed, or a repository here could not be read), once the answers held are stale after one that did.
+   */
+  matchAgainAt: number
   online: boolean
   /** A snapshot of the current stream has arrived: what follows are changes, not a first look. */
   live: boolean
@@ -90,6 +122,12 @@ interface Computer {
   attaching?: Promise<void>
   retryAt: number
   failures: number
+  /** Why its lists cannot be read now (an error code), until they are again. */
+  error?: string
+  /** Its copy on disk was dropped in this run of failures: it is not dropped again until the stream is steady. */
+  copyDropped?: boolean
+  /** When its lists stream last caught up; a failure `STEADY_MS` after that starts a new run of failures. */
+  caughtUpAt?: number
   /** A project of the computer (qualified id) and the project of this computer with the same Git history. */
   sameAs: Map<string, string>
   /** The weaker matches: see `Project.similarTo`. */
@@ -103,7 +141,7 @@ interface Computer {
 
 export interface MergedListsOptions {
   services: MmsProfileServices
-  hub: Pick<BridgeHub, 'attach' | 'threads' | 'projects'>
+  hub: Pick<BridgeHub, 'attach' | 'threads' | 'projects' | 'dropCopy'>
   client: Pick<RoutedClient, 'openStream' | 'closeStream' | 'call'>
   store: SqliteRemoteLists
   /** This computer's node. */
@@ -116,6 +154,11 @@ export interface MergedListsOptions {
   computers(): ComputerRef[] | undefined
   /** Whether a session with the computer is open. */
   online(node: NodeId): boolean
+  /**
+   * Whether the computer is cut off for its version (pair-with-IP design §5): its rows are not listed while it is,
+   * and its copy stays, so they come back once a connection agrees a version.
+   */
+  cutOff?(node: NodeId): boolean
   /** Whether routing is on for this profile. */
   enabled(): boolean
   clock?: { now(): number }
@@ -124,6 +167,16 @@ export interface MergedListsOptions {
   fanOutDeadlineMs?: number
   /** How long the copy of a computer's lists waits to be written (default 30 s). */
   cacheSettleMs?: number
+  /**
+   * The bot that `threadId`, a thread of this computer, belongs to: a row of another computer that a bot's thread here
+   * started (`startedFrom.agent`) names that bot (`Thread.startedByBot`), as a thread the bot started here does.
+   */
+  botOf?(threadId: string): { botId: string; name: string } | undefined
+  /**
+   * Rows a bot started (`botOf`) changed status, or their status is no longer known (the computer went offline, its
+   * rows were dropped): called with the bot's threads here that started them, so the bot reads its threads again.
+   */
+  botRowsChanged?(launcherThreadIds: readonly string[]): void
 }
 
 /** The shape every snapshot is checked against before any row is made from it. */
@@ -143,6 +196,13 @@ function listsSnapshot(value: unknown): ListsSnapshot | undefined {
     status: isRecord(value.status) ? (value.status as ListsSnapshot['status']) : {},
     chats: []
   }
+}
+
+/** A thread's status change on another computer, with the marks that computer announces it with (none from an older one). */
+interface Transition {
+  id: string
+  state: ThreadActivityState
+  marks?: ListsMarks
 }
 
 /** Why a computer was not asked or did not answer, as a search names it. */
@@ -222,14 +282,32 @@ export class MergedLists implements RemoteListsPort {
   }
 
   /** The computers that are listed, for tests and the device screens. */
-  state(): Array<{ node: NodeId; online: boolean; live: boolean; mode: string; threads: number }> {
+  state(): Array<{
+    node: NodeId
+    online: boolean
+    live: boolean
+    mode: string
+    threads: number
+    error?: string
+  }> {
     return [...this.computersByNode.values()].map((c) => ({
       node: c.node,
       online: c.online,
       live: c.live,
       mode: c.mode,
-      threads: c.threads.size
+      threads: c.threads.size,
+      ...(c.error ? { error: c.error } : {})
     }))
+  }
+
+  /** The name a listed computer goes by. */
+  computerName(node: string): string | undefined {
+    return this.computersByNode.get(node as NodeId)?.name
+  }
+
+  /** Why the lists of `node` cannot be read now (an error code), while they cannot. */
+  lastError(node: NodeId): string | undefined {
+    return this.computersByNode.get(node)?.error
   }
 
   private computerOf(ref: ComputerRef): Computer {
@@ -254,7 +332,7 @@ export class MergedLists implements RemoteListsPort {
         matches: new Map(),
         refused: false,
         seeded: new Set(),
-        matchRetryAt: 0
+        matchAgainAt: 0
       }
       this.computersByNode.set(ref.node, c)
       this.loadCache(c)
@@ -321,6 +399,7 @@ export class MergedLists implements RemoteListsPort {
     }
     for (const ref of present.values()) {
       const c = this.computerOf(ref)
+      this.syncHidden(c)
       const online = this.options.online(c.node)
       if (!online && c.online) this.markOffline(c)
       c.online = online
@@ -340,11 +419,13 @@ export class MergedLists implements RemoteListsPort {
       this.cleared = true
       this.safely(() => this.options.store.dropCaches())
     }
+    const launchers = new Set<string>()
     for (const c of this.computersByNode.values()) {
       this.detach(c, false)
       c.snapshot = undefined
       c.cachedJson = undefined
       if (c.threads.size || c.projects.size) any = true
+      this.botLaunchers(c, c.threads.keys(), launchers)
       c.threads = new Map()
       c.projects = new Map()
       c.activity = new Map()
@@ -352,6 +433,7 @@ export class MergedLists implements RemoteListsPort {
       c.mode = 'none'
     }
     if (any) this.pushLists(true, true, true)
+    this.noteBotRows(launchers)
   }
 
   private forget(node: NodeId): void {
@@ -365,6 +447,7 @@ export class MergedLists implements RemoteListsPort {
       // The rows are gone from the list either way.
     }
     this.pushLists(c.threads.size > 0, c.projects.size > 0, c.activity.size > 0)
+    this.noteBotRows(this.botLaunchers(c, c.threads.keys()))
   }
 
   private detach(c: Computer, keepCache = true): void {
@@ -395,12 +478,37 @@ export class MergedLists implements RemoteListsPort {
     void this.reconcile()
   }
 
+  /** Whether `c`'s rows are hidden now (cut off for its version); the windows hear when that changes. */
+  private hidden(c: Computer): boolean {
+    return this.options.cutOff?.(c.node) === true
+  }
+  private syncHidden(c: Computer): void {
+    const hidden = this.hidden(c)
+    if (hidden === (c.hidden === true)) return
+    c.hidden = hidden
+    this.pushLists(c.threads.size > 0, c.projects.size > 0, c.activity.size > 0)
+  }
+  /** The computers whose rows are listed. */
+  private shown(): Computer[] {
+    return [...this.computersByNode.values()].filter((c) => !this.hidden(c))
+  }
+
   /** A session with `node` ended; if it was the last, its rows stay, marked offline. */
   nodeOffline(node: NodeId): void {
     const c = this.computersByNode.get(node)
+    if (c) this.syncHidden(c)
     if (!c || this.options.online(node)) return
     c.online = false
     this.markOffline(c)
+  }
+
+  /** What the threads of `c` do is not known now: their statuses go, and the windows are told. */
+  private clearActivity(c: Computer): void {
+    if (!c.activity.size) return
+    const launchers = this.botLaunchers(c, c.activity.keys())
+    c.activity = new Map()
+    this.pushLists(false, false, true)
+    this.noteBotRows(launchers)
   }
 
   /**
@@ -414,6 +522,7 @@ export class MergedLists implements RemoteListsPort {
     c.live = false
     // What its threads were doing is not known while it is out of reach.
     const hadActivity = c.activity.size > 0
+    this.noteBotRows(this.botLaunchers(c, c.activity.keys()))
     c.activity = new Map()
     if (!c.threads.size && !c.projects.size) {
       if (hadActivity) this.pushLists(false, false, true)
@@ -442,6 +551,17 @@ export class MergedLists implements RemoteListsPort {
     this.pushLists(threads, projects, hadActivity)
   }
 
+  /** How the lists stream of `c` is attached: its own room, opened by asking the computer. */
+  private listsStream(c: Computer) {
+    return {
+      room: 'lists' as const,
+      open: async () => {
+        const opened = await this.options.client.openStream(c.node, { kind: 'lists' })
+        return { descriptor: opened.descriptor as StreamDescriptor, head: opened.head }
+      }
+    }
+  }
+
   private async attach(c: Computer): Promise<void> {
     if (c.attached || c.attaching) return c.attaching
     const { hub, client } = this.options
@@ -456,18 +576,34 @@ export class MergedLists implements RemoteListsPort {
             // The stream was ended. `forbidden` is a no: the computer blocked this one or turned sharing off.
             c.attached = undefined
             c.live = false
+            this.failed(c, code)
             if (code === 'forbidden') this.refuse(c)
-            else {
+            else if (this.options.online(c.node)) {
+              // The session is up: the rows stay as they are while the stream is opened again, but what their
+              // threads do is not known until it is.
+              this.clearActivity(c)
+              if (COPY_ERRORS.has(code) && !c.copyDropped) {
+                c.attaching = this.dropCopy(c).finally(() => {
+                  c.attaching = undefined
+                })
+                return
+              }
+              this.backOff(c)
+            } else {
               this.markOffline(c)
               this.backOff(c)
             }
           },
-          {
-            room: 'lists',
-            open: async () => {
-              const opened = await client.openStream(c.node, { kind: 'lists' })
-              return { descriptor: opened.descriptor as StreamDescriptor, head: opened.head }
+          this.listsStream(c),
+          undefined,
+          (caught) => {
+            if (!caught) {
+              // Steady means it stayed caught up, so falling behind starts the clock again.
+              c.caughtUpAt = undefined
+              return
             }
+            c.caughtUpAt = this.now()
+            this.worked(c)
           }
         )
         // The computer left the list (or routing went off) while the stream was being opened: let it go again.
@@ -478,7 +614,6 @@ export class MergedLists implements RemoteListsPort {
         }
         c.attached = handle
         c.mode = 'stream'
-        c.failures = 0
       } catch (error) {
         if (this.closed) return
         if (error instanceof DomainRpcError && error.code === 'computer_outdated') {
@@ -488,11 +623,22 @@ export class MergedLists implements RemoteListsPort {
           return
         }
         c.mode = 'none'
+        const code = codeOf(error)
+        this.failed(c, code)
         if (error instanceof DomainRpcError && error.code === 'computer_forbidden') {
           this.refuse(c)
           return
         }
         if (error instanceof DomainRpcError && error.code === 'computer_offline') c.online = false
+        else if (this.options.online(c.node)) {
+          // The session is up, so the computer is not offline: its rows stay as they are (their statuses go), and
+          // the stream is opened again, once a copy that cannot be read is dropped.
+          this.clearActivity(c)
+          if (error instanceof NetError && COPY_ERRORS.has(code) && !c.copyDropped)
+            await this.dropCopy(c)
+          else this.backOff(c)
+          return
+        }
         this.markOffline(c)
         this.backOff(c)
       }
@@ -500,6 +646,56 @@ export class MergedLists implements RemoteListsPort {
       c.attaching = undefined
     })
     return c.attaching
+  }
+
+  /**
+   * Drops the copy of the computer's lists on disk (the stream and its records; the rows shown and the cache of
+   * them stay), so the next attach reads the lists fresh. Once per run of failures.
+   */
+  private async dropCopy(c: Computer): Promise<void> {
+    c.copyDropped = true
+    try {
+      const dropped = await this.options.hub.dropCopy(
+        { nodeId: c.node, entityId: PRIVATE_LISTS_SUBJECT },
+        this.listsStream(c)
+      )
+      if (dropped)
+        console.warn('[lists] dropped the copy of the lists of a computer, to read them fresh', {
+          node: c.node,
+          code: c.error
+        })
+      this.backOff(c)
+    } catch (error) {
+      if (this.closed) return
+      console.warn('[lists] could not drop the copy of the lists of a computer', {
+        node: c.node,
+        code: codeOf(error)
+      })
+      this.backOff(c)
+    }
+  }
+
+  /** The lists of `c` could not be read: said in the log once per run of failures (and when the reason changes). */
+  private failed(c: Computer, code: string): void {
+    // A stream that stayed up a while after catching up ends a run of failures: this one starts the next.
+    if (c.caughtUpAt !== undefined && this.now() - c.caughtUpAt >= STEADY_MS) {
+      c.failures = 0
+      c.copyDropped = false
+    }
+    c.caughtUpAt = undefined
+    if (c.error === code) return
+    c.error = code
+    console.warn('[lists] cannot read the lists of a computer', {
+      node: c.node,
+      code,
+      online: this.options.online(c.node)
+    })
+  }
+
+  private worked(c: Computer): void {
+    if (!c.error) return
+    console.info('[lists] reading the lists of a computer again', { node: c.node, after: c.error })
+    c.error = undefined
   }
 
   /**
@@ -540,7 +736,9 @@ export class MergedLists implements RemoteListsPort {
         chats: []
       }
       this.ingest(c, snapshot, true)
-    } catch {
+      this.worked(c)
+    } catch (error) {
+      this.failed(c, codeOf(error))
       this.markOffline(c)
     }
   }
@@ -612,7 +810,7 @@ export class MergedLists implements RemoteListsPort {
       c.online = true
       c.refused = false
     }
-    const context = { node: c.node, offline: !live, notShared: !live && c.refused }
+    const context = { node: c.node, offline: !live, notShared: !live && c.refused, self: this.options.self() }
     const qualified = qualifyRoutedResult('lists.snapshot', snapshot, {
       node: c.node,
       self: this.options.self()
@@ -710,11 +908,17 @@ export class MergedLists implements RemoteListsPort {
     const threads = new Map<string, Thread>()
     owner.forEach((thread, index) => {
       const id = String(thread.id)
-      const row = threadRow(rows[index]!, c.positions.get(id) ?? ownerOrder(thread), context)
+      const row = this.withBot(threadRow(rows[index]!, c.positions.get(id) ?? ownerOrder(thread), context))
       const known = c.threads.get(row.id)
       threads.set(row.id, known && sameRow(known, row) ? known : row)
     })
     const threadsChanged = !sameMap(c.threads, threads)
+    // The bots whose rows came, went or changed here: each reads its threads again, with their statuses below.
+    const launchers = new Set<string>()
+    if (threadsChanged) {
+      this.botLaunchers(c, [...c.threads.keys()].filter((id) => c.threads.get(id) !== threads.get(id)), launchers)
+      for (const [id, row] of threads) if (c.threads.get(id) !== row) this.botLauncher(row, launchers)
+    }
     c.threads = threads
 
     // Statuses: the change of each thread's, and whether the window may be told as an event.
@@ -725,11 +929,13 @@ export class MergedLists implements RemoteListsPort {
         const state = activityOfStatus(status)
         if (state && threads.has(id)) activity.set(id, state)
       }
-    const transitions: Array<{ id: string; state: ThreadActivityState }> = []
+    // How the computer announces each change (`ListsMarks`), so this one announces it the same way.
+    const marks = live ? marksOf(qualified.marks) : new Map<string, ListsMarks>()
+    const transitions: Transition[] = []
     for (const id of new Set([...c.activity.keys(), ...activity.keys()])) {
       const before = c.activity.get(id)
       const now = activity.get(id)
-      if (before !== now) transitions.push({ id, state: now ?? 'idle' })
+      if (before !== now) transitions.push({ id, state: now ?? 'idle', marks: marks.get(id) })
     }
     // An event only for a change seen on a link that was already live: a first look and a reconnect never notify.
     const asEvents = live && c.live
@@ -743,7 +949,9 @@ export class MergedLists implements RemoteListsPort {
       transitions.length > 0,
       asEvents ? transitions : []
     )
-    if (projectsChanged || (!c.matches.size && this.now() >= c.matchRetryAt)) this.matchProjects(c)
+    this.botLaunchers(c, transitions.map((transition) => transition.id), launchers)
+    this.noteBotRows(launchers)
+    if (projectsChanged || this.now() >= c.matchAgainAt) this.matchProjects(c)
   }
 
   /**
@@ -810,6 +1018,46 @@ export class MergedLists implements RemoteListsPort {
     }
   }
 
+  // ------------------------------------------------------------------ bots
+
+  /**
+   * A row a bot's thread here started there (`startedFrom.agent` from this computer, not as a subagent) names that bot,
+   * so the bot's "See all", the Bots filter and the thread's "Started by" read it as they read the bot's threads here.
+   */
+  private withBot(row: Thread): Thread {
+    const agent = row.startedFrom?.agent
+    const self = this.options.self()
+    if (!agent || agent.subagent || !self || row.startedFrom?.node !== self || !this.options.botOf) return row
+    try {
+      const bot = this.options.botOf(agent.thread)
+      if (bot) row.startedByBot = { botId: bot.botId, name: bot.name }
+    } catch {
+      // Without its bot the row is listed as it came.
+    }
+    return row
+  }
+
+  /** The bot's thread here that started `row`, added to `into` when a bot started it (`withBot`). */
+  private botLauncher(row: Thread | undefined, into: Set<string>): void {
+    const launcher = row?.startedByBot ? row.startedFrom?.agent?.thread : undefined
+    if (launcher) into.add(launcher)
+  }
+
+  /** The bots' threads here that started the rows `ids` of `c`. */
+  private botLaunchers(c: Computer, ids: Iterable<string>, into = new Set<string>()): Set<string> {
+    for (const id of ids) this.botLauncher(c.threads.get(id), into)
+    return into
+  }
+
+  private noteBotRows(launchers: ReadonlySet<string>): void {
+    if (!launchers.size || !this.options.botRowsChanged) return
+    try {
+      this.options.botRowsChanged([...launchers])
+    } catch {
+      // A bot that reads its threads again never fails the lists.
+    }
+  }
+
   // ------------------------------------------------------------------ events
 
   private push(type: string, data: unknown, threadId?: string): void {
@@ -827,7 +1075,7 @@ export class MergedLists implements RemoteListsPort {
     threads: boolean,
     projects: boolean,
     activity: boolean,
-    transitions: ReadonlyArray<{ id: string; state: ThreadActivityState }> = []
+    transitions: readonly Transition[] = []
   ): void {
     if (this.closed) return
     const { services } = this.options
@@ -835,8 +1083,8 @@ export class MergedLists implements RemoteListsPort {
     if (projects) this.push('projects.updated', { projects: services.projects.listProjects() })
     if (!activity) return
     // The events first, so a window sees each change as one before the snapshot makes it the state.
-    for (const { id, state } of transitions)
-      if (this.notifies(id)) this.push('activity', { threadId: id, state }, id)
+    for (const { id, state, marks } of transitions)
+      if (this.notifies(id)) this.push('activity', { threadId: id, state, ...marks }, id)
     this.push('activity.snapshot', { activity: services.threadRuntimes.getActivitySnapshot() })
   }
 
@@ -886,10 +1134,12 @@ export class MergedLists implements RemoteListsPort {
     const known =
       qualified && typeof qualified.id === 'string' ? c.threads.get(qualified.id) : undefined
     if (!qualified || !known) return
-    const row = threadRow(qualified, known.order, { node, offline: known.offline === true })
+    const row = this.withBot(threadRow(qualified, known.order, { node, offline: known.offline === true, self: this.options.self() }))
     if (sameRow(known, row)) return
     c.threads.set(known.id, row)
     this.pushLists(true, false, false)
+    // A bot that started it lists its new title (or its archiving) now, not at its next refresh.
+    this.noteBotRows(this.botLaunchers(c, [known.id]))
   }
 
   /** A person sent in the thread from this computer: it moves to the front of its group and notifies. */
@@ -978,13 +1228,14 @@ export class MergedLists implements RemoteListsPort {
   row(qualifiedId: string): Thread | undefined {
     if (!this.options.enabled()) return undefined
     const ref = parseQualifiedId(qualifiedId)
-    return ref ? this.computersByNode.get(ref.node as NodeId)?.threads.get(qualifiedId) : undefined
+    const c = ref ? this.computersByNode.get(ref.node as NodeId) : undefined
+    return c && !this.hidden(c) ? c.threads.get(qualifiedId) : undefined
   }
 
   threads(scope?: { projectId: string | null }): Thread[] {
     if (!this.options.enabled()) return []
     const rows: Thread[] = []
-    for (const c of this.computersByNode.values())
+    for (const c of this.shown())
       for (const row of c.threads.values()) {
         if (!scope) rows.push(row)
         else if (scope.projectId === null) {
@@ -998,13 +1249,13 @@ export class MergedLists implements RemoteListsPort {
 
   projects(): Project[] {
     if (!this.options.enabled()) return []
-    return [...this.computersByNode.values()].flatMap((c) => [...c.projects.values()])
+    return this.shown().flatMap((c) => [...c.projects.values()])
   }
 
   activity(): ThreadActivitySnapshot {
     if (!this.options.enabled()) return {}
     const out: ThreadActivitySnapshot = {}
-    for (const c of this.computersByNode.values())
+    for (const c of this.shown())
       for (const [id, state] of c.activity) out[id] = state
     return out
   }
@@ -1013,10 +1264,11 @@ export class MergedLists implements RemoteListsPort {
 
   /**
    * Calls `work` on every computer that is listed, each with its own short deadline. A call of a kind
-   * (`search`) from a window ends the call of the same kind the window still has running, and nothing else.
+   * (`search`, or the sidebar's `filter`) from a window ends the call of the same kind the window still has running,
+   * and nothing else.
    */
   private async fanOut<T>(
-    kind: 'search',
+    kind: 'search' | 'filter',
     connection: string | undefined,
     work: (c: Computer, signal: AbortSignal) => Promise<T>
   ): Promise<{
@@ -1085,20 +1337,26 @@ export class MergedLists implements RemoteListsPort {
     )
   }
 
+  /**
+   * Searches the other computers. `perThread` is the sidebar's filter: one message hit per thread, run apart from the
+   * window's other search, so neither replaces the other.
+   */
   async search(
     connection: string | undefined,
     query: string,
-    limit: number
+    limit: number,
+    options: { perThread?: boolean } = {}
   ): Promise<{ results: ThreadSearchResult[]; skipped: ThreadSearchSkipped[] }> {
     if (!this.options.enabled()) return { results: [], skipped: [] }
+    const perThread = options.perThread === true
     const { answers, skipped, superseded } = await this.fanOut(
-      'search',
+      perThread ? 'filter' : 'search',
       connection,
       async (c, signal) => {
         const raw = await this.options.client.call(
           c.node,
           'threads.search',
-          { query, limit },
+          { query, limit, ...(perThread ? { perThread } : {}) },
           { signal }
         )
         const found = qualifyRoutedResult('threads.search', raw, {
@@ -1148,12 +1406,18 @@ export class MergedLists implements RemoteListsPort {
   }
 
   private async runMatch(c: Computer): Promise<void> {
-    const { services, client } = this.options
+    const { services } = this.options
     const identities = repositoryIdentitiesFor(services)
     const byRoot = new Map<string, { id: string; identity: RepositoryIdentity; atTop: boolean }>()
+    // Repositories here whose history could not be read now (too slow, say): what was known of them is kept.
+    const unread = new Set<string>()
     for (const project of services.projects.listProjects()) {
       const identity = await identities.of(project.path)
-      if (!identity) continue
+      if (!identity) {
+        // A folder that is no repository never matches; a repository not read this time is tried again.
+        if (await identities.rootOf(project.path)) unread.add(project.id)
+        continue
+      }
       const atTop = await identities.isTop(project.path, identity.root)
       const known = byRoot.get(identity.root)
       if (!known || (atTop && !known.atTop))
@@ -1161,39 +1425,32 @@ export class MergedLists implements RemoteListsPort {
     }
     const sameAs = new Map<string, string>()
     const similar = new Map<string, string>()
+    // A match that did not finish keeps the answers it did get, and the earlier ones for the rest, so a group does not
+    // come apart (here, and in the copy on disk read while the computer is out of reach) and is completed later.
+    let failed = false
+    const keepEarlier = (id: string): void => {
+      for (const [remote, local] of c.sameAs) if (local === id && !sameAs.has(remote)) sameAs.set(remote, id)
+      for (const [remote, local] of c.similar) if (local === id && !similar.has(remote)) similar.set(remote, id)
+    }
+    for (const id of unread) keepEarlier(id)
     for (const { id, identity } of byRoot.values()) {
       const key = `${identity.root}|${identity.roots.join(',')}|${identity.remotes.join(',')}`
       let held = c.matches.get(key)
-      if (!held || this.now() - held.at > SAME_AS_TTL_MS) {
-        let remote: string | null = null
-        let weak = false
-        try {
-          const raw = await client.call(
-            c.node,
-            'projects.match',
-            { roots: identity.roots, remotes: identity.remotes },
-            { signal: AbortSignal.timeout(30_000) }
-          )
-          const found = qualifyRoutedResult('projects.match', raw, {
-            node: c.node,
-            self: this.options.self()
-          })
-          remote = isRecord(found) && typeof found.projectId === 'string' ? found.projectId : null
-          weak = isRecord(found) && found.weak === true
-        } catch (error) {
-          // A computer that is older has no way to say; one that cannot answer now is asked again in a minute.
-          if (!(error instanceof DomainRpcError && error.code === 'computer_outdated')) {
-            c.matchRetryAt = this.now() + MATCH_RETRY_MS
-            return
-          }
-        }
-        held = { remote, weak, at: this.now() }
-        c.matches.set(key, held)
+      // After a failure the rest wait for the next try: the computer is likely out of reach or busy.
+      if ((!held || this.now() - held.at > SAME_AS_TTL_MS) && !failed) {
+        const asked = await this.askMatch(c, identity)
+        if (asked) c.matches.set(key, (held = asked))
+        else failed = true
+      }
+      if (!held) {
+        keepEarlier(id)
+        continue
       }
       // A project of the computer that several of this one's match goes to the first; the top folder came first.
       if (held.remote && !held.weak && !sameAs.has(held.remote)) sameAs.set(held.remote, id)
       else if (held.remote && held.weak && !similar.has(held.remote)) similar.set(held.remote, id)
     }
+    c.matchAgainAt = this.now() + (failed || unread.size ? MATCH_RETRY_MS : SAME_AS_TTL_MS)
     if (sameMapValues(c.sameAs, sameAs) && sameMapValues(c.similar, similar)) return
     const arrived = new Set<string>()
     for (const [remote, local] of sameAs) if (c.sameAs.get(remote) !== local) arrived.add(remote)
@@ -1217,6 +1474,32 @@ export class MergedLists implements RemoteListsPort {
     if (c.snapshot !== undefined) this.scheduleCache(c)
     // Rows placed before their project's match was known sort with this computer's rows of that project now.
     if (arrived.size) this.replaceSeeded(c, arrived)
+  }
+
+  /** Which project of `c` is the repository `identity`, or undefined when the computer could not answer now. */
+  private async askMatch(
+    c: Computer,
+    identity: RepositoryIdentity
+  ): Promise<{ remote: string | null; weak: boolean; at: number } | undefined> {
+    try {
+      const raw = await this.options.client.call(
+        c.node,
+        'projects.match',
+        { roots: identity.roots, remotes: identity.remotes },
+        { signal: AbortSignal.timeout(30_000) }
+      )
+      const found = qualifyRoutedResult('projects.match', raw, { node: c.node, self: this.options.self() })
+      return {
+        remote: isRecord(found) && typeof found.projectId === 'string' ? found.projectId : null,
+        weak: isRecord(found) && found.weak === true,
+        at: this.now()
+      }
+    } catch (error) {
+      // A computer that is older has no way to say: no match, asked again when the answer is stale.
+      if (error instanceof DomainRpcError && error.code === 'computer_outdated')
+        return { remote: null, weak: false, at: this.now() }
+      return undefined
+    }
   }
 
   /** Places again the rows of the projects that just matched one of this computer's, if no person has moved them. */

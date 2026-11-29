@@ -55,6 +55,29 @@ profile share it. Mousse never reads the credentials itself.
 - The 1.1.1 server keeps its own sign-in in a file in the profile (`AGY_ACP_FORCE_FILE_STORAGE=1`).
   After a switch between the two runtimes, the card reads the sign-in again.
 
+## More than one account
+
+The first Antigravity entry is the one above, on this computer's `agy` sign-in. Each entry added after it
+("Antigravity 2", "Antigravity 3", ...) is another Google account with a home of its own:
+
+- Its settings, models and saved sessions are in `<profile>/harness/<id>/`, and `agy`'s folders, its Google
+  sign-in included, in `<profile>/harness/<id>/home` (`gemini-home`, `bot-gemini-home`). Every `agy` it starts
+  (turns, sign-in, the model list, the Usage page's `/usage`) gets `--gemini-dir` there and
+  `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, set over the entry's own variables.
+- That variable makes `agy` keep the sign-in in a file under `--gemini-dir` instead of the system keyring.
+  Checked on agy 1.5.17 on Windows without signing in: with it, `agy acp` logged "Using file-based token storage
+  because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set" and a new home answered `Authentication required` while the
+  keyring held a sign-in; without it, the same new home signed in from the keyring
+  (`tests/live/antigravityAgy.test.ts`, `MOUSSE_LIVE_AGY=1`). A sign-in on an added entry was not run.
+- A home that never signed in but opens a session anyway is read as an `agy` that ignores the variable: the
+  entry refuses that sign-in and says to update `agy`, so it never runs on another entry's account.
+- Sign out deletes `gemini-home` and `bot-gemini-home` in the entry's home (the sign-in file with them) and does
+  not run `agy`'s own sign-out, which may also clear the keyring, the first entry's sign-in. Removing the entry
+  deletes its home. The links to the user's `~/.gemini` skills in it are removed, never followed. Neither touches
+  the first entry, another entry or this computer's `agy`.
+- Not separate: what `agy` keeps outside `--gemini-dir`, such as plugin secrets (`plugin-secrets.json` in the
+  user's config folder) and its user-wide keyring timeout marker. Mousse does not set these per entry.
+
 ## Limits on the Usage page
 
 The Usage page shows each quota pool's five-hour and weekly windows (Gemini; Claude and GPT; Gemini 4
@@ -82,6 +105,56 @@ nothing in it is moved or deleted.
 
 Closing an agent ends its whole process tree (the agent and its helpers), not only the process
 Mousse started.
+
+## Thread titles and other single requests
+
+Thread titles, branch names, pull request drafts, commit messages and a bot's name and digest are
+single requests. They run on `acp:antigravity`: the same single-request path as any ACP agent
+(`acpOneShot`), in a place of its own (`src/mms/harness/oneShot/places.ts`), with Antigravity's own
+launch. The route is labelled best-effort: `agy` may run a native action before Mousse sees it and
+stops the request.
+
+- **Place:** the request's record is written under `<profile>/one-shot-ledger/` before its folder
+  `<profile>/one-shot/<id>/` exists, and the process tree is recorded before `agy` starts (a
+  Windows job, or a POSIX process group with its watcher).
+- **Launch:** the place's empty `work` folder is both the process's working folder and the
+  session's workspace, and its `tmp` folder is the temporary folder.
+  The process gets only system, locale and proxy variables, none of the user's arguments, variables
+  or skill links, and `--include-default-customizations=false` where `agy acp --help` lists it.
+  Its settings go in a folder of their own (`--cli_dir_name one-shot-<place id>`, beside the sign-in in
+  `gemini-home/antigravity-acp`): `default` agent mode, `strict` tool permission, no access outside
+  the workspace, and a rule denying every action `agy` names. An `agy` without `--cli_dir_name` is
+  refused.
+- **Hooks and MCP servers:** `agy` reads them from `<gemini-dir>/config` (`hooks.json`,
+  `mcp_config.json`), and neither `--cli_dir_name` nor `--include-default-customizations=false`
+  keeps them out (checked on agy 1.5.18 with hooks and an MCP server that each write a marker). So
+  the request's `--gemini-dir` is the place's empty `home`, and `--app-data-dir` points back to
+  `gemini-home/antigravity-acp` by a relative
+  path: `agy` refuses an absolute one and reads a relative one from the gemini dir. The sign-in and
+  sessions stay where they are. The keyring sign-in of the first entry was checked on a real request;
+  an added entry's file-based sign-in was not, so an "authentication required" answer there fails
+  the request without signing the entry out.
+- **During:** permission requests are cancelled and questions declined; file, terminal and unknown
+  requests are refused. Each of these, and any tool call `agy` reports, ends the request as
+  `one_shot_tool_refused`, and Automatic naming moves on to its next model. The request ends at its
+  deadline, or once the answer passes 128,000 characters.
+- **Quota:** a quota notice sent as the answer ("Individual quota reached. … Resets in 2h28m19s.") is
+  never a title: the request fails as that model's usage limit, until the reset it names. This is
+  read at the ACP boundary, so any ACP agent that answers with the same notice is handled the same way.
+- **While it ends:** the process tree is ended while the refusals still listen, and its output is
+  read until it closes, so a tool it reports while it ends still fails the request.
+- **After:** the request waits up to 8 s for the process to end; one still running fails it. The
+  tree must be proven gone (its job empty, or its group gone) before anything is touched. Then
+  anything but empty folders left in `work` fails the request, and the place is removed with its
+  typed leftovers: the settings folder, and the session's saved conversation, notes and annotations
+  once the saved conversation names this place. Ownership is read again from the files at removal,
+  and the conversation that proves it goes last. Whatever can't be removed (a locked file, a tree
+  not proven gone) stays with the place's record for the places sweep, which runs a minute after the
+  daemon is ready and every 30 minutes after. The same sweep removes the folders older versions left
+  in the entry's own folders (`one-shot/<id>`, `one-shot-homes/<id>`, `one-shot-<id>`) once they
+  are 30 minutes old and no recorded process of theirs runs.
+
+The 1.1.1 server keeps its ordinary launch for single requests, in a place; that launch is not checked.
 
 ## Start-up time
 

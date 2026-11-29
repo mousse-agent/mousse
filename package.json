@@ -1,6 +1,6 @@
 {
   "name": "mousse",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Electron orchestrator for vibe coding with CLI agents",
   "author": "RYSPA",
   "engines": {
@@ -34,7 +34,7 @@
     "dist:win:cli": "npm run typecheck && npm run dist:win:prep && electron-builder --win --config electron-builder.cli.yml --publish never",
     "dist:win:prep": "npm run clean:build-output && npm run prepare:package && npm run build && node scripts/rebuild-native.mjs && node scripts/ensure-webrtc-prebuilt.mjs && node scripts/build-sshd-helper.mjs --require && node scripts/build-voice-engine.mjs --require && node scripts/build-net-helper.mjs --require",
     "dist:linux": "npm run clean:build-output && npm run prepare:package && npm run typecheck && npm run build && node scripts/rebuild-native.mjs && node scripts/build-voice-engine.mjs --require && node scripts/build-net-helper.mjs --require && electron-builder --linux AppImage --publish never && electron-builder --linux AppImage --config electron-builder.cli.yml --publish never",
-    "dist:mac": "npm run clean:build-output && npm run prepare:package && npm run typecheck && npm run build && node scripts/rebuild-native.mjs && node scripts/build-voice-engine.mjs --require && node scripts/build-net-helper.mjs --require && electron-builder --mac dmg --publish never",
+    "dist:mac": "npm run clean:build-output && npm run prepare:package && npm run typecheck && npm run build && node scripts/rebuild-native.mjs && node scripts/build-voice-engine.mjs --require && node scripts/build-net-helper.mjs --require && node scripts/package-mac.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "lint": "eslint .",
     "format:net": "prettier --write \"src/mms/net/**/*.{ts,tsx,mjs}\" \"src/mms/spaces/**/*.{ts,tsx,mjs}\" \"src/mms/bridge/**/*.{ts,tsx,mjs}\" \"src/mms/bots/space/**/*.{ts,tsx,mjs}\" \"src/shared/net/**/*.{ts,tsx,mjs}\" \"src/shared/bridge/**/*.{ts,tsx,mjs}\" \"src/shared/bots/space/**/*.{ts,tsx,mjs}\" \"src/shared/spaces/**/*.{ts,tsx,mjs}\" \"tests/net/**/*.{ts,tsx,mjs}\" \"scripts/net/**/*.{ts,tsx,mjs}\" \"scripts/net-qa/**/*.{ts,tsx,mjs}\" \"scripts/net-spikes/**/*.{ts,tsx,mjs}\" src/cli/commands/net.ts src/cli/commands/bridge.ts src/cli/commands/spaces.ts src/cli/commands/bots.ts src/cli/commands/spaceArchive.ts src/cli/electronDaemonLifetime.ts src/mms/protocol/connectionEventWriter.ts",
@@ -55,6 +55,7 @@
     "@agentclientprotocol/sdk": "1.5.0",
     "@anthropic-ai/claude-agent-sdk": "0.3.291",
     "@anthropic-ai/sdk": "0.129.0",
+    "@aws-sdk/credential-provider-node": "3.972.89",
     "@base-ui/react": "^1.7.0",
     "@cursor/sdk": "1.0.35",
     "@earendil-works/pi-ai": "1.4.0",
@@ -82,6 +83,7 @@
     "qrcode-generator": "^1.5.2",
     "shiki": "^3.23.0",
     "simple-git": "^3.27.0",
+    "smol-toml": "1.9.1",
     "ssh2": "1.17.0",
     "streamdown": "^2.6.0",
     "tailwind-merge": "^3.6.0",
@@ -303,8 +305,10 @@
       ],
       "category": "public.app-category.developer-tools",
       "icon": "resources/icon.png",
-      "identity": "-",
-      "hardenedRuntime": false,
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
       "extraFiles": [
         {
           "from": "resources/cli/mousse-cli",
@@ -315,11 +319,14 @@
         "NSLocalNetworkUsageDescription": "Mousse connects to your other computers on this network.",
         "NSBonjourServices": [
           "_mousse._tcp"
-        ]
+        ],
+        "NSMicrophoneUsageDescription": "Mousse uses the microphone for voice dictation.",
+        "NSCameraUsageDescription": "Mousse uses the camera to scan pairing QR codes."
       }
     },
     "dmg": {
-      "artifactName": "Mousse-${version}-${arch}.${ext}"
+      "artifactName": "Mousse-${version}-${arch}.${ext}",
+      "sign": true
     },
     "nsis": {
       "artifactName": "Mousse.Setup.${version}.${ext}",

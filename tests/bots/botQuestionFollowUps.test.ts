@@ -54,7 +54,7 @@ const call = <T = unknown>(method: string, params: Record<string, unknown>): Pro
 const tools = new Map(botTools(() => ({ host: f.bots.tools })).map((tool) => [tool.name, tool]))
 async function tool(name: string, prepared: PreparedBotTurn, threadId: string, args: Record<string, unknown>): Promise<{ text: string; isError?: boolean }> {
   const ctx = {
-    caller: { threadId, runId: 'r', provider: 'pi', modeCeiling: 'default', accessLevel: 'lineage' },
+    caller: { threadId, runId: 'r', provider: 'pi', accessLevel: 'lineage' },
     turn: { threadId, bot: prepared.authority },
     toolCallId: `call-${Math.random()}`,
     signal: new AbortController().signal,
@@ -77,7 +77,7 @@ async function chat(text: string, id: string, replyTo?: string) {
 /** A chat turn that asks `args` and ends; its question's bubble. */
 async function chatAsks(args: Record<string, unknown>, id = 'c-ask') {
   const turn = await chat('Find me a flat to view this week.', id)
-  expect(JSON.parse((await tool('ask_owner', turn.prepared, turn.payload.threadId, args)).text)).toMatchObject({ asked: true })
+  expect(JSON.parse((await tool('question_ask', turn.prepared, turn.payload.threadId, args)).text)).toMatchObject({ asked: true })
   await finish(f, turn.payload, 'completed', { text: 'I found two.' })
   const bubble = chatOf(f, botId).find((message) => message.question && message.activationId === turn.activation.id)!
   return { bubble, questionId: bubble.question!.questionId }
@@ -89,7 +89,7 @@ async function workAsks(args: Record<string, unknown>, title = 'Flat hunt', key 
   const { workId } = await f.bots.tools.work.start(botId, turn.activation.id, { title, brief: `${title}: find two and book a viewing.`, key })
   await finish(f, turn.payload, 'completed', { text: 'On it.' })
   const work = await start(f, workId)
-  expect(JSON.parse((await tool('ask_owner', work.prepared, work.payload.threadId, args)).text)).toMatchObject({ asked: true })
+  expect(JSON.parse((await tool('question_ask', work.prepared, work.payload.threadId, args)).text)).toMatchObject({ asked: true })
   await finish(f, work.payload, 'completed', { text: 'I asked which flat.' })
   const bubble = chatOf(f, botId).find((message) => message.question && message.activationId === workId)!
   return { workId, work, asked: turn.message, bubble, questionId: bubble.question!.questionId }
@@ -116,6 +116,27 @@ async function restart(advance = 0) {
 }
 
 describe('a nudge', () => {
+  it("of a question asked with others still comes after the owner taps one of them, and so does its sibling's default", async () => {
+    const turn = await chat('Plan the viewings.', 'c-batch')
+    const asked = JSON.parse((await tool('question_ask', turn.prepared, turn.payload.threadId, { questions: [
+      { question: 'Which day?', yesNo: true },
+      { question: 'Which flat?', choices: ['Flat A', 'Flat B'], ifNoAnswer: 'default', default: 'Flat A', after: 30 },
+      { question: 'Book the movers?', yesNo: true }
+    ] })).text) as { questionIds: string[] }
+    await finish(f, turn.payload, 'completed', { text: 'A few things first.' })
+    const [day, flat, movers] = asked.questionIds as [string, string, string]
+    const shown = Date.parse(chatOf(f, botId).find((message) => message.question?.questionId === movers)!.at)
+    await tap(day, 'Yes')
+    await flush()
+    const answering = f.store.laneActivations(botId, 'chat', ['running'])[0]
+    if (answering) await finish(f, (await start(f, answering.id)).payload, 'completed', { text: 'Noted.' })
+    expect([f.store.question(flat)?.status, f.store.question(movers)?.status]).toEqual(['open', 'open'])
+    await reach(shown + 30 * MIN)
+    expect(f.store.question(flat)?.status).toBe('defaulted')
+    await reach(shown + HOUR)
+    expect(nudgesOf(movers)).toHaveLength(1)
+  })
+
   it('comes at its time as a fixed line under the question, with its buttons and no model call; a second a day later, never a third', async () => {
     const { bubble, questionId } = await chatAsks(FLATS)
     const shown = Date.parse(bubble.at)

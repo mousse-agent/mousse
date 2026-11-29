@@ -96,7 +96,7 @@ function scriptedAgent(script: AgentScript) {
   return { ...agentApp, calls, cancels }
 }
 
-function core(connect: ReturnType<typeof scriptedAgent>['connect'], options: { closeSessions?: boolean; cancelDeadlineMs?: number; promptSilenceMs?: number; clientFs?: boolean; formElicitation?: boolean; backgroundWork?: boolean; continuationSettleMs?: number; continuationQuietMs?: number; wakeGraceMs?: number } = {}) {
+function core(connect: ReturnType<typeof scriptedAgent>['connect'], options: { closeSessions?: boolean; cancelDeadlineMs?: number; promptSilenceMs?: number; clientFs?: boolean; formElicitation?: boolean; backgroundWork?: boolean; continuationSettleMs?: number; continuationQuietMs?: number; wakeGraceMs?: number; idleCloseMs?: number; delegateIdleCloseMs?: number; maxIdleSessions?: number } = {}) {
   const saved = new Map<string, SavedAcpSession>()
   let models: LlmModelOption[] = []
   const questions = new UserQuestionService()
@@ -113,6 +113,9 @@ function core(connect: ReturnType<typeof scriptedAgent>['connect'], options: { c
     ...(options.continuationSettleMs !== undefined ? { continuationSettleMs: options.continuationSettleMs } : {}),
     ...(options.continuationQuietMs !== undefined ? { continuationQuietMs: options.continuationQuietMs } : {}),
     ...(options.wakeGraceMs !== undefined ? { wakeGraceMs: options.wakeGraceMs } : {}),
+    ...(options.idleCloseMs !== undefined ? { idleCloseMs: options.idleCloseMs } : {}),
+    ...(options.delegateIdleCloseMs !== undefined ? { delegateIdleCloseMs: options.delegateIdleCloseMs } : {}),
+    ...(options.maxIdleSessions !== undefined ? { maxIdleSessions: options.maxIdleSessions } : {}),
     store: {
       saved: (threadId) => saved.get(threadId),
       setSaved: (threadId, value) => (value ? saved.set(threadId, value) : saved.delete(threadId)),
@@ -330,7 +333,8 @@ describe('ACP sessions', () => {
       await expect(chat(sessions)).rejects.toMatchObject({ code: 'provider_api_error', message: '429 · Resource has been exhausted (e.g. check quota).' })
       const signIn = scriptedAgent({ prompt: async () => { throw RequestError.authRequired() } })
       const second = core(signIn.connect)
-      await expect(chat(second.sessions)).rejects.not.toMatchObject({ code: 'provider_api_error' })
+      // Its own words with its code, never the generic "Something went wrong … Reference" a plain Error becomes.
+      await expect(chat(second.sessions)).rejects.toMatchObject({ code: 'signed_out', message: 'Sign in first' })
     })
 
     it('cancelled, when nobody asked for a cancel, ends the turn as interrupted, not as a reply', async () => {
@@ -413,7 +417,7 @@ describe('ACP sessions', () => {
       expect(await sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'ask me', onText: vi.fn(), prompter })).toBe('allowed')
     })
 
-    it('does not count the time one of Mousse’s own tools waits for the user (ask_user, plans, approvals), then counts again once it is answered', async () => {
+    it('does not count the time one of Mousse’s own tools waits for the user (question_ask, plans, approvals), then counts again once it is answered', async () => {
       let release: (() => void) | undefined
       const agent = scriptedAgent({
         prompt: async () => {
@@ -426,7 +430,7 @@ describe('ACP sessions', () => {
       const turn = sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', prompt: 'plan it', onText: vi.fn() })
       const outcome = turn.then(() => 'finished', (error: { code?: string }) => error.code)
       await vi.waitFor(() => expect(release).toBeDefined())
-      // The same call the Mousse MCP server makes for `ask_user`: through the thread's questions, not the ACP connection.
+      // The same call the Mousse MCP server makes for `question_ask`: through the thread's questions, not the ACP connection.
       const asked = questions.requestAnswers([{ id: 'q', prompt: 'Which?', options: [{ id: 'a', label: 'A' }] }], 't', { timeoutMs: 5_000 })
       await new Promise((resolve) => setTimeout(resolve, 400))
       expect(agent.connections[0].killed).toBe(false)
@@ -933,9 +937,9 @@ describe('ACP sessions', () => {
 
     describe.each([
       ['as Claude Code names MCP calls', 'mcp__mousse__ask_user'],
-      ['as some agents title them', 'ask_user (mousse MCP Server)'],
+      ['as some agents title them', 'question_ask (mousse MCP Server)'],
       ['a relayed tool waiting for its approval, named with capitals', 'mousse-relay/github__createIssue']
-    ])("Mousse's ask_user over MCP (%s): the steer cuts and answers it, on an agent whose window was never measured (strict)", (_name, title) => {
+    ])("Mousse's question_ask over MCP (%s): the steer cuts and answers it, on an agent whose window was never measured (strict)", (_name, title) => {
       const asks = (held: boolean) => {
         const toolStarted = gate()
         const finishTool = gate()
@@ -1991,5 +1995,179 @@ describe('ACP thought_level reasoning options', () => {
       { configId: 'model', value: 'gemini-4-neon' },
       { configId: 'thought_level', value: 'low' }
     ])
+  })
+})
+
+describe('an idle thread’s agent process', () => {
+  const IDLE_MS = 80
+
+  /**
+   * An agent that can reopen its saved session (`session/load`). `prompt` runs each prompt; the default answers at once.
+   * The rest of the calls are recorded, per process.
+   */
+  function loadingAgent(prompt?: (text: string, client: { notify: (method: string, params: unknown) => Promise<void> }) => Promise<void>) {
+    const calls: string[] = []
+    const agent = inProcessAgent((app: AgentApp) => {
+      app
+        .onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: { loadSession: true }, authMethods: [] }))
+        .onRequest(methods.agent.session.new, () => { calls.push('session/new'); return { sessionId: 'native-1', ...DEFAULT_SESSION } as never })
+        .onRequest(methods.agent.session.load, (c) => { calls.push(`session/load ${c.params.sessionId}`); return DEFAULT_SESSION as never })
+        .onRequest(methods.agent.session.prompt, async (c) => {
+          const text = (c.params.prompt[0] as { text: string }).text
+          calls.push(`session/prompt ${text}`)
+          await prompt?.(text, c.client as never)
+          return { stopReason: 'end_turn' as const }
+        })
+    })
+    return { ...agent, calls }
+  }
+
+  const turn = (sessions: AcpSessions, prompt: string, history?: string) =>
+    sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', permissionMode: 'full', prompt, onText: vi.fn(), ...(history !== undefined ? { history } : {}) })
+
+  it('closes once it has been idle, and the next turn reopens the same session on a new process', async () => {
+    const agent = loadingAgent()
+    const { sessions, saved } = core(agent.connect, { idleCloseMs: IDLE_MS })
+
+    await turn(sessions, 'first')
+    sessions.commitConversation('t', 'h1')
+    expect(agent.connections[0].killed).toBe(false)
+
+    await vi.waitFor(() => expect(agent.connections[0].killed).toBe(true))
+    expect(saved.get('t')?.sessionId).toBe('native-1')
+
+    await turn(sessions, 'second', 'h1')
+    expect(agent.connections).toHaveLength(2)
+    expect(agent.calls).toEqual(['session/new', 'session/prompt first', 'session/load native-1', 'session/prompt second'])
+  })
+
+  it('a turn started before the idle window ends keeps the process, and the window counts from that turn’s end', async () => {
+    let release!: () => void
+    const agent = loadingAgent(async (text) => { if (text === 'long') await new Promise<void>((resolve) => { release = resolve }) })
+    const { sessions } = core(agent.connect, { idleCloseMs: IDLE_MS })
+
+    await turn(sessions, 'first')
+    sessions.commitConversation('t', 'h1')
+    const running = turn(sessions, 'long', 'h1')
+    await vi.waitFor(() => expect(agent.calls).toContain('session/prompt long'))
+    await new Promise((resolve) => setTimeout(resolve, IDLE_MS * 3))
+    expect(agent.connections[0].killed).toBe(false)
+
+    release()
+    await running
+    expect(agent.connections).toHaveLength(1)
+    await vi.waitFor(() => expect(agent.connections[0].killed).toBe(true))
+  })
+
+  it('stays open while background work runs, and closes an idle window after that work ends', async () => {
+    let client!: { notify: (method: string, params: unknown) => Promise<void> }
+    const agent = loadingAgent(async (_text, agentClient) => {
+      client = agentClient
+      await agentClient.notify(methods.client.session.update, {
+        sessionId: 'native-1',
+        update: { sessionUpdate: 'tool_call', toolCallId: 'cmd-1', name: 'run_command', title: 'Run verify', status: 'in_progress', rawInput: { CommandLine: 'node scripts/verify.mjs', WaitMsBeforeAsync: 500 } }
+      })
+    })
+    const { sessions } = core(agent.connect, { idleCloseMs: IDLE_MS, backgroundWork: true, wakeGraceMs: 20 })
+    const background: boolean[] = []
+    sessions.setLiveHost({ backgroundWork: (_threadId, active) => background.push(active) })
+
+    await turn(sessions, 'run verify')
+    expect(background).toEqual([true])
+    await new Promise((resolve) => setTimeout(resolve, IDLE_MS * 3))
+    expect(agent.connections[0].killed).toBe(false)
+
+    await client.notify(methods.client.session.update, { sessionId: 'native-1', update: { sessionUpdate: 'tool_call_update', toolCallId: 'cmd-1', status: 'completed' } })
+    await vi.waitFor(() => expect(background).toEqual([true, false]))
+    expect(agent.connections[0].killed).toBe(false)
+    await vi.waitFor(() => expect(agent.connections[0].killed).toBe(true))
+  })
+
+  it('bounds idle processes per instance, evicting delegated children first while preserving saved sessions for resume', async () => {
+    let nextSession = 0
+    const calls: string[] = []
+    const agent = inProcessAgent((app: AgentApp) => {
+      app
+        .onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: { loadSession: true }, authMethods: [] }))
+        .onRequest(methods.agent.session.new, () => {
+          const sessionId = `native-${++nextSession}`
+          calls.push(`new:${sessionId}`)
+          return { sessionId, ...DEFAULT_SESSION } as never
+        })
+        .onRequest(methods.agent.session.load, (c) => {
+          calls.push(`load:${c.params.sessionId}`)
+          return DEFAULT_SESSION as never
+        })
+        .onRequest(methods.agent.session.prompt, () => ({ stopReason: 'end_turn' as const }))
+    })
+    const { sessions, saved } = core(agent.connect, { idleCloseMs: 60_000, delegateIdleCloseMs: 60_000, maxIdleSessions: 2 })
+    const run = (threadId: string, opts: { delegated?: true; history?: string } = {}) =>
+      sessions.chat({ threadId, cwd: process.cwd(), model: 'default', permissionMode: 'full', prompt: 'hi', onText: vi.fn(), ...opts })
+
+    // Two interactive threads fill the cap of 2.
+    await run('i1')
+    sessions.commitConversation('i1', 'h-i1')
+    await run('i2')
+    sessions.commitConversation('i2', 'h-i2')
+    expect(agent.connections.map((c) => c.killed)).toEqual([false, false])
+
+    // A delegated child finishes while 2 interactive threads are idle: the delegated child is evicted first,
+    // and its subsequent commitConversation still fingerprints the saved session so a follow-up resumes it.
+    await run('child', { delegated: true })
+    sessions.commitConversation('child', 'h-child')
+    expect(agent.connections[0].killed).toBe(false)
+    expect(agent.connections[1].killed).toBe(false)
+    expect(agent.connections[2].killed).toBe(true)
+    expect(saved.get('child')?.historyKey).toBeTruthy()
+
+    // A third interactive thread evicts the oldest interactive one (i1).
+    await run('i3')
+    sessions.commitConversation('i3', 'h-i3')
+    expect(agent.connections[0].killed).toBe(true)
+    expect(agent.connections[1].killed).toBe(false)
+    expect(agent.connections[3].killed).toBe(false)
+
+    // Resuming the evicted delegated child reopens its saved session instead of creating a new one.
+    await run('child', { delegated: true, history: 'h-child' })
+    expect(calls).toContain('load:native-3')
+  })
+
+  it('closes an idle delegated child after the shorter delegate grace while an interactive thread stays open', async () => {
+    let nextSession = 0
+    const agent = inProcessAgent((app: AgentApp) => {
+      app
+        .onRequest(methods.agent.initialize, () => ({ protocolVersion: PROTOCOL_VERSION, agentCapabilities: { loadSession: true }, authMethods: [] }))
+        .onRequest(methods.agent.session.new, () => ({ sessionId: `native-${++nextSession}`, ...DEFAULT_SESSION } as never))
+        .onRequest(methods.agent.session.prompt, () => ({ stopReason: 'end_turn' as const }))
+    })
+    const { sessions } = core(agent.connect, { idleCloseMs: 60_000, delegateIdleCloseMs: 40, maxIdleSessions: 4 })
+
+    await sessions.chat({ threadId: 'interactive', cwd: process.cwd(), model: 'default', permissionMode: 'full', prompt: 'hi', onText: vi.fn() })
+    await sessions.chat({ threadId: 'child', cwd: process.cwd(), model: 'default', permissionMode: 'full', prompt: 'hi', onText: vi.fn(), delegated: true })
+    await vi.waitFor(() => expect(agent.connections[1].killed).toBe(true))
+    expect(agent.connections[0].killed).toBe(false)
+  })
+
+  it('AcpAdapter forwards child turns as delegated so they use the shorter idle grace', async () => {
+    const received: Array<{ threadId: string; delegated?: true }> = []
+    const adapter = new AcpAdapter(
+      () => ({
+        chat: async (input) => {
+          received.push({ threadId: input.threadId, ...(input.delegated ? { delegated: input.delegated } : {}) })
+          return 'ok'
+        },
+        commitConversation: vi.fn(),
+        configured: () => true
+      }),
+      { driver: 'acp', label: 'Fake agent', capabilities: {} as never }
+    )
+    const noop = () => {}
+    const sink = { text: noop, thinking: noop, tool: noop, progress: noop, usage: noop, providerRef: noop, steerAccepted: noop, providerMetrics: noop, nativeMessages: noop, compaction: noop, retry: noop, lineEdits: noop } as never
+    const ctl = { drainSteer: () => undefined, heartbeat: noop } as never
+    const host = { tools: {}, context: { nativeHistoryAfterTurn: (t: string) => t, recoverOverflow: () => null, prepareNativeContext: () => null } } as never
+    const base = { runId: 'r1', attemptId: 'a1', cwd: process.cwd(), instanceId: 'acp:fake', model: 'default', llmProvider: 'acp', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal } as never
+    await adapter.startTurn({ ...base, threadId: 'interactive' }, sink, ctl, host)
+    await adapter.startTurn({ ...base, threadId: 'child', child: { readOnly: false } }, sink, ctl, host)
+    expect(received).toEqual([{ threadId: 'interactive' }, { threadId: 'child', delegated: true }])
   })
 })

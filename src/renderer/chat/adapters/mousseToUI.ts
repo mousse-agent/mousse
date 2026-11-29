@@ -4,6 +4,7 @@ import { agentMessageWords } from '../../../shared/agentMessageWords'
 import type { UIMessage } from 'ai'
 import { isToolTimelineMessage, RESTART_INTERRUPTED_TEXT, TURN_STOPPED_TEXT } from '../../../shared/types'
 import { retriesOf, retriesPhrase } from '../../../shared/providerRetry'
+import { CHATGPT_USAGE_URL } from '../../../shared/providerAuth'
 import {
   filterImageAttachmentNames,
   guessMimeTypeFromFilename,
@@ -12,6 +13,7 @@ import {
 import { commandLabel, knownToolName, normalizeToolName, type AgentActivityItem } from '../../../shared/agentActivity'
 import { nativeSubagentInput } from './nativeSubagents'
 import { subagentToolOfRecord } from '../../../shared/subagentTools'
+import { mousseServerToolOf } from '../../../shared/harness/mcpNames'
 import { splitExitCode } from '../components/agent-elements/utils/bash-output'
 import { getToolStatus } from '../components/agent-elements/utils/format-tool'
 
@@ -91,7 +93,7 @@ function urlHost(url: string): string {
 
 function planTitle(text: string | undefined): string {
   const heading = text?.split('\n').find((line) => /^#{1,6}\s+\S/.test(line))?.replace(/^#{1,6}\s+/, '').trim()
-  return heading && heading.length > 0 ? (heading.length > 90 ? `${heading.slice(0, 87)}…` : heading) : 'Implementation plan'
+  return heading && heading.length > 0 ? (heading.length > 90 ? `${heading.slice(0, 87)}…` : heading) : 'To-dos'
 }
 
 /**
@@ -211,10 +213,15 @@ function mcpCustomType(rawName: string | undefined): string {
   return `tool-mcp__custom__${mcpToolSlug(rawName)}`
 }
 
-/** A runtime's full MCP tool name (`mcp__<server>__<tool>` for Claude/Codex, `mcp_mousse_<tool>` for Antigravity), split. */
+/**
+ * A runtime's full MCP tool name (`mcp__<server>__<tool>` for Claude/Codex, `mcp_mousse_<tool>` for Antigravity,
+ * `mousse_<12 hex>_<tool>` for OpenCode), split.
+ */
 function splitMcpName(rawName: string | undefined): { server: string; tool: string } | undefined {
   const match = rawName?.match(/^mcp__([^_]+(?:_[^_]+)*)__(.+)$/) ?? rawName?.match(/^mcp_(mousse-relay|mousse)_(.+)$/)
-  return match ? { server: match[1]!, tool: match[2]! } : undefined
+  if (match) return { server: match[1]!, tool: match[2]! }
+  const opencode = rawName && /^mousse_[0-9a-f]{12}_/.test(rawName) ? mousseServerToolOf(rawName) : undefined
+  return opencode ? { server: opencode.server === 'relay' ? 'mousse-relay' : 'mousse', tool: opencode.tool } : undefined
 }
 
 /**
@@ -274,6 +281,11 @@ function nestingRoot(
   return undefined
 }
 
+/** Where the file cards read a call's file (`extractFilePathArg`). */
+const FILE_ARG_KEYS = ['file_path', 'path', 'filePath', 'file']
+/** Other names runtimes give a call's file. */
+const OTHER_FILE_ARG_KEYS = ['absolute_path', 'AbsolutePath', 'TargetFile', 'target_file', 'notebook_path']
+
 /** The tool part of a timeline tool row. */
 function toolPart(msg: ChatMessage, toolCallId: string): Record<string, unknown> {
   const toolCall = msg.toolCall!
@@ -288,6 +300,7 @@ function toolPart(msg: ChatMessage, toolCallId: string): Record<string, unknown>
     title: toolCall.title,
     summary: toolCall.summary,
     details: toolCall.details,
+    input: toolCall.input,
   })
   if (typed && !subagentTool) {
     return {
@@ -338,6 +351,12 @@ function toolPart(msg: ChatMessage, toolCallId: string): Record<string, unknown>
   // Prefer real args JSON. Only synthesize minimal display input when args were
   // already overwritten by complete-phase result text.
   let input: Record<string, unknown> = structuredInput ? { ...structuredInput } : {}
+  // A file card named from a title (an ACP agent's) whose arguments spell the file their own way.
+  if (structuredInput && !subagentTool && (toolName === 'Read' || toolName === 'Edit' || toolName === 'Write') && !FILE_ARG_KEYS.some((key) => typeof input[key] === 'string' && input[key])) {
+    const file = OTHER_FILE_ARG_KEYS.map((key) => input[key]).find((value): value is string => typeof value === 'string' && value.length > 0)
+      ?? toolCall.summary.match(/[^\s]+\.[a-z]{1,4}/i)?.[0]
+    if (file) input = { ...input, file_path: file }
+  }
   if (!structuredInput && !subagentTool) {
     if (toolName === 'Bash') {
       // Never synthesize a command from the summary: provider summaries
@@ -356,7 +375,14 @@ function toolPart(msg: ChatMessage, toolCallId: string): Record<string, unknown>
     } else if (toolName === 'TodoWrite') {
       input = { todos: [], action: 'update' }
     } else {
-      input = { summary: toolCall.summary, details: toolCall.details }
+      // A runtime that sends no arguments puts the tool's own name in the summary: the row's type names it already. A
+      // summary that is the only place a title-named call's tool is (an ACP agent's) stays.
+      const summary = toolCall.summary.trim()
+      const named = !summary || summary === rawName
+      input = {
+        ...(named ? {} : { summary: toolCall.summary }),
+        ...(toolCall.details.length > 0 ? { details: toolCall.details } : {}),
+      }
     }
   }
 
@@ -443,7 +469,7 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     // A failed turn ends with Mousse's line carrying the error: it shows as the turn's error, where Retry is.
     if (msg.role === 'system' && msg.error) {
       base.role = 'assistant'
-      base.parts = [{ type: 'error', title: errorTitle(msg.error), message: errorText(msg.error, msg.content) } as unknown as UIMessage['parts'][number]]
+      base.parts = [{ type: 'error', title: errorTitle(msg.error), message: errorText(msg.error, msg.content), ...(typeof msg.error.code === 'string' ? { code: msg.error.code } : {}) } as unknown as UIMessage['parts'][number]]
       out.push(base)
       lastAssistantText = null
       continue
@@ -708,9 +734,24 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
 export function errorTitle(error: { code?: unknown; details?: unknown } | undefined): string {
   const code = typeof error?.code === 'string' ? error.code : ''
   if (code === 'provider_usage_limit') return 'Usage limit reached'
+  if (code === 'provider_app_limit') return 'App limit reached'
   const retries = retriesOf(error?.details)
   if (code.startsWith('provider_')) return retries ? `Provider error ${retriesPhrase(retries)}` : 'Provider error'
   return retries ? `Request failed ${retriesPhrase(retries)}` : 'Request failed'
+}
+
+/** A link a failed turn's error offers next to Retry, for the one thing that fixes it. */
+export interface ErrorAction {
+  label: string
+  /** Tooltip and accessible name. */
+  title: string
+  url: string
+}
+
+/** The link for an error's code: ChatGPT's app limits for an app limit. None for anything else. */
+export function errorAction(code: unknown): ErrorAction | undefined {
+  if (code !== 'provider_app_limit') return undefined
+  return { label: 'App limits', title: 'Open ChatGPT → Settings → Usage → App limits, where ChatGPT sets how much of your plan Mousse may use', url: CHATGPT_USAGE_URL }
 }
 
 /** A failed turn's error text: its message, then the reference it was logged under when the message does not name it. */

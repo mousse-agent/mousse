@@ -39,6 +39,7 @@ import { parseCursor } from '../../shared/pageCursor'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { withHeldModelPicks } from '../lib/modelPicks'
 import { tabAgreement, type SidebarTab, type ThreadListTab, type WorkspaceMode } from './sidebarTabAgreement'
+import { threadPanels, type SavedThreadPanel } from './threadPanels'
 
 /** What the command palette leads with when it opens. */
 export type PaletteMode = 'all' | 'messages'
@@ -51,10 +52,19 @@ const MESSAGE_CACHE_MAX = 8
 const messageCache = new Map<string, ChatMessage[]>()
 const messageCacheOrder: string[] = []
 
+/**
+ * Keeps a thread's transcript for its next visit. An empty one is not kept: a thread opened from it would show at once
+ * as known to be empty (the new-thread page) instead of waiting for its view, and a failed read of it (a computer that
+ * is offline) would not be shown.
+ */
 function rememberMessages(threadId: string, messages: ChatMessage[]): void {
   if (messageCache.has(threadId)) {
     const idx = messageCacheOrder.indexOf(threadId)
     if (idx >= 0) messageCacheOrder.splice(idx, 1)
+  }
+  if (messages.length === 0) {
+    messageCache.delete(threadId)
+    return
   }
   messageCache.set(threadId, messages)
   messageCacheOrder.push(threadId)
@@ -110,29 +120,40 @@ export function settleWarmMessages(messages: readonly ChatMessage[]): ChatMessag
  * waits for its view (`transcriptPending`) unless the thread never started. Remembers the transcript left behind.
  * `carry` moves messages shown here to `id`: they leave the transcript left behind and join the one shown.
  */
-function switchPatch(s: Pick<AppState, 'activeThreadId' | 'messages' | 'threads'>, id: string, carry: readonly ChatMessage[] = []): Partial<AppState> {
+function switchPatch(s: Pick<AppState, 'activeThreadId' | 'messages' | 'threads' | 'openingCueThreadId'>, id: string | null, carry: readonly ChatMessage[] = []): Partial<AppState> {
   const carried = new Set(carry.map((message) => message.id))
   const left = carried.size ? s.messages.filter((message) => !carried.has(message.id)) : s.messages
   // The warm start's transcript is its newest part only: it is not kept as the thread's transcript.
   const leftWarm = warmTranscript?.threadId === s.activeThreadId
   if (leftWarm) warmTranscript = null
   if (s.activeThreadId && !leftWarm && (left.length > 0 || carried.size > 0)) rememberMessages(s.activeThreadId, left)
-  const cached = takeCachedMessages(id)
+  const cached = id === null ? undefined : takeCachedMessages(id)
   const early = openingEarly?.threadId === id ? openingEarly.messages : []
   openingEarly = null
   // Nothing cached: a thread that never started is known to be empty; any other one waits for its view.
   const target = s.threads.find((thread) => thread.id === id)
   return {
     activeThreadId: id,
+    promotedComposerDraft: null,
     openingThreadId: null,
+    // The cue stays with the thread it was shown for (a held one shown while its view is still coming).
+    ...(s.openingCueThreadId !== null && s.openingCueThreadId !== id ? { openingCueThreadId: null } : {}),
+    transcriptFailed: null,
     messages: carry.reduce(upsertMessage, early.reduce(upsertMessage, withoutLandedCopies(cached ?? [], early))),
     // A carried message is the thread's newest: the view that comes joins what it holds.
-    transcriptPending: !cached && !carried.size && !(target && !isThreadStarted(target)),
+    transcriptPending: id !== null && !cached && !carried.size && !(target && !isThreadStarted(target)),
     // Agents/tasks are always re-fetched with the snapshot (small, thread-scoped).
     agents: [],
     tasks: [],
     loading: false
   }
+}
+
+function moveComposerDraftEntry<T>(entries: Record<string, T>, from: string, to: string): Record<string, T> {
+  if (!(from in entries)) return entries
+  const next = { ...entries, [to]: entries[from] }
+  delete next[from]
+  return next
 }
 
 /**
@@ -149,6 +170,17 @@ function opensEmpty(s: Pick<AppState, 'threads'>, id: string): boolean {
   if (messageCache.has(id)) return false
   const target = s.threads.find((thread) => thread.id === id)
   return Boolean(target && isThreadStarted(target))
+}
+
+/**
+ * The thread whose row and title show that it is opening: asked for over `OPENING_CUE_MS` ago and still held
+ * (`openingThreadId`), or shown and still waiting for its transcript. Null while nothing is slow to open.
+ */
+export function openingCueOf(s: Pick<AppState, 'openingCueThreadId' | 'openingThreadId' | 'activeThreadId' | 'transcriptPending'>): string | null {
+  const id = s.openingCueThreadId
+  if (id === null) return null
+  if (s.openingThreadId !== null) return s.openingThreadId === id ? id : null
+  return s.activeThreadId === id && s.transcriptPending ? id : null
 }
 
 /** Cheap identity check to skip identical snapshot applies after a cache hit. */
@@ -283,6 +315,8 @@ export function sameThreadSnapshot(a: Thread[], b: Thread[]): boolean {
     if (
       left.id !== right.id ||
       left.name !== right.name ||
+      // A provisional title becomes `auto` without a new name or `updatedAt`, and its row stops being dimmed.
+      left.titleSource !== right.titleSource ||
       left.projectId !== right.projectId ||
       left.updatedAt !== right.updatedAt ||
       left.order !== right.order ||
@@ -296,6 +330,8 @@ export function sameThreadSnapshot(a: Thread[], b: Thread[]): boolean {
       left.firstSendPending !== right.firstSendPending ||
       // Why its last message did not start: saved without touching `updatedAt`; each failure has its own time.
       left.setupFailure?.at !== right.setupFailure?.at ||
+      // Why the archive its agent asked for was kept: saved without touching `updatedAt`; each has its own time.
+      left.archiveKept?.at !== right.archiveKept?.at ||
       // A thread of another computer going offline (or coming back) changes its row.
       left.node !== right.node ||
       left.offline !== right.offline ||
@@ -397,15 +433,18 @@ interface AppState {
   /** The order the Threads tab's rows were last dragged into (thread ids, top first); see `sortThreadFeed`. */
   threadFeedOrder: string[]
   setThreadFeedOrder: (ids: string[]) => void
-  /** The active profile's animation preferences from Labs. */
+  /** The active profile's animation and composer preferences from Labs. */
   sidebarAnimations: boolean
   newChatAnimations: boolean
   shimmerAnimations: boolean
+  hidePermissionsWhileRunning: boolean
   /** The workspace beside the sidebar: the thread workspace, or `ChatWorkspace` under the Chats tab. */
   sidebarMode: WorkspaceMode
   setSidebarMode: (sidebarMode: WorkspaceMode) => void
   threadsSidebarOpen: boolean
   mainAreaOpen: boolean
+  /** Each thread's side panel (open, and its tab in front), saved as the thread is left (`threadPanels`). */
+  panelByThread: Record<string, SavedThreadPanel>
   /** Thread side card preference. On at every launch; deliberately kept out of the per-profile workspace. */
   sideCardOn: boolean
   setSideCardOn: (sideCardOn: boolean) => void
@@ -444,9 +483,10 @@ interface AppState {
   closeSurfaceKind: (kind: MainView) => void
   projectTerminalTabs: ProjectTerminalTab[]
   activeProjectTerminalTabByThread: Record<string, string>
+  /** Every thread's Documents tabs; a thread's panel shows only its own (`documentTabsForThread`). Not persisted. */
   documentTabs: DocumentTab[]
-  activeDocumentTabId: string | null
-  documentsTabVisible: boolean
+  /** The Documents tab last selected in each thread (`'__standalone__'` without one). */
+  activeDocumentTabByThread: Record<string, string>
   chatMode: ChatMode
   browserTabs: BrowserTabState[]
   browserActiveTabByThread: Record<string, string>
@@ -504,6 +544,20 @@ interface AppState {
    */
   openingThreadId: string | null
   /**
+   * A thread asked for whose transcript has not shown within `OPENING_CUE_MS` (`showOpeningCue`). Read it through
+   * `openingCueOf`, which also checks the thread is still opening (held, or shown and waiting for its view).
+   */
+  openingCueThreadId: string | null
+  /** The selected thread's transcript could not be read (its select failed): the chat says so, with Retry. */
+  transcriptFailed: { threadId: string; reason?: string } | null
+  /** Marks a thread still opening after `OPENING_CUE_MS`, so its row and the title say it is opening. */
+  showOpeningCue: (threadId: string) => void
+  /**
+   * Reads a failed thread again: the chat waits for its view as it did when it was opened. False (nothing changes)
+   * when it is not the shown failed thread, or another thread is being opened.
+   */
+  retryTranscript: (threadId: string) => boolean
+  /**
    * Opens a thread the person asked for. A never-started thread is shown at once (`switchToThread`). A started one is
    * held in `openingThreadId`, so its row shows as chosen at once while the chat goes on showing the thread before:
    * one with its messages cached (`'cached'`) until the next frame has been drawn (`showOpeningThread`), so the click
@@ -519,7 +573,12 @@ interface AppState {
   /** A message (or a change to one) of the thread being opened, which arrived before its view. */
   holdOpeningMessage: (threadId: string, message: ChatMessage) => void
   /** The selected (or held) thread's transcript will not arrive (its select failed): stop waiting for it. */
-  settleTranscript: (threadId: string) => void
+  settleTranscript: (threadId: string, reason?: string) => void
+  /**
+   * The thread the window opened on at load could not be read (its computer cannot be reached). With no messages to
+   * show (a warm start may still show its last ones), it says so, with Retry; never an empty or new thread.
+   */
+  failLoadedTranscript: (threadId: string, reason?: string) => void
   setMessages: (messages: ChatMessage[]) => void
   applyThreadMessages: (snapshot: ThreadMessagesSnapshot, profileId: string | null) => void
   addMessage: (message: ChatMessage) => void
@@ -541,6 +600,10 @@ interface AppState {
   setAppInfo: (info: AppState['appInfo']) => void
   setThreadsSidebarOpen: (open: boolean) => void
   setMainAreaOpen: (open: boolean) => void
+  openingComposerDraft: { token: symbol; previous: readonly (string | null)[] } | null
+  promotedComposerDraft: string | null
+  showComposerDraft: (token: symbol, workspace: ComposerWorkspace) => void
+  adoptComposerDraft: (token: symbol, id: string) => boolean
   setActiveThreadId: (id: string | null) => void
   /**
    * Optimistic thread switch in one store update: highlight immediately and restore a
@@ -586,7 +649,8 @@ interface AppState {
   /** Shows a file a thread's agent wrote as a diff in the Documents tab, reusing its tab when it is already open. */
   openTurnFileDiff: (threadId: string, path: string, title: string) => string
   closeDocumentTab: (tabId: string) => void
-  setActiveDocumentTab: (tabId: string | null) => void
+  /** Selects a Documents tab in the active thread. */
+  setActiveDocumentTab: (tabId: string) => void
   setChatMode: (mode: ChatMode) => void
   activateProfile: (profileId: string) => void
   addBrowserTab: (ownerThreadId: string | null) => string
@@ -741,10 +805,32 @@ const workspaceStorage = createJSONStorage(() =>
       }
 )
 
+const STANDALONE_KEY = '__standalone__'
+
+/** The thread a Documents tab belongs to: the thread of its applet or changed file, or none for plain Markdown. */
+export function documentTabThread(tab: DocumentTab): string | null {
+  return tab.applet?.threadId ?? tab.turnFile?.threadId ?? null
+}
+
+/** The Documents tabs a thread's panel shows: its own, and those of no thread. */
+export function documentTabsForThread(tabs: DocumentTab[], threadId: string | null): DocumentTab[] {
+  return tabs.filter((tab) => {
+    const owner = documentTabThread(tab)
+    return owner === null || owner === threadId
+  })
+}
+
+/** The Documents tab a thread's panel shows in front: the one it last selected, else its first. */
+export function shownDocumentTab(state: Pick<AppState, 'documentTabs' | 'activeDocumentTabByThread' | 'activeThreadId'>): DocumentTab | undefined {
+  const tabs = documentTabsForThread(state.documentTabs, state.activeThreadId)
+  const selected = state.activeDocumentTabByThread[state.activeThreadId ?? STANDALONE_KEY]
+  return tabs.find((tab) => tab.id === selected) ?? tabs[0]
+}
+
 const personalWorkspaceKeys = [
   'projectTerminalTabs', 'activeProjectTerminalTabByThread', 'browserTabs',
   'browserActiveTabByThread', 'browserElementAttachmentsByThread', 'mainView',
-  'sidebarMode', 'mainAreaWidth', 'threadsSidebarWidth', 'threadsSidebarOpen', 'mainAreaOpen', 'chatMode',
+  'sidebarMode', 'mainAreaWidth', 'threadsSidebarWidth', 'threadsSidebarOpen', 'mainAreaOpen', 'panelByThread', 'chatMode',
   'openedSurfaceKinds', 'sideCardCollapsed', 'chatsSidebarCollapsed',
   'composerDrafts', 'composerReferences', 'composerWorkspaceDrafts', 'threadsSidebarView', 'lastThreadListView', 'threadFeedOrder',
   'reviewIgnoreWhitespace', 'queueEditDrafts', 'lastNewThreadProjectId', 'newProjectParent'
@@ -838,6 +924,7 @@ function personalWorkspaceOf(profileId: string) {
     sidebarAnimations: true,
     newChatAnimations: true,
     shimmerAnimations: true,
+    hidePermissionsWhileRunning: true,
     composerWorkspaceDrafts: {},
     lastNewThreadProjectId: null as string | null,
     newProjectParent: null as string | null,
@@ -852,6 +939,7 @@ function personalWorkspaceOf(profileId: string) {
     threadsSidebarWidth: DEFAULT_THREADS_SIDEBAR_WIDTH,
     threadsSidebarOpen: true,
     mainAreaOpen: false,
+    panelByThread: {} as Record<string, SavedThreadPanel>,
     sideCardCollapsed: {} as Record<string, boolean>,
     chatsSidebarCollapsed: {} as Record<string, boolean>,
     chatMode: DEFAULT_CHAT_MODE
@@ -863,6 +951,7 @@ function personalWorkspaceOf(profileId: string) {
       if (!Array.isArray(next.threadFeedOrder)) next.threadFeedOrder = []
       if (typeof next.lastNewThreadProjectId !== 'string') next.lastNewThreadProjectId = null
       if (typeof next.newProjectParent !== 'string') next.newProjectParent = null
+      if (!next.panelByThread || typeof next.panelByThread !== 'object' || Array.isArray(next.panelByThread)) next.panelByThread = {}
       next.queueEditDrafts = queueEditDraftsFromStorage(next.queueEditDrafts)
     } catch { /* malformed profile-local state is discarded */ }
   }
@@ -875,7 +964,7 @@ function personalWorkspaceOf(profileId: string) {
  */
 export const browserTabsOpenedThisSession = new Set<string>()
 
-export const useAppStore = create<AppState>()(persist(tabAgreement((set, get) => ({
+export const useAppStore = create<AppState>()(persist(tabAgreement(threadPanels((set, get) => ({
   profileId: 'default',
   profileReady: false,
   workspaceReady: false,
@@ -913,7 +1002,22 @@ export const useAppStore = create<AppState>()(persist(tabAgreement((set, get) =>
   messages: [],
   transcriptPending: false,
   openingThreadId: null,
+  openingCueThreadId: null,
+  transcriptFailed: null,
+  showOpeningCue: (threadId) =>
+    set((s) => {
+      const opening = s.openingThreadId === threadId || (s.openingThreadId === null && s.activeThreadId === threadId && s.transcriptPending)
+      return opening && s.openingCueThreadId !== threadId ? { openingCueThreadId: threadId } : s
+    }),
+  retryTranscript: (threadId) => {
+    const s = get()
+    if (s.activeThreadId !== threadId || s.transcriptFailed?.threadId !== threadId || s.openingThreadId !== null) return false
+    set({ transcriptFailed: null, transcriptPending: true, openingCueThreadId: threadId })
+    return true
+  },
   openThreadWhenReady: (id, options) => {
+    // Every open starts without a cue: one that is still opening after a moment gets it again (`showOpeningCue`).
+    if (get().openingCueThreadId !== null) set({ openingCueThreadId: null })
     const s = get()
     const workspace = options?.keepWorkspace ? {} : { sidebarMode: 'projects' as const }
     if (s.activeThreadId === id) {
@@ -946,10 +1050,21 @@ export const useAppStore = create<AppState>()(persist(tabAgreement((set, get) =>
     const held = openingEarly?.threadId === threadId ? openingEarly.messages : []
     openingEarly = { threadId, messages: upsertMessage(held, message) }
   },
-  settleTranscript: (threadId) =>
+  failLoadedTranscript: (threadId, reason) =>
     set((s) => {
-      if (s.openingThreadId === threadId) return { ...switchPatch(s, threadId), transcriptPending: false }
-      return s.transcriptPending && s.activeThreadId === threadId ? { transcriptPending: false } : s
+      if (s.activeThreadId !== threadId || s.openingThreadId !== null) return s
+      if (s.messages.length > 0) return s.transcriptPending ? { transcriptPending: false } : s
+      return { transcriptPending: false, transcriptFailed: { threadId, ...(reason ? { reason } : {}) }, openingCueThreadId: null }
+    }),
+  settleTranscript: (threadId, reason) =>
+    set((s) => {
+      // A thread that was waiting for its transcript shows that it could not be read, never an empty thread.
+      const failed = { transcriptFailed: { threadId, ...(reason ? { reason } : {}) }, openingCueThreadId: null }
+      if (s.openingThreadId === threadId) {
+        const shown = switchPatch(s, threadId)
+        return { ...shown, ...(shown.transcriptPending ? failed : {}), transcriptPending: false }
+      }
+      return s.transcriptPending && s.activeThreadId === threadId ? { transcriptPending: false, ...failed } : s
     }),
   agents: [],
   tasks: [],
@@ -976,6 +1091,7 @@ export const useAppStore = create<AppState>()(persist(tabAgreement((set, get) =>
   setNewProjectParent: (newProjectParent) => set({ newProjectParent }),
   threadsSidebarOpen: true,
   mainAreaOpen: false,
+  panelByThread: {},
   sideCardOn: true,
   sideCardFits: null,
   sideCardOverlayOpen: false,
@@ -1038,8 +1154,7 @@ export const useAppStore = create<AppState>()(persist(tabAgreement((set, get) =>
   projectTerminalTabs: [],
   activeProjectTerminalTabByThread: {},
   documentTabs: [],
-  activeDocumentTabId: null,
-  documentsTabVisible: false,
+  activeDocumentTabByThread: {},
   chatMode: DEFAULT_CHAT_MODE,
   browserTabs: [],
   browserActiveTabByThread: {},
@@ -1054,6 +1169,7 @@ export const useAppStore = create<AppState>()(persist(tabAgreement((set, get) =>
   sidebarAnimations: true,
   newChatAnimations: true,
   shimmerAnimations: true,
+  hidePermissionsWhileRunning: true,
   composerWorkspaceDrafts: {},
   lastNewThreadProjectId: null,
   setLastNewThreadProjectId: (lastNewThreadProjectId) => set({ lastNewThreadProjectId }),
@@ -1144,15 +1260,25 @@ export const useAppStore = create<AppState>()(persist(tabAgreement((set, get) =>
         if (snapshot.replace) rememberMessages(snapshot.threadId, sortMessagesDeterministic(snapshot.messages))
         return s
       }
+      const earlier = snapshot.replace ? snapshot.earlier : undefined
+      const had = s.activeThreadId ? s.earlierByThread[s.activeThreadId] : undefined
+      // A replacement of a long thread's newest part (a resync) keeps the older pages this window loaded:
+      // the rows before its boundary are not part of it, and the prompt stays where those pages left it.
+      const boundary = earlier ? parseCursor(earlier.before).id : undefined
+      const startsAtBoundary = boundary !== undefined && snapshot.messages.some((message) => message.id === boundary)
+      const boundaryAt = startsAtBoundary ? s.messages.findIndex((message) => message.id === boundary) : -1
+      const kept = boundaryAt > 0 ? s.messages.slice(0, boundaryAt) : []
       // A snapshot that repeats the transcript (a hydration or resync while a reply streams) keeps it as it is.
       const messages = sharedMessages(s.messages, snapshot.replace
-        ? sortMessagesDeterministic(snapshot.messages)
+        ? sortMessagesDeterministic([...kept, ...snapshot.messages.filter((message) => !kept.some((row) => row.id === message.id))])
         : reconcileMessageSnapshot(s.messages, snapshot.messages))
       if (s.activeThreadId) rememberMessages(s.activeThreadId, messages)
-      // A replacement is the whole transcript: nothing earlier is left to load.
-      if (snapshot.replace && s.activeThreadId && s.earlierByThread[s.activeThreadId]) {
+      // A replacement is the whole transcript unless it says what is left before it to load.
+      const next = kept.length > 0 ? had : earlier
+      if (snapshot.replace && s.activeThreadId && (had?.before !== next?.before || had?.count !== next?.count)) {
         const earlierByThread = { ...s.earlierByThread }
-        delete earlierByThread[s.activeThreadId]
+        if (next) earlierByThread[s.activeThreadId] = next
+        else delete earlierByThread[s.activeThreadId]
         return { messages, earlierByThread, transcriptPending: false }
       }
       if (messages === s.messages && !s.transcriptPending) return s
@@ -1166,7 +1292,12 @@ export const useAppStore = create<AppState>()(persist(tabAgreement((set, get) =>
     }),
   dropMessage: (threadId, id) => {
     const kept = threadId ? messageCache.get(threadId) : undefined
-    if (threadId && kept?.some((message) => message.id === id)) messageCache.set(threadId, kept.filter((message) => message.id !== id))
+    if (threadId && kept?.some((message) => message.id === id)) {
+      const rest = kept.filter((message) => message.id !== id)
+      // Nothing left is not a transcript to open from (see rememberMessages).
+      if (rest.length > 0) messageCache.set(threadId, rest)
+      else rememberMessages(threadId, rest)
+    }
     set((s) => {
       if (s.activeThreadId !== threadId || !s.messages.some((message) => message.id === id)) return s
       const messages = s.messages.filter((message) => message.id !== id)
@@ -1255,10 +1386,46 @@ export const useAppStore = create<AppState>()(persist(tabAgreement((set, get) =>
     delete stopRequests[threadId]
     return { stopRequests, turnStates: { ...s.turnStates, [threadId]: request.daemon } }
   }),
+  openingComposerDraft: null,
+  promotedComposerDraft: null,
+  showComposerDraft: (token, workspace) => set((s) => ({
+    ...switchPatch(s, null),
+    sidebarMode: 'projects',
+    scheduledOpen: false,
+    usageOpen: false,
+    openingComposerDraft: {
+      token,
+      previous: s.activeThreadId === null && s.openingThreadId === null && s.openingComposerDraft
+        ? s.openingComposerDraft.previous
+        : [s.activeThreadId, s.openingThreadId]
+    },
+    composerWorkspaceDrafts: { ...s.composerWorkspaceDrafts, __blank__: workspace }
+  })),
+  adoptComposerDraft: (token, id) => {
+    const s = get()
+    if (s.openingComposerDraft?.token !== token) return false
+    if (!s.composerWorkspaceDrafts.__blank__) {
+      set({ openingComposerDraft: null })
+      return false
+    }
+    const show = s.activeThreadId === null && s.openingThreadId === null
+    set({
+      ...(show ? switchPatch(s, id) : {}),
+      openingComposerDraft: null,
+      promotedComposerDraft: id,
+      composerDrafts: moveComposerDraftEntry(s.composerDrafts, '__blank__', id),
+      composerReferences: moveComposerDraftEntry(s.composerReferences, '__blank__', id),
+      composerWorkspaceDrafts: moveComposerDraftEntry(s.composerWorkspaceDrafts, '__blank__', id),
+      browserElementAttachmentsByThread: moveComposerDraftEntry(s.browserElementAttachmentsByThread, '__standalone__', id)
+    })
+    return show
+  },
   setActiveThreadId: (activeThreadId) => set({ activeThreadId }),
   switchToThread: (id, options) =>
     set((s) => {
       const workspace = options?.keepWorkspace ? {} : { sidebarMode: 'projects' as const }
+      // An echo of the previous selection can arrive while a new blank composer is on screen.
+      if (options?.keepWorkspace && s.activeThreadId === null && s.openingThreadId === null && s.openingComposerDraft?.previous.includes(id)) return s
       // The main process's echo of the thread being opened: it is still held for its view.
       if (options?.keepWorkspace && s.openingThreadId === id) return s
       const opening = s.openingThreadId ? { openingThreadId: null } : {}
@@ -1293,9 +1460,11 @@ export const useAppStore = create<AppState>()(persist(tabAgreement((set, get) =>
         if (next) earlierByThread[view.threadId] = next
         else delete earlierByThread[view.threadId]
       }
-      if (!opened && messagesUnchanged && agents === s.agents && tasks === s.tasks && earlierByThread === s.earlierByThread && !s.transcriptPending) return s
+      const settled = s.openingCueThreadId === view.threadId || s.transcriptFailed?.threadId === view.threadId
+      if (!opened && !settled && messagesUnchanged && agents === s.agents && tasks === s.tasks && earlierByThread === s.earlierByThread && !s.transcriptPending) return s
       return {
         ...opened,
+        ...(settled ? { openingCueThreadId: null, transcriptFailed: null } : {}),
         messages: messagesUnchanged ? s.messages : reconciled,
         agents,
         tasks,
@@ -1385,8 +1554,7 @@ export const useAppStore = create<AppState>()(persist(tabAgreement((set, get) =>
     const id = crypto.randomUUID()
     set((s) => ({
       documentTabs: [...s.documentTabs, { id, title, markdown }],
-      activeDocumentTabId: id,
-      documentsTabVisible: true,
+      activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [s.activeThreadId ?? STANDALONE_KEY]: id },
       mainView: 'documents'
     }))
     return id
@@ -1402,8 +1570,7 @@ export const useAppStore = create<AppState>()(persist(tabAgreement((set, get) =>
       documentTabs: open
         ? s.documentTabs
         : [...s.documentTabs, { id, title: reference.title, markdown: '', applet: { threadId, profileId: s.profileId, reference } }],
-      activeDocumentTabId: id,
-      documentsTabVisible: true,
+      activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [threadId]: id },
       mainView: 'documents',
       mainAreaOpen: true
     }))
@@ -1418,8 +1585,7 @@ export const useAppStore = create<AppState>()(persist(tabAgreement((set, get) =>
       documentTabs: open
         ? s.documentTabs
         : [...s.documentTabs, { id, title, markdown: '', turnFile: { threadId, profileId: s.profileId, path } }],
-      activeDocumentTabId: id,
-      documentsTabVisible: true,
+      activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [threadId]: id },
       mainView: 'documents',
       mainAreaOpen: true
     }))
@@ -1427,23 +1593,31 @@ export const useAppStore = create<AppState>()(persist(tabAgreement((set, get) =>
   },
   closeDocumentTab: (tabId) =>
     set((s) => {
-      const index = s.documentTabs.findIndex((tab) => tab.id === tabId)
-      if (index === -1) return s
+      if (!s.documentTabs.some((tab) => tab.id === tabId)) return s
+      // The next tab comes from the same thread's tabs, as the panel shows them.
+      const shown = documentTabsForThread(s.documentTabs, s.activeThreadId)
+      const index = shown.findIndex((tab) => tab.id === tabId)
       const documentTabs = s.documentTabs.filter((tab) => tab.id !== tabId)
-      let activeDocumentTabId = s.activeDocumentTabId
-      if (s.activeDocumentTabId === tabId) {
-        activeDocumentTabId = documentTabs[Math.min(index, documentTabs.length - 1)]?.id ?? null
+      const remaining = shown.filter((tab) => tab.id !== tabId)
+      const key = s.activeThreadId ?? STANDALONE_KEY
+      const activeDocumentTabByThread = Object.fromEntries(
+        Object.entries(s.activeDocumentTabByThread).filter(([, id]) => id !== tabId)
+      )
+      if (s.activeDocumentTabByThread[key] === tabId && index !== -1) {
+        const next = remaining[Math.min(index, remaining.length - 1)]
+        if (next) activeDocumentTabByThread[key] = next.id
       }
       return {
         documentTabs,
-        activeDocumentTabId,
-        documentsTabVisible: documentTabs.length > 0,
-        mainView: documentTabs.length === 0 && s.mainView === 'documents'
+        activeDocumentTabByThread,
+        mainView: remaining.length === 0 && s.mainView === 'documents'
           ? s.openedSurfaceKinds[0] ?? DEFAULT_MAIN_VIEW
           : s.mainView
       }
     }),
-  setActiveDocumentTab: (activeDocumentTabId) => set({ activeDocumentTabId }),
+  setActiveDocumentTab: (tabId) => set((s) => ({
+    activeDocumentTabByThread: { ...s.activeDocumentTabByThread, [s.activeThreadId ?? STANDALONE_KEY]: tabId }
+  })),
   setChatMode: (chatMode) => set({ chatMode }),
   activateProfile: (profileId) => set((state) => {
     if (!profileId) return state
@@ -1488,9 +1662,13 @@ export const useAppStore = create<AppState>()(persist(tabAgreement((set, get) =>
       messages: [],
       transcriptPending: false,
       openingThreadId: null,
+      openingCueThreadId: null,
+      transcriptFailed: null,
       agents: [],
       tasks: [],
       activeThreadId: null,
+      openingComposerDraft: null,
+      promotedComposerDraft: null,
       projects: [],
       threads: [],
       threadActivity: {},
@@ -1500,8 +1678,7 @@ export const useAppStore = create<AppState>()(persist(tabAgreement((set, get) =>
       turnStates: {},
       stopRequests: {},
       documentTabs: [],
-      activeDocumentTabId: null,
-      documentsTabVisible: false,
+      activeDocumentTabByThread: {},
       loading: false
     }
   }),
@@ -1677,7 +1854,7 @@ export const useAppStore = create<AppState>()(persist(tabAgreement((set, get) =>
       delete composerReferences[key]
       return { composerReferences }
     })
-})), {
+}))), {
   name: 'mousse-workspace-state',
   version: 1,
   storage: workspaceStorage,

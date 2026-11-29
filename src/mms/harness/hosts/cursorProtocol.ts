@@ -21,7 +21,8 @@ export type CursorMcpServers = Record<string, { type: 'http'; url: string; heade
 export interface CursorAgentSetup extends CursorLocal {
   apiKey: string
   model?: CursorModelSelection
-  mode?: 'agent' | 'plan'
+  /** Always `agent`: a run never resumes in a mode the agent was left in. */
+  mode?: 'agent'
   mcpServers?: CursorMcpServers
   /** Ambient settings layers the agent loads (rules, skills, MCP servers): the user's own setup. */
   settingSources: string[]
@@ -34,7 +35,7 @@ export interface CursorHostMethods {
   resume: { params: CursorAgentSetup & { agentId: string }; result: { agentId: string } }
   /** Starts a run; its updates arrive as `delta` events and its end as one `run_end` event. */
   send: {
-    params: { agentId: string; text: string; images?: Array<{ data: string; mimeType: string }>; model?: CursorModelSelection; mode?: 'agent' | 'plan'; mcpServers?: CursorMcpServers }
+    params: { agentId: string; text: string; images?: Array<{ data: string; mimeType: string }>; model?: CursorModelSelection; mode?: 'agent'; mcpServers?: CursorMcpServers }
     result: { runId: string }
   }
   cancel: { params: { runId: string }; result: { cancelled: boolean } }
@@ -57,6 +58,22 @@ export interface CursorHostMethods {
 }
 
 export type CursorHostMethod = keyof CursorHostMethods
+
+/**
+ * `MOUSSE_CURSOR_HOST` of a host started for one single request (`cursor/oneShot.ts`): it says `ready`, reads one
+ * {@link CursorOneShotRequest} line, runs it on one agent with no tool, no settings layer and no retry, reports its
+ * `delta` events and one `run_end`, then exits. It serves nothing else.
+ */
+export const CURSOR_ONE_SHOT_HOST = 'one_shot'
+
+/** The one request a single-request host runs. `cwd` and `storeDir` are inside its place. */
+export interface CursorOneShotRequest {
+  apiKey: string
+  model?: CursorModelSelection
+  text: string
+  cwd: string
+  storeDir: string
+}
 
 export interface CursorModel {
   id: string

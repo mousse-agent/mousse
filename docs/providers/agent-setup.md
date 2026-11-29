@@ -44,6 +44,10 @@ Cursor entry. There is nothing to install or find on PATH.
 - Each Cursor entry keeps its own key in Mousse's vault and its agents in its own store. Mousse
   never reads `~/.cursor/sdk/auth.json` or an ambient `CURSOR_API_KEY`.
 - Cursor approves its tools itself (Auto-review on), so it runs only chats a person drives.
+- **Single requests** (titles, branch names, pull request drafts, commit messages, a bot's name and
+  digest) run on a Cursor host of their own, started for the request in an empty place and ended
+  with it, never the host that runs chats. Its agent is offered no tool, loads no rule, skill, hook
+  or MCP server, and has the SDK's retries off: one model request each. They are held.
 - Signing out forgets the key in Mousse. A key minted by an account sign-in stays valid on Cursor's
   side until it expires (90 days) unless revoked at cursor.com/dashboard.
 - A model API entry `pi:cursor` keeps working on the Mousse agent until the user moves it to a
@@ -55,6 +59,74 @@ Grok runs xAI's `grok` CLI over ACP. Every process (version check, start-up chec
 sign-in check, chat) runs `grok --permission-mode default agent --no-leader stdio`, so a home
 `config.toml` that sets always-approve still asks Mousse before each tool.
 
+- **Held launch.** Every chat, model refresh and start-up check runs on a home Mousse owns
+  (`held-home` in the entry's state folder), whatever the thread's mode. Its `config.toml` holds an
+  ask rule for every tool, `remember_tool_approvals = false` and
+  `worktree_inherits_main_approvals = false`; Mousse writes it back if it changes. Grok ranks rules
+  deny, then ask, then allow, across every source, so the ask rule outranks the allow rules Grok
+  also reads from Claude Code's settings and the project, and a saved "always allow" answer no
+  longer stands in for asking. The sign-in stays in the entry's own home: `GROK_AUTH_PATH` points
+  at its `auth.json`, which Grok reads and refreshes in place under that file's own locks (two
+  processes refreshing at once refresh once, with no refused token). Mousse answers a read, a
+  folder listing or a search confined to the thread's folder, and Grok's plan list, itself: the
+  path is checked when Mousse answers, and one that is missing, leaves the folder or its drive,
+  passes through a link or a junction, or (for a search) has a link anywhere under it asks
+  instead; a run that refuses approvals refuses these too. Everything else follows the thread's
+  mode. Sign-in and sign-out run on the entry's own home. An entry whose sign-in Mousse cannot
+  read (below) runs on its own home and holds nothing.
+- **Startup sources.** A held process starts nothing on its own: the hooks, MCP servers, agents,
+  skills and sessions Grok would read from Claude Code, Cursor and Codex are switched off
+  (`GROK_{CLAUDE,CURSOR,CODEX}_*_ENABLED=0`; their rules stay), the held home trusts no folder, so
+  a project's own hooks and MCP servers never load, and it keeps no hook or plugin. An
+  organisation's policy (`requirements.toml` or `managed_config.toml` in `/etc/grok`,
+  `%ProgramData%grok` or the held home, or macOS device management) can add hooks Mousse cannot
+  turn off: then Grok runs only in Full access, and the card names the file.
+- **Bound to one executable.** The proof holds for the executable the last check read. A turn
+  on another one (a self-update, a replaced file) is refused until Grok is checked again,
+  and held processes never update Grok. A check no one asked for (the periodic one) starts the
+  held check a minute later, never at app start, and the startup model listing starts none; Stop
+  cancels a waiting or running check.
+  What runs there is the user's Grok config minus what the held home replaces: MCP servers set up
+  in Mousse still reach Grok through the relay, but servers, plugins and skills set only in Grok's
+  own `config.toml` do not load in Mousse's chats.
+- **Proof per version.** Mousse claims that Grok asks before every tool only for a version and
+  platform with a passing held check (`src/mms/harness/grok/heldCheck.ts`): shipped records for
+  1.0.89 and 1.0.92 on Windows, else a check Mousse runs in the background after a check of the
+  entry finds a new version. The check runs the real `grok` against a stub model on the loopback
+  with a dummy key. Each item must get a permission request for that very tool before any effect,
+  and the effect must not happen (no secret in a later request, no file written or changed, no MCP
+  call, no model request of its own): a read, a listing, a search, a read-only and a writing shell
+  command, a monitor, a write, an edit, an MCP tool, a subagent, a schedule, a workflow, image
+  generation and feedback. It runs them with a Claude Code allow rule for every tool and a saved
+  "always allow" answer present, with inert hooks and MCP servers in every startup source (none
+  may start), in a trusted project whose own config allows everything, and in a worktree whose
+  main checkout has a saved answer. Every tool the version offers must be an item, internal to
+  Grok, or hosted by xAI (`web_search` and `x_search` run on xAI's side, touch nothing on this
+  computer, and are not held). Until a version passes, Grok runs
+  only chats you drive, in Full access, and the entry's Permissions row and every refusal say why.
+  A check that cannot finish keeps the last record and runs again after ten minutes.
+- **Thread titles** and Mousse's other single requests (branch names, pull request drafts, commit
+  messages, a bot's name and digest) take one of two routes, by how the entry signs in:
+  - **An xAI API key** (`grok:direct`, held): one request with no tools straight to xAI's API, in
+    Mousse's process, with the key Grok would use. Nothing of Grok's setup is read, and a failed
+    request is not sent again. xAI's API needs a model name, so "Agent default" runs as the default
+    in Grok's own config (`[models] default` in its home's `config.toml`) when the entry lists that
+    model or lists none yet, else as the first model the entry lists. The picker's tooltip names
+    it ("Runs as grok-4.7"). With no model listed and no default configured, it names no thread.
+  - **Leftovers of the older route.** Before this, a Grok single request ran headless in
+    `<profile>/harness/<entry>/one-shot/<request id>/`. The places sweep removes such a folder
+    once it and its contents are 30 minutes old, when it holds only that route's `home/`, `user/`,
+    `cwd/` and `prompt.txt` and its `home/config.toml` is the one that route wrote. It never
+    follows a link or junction. That route recorded no process, so age is what tells it ended.
+  - **The Grok account** (`acp:grok`, best-effort): Grok over ACP on a home of the request's own,
+    whose config denies every tool and sends nothing again (`models.max_retries = 0`), with Grok's
+    own session title sent to port 0, memory, turn summaries and every source from Claude Code,
+    Cursor and Codex off, and the entry's own `auth.json` read in place (never copied). Grok still
+    offers its own tools: a tool it reports, or a question it asks, ends the request.
+  An entry whose sign-in Mousse cannot tell, or one under an organisation policy, names no thread.
+  Automatic tries Grok after the providers whose routes are all held, and before Antigravity and
+  other ACP agents.
+
 - **Status without a process.** Mousse reads the credential Grok would use: an `XAI_API_KEY` (the
   entry's own key wins over an inherited one), else the home's `auth.json`. Any of `GROK_AUTH*`,
   `GROK_OAUTH2_*`, `GROK_OIDC_*`, `GROK_CONFIG`, `GROK_CONFIG_PATH`, `GROK_LOCAL_AUTH`,
@@ -65,8 +137,8 @@ sign-in check, chat) runs `grok --permission-mode default agent --no-leader stdi
 - **Private homes** never inherit those variables or an ambient `XAI_API_KEY`. A device sign-in runs
   in a staging home; its `auth.json` is copied in only when `grok login` succeeds and was not
   cancelled.
-- **Updates.** An entry with its own home runs every process with `GROK_DISABLE_AUTOUPDATER=1` and
-  `GROK_OAUTH2_REFERRER=mousse`. An entry on the user's own home runs Grok as the user set it up.
+- **Updates.** Held processes, and every process of an entry with its own home, run with
+  `GROK_DISABLE_AUTOUPDATER=1`; an entry with its own home also sets `GROK_OAUTH2_REFERRER=mousse`.
   A copy from the official installer offers `grok update`.
 - **Managed copies.** The npm platform package holds only the compressed `grok`; its helpers
   (`grove`, `grove-credential`, `grove-fsmonitor`) are not in it, so Grok fetches them into its
@@ -84,19 +156,36 @@ sign-in check, chat) runs `grok --permission-mode default agent --no-leader stdi
 
 ## OpenCode
 
-OpenCode runs `opencode acp`, with the entry's own arguments after `acp`. Mousse runs the executable
-set on the entry, else the copy Mousse installed, else the `opencode` on PATH or in an installer
-folder (`$OPENCODE_INSTALL_DIR`, `$XDG_BIN_DIR`, `~/bin`, `~/.opencode/bin`).
+OpenCode runs on its own server API: one `opencode serve` per entry, on loopback with a password of
+its own, started on first use and closed after ten idle minutes. It ends with Mousse, a crash
+included (`--stdio`). The entry's own arguments come before `serve`. Mousse runs the executable set
+on the entry, else the copy Mousse installed, else the `opencode` on PATH or in an installer folder
+(`$OPENCODE_INSTALL_DIR`, `$XDG_BIN_DIR`, `~/bin`, `~/.opencode/bin`). OpenCode 2 is required;
+OpenCode 1 has no server API.
 
+- **Permission modes.** Each thread has an OpenCode session whose permission rules follow the
+  thread's mode. Session rules outrank the user's agent and top-level rules. Full access allows
+  everything. Auto-accept edits allows file changes and asks about the rest. Ask asks about
+  everything. An ask becomes a Mousse approval answered once, never "always". A failure while
+  asking counts as a reject. Outside Full access, OpenCode's shell, its own subagents and Code Mode
+  are not offered: OpenCode asks about a shell line only when it finds a command in it, so a line of
+  redirections alone would change files unasked. A turn that must ask is refused before its prompt
+  when OpenCode loads a plugin of the user's (its permission hook can allow what the rules ask
+  about) or holds a saved "always" grant for the project.
+- **Single requests** (titles, branch names, pull request drafts, commit messages, a bot's name and
+  digest): a session in an empty scratch folder whose one rule denies every tool, so the model is
+  offered none; one prompt, its text, then the session is deleted. OpenCode's own free models refuse a
+  request with no tools, so for those only, reads are allowed. A retry OpenCode schedules ends the
+  request: one model request each.
 - **One entry.** OpenCode keeps its sign-ins and settings in this computer's folders
-  (`~/.config/opencode`, `~/.local/share/opencode/auth.json`) and has no home variable, so a second
-  entry would share them. Its sign-in follows the methods OpenCode offers over ACP. Sign-out forgets
-  Mousse's record only, also for Mousse's own copy; it never signs OpenCode itself out, and signing
-  in again only clears Mousse's flag.
+  (`~/.config/opencode`, `~/.local/share/opencode`) and has no home variable, so a second entry
+  would share them. Sign in with `opencode auth login`; Mousse reads which providers are connected.
+  Sign-out forgets Mousse's record only, also for Mousse's own copy; it never signs OpenCode itself
+  out, and signing in again only clears Mousse's flag.
 - **Managed copies.** Mousse installs the release the ACP registry's `opencode` entry names, checked
   against the registry's SHA-256 and recorded like a registry agent; every launch checks its files
-  first. It starts as its install record says (the registry's `acp` and variables), with the entry's
-  own arguments and variables after, and with `OPENCODE_DISABLE_AUTOUPDATE=1`, so it never replaces
+  first. It starts from its install record (the registry's variables, without its `acp` arguments),
+  with the entry's own arguments and variables after, and with `OPENCODE_DISABLE_AUTOUPDATE=1`, so it never replaces
   its own files. An executable set on the entry runs instead, even when the managed copy's files
   changed. The user's own `opencode` runs as the user set it up.
 - **Updates.** The user's own `opencode` is compared with where its owner updates it from, and
@@ -109,9 +198,12 @@ folder (`$OPENCODE_INSTALL_DIR`, `$XDG_BIN_DIR`, `~/bin`, `~/.opencode/bin`).
   compared, and only Homebrew's copy offers a command (`opencode upgrade`). A managed copy follows
   the ACP registry instead: Update installs the registry's newer release in one click, as
   Reinstall does; a newer npm release the registry does not list yet offers nothing.
-- **More ACP agents…** no longer lists `opencode` or `opencode-v2` (the registry's legacy alias of
-  the same release). Entries added from the registry
-  before keep working as registry agents.
+- **More ACP agents…** does not list `opencode` or `opencode-v2` (the registry's legacy alias of
+  the same release). An OpenCode added as an ACP agent before, from the registry or as a command
+  running `opencode acp`, runs as an OpenCode entry: the same id, name, executable, arguments
+  (after `acp`), variables and managed copy, so its threads continue there and resume their OpenCode
+  sessions. It stays stored as the ACP entry, and changes made to it are saved in that form, so an
+  older Mousse still runs it over ACP from the same files.
 - The model APIs OpenCode Zen and OpenCode Go (`pi:opencode`, `pi:opencode-go`) are separate: they
   run on the Mousse agent and stay offered after OpenCode is added.
 
@@ -149,7 +241,7 @@ with it, see [Claude's client name](claude-native-proxy.md).
 
 ## Codex, a second account
 
-- Add provider → ChatGPT subscription → Use my Codex CLI, once the user's own Codex is added, adds
+- Add provider → Codex → Use my Codex CLI, once the user's own Codex is added, adds
   another account on the same `codex` with a home of its own. (A managed entry, which downloads its
   own Codex and signs in with ChatGPT inside Mousse, is a separate setup and is unchanged.) An
   added entry may also be put on the user's own home; it then runs as the built-in does, with the
@@ -158,10 +250,12 @@ with it, see [Claude's client name](claude-native-proxy.md).
   `CODEX_HOME` and `CODEX_SQLITE_HOME` set to that home. `HOME` is not changed. Nothing in the
   `CODEX_*` (except `CODEX_CA_CERTIFICATE`), `OPENAI_*`, `CHATGPT_*`, `AZURE_*` or `AWS_*` families,
   and no bare `ACCESS_TOKEN`, is inherited from Mousse's environment (no key, token, route, login
-  server or cloud credential of the user's). Variables set on the entry apply on top, except those
-  families: Settings refuses them, a stored one is dropped at launch, and the entry says which ones
-  are not used. The variable names were checked against the text of Codex 0.162's program file,
-  which was not run.
+  server or cloud credential of the user's). Variables set on the entry apply on top, Codex's own
+  included (logging, MCP, sandbox and patch behaviour), except the ones that hold or move the
+  sign-in: the `OPENAI_*`, `CHATGPT_*`, `AZURE_*` and `AWS_*` families, Codex's keys, tokens and login,
+  identity and exec servers, and any `CODEX_*` name holding TOKEN, KEY, SECRET, AUTH, URL or a
+  similar word. Settings refuses those, a stored one is dropped at launch, and the entry says which
+  ones are not used. The variable names were read from Codex 0.162.1's program file, which was not run.
 - Launch arguments are applied as given, except `-c` / `--config` overrides of `openai_base_url`,
   `chatgpt_base_url`, `sqlite_home`, `log_dir`, `cli_auth_credentials_store`, `model_provider` and
   `model_providers`: they win over the home's `config.toml` and would move the sign-in or the state,
@@ -229,7 +323,7 @@ with it, see [Claude's client name](claude-native-proxy.md).
 - An agent that gives no reply and no update for 15 minutes fails the turn with a timeout, and its
   process is ended; the next message starts a new session with the chat history. Time the agent
   spends waiting for you does not count: a permission or file request on the connection, or a
-  question from Mousse's own tools (`ask_user`, plans, approvals) on the thread. The bound covers
+  question from Mousse's own tools (`question_ask`, plans, approvals) on the thread. The bound covers
   the prompt only; an agent that hangs while starting or opening a session is not bounded by it.
 - Slash commands. A message that starts with `/` and a command name (`/review src`, not a path
   such as `/tmp/x`) is sent, trimmed, as the first text block, with the chat history as a second
@@ -249,6 +343,16 @@ with it, see [Claude's client name](claude-native-proxy.md).
   Settings, Skills & MCP, Advanced, and switch that agent off under "Share with other agents".
   Codex and Cursor relayed tools ask in the thread before they run unless the thread is in Full
   access; Claude Code and ACP agents use their own approvals.
+- **Amazon Bedrock single requests.** Titles, branch names, pull request drafts, commit messages
+  and a bot's name and digest on a Bedrock model run in a worker process of their own, started for
+  the request in an empty place and ended with it. It is offered no tool, the AWS SDK sends a failed
+  request once (`AWS_MAX_ATTEMPTS=1`), and none of your AWS files or Pi's setup loads: the worker
+  gets only the keys the entry signs in with, read at the time of each request. A bearer token and
+  static keys are passed as they are. Every other sign-in (IAM Identity Center (SSO), a credential
+  process, an assumed role, web identity, `aws login`, a container's role) is resolved by Mousse
+  first, with the AWS SDK's own credential chain in the entry's environment as Pi's turns use it
+  and one attempt per sign-in call; the worker gets only the temporary keys, never your AWS files,
+  SSO cache or credential program. They are held.
 - **Agent telemetry.** Each provider has a Telemetry setting, Off or Agent's own setting. Off starts the
   agent with its documented switch (Claude Code, Codex and the Mousse agent have one); the agent's files
   are never edited. See [Privacy and agent telemetry](../CONFIGURATION.md#privacy-and-agent-telemetry).
@@ -261,7 +365,8 @@ with it, see [Claude's client name](claude-native-proxy.md).
   on disk; Mousse's own settings and saved sessions for it are deleted. Adding the same name again
   creates a new id with a fresh home, because an id whose directory is still on disk is never reused.
 - A key Mousse stores itself for a bundled agent (Cursor) is not in a private home and is deleted
-  with the provider.
+  with the provider. An added Antigravity entry's home, with its Google sign-in, is deleted with it too (see
+  [Antigravity runtime](antigravity-runtime.md#more-than-one-account)).
 - To remove a kept sign-in, sign out before removing the provider, or delete the directory by hand
   afterwards. A home with no files in it, or none at all, is deleted with the provider; a home Mousse
   cannot read is left in place.

@@ -30,6 +30,8 @@ const { ThreadsSidebar } = await import('../../src/renderer/components/ThreadsSi
 const { TitleBar } = await import('../../src/renderer/components/TitleBar')
 const { ToastHost, TOAST_MS, dismissToast } = await import('../../src/renderer/components/ui/Toast')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
+const { useSidebarOpenStore } = await import('../../src/renderer/lib/sidebarOpen')
+const { archiveTime } = await import('../../src/renderer/lib/archiveBlockers')
 
 const at = '2026-11-05T10:00:00.000Z'
 const project = (id: string, name: string): Project => ({ id, name, path: `/p/${name}`, createdAt: at, order: 0 })
@@ -41,7 +43,8 @@ const threadsApi = {
   archive: vi.fn(async () => undefined),
   rename: vi.fn(async () => undefined),
   delete: vi.fn(async () => undefined),
-  regenerateTitle: vi.fn(async () => undefined)
+  regenerateTitle: vi.fn(async () => undefined),
+  setExpiry: vi.fn(async () => undefined)
 }
 const projectsApi = {
   pin: vi.fn(async () => undefined),
@@ -53,10 +56,11 @@ const projectsApi = {
 }
 
 /** Every other preload call the sidebar's neighbours make: subscriptions return an unsubscribe, the rest resolve empty. */
-function preload(): unknown {
+function preload(groups: Record<string, Record<string, unknown>> = {}): unknown {
   const call = (name: string) => (name.startsWith('on') ? () => () => {} : async () => undefined)
   const group = (known: Record<string, unknown> = {}) => new Proxy(known, { get: (target, key: string) => target[key] ?? call(key) })
-  return new Proxy({ platform: 'win32', threads: group(threadsApi), projects: group(projectsApi), git: {} } as Record<string, unknown>, {
+  const known = Object.fromEntries(Object.entries(groups).map(([name, calls]) => [name, group(calls)]))
+  return new Proxy({ platform: 'win32', threads: group(threadsApi), projects: group(projectsApi), git: {}, ...known } as Record<string, unknown>, {
     get: (target, key: string) => target[key] ?? group()
   })
 }
@@ -82,6 +86,7 @@ function setStore(patch: Partial<ReturnType<typeof useAppStore.getState>>) {
 }
 
 afterEach(() => {
+  useSidebarOpenStore.setState({ groups: new Set(), archived: false })
   act(() => root.unmount())
   host.remove()
   act(() => dismissToast())
@@ -195,6 +200,17 @@ describe('a title being generated', () => {
   })
 })
 
+describe('a title being generated, when the first reply keeps it', () => {
+  it('stops dimming a title that becomes final with the same name and time, as a pushed list says', () => {
+    show([thread('a', 'Fix the OAuth callback loop', { titleSource: 'provisional' })])
+    openProject()
+    const title = () => host.querySelector('.threads-sidebar-thread-name')!
+    expect(title().classList.contains('provisional')).toBe(true)
+    act(() => useAppStore.getState().setThreads([thread('a', 'Fix the OAuth callback loop', { titleSource: 'auto' })]))
+    expect(title().classList.contains('provisional')).toBe(false)
+  })
+})
+
 describe('the row menu', () => {
   it('opens from the "…" button with the same items as a right-click, and focuses the first', () => {
     show([thread('a', 'Fix tests')])
@@ -231,6 +247,86 @@ describe('the row menu', () => {
     expect(document.activeElement).toBe(row('a'))
   })
 
+  it('offers Archive after on a thread of another computer, and sets it on that thread', async () => {
+    const node = 'nod_0123456789abcdefghjkmnpqrs'
+    const there = { ...project(`${node}:p2`, 'Mousse'), node }
+    const remote = thread(`${node}:t9`, 'Remote work', { node, projectId: there.id })
+    useAppStore.setState({ projects: [there], threads: [remote], threadActivity: {}, activeThreadId: null, threadsSidebarView: 'projects', sidebarMode: 'projects' })
+    act(() => root.render(createElement('div', null, createElement(ThreadsSidebar), createElement(ToastHost))))
+    openProject()
+    click(host.querySelector('[aria-label="More actions for Remote work"]')!)
+    expect(menuLabels()).toContain('Archive after')
+    click(menuItem('Archive after'))
+    click(menuItem('After 1 hour'))
+    await flush()
+    expect(threadsApi.setExpiry).toHaveBeenCalledWith(remote.id, expect.any(String), false)
+    const expiresAt = Date.parse((threadsApi.setExpiry.mock.calls[0] as unknown as [string, string])[1])
+    expect(expiresAt - Date.now()).toBeGreaterThan(59 * 60 * 1000)
+  })
+
+  it('says Approval on a thread of another computer that waits on one, read from that computer', async () => {
+    const node = 'nod_0123456789abcdefghjkmnpqrs'
+    const there = { ...project(`${node}:p2`, 'Mousse'), node }
+    const approving = thread(`${node}:t1`, 'Needs a yes', { node, projectId: there.id })
+    const asking = thread(`${node}:t2`, 'Has a question', { node, projectId: there.id })
+    const options = (approval: boolean) => approval
+      ? [{ id: 'allow', label: 'Allow once', decision: 'allow', scope: 'once' }, { id: 'reject', label: 'Reject', decision: 'reject' }]
+      : [{ id: 'a', label: 'Blue' }, { id: 'b', label: 'Green' }]
+    const pendingQuestions = vi.fn(async (threadId?: string) =>
+      threadId ? [{ requestId: 'r-' + threadId, threadId, questions: [{ id: 'q', prompt: '?', options: options(threadId === approving.id) }] }] : [])
+    ;(window as unknown as { mousse: unknown }).mousse = preload({ orchestrator: { pendingQuestions } })
+    useAppStore.setState({
+      projects: [there], threads: [approving, asking], activeThreadId: null, threadsSidebarView: 'projects', sidebarMode: 'projects',
+      threadActivity: { [approving.id]: 'awaiting_input', [asking.id]: 'awaiting_input' }
+    })
+    act(() => root.render(createElement(ThreadsSidebar)))
+    openProject()
+    await flush()
+    // This computer holds none of their requests: each is read from the computer that runs it.
+    expect(pendingQuestions).toHaveBeenCalledWith(approving.id)
+    expect(pendingQuestions).toHaveBeenCalledWith(asking.id)
+    expect(row(approving.id).textContent).toContain('Approval')
+    expect(row(asking.id).textContent).not.toContain('Approval')
+    expect(row(asking.id).textContent).toContain('Input')
+  })
+
+  it("says Approval on this computer's threads at once while another computer is slow to answer, and keeps that computer's once read", async () => {
+    const node = 'nod_0123456789abcdefghjkmnpqrs'
+    const there = { ...project(`${node}:p2`, 'There'), node }
+    const here = thread('a', 'Here')
+    const remote = thread(`${node}:t1`, 'There work', { node, projectId: there.id })
+    const approval = (threadId: string) =>
+      [{ requestId: 'r-' + threadId, threadId, questions: [{ id: 'q', prompt: '?', options: [{ id: 'allow', label: 'Allow once', decision: 'allow', scope: 'once' }, { id: 'reject', label: 'Reject', decision: 'reject' }] }] }]
+    let answerThere: (pending: unknown) => void = () => undefined
+    let asked: () => void = () => undefined
+    // This computer answers at once; the other computer only when the test says.
+    const pendingQuestions = vi.fn((threadId?: string) => (threadId ? new Promise((resolve) => { answerThere = resolve }) : Promise.resolve(approval(here.id))))
+    ;(window as unknown as { mousse: unknown }).mousse = preload({
+      orchestrator: { pendingQuestions, onQuestionsPending: (listener: () => void) => { asked = listener; return () => undefined }, onQuestionsCleared: () => () => undefined }
+    })
+    useAppStore.setState({
+      projects: [project('p1', 'Mousse'), there], threads: [here, remote], activeThreadId: null, threadsSidebarView: 'projects', sidebarMode: 'projects',
+      threadActivity: { [here.id]: 'awaiting_input', [remote.id]: 'awaiting_input' }
+    })
+    act(() => root.render(createElement(ThreadsSidebar)))
+    for (const toggle of host.querySelectorAll<HTMLButtonElement>('.threads-sidebar-project-toggle')) if (toggle.getAttribute('aria-expanded') !== 'true') click(toggle)
+    const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+    await settle()
+    expect(row(here.id).textContent).toContain('Approval')
+    expect(row(remote.id).textContent).toContain('Input')
+
+    await act(async () => answerThere(approval(remote.id)))
+    await settle()
+    expect(row(remote.id).textContent).toContain('Approval')
+
+    // A request asked again reads both again: the other computer's thread says Approval until its new answer comes.
+    act(() => asked())
+    await settle()
+    expect(pendingQuestions).toHaveBeenCalledTimes(4)
+    expect(row(here.id).textContent).toContain('Approval')
+    expect(row(remote.id).textContent).toContain('Approval')
+  })
+
   it('opens on a project row from its "…" button, with Remove project…', () => {
     show([thread('a', 'Fix tests')])
     click(host.querySelector('[aria-label="More actions for Mousse"]')!)
@@ -260,6 +356,66 @@ describe('archive and delete', () => {
     await flush()
     expect(threadsApi.archive).toHaveBeenCalledWith('a', true)
     expect(toast()).toBeNull()
+  })
+
+  it('does not archive a thread that still runs something: the row stays, a toast says what, and Stop and archive archives it', async () => {
+    const wakeAt = '2026-11-28T15:00:00.000Z'
+    let answer!: (value: unknown) => void
+    threadsApi.archive.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }) as never)
+    // Its own id: an archive an earlier test made still shows as moving for a few seconds.
+    show([thread('busy', 'Run the suite')])
+    // Its background command keeps it Waiting.
+    act(() => useAppStore.setState({ threadActivity: { busy: 'waiting' } }))
+    openProject()
+    click(host.querySelector('[aria-label="More actions for Run the suite"]')!)
+    click(menuItem('Archive'))
+    await flush()
+    expect(threadsApi.archive).toHaveBeenCalledWith('busy', true)
+    // While the service answers, the row stays where it is: it may well be refused.
+    expect(row('busy').closest('[inert]')).toBeNull()
+    await act(async () => answer({
+      ok: false,
+      code: 'thread_busy',
+      message: 'Not archived: npm run dev is still running, and 4 more',
+      blockers: [
+        { kind: 'command', label: 'npm run dev' },
+        { kind: 'wake', label: 'Wake-up', at: wakeAt },
+        { kind: 'subagent', label: 'Reviewer' },
+        { kind: 'queued', label: '1 queued message', count: 1 },
+        { kind: 'question', label: 'A question waits for you' }
+      ]
+    }))
+    await flush()
+    expect(row('busy').closest('[inert]')).toBeNull()
+    expect(toast()?.querySelector('.ui-toast-title')?.textContent).toBe('Not archived: still running')
+    expect(toast()?.textContent).not.toContain('Could not archive')
+    // Three lines, then the rest counted.
+    expect([...toast()!.querySelectorAll('li')].map((item) => item.textContent)).toEqual(['npm run dev', `Wake-up at ${archiveTime(wakeAt)}`, 'Reviewer', '+2 more'])
+    click(toastButton('stop and archive'))
+    await flush()
+    expect(threadsApi.archive).toHaveBeenLastCalledWith('busy', true, { force: true })
+    expect(toast()).toBeNull()
+  })
+
+  it('a thread whose agent\'s archive was kept marks its tree row, and its second line says what still runs', () => {
+    show([thread('kept', 'Run the suite', { archiveKept: { at, blockers: [{ kind: 'command', label: 'npm test' }] } })])
+    openProject()
+    const container = row('kept').closest<HTMLElement>('.threads-sidebar-thread-container')!
+    expect(container.querySelector('[aria-label="Not archived: npm test is still running"]')).not.toBeNull()
+    expect(container.textContent).toContain('Not archived · npm test running')
+  })
+
+  it('a second Archive of the same thread replaces its toast', async () => {
+    const refusal = { ok: false, code: 'thread_busy', message: 'Not archived: npm run dev is still running', blockers: [{ kind: 'command', label: 'npm run dev' }] }
+    threadsApi.archive.mockResolvedValueOnce(refusal as never).mockResolvedValueOnce(refusal as never)
+    show([thread('busy-again', 'Serve the app')])
+    openProject()
+    for (let press = 0; press < 2; press += 1) {
+      click(host.querySelector('[aria-label="More actions for Serve the app"]')!)
+      click(menuItem('Archive'))
+      await flush()
+    }
+    expect(document.querySelectorAll('.ui-toast')).toHaveLength(1)
   })
 
   it('deletes an archived thread from its "…" menu only after the confirmation, with no Undo toast', async () => {
@@ -321,6 +477,26 @@ describe('failures', () => {
     click(toastButton('retry'))
     await flush()
     expect(threadsApi.pin).toHaveBeenCalledTimes(2)
+    expect(toast()).toBeNull()
+  })
+
+  it('shows why Archive after was refused on a thread of another computer, with Retry', async () => {
+    threadsApi.setExpiry.mockRejectedValueOnce(new Error("Error invoking remote method 'threads:setExpiry': Error: Update Mousse on Studio to do this."))
+    const node = 'nod_0123456789abcdefghjkmnpqrs'
+    const there = { ...project(`${node}:p2`, 'Mousse'), node }
+    const remote = thread(`${node}:t9`, 'Remote work', { node, projectId: there.id })
+    useAppStore.setState({ projects: [there], threads: [remote], threadActivity: {}, activeThreadId: null, threadsSidebarView: 'projects', sidebarMode: 'projects' })
+    act(() => root.render(createElement('div', null, createElement(ThreadsSidebar), createElement(ToastHost))))
+    openProject()
+    click(host.querySelector('[aria-label="More actions for Remote work"]')!)
+    click(menuItem('Archive after'))
+    click(menuItem('After 1 hour'))
+    await flush()
+    expect(toast()?.getAttribute('role')).toBe('alert')
+    expect(toast()?.textContent).toContain('Could not change when the thread is archived · Update Mousse on Studio to do this.')
+    click(toastButton('retry'))
+    await flush()
+    expect(threadsApi.setExpiry).toHaveBeenCalledTimes(2)
     expect(toast()).toBeNull()
   })
 

@@ -5,11 +5,14 @@ import type { LlmProviderOption } from '../../../shared/settings'
 import { botsClient, useBotsStore, type BotConfirmCommand } from '../../stores/botsStore'
 import { noteBotStopAsked } from '../../stores/botLiveReplies'
 import { errorText } from '../../services/personalBotsClient'
-import { baseSlotOf, parseBotCommand, resolveModelWord, type BotCommand } from './botCommands'
+import { baseSlotOf, isSetupCommand, parseBotCommand, resolveModelWord, type BotCommand } from './botCommands'
+import { botSetupBlock } from './botSetup'
 
 /**
  * Runs the owner's `/` commands in a bot's chat (`botCommands.ts` reads them). Nothing here reaches the bot: each
- * command calls the service's own methods, and its result is a line in the chat for the owner alone (`addNote`).
+ * command calls the service's own methods (for a bot of another computer, that computer's), and its result is a line
+ * in the chat for the owner alone (`addNote`). None of them acts on this computer's files or windows but `/memory`,
+ * which opens Memory here.
  */
 
 type ModelInfo = BotsPersonalV2Result<'bots.model.get'>
@@ -29,9 +32,15 @@ export async function submitBotChat(botId: string): Promise<void> {
   await runBotCommand(botId, command)
 }
 
-/** Runs one command; `/forget` and `/reset` only open their confirm, which calls `runConfirmed`. */
+/**
+ * Runs one command; `/forget` and `/reset` only open their confirm, which calls `runConfirmed`. A bot of another
+ * computer runs them there, by its qualified id, as they run here: a command that sets it up needs Full bot access
+ * there while that computer is reached, and says so here without asking otherwise.
+ */
 export async function runBotCommand(botId: string, command: BotCommand): Promise<void> {
   const bot = store().bots.find((entry) => entry.id === botId)
+  const blocked = bot && isSetupCommand(command) ? botSetupBlock(bot) : undefined
+  if (blocked) return fail(botId, `${blocked}.`)
   try {
     switch (command.kind) {
       case 'unknown': return fail(botId, `/${command.name} isn't a command. Type / to see them.`)

@@ -4,12 +4,14 @@ import type { InstanceSnapshot } from '../../../shared/harness/status'
 import type { AddOptionMethod, HarnessDriverKind, InstanceConfigPatch, ProviderAddOption, RegistryAgentView } from '../../../shared/harness/types'
 import { Check } from '../../lib/icons'
 import { ProviderIcon } from '../../lib/providerIcons'
-import { llmProviderOf } from '../../lib/providerSnapshots'
+import { llmProviderOf, operationOutcome } from '../../lib/providerSnapshots'
+import { useProvidersComputer } from '../../lib/providersComputer'
 import { Modal } from '../ui/Modal'
 import { WizardSteps } from '../ui/WizardSteps'
 import { Segmented, SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { BrowseButton, useAsyncAction } from './parts'
 import { commandLabel, DRIVER_INFO, isApiInstance, nextInstanceLabel, parseArgs, parseEnvLines, registrySourceOf } from './providerView'
+import { LocalModelsStep } from './LocalModelsStep'
 import { RegistryAgentList, RegistryConfirmStep } from './RegistryAgents'
 
 type ConnectKind = 'subscription' | 'api_key' | 'cloud'
@@ -48,14 +50,24 @@ export type AddChoice =
       setups?: CodexSetup[]
       /** The user's own CLI is already added: a further entry on it is another account, with a home of its own. */
       ownSetup?: boolean
+      /**
+       * A further entry of an agent already added: another account, named `label` ("Antigravity 2"). Adding it starts
+       * its sign-in at once; an agent with setups adds it as managed.
+       */
+      another?: boolean
       /** The agent on a model API's key (`FOLDED_TARGETS`): Claude Code with an Anthropic API key. */
       target?: FoldedTarget
     }
   | { kind: 'api'; key: string; label: string; iconId: string; group: string; option: ProviderAddOption; methods: AddOptionMethod[] }
   /** An agent picked from the ACP registry, installed by Mousse as an entry of `driver`. */
   | { kind: 'registry'; key: string; label: string; iconId: string; group: string; driver: HarnessDriverKind }
+  /** Model servers running on the computer (Ollama, LM Studio, ...), or one at an address: found when its step opens. */
+  | { kind: 'local'; key: string; label: string; iconId: string; group: string }
 
-const GROUP_ORDER = ['Agents', 'Subscriptions', 'API keys', 'Cloud credentials']
+/** The one Local models choice: always offered, since each server it connects is an entry of its own. */
+const LOCAL_CHOICE: AddChoice = { kind: 'local', key: 'local', label: 'Local models', iconId: 'local', group: 'Local' }
+
+const GROUP_ORDER = ['Agents', 'Subscriptions', 'API keys', 'Cloud credentials', 'Local']
 const API_GROUP: Record<ConnectKind, string> = { subscription: 'Subscriptions', api_key: 'API keys', cloud: 'Cloud credentials' }
 /** Methods in the order they are offered; the first decides the provider's group. */
 const KIND_ORDER: ConnectKind[] = ['subscription', 'api_key', 'cloud']
@@ -75,30 +87,34 @@ export function addChoices(snapshots: readonly InstanceSnapshot[], addOptions: r
     // Every agent is an entry like any other: offered when there is none yet, or as another account.
     // An entry on a model API's key (`claude:api`) is not the agent's own setup.
     const existing = snapshots.find((snapshot) => snapshot.driver === driver && !onFoldedKey(snapshot))
+    // A further entry is named "<Label> 2", "<Label> 3", ... (the first free number), and is another account.
+    const another = Boolean(existing && !info.customCommand)
+    const label = info.addLabel ?? (another ? nextInstanceLabel(info.label, snapshots) : info.label)
     if (info.setups) {
       // The user's own CLI is added once on their home; a further entry is managed, or their CLI as another account with its own home.
       const ownSetup = snapshots.some((snapshot) => snapshot.driver === driver && snapshot.config?.setup !== 'managed')
-      const managed = snapshots.some((snapshot) => snapshot.driver === driver && snapshot.config?.setup === 'managed')
       choices.push({
         kind: 'new',
         key: `new:${driver}`,
-        label: managed ? `${info.label} · another account` : info.label,
+        label,
         iconId: info.iconId,
         group: 'Agents',
         driver,
         existing,
         setups: ['managed', 'existing'],
-        ...(ownSetup ? { ownSetup } : {})
+        ...(ownSetup ? { ownSetup } : {}),
+        ...(another ? { another } : {})
       })
     } else if (!existing || info.multiInstance) {
       choices.push({
         kind: 'new',
         key: `new:${driver}`,
-        label: info.addLabel ?? (existing ? `${info.label} · another account` : info.label),
+        label,
         iconId: info.iconId,
         group: 'Agents',
         driver,
-        existing
+        existing,
+        ...(another ? { another } : {})
       })
     }
     // A registry agent is always a new entry, so this choice stays whatever is already added.
@@ -132,6 +148,7 @@ export function addChoices(snapshots: readonly InstanceSnapshot[], addOptions: r
     const methods = [...option.methods].sort((a, b) => KIND_ORDER.indexOf(CONNECT_KIND[a]) - KIND_ORDER.indexOf(CONNECT_KIND[b]))
     choices.push({ kind: 'api', key: `api:${option.id}`, label: option.label, iconId: option.id, group: API_GROUP[CONNECT_KIND[methods[0]!]], option, methods })
   }
+  choices.push(LOCAL_CHOICE)
   return choices
 }
 
@@ -139,7 +156,24 @@ export function addChoices(snapshots: readonly InstanceSnapshot[], addOptions: r
 function choiceHint(choice: AddChoice): string | undefined {
   if (choice.kind === 'api') return choice.option.description
   if (choice.kind === 'registry') return DRIVER_INFO[choice.driver].registry?.description
+  if (choice.kind === 'local') return 'Ollama, LM Studio and other model servers on this computer or your network'
   return DRIVER_INFO[choice.driver].description
+}
+
+/**
+ * The label of a choice's sign-in path, when it has one: an agent that signs in from Mousse (`signInLabel`), not one
+ * on an API key or a command, and not one Mousse found missing with nothing to install; a model API with a browser
+ * sign-in and no credential saved yet. Undefined: Configure manually is the only path.
+ */
+export function signInPathOf(choice: AddChoice): string | undefined {
+  if (choice.kind === 'api') return choice.methods.includes('oauth') && !choice.option.hasSavedKey ? `Continue with ${choice.option.label}` : undefined
+  if (choice.kind !== 'new' || choice.target) return undefined
+  const info = DRIVER_INFO[choice.driver]
+  if (!info.signInLabel || info.customCommand) return undefined
+  const known = choice.existing
+  const unrunnable = Boolean(known && (known.checkedAt || known.stale) && known.install.state === 'not_installed' && !known.install.canInstall)
+  // A managed Codex is Mousse's own download: it never depends on the person's executable.
+  return unrunnable && !choice.setups ? undefined : info.signInLabel
 }
 
 function matches(query: string, ...fields: Array<string | undefined>): boolean {
@@ -155,6 +189,13 @@ export interface AddProviderHandlers {
    * (nothing when a credential is saved on this device already); resolves with the entry's id.
    */
   connectApi: (option: ProviderAddOption, method: AddOptionMethod, apiKey: string) => Promise<string>
+  /**
+   * Starts the sign-in of an entry just added, in the sign-in dialog. `unlessSignedIn`: checks the entry first and
+   * starts nothing when it is signed in already (the person's own setup, signed in from their terminal).
+   */
+  signIn: (instanceId: string, name: string, options?: { unlessSignedIn?: boolean }) => void
+  /** Adds the entry of a local server already connected (`pi:<providerId>`) and turns it on; resolves with its id. */
+  connectLocal: (providerId: string) => Promise<string>
 }
 
 /**
@@ -178,6 +219,7 @@ export function AddProviderDialog({
   /** The instance that was added or turned on; select it in the list. */
   onFinished: (instanceId: string) => void
 }) {
+  const { api } = useProvidersComputer()
   const [query, setQuery] = useState('')
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   /**
@@ -231,15 +273,62 @@ export function AddProviderDialog({
       const base = choice.target.displayName
       setLabel(snapshots.some((snapshot) => snapshot.displayName.trim().toLowerCase() === base.toLowerCase()) ? nextInstanceLabel(base, snapshots) : base)
     } else if (choice.kind === 'new') {
-      const base = DRIVER_INFO[choice.driver].label
-      setLabel(choice.existing && !DRIVER_INFO[choice.driver].customCommand ? nextInstanceLabel(base, snapshots) : base)
+      setLabel(choice.another ? choice.label : DRIVER_INFO[choice.driver].label)
     }
   }
+
+  /**
+   * The sign-in path: adds the agent with its defaults under its name and starts its sign-in, with no step in between.
+   * An agent with setups adds it as managed (its own download, started now). A further entry (`another`) is another
+   * account with a home of its own, on the executable the first entry was set to. When the agent is not installed, the
+   * install starts instead and the sign-in waits for it. The first entry on the person's own setup signs in only when
+   * it is not signed in already (their terminal may be).
+   */
+  const addAndSignIn = (choice: Extract<AddChoice, { kind: 'new' }>) =>
+    void run(choice.key, async () => {
+      const { instances } = api
+      const name = choice.another ? choice.label : DRIVER_INFO[choice.driver].label
+      const known = choice.existing
+      if (choice.setups) {
+        const instanceId = await handlers.add(choice.driver, { displayName: name, setup: 'managed' })
+        // Mousse signs a managed entry in itself: the sign-in does not wait for the download.
+        await instances.install(instanceId)
+        finish(instanceId)
+        handlers.signIn(instanceId, name)
+        return
+      }
+      const binaryPath = choice.another && known?.binary?.source === 'override' ? known.config?.binaryPath : undefined
+      const multi = DRIVER_INFO[choice.driver].multiInstance
+      const instanceId = await handlers.add(choice.driver, {
+        displayName: name,
+        ...(choice.another ? { home: 'private' as const } : multi ? { home: 'default' as const } : {}),
+        ...(binaryPath ? { binaryPath } : {})
+      })
+      const options = choice.another ? undefined : { unlessSignedIn: true }
+      const missing = choice.another && known?.install.state === 'not_installed'
+      const install = missing && known?.install.canInstall ? await instances.install(instanceId) : undefined
+      finish(instanceId)
+      if (!missing) handlers.signIn(instanceId, name, options)
+      // Not on this computer yet: the sign-in opens once that install completes, never after a failed or cancelled one.
+      else if (install) void operationOutcome(install).then((outcome) => { if (outcome.phase === 'completed') handlers.signIn(instanceId, name, options) })
+    })
+
+  /** A model API's sign-in path: its browser sign-in at once. When it fails, the Connect step shows why and retries. */
+  const connectAndSignIn = (choice: Extract<AddChoice, { kind: 'api' }>) =>
+    void run(choice.key, async () => {
+      setMethod('oauth')
+      try {
+        finish(await handlers.connectApi(choice.option, 'oauth', ''))
+      } catch (failure) {
+        setStep(last)
+        throw failure
+      }
+    })
 
   const signInStep = apiMethod !== undefined && CONNECT_KIND[apiMethod] === 'subscription'
   /** A middle step only when there is a real choice to make: the sign-in method of a model API. */
   const methodStep = selected?.kind === 'api' && selected.methods.length > 1
-  const lastStep = signInStep ? 'Sign in' : selected?.kind === 'api' ? 'Connect' : selected?.kind === 'registry' ? 'Agent' : 'Add'
+  const lastStep = signInStep ? 'Sign in' : selected?.kind === 'api' || selected?.kind === 'local' ? 'Connect' : selected?.kind === 'registry' ? 'Agent' : 'Add'
   const steps = methodStep ? ['Provider', 'Sign-in method', lastStep] : ['Provider', lastStep]
   const last = steps.length - 1
   const summaries = [selected?.label ?? null, ...(methodStep && apiMethod ? [METHOD_LABEL[CONNECT_KIND[apiMethod]]] : []), null]
@@ -281,11 +370,18 @@ export function AddProviderDialog({
           ? added.instanceId
           : await handlers.add(choice.driver, { displayName: agent.name, source })
       registryAdded.current = { agentId: agent.id, version: agent.version, instanceId }
-      await window.mousse.providers.instances.install(instanceId)
+      await api.instances.install(instanceId)
       finish(instanceId)
     })
 
   if (!open) return null
+
+  /** On the first step, a provider that signs in from Mousse offers that as its primary path, beside Configure manually. */
+  const signInPath = step === 0 && selected ? signInPathOf(selected) : null
+  const startSignIn = (choice: AddChoice) => {
+    if (choice.kind === 'new') addAndSignIn(choice)
+    else if (choice.kind === 'api') connectAndSignIn(choice)
+  }
 
   const footer = (
     <>
@@ -293,8 +389,13 @@ export function AddProviderDialog({
         {step === 0 ? 'Cancel' : 'Back'}
       </button>
       {step < last && (
-        <button type="button" className="btn btn-primary" disabled={!selected} onClick={() => goTo(step + 1)}>
-          Next
+        <button type="button" className={signInPath ? 'btn' : 'btn btn-primary'} disabled={!selected || busy !== null} onClick={() => goTo(step + 1)}>
+          {signInPath ? 'Configure manually' : 'Next'}
+        </button>
+      )}
+      {signInPath && selected && (
+        <button type="button" className="btn btn-primary" disabled={busy !== null} onClick={() => startSignIn(selected)}>
+          {busy === selected.key ? 'Signing in…' : signInPath}
         </button>
       )}
     </>
@@ -338,7 +439,8 @@ export function AddProviderDialog({
                         onClick={() => choose(choice)}
                         onDoubleClick={() => {
                           choose(choice)
-                          setStep(1)
+                          if (signInPathOf(choice)) startSignIn(choice)
+                          else setStep(1)
                         }}
                       >
                         <ProviderIcon providerId={choice.iconId} size={16} />
@@ -438,13 +540,6 @@ export function AddProviderDialog({
                   }
                 />
               )}
-              {selected.existing && (setup === 'managed' || selected.ownSetup) && (
-                <SettingsRow
-                  title="Name"
-                  description="A separate account, with its own sign-in. Shown in the provider list and the model picker."
-                  control={<input className="settings-input" value={label} aria-label="Name" onChange={(event) => setLabel(event.target.value)} />}
-                />
-              )}
               {setup === 'managed' ? (
                 <ManagedSetupStep
                   busy={busy === selected.key}
@@ -452,10 +547,10 @@ export function AddProviderDialog({
                   error={error}
                   description={selected.setups.length > 1 ? undefined : SETUP_INFO.managed.description}
                   onAdd={() =>
-                    void run(selected.key, async () => {
-                      const instanceId = await handlers.add(selected.driver, { displayName: label.trim() || DRIVER_INFO[selected.driver].label, setup: 'managed' })
+                    selected.another ? addAndSignIn(selected) : void run(selected.key, async () => {
+                      const instanceId = await handlers.add(selected.driver, { displayName: DRIVER_INFO[selected.driver].label, setup: 'managed' })
                       // The download starts at once; it shows in the downloads indicator and the editor.
-                      await window.mousse.providers.instances.install(instanceId)
+                      await api.instances.install(instanceId)
                       finish(instanceId)
                     })
                   }
@@ -471,14 +566,15 @@ export function AddProviderDialog({
                     void run(selected.key, async () => {
                       // Another account on the user's CLI gets a home of its own, and is signed in from Mousse.
                       const another = selected.ownSetup === true
-                      finish(
-                        await handlers.add(selected.driver, {
-                          displayName: (another ? label.trim() : '') || DRIVER_INFO[selected.driver].label,
-                          setup: 'existing',
-                          home: another ? 'private' : 'default',
-                          ...(binaryPath ? { binaryPath } : {})
-                        })
-                      )
+                      const name = another ? label : DRIVER_INFO[selected.driver].label
+                      const instanceId = await handlers.add(selected.driver, {
+                        displayName: name,
+                        setup: 'existing',
+                        home: another ? 'private' : 'default',
+                        ...(binaryPath ? { binaryPath } : {})
+                      })
+                      finish(instanceId)
+                      if (another) handlers.signIn(instanceId, name)
                     })
                   }
                 />
@@ -494,13 +590,6 @@ export function AddProviderDialog({
                 <SettingsRow
                   title="API key"
                   description={`${DRIVER_INFO[selected.driver].label} runs on your API key, in a home of its own. Your own ${DRIVER_INFO[selected.driver].label} setup stays as it is. Paste the key after adding.`}
-                />
-              )}
-              {selected.kind === 'new' && selected.existing && !selected.target && (
-                <SettingsRow
-                  title="Name"
-                  description="A separate account, with its own sign-in. Shown in the provider list and the model picker."
-                  control={<input className="settings-input" value={label} aria-label="Name" onChange={(event) => setLabel(event.target.value)} />}
                 />
               )}
               <AgentConnectStep
@@ -525,11 +614,23 @@ export function AddProviderDialog({
                     }
                     // A second instance of an agent is another account, so it gets its own home.
                     if (DRIVER_INFO[selected.driver].multiInstance) config.home = selected.existing ? 'private' : 'default'
-                    finish(await handlers.add(selected.driver, config))
+                    const instanceId = await handlers.add(selected.driver, config)
+                    finish(instanceId)
+                    if (selected.another) handlers.signIn(instanceId, config.displayName ?? selected.label)
                   })
                 }
               />
             </SettingsGroup>
+          </div>
+        )}
+
+        {step === last && selected?.kind === 'local' && (
+          <div className="prov-wizard-panel">
+            <LocalModelsStep
+              snapshots={snapshots}
+              disabled={busy !== null}
+              onConnected={async (providerId) => finish(await handlers.connectLocal(providerId))}
+            />
           </div>
         )}
 
@@ -571,7 +672,7 @@ export function AgentConnectStep({
   onAdd
 }: {
   choice: Extract<AddChoice, { kind: 'new' }>
-  /** The CLI's name when the entry's label names something else ("ChatGPT subscription" runs Codex). */
+  /** The CLI's name when the entry's label names something else ("Claude Code (API key)" runs Claude Code). */
   cliLabel?: string
   busy: boolean
   disabled: boolean

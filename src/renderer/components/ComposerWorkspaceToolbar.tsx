@@ -1,7 +1,7 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { ExpiryIcon, ExpiryMenu } from './ExpiryMenu'
 import { expiryDurationLabel, expiryShortLabel } from '../../shared/threadExpiry'
-import { Check, ChevronDown, Folder, FolderPlus, GitBranch, Incognito, Laptop, Search, Server } from '../lib/icons'
+import { Check, ChevronDown, Folder, FolderPlus, GitBranch, Incognito, Laptop, Plus, Search, Server } from '../lib/icons'
 import type { NodeId } from '../../shared/net'
 import type { GitScope, Project } from '../../shared/types'
 import { useMenuKeyboard } from '../hooks/useMenuKeyboard'
@@ -11,8 +11,13 @@ import { workspaceWithProject, type ComposerWorkspace } from '../lib/newThread'
 import { folderKey } from '../lib/activeProject'
 import { useGitStatus, type GitStatusView } from '../stores/gitStatusStore'
 import { LOCAL_RUN_ON_ID, buildRunOnOptions, canPickComputer, runOnLabel } from './sideCard/deviceMenu'
+import { runOnWithProject } from '../lib/addToMachine'
 import { RemoteProjectDialog } from './RemoteProjectDialog'
+import { sourceControlClient } from '../lib/sourceControl'
+import { remoteReason } from '../lib/remoteComputers'
 import { ProjectIcon } from './ProjectIcon'
+import { shortPath } from './newThreadPickerLogic'
+import { shortenPathMiddle } from '../lib/projectTooltip'
 import { branchSearchAria, localBranchNames } from './sideCard/gitSectionLogic'
 import '../styles/composer-workspace.css'
 
@@ -30,6 +35,12 @@ export interface ComposerDeviceProps {
   onSelect: (node: NodeId | undefined) => void
   /** Asks the picked computer to open a folder as a project; resolves with its refusal, if any. */
   onOpenRemoteProject: (path: string) => Promise<string | undefined>
+  /**
+   * With a project picked: the computers that have it. The menu then offers only those (and this computer), and ends
+   * with Add to machine (`onAddToMachine`) for the others.
+   */
+  projectComputers?: ReadonlySet<string>
+  onAddToMachine?: () => void
 }
 
 /** A trigger and its floating menu: focus moves into the menu on open and back on close; a click outside closes it. */
@@ -79,6 +90,24 @@ function useAnchoredMenu(disabled: boolean, itemCount: number, onOpen?: () => vo
   return { open, show, close, menuRef, menuId, menuStyle, menuKeyDown, itemRefs, triggerKeyDown, triggerProps }
 }
 
+/** About the room beside a name in the project menu, at its 12px text. */
+const SAME_NAME_PATH_MAX = 36
+
+/**
+ * The folder shown dim beside a project's name in the project menu, for each project whose name another listed project
+ * also has (letter case aside): the home folder as `~`, middle folders elided to fit. A unique name gets none.
+ */
+export function sameNamePaths(projects: readonly Pick<Project, 'id' | 'name' | 'path'>[]): Map<string, string> {
+  const nameKey = (name: string) => name.trim().toLocaleLowerCase()
+  const counts = new Map<string, number>()
+  for (const project of projects) counts.set(nameKey(project.name), (counts.get(nameKey(project.name)) ?? 0) + 1)
+  const paths = new Map<string, string>()
+  for (const project of projects) {
+    if ((counts.get(nameKey(project.name)) ?? 0) > 1) paths.set(project.id, shortenPathMiddle(shortPath(project.path), SAME_NAME_PATH_MAX))
+  }
+  return paths
+}
+
 /** Above a new thread's composer: the project it starts in. */
 export function ComposerProjectPicker({ projects, workspace, disabled, device, onChange, onOpenProject, onError }: {
   projects: Project[]
@@ -99,6 +128,8 @@ export function ComposerProjectPicker({ projects, workspace, disabled, device, o
   ]
   const selectedIndex = Math.max(0, choices.findIndex((entry) => entry.id === (workspace.projectId ?? '')))
   const menu = useAnchoredMenu(disabled || opening, choices.length + 1)
+  // Two projects of one name are told apart by their folders.
+  const folders = useMemo(() => sameNamePaths(projects), [projects])
 
   return (
     <div className="new-thread-row new-thread-row-above">
@@ -122,7 +153,7 @@ export function ComposerProjectPicker({ projects, workspace, disabled, device, o
           <div
             ref={menu.menuRef}
             id={menu.menuId}
-            className="composer-workspace-menu scrollbar-ultra-thin"
+            className={`composer-workspace-menu scrollbar-ultra-thin${folders.size > 0 ? ' composer-workspace-project-menu-wide' : ''}`}
             role="menu"
             aria-label="Select project"
             style={menu.menuStyle}
@@ -145,7 +176,8 @@ export function ComposerProjectPicker({ projects, workspace, disabled, device, o
                 }}
               >
                 <ProjectIcon project={'path' in entry ? entry : undefined} fallback={<Folder size={16} aria-hidden="true" />} />
-                <span>{entry.name}</span>
+                <span className="composer-workspace-project-name">{entry.name}</span>
+                {folders.has(entry.id) && <span className="composer-workspace-project-folder">{folders.get(entry.id)}</span>}
                 {entry.id === (workspace.projectId ?? '') && <Check size={14} className="composer-workspace-menu-check" aria-hidden="true" />}
               </button>
             ))}
@@ -178,6 +210,10 @@ export function ComposerProjectPicker({ projects, workspace, disabled, device, o
         <RemoteProjectDialog
           deviceName={runOnLabel(device.localName, device.devices, workspace.node)}
           recents={projects.map((entry) => entry.path)}
+          browse={(path) => sourceControlClient.browse(workspace.node!, path).catch((error: unknown) => {
+            // In that computer's own words when it gave a reason (an older Mousse there cannot browse).
+            throw new Error(remoteReason(error, runOnLabel(device.localName, device.devices, workspace.node)))
+          })}
           onSubmit={device.onOpenRemoteProject}
           onClose={() => setRemoteDialog(false)}
         />
@@ -213,7 +249,7 @@ export function ComposerThreadSettings({ workspace, disabled, device, onChange, 
     <div className="new-thread-row new-thread-row-below" role="group" aria-label="New thread settings">
       <div className="new-thread-row-group new-thread-row-start">
         {/* The computer is always named; it is a menu only when there is another one to pick. */}
-        {device && !workspace.localOnly && canPickComputer(device.devices, workspace.node)
+        {device && !workspace.localOnly && (canPickComputer(device.devices, workspace.node) || device.onAddToMachine)
           ? <ComposerDeviceButton device={device} node={workspace.node} disabled={disabled} />
           : (
             <div className="new-thread-chip new-thread-chip-static" role="note" aria-label="Runs on this computer" title={workspace.localOnly ? 'Private threads run on this computer only' : undefined}>
@@ -238,7 +274,7 @@ export function ComposerThreadSettings({ workspace, disabled, device, onChange, 
             <Incognito size={15} aria-hidden="true" />
           </button>
         )}
-        {onExpiryChange && !workspace.node && (
+        {onExpiryChange && (
           <ExpiryMenu
             triggerClassName={`new-thread-chip new-thread-icon new-thread-expiry${workspace.expiryMs !== undefined ? ' active' : ''}`}
             triggerTitle={workspace.expiryMs !== undefined ? `Archives itself ${expiryDurationLabel(workspace.expiryMs)} after it starts` : 'Archive this thread after a while'}
@@ -463,10 +499,13 @@ function ComposerWorkspaceMenu({ workspace, git, disabled, onChange }: {
 
 /** The computer item: names where the chat runs, and opens the Run on menu. */
 function ComposerDeviceButton({ device, node, disabled }: { device: ComposerDeviceProps; node: NodeId | undefined; disabled: boolean }) {
-  const run = buildRunOnOptions({ localName: device.localName, devices: device.devices, node, notSharing: device.notSharing })
+  const all = buildRunOnOptions({ localName: device.localName, devices: device.devices, node, notSharing: device.notSharing })
+  // With a project: only the computers that have it; the others are one Add to machine away.
+  const run = device.projectComputers ? runOnWithProject(all, device.projectComputers) : all
+  const adds = device.onAddToMachine ? 1 : 0
   const label = runOnLabel(device.localName, device.devices, node)
   const selectedIndex = Math.max(0, run.findIndex((option) => option.active))
-  const menu = useAnchoredMenu(disabled, run.length, device.onRefresh)
+  const menu = useAnchoredMenu(disabled, run.length + adds, device.onRefresh)
 
   const Icon = node ? Server : Laptop
   return (
@@ -523,6 +562,26 @@ function ComposerDeviceButton({ device, node, disabled }: { device: ComposerDevi
                 </button>
               )
             })}
+            {device.onAddToMachine && (
+              <>
+                <div className="composer-workspace-menu-separator" role="separator" />
+                <button
+                  ref={(element) => { menu.itemRefs.current[run.length] = element }}
+                  type="button"
+                  role="menuitem"
+                  tabIndex={-1}
+                  className="composer-workspace-menu-item"
+                  title="Clone this project on another computer, or use its checkout there"
+                  onClick={() => {
+                    menu.close()
+                    device.onAddToMachine?.()
+                  }}
+                >
+                  <Plus size={16} aria-hidden="true" />
+                  <span>Add to machine</span>
+                </button>
+              </>
+            )}
           </div>
         </FloatingPortal>
       )}

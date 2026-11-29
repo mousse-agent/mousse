@@ -94,11 +94,13 @@ export function monitorNoticeLine(item: Pick<SubagentNoticeItem, 'title' | 'moni
   return { name, detail: lines ? `${lines} · ${words}` : words, tone }
 }
 
-const NOTE_FROM_WORDS = { parent: 'Parent', ancestor: 'Agent above', subagent: 'Subagent', sibling: 'Sibling subagent', bot: 'Bot' } as const
+// `relay`: Mousse's own quiet note, such as what became of a held message.
+const NOTE_FROM_WORDS = { parent: 'Parent', ancestor: 'Agent above', subagent: 'Subagent', sibling: 'Sibling subagent', bot: 'Bot', relay: 'Mousse' } as const
 
 /** A note's row: who sent it ("Subagent “Reviewer”"). */
 export function noteNoticeName(item: Pick<SubagentNoticeItem, 'title' | 'note'>): string {
-  const who = item.note ? NOTE_FROM_WORDS[item.note.from] : 'Agent'
+  // A note saved by an older build may name a sender no longer listed (a relayed correction).
+  const who = (item.note && NOTE_FROM_WORDS[item.note.from]) || 'Agent'
   const title = item.title?.replace(/\s+/g, ' ').trim()
   return title ? `${who} “${title}”` : who
 }

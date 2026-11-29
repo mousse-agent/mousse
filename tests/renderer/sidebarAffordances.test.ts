@@ -30,6 +30,8 @@ vi.mock('../../src/renderer/components/chats/ChatsSidebar', () => ({ ChatsSideba
 const { ThreadsSidebar } = await import('../../src/renderer/components/ThreadsSidebar')
 const { ToastHost, dismissToast } = await import('../../src/renderer/components/ui/Toast')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
+const { useSidebarOpenStore } = await import('../../src/renderer/lib/sidebarOpen')
+const { useSidebarShowMoreStore } = await import('../../src/renderer/lib/sidebarShowMore')
 const { hasMoreBelow, revealDelta } = await import('../../src/renderer/lib/sidebarScroll')
 const { startRenderCounts, stopRenderCounts } = await import('../../src/renderer/chat/components/agent-elements/render-counts')
 const { ARCHIVED_FIRST_ROWS } = await import('../../src/renderer/components/sidebar/ArchivedList')
@@ -75,12 +77,15 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  useSidebarOpenStore.setState({ groups: new Set(), archived: false })
   act(() => root.unmount())
   host.remove()
   act(() => dismissToast())
   document.body.innerHTML = ''
   useAppStore.setState(appOriginal)
   Object.assign(appInitial, appOriginal)
+  // Show more outlives a sidebar mount; one test's expanded project must not open the next test's.
+  useSidebarShowMoreStore.setState({ groups: new Set() })
   vi.clearAllMocks()
 })
 
@@ -416,6 +421,30 @@ describe('row marks', () => {
     width.mockRestore()
     visible.mockRestore()
   })
+
+  it("marks a closed project with its threads' state, and drops the mark once it is open", () => {
+    show([thread('a', 'Fix tests'), thread('b', 'Ship docs')])
+    act(() => useAppStore.setState({ threadActivity: { a: 'awaiting_input', b: 'awaiting_input' } }))
+    const mark = () => projectRow().querySelector('[role="img"][aria-label="2 threads need you"]')
+    expect(mark()?.textContent).toBe('2')
+    click(projectRow())
+    expect(projectRow().getAttribute('aria-expanded')).toBe('true')
+    expect(mark()).toBeNull()
+    // The open project's threads carry their own marks.
+    expect(row('a')).not.toBeNull()
+    click(projectRow())
+    act(() => useAppStore.setState({ threadActivity: { a: 'processing' } }))
+    expect(projectRow().querySelector('[role="img"][aria-label="Working"]')).not.toBeNull()
+  })
+
+  it("opens and closes a project from its computer badges, which sit after the project's toggle", () => {
+    show([thread('a', 'Fix tests')], { projects: [{ ...project('p1', 'Mousse'), node: 'studio' }] })
+    const badges = host.querySelector('.threads-sidebar-project-computers')!
+    expect(badges.querySelector('.computer-badge')).not.toBeNull()
+    expect(projectRow().contains(badges)).toBe(false)
+    click(badges)
+    expect(projectRow().getAttribute('aria-expanded')).toBe('true')
+  })
 })
 
 describe('unsent drafts', () => {
@@ -448,7 +477,7 @@ describe('unsent drafts', () => {
     expect(rowOf('n')).toBeNull()
   })
 
-  it('gives a new chat nothing to rename, pin, archive, drag or open a menu on', () => {
+  it('gives a new chat nothing to rename, pin, archive or drag; its menu only discards the draft', () => {
     show([thread('a', 'Fix tests'), chat], { active: 'a' })
     draft({ n: 'a question' })
     const item = rowOf('n')!
@@ -458,14 +487,35 @@ describe('unsent drafts', () => {
     act(() => { item.querySelector('.threads-sidebar-thread-name')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
     expect(host.querySelector('input:not(.thread-filter-field)')).toBeNull()
     act(() => { item.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })) })
+    const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    expect(items.map((entry) => entry.textContent)).toEqual(['Discard draft'])
+    click(items[0])
+    expect(rowOf('n')).toBeNull()
     expect(document.querySelector('[role="menuitem"]')).toBeNull()
+    expect(useAppStore.getState().composerDrafts.n).toBeUndefined()
   })
 
-  it('keeps new chats out of the Threads tab', () => {
-    show([thread('a', 'Fix tests'), chat], { view: 'threads' })
+  it('opens the draft menu from the keyboard too', () => {
+    show([thread('a', 'Fix tests'), chat], { active: 'a' })
     draft({ n: 'a question' })
+    key(rowOf('n')!, { key: 'ContextMenu' })
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((entry) => entry.textContent)).toEqual(['Discard draft'])
+  })
+
+  it('lists a new chat in the Threads tab too, below pinned threads and titled by the draft; Discard draft removes it', () => {
+    show([thread('a', 'Fix tests', { pinnedAt: at }), thread('b', 'Release notes'), chat], { view: 'threads' })
     expect(host.querySelector('[data-thread-id="n"]')).toBeNull()
-    expect(host.querySelector('[data-thread-id="a"]')).not.toBeNull()
+    draft({ n: 'Why does the\nrefund   fail?' })
+    const cards = [...host.querySelectorAll<HTMLElement>('button[data-thread-id]')]
+    expect(cards.map((item) => item.dataset.threadId)).toEqual(['a', 'n', 'b'])
+    const card = host.querySelector<HTMLElement>('button[data-thread-id="n"]')!
+    expect(card.textContent).toContain('Why does the refund fail?')
+    expect(card.querySelector('[role="img"][aria-label="Unsent draft"]')).not.toBeNull()
+    click(card)
+    expect(actions.selectThread).toHaveBeenCalledWith('n')
+    act(() => { card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })) })
+    click(document.querySelector<HTMLElement>('[role="menuitem"]')!)
+    expect(host.querySelector('[data-thread-id="n"]')).toBeNull()
   })
 })
 
