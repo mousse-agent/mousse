@@ -220,8 +220,9 @@ export class RemoteAgentCalls {
         const archived = params.archived !== false
         const result = await services.orchestrator.archiveForRemoteAgent(threadId, archived, {
           actor: this.actor(call, mode, 1),
-          // The app's own Archive, as a person's call from the device runs it, so every window hears of it.
-          archive: () => call.asPerson(method, { threadId, archived })
+          // The app's own Archive, as a person's call from the device runs it, so every window hears of it. Its own check
+          // above decides: it may follow the app's Archive of that subagent's stand-in there, which stops its work.
+          archive: () => call.asPerson(method, { threadId, archived, force: true })
         })
         if (result.status === 'rejected') throw new DomainRpcError('thread_running', `Thread ${threadId} is still working, so it was not archived.`, { threadId })
         return { ok: true, threadId, archived, changed: result.changed }

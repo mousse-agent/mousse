@@ -123,6 +123,7 @@ import { ServiceLostNotice } from './ServiceLostNotice'
 import { PausedRunNotice } from '../chat/components/PausedRunNotice'
 import { ChainHoldNotice } from '../chat/components/ChainHoldNotice'
 import { SetupFailureNotice } from '../chat/components/SetupFailureNotice'
+import { ArchiveKeptNotice } from '../chat/components/ArchiveKeptNotice'
 import { CommandInfoNotice, GoalNotice } from '../chat/components/GoalNotice'
 import { composerThreadActions } from '../lib/composerThreadActions'
 import { addPendingThreadRow, afterNextPaint, claimPendingThreadRow, dropPendingThreadRows, holdNewChat, isPendingRowId, pendingThreadRow, typedAfterSend, type PendingThreadRow } from '../lib/pendingThreadRows'
@@ -2324,6 +2325,7 @@ export function OrchestratorChat() {
         <PausedRunNotice threadId={activeThreadId} />
         <ChainHoldNotice threadId={newChat ? null : activeThreadId} />
         <SetupFailureNotice threadId={activeThreadId} />
+        <ArchiveKeptNotice threadId={activeThreadId} />
         {/* A goal is the computer's that runs the thread (`threads.goal` is not routed): none for another computer's thread. */}
         <GoalNotice threadId={newChat || remoteNode ? null : activeThreadId} />
         {commandInfo && <CommandInfoNotice message={commandInfo} onDismiss={() => setCommandInfo(null)} />}

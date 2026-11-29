@@ -141,6 +141,8 @@ export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> 
   'threads.create': ['hidden', 'subagent'],
   // An owner from before it answers with every message hit, which still names the threads that match.
   'threads.search': ['perThread'],
+  // An owner from before Stop and archive archives whatever the thread still runs, as `force` asks.
+  'threads.archive': ['force'],
   'git.status': GIT_READ,
   'git.diff': GIT_READ,
   'git.log': GIT_READ,
@@ -598,10 +600,14 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'threads.pin': write('thread', ['threadId', 'pinned']),
   // Version 2: `agent`, an agent's archive (`ROUTED_AGENT_ARCHIVE_SINCE`): a remote subagent's thread when its stand-in is
   // archived, and `thread_archive` of a thread there. An owner from before it is never sent one (the caller checks).
-  'threads.archive': write('thread', ['threadId', 'archived', ROUTED_AGENT_KEY], { version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  // Version 3: `force`, Stop and archive: the person's Archive is refused while it would stop something (`thread_busy`),
+  // unless it says so. An owner from before it archives anyway, so it is sent the call without it (`ROUTED_DROPPABLE_KEYS`).
+  'threads.archive': write('thread', ['threadId', 'archived', ROUTED_AGENT_KEY, 'force'], { version: 3, since: { [ROUTED_AGENT_KEY]: 2, force: 3 } }),
   // Legacy: `threads.archive` under its old name. An owner keeps it for a caller that runs an older Mousse; a caller
   // sends it only to an owner that does not advertise `threads.archive` (`ROUTED_RENAMED_METHODS`).
   'threads.settle': write('thread', ['threadId', 'settled']),
+  // The person dismissed the notice of an archive the thread's agent asked for that was kept (`Thread.archiveKept`).
+  'threads.dismissArchiveKept': write('thread', ['threadId']),
   'threads.delete': write('thread', ['threadId', 'operationId', 'expectedGeneration']),
   'threads.regenerateTitle': write('thread', ['threadId']),
   'threads.setWorktreeEnabled': write('thread', ['threadId', 'enabled']),
@@ -1030,10 +1036,10 @@ export const routedMethodOf = (name: string): string | undefined =>
 export const ROUTED_RENAMED_METHODS: Readonly<
   Record<string, { legacy: string; params: (params: Record<string, unknown>) => Record<string, unknown> }>
 > = Object.freeze({
-  // Archived threads were called settled.
+  // Archived threads were called settled. Such an owner archives whatever the thread still runs, so `force` goes.
   'threads.archive': {
     legacy: 'threads.settle',
-    params: ({ archived, ...rest }: Record<string, unknown>) => ({ ...rest, settled: archived })
+    params: ({ archived, force: _force, ...rest }: Record<string, unknown>) => ({ ...rest, settled: archived })
   }
 })
 

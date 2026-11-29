@@ -309,6 +309,7 @@ export const PROTOCOL_METHODS = [
   'threads.setHidden',
   'threads.archive',
   'threads.settle',
+  'threads.dismissArchiveKept',
   'threads.focus',
   'bots.focus',
   'bots.remote.list',

@@ -146,7 +146,9 @@ const ERROR_DETAIL_KEYS = new Set(['supportId', 'operation', 'operationId', 'req
   // How many retries a provider's failed request had (`ProviderRetries`): `{ attempt, max }`.
   'retries', 'max',
   // A harness `rate_limited` error's reset (ISO), and whether it holds the whole entry or one model (`HarnessError.scope`).
-  'resetAt', 'scope'])
+  'resetAt', 'scope',
+  // What the person's Archive would stop (`thread_busy`): each one's kind and words, a wake-up's time, a queue's count.
+  'blockers', 'at'])
 
 /** Explicit safe detail vocabulary. New domain fields need an audited addition. */
 export function safeErrorDetails(value: unknown): unknown {

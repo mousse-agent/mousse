@@ -184,6 +184,40 @@ it('retries a held status on the owner and rejects an in-flight read from before
   expect(JSON.stringify(transmitted[0])).not.toMatch(/workspaceGeneration|attempt/)
 }, 60_000)
 
+describe("the person's Archive of a thread on another computer", () => {
+  it('is refused with what it would stop there, and Stop and archive (force) archives it there', async () => {
+    const thread = t.thread()
+    const id = t.qualified(thread.id)
+    t.owner.orchestrator.setProviderBackgroundWork(thread.id, true)
+    const refusal = await t.refused(t.dispatch('threads.archive', { threadId: id, archived: true }))
+    expect(refusal).toMatchObject({ code: 'thread_busy', details: { threadId: id, blockers: [{ kind: 'provider', label: 'Background work' }] } })
+    expect(refusal.message).toBe('Not archived: background work is still running')
+    expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeUndefined()
+    await t.dispatch('threads.archive', { threadId: id, archived: true, force: true })
+    expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeDefined()
+  }, 60_000)
+
+  it('reaches an owner from before Stop and archive without force, which such an owner never refuses', async () => {
+    const thread = t.thread()
+    const transmitted: unknown[] = []
+    const older = clientWith((real) => ({
+      rpc: async (method: string, params: unknown, options: unknown) => {
+        if (method === 'routed.threads.archive') transmitted.push(params)
+        const answer = await real.rpc(method, params, options)
+        if (method !== 'net.info') return answer
+        const info = answer as { routed: Record<string, number> }
+        return { ...info, routed: { ...info.routed, 'threads.archive': 2 } }
+      }
+    }))
+    await withClient(older, async () => {
+      await t.dispatch('threads.archive', { threadId: t.qualified(thread.id), archived: true, force: true })
+    })
+    expect(transmitted).toHaveLength(1)
+    expect(JSON.stringify(transmitted[0])).not.toMatch(/force/)
+    expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeDefined()
+  }, 60_000)
+})
+
 describe('refusals', () => {
   it('reach the window as the ownerâ€™s own error, with its code and details', async () => {
     const thread = t.thread()

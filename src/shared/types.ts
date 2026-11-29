@@ -1841,6 +1841,12 @@ export interface Thread {
    * say why; Retry sends that message again on this thread, once. Cleared when a turn sets the worktree up, or on Retry.
    */
   setupFailure?: ThreadSetupFailure
+  /**
+   * Its agent asked to archive it when its turn ended, and it stayed open: archiving would have stopped what it still
+   * runs (`OrchestratorService.archiveBlockers`). The composer and the sidebar row say what; Stop and archive archives it
+   * anyway. Cleared when the thread is archived, when a new turn starts in it, or when the person dismisses the notice.
+   */
+  archiveKept?: import('./archiveBlockers').ThreadArchiveKept
   /** The pull request this thread created, started from, or watches; set by the daemon, never inferred from a branch name. */
   pullRequest?: ThreadPullRequestLink
   /**

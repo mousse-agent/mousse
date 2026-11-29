@@ -14,7 +14,8 @@ import { TERMINAL_RUN_STATUSES, type AgentActor, type AgentNotePayload, type Del
 import { familyRelation, threadFamily } from './family'
 import { heldResult, JOINED_NOTE, noteDelivery, noteFrom, noteInboxId, postNote, runtimeOwnedResult, type SendDelivery } from './threadNotes'
 import { isAgentMessageHeld } from '../../AgentChains'
-import type { AgentCreatedThread, AgentQueueCommand, AgentQueueResult, AgentRunCommandResult, AgentThreadRequest, AppToolHost, ApprovalRequestInfo } from './host'
+import type { AgentArchiveResult, AgentCreatedThread, AgentQueueCommand, AgentQueueResult, AgentRunCommandResult, AgentThreadRequest, AppToolHost, ApprovalRequestInfo } from './host'
+import { archiveBlockersForAgent } from '../../../../shared/archiveBlockers'
 import { BOT_HELD_NOTE, type BotAppToolDeps } from './bots'
 import { threadLink } from '../../../../shared/threadLink'
 import { PARENT_MESSAGE_MAX_CHARS } from '../../../../shared/bots/personal/jobs'
@@ -108,6 +109,17 @@ const AGENT_HIDDEN_NOTE = 'It is out of the person\'s sidebar: the side panel of
  * work keeps the chores that need no project.
  */
 export const BOT_WORK_IN_THREADS = 'A job in one of your owner\'s projects (fix, build, change or review code there) goes to a thread in that project: on a Git project its edits happen in a worktree of its own. It starts out of your owner\'s sidebar (your chat lists it); start it with hidden: false when your owner will want to follow, answer or continue it there. Your own work (work_start) keeps the chores that need no project.'
+
+/**
+ * `thread_archive` of another thread refused (`AgentArchiveResult`): what the archive would stop there, line by line,
+ * and how to go on; `who` is the person the agent works for ("the user", a bot's "your owner").
+ */
+function archiveRefusal(threadId: string, result: Extract<AgentArchiveResult, { status: 'rejected' }>, who: string): McpToolError {
+  const details = { conflict: result.reason, threadId }
+  if (!result.blockers?.length)
+    return new McpToolError('mousse_conflict', `Thread ${threadId} is still working, so it was not archived. If ${who} wants it archived anyway, stop it first with thread_stop, then archive it.`, details)
+  return new McpToolError('mousse_conflict', `Not archived. Archiving thread ${threadId} would stop:\n${archiveBlockersForAgent(result.blockers)}\nIf ${who} wants it archived anyway, stop it first with thread_stop, then archive it; or tell ${who} what is still going.`, details)
+}
 
 /** `notify` read from a call's arguments. A personal bot's is a wake on the thread (`botNotify`), unless its ledger follows the thread (`botJob`). */
 function notifyArg(args: Record<string, unknown>): boolean {
@@ -2499,8 +2511,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     },
     {
       name: 'thread_archive',
-      description: 'Archive a thread, as Archive in the app does: it leaves the sidebar for Archived and nothing is deleted. Only when the user asks you to archive a thread once its work is done (merged, or dropped), never on your own. Without threadId it archives this thread when your turn ends: call it last, in the turn that finishes the work, and only when nothing is outstanding (no subagent, launched thread, background command, pending check or question to the user); a failed or stopped turn leaves the thread open. With threadId it archives that thread now, or unarchives it with archived: false; a thread that is still working is refused. A subagent that runs on another computer is archived or unarchived on that computer first, and here only once it said so; status uncertain means that computer did not confirm it (call again with the same clientRequestId to get its first answer; it never acts twice). A qualified id (<computer id>:<thread id>) archives a thread on another computer, within the reach that computer gives this one\'s agents (by default only the threads this computer\'s agents started there; outside_agent_reach otherwise). Needs a turn the user started, in a thread that is not a subagent.',
-      botDescription: 'Archive one of your owner\'s threads when its work is merged or dropped and your owner asks you to tidy it away, as Archive in the app does: it leaves the sidebar for Archived and nothing is deleted. archived: false unarchives it again. A thread that is still working is refused: stop it first with thread_stop.',
+      description: 'Archive a thread, as Archive in the app does: it leaves the sidebar for Archived and nothing is deleted. Only when the user asks you to archive a thread once its work is done (merged, or dropped), never on your own. Archiving stops everything the thread still runs, so it is refused while anything would be stopped (a turn, a subagent, a queued message, a background command or monitor, a wake-up, a question to the user), and the refusal names each one. Without threadId it archives this thread when your turn ends: call it last, in the turn that finishes the work, once nothing is outstanding; a failed or stopped turn leaves the thread open, and so does anything that still runs by then, which the user is shown. With threadId it archives that thread now, or unarchives it with archived: false. A subagent that runs on another computer is archived or unarchived on that computer first, and here only once it said so; status uncertain means that computer did not confirm it (call again with the same clientRequestId to get its first answer; it never acts twice). A qualified id (<computer id>:<thread id>) archives a thread on another computer, within the reach that computer gives this one\'s agents (by default only the threads this computer\'s agents started there; outside_agent_reach otherwise). Needs a turn the user started, in a thread that is not a subagent.',
+      botDescription: 'Archive one of your owner\'s threads when its work is merged or dropped and your owner asks you to tidy it away, as Archive in the app does: it leaves the sidebar for Archived and nothing is deleted. archived: false unarchives it again. Archiving stops everything the thread still runs, so a thread with anything still going (a turn, a background command, a wake-up, a question to your owner) is refused, and the refusal names each one: stop it first with thread_stop, or tell your owner.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -2542,8 +2554,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           // A subagent that runs on another computer is changed there first; that computer's refusal comes back with its code.
           return onComputer(async () => {
             const result = await host.setThreadArchived!(threadId, archived, { actor, clientRequestId: toolRequestId(args, ctx) })
-            if (result.status === 'rejected')
-              throw new McpToolError('mousse_conflict', `Thread ${threadId} is still working, so it was not archived. If the user wants it archived anyway, stop it first with thread_stop, then archive it.`, { conflict: result.reason, threadId })
+            if (result.status === 'rejected') throw archiveRefusal(threadId, result, 'the user')
             if (result.status === 'uncertain') return json({ ok: false, status: 'uncertain', threadId, computer: result.computer, message: result.message })
             if (result.changed) showAction(host, threadId, actor, archived ? 'archived this thread' : 'unarchived this thread')
             const there = result.there
@@ -2564,6 +2575,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           if (args.archived === false) throw new Error('archived: false unarchives another thread (threadId); this thread is not archived.')
           if (!host.archiveOwnThreadAfterTurn) return notAvailable('thread_archive')
           const result = host.archiveOwnThreadAfterTurn({ actor: actorOf(ctx) })
+          if (result.status === 'rejected' && result.reason === 'busy')
+            throw new McpToolError('mousse_conflict', `Not archived. Archiving would stop:\n${archiveBlockersForAgent(result.blockers)}\nStop them first (background_stop, reminder_cancel), or tell the user what is still going.`, { conflict: 'thread_busy' })
           if (result.status === 'rejected') {
             const why = result.reason === 'subagent'
               ? 'A subagent cannot archive its thread.'
@@ -2579,7 +2592,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
             archived: result.status === 'accepted' ? true : 'after_this_turn',
             note: result.status === 'accepted'
               ? 'This thread is already archived.'
-              : 'This thread is archived once this turn ends, unless the turn fails or is stopped. Call it last, in the turn that finishes the work, and only when nothing is outstanding: no subagent, launched thread, background command, pending check or question to the user. Finish your reply as usual.'
+              : 'This thread is archived once this turn ends, unless the turn fails or is stopped, or something still runs by then (the user is then shown what). Start nothing more in this turn. Finish your reply as usual.'
           })
         }
         const threadId = requiredId(args, 'threadId')
@@ -2592,8 +2605,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         assertNotBotThread(host, threadId, 'thread_archive')
         const actor = actorOf(ctx)
         const result = await host.setThreadArchived(threadId, archived, { actor, clientRequestId: toolRequestId(args, ctx) })
-        if (result.status === 'rejected')
-          throw new McpToolError('mousse_conflict', `Thread ${threadId} is still working, so it was not archived. If your owner wants it archived anyway, stop it first with thread_stop, then archive it.`, { conflict: result.reason, threadId })
+        if (result.status === 'rejected') throw archiveRefusal(threadId, result, 'your owner')
         if (result.status === 'uncertain') return json({ ok: false, status: 'uncertain', threadId, computer: result.computer, message: result.message })
         const title = titleOf(threadId)
         if (result.changed) {

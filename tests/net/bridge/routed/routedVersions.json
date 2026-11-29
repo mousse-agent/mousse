@@ -905,8 +905,8 @@
     "security": "04f7c680ffd36337"
   },
   "threads.archive": {
-    "version": 2,
-    "digest": "9d09de715d1c881b",
+    "version": 3,
+    "digest": "17364e750895a960",
     "security": "ceacd93869361a7a"
   },
   "threads.backgroundWork": {
@@ -942,6 +942,11 @@
   "threads.delete": {
     "version": 1,
     "digest": "d536a70a70cc7c8c",
+    "security": "ceacd93869361a7a"
+  },
+  "threads.dismissArchiveKept": {
+    "version": 1,
+    "digest": "2a27f073e7829290",
     "security": "ceacd93869361a7a"
   },
   "threads.get": {

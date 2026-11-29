@@ -551,7 +551,7 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
       ['orchestrator.abort with the active runId', (s) => s.protocol('orchestrator.abort', { threadId: s.parentId, runId: s.parentRunId })],
       ['abortRun', (s) => s.d.orch.abortRun(s.parentRunId, 'stop-1', s.parentId)],
       ['deleting the thread (markThreadDeleted)', async (s) => s.d.orch.markThreadDeleted(s.parentId)],
-      ['archiving the thread (threads.archive)', (s) => s.protocol('threads.archive', { threadId: s.parentId, archived: true })]
+      ['Stop and archive (threads.archive with force)', (s) => s.protocol('threads.archive', { threadId: s.parentId, archived: true, force: true })]
     ]
 
     it.each(entries)('%s stops the parent and its running subagent, cancels the task, and raises both generations', async (_name, stop) => {
@@ -569,6 +569,18 @@ describe('OrchestratorService.stopThread through a real orchestrator (issue #142
       expect(s.adapter.providerStops.sort()).toEqual([s.parentId, s.childThreadId].sort())
       await s.d.engine.outbox.listForThread(s.parentId)
       expect(s.reconciler.runOnce().wakes.wakes).toEqual([])
+    })
+
+    it('the person\'s Archive without force stops nothing: it is refused (thread_busy) with the running turn and subagent it would stop', async () => {
+      const s = await scene()
+      const refused = await s.protocol('threads.archive', { threadId: s.parentId, archived: true }).then(() => undefined, (error: unknown) => error)
+      expect(refused).toMatchObject({ code: 'thread_busy', message: 'Not archived: a turn is still running, and 1 more' })
+      const blockers = (refused as { details: { blockers: Array<{ kind: string; label: string }> } }).details.blockers
+      expect(blockers.map((blocker) => blocker.kind)).toEqual(['turn', 'subagent'])
+      expect(s.d.store.getThread(s.parentId)?.archivedAt).toBeUndefined()
+      expect(s.run(s.parentRunId).status).toBe('running')
+      expect(s.run(s.delegation.childRunId).status).toBe('running')
+      expect(s.generation(s.parentId)).toBe(0)
     })
 
     it('a subagent\'s own Stop (the row\'s Stop) stops it alone and tells the parent', async () => {

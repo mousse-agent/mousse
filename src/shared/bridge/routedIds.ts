@@ -63,6 +63,7 @@ export const ROUTED_RESULT_ID_PATHS: Readonly<Record<string, RoutedIdPaths>> = {
   'threads.pin': THREAD_AND_PROJECT,
   'threads.archive': THREAD_AND_PROJECT,
   'threads.settle': THREAD_AND_PROJECT,
+  'threads.dismissArchiveKept': THREAD_AND_PROJECT,
   'threads.regenerateTitle': THREAD_AND_PROJECT,
   'threads.setWorktreeEnabled': THREAD_AND_PROJECT,
   'threads.setExpiry': THREAD_AND_PROJECT,

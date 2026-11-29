@@ -47,6 +47,7 @@ export const GIT_ACCESS = {
   'threads.setHidden': 'none',
   'threads.archive': 'owned',
   'threads.settle': 'owned',
+  'threads.dismissArchiveKept': 'none',
   'threads.focus': 'owned',
   'bots.focus': 'none',
   'bots.remote.list': 'none',
