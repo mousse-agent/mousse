@@ -475,6 +475,7 @@ export function BotAboutPanel({ bot, inPanel = false }: { bot: BotSummary; inPan
           </div>
           <p className="bot-about-doing" title={doingText(bot, now)}>{doingText(bot, now)}</p>
           <dl className="bot-about-facts">
+            {bot.builtIn ? <><dt>Type</dt><dd>Built in</dd></> : null}
             {model ? <><dt>Model</dt><dd>{model}</dd></> : null}
             {view ? <><dt>Context</dt><dd>{view.percent}% of {tokensText(view.window)} used</dd></> : null}
             {cache ? <><dt>Cache</dt><dd className={`is-${cache.tone}`}>{cache.text}</dd></> : null}
@@ -560,9 +561,10 @@ export function BotAboutPanel({ bot, inPanel = false }: { bot: BotSummary; inPan
       <button type="button" className="settings-btn" onClick={() => void (paused ? store().resume(bot.id) : store().pause(bot.id))}>
         {paused ? <Play size={14} aria-hidden /> : <Pause size={14} aria-hidden />}{paused ? 'Resume' : 'Pause'}
       </button>
-      <button type="button" className="settings-btn danger" onClick={() => useBotsStore.setState({ dialog: { kind: 'delete', botId: bot.id }, error: null })}>
+      {/* A built-in bot (Mousse) cannot be deleted: the daemon refuses it. */}
+      {bot.builtIn ? null : <button type="button" className="settings-btn danger" onClick={() => useBotsStore.setState({ dialog: { kind: 'delete', botId: bot.id }, error: null })}>
         <Trash2 size={14} aria-hidden />Delete bot
-      </button>
+      </button>}
     </div>
   </aside>
 }

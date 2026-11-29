@@ -561,7 +561,7 @@ New entries for `docs/GLOSSARY.md`, each added by the slice that makes it real:
   a fork of a thread.
 - **Answered as a bot**: an ordinary thread whose agent takes a bot's name, role, memory and Talk model. It is not one
   of the bot's own threads.
-- **Built-in bot**: a bot Mousse makes for every profile: Mousse and Meeting notes.
+- **Built-in bot**: a bot Mousse makes for a profile when the pill feature needs it. Enabling the pill adds Mousse, and slice E4 adds Meeting notes when there is something for it to do.
 - **Voice chat**: talking with a thread's agent or a bot: what is said is sent as messages, and replies are spoken.
 - **Waiting for you**: the pill's sign that its thread has an open question or approval.
 

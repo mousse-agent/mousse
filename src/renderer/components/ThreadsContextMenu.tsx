@@ -434,9 +434,10 @@ export interface BotRowMenuTarget {
   offlineComputer?: string
   /**
    * What is set up on the bot itself. `off`: why it can't be from here (a bot of another computer that is offline, or
-   * where this computer has only Use bot access); the items show greyed with it as their tooltip.
+   * where this computer has only Use bot access); the items show greyed with it as their tooltip. `builtIn`: a built-in
+   * bot (Mousse), which has no Delete.
    */
-  setup?: { paused: boolean; canWall: boolean; off?: string; wallTitle?: string }
+  setup?: { paused: boolean; canWall: boolean; off?: string; wallTitle?: string; builtIn?: boolean }
 }
 
 /**
@@ -477,8 +478,10 @@ export function BotRowMenu({ x, y, target, onClose, onAction }: { x: number; y: 
           {item('look', <Image />, 'Change look', { off: setup.off })}
           {item('pause', setup.paused ? <Play /> : <Pause />, setup.paused ? 'Resume' : 'Pause', { off: setup.off })}
           {setup.canWall && item('private', <Lock />, 'Make private', { title: setup.wallTitle ?? 'Only this computer reaches it. Change it in About.', off: setup.off })}
-          <Separator />
-          {item('delete', <DeleteRegular />, 'Delete bot', { danger: true, off: setup.off })}
+          {!setup.builtIn && <>
+            <Separator />
+            {item('delete', <DeleteRegular />, 'Delete bot', { danger: true, off: setup.off })}
+          </>}
         </>
       )}
     </MenuFrame>

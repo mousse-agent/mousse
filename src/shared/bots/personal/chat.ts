@@ -3,6 +3,7 @@ import type { BotLook } from './look'
 import type { BotChatQuestion } from './questions'
 import type { BotChatCard } from './cards'
 import type { BotDeviceAccessMode } from './deviceAccess'
+import type { BuiltInBot } from './definition'
 
 export type { BotChatQuestion } from './questions'
 export type { BotChatCard } from './cards'
@@ -189,6 +190,7 @@ export interface BotChatQuote {
 export interface BotSummary {
   id: string
   name: string
+  builtIn?: BuiltInBot
   description: string
   /** The owner edited the description (its prompt) in About: Reset to default can put the earlier one back. */
   promptEdited?: true

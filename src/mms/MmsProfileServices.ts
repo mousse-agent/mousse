@@ -163,6 +163,7 @@ import type { EditorAsksPort } from './protocol/editorAsksPort'
 import type { BotReachPort } from './protocol/botReachPort'
 import type { OtherComputersBotsPort } from './protocol/otherComputersBotsPort'
 import { BotDeviceAccessStore } from './bots/definitions/BotDeviceAccessStore'
+import { ensureBuiltInBots } from './bots/builtIn'
 import { BotMarksStore } from './bots/marks/BotMarksStore'
 import type { RemoteListsPort } from './protocol/remoteListsPort'
 import type { MmsOptions } from './MmsOptions'
@@ -1076,6 +1077,19 @@ export class MmsProfileServices {
       return { journal, context, progress: memory, memory: admin, supervision: botProcesses }
     })
     this.botStore = opened?.store ?? null
+    let pillBotsEnsured = false
+    const ensurePillBots = (): void => {
+      if (!opened) return
+      if (!this.settings.get().pill?.enabled) pillBotsEnsured = false
+      else if (!pillBotsEnsured) {
+        try {
+          ensureBuiltInBots(opened.engine, this.botDeviceAccess)
+          pillBotsEnsured = true
+        } catch (error) {
+          console.warn('built-in bots could not be made', error instanceof Error ? error.message : String(error))
+        }
+      }
+    }
     // A new bot's choice of devices is saved before the bot: one left by a crash between the two names a bot that was
     // never made, and goes now, before any call can make a bot.
     if (opened) {
@@ -1084,6 +1098,7 @@ export class MmsProfileServices {
       } catch (error) {
         console.warn('bot device choices could not be tidied', error instanceof Error ? error.message : String(error))
       }
+      ensurePillBots()
       this.snapshotBotDevices()
     }
     // A bot's thread from an earlier build, or of a bot that never runs again, is marked as well.
@@ -1100,7 +1115,10 @@ export class MmsProfileServices {
       const marks = this.botMarks.get(botId)
       return marks.muted === true || marks.hidden === true
     })
-    this.platform.onDispose(onSettingsSaved(() => this.personalBots?.settingsChanged()))
+    this.platform.onDispose(onSettingsSaved(() => {
+      ensurePillBots()
+      this.personalBots?.settingsChanged()
+    }))
     // A bot's browser that comes back to it on its own (the window that held it went away) says so in its chat.
     const chat = opened?.engine.chat
     // A bot's reply shows the applets its turn published in its thread, as a thread's reply does.
