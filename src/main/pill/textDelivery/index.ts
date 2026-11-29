@@ -3,15 +3,18 @@ import { setTimeout } from 'node:timers/promises'
 import { clipboardHasPlainText, readClipboard } from './clipboard'
 import { pressKeys, type KeyFailure } from './keys'
 
-// Posting keys queues them for the other app. Leave time for it to read the clipboard.
-const PASTE_SETTLE_MS = 200
+// The receiving app reads the clipboard asynchronously. The timer is a best effort.
+const PASTE_SETTLE_MS = 500
 
 export type UndoHandle = { readonly target: string }
 
-export type PasteResult =
+type NonEmptyPaste =
   | { status: 'sent'; undo: UndoHandle; clipboard: 'restored' | 'partially-restored' | 'changed' | 'restore-failed' }
   | ({ status: 'copied' } & (KeyFailure | { reason: 'clipboard-read-failed' }))
   | { status: 'failed'; reason: 'clipboard-write-failed' | 'clipboard-read-failed' | 'clipboard-changed' }
+
+export type PasteResult =
+  | (NonEmptyPaste & { text: string })
   | { status: 'empty' }
 
 export type UndoResult =
@@ -35,10 +38,10 @@ function tryReadClipboard(): ReturnType<typeof readClipboard> | undefined {
   }
 }
 
-/** Delivers dictation to the app in front without activating any Mousse window. */
+/** Sends Paste to the app in front. The result retains the text for Copy even if the app never reads it. */
 export function pasteText(text: string): Promise<PasteResult> {
   if (!text) return Promise.resolve({ status: 'empty' })
-  return serialize(async () => {
+  return serialize<NonEmptyPaste>(async () => {
     lastPaste = undefined
     const previous = tryReadClipboard()
     try {
@@ -71,7 +74,7 @@ export function pasteText(text: string): Promise<PasteResult> {
     } catch {
       return { status: 'sent', undo, clipboard: 'restore-failed' }
     }
-  })
+  }).then((result) => ({ ...result, text }))
 }
 
 /** The helper checks that the paste target is still in front before it posts Undo. */

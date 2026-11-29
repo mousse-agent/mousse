@@ -118,7 +118,7 @@ describe('pill text delivery', () => {
     { stdout: 'refused no-target\n', error: null, reason: 'no-target' },
   ])('keeps dictation available when key delivery returns $reason', async ({ stdout, error, reason }) => {
     execFile.mockImplementation((_path, _args, _options, done) => done(error, stdout))
-    expect(await pasteText(dictated)).toEqual({ status: 'copied', reason })
+    expect(await pasteText(dictated)).toEqual({ status: 'copied', reason, text: dictated })
     expect(data.text).toBe(dictated)
     expect(settle).not.toHaveBeenCalled()
   })
@@ -140,6 +140,16 @@ describe('pill text delivery', () => {
     expect(await pasteText(dictated)).toMatchObject({ status: 'sent', clipboard: 'restored' })
     expect(settle.mock.calls[0]?.[0]).toBeGreaterThan(0)
     expect(data).toEqual(previous)
+  })
+
+  it('allows a slow Paste read and returns the transcript even after restoration', async () => {
+    let received: string | undefined
+    settle.mockImplementation(async (milliseconds: number) => {
+      if (milliseconds >= 250) received = data.text
+    })
+    expect(await pasteText(dictated)).toMatchObject({ status: 'sent', clipboard: 'restored', text: dictated })
+    expect(received).toBe(dictated)
+    expect(data.text).toBe('previous text')
   })
 
   it('restores an empty clipboard and serializes successive pastes', async () => {
@@ -180,7 +190,7 @@ describe('pill text delivery', () => {
 
   it('reports a clipboard write failure without sending Paste', async () => {
     clipboard.writeText.mockImplementation(() => { throw new Error('locked') })
-    expect(await pasteText(dictated)).toEqual({ status: 'failed', reason: 'clipboard-write-failed' })
+    expect(await pasteText(dictated)).toEqual({ status: 'failed', reason: 'clipboard-write-failed', text: dictated })
     expect(data.text).toBe('previous text')
     expect(execFile).not.toHaveBeenCalled()
   })
