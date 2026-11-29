@@ -211,7 +211,7 @@ export function PillSettings({
     <section id="pill" className="settings-section">
       {saveError && <p className="settings-error" role="alert">{saveError}</p>}
       <SettingsGroup title="Bot" icon={Bot}>
-        {choices && choices.length === 1 ? (
+        {choices && !choices.some((choice) => !choice.builtIn) ? (
           <SettingsRow
             title="Bot for the pill"
             anchor="pill-bot"
