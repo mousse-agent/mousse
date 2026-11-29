@@ -119,7 +119,7 @@ it('a phone left out of a bot\'s list finds no such bot, a phone switched off fi
     },
     chatList: () => { reached.push('chatList'); return { messages: [] } },
     memoryList: () => { reached.push('memoryList'); return { entries: [], gauge: '' } },
-    chatSend: async () => { reached.push('chatSend'); return { message: {} } },
+    chatAccept: async () => { reached.push('chatAccept'); return { message: {} } },
     update: () => { reached.push('update'); return { bot } },
     withdrawQueued: async () => 0
   }

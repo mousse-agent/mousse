@@ -31,7 +31,7 @@ import { isSvgName } from '../../../../src/shared/bots/personal/remoteFiles'
 import type { BotChatMessage, BotLaunchedThread, BotSummary } from '../../../../src/shared/bots/personal/chat'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
-import { botFixture, chatOf, createBot, finish, start, type BotFixture } from '../../../bots/botFixture'
+import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from '../../../bots/botFixture'
 import { actionDigest } from '../../../../src/mms/bots/actions/BotActions'
 import { aloneKey, argumentContract } from '../../../../src/mms/bots/actions/BotAlone'
 import { botManifestDigest } from '../../../../src/mms/bots/grants/compile'
@@ -452,6 +452,8 @@ describe('bot methods on a real bot', () => {
     let limit: PermissionMode = 'ask'
     methods = remoteBotMethods({ bots: () => f.bots.service, deviceLimit: (node) => (node === 'n' ? limit : 'full') })
     await call(methods, 'bots.chat.send', { botId, text: 'Start a thread to fix the login page', clientRequestId: 'phone-t1' })
+    // The send answers once the message is saved; its turn starts behind it.
+    await flush()
     const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
     expect(f.bots.ownerTurn(activation.id)).toEqual({ limit: 'ask' })
     const { payload, prepared } = await start(f, activation.id)
@@ -490,6 +492,7 @@ describe('bot methods on a real bot', () => {
   it('"use your threads": Not now works from any device, and with no device settings wired at all a device is held to Ask', async () => {
     methods = remoteBotMethods({ bots: () => f.bots.service })
     await call(methods, 'bots.chat.send', { botId, text: 'Start a thread', clientRequestId: 'phone-t2' })
+    await flush()
     const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
     expect(f.bots.ownerTurn(activation.id)).toEqual({ limit: 'ask' })
     const { payload, prepared } = await start(f, activation.id)

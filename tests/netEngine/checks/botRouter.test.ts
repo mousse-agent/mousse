@@ -208,7 +208,7 @@ describe('a window’s calls about a bot of another computer', () => {
   }, 60_000)
 
   it('sends a write once when its reply is lost: asked for again by the same request id', async () => {
-    const send = vi.spyOn(owner.mms.personalBots!.service, 'chatSend')
+    const send = vi.spyOn(owner.mms.personalBots!.service, 'chatAccept')
     try {
       const dropped = new Promise<void>((resolve) => {
         fabric.decide = (row) => {
