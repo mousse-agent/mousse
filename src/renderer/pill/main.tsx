@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client'
-import { startFaceFrameStore } from '../components/bots/face/faceRenderer'
+import { startFaceFrameStore, warmFaceRendererAfterPaint } from '../components/bots/face/faceRenderer'
 import { PillApp } from './PillApp'
 import { startPill } from './startPill'
 import '../styles/global.css'
@@ -14,3 +14,5 @@ import '../styles/pill.css'
 startFaceFrameStore()
 startPill()
 createRoot(document.getElementById('root')!).render(<PillApp />)
+// The live face: start its shader once the bead has painted, as the main window does.
+warmFaceRendererAfterPaint()
