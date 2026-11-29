@@ -126,6 +126,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Reduce background noise', section: 'speech', anchor: 'speech-noise', keywords: ['dictation', 'microphone'], needs: { anchor: 'speech-dictation', reason: 'Reduce background noise appears once you choose a dictation model.' } },
   { title: 'Vocabulary', section: 'speech', anchor: 'speech-vocabulary', keywords: ['dictation', 'names', 'spelling'], needs: { anchor: 'speech-dictation', reason: 'Vocabulary appears once you choose a dictation model that uses it, such as Parakeet.' } },
 
+  { title: 'Bot for the pill', section: 'pill', anchor: 'pill-bot', keywords: ['mousse', 'face', 'quick chat', 'voice chat'] },
   { title: 'Show the pill', section: 'pill', anchor: 'pill-show', keywords: ['floating window', 'always on top', 'turn on', 'turn off'] },
 
   { title: 'Let my other devices work here', section: 'connections', anchor: 'devices-inbound', keywords: ['remote', 'sharing', 'computers', "let my other devices work on this device's threads"] },
