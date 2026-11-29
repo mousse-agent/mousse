@@ -251,8 +251,9 @@ export interface BotChatContextInput {
   start: boolean
   selection: { instanceId: string; model: string }
   /**
-   * Whether the epoch goes on (undefined), goes on while its digest is written (`due`), or why it ends: the engine
-   * decides from what the turns cost and whether a digest is ready (`chatEpochEnd`).
+   * Whether the epoch goes on (undefined), goes on while the digest of its coming fold is written (`prepare`), or why
+   * it ends: the engine decides from what the turns sent, the Compact context setting and whether a digest is ready
+   * (`chatEpochEnd`).
    */
   keep(epoch: BotChatEpoch | undefined, digest: BotChatDigestState): BotChatEpochVerdict
 }
