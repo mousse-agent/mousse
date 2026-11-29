@@ -613,10 +613,12 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'threads.setWorktreeEnabled': write('thread', ['threadId', 'enabled']),
   // When the thread archives itself, or null for never; the owner's daemon archives it.
   'threads.setExpiry': write('thread', ['threadId', 'expiresAt', 'stopsRun']),
+  // Version 2: `sideChat`, a side chat of the thread. An owner from before it would fork a plain thread, so a side chat
+  // is refused there as needing an update (`RoutedClient.unsupportedKey`), never sent without the key.
   'thread.fork': write(
     'thread',
-    ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'seedFrom'],
-    { threadIds: ['sourceThreadId'] }
+    ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'seedFrom', 'sideChat'],
+    { threadIds: ['sourceThreadId'], version: 2, since: { sideChat: 2 } }
   ),
   'thread.mergeBack': write('thread', ['forkThreadId', 'clientRequestId'], {
     threadIds: ['forkThreadId']

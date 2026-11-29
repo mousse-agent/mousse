@@ -2742,9 +2742,9 @@ export function registerGuiIpc(
     return { threadId: forked.threadId }
   })
 
-  // A side chat: a fork of the thread as it is now, kept in its side panel. The open thread stays open.
+  // A side chat: a fork of the thread as it is now, kept in its side panel. The open thread stays open. A side chat of a
+  // thread on another computer is made there, and reaches this computer's lists with that computer's next list.
   registerHandler('threads:newSideChat', async (_e, threadId: string) => {
-    if (isQualifiedId(threadId)) throw new Error('Side chats are for threads on this computer.')
     const forked = await guiMms.request<{ threadId: string }>('thread.fork', {
       sourceThreadId: threadId,
       atRunOrdinal: 'latest_stable',
@@ -2753,6 +2753,14 @@ export function registerGuiIpc(
       clientRequestId: randomUUID()
     })
     return { threadId: forked.threadId }
+  })
+
+  // A window shows a thread of another computer that is not its selected one (an open side chat): its live events reach
+  // this computer only while a window holds it (`threads.focus`), as selecting a thread does. A thread of this computer
+  // reaches every window anyway.
+  registerHandler('threads:focus', async (_e, threadId: string, focused: boolean) => {
+    if (!isQualifiedId(threadId)) return
+    await guiMms.request('threads.focus', { threadId, focused: focused === true })
   })
 
   registerHandler('threads:clearContext', async (_e, threadId: string) => {

@@ -1125,6 +1125,8 @@ const api = {
     fork: (threadId: string, options?: { atRunId?: string }): Promise<{ threadId: string }> => ipcRenderer.invoke('threads:fork', threadId, options),
     /** A side chat of the thread: a fork of it as it is now, not selected (`Thread.lineage.relationship: 'side'`). */
     newSideChat: (threadId: string): Promise<{ threadId: string }> => ipcRenderer.invoke('threads:newSideChat', threadId),
+    /** Holds a thread of another computer in view while this window shows it unselected (an open side chat), or lets go. */
+    focus: (threadId: string, focused: boolean): Promise<void> => ipcRenderer.invoke('threads:focus', threadId, focused),
     setModel: (
       threadId: string,
       model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }
