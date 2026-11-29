@@ -26,7 +26,8 @@
   --pill-surface: var(--ui-raised, var(--surface-strong));
   --pill-glint: rgba(255, 255, 255, 0.13);
   --pill-sheen: radial-gradient(125% 90% at 50% -20%, rgba(255, 255, 255, 0.035) 0%, transparent 60%);
-  --pill-drop: 0 6px 18px -6px rgba(0, 0, 0, 0.55), 0 1px 4px rgba(0, 0, 0, 0.2);
+  /* The toast's drop, held within the bead's 8 px inset so the window's edge never cuts it. */
+  --pill-drop: 0 3px 8px -3px rgba(0, 0, 0, 0.6), 0 1px 3px rgba(0, 0, 0, 0.22);
   position: relative;
   width: 100%;
   height: 100%;
@@ -40,14 +41,14 @@ html.pill-page[data-theme='light'] .pill-root,
 html.pill-page[data-theme='high-contrast'] .pill-root {
   --pill-glint: transparent;
   --pill-sheen: none;
-  --pill-drop: 0 6px 16px -6px rgba(20, 16, 30, 0.28), 0 1px 4px rgba(20, 16, 30, 0.1);
+  --pill-drop: 0 3px 8px -3px rgba(20, 16, 30, 0.3), 0 1px 3px rgba(20, 16, 30, 0.12);
 }
 
 @media (prefers-color-scheme: light) {
   html.pill-page[data-theme='system'] .pill-root {
     --pill-glint: transparent;
     --pill-sheen: none;
-    --pill-drop: 0 6px 16px -6px rgba(20, 16, 30, 0.28), 0 1px 4px rgba(20, 16, 30, 0.1);
+    --pill-drop: 0 3px 8px -3px rgba(20, 16, 30, 0.3), 0 1px 3px rgba(20, 16, 30, 0.12);
   }
 }
 
@@ -230,6 +231,8 @@ html.pill-page[data-theme='high-contrast'] .pill-root {
   position: absolute;
   min-width: 0;
   box-sizing: border-box;
+  /* The menu's top light with the bead's drop, which fits the 8 px the window keeps around the menu. */
+  box-shadow: var(--ui-specular), var(--pill-drop);
   -webkit-app-region: no-drag;
 }
 

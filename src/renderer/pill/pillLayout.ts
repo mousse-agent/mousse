@@ -61,7 +61,8 @@ export interface PillLayoutInput {
 /**
  * The one size request for what the pill shows at rest. The bead alone is its box. The capsule grows sideways from the
  * bead (`composer`). An open menu needs room above or below the bead; main centres a `composer` request on the bead,
- * so the request holds the menu's height on both sides and the pill draws it on the side with more room.
+ * so the request holds the menu's height on both sides and the pill draws it on the side with more room. Every menu
+ * keeps `BEAD_INSET` from the window's edges for its shadow.
  */
 export function restSizeRequest({ size, expanded, menu, modeButtons, menuHeight }: PillLayoutInput): PillSizeRequest {
   const box = beadBox(size)
@@ -69,7 +70,7 @@ export function restSizeRequest({ size, expanded, menu, modeButtons, menuHeight 
   const capsule = capsuleWidth(size, modeButtons) + 2 * BEAD_INSET
   if (!menu) return { layout: 'composer', width: capsule, height: box, beadSize: box }
   const menuWidth = (menu === 'bots' ? BOT_MENU_WIDTH : MORE_MENU_WIDTH) + 2 * BEAD_INSET
-  return { layout: 'composer', width: Math.max(capsule, menuWidth), height: box + 2 * (MENU_GAP + menuHeight), beadSize: box }
+  return { layout: 'composer', width: Math.max(capsule, menuWidth), height: box + 2 * (MENU_GAP + menuHeight + BEAD_INSET), beadSize: box }
 }
 
 /** A size request as one comparable key, so the same request is never sent twice. */
