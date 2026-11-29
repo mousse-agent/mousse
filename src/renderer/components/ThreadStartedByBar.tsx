@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Bot, Sparkles } from '../lib/icons'
+import { answeredAsLead } from '../lib/answeredAs'
 import { openThread } from '../lib/openThread'
 import { threadIdHere, useComputer, useSelfNode } from '../lib/computers'
 import { showBotThreadInSidebar, useShownBotThread } from '../lib/botThread'
@@ -77,7 +78,8 @@ export function ThreadStartedByAgentBarView({ title, onOpen, computer, onShow }:
  * of another computer whose bot this device may not reach comes without the bot's name or id, and says "Started by a bot".
  * A thread an agent on another computer started names that agent's thread and computer (`Thread.startedFrom.agent`). A
  * hidden thread (`Thread.hidden`), on this computer or another, offers Show in sidebar, also once its bot is deleted. In a bot's chat
- * pane (lib/botThread.ts) only Show in sidebar shows.
+ * pane (lib/botThread.ts) only Show in sidebar shows. A thread answered as a bot (`Thread.answeredAs`) says what it is and
+ * names the bot ("Quick chat with Mousse"); a device outside the bot's Reach gets no such field, and shows nothing for it.
  */
 export function ThreadStartedByBar() {
   const thread = useAppStore((state) => state.threads.find((entry) => entry.id === state.activeThreadId))
@@ -89,9 +91,13 @@ export function ThreadStartedByBar() {
   const bot = useBotsStore((state) => state.bots.find((entry) => (launcher !== undefined && entry.homeThreadId === launcher) || (started !== undefined && entry.id === started.botId)))
   // A launcher that is not listed may be a bot's chat thread: the bots are read (once) to tell it from a deleted thread.
   const unlisted = launcher !== undefined && launcherTitle === undefined && !started
+  // A thread answered as one of this computer's bots (a Quick chat, Meeting notes): the bot, while it is in the list.
+  const answered = thread?.answeredAs
+  const answeredHere = answered !== undefined && !thread?.node
+  const answeredBot = useBotsStore((state) => (answeredHere ? state.bots.find((entry) => entry.id === answered.botId) : undefined))
   useEffect(() => {
-    if (unlisted && !useBotsStore.getState().loaded) void useBotsStore.getState().refresh()
-  }, [unlisted])
+    if ((unlisted || answeredHere) && !useBotsStore.getState().loaded) void useBotsStore.getState().refresh()
+  }, [unlisted, answeredHere])
   // A subagent an agent on another computer started is shown below that agent's thread, which the title bar's path names,
   // as a subagent of this computer is: no bar, while that thread is listed here.
   const belowParent = useAppStore((state) =>
@@ -110,6 +116,14 @@ export function ThreadStartedByBar() {
   // In the bot's chat pane the header names the bot: no "Started by", only Show in sidebar for a hidden thread.
   const inBotPane = useShownBotThread()?.threadId === threadId && threadId !== undefined
   if (inBotPane) return onShow ? <BotThreadShowBarView onShow={() => onShow().then((shown) => { if (shown) showBotThreadInSidebar(threadId) })} /> : null
+  // A thread answered as a bot: "Quick chat with Mousse", "Meeting notes by Meeting notes". The name opens the bot's chat
+  // while the bot is this computer's; it is the name from when the thread began, marked deleted once the list says the bot
+  // is gone. Another computer's bot is not in this one's list, and is named as it was.
+  if (answered) {
+    const lead = answeredAsLead(answered.kind)
+    if (answeredBot) return <ThreadStartedByBarView lead={lead} name={answeredBot.name} onOpenBot={() => void useChatsStore.getState().openBot(answeredBot.id)} onShow={onShow} />
+    return <ThreadStartedByBarView lead={lead} name={answered.name} deleted={answeredHere && loaded} onShow={onShow} />
+  }
   // A thread of another computer whose bot this device does not reach names no bot (`botId` empty): "Started by a bot".
   if (started && !started.botId) return <ThreadStartedByBarView name={started.name || HIDDEN_BOT_NAME} />
   // A bot of another computer started this thread there (`startedByBot.node`): named with that computer. Its chat is there.
