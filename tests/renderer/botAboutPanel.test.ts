@@ -491,6 +491,18 @@ describe('About this bot', () => {
     expect(fake.calls.some(([name]) => name === 'remove')).toBe(false)
   })
 
+  it('says a built-in bot is built in and offers no Delete; an ordinary bot is unchanged', async () => {
+    const facts = () => [...host.querySelectorAll('.bot-about-facts dt, .bot-about-facts dd')].map((element) => element.textContent)
+    await show()
+    expect(facts()).not.toContain('Built in')
+    expect(button('Delete bot')).toBeDefined()
+    await show({ ...bot, name: 'Mousse', builtIn: 'mousse' })
+    expect(facts().slice(0, 2)).toEqual(['Type', 'Built in'])
+    expect(button('Delete bot')).toBeUndefined()
+    await click(button('Pause'))
+    expect(fake.calls).toContainEqual(['pause', 'b1'])
+  })
+
   it('closes', async () => {
     useBotsStore.setState({ aboutOpen: true })
     await show()
