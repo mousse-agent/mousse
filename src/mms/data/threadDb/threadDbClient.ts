@@ -213,8 +213,9 @@ class AsyncWorker {
   }
 
   /**
-   * Closes what the worker holds open (the search index, any thread database), then ends it. Only called with no
-   * request in flight; the owner has already stopped sending to it.
+   * Closes what the worker holds open (the search index, any thread database), then ends it. The owner has already
+   * stopped sending to it. Requests still in flight are answered first: the worker runs requests one at a time, in
+   * the order they were sent.
    */
   async retire(): Promise<void> {
     this.clearIdle()
@@ -515,6 +516,21 @@ export class ThreadDbClient {
   /** True when the client has workers to stop. */
   get usesWorkers(): boolean {
     return this.mode === 'worker'
+  }
+
+  /**
+   * Closes the search index and ends the index and import workers, after they answer the requests already sent to them.
+   * Called when a profile closes. Otherwise the index worker keeps `thread-index.db` open until it has been idle for
+   * `idleWorkerStopMs`, and on Windows an open file blocks moving or removing the profile's folder. The next index or
+   * import request starts a new worker.
+   */
+  async closeIndex(): Promise<void> {
+    if (this.closed) return
+    this.inlineRead?.closeEverything()
+    const workers = [this.indexer, this.importer].filter((worker): worker is AsyncWorker => Boolean(worker))
+    this.indexer = undefined
+    this.importer = undefined
+    await Promise.all([...workers.map((worker) => worker.retire().catch(() => undefined)), ...this.retiring])
   }
 
   async close(): Promise<void> {

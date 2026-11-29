@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,9 +12,10 @@ import type { ChatMessage } from '../src/shared/types'
 
 const homes: string[] = []
 const stores: ThreadDataStore[] = []
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks()
-  for (const store of stores.splice(0)) store.closeThreadStorage()
+  // As a profile closes: nothing in the folder stays open, so it can be removed on Windows too.
+  for (const store of stores.splice(0)) { store.closeThreadStorage(); await store.closeSearchIndex() }
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true })
 })
 
@@ -119,6 +120,26 @@ describe('thread search index', () => {
     const peer = open(path)
     peer.mutateThreadData(id, (current) => ({ messages: [...current.messages, message('m2', 'second entry')] }))
     expect(messageIds(await store.searchThreadsAsync('second'))).toEqual(['m2'])
+  })
+
+  // A profile's folder can be moved or removed once it closes. Windows refuses to move a folder with a file open in
+  // it, and Linux lists what is open in /proc/self/fd. macOS has neither check.
+  it('closing leaves no file in the profile folder open, the search index included', async () => {
+    const path = home()
+    const store = open(path)
+    const id = thread(store, 'Closing', [message('m1', 'searched before closing')])
+    expect(messageIds(await store.searchThreadsAsync('searched'))).toEqual(['m1'])
+    // A notice the close itself sends: the index must not open again for it once closed.
+    store.mutateThreadData(id, (current) => ({ messages: [...current.messages, message('m2', 'saved while closing')] }))
+    store.closeThreadStorage()
+    await store.closeSearchIndex()
+    if (process.platform === 'linux') {
+      const open = readdirSync('/proc/self/fd').flatMap((fd) => { try { return [readlinkSync(`/proc/self/fd/${fd}`)] } catch { return [] } })
+      expect(open.filter((file) => file.startsWith(path))).toEqual([])
+    }
+    const moved = `${path}-moved`
+    renameSync(path, moved)
+    homes.push(moved)
   })
 
   it('rebuilds a missing or damaged index from the thread databases', async () => {
