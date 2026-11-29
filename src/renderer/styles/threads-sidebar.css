@@ -1234,6 +1234,11 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
   background: color-mix(in srgb, var(--text-secondary) 12%, transparent);
 }
 
+/* The title stops at its text when a tag follows it, so the tag sits beside it rather than at the line's end. */
+.threads-sidebar-thread-name:has(+ .threads-sidebar-answered-tag) {
+  flex: 0 1 auto;
+}
+
 .threads-sidebar-skeleton {
   flex: 1;
   min-width: 72px;
