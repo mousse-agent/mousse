@@ -217,7 +217,7 @@ interface BotsState {
   removeReference(botId: string, referenceId: string): void
   /** Reply to a message (null: not any more). */
   setReplyingTo(botId: string, quote: BotChatQuote | null): void
-  send(botId: string, spokenText?: string): Promise<void>
+  send(botId: string, spokenText?: string, onSaved?: (message: BotChatMessage) => void): Promise<void>
   /**
    * Retry on the bot's failed message `messageId`: the owner's words and files of the turn that failed are sent again
    * (`botRetryOf`), once however often it is pressed. Nothing when that message offers no Retry.
@@ -818,7 +818,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       })
     },
 
-    async send(botId, spokenText) {
+    async send(botId, spokenText, onSaved) {
       const typed = spokenText?.trim() ?? expandComposerBotChips(expandComposerThreadChips(expandComposerQuotes(get().drafts[botId] ?? ''))).trim()
       // A bot of another computer takes words and files; this computer's threads are not sent there.
       const remote = isRemoteBot(botId)
@@ -867,6 +867,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
           if (attached.previewUrl && !handedOver.delete(attached.previewUrl)) URL.revokeObjectURL(attached.previewUrl)
         }
         if (owner !== epoch) return
+        onSaved?.(message!)
         set((state) => ({ pending: { ...state.pending, [botId]: (state.pending[botId] ?? []).filter((entry) => entry.id !== shown.id) } }))
         putConfirmed(botId, [message!])
       } catch (cause) {

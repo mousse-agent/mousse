@@ -121,6 +121,8 @@ it('uses the bot’s normal chat send and matches its home-thread stream to the 
 it('ends with the bot’s error when the service saves a message but refuses to start a turn', async () => {
   const idle = summary('bot', { work: [] })
   const service = fakeBots({ bots: [idle] })
+  const send = service.client.send
+  service.client.send = async (...args) => ({ ...await send(...args), activationId: 'run' })
   setBotsClient(service.client)
   const refusal = (seq: number, id: string, text: string, activationId?: string) =>
     message(seq, { id, activationId, author: 'bot', kind: 'error', text: '', error: { text } })
@@ -139,13 +141,42 @@ it('ends with the bot’s error when the service saves a message but refuses to 
   const messages = [previous, saved, rejected]
   useBotsStore.setState({ chats: { bot: { ...cache, messages } } })
   expect(ended).toHaveBeenNthCalledWith(1, 'refusal', 'Permission was refused')
+  await target.send('Try again')
   useBotsStore.setState({ bots: [{ ...idle, chat: { activationId: 'run' } }] })
-  const failed = refusal(saved.seq + 2, 'failed', 'The run failed', 'run')
-  useBotsStore.setState({ chats: { bot: { ...cache, messages: [...messages, failed] } } })
+  const next = useBotsStore.getState().chats.bot!.messages.at(-1)!
+  const failed = refusal(next.seq + 1, 'failed', 'The run failed', 'run')
+  useBotsStore.setState({ chats: { bot: { ...cache, messages: [...messages, next, failed] } } })
   useBotsStore.setState({ bots: [idle] })
   expect(ended).toHaveBeenNthCalledWith(2, 'run', 'The run failed')
   expect(ended).toHaveBeenCalledTimes(2)
   expect(reply).not.toHaveBeenCalled()
   stopReplies()
   stopEnds()
+})
+
+it('keeps the spoken turn open when unrelated bot work fails', async () => {
+  const bot = summary('bot', { chat: { activationId: 'chat' }, work: [] })
+  const service = fakeBots({ bots: [bot] })
+  const send = service.client.send
+  service.client.send = async (...args) => ({ ...await send(...args), activationId: 'chat' })
+  setBotsClient(service.client)
+  useBotsStore.setState({ profileId: 'profile', bots: [bot] })
+  const target = createBotVoiceTarget('bot')
+  const ended = vi.fn()
+  const stop = target.onTurnEnd(ended)
+  await target.send('Keep answering this')
+  const cache = useBotsStore.getState().chats.bot!
+  const [spoken] = cache.messages
+  const error = { text: 'A background job failed' }
+  const workFailure = message(spoken.seq + 1, { id: 'work', kind: 'error', activationId: 'work-run', error })
+  const queueFailure = message(spoken.seq + 2, { id: 'schedule-queue', kind: 'error', error: { ...error, lane: 'run' } })
+  useBotsStore.setState({ chats: { bot: { ...cache, messages: [spoken, workFailure, queueFailure] } } })
+  expect(ended).not.toHaveBeenCalled()
+  const reply = message(spoken.seq + 3, { id: 'answer', kind: 'text', activationId: 'chat', text: 'Here is my answer.' })
+  useBotsStore.setState({
+    bots: [{ ...bot, chat: undefined }],
+    chats: { bot: { ...cache, messages: [spoken, workFailure, queueFailure, reply] } }
+  })
+  expect(ended).toHaveBeenCalledExactlyOnceWith('chat', undefined)
+  stop()
 })

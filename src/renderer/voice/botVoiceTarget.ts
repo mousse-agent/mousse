@@ -1,3 +1,4 @@
+import type { BotChatMessage } from '../../shared/bots/personal/chat'
 import { submitBotChat } from '../components/bots/runBotCommand'
 import { getBotLiveReply, liveReplyText, subscribeBotLiveReply } from '../stores/botLiveReplies'
 import { useBotsStore } from '../stores/botsStore'
@@ -6,13 +7,14 @@ import type { VoiceReply, VoiceTarget } from './voiceTarget'
 
 export function createBotVoiceTarget(botId: string): VoiceTarget {
   const { profileId } = useBotsStore.getState()
+  let spoken: BotChatMessage | undefined
   // The live text comes from the bot's home thread. Its posted chat row has a different id.
   const liveRows = new Map<string, { rowId: string; afterSeq: number }>()
   const replyRows = new Map<string, string>()
   const landedRows = new Set<string>()
   return observeVoiceTarget(async (text) => {
     if (useBotsStore.getState().profileId !== profileId) throw new Error('The conversation was closed')
-    await submitBotChat(botId, text)
+    await submitBotChat(botId, text, (saved) => { spoken = saved })
   }, {
     subscribe: (refresh) => {
       const unsubscribe = useBotsStore.subscribe((state, previous) => {
@@ -26,6 +28,7 @@ export function createBotVoiceTarget(botId: string): VoiceTarget {
         liveRows.clear()
         replyRows.clear()
         landedRows.clear()
+        spoken = undefined
       }
     },
     read: () => {
@@ -46,7 +49,12 @@ export function createBotVoiceTarget(botId: string): VoiceTarget {
       for (const message of state.chats[botId]?.messages ?? []) {
         if (message.author !== 'bot' || message.systemLine) continue
         const turnId = message.activationId ?? message.id
-        if (message.kind === 'error') {
+        // A saved spoken message carries its chat activation, even when starting it was refused.
+        // Older services posted refusals without a lane or activation while the chat was idle.
+        const lane = message.error?.lane
+        const followsSpoken = spoken && message.seq > spoken.seq && lane !== 'run' &&
+          (message.activationId ? message.activationId === spoken.activationId : !lane && !activeTurnId)
+        if (message.kind === 'error' && followsSpoken) {
           failures.push({ rowId: message.id, turnId, error: message.error?.text || message.text || 'The bot could not answer' })
         }
         if (message.kind !== 'text') continue
