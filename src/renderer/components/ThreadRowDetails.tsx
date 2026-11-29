@@ -203,10 +203,16 @@ export function ThreadHoverCard({ thread, project, anchorRef }: {
 
 /**
  * A thread answered as a bot (`Thread.answeredAs`): a small "Quick chat" or "Meeting notes" tag on its row, with the bot
- * named in the tooltip. Nothing for an ordinary thread, or one whose label a device outside the bot's Reach never got.
+ * named in the tooltip. A screen reader hears the whole line ("Quick chat with Mousse") as part of the row's name. Nothing for an ordinary thread, or one whose label a device outside the bot's Reach never got.
  */
 export function ThreadAnsweredAsTag({ answeredAs }: { answeredAs?: Thread['answeredAs'] }) {
   const tag = answeredAs ? answeredAsTag(answeredAs.kind) : undefined
   if (!answeredAs || !tag) return null
-  return <span className="threads-sidebar-answered-tag" title={answeredAsLine(answeredAs)}>{tag}</span>
+  const line = answeredAsLine(answeredAs)
+  return (
+    <span className="threads-sidebar-answered-tag" title={line}>
+      <span aria-hidden="true">{tag}</span>
+      <span className="sr-only">{line}</span>
+    </span>
+  )
 }
