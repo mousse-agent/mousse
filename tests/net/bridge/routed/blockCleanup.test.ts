@@ -73,7 +73,8 @@ describe('a blocked device', () => {
         stopThread: async (threadId: string) => {
           stopped.push(threadId)
         },
-        clearApprovalRulesMadeBy: () => 3
+        clearApprovalRulesMadeBy: () => 3,
+        stopHeldFrom: (prefix: string) => (prefix === 'remote:nod_x:' ? 2 : 0)
       },
       runEngine: {
         store: {
@@ -86,6 +87,6 @@ describe('a blocked device', () => {
     // Only what still waits goes: the claimed message has started.
     expect(removed).toEqual(['busy/a'])
     expect(stopped).toEqual(['busy'])
-    expect(done).toEqual({ queued: 1, rules: 3, turns: 1 })
+    expect(done).toEqual({ queued: 1, rules: 3, turns: 1, held: 2 })
   })
 })

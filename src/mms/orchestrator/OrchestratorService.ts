@@ -866,6 +866,10 @@ type HeldWork = {
   mode?: PermissionMode
   /** The notify watches of repeats that joined it, each for the run that sent the repeat. */
   watchers?: Array<{ messageKey: string; runId: string }>
+  /** From an agent on another computer that started the thread: its guidance stays out of the chat (`fromLauncher`). */
+  hidePreamble?: true
+  /** From an agent on another computer: the running time its run may use here (`RunTimeLimits`). */
+  runningMinutes?: number
 }
 
 /** What a joined repeat was (`JOINED_SEND_COMMAND`): its target, words and mode, so its key never names another message. */
@@ -2047,6 +2051,11 @@ export class OrchestratorService extends EventEmitter {
   private readonly joinTurns = new Map<string, Promise<void>>()
   /** Chains whose person's answer is being carried out: a second answer meanwhile is refused (issue #1443). */
   private readonly answeringChains = new Set<string>()
+  /**
+   * What this computer lets a device do now (its routed policy), set by the routes that take other computers' calls: a
+   * held message from an agent there runs at Continue in no more than its device may now, and not at all once blocked.
+   */
+  remoteSenderPolicy?: (node: string) => { blocked: boolean; maxPermissionMode: PermissionMode }
   /** `thread_create` calls with `computer` in progress, by request key, likewise. */
   private readonly remoteCreations = new Map<string, { fingerprint: string; task: Promise<AgentRemoteThreadResult> }>()
 
@@ -2844,7 +2853,12 @@ export class OrchestratorService extends EventEmitter {
     const holds = engine.chains.heldFor(chain.chainId)
     if (!holds[0]) return undefined
     const ids = [...new Set(holds.flatMap((hold) => [hold.senderThreadId, hold.targetThreadId]))]
-    return { chainId: chain.chainId, holdId: holds[0].holdId, used: chain.used, held: holds.length, between: ids.map((id) => ({ threadId: id, title: this.titleOf(id) ?? null })) }
+    // A sender on another computer has no thread here: its title as it came, and the computer's name (issue #2045).
+    const remote = new Map(holds.flatMap((hold) => {
+      const sender = hold.kind === 'work' ? (hold.payload as HeldWork | null)?.actor?.remote : undefined
+      return sender ? [[hold.senderThreadId, `${sender.title || 'An agent'} (on ${sender.computer})`] as const] : []
+    }))
+    return { chainId: chain.chainId, holdId: holds[0].holdId, used: chain.used, held: holds.length, between: ids.map((id) => ({ threadId: id, title: remote.get(id) ?? this.titleOf(id) ?? null })) }
   }
 
   /** Liveness touch for an engine run (SPEC §12.4 rule 2), at most once per throttle window. */
@@ -5581,7 +5595,7 @@ export class OrchestratorService extends EventEmitter {
   private async sendToThreadAsAgent(
     threadId: string,
     input: { content: string },
-    options: { clientRequestId: string; actor: AgentActor; bot?: { botId: string; name: string }; forceQueue?: boolean; refuseWhilePaused?: boolean; hidePreamble?: boolean; chainHold?: string; notify?: { messageKey: string } }
+    options: { clientRequestId: string; actor: AgentActor; bot?: { botId: string; name: string }; forceQueue?: boolean; refuseWhilePaused?: boolean; hidePreamble?: boolean; chainHold?: string; notify?: { messageKey: string }; runningMinutes?: number }
   ): Promise<AgentSendResult> {
     const engine = this.requireRunEngine()
     // A bot's thread sends only as the owner's bot, with "use your threads" held by the turn that sends (or, for a thread
@@ -5615,7 +5629,7 @@ export class OrchestratorService extends EventEmitter {
   private async admitAgentMessage(
     threadId: string,
     input: { content: string },
-    options: { clientRequestId: string; actor: AgentActor; forceQueue?: boolean; refuseWhilePaused?: boolean; chainHold?: string; notify?: { messageKey: string } },
+    options: { clientRequestId: string; actor: AgentActor; forceQueue?: boolean; refuseWhilePaused?: boolean; hidePreamble?: boolean; chainHold?: string; notify?: { messageKey: string }; runningMinutes?: number },
     ctx: { bot?: { botId: string; name: string }; sender: AgentActor; letter: { content: string; sender: AgentSender }; mode?: PermissionMode; joinMode?: PermissionMode }
   ): Promise<AgentSendResult> {
     const engine = this.requireRunEngine()
@@ -5632,10 +5646,11 @@ export class OrchestratorService extends EventEmitter {
     // One message of the sender's chain, decided before the send; a retry of a send that went is not counted again. Past
     // the budget it is held for the person (`AgentMessageHeld`), with the notify watch it asked for; Continue sends it
     // (`chainHold`), counted in the new budget with its run. The same message while its first copy is held joins that hold.
-    const step = bot || !sender.chain || options.chainHold || this.earlierAgentSend(threadId, options.clientRequestId)
+    const step = bot || !(sender.chain || sender.remote?.chain) || options.chainHold || this.earlierAgentSend(threadId, options.clientRequestId)
       ? undefined
       : this.admitChainStep(sender, threadId, 'work', options.clientRequestId, {
-        threadId, input, clientRequestId: options.clientRequestId, actor: options.actor, ...(mode ? { mode } : {}), ...(options.notify ? { watchKey: options.notify.messageKey } : {})
+        threadId, input, clientRequestId: options.clientRequestId, actor: options.actor, ...(mode ? { mode } : {}), ...(options.notify ? { watchKey: options.notify.messageKey } : {}),
+        ...(options.hidePreamble ? { hidePreamble: true as const } : {}), ...(options.runningMinutes !== undefined ? { runningMinutes: options.runningMinutes } : {})
       } satisfies HeldWork, true, joinMode ? this.joinHeldWork(threadId, sender, input.content, joinMode, options.clientRequestId, options.notify) : undefined)
     // The same text from the same thread again within the window is refused as a repeat, decided at admission (under the
     // thread's lock, so two at once cannot both pass) and only for a new request: a retry with the same key replays.
@@ -5712,16 +5727,21 @@ export class OrchestratorService extends EventEmitter {
   /**
    * The sender with the count of agent messages in a row that led to this one (its own run's count, 0 for a run a person
    * started, plus one) and, for a sender on this computer, its chain (`chainIdOf`), whose budget decides whether the
-   * message goes (`admitChainStep`). A sender on another computer has no chain here: past `AGENT_MESSAGE_MAX_HOPS` in a
-   * row its message is refused.
+   * message goes (`admitChainStep`). A sender on another computer has no run here: past `AGENT_MESSAGE_MAX_HOPS` in a
+   * row its message is refused, unless it named its chain (`AgentActor.remote.chain`, issue #2045), which then decides.
    */
   private withAgentHops(actor: AgentActor): AgentActor {
     // A sender on another computer has no run here: its count was set by this computer when the call came in
     // (`bridge/routed/remoteAgent.ts`), the larger of what it carried and this computer's own count.
     if (actor.remote) {
-      const hops = actor.hops ?? 1
-      if (hops > AGENT_MESSAGE_MAX_HOPS)
-        throw new DomainRpcError('agent_hops_exceeded', `This message would be agent message number ${hops} in a row without a person in between; the limit is ${AGENT_MESSAGE_MAX_HOPS}. Wait for a person to reply before going on.`)
+      let hops = actor.hops ?? 1
+      if (hops > AGENT_MESSAGE_MAX_HOPS) {
+        if (!actor.remote.chain)
+          throw new DomainRpcError('agent_hops_exceeded', `This message would be agent message number ${hops} in a row without a person in between; the limit is ${AGENT_MESSAGE_MAX_HOPS}. Wait for a person to reply before going on.`)
+        // Once a person let its chain go on here, the chain counts in this computer's budget: the place the message takes there.
+        const chain = this.requireRunEngine().chains.get(actor.remote.chain)
+        if (chain) hops = Math.min(hops, chain.used + 1)
+      }
       return { ...actor, hops }
     }
     const store = this.requireRunEngine().store
@@ -5734,9 +5754,16 @@ export class OrchestratorService extends EventEmitter {
    * one that cannot wait (`holdable` false) is refused (`ChainBudgetReached`, `agent_hops_exceeded`).
    */
   private admitChainStep(sender: AgentActor, targetThreadId: string, kind: ChainHoldKind, requestKey: string, payload: unknown, holdable = true, sameAs?: ChainMessage['sameAs']): string | undefined {
-    if (!sender.chain || sender.remote) return undefined
+    // A sender on another computer that named its chain: only its messages of work are held here, at its own count past
+    // the limit or behind what its chain holds; until then it keeps no record here (`ChainMessage.remote`).
+    const remote = sender.remote
+    const chainId = remote ? (kind === 'work' ? remote.chain : undefined) : sender.chain
+    if (!chainId) return undefined
     const chains = this.requireRunEngine().chains
-    const admission = chains.admit({ chainId: sender.chain, senderThreadId: sender.threadId, senderRunId: sender.runId, targetThreadId, kind, requestKey, payload, holdable, ...(sameAs ? { sameAs } : {}) })
+    const admission = chains.admit({
+      chainId, senderThreadId: sender.threadId, senderRunId: sender.runId, targetThreadId, kind, requestKey, payload, holdable, ...(sameAs ? { sameAs } : {}),
+      ...(remote ? { remote: { rootThreadId: targetThreadId, over: (sender.hops ?? 1) > AGENT_MESSAGE_MAX_HOPS } } : {})
+    })
     if (admission.status === 'go') return admission.chainId
     const rootThreadId = chains.get(admission.chainId)?.rootThreadId ?? sender.threadId
     if (!admission.replayed) this.showChainHold(rootThreadId)
@@ -5888,6 +5915,10 @@ export class OrchestratorService extends EventEmitter {
       const mode = this.senderMode((hold.payload as HeldWork).actor)
       return isStricter(limit, mode) ? mode : undefined
     }
+    // A message from an agent on a computer this one has blocked since is never sent: Stop is the only answer to it.
+    const blocked = answer === 'continue' ? chains.heldFor(chainId).map((hold) => this.blockedSender(hold)).find(Boolean) : undefined
+    if (blocked)
+      throw new DomainRpcError('conflict', `A waiting message came from an agent on ${blocked}, which this computer blocks now, so it cannot be sent. Stop it instead.`, { threadId, reason: 'sender_blocked' })
     if (answer === 'continue' && limit) {
       const mode = chains.heldFor(chainId).map(aboveLimit).find(Boolean)
       if (mode)
@@ -5913,7 +5944,15 @@ export class OrchestratorService extends EventEmitter {
         try {
           if (current.kind === 'work') {
             const work = current.payload as HeldWork
-            const sent = await this.sendToThreadAsAgent(work.threadId, work.input, { clientRequestId: work.clientRequestId, actor: work.actor, chainHold: current.holdId })
+            // A sender on another computer: sent as that computer's message was, the first of the new budget, in no more
+            // than its device may run now (`senderMode`), and not at all once blocked.
+            if (this.blockedSender(current)) throw new Error('The computer that sent it is blocked here now.')
+            const sent = work.actor.remote
+              ? await this.sendForRemoteAgent(work.threadId, work.input, {
+                clientRequestId: work.clientRequestId, actor: { ...work.actor, hops: 1 }, chainHold: current.holdId,
+                ...(work.hidePreamble ? { fromLauncher: true } : {}), ...(work.runningMinutes !== undefined ? { runningMinutes: work.runningMinutes } : {})
+              })
+              : await this.sendToThreadAsAgent(work.threadId, work.input, { clientRequestId: work.clientRequestId, actor: work.actor, chainHold: current.holdId })
             // Its sender's watch, and those of repeats that joined it until it was sent.
             this.makeHoldWatches(current.holdId, sent.runId)
           } else {
@@ -5944,6 +5983,8 @@ export class OrchestratorService extends EventEmitter {
 
   /** Tells a held message's sender what became of it, with a quiet note from Mousse it reads with its next turn. */
   private tellHoldSender(hold: ChainHoldRecord, outcome: string): void {
+    // A sender on another computer has no thread here to tell: it was told its message is held, and ended its turn.
+    if (hold.kind === 'work' && (hold.payload as HeldWork).actor.remote) return
     const text = hold.kind === 'work' ? (hold.payload as HeldWork).input.content : (hold.payload as AgentNotePayload).text
     const title = this.titleOf(hold.targetThreadId)
     const payload: AgentNotePayload = {
@@ -5959,7 +6000,33 @@ export class OrchestratorService extends EventEmitter {
 
   /** The most an agent's message may do: its own run's mode here, or for a sender on another computer the mode it was held to. */
   private senderMode(actor: AgentActor): PermissionMode {
-    return actor.remote ? actor.remote.mode : this.runPermissionMode(actor.runId)
+    if (!actor.remote) return this.runPermissionMode(actor.runId)
+    const limit = this.remoteSenderPolicy?.(actor.remote.node).maxPermissionMode
+    return limit ? narrowPermissionMode(actor.remote.mode, limit) : actor.remote.mode
+  }
+
+  /** The name of the computer a held message's agent is on, when this computer blocks it now. */
+  private blockedSender(hold: ChainHoldRecord): string | undefined {
+    const remote = hold.kind === 'work' ? (hold.payload as HeldWork | null)?.actor?.remote : undefined
+    return remote && this.remoteSenderPolicy?.(remote.node).blocked ? remote.computer : undefined
+  }
+
+  /**
+   * Drops what agents on computer `node` sent that waits for a person here (`chainPrefix`, its chains), as Stop would:
+   * the device is blocked, and nothing it sent may go. Returns how many messages were dropped.
+   */
+  stopHeldFrom(chainPrefix: string): number {
+    const chains = this.requireRunEngine().chains
+    let stopped = 0
+    const roots = new Set<string>()
+    for (const hold of chains.heldWithPrefix(chainPrefix)) {
+      if (!chains.settleHold(hold.holdId, 'stopped', 'held', { reason: 'sender_blocked' })) continue
+      stopped += 1
+      const root = chains.get(hold.chainId)?.rootThreadId
+      if (root) roots.add(root)
+    }
+    for (const root of roots) this.showChainHold(root)
+    return stopped
   }
 
   /**
@@ -6497,7 +6564,10 @@ export class OrchestratorService extends EventEmitter {
         const mark = this.remoteAgentMark(options.actor, true, 'thread_send')
         // The owner's bot is shown there by its name and face; a computer from before it drops them (`ROUTED_DROPPABLE_KEYS`).
         const bot = options.actor.remote ? undefined : this.botSenderOf(options.actor, 'thread_send')
-        return service.send(target, input, { clientRequestId: options.clientRequestId, mark, ...(bot ? { bot: this.routedBot(bot) } : {}) })
+        // The sender's chain: past the limit that computer holds the message for a person there, as one computer does
+        // (issue #2045). A computer from before it drops it and refuses the message.
+        const chain = options.actor.remote || bot ? undefined : chainIdOf(this.requireRunEngine().store, options.actor.runId)
+        return service.send(target, input, { clientRequestId: options.clientRequestId, mark, ...(bot ? { bot: this.routedBot(bot) } : {}), ...(chain ? { chain } : {}) })
       },
       steer: (target, runId, text, options) => service.steer(target, runId, text, { clientRequestId: options.clientRequestId, mark: this.remoteAgentMark(options.actor, true, 'thread_send') }),
       interrupt: (target, runId, options) => service.interrupt(target, runId, { clientRequestId: options.clientRequestId, mark: this.remoteAgentMark(options.actor, false, 'thread_stop') }),
@@ -7166,11 +7236,13 @@ export class OrchestratorService extends EventEmitter {
   async sendForRemoteAgent(
     threadId: string,
     input: { content: string },
-    options: { clientRequestId: string; actor: AgentActor; fromLauncher?: boolean; forceQueue?: boolean; refuseWhilePaused?: boolean; runningMinutes?: number }
+    options: { clientRequestId: string; actor: AgentActor; fromLauncher?: boolean; forceQueue?: boolean; refuseWhilePaused?: boolean; runningMinutes?: number; chainHold?: string }
   ): Promise<AgentSendResult & { deadlineMinutes?: number }> {
     if (!options.actor.remote) throw new Error('sendForRemoteAgent needs an agent on another computer.')
     this.assertNotBotThread(threadId)
-    const { runningMinutes, fromLauncher, ...sendOptions } = options
+    const { fromLauncher, ...sendOptions } = options
+    const runningMinutes = options.runningMinutes
+    // A message held at its chain's limit keeps both, for the Continue that sends it (`HeldWork`).
     const sent = await this.sendToThreadAsAgent(threadId, input, { ...sendOptions, ...(fromLauncher ? { hidePreamble: true } : {}) })
     // A limit binds the run the send started (a retry finds the same run and keeps what it used). A queued message has
     // no run yet: the answer then carries no limit, and the agent's computer keeps stopping it by its own clock.

@@ -6,6 +6,7 @@ import { NetError, isBlobId, isId, type NodeId, type RpcArtifactRef } from '../.
 import type { NodeCapability } from '../../../shared/net'
 import {
   ROUTED_AGENT_BOT_KEY,
+  ROUTED_AGENT_CHAIN_KEY,
   ROUTED_AGENT_KEY,
   ROUTED_FORBIDDEN_KEYS,
   ROUTED_JOB_METHODS,
@@ -229,6 +230,9 @@ export function validateRoutedParams(
     if (value[ROUTED_AGENT_KEY] === undefined) throw new NetError('bad_request', `${ROUTED_AGENT_BOT_KEY} comes only with ${ROUTED_AGENT_KEY}.`)
     parseRoutedAgentBot(value[ROUTED_AGENT_BOT_KEY])
   }
+  // So does the sender's chain, which only lets an agent's message be held there instead of refused.
+  if (value[ROUTED_AGENT_CHAIN_KEY] !== undefined && value[ROUTED_AGENT_KEY] === undefined)
+    throw new NetError('bad_request', `${ROUTED_AGENT_CHAIN_KEY} comes only with ${ROUTED_AGENT_KEY}.`)
   const threadKey = row.threadIds?.[0] ?? 'threadId'
   switch (row.target) {
     case 'thread':
@@ -331,6 +335,8 @@ export class OwnerRoutes {
       sweepMs: options.terminalSweepMs
     })
     options.services.routedTerminals = this.terminals
+    // A held message from an agent of a device runs at Continue in what the device may do then (issue #2045).
+    options.services.orchestrator.remoteSenderPolicy = (node) => options.policy.get(node as NodeId)
     this.remoteAgent = new RemoteAgentCalls({
       services: options.services,
       policy: options.policy,

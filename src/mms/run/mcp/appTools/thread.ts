@@ -1476,6 +1476,13 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       throw sendConflict(error) ?? error
     }
     if (sent.status === 'uncertain') return json({ ok: false, status: 'uncertain', threadId: target.threadId, computer: target.computer, message: sent.message })
+    // Held there at its chain's limit (issue #2045), as on one computer: the person there decides, and this agent ends its turn.
+    if (sent.status === 'held')
+      return json({
+        threadId: target.threadId, computer: target.computer, intent: 'work', status: 'held', delivery: 'held_for_person', holdId: sent.holdId, replayed: sent.replayed,
+        ...(sent.joined ? { joined: true } : {}),
+        note: `${sent.note} The person decides on ${target.computer}, and this thread is not told what they chose: thread_wait or thread_read on that thread shows it later.`
+      })
     const bot = botThreadCall(bots, ctx)
     if (bot && !sent.replayed) botChip(bot, 'thread_send', target.threadId, undefined, args.content)
     const { status: _status, ...rest } = sent
