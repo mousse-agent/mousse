@@ -31,7 +31,7 @@ const IDLE_DISPOSE_MS = 5 * 60_000
  * running reads and phone jobs use each worker, so a stopped one can tell whether a worker still
  * voicing its segment is needed by anyone else.
  */
-let pool: { model: LocalTtsModel; workers: TtsWorker[]; leases: Map<TtsWorker, Set<object>> } | null = null
+let pool: { model: LocalTtsModel; workers: TtsWorker[]; leases: Map<TtsWorker, Set<object>>; openedByStream?: true } | null = null
 /** True while `disposeLocalEngine` ends the jobs; no worker is replaced meanwhile. */
 let disposing = false
 let lastRequestId = 0
@@ -464,7 +464,6 @@ export async function speakWithLocalStream(
 ): Promise<void> {
   const { voice, speed, pause } = options
   let gap = 0
-  let openedPool: typeof pool = null
   let fail!: (error: Error) => void
   const failed = new Promise<never>((_, reject) => { fail = reject })
   cancelIdleDispose()
@@ -485,7 +484,7 @@ export async function speakWithLocalStream(
             return playing
           })
         })
-        if (pool !== previousPool) openedPool = pool
+        if (pool && pool !== previousPool) pool.openedByStream = true
         if (pool?.model.id === modelId) sessionStops.add(fail)
         await synthesis
       }
@@ -495,7 +494,7 @@ export async function speakWithLocalStream(
     activeSessions--
     // Leave Read aloud's warm pool alone and keep workers leased by another job.
     if (activeSessions === 0 && pool) {
-      if (pool === openedPool) disposeLocalEngine()
+      if (pool.openedByStream) disposeLocalEngine()
       else scheduleIdleDispose()
     }
   }
