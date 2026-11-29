@@ -225,8 +225,8 @@ Read at `e067e95b9`; file and line references are from that commit.
   linked device (`BotDeviceAccessStore.ts:128-146`, `MmsProfileServices.ts:397-407`).
 - A bot with no grant row has its starter permissions approved by the owner's first chat message
   (`approveStarterIfNeeded`, `BotEngine.ts:1925`).
-- A bot's name on a thread is hidden from devices outside the bot's reach by `withHiddenBots`
-  (`src/mms/bots/botReach.ts:150-176`), which knows only `startedByBot`.
+- At this baseline, `withHiddenBots` in `src/mms/bridge/remote/botReach.ts` hides the `startedByBot` name from
+  devices outside the bot's Reach.
 
 **The root of it:** speech is built into one composer of one window, and a bot can be talked to only in its own
 chat. The pill needs a second window, speech that is not tied to a composer, and a way for a bot to answer in an
@@ -314,7 +314,7 @@ verify echo cancellation on laptop speakers, so voice interruption requires the 
 | | Mark | Why |
 |---|---|---|
 | 1. One owner | Yes | Threads, bots, `settings.pill` and meetings: the daemon. Window place, focus and the microphone lock: main. The pill's mode: `pillStore`. A voice chat: its `VoiceSession`. |
-| 2. Kept by structure | Mostly | Rule 6 by the target calling the Send path. Rule 7 by one lock in main. Rules 3 and 4 by Quick chat being an ordinary thread. Rule 10 by the window being unfocusable at rest. Rule 11 is kept by a test, not by structure. |
+| 2. Kept by structure | Mostly | Rule 6 by the target calling the Send path. Rule 7 by one lock in main. Rules 3 and 4 by Quick chat being an ordinary thread. Rule 10 by showing the pill without activating it and requesting focus only for typing. Rule 11 is kept by a test, not by structure. |
 | 3. Next two features | Yes | Hold-to-talk replaces only how a shortcut starts and stops (6.1, 6.5). Remote speech models replace the engines under `turnDetector` and `streamingSpeaker`, not the loop. |
 | 4. Replaceable parts | Yes | The pill uses voice chat, Quick chat threads and built-in bots; none of them needs the pill. Meeting notes needs only the recorder and the notes thread. |
 | 5. No compatibility layer | Yes | Every stored field is new and optional. Nothing old is kept alive beside a replacement. |
@@ -368,8 +368,9 @@ as too much memory (then option B of 4.3).
   nearest screen edge. The window is always exactly as large as what is drawn, so nothing outside the pill is
   covered (click-through with forwarding does not exist on Linux). The place is stored per screen layout in
   `settings.pill`, clamped to a visible screen on start.
-- **Focus** (rule 10). The window is not focusable at rest. Opening Quick chat makes it focusable and focuses it;
-  closing makes it unfocusable again, which gives focus back to the app behind.
+- **Focus** (rule 10). Mousse shows the pill without activating it and requests focus only when typing opens.
+  On Windows and macOS the pill is unfocusable at rest. On Linux the pill is created focusable, so a click on the
+  bead can focus it, and closing typing hides and re-shows the pill without activating it.
 - **Lifetime.** While the pill window exists, closing the main window does not quit the GUI. `mainWindow` is cleared
   when the main window closes, and "is there a main window" replaces "is there any window" where main decides to
   make or show one (`activate` on macOS, `second-instance`, Open Mousse), so the main window comes back from the dock
@@ -427,14 +428,15 @@ as too much memory (then option B of 4.3).
   send from the main window, archive it.
 - The GUI passes the field through: `createParams` in `registerGuiIpc.ts:2598-2617` forwards only fields it knows,
   so it and the preload's `threads.create` gain `answeredAs`.
-- On each turn of such a thread, the orchestrator adds a short pack, the bot's name, role and what it remembers, to
+- On a turn started by this computer's GUI or CLI or by a device within the bot's Reach, the orchestrator adds a short pack, the bot's name, role and what it remembers, to
   the turn's preamble through the seam bot turns already use (`botPreamble` and `withBotPack`,
   `OrchestratorService.ts:1218, 5056-5062`). The pack comes from a new pure builder in the bot code. It cannot reuse
   `instructionsOf`, which describes bot tools this thread does not have (`BotEngine.ts:3701`), or the chat's memory
   pack, which needs an activation and an epoch (`contextPack.ts:195-206`): it reads the bot's definition and its kept
-  memories and changes nothing. If the bot is gone, the pack is left out and the thread carries on.
-- `withHiddenBots` (`botReach.ts`) hides `answeredAs` from a device outside the bot's reach, as it hides
-  `startedByBot`.
+  memories and changes nothing. A sender without Reach or a known identity gets ordinary thread history, as does a turn after the bot is deleted. Steering requires the same access to the bot.
+- `withHiddenBots` (`botReach.ts`) hides `answeredAs` from a device outside the bot's Reach, as it hides
+  `startedByBot`. Shared streams and cached mutation replies omit `answeredAs` because they can be replayed to a
+  reader whose Reach has changed.
 - When the first turn of such a thread ends, the bot's journal gets one entry: the kind, the thread's title and its
   link.
 - Nothing else about bots changes. In particular rule 4.
@@ -525,6 +527,8 @@ as too much memory (then option B of 4.3).
 - **The record** (`src/mms/meetings/`, daemon): `meetings.start`, `.append`, `.pause`, `.finish`, `.get`, `.list`. A
   meeting has an id, times, its sources, its state (recording, paused, transcribing, done, interrupted), a
   transcript file that grows by segments (`{ start, end, source, text }`) and, once made, its notes thread.
+  `MmsProfileServices` recovers interrupted meetings when each profile starts. The Bridge table classifies these
+  methods as local, and clients on the recording computer use the daemon's owner token to call them.
 - **The recorder** (`src/renderer/meeting/`, in the pill's page): each source is cut at pauses into pieces of at most
   30 s and transcribed in order by the existing speech-to-text worker; each piece's text is appended to the daemon as
   soon as it exists. If transcription falls behind, sound waits in a temporary file under the profile, deleted once
@@ -557,7 +561,7 @@ New entries for `docs/GLOSSARY.md`, each added by the slice that makes it real:
   a fork of a thread.
 - **Answered as a bot**: an ordinary thread whose agent takes a bot's name, role, memory and Talk model. It is not one
   of the bot's own threads.
-- **Built-in bot**: a bot Mousse makes for every profile: Mousse and Meeting notes.
+- **Built-in bot**: a bot Mousse makes for a profile when the pill feature needs it. Enabling the pill adds Mousse, and slice E4 adds Meeting notes when there is something for it to do.
 - **Voice chat**: talking with a thread's agent or a bot: what is said is sent as messages, and replies are spoken.
 - **Waiting for you**: the pill's sign that its thread has an open question or approval.
 

@@ -10,7 +10,9 @@ import { useAppStore } from '../../stores/appStore'
 import { devicesLine, mousseIdName, mousseIdSignedIn, useMousseId, useMousseIdAvailable } from '../../stores/mousseIdStore'
 import { openSettingsSection } from '../../lib/settingsNavigation'
 import { sidebarProfileShown } from '../../lib/railPages'
+import { runWithToast } from '../../lib/actionToast'
 import { MousseIdAvatar } from '../MousseIdAvatar'
+import { showToast } from '../ui/Toast'
 import { ProfileEditDialog, type ProfileEditMode, type ProfileEditValues } from './ProfileEditDialog'
 import { ProfileRowMenu } from './ProfileRowMenu'
 import './profile-switcher.css'
@@ -270,7 +272,6 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
 
   const archiveProfile = async (profile: ProfilePublicDto) => {
     if (profile.isDefault || active.length <= 1) return
-    if (!window.confirm(`Archive ${profile.displayName}?`)) return
     setBusy(true)
     setError(null)
     setDialogError(null)
@@ -280,9 +281,17 @@ export function ProfileSwitcher({ onSwitched, variant = 'sidebar' }: ProfileSwit
         const fallback = active.find((item) => item.isDefault) ?? active.find((item) => item.id !== profile.id)
         if (!fallback || !await switchProfile(fallback.id, { holdBusy: true })) return
       }
-      await window.mousse.profiles.archive(profile.id, profile.revision)
+      const archived = await window.mousse.profiles.archive(profile.id, profile.revision)
       setDialog(null)
       window.dispatchEvent(new Event('mousse:profiles-changed'))
+      showToast({
+        message: `Archived ${profile.displayName}`,
+        key: `profile-archive:${profile.id}`,
+        action: { label: 'Undo', run: () => void runWithToast('restore', async () => {
+          await window.mousse.profiles.restore(profile.id, archived.profile.revision)
+          window.dispatchEvent(new Event('mousse:profiles-changed'))
+        }) }
+      })
       await reload()
     } catch (cause) {
       if (dialog) setDialogError(messageOf(cause))

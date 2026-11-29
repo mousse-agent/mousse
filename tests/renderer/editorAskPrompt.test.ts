@@ -217,6 +217,31 @@ describe('watching for asks', () => {
     expect(request).toHaveBeenCalledTimes(5)
   })
 
+  it('stays quiet while networking refuses the read, and reads again when networking changes', async () => {
+    vi.useFakeTimers()
+    let on = false
+    const { win, request } = stubWindow({
+      'bridge.editorAsks': async () => (on ? { asks: [ask('a')] } : Promise.reject(new Error('Mousse Net is off.')))
+    })
+    const netListeners = new Set<() => void>()
+    ;(win.mousse as { net: Record<string, unknown> }).net.onUpdated = (cb: () => void) => {
+      netListeners.add(cb)
+      return () => netListeners.delete(cb)
+    }
+    const stop = watchEditorAsks()
+    await vi.advanceTimersByTimeAsync(EDITOR_ASK_RECONCILE_MS * 4)
+    expect(request).toHaveBeenCalledTimes(1)
+    on = true
+    for (const listener of netListeners) listener()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(useEditorAskStore.getState().asks).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(EDITOR_ASK_RECONCILE_MS)
+    expect(request).toHaveBeenCalledTimes(3)
+    stop()
+    expect(netListeners.size).toBe(0)
+  })
+
   it('works in a shell without ask events', async () => {
     vi.useFakeTimers()
     const { request } = stubWindow({ 'bridge.editorAsks': async () => ({ asks: [] }) }, false)

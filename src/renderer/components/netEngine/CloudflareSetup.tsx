@@ -15,8 +15,6 @@ const STATE_TEXT: Record<NetEngineCloudflare['state'], string> = {
   failed: 'Needs attention'
 }
 
-const ACTION_STYLE = { gap: 'var(--space-8)', marginTop: 'var(--space-8)' }
-
 /**
  * Let a device in → Cloudflare Tunnel: set one up on the owner's own domain (sign in, then Make code once it runs),
  * or use a tunnel they already run (its address is pasted in Reach this computer).
@@ -36,7 +34,6 @@ export function CloudflareSetup({
   onOwnTunnel: () => void
 }) {
   const { busy, error, call } = useDaemonCall()
-  const [confirmForget, setConfirmForget] = useState(false)
   const [own, setOwn] = useState(false)
   const opened = useRef<string | undefined>(undefined)
   const loginUrl = connection?.loginUrl
@@ -63,32 +60,6 @@ export function CloudflareSetup({
   const { state, hostname, message, canForget } = connection
   const notCarried = readiness && tunnelWay && tunnelWay.state !== 'ready' ? tunnelWay : undefined
   const canMake = state === 'connected' && (!readiness || tunnelWay?.state === 'ready')
-  const canConnect = state === 'off' || state === 'failed'
-  if (confirmForget && canConnect && canForget) {
-    return (
-      <div>
-        <p className="settings-muted">The tunnel and its DNS record will stay in Cloudflare.</p>
-        {error && <p role="alert" className="chat-error">{error}</p>}
-        <div className="devices-dialog-actions" style={ACTION_STYLE}>
-          <button type="button" className="settings-btn" onClick={() => setConfirmForget(false)} disabled={busy}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="settings-btn danger-fill"
-            disabled={busy}
-            onClick={() => {
-              void call('netEngine.cloudflare.forget', {}).then((answer) => {
-                if (answer) setConfirmForget(false)
-              })
-            }}
-          >
-            Forget connection
-          </button>
-        </div>
-      </div>
-    )
-  }
   return (
     <div className="engine-choices">
       <div className="engine-choice-list" role="radiogroup" aria-label="Cloudflare Tunnel">
@@ -142,7 +113,7 @@ export function CloudflareSetup({
             busy={busy}
             call={call}
             canMake={canMake}
-            onForget={() => setConfirmForget(true)}
+            onForget={() => void call('netEngine.cloudflare.forget', {})}
             onMake={onMake}
           />
         </>
@@ -183,8 +154,8 @@ function SetupActions({
         </button>
       )}
       {canConnect && canForget && (
-        <button type="button" className="settings-btn" disabled={busy} onClick={onForget}>
-          Forget connection…
+        <button type="button" className="settings-btn" disabled={busy} title="The tunnel and its DNS record stay in Cloudflare" onClick={onForget}>
+          Forget connection
         </button>
       )}
       {state === 'connected' ? (

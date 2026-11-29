@@ -1339,11 +1339,6 @@ html[data-chat-width='full'] .chat {
   cursor: default;
 }
 
-/* Discard, confirmed from a notice: the destructive button says so in red text. */
-.composer-discard-dialog .btn-danger {
-  color: var(--danger);
-}
-
 .composer {
   border: 1px solid var(--border);
   border-radius: 15px;

@@ -31,7 +31,6 @@ export function ChatWorkspace() {
   const snapshot = useChatsStore((s) => s.snapshot)
   const loading = useChatsStore((s) => s.loading)
   const error = useChatsStore((s) => s.error)
-  const newChatOpen = useChatsStore((s) => s.newChatOpen)
   const activeBotId = useChatsStore((s) => s.activeBotId)
   const bots = useBotsStore((s) => s.bots)
   const bot = activeBotId ? bots.find((entry) => entry.id === activeBotId) : undefined
@@ -57,9 +56,7 @@ export function ChatWorkspace() {
   }, [activeId, messages?.length, network?.records.length, running])
   const setDraft = (value: string) => { if (activeId) useChatsStore.getState().setDraft(activeId, value) }
   const newBot = () => useBotsStore.getState().openNewBot()
-  // New bot is not here: `NewBotDialogHost` in App keeps it open whichever pane shows.
-  const dialogs = <>{newChatOpen && <NewChatDialog />}<BotDialogs /></>
-  if (bot) return <main className="chat-workspace" aria-label="Chats workspace"><BotChatView key={bot.id} bot={bot} />{dialogs}</main>
+  if (bot) return <main className="chat-workspace" aria-label="Chats workspace"><BotChatView key={bot.id} bot={bot} /></main>
   // Nothing to talk to yet: the first bot is one click away (bot-ui §4.1).
   const firstBot = !chat && !snapshot.chats.length && !bots.length && !loading
   return <main className="chat-workspace" aria-label="Chats workspace">
@@ -102,6 +99,14 @@ export function ChatWorkspace() {
         {error && <p role="alert" className="chat-error">{error}</p>}</div>}
     </section>
     {chat?.kind === 'group' && chat.presentation !== 'network' && !network && <ChatResourcesPanel key={chat.id} chat={chat} />}
-    {dialogs}
   </main>
+}
+
+/**
+ * New chat or group and a bot's Rename, Change look and Delete. They open from the Chats sidebar too, which can show
+ * beside a thread, so App keeps them whichever workspace shows (as `NewBotDialogHost` does for New bot).
+ */
+export function ChatDialogsHost() {
+  const newChatOpen = useChatsStore((s) => s.newChatOpen)
+  return <>{newChatOpen && <NewChatDialog />}<BotDialogs /></>
 }

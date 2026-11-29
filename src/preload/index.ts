@@ -96,6 +96,7 @@ import type {
   Task,
   TaskStatus,
   Thread,
+  ThreadAnsweredAsInput,
   ThreadListVersion,
   ThreadRowPayload,
   ThreadActivitySnapshot,
@@ -127,6 +128,7 @@ import type {
 import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '../shared/profiles/types'
 import type { WarmStartView } from '../shared/warmStart'
 import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent, TitleOptions } from '../shared/settings'
+import type { PillContentBounds, PillSizeRequest } from '../shared/pill'
 import type { LineEditStatsSnapshot, UsageStatsSnapshot } from '../shared/lineEditStats'
 import type {
   McpConfigSourceDescriptor,
@@ -223,6 +225,15 @@ async function attachmentPath(file: File, target: { kind: 'bot' } | { kind: 'thr
 
 /** The warm start is read once per page load (`app.warmStartView`). */
 let warmStartTaken = false
+
+// Open in Mousse can create this page. Hold the latest request until the
+// main renderer has bound its profile and installed its listener.
+let pendingOpenThread: string | undefined
+const openThreadListeners = new Set<(threadId: string) => void>()
+ipcRenderer.on('app:openThread', (_event, threadId: string) => {
+  if (openThreadListeners.size === 0) pendingOpenThread = threadId
+  else for (const listener of openThreadListeners) listener(threadId)
+})
 
 const api = {
   platform: process.platform,
@@ -1091,9 +1102,9 @@ const api = {
      * `opts.model` and `opts.permissionMode`: what the composer shows, so the thread is made with them.
      * `opts.started` lists it in the sidebar at once, for a chat created to send a message (ignored with `node`).
      */
-    create: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
+    create: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
       ipcRenderer.invoke('threads:create', name, projectId, opts),
-    createAndSelect: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
+    createAndSelect: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
       ipcRenderer.invoke('threads:createAndSelect', name, projectId, opts),
     select: (threadId: string): Promise<void> => ipcRenderer.invoke('threads:select', threadId),
     /** A page of the messages before `before` of a long thread of another computer. */
@@ -1395,16 +1406,13 @@ const api = {
         ipcRenderer.invoke('providers:instances:respondSignIn', operationId, response),
       signOut: (instanceId: string): Promise<InstanceSnapshot> =>
         ipcRenderer.invoke('providers:instances:signOut', instanceId),
-      /** "Run anyway with <version>": allows a version with a known problem for the program checked now. */
-      allowKnownProblem: (instanceId: string, version: string): Promise<InstanceSnapshot> =>
-        ipcRenderer.invoke('providers:instances:allowKnownProblem', instanceId, version),
       /** Checks again, bypassing the cached status. */
       recheck: (instanceId: string): Promise<InstanceSnapshot> =>
         ipcRenderer.invoke('providers:instances:recheck', instanceId),
       /** The provider's own settings file (Claude's settings.json), secrets masked; null when Mousse does not edit it. */
       vendorSettings: (instanceId: string): Promise<VendorSettingsView | null> =>
         ipcRenderer.invoke('providers:instances:vendorSettings', instanceId),
-      /** Sets or removes (`value: null`) one setting there; a file shared with the terminal needs `confirmShared`. */
+      /** Sets or removes (`value: null`) one setting there. */
       setVendorSetting: (input: SetVendorSettingInput): Promise<VendorSettingsView> =>
         ipcRenderer.invoke('providers:instances:setVendorSetting', input),
       /** A Codex entry's model provider, or the one its config.toml offers (key masked); null for other agents. */
@@ -1524,7 +1532,7 @@ const api = {
       ipcRenderer.on('diagnostics:memoryNotice', handler)
       return () => ipcRenderer.removeListener('diagnostics:memoryNotice', handler)
     },
-    /** Writes a service heap snapshot to `diagnostics/heap-snapshots/`, after the person confirmed the warning. */
+    /** Writes a service heap snapshot to `diagnostics/heap-snapshots/`, on a click of Write in Settings. */
     heapSnapshot: (): Promise<{ file: string; mb: number }> => ipcRenderer.invoke('diagnostics:heapSnapshot'),
     /**
      * The window's own counters (mounted turns and rows, its caches), read only when the profiler asks for this
@@ -1580,9 +1588,11 @@ const api = {
       ipcRenderer.invoke('app:attentionCount', count),
     /** A thread the person asked to open from outside the window, such as by clicking its notification. */
     onOpenThread: (cb: (threadId: string) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, threadId: string) => cb(threadId)
-      ipcRenderer.on('app:openThread', handler)
-      return () => ipcRenderer.removeListener('app:openThread', handler)
+      openThreadListeners.add(cb)
+      const threadId = pendingOpenThread
+      pendingOpenThread = undefined
+      if (threadId) cb(threadId)
+      return () => { openThreadListeners.delete(cb) }
     },
     /** A bot whose notification was clicked: open its chat. */
     onOpenBot: (cb: (botId: string) => void): (() => void) => {
@@ -1719,6 +1729,15 @@ const api = {
     /** Native folder picker; resolves to the chosen absolute path, or null when cancelled. */
     pickFolder: (options?: { title?: string; buttonLabel?: string }): Promise<string | null> =>
       ipcRenderer.invoke('dialog:pickFolder', options ?? {})
+  },
+  pill: {
+    resize: (size: PillSizeRequest): Promise<PillContentBounds> => ipcRenderer.invoke('pill:resize', size),
+    focusForTyping: (typing: boolean): Promise<boolean> => ipcRenderer.invoke('pill:focusForTyping', typing),
+    openThread: (threadId: string): Promise<void> => ipcRenderer.invoke('pill:openThread', threadId),
+    setCurrentThread: (threadId: string | null): Promise<void> => ipcRenderer.invoke('pill:setCurrentThread', threadId),
+    hide: (): Promise<void> => ipcRenderer.invoke('pill:hide'),
+    openMousse: (): Promise<void> => ipcRenderer.invoke('pill:openMousse'),
+    quit: (): Promise<void> => ipcRenderer.invoke('pill:quit')
   },
   window: {
     resizeStart: (edge: WindowResizeEdge, pointerId: number): Promise<boolean> => ipcRenderer.invoke('window:resizeStart', edge, pointerId),

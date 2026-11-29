@@ -185,6 +185,17 @@ describe('archive duplicate import export', () => {
     )
   })
 
+  it('Undo of Archive puts the definition back, enabled as it was, and editable again', () => {
+    const { registry } = createServices('profile-a', tempProfileRoot('unarchive'))
+    const created = registry.createDraft({ settings: nativeSettings('unarchive-bot'), systemPrompt: 'Keep me.' })
+    expect(created.flags.enabled).toBe(true)
+    registry.archive(created.id)
+    const back = registry.unarchive(created.id, true)
+    expect(back.flags).toMatchObject({ archived: false, enabled: true })
+    expect(registry.list().map((item) => item.id)).toEqual([created.id])
+    expect(registry.saveDraft(created.id, { expectedDraftHash: back.draftHash, systemPrompt: 'Edited.' }).systemPrompt).toBe('Edited.')
+  })
+
   it('duplicates into a new UUID and slug', () => {
     const { registry } = createServices('profile-a', tempProfileRoot('dup'))
     const created = registry.createDraft({

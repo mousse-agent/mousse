@@ -1,4 +1,5 @@
 import { parseQualifiedId } from '../../shared/threadRef'
+import { botNamed } from '../../shared/bots/personal/botMessages'
 import { normalizeSubagentTitle } from './delegation/subagentAddress'
 
 /**
@@ -88,7 +89,7 @@ export interface AddressSources {
   /** A thread of this computer has this id. Any text may be asked: one that can't be an id is not one, never an error. */
   exists(threadId: string): boolean
   /** The bots the caller may reach as `reach` says; never called for `none`. */
-  botsFor?(callerThreadId: string, reach: Exclude<BotReach, 'none'>): Array<{ botId: string; name: string }>
+  botsFor?(callerThreadId: string, reach: Exclude<BotReach, 'none'>): Array<{ botId: string; name: string; computer?: string }>
 }
 
 /** The reserved word or prefix `title` is or starts with; a subagent may not be titled so. Undefined when it is free. */
@@ -230,8 +231,7 @@ export function resolveAddress(sources: AddressSources, callerThreadId: string, 
       default: {
         const reach = options.bots ?? 'none'
         const bots = reach === 'none' ? [] : sources.botsFor?.(callerThreadId, reach) ?? []
-        const wanted = name.replace(/\s+/g, ' ').trim().toLowerCase()
-        const matches = bots.filter((bot) => bot.botId === name.trim() || bot.name.replace(/\s+/g, ' ').trim().toLowerCase() === wanted)
+        const matches = bots.filter((bot) => botNamed(bot, name))
         const candidates = bots.map((bot) => ({ botId: bot.botId, title: bot.name, relation: 'bot' as const }))
         if (matches.length === 1) return { ok: true, address, targets: [{ kind: 'bot', botId: matches[0].botId, name: matches[0].name }], many: false }
         if (matches.length > 1) return { ok: false, reason: 'ambiguous_address', message: `More than one bot you may reach is named "${name.trim()}".`, candidates: matches.map((bot) => ({ botId: bot.botId, title: bot.name, relation: 'bot' as const })) }

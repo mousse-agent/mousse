@@ -8,6 +8,7 @@ import type { Device } from '../../lib/netDevices'
 import { formatVersion } from '../providers/providerView'
 import { useEngineStatus } from '../netEngine/useEngineStatus'
 import type { UpdateState } from '../../../shared/updates'
+import type { NetEngineStatus } from '../../../shared/netEngine/local'
 import { useAppStore } from '../../stores/appStore'
 import { updateActions, useUpdateStore } from '../../stores/updateStore'
 import { FixedReports } from '../bugReports/FiledReports'
@@ -45,7 +46,28 @@ function useRunningTurns(open: boolean): number {
 }
 
 /**
- * The restart that installs a downloaded update. Used by the downloads popover and Settings, General. One line when
+ * Restart to update, from a click: installs at once when the restart interrupts nothing (no running turn on this
+ * computer, no other computer using it); otherwise `ask` opens InstallConfirm, which names what it interrupts.
+ */
+export async function restartToUpdate(ask: () => void): Promise<void> {
+  if (await restartInterrupts()) ask()
+  else void updateActions.install()
+}
+
+/** Whether a restart now would stop a turn or cut off another computer; an answer that cannot be read counts as yes. */
+async function restartInterrupts(): Promise<boolean> {
+  if (Object.values(useAppStore.getState().turnStates).some((turn) => isTurnActivePhase(turn.phase))) return true
+  let turns: number | null = null
+  try { turns = (await window.mousse?.updates?.runningTurns?.()) ?? null } catch { turns = null }
+  if (turns !== 0) return true
+  let status: NetEngineStatus | undefined
+  try { status = await window.mousse?.platformRequest?.request<NetEngineStatus>('netEngine.status', {}) } catch { status = undefined }
+  return computersUsingThis(useComputersStore.getState().devices, status?.on ? status : undefined).length > 0
+}
+
+/**
+ * The restart that installs a downloaded update, asked about only when it interrupts work (`restartToUpdate`). Used
+ * by the downloads popover and Settings, General. One line when
  * nothing else is affected; otherwise one row for each thing the restart touches, only those that apply: this
  * computer, the turns it stops, and each computer using this one.
  */

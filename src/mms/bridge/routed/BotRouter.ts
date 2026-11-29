@@ -205,6 +205,8 @@ export class BotRouter implements BotRouterPort {
     // Kept to the bot's own computer (a `local` row has no `remote`), or not offered to other devices yet: never asked.
     if ((method === 'bots.browser.watch' || method === 'bots.browser.unwatch') && ref) return { result: await this.view(ctx, node, ref.id, method, params) }
     if (!row.remote) throw notAvailableRemotely(computer, method)
+    // A bot's message to another bot goes from this computer's bot engine alone: no window speaks as a bot.
+    if (row.remote.fromBot) throw new DomainRpcError('forbidden', 'Only a bot sends a message as a bot.')
     // A message's files go ahead of it (`bots.stage`); the message names what they became there.
     const sending = method === 'bots.chat.send'
     const files = sending ? attachmentsOf(params.attachments) : []

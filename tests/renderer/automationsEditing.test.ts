@@ -23,6 +23,12 @@ import { IsolatedWorkflowDefinitionsClient } from '../fixtures/agent-platform/wo
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 // The orb preview draws on a canvas jsdom does not have; the editor's header is what these tests read.
+// Toasts are read from here: what a finished action says, and its Undo.
+const toasts: Array<{ message?: string; action?: { label: string; run: () => void } }> = []
+vi.mock('../../src/renderer/components/ui/Toast', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/renderer/components/ui/Toast')>()),
+  showToast: (input: (typeof toasts)[number]) => { toasts.push(input); return toasts.length }
+}))
 vi.mock('../../src/renderer/components/orb/OrbAppearanceEditor', () => ({ OrbAppearanceEditor: () => null }))
 // The graph canvas and the code editor need layout jsdom does not have; the source is a plain textarea here.
 vi.mock('../../src/renderer/components/workflows/WorkflowCanvas', () => ({ WorkflowCanvas: () => null }))
@@ -38,6 +44,7 @@ let root: Root
 let host: HTMLElement
 
 beforeEach(() => {
+  toasts.length = 0
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -203,7 +210,7 @@ describe('archive confirmation', () => {
   it('names the library, mentions unsaved edits, and Escape changes nothing', async () => {
     const onCancel = vi.fn()
     const onConfirm = vi.fn()
-    act(() => root.render(createElement(ArchiveDefinitionDialog, { open: true, kind: 'workflow', name: 'Nightly', dirty: true, onCancel, onConfirm })))
+    act(() => root.render(createElement(ArchiveDefinitionDialog, { open: true, kind: 'workflow', name: 'Nightly', onCancel, onConfirm })))
     expect(document.body.textContent).toContain('Archive “Nightly”?')
     expect(document.body.textContent).toContain('It leaves the Workflows library. Your unsaved edits are discarded.')
     // Focus starts on the dialog, not on the destructive button.
@@ -278,15 +285,22 @@ describe('agent editor header', () => {
     expect(document.querySelector('[data-agent-editor]')?.getAttribute('data-dirty')).toBe('false')
   })
 
-  it('reads Live after publishing, then Changes not live after an edit, and Publish names the automations that use it', async () => {
+  it('reads Live after publishing, then Changes not live after an edit with the automations that use it, and Publish publishes at once', async () => {
     const client = new IsolatedAgentDefinitionsClient()
     const created = await client.create({
       profileId: 'p',
       settings: { identity: { name: 'Helper', slug: 'helper', purpose: '', tags: [] }, primaryModel: { ref: { providerId: 'xai', modelId: 'grok-4' } } } as never
     })
     await client.publish({ profileId: 'p', id: created.id, expectedDraftHash: created.draftHash })
+    // Two automations run this agent.
+    ;(window as unknown as { mousse: unknown }).mousse = { scheduled: { list: async () => [
+      { id: 'j1', name: 'Morning review', agent: { definitionId: created.id } },
+      { id: 'j2', name: 'Nightly review', agent: { definitionId: created.id } },
+      { id: 'j3', name: 'Someone else', agent: { definitionId: 'other' } }
+    ] } }
     await openEditor(client, created.id)
     expect(document.querySelector('[data-editor-status]')?.textContent).toBe('Live · Runs on xAI')
+    expect(document.querySelector('[data-testid="publish-impact"]')).toBeNull()
     // A favorite is a library flag, not published content; a new name is.
     await act(async () => {
       const name = document.querySelector<HTMLInputElement>('[data-field="name"]')!
@@ -295,43 +309,38 @@ describe('agent editor header', () => {
     })
     await autosaved()
     expect(document.querySelector('[data-editor-status]')?.textContent).toContain('Changes not live')
-    // Two automations run this agent: Publish says so, with the list, before it publishes.
-    ;(window as unknown as { mousse: unknown }).mousse = { scheduled: { list: async () => [
-      { id: 'j1', name: 'Morning review', agent: { definitionId: created.id } },
-      { id: 'j2', name: 'Nightly review', agent: { definitionId: created.id } },
-      { id: 'j3', name: 'Someone else', agent: { definitionId: 'other' } }
-    ] } }
+    const impact = document.querySelector<HTMLElement>('[data-testid="publish-impact"]')!
+    expect(impact.textContent).toBe('Used by 2 automations · they get this on their next run')
+    expect(impact.title).toBe('Morning review, Nightly review')
     const publish = vi.spyOn(client, 'publish')
     await act(async () => document.querySelector<HTMLButtonElement>('[data-action="publish"]')!.click())
     await flush()
-    expect(document.querySelector('[data-testid="publish-impact"]')?.textContent).toBe('Used by 2 automations · they get this on their next runMorning reviewNightly review')
-    expect(publish).not.toHaveBeenCalled()
-    await act(async () => document.querySelector<HTMLButtonElement>('[data-action="confirm-publish"]')!.click())
-    await flush()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
     expect(publish).toHaveBeenCalledTimes(1)
     delete (window as unknown as { mousse?: unknown }).mousse
   })
 
-  it('Archive asks first, even for a clean draft; Cancel keeps it and Archive archives it', async () => {
+  it('Archive of a clean draft acts at once; Undo puts it back as it was and opens it again', async () => {
     const client = new IsolatedAgentDefinitionsClient()
     const created = await client.create({ profileId: 'p', settings: { identity: { name: 'Helper', slug: 'helper', purpose: '', tags: [] } } })
     const archive = vi.spyOn(client, 'archive')
-    const onBack = await openEditor(client, created.id)
-    const menu = document.querySelector<HTMLButtonElement>('[aria-label="Agent actions"]')!
-    await act(async () => menu.click())
-    await act(async () => document.querySelector<HTMLButtonElement>('[role="menu"] [data-action="archive"]')!.click())
-    expect(document.body.textContent).toContain('Archive “Helper”?')
-    expect(document.body.textContent).toContain('It leaves the Agents library.')
-    await act(async () => document.querySelector<HTMLButtonElement>('[data-action="cancel-archive"]')!.click())
-    expect(archive).not.toHaveBeenCalled()
-    // Focus is back on "…".
-    expect(document.activeElement).toBe(menu)
-    await act(async () => menu.click())
-    await act(async () => document.querySelector<HTMLButtonElement>('[role="menu"] [data-action="archive"]')!.click())
-    await act(async () => document.querySelector<HTMLButtonElement>('[data-action="confirm-archive"]')!.click())
+    const unarchive = vi.fn(async () => created)
+    client.unarchive = unarchive
+    const onBack = vi.fn()
+    const onOpenDefinition = vi.fn()
+    await act(async () => root.render(createElement(AgentEditor, { profileId: 'p', definitionId: created.id, client, catalogs, onBack, onOpenDefinition })))
     await flush()
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="Agent actions"]')!.click())
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="menu"] [data-action="archive"]')!.click())
+    await flush()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
     expect(archive).toHaveBeenCalledWith({ profileId: 'p', id: created.id })
     expect(onBack).toHaveBeenCalled()
+    expect(toasts.at(-1)).toMatchObject({ message: 'Archived Helper', action: { label: 'Undo' } })
+    await act(async () => toasts.at(-1)!.action!.run())
+    await flush()
+    expect(unarchive).toHaveBeenCalledWith({ profileId: 'p', id: created.id, enabled: created.flags.enabled })
+    expect(onOpenDefinition).toHaveBeenCalledWith(created.id)
   })
 
   it('a failed archive keeps the unsaved edits and the leave guard; a retry that succeeds leaves without asking', async () => {

@@ -200,6 +200,9 @@ export function threadRow(
   // launcher arrives qualified with its computer, as every thread id of the lists does.
   if (isRecord(raw.startedByBot) && typeof raw.startedByBot.botId === 'string' && typeof raw.startedByBot.name === 'string')
     row.startedByBot = { botId: raw.startedByBot.botId, name: raw.startedByBot.name }
+  if (isRecord(raw.answeredAs) && typeof raw.answeredAs.botId === 'string' && typeof raw.answeredAs.name === 'string' &&
+    (raw.answeredAs.kind === 'quick_chat' || raw.answeredAs.kind === 'meeting_notes'))
+    row.answeredAs = { botId: raw.answeredAs.botId, name: raw.answeredAs.name, kind: raw.answeredAs.kind }
   if (typeof raw.createdByThreadId === 'string') row.createdByThreadId = raw.createdByThreadId
   if (isRecord(raw.native)) row.native = raw.native as unknown as Thread['native']
   if (raw.automationManager === true) row.automationManager = true

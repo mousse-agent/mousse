@@ -18,7 +18,6 @@ export interface NativeSessionRef {
 export type HarnessNoticeCode =
   | 'history_injected'
   | 'session_restarted'
-  | 'newer_than_tested'
   | 'compacted'
   | 'retrying'
 

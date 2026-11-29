@@ -102,7 +102,8 @@ export default defineConfig({
       rollupOptions: {
         plugins: [asciiSourcePlugin()],
         input: {
-          index: resolve(__dirname, 'src/renderer/index.html')
+          index: resolve(__dirname, 'src/renderer/index.html'),
+          pill: resolve(__dirname, 'src/renderer/pill.html')
         }
       }
     },

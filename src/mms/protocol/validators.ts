@@ -6,6 +6,7 @@ import { normalizeDriverPath } from '../../shared/computerUse'
  */
 
 import { isExpiryPreset } from '../../shared/threadExpiry'
+import type { ThreadAnsweredAsInput } from '../../shared/types'
 import { isKeyName, MAX_KEYS_PER_AUTOMATION } from '../../shared/automationKeys'
 import { parseTellMe, isThreadEventKind, THREAD_EVENT_KINDS, type ChatImageAttachment, type ChatMode, type ScheduledJobAgent, type ScheduledJobWorkspace, type TellMe, type ThreadEventKind } from '../../shared/types'
 import { PROVIDER_DRIVER_KINDS, type ModelOverride } from '../../shared/providerInstances'
@@ -30,6 +31,7 @@ import {
 } from '../../shared/harness/types'
 import { parseCliConfigPatch } from '../harness/cliConfig'
 import { cronProblem } from '../scheduled/computeNextRun'
+import { isMeetingId, MEETING_SOURCES, type MeetingSegment, type MeetingSource } from '../meetings/types'
 import {
   parseClientCommandResponse,
   parseServerCommandCancel,
@@ -66,6 +68,34 @@ export function isObject(v: unknown): v is Record<string, unknown> {
 
 export function isFiniteNonNegativeNumber(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0
+}
+
+export function asMeetingId(value: unknown): string {
+  if (!isMeetingId(value)) throw invalidParams('Invalid meeting id.')
+  return value
+}
+
+export function asMeetingSources(value: unknown): MeetingSource[] {
+  if (!Array.isArray(value) || value.length < 1 || value.length > MEETING_SOURCES.length ||
+      !value.every(source => MEETING_SOURCES.includes(source)) || new Set(value).size !== value.length)
+    throw invalidParams('Choose at least one distinct meeting audio source.')
+  return [...value]
+}
+
+const MAX_MEETING_SEGMENT_TEXT = 16_384
+
+export function asMeetingSegment(value: unknown): MeetingSegment {
+  if (!isObject(value) || Object.keys(value).some(key => !['start', 'end', 'source', 'text'].includes(key)))
+    throw invalidParams('A transcript segment needs start, end, source and text.')
+  const { start, end, source, text } = value
+  if (!isFiniteNonNegativeNumber(start) || !isFiniteNonNegativeNumber(end) || end < start ||
+      end > Number.MAX_SAFE_INTEGER)
+    throw invalidParams('Invalid transcript segment times.')
+  if (source !== 'You' && source !== 'Others')
+    throw invalidParams('Invalid transcript segment source.')
+  if (!isBoundedString(text, MAX_MEETING_SEGMENT_TEXT, { nonEmpty: true }))
+    throw invalidParams('A transcript segment needs text of at most 16,384 characters.')
+  return { start, end, source, text }
 }
 
 export function isBoundedString(
@@ -320,6 +350,14 @@ export function asOptionalString(v: unknown, maxLen = MMS_PROTOCOL_MAX_TEXT_LENG
   if (typeof v !== 'string') throw invalidParams('expected string')
   if (v.length > maxLen) throw invalidParams(`string exceeds max length ${maxLen}`)
   return v
+}
+
+export function asThreadAnsweredAs(v: unknown): ThreadAnsweredAsInput | undefined {
+  if (v === undefined) return undefined
+  if (!isObject(v)) throw invalidParams('answeredAs must be an object')
+  if (v.kind !== 'quick_chat' && v.kind !== 'meeting_notes')
+    throw invalidParams('answeredAs.kind must be quick_chat or meeting_notes')
+  return { botId: asString(v.botId, 'answeredAs.botId', 256), kind: v.kind }
 }
 
 // Optional secret/token fields: the renderer always sends the full draft, so

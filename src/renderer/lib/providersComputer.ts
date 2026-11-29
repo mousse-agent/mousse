@@ -35,7 +35,6 @@ export interface ProvidersApi {
     signIn(instanceId: string, method?: string): Promise<ProviderOperationStarted>
     respondSignIn(operationId: string, response: SignInResponse): Promise<boolean>
     signOut(instanceId: string): Promise<InstanceSnapshot>
-    allowKnownProblem(instanceId: string, version: string): Promise<InstanceSnapshot>
     recheck(instanceId: string): Promise<InstanceSnapshot>
     refreshModels(instanceId: string): Promise<InstanceSnapshot>
     refreshAllModels(): Promise<ModelRefreshResult[]>
@@ -101,7 +100,6 @@ export function providersApi(node?: string): ProvidersApi {
       signIn: (instanceId, method) => started('instances.signIn', { instanceId, ...(method ? { method } : {}) }),
       respondSignIn: (operationId, response) => call('instances.respondSignIn', { operationId, response }),
       signOut: (instanceId) => call('instances.signOut', { instanceId }),
-      allowKnownProblem: (instanceId, version) => call('instances.allowKnownProblem', { instanceId, version }),
       recheck: (instanceId) => call('instances.recheck', { instanceId }),
       refreshModels: (instanceId) => call('instances.refreshModels', { instanceId }),
       refreshAllModels: () => call('instances.refreshAllModels'),

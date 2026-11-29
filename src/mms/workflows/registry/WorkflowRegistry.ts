@@ -363,6 +363,17 @@ export class WorkflowRegistry {
     })
   }
 
+  /** Puts an archived workflow back (Undo of Archive). */
+  unarchive(definitionId: string): void {
+    withFileLock(this.lockPath, () => {
+      const metaPath = join(this.definitionDir(definitionId), 'meta.json')
+      if (!existsSync(metaPath)) throw new Error(`Workflow ${definitionId} does not exist`)
+      const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as MetaDocument
+      meta.archived = false
+      atomicWriteFileSync(metaPath, `${JSON.stringify(meta, null, 2)}\n`)
+    })
+  }
+
   importDirectory(directory: string, options: { expectedId?: string } = {}): WorkflowRecordSnapshot {
     const loaded = loadWorkflowDirectory(directory)
     if (options.expectedId && loaded.bundle.manifest.id !== options.expectedId) {
