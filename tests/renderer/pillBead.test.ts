@@ -194,3 +194,58 @@ describe('the bead\'s signs', () => {
     expect(root().getAttribute('data-faded')).toBe('true')
   })
 })
+
+describe('the bot list', () => {
+  const openList = async () => {
+    await hover()
+    await click(button("Choose the pill's bot"))
+  }
+
+  it('lists this computer\'s bots with a check on the pill\'s bot, without taking focus', async () => {
+    await mount()
+    await openList()
+    const items = [...host.querySelectorAll('[role="menuitemradio"]')]
+    expect(items.map((item) => item.textContent)).toEqual(['Inbox helper', 'Mousse'])
+    expect(items.map((item) => item.getAttribute('aria-checked'))).toEqual(['false', 'true'])
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('writes the chosen bot as settings.pill.botId, and Mousse as the default', async () => {
+    await mount()
+    await openList()
+    await click(menuItem('Inbox helper'))
+    expect(daemon.set).toHaveBeenLastCalledWith({ pill: { botId: 'b-inbox' } })
+    expect(bead().getAttribute('aria-label')).toBe('Inbox helper')
+    expect(host.querySelector('[role="menu"]')).toBeNull()
+
+    await openList()
+    await click(menuItem('Mousse'))
+    expect(daemon.set).toHaveBeenLastCalledWith({ pill: { botId: null } })
+    expect(bead().getAttribute('aria-label')).toBe('Mousse')
+  })
+
+  it('puts the earlier bot back when the daemon refuses the choice', async () => {
+    await mount({ botId: 'b-inbox' })
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    daemon.set.mockRejectedValueOnce(new Error('offline'))
+    await openList()
+    await click(menuItem('Mousse'))
+    expect(bead().getAttribute('aria-label')).toBe('Inbox helper')
+  })
+
+  it('shows Mousse when the pill\'s bot is deleted (rule 2)', async () => {
+    await mount({ botId: 'b-inbox' })
+    expect(bead().getAttribute('aria-label')).toBe('Inbox helper')
+    await daemon.changeBots([MOUSSE])
+    await settle()
+    expect(bead().getAttribute('aria-label')).toBe('Mousse')
+    await openList()
+    expect([...host.querySelectorAll('[role="menuitemradio"]')].map((item) => [item.textContent, item.getAttribute('aria-checked')]))
+      .toEqual([['Mousse', 'true']])
+  })
+
+  it('shows Mousse for a bot id that was never listed', async () => {
+    await mount({ botId: 'b-gone' })
+    expect(bead().getAttribute('aria-label')).toBe('Mousse')
+  })
+})
