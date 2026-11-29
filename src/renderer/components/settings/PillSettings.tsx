@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
+import type { ShortcutOverrides } from '../../../shared/commands'
 import { DEFAULT_BOT_LOOK, type BotLook } from '../../../shared/bots/personal/look'
 import { DEFAULT_PILL_SETTINGS, type PillSettings as PillSettingsValue, type PillSize } from '../../../shared/pill'
 import type { MousseSettings, MousseSettingsUpdate } from '../../../shared/settings'
@@ -8,6 +9,7 @@ import { createPersonalBotsClient } from '../../services/personalBotsClient'
 import { useBotsStore } from '../../stores/botsStore'
 import { BotFace } from '../bots/face/BotFace'
 import { Select, type SelectOption } from '../ui/Select'
+import { PillShortcuts } from './PillShortcuts'
 import { Segmented, SettingsGroup, SettingsRow, Switch } from './SettingsRow'
 
 /** What "Show the pill" says when it cannot be turned off (rule 8). */
@@ -167,6 +169,18 @@ export function PillSettings({
     onUpdate({ pill: patch }).catch(() => setSaveError('Could not save the setting. Try again.'))
   }
 
+  /** Saves desktop shortcut changes; the service merges them into `pill.shortcuts` and drops defaults. True once saved. */
+  const saveShortcuts = async (patch: ShortcutOverrides): Promise<boolean> => {
+    setSaveError(null)
+    try {
+      await onUpdate({ pill: { shortcuts: patch } })
+      return true
+    } catch {
+      setSaveError('Could not save the shortcut. Try again.')
+      return false
+    }
+  }
+
   const setEnabled = (next: boolean): void => {
     if (!next && recording) {
       setRefused(true)
@@ -256,6 +270,7 @@ export function PillSettings({
           control={<OpacitySlider value={pill.restOpacity ?? DEFAULT_PILL_SETTINGS.restOpacity} onSave={(restOpacity) => save({ restOpacity })} />}
         />
       </SettingsGroup>
+      <PillShortcuts overrides={pill.shortcuts ?? {}} onSave={saveShortcuts} />
     </section>
   )
 }
