@@ -218,26 +218,6 @@
       "expiresAt": "2026-11-29T06:08:27.353Z"
     },
     {
-      "task": "issue-565-built-in-mousse",
-      "session": "Aeonix-fcc3aa",
-      "machine": "Aeonix",
-      "branch": "issue-565-built-in-mousse",
-      "paths": [
-        "src/shared/bots/personal/definition.ts",
-        "src/shared/bots/personal/chat.ts",
-        "src/mms/bots/builtIn.ts",
-        "src/mms/bots/activation/BotEngine.ts",
-        "src/mms/bots/chat/projection.ts",
-        "src/mms/MmsProfileServices.ts",
-        "tests/bots/builtInBots.test.ts",
-        "docs/bots.md",
-        "docs/GLOSSARY.md",
-        "docs/plans/pill.md"
-      ],
-      "claimedAt": "2026-11-29T21:03:25.370Z",
-      "expiresAt": "2026-11-29T23:03:25.370Z"
-    },
-    {
       "task": "issue-565-pill-window",
       "session": "Aeonix-e5564a",
       "machine": "Aeonix",
