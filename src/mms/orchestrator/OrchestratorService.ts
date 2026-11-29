@@ -715,7 +715,7 @@ export interface OrchestratorSendOptions {
   agent?: AgentSender
   /**
    * A follow-up a parent thread on another computer sends to a subagent here: a thread paused by a usage limit
-   * refuses it (`thread_paused`), as it refuses a follow-up from a parent on the same computer.
+   * refuses it (`thread_paused`); a follow-up from a parent on the same computer waits behind the pause.
    */
   refuseWhilePaused?: boolean
   /** Carried by the queue item when the send queues, so the item drains with the same model and origin. */
@@ -15006,10 +15006,12 @@ export class OrchestratorService extends EventEmitter {
     if (expectedBranch && this.activeConversationBranch(threadId) !== expectedBranch) throw branchChanged()
 
     // A person's or an agent's new message on a thread paused by a usage limit joins the queue and the pause stays: it runs
-    // after the continue turn (at the reset or Resume now), or at once when the pause is cancelled. Follow-ups from a parent (on this or another computer), wakes and continue turns keep their own rules; a
-    // retry, the restart note's Continue and an approval continuation are explicit actions and still end the pause.
+    // after the continue turn (at the reset or Resume now), or at once when the pause is cancelled. A parent's follow-up
+    // to its subagent waits the same way (the Run Engine holds every agent's message behind a pause). Follow-ups from a
+    // parent on another computer, wakes and continue turns keep their own rules; a retry, the restart note's Continue
+    // and an approval continuation are explicit actions and still end the pause.
     const queueBehindPause =
-      !reuseLastUser && !opts?.continuationOfRunId && opts?.source !== 'wake' && !opts?.delegation && !opts?.bindDelivery && !opts?.refuseWhilePaused
+      !reuseLastUser && !opts?.continuationOfRunId && opts?.source !== 'wake' && !opts?.bindDelivery && !opts?.refuseWhilePaused
     // SPEC §16.2: a send that would queue behind a pending merge-back is refused before it is a run.
     if (opts?.forceQueue || session.isTurnRunning() || (queueBehindPause && this.hasPausedRun(threadId)) || this.compactionHoldsQueue(threadId)) this.assertQueueOpen(threadId)
     // Only a new message is checked: a replay of an accepted request returns its run as it was.

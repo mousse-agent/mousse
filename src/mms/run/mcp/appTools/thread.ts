@@ -660,7 +660,7 @@ function queueItemView(item: QueuedMessage): Record<string, unknown> {
 /** Why the engine refused an agent's message because of the state the thread is in, in words for the agent. */
 const SEND_CONFLICTS: Readonly<Record<string, string>> = {
   thread_paused:
-    "The thread's run is paused by a usage limit and resumes by itself; a message from an agent would end that pause. Stop the paused run with thread_stop first, or send again later.",
+    "The thread's run is paused by a usage limit and resumes by itself. Send again after it has resumed.",
   questions_pending:
     'The thread is waiting for the user to answer a question or an approval; a message from an agent never answers or skips it. Try again after the user has answered.',
   agent_hops_exceeded:

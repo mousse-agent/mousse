@@ -904,7 +904,7 @@ describe('RunEngine pause (SPEC §5)', () => {
       expect(f!.store.maxSeq('t1')).toBe(before)
     })
 
-    it("a parent's continue_subagent on a paused subagent waits: thread_paused, the count chain survives", async () => {
+    it("a parent's continue_subagent on a paused subagent waits behind the pause and never ends it; the count chain survives", async () => {
       fixture()
       const parent = await f!.runningRun('parent')
       const task = await f!.delegate(parent.runId, 'call-1')
@@ -920,10 +920,14 @@ describe('RunEngine pause (SPEC §5)', () => {
         delegation: { parentThreadId: 'parent', parentRunId: parent.runId, prompt: 'More', wake: 'always' }
       })
 
-      expect(result).toMatchObject({ status: 'rejected', reason: 'thread_paused' })
+      if (result.status !== 'accepted') throw new Error('follow-up rejected')
+      expect(result.heldByPause).toEqual({ runId: task.childRunId })
+      expect(result.endedPause).toBeUndefined()
       expect(f!.store.getRun(task.childRunId)!.status).toBe('paused')
       expect(resumeEffects(task.childRunId).map((effect) => effect.status)).toEqual(['pending'])
-      expect(f!.engine.delegations.listForChildThread('child-1')).toHaveLength(1)
+      // It never starts beside the pause.
+      expect(() => f!.engine.markStarting(result.runId)).toThrow(/is paused/)
+      expect(f!.store.getRun(task.childRunId)!.status).toBe('paused')
     })
   })
 
