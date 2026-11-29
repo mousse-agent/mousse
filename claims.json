@@ -136,18 +136,6 @@
       "expiresAt": "2026-11-29T06:10:54.074Z"
     },
     {
-      "task": "issue-2270-git-exit-at-once",
-      "session": "Animatrix-9618d4",
-      "machine": "Animatrix",
-      "branch": "snapshot-seeded-index",
-      "paths": [
-        "src/mms/git/windowsGitProcess.ts",
-        "tests/fixtures/gitFoundation.ts"
-      ],
-      "claimedAt": "2026-11-29T21:26:39.066Z",
-      "expiresAt": "2026-11-29T23:26:39.066Z"
-    },
-    {
       "task": "issue-2282-git-section-quick-fixes",
       "session": "Animatrix-0c1ce5",
       "machine": "Animatrix",
