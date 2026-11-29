@@ -2852,6 +2852,18 @@ export class BotStore {
     return this.all("SELECT * FROM bot_chain_holds WHERE bot_id = ? AND status = 'held' ORDER BY created_at, rowid", botId).map(chainHoldOf)
   }
 
+  /** Replaces what a step still held keeps for Continue; false when it is not held any more. */
+  updateHeldChainStep(holdId: string, payload: unknown): boolean {
+    return this.run("UPDATE bot_chain_holds SET payload_json = ? WHERE hold_id = ? AND status = 'held'", JSON.stringify(payload), holdId) > 0
+  }
+
+  /** The held message a repeat under `messageId` joined (its payload's `joined`), whatever became of it since. */
+  chainHoldJoinedBy(botId: string, messageId: string): BotChainHold | undefined {
+    const row = this.get(`SELECT h.* FROM bot_chain_holds h WHERE h.bot_id = ? AND h.kind = 'message'
+      AND EXISTS (SELECT 1 FROM json_each(h.payload_json, '$.joined') j WHERE j.value = ?)`, botId, messageId)
+    return row ? chainHoldOf(row) : undefined
+  }
+
   /** Moves a held step to its end; false when it had already left `held` (sent, stopped or failed before). */
   settleChainHold(holdId: string, status: Exclude<BotChainHoldStatus, 'held'>, reason?: string): boolean {
     return this.run("UPDATE bot_chain_holds SET status = ?, reason = ?, settled_at = ? WHERE hold_id = ? AND status = 'held'", status, reason ?? null, this.now(), holdId) > 0
