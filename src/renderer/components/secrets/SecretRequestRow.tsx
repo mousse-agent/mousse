@@ -1,6 +1,6 @@
 import type { CustomToolRendererProps } from '../../chat/components/agent-elements/types'
 import { useAppStore } from '../../stores/appStore'
-import { useProjectComputerName } from '../../hooks/useProjectComputerName'
+import { UNKNOWN_COMPUTER_NAME, useComputer } from '../../lib/computers'
 import { Lock } from '../../lib/icons'
 import { secretNameInResult } from '../../../shared/secretRequests'
 
@@ -10,21 +10,31 @@ export function secretNameFromResult(output: unknown): string | undefined {
   return secretNameInResult(text)
 }
 
+/** Where a secret of a thread another computer runs is answered: the card is there, and the value never comes here. */
+export const SECRET_ELSEWHERE_HINT = 'The secret is typed and kept on the computer that runs this thread.'
+export const answerSecretOn = (computer: string): string => `Answer it on ${computer}.`
+
+/** The computer that runs the open thread, by name; null for a thread of this computer. */
+function useOpenThreadComputerName(): string | null {
+  const node = useAppStore((state) => state.threads.find((thread) => thread.id === state.activeThreadId)?.node)
+  const computer = useComputer(node)
+  return node ? computer?.name ?? UNKNOWN_COMPUTER_NAME : null
+}
+
 /**
  * A `secret_request` in the transcript (#595). While it waits, it says where to answer: the card above the composer on
  * the computer that runs the thread. A thread another computer runs shows no card here, so the row names that computer.
  */
 export function SecretRequestRow({ input, output, status }: CustomToolRendererProps) {
-  const projectId = useAppStore((state) => state.threads.find((thread) => thread.id === state.activeThreadId)?.projectId ?? null)
-  const computer = useProjectComputerName(projectId)
+  const computer = useOpenThreadComputerName()
   const label = typeof input.label === 'string' && input.label.trim() ? input.label.trim() : 'a secret'
   const waiting = status === 'pending' || status === 'streaming'
   const name = secretNameFromResult(output)
   const line = waiting
-    ? computer ? `Answer on ${computer}: the secret is typed and kept on the computer that runs this thread.` : 'Waiting for you: enter it in the card above the message box.'
+    ? computer ? answerSecretOn(computer) : 'Waiting for you: enter it in the card above the message box.'
     : status === 'success' && name ? `Given. Kept out of the chat as ${name}.` : 'Not given. Nothing was stored.'
   return (
-    <p className="secret-request-row" data-testid="secret-request-row" role="status">
+    <p className="secret-request-row" data-testid="secret-request-row" role="status" title={waiting && computer ? SECRET_ELSEWHERE_HINT : undefined}>
       <Lock size={13} aria-hidden="true" />
       <span className="secret-request-row-label">Asked for {label}</span>
       <span className="secret-request-row-line">{line}</span>

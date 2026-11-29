@@ -274,7 +274,7 @@ export function ComposerThreadSettings({ workspace, disabled, device, onChange, 
             <Incognito size={15} aria-hidden="true" />
           </button>
         )}
-        {onExpiryChange && !workspace.node && (
+        {onExpiryChange && (
           <ExpiryMenu
             triggerClassName={`new-thread-chip new-thread-icon new-thread-expiry${workspace.expiryMs !== undefined ? ' active' : ''}`}
             triggerTitle={workspace.expiryMs !== undefined ? `Archives itself ${expiryDurationLabel(workspace.expiryMs)} after it starts` : 'Archive this thread after a while'}

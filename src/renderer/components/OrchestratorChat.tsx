@@ -139,7 +139,7 @@ import { isLocalOnlyThread, isSubagentThread } from '../../shared/threadLineage'
 import { pickedSelection, pickerModelId } from '../../shared/modelSelection'
 import '../styles/compact-composer.css'
 import { CHAT_TOOL_RENDERERS } from './automations/inbox/ChatDraftCard'
-import { SecretRequestActionsContext, withSecretRequests, type SecretRequestActions } from './secrets/secretRequestPart'
+import { SecretRequestActionsContext, useSecretRequestsElsewhere, withSecretRequests, type SecretRequestActions } from './secrets/secretRequestPart'
 import { SecretRequestRow } from './secrets/SecretRequestRow'
 import { usePendingSecretRequests } from '../hooks/usePendingSecretRequests'
 import { createSecretsClient } from '../services/secretsClient'
@@ -686,12 +686,14 @@ export function OrchestratorChat() {
   // Placed in a separate pass, so a permission request arriving or being answered does not convert the transcript again.
   // Messages a delta did not change stay the same objects, so only the turn that changed renders again.
   const shownMessagesRef = useRef<UIMessage[]>([])
+  // A thread of another computer has its cards there: its open requests say where to answer them instead.
+  const secretRequestsElsewhere = useSecretRequestsElsewhere(activeThread?.node, uiMessages, turnPhase)
   const shownMessages = useMemo(() => {
     // An open secret request is the form at the end of the turn that asked for it.
-    const next = reuseUIMessages(shownMessagesRef.current, placePermissionRequests(withSecretRequests(uiMessages, secretRequests)))
+    const next = reuseUIMessages(shownMessagesRef.current, placePermissionRequests(withSecretRequests(uiMessages, activeThread?.node ? secretRequestsElsewhere : secretRequests)))
     shownMessagesRef.current = next
     return next
-  }, [uiMessages, placePermissionRequests, secretRequests])
+  }, [uiMessages, placePermissionRequests, secretRequests, secretRequestsElsewhere, activeThread?.node])
   const secretActions = useMemo((): SecretRequestActions => ({
     save: async (request, value, keep) => { await secretsClient.answer(request.threadId, request.requestId, value, keep); refreshSecretRequests() },
     useSaved: async (request) => { await secretsClient.useSaved(request.threadId, request.requestId); refreshSecretRequests() },

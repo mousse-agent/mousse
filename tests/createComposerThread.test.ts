@@ -288,6 +288,40 @@ describe('a new chat that deletes itself (issue #672)', () => {
     await prepareComposerThread({ ...deps, thread: { id: 'draft', worktreeEnabled: false } as Thread, workspace: { worktreeEnabled: false, expiryMs: 3_600_000 } })
     expect(setExpiry).toHaveBeenCalledWith('draft', '2026-11-06T13:00:00.000Z', false)
   })
+
+  it('on another computer, sets the expiry there right after creating the chat, which then opens with it', async () => {
+    const node = 'nod_studio000000000000000000' as never
+    const created = { id: `${node}:timed`, node } as Thread
+    const create = vi.fn(async () => created)
+    const setExpiry = vi.fn(async (id: string, expiresAt: string, stopsRun: boolean) => ({ ...created, id, expiresAt, ...(stopsRun ? { expiryStopsRun: true } : {}) }) as Thread)
+    const activate = vi.fn()
+    const now = () => Date.parse('2026-11-06T12:00:00.000Z')
+    const deps = { setWorktreeEnabled: vi.fn(), update: vi.fn(), stillVisible: () => true, activate, select: vi.fn(async () => {}), create, setExpiry, now }
+    await prepareComposerThread({ ...deps, workspace: { worktreeEnabled: false, node, expiryMs: 3_600_000, expiryStopsRun: true } })
+    // That computer's `threads.create` takes no expiry; `threads.setExpiry` does, with the new chat's id.
+    expect(create).toHaveBeenCalledWith(undefined, { worktreeEnabled: false, node })
+    expect(setExpiry).toHaveBeenCalledWith(created.id, '2026-11-06T13:00:00.000Z', true)
+    expect(activate).toHaveBeenCalledWith(expect.objectContaining({ id: created.id, expiresAt: '2026-11-06T13:00:00.000Z', expiryStopsRun: true }))
+
+    // It fails there: the chat is still made and opened, so its message is sent, without the expiry.
+    setExpiry.mockRejectedValueOnce(new Error('peer_offline'))
+    vi.spyOn(console, 'warn').mockImplementationOnce(() => undefined)
+    await expect(prepareComposerThread({ ...deps, workspace: { worktreeEnabled: false, node, expiryMs: 3_600_000 } })).resolves.toBe(created.id)
+    expect(activate).toHaveBeenLastCalledWith(created)
+  })
+
+  it('on another computer, still sends to an empty chat used again when its expiry is refused there', async () => {
+    const node = 'nod_studio000000000000000000' as never
+    const draft = { id: `${node}:draft`, node, worktreeEnabled: false } as Thread
+    const setExpiry = vi.fn(async () => { throw new Error('Update Mousse on Studio to do this.') })
+    const update = vi.fn()
+    const deps = { setWorktreeEnabled: vi.fn(), update, stillVisible: () => true, activate: vi.fn(), select: vi.fn(async () => {}), create: vi.fn(), setExpiry }
+    vi.spyOn(console, 'warn').mockImplementationOnce(() => undefined)
+    await expect(prepareComposerThread({ ...deps, thread: draft, workspace: { worktreeEnabled: false, node, expiryMs: 3_600_000 } })).resolves.toBe(draft.id)
+    expect(setExpiry).toHaveBeenCalledWith(draft.id, expect.any(String), false)
+    expect(deps.create).not.toHaveBeenCalled()
+    expect(update).not.toHaveBeenCalled()
+  })
 })
 
 describe('a new worktree from another branch', () => {

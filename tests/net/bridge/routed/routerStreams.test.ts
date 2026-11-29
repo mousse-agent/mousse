@@ -125,6 +125,34 @@ describe('a thread in view', () => {
     for (const event of t.events.slice(from)) expect(JSON.stringify(event)).not.toContain(`"${thread.id}"`)
   }, 60_000)
 
+  it('keeps the background-work row of a thread in view up to date: each change there arrives whole, with qualified ids', async () => {
+    const thread = t.thread('Background')
+    const id = t.qualified(thread.id)
+    await t.dispatch('threads.focus', { threadId: id })
+    await t.dispatch('thread.snapshot', { threadId: id })
+    const from = t.events.length
+    const work = {
+      threadId: thread.id,
+      items: [{ id: 'mon-1', kind: 'command', description: 'Watch the build', command: 'npm run build', startedAt: new Date().toISOString(), until: new Date(Date.now() + 60_000).toISOString(), latest: 'compiled 12 files' }],
+      providerWork: false,
+      latest: { id: 'mon-1', line: 'compiled 12 files', at: new Date().toISOString() }
+    }
+    const picture = vi.spyOn(t.owner.orchestrator, 'backgroundWork').mockReturnValue(work as never)
+    // A monitor started there, then printed a line: the owner's window hears `thread.backgroundWork`, and so does this one.
+    t.owner.orchestrator.emit('background-work', { threadId: thread.id })
+    await vi.waitFor(
+      () => expect(t.events.slice(from).some((event) => event.threadId === id && event.type === 'thread.backgroundWork')).toBe(true),
+      { timeout: 10_000 }
+    )
+    const heard = t.events.slice(from).find((event) => event.type === 'thread.backgroundWork')!
+    expect(heard.data).toEqual({ ...work, threadId: id })
+    // Another thread's change is not this thread's.
+    t.owner.orchestrator.emit('background-work', { threadId: 'another-thread' })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(t.events.slice(from).filter((event) => event.type === 'thread.backgroundWork')).toHaveLength(1)
+    picture.mockRestore()
+  }, 60_000)
+
   it('opens a thread on another computer when the window asks for its newest page', async () => {
     const thread = t.thread('Newest page')
     const id = t.qualified(thread.id)

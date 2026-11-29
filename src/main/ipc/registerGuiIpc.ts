@@ -2061,8 +2061,9 @@ export function registerGuiIpc(
     return res.requests
   })
   // Every thread's waiting questions and approval requests, so the sidebar can tell which threads wait for an approval.
-  registerHandler('orchestrator:pendingQuestions', async () => {
-    const res = await guiMms.request<{ pending: PendingUserQuestions[] }>('orchestrator.pendingQuestions', {})
+  // Given a thread, only its own: a thread of another computer is read there (`orchestrator.pendingQuestions` routes).
+  registerHandler('orchestrator:pendingQuestions', async (_e, threadId?: string) => {
+    const res = await guiMms.request<{ pending: PendingUserQuestions[] }>('orchestrator.pendingQuestions', withThreadId({}, threadId))
     return res.pending
   })
 
