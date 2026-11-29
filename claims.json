@@ -18,6 +18,21 @@
       "expiresAt": "2026-11-29T22:17:08.848Z"
     },
     {
+      "task": "bot-grant-on-feed",
+      "session": "Animatrix-f7682c",
+      "machine": "Animatrix",
+      "branch": "bot-grant-on-feed",
+      "paths": [
+        "src/mms/bridge/remote/BotStreamSources.ts",
+        "src/mms/bridge/routed/RemoteBotRegistry.ts",
+        "src/mms/bridge/BridgeProfileService.ts",
+        "src/mms/net/NetService.ts",
+        "src/renderer/components/bots/botSetup.ts"
+      ],
+      "claimedAt": "2026-11-29T20:38:51.286Z",
+      "expiresAt": "2026-11-29T22:38:51.286Z"
+    },
+    {
       "task": "cache-roster-verification",
       "session": "LAPTOP-HIEROJK7-27e633",
       "machine": "LAPTOP-HIEROJK7",
