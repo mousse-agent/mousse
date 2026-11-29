@@ -4,6 +4,7 @@ import type { BrowserWindow } from 'electron'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
 import { PresentationState } from '../src/main/mms/PresentationState'
+import { PillGlobalShortcuts } from '../src/main/pill/globalShortcuts'
 import { WindowRoles } from '../src/main/windows/windowRoles'
 import type { ProtocolEvent } from '../src/mms/protocol/types'
 
@@ -73,6 +74,14 @@ beforeEach(() => {
   electron.windows.splice(0, electron.windows.length, mainWindow, pillWindow)
   const roles = new WindowRoles(mainWindow)
   roles.register(pillWindow, 'pill')
+  const shortcuts = new PillGlobalShortcuts(
+    { register: vi.fn(), unregisterAll: vi.fn() },
+    {
+      platform: 'linux', env: { XDG_SESSION_TYPE: 'wayland', APPIMAGE: '/home/me/My Apps/Mousse.AppImage' },
+      isPackaged: true, execPath: '/tmp/.mount_Mousse/mousse'
+    },
+    vi.fn(), vi.fn()
+  )
   registerGuiIpc({
     guiMms: {
       on: bus.on.bind(bus),
@@ -86,13 +95,20 @@ beforeEach(() => {
     presentation: new PresentationState(),
     browserView: { init() {} },
     warmStart: { observe },
-    pill: { getWindow: () => ({ window: pillWindow }), openMousse },
+    pill: { getWindow: () => ({ window: pillWindow }), openMousse, shortcutStatus: () => shortcuts.getStatus() },
     repoRoot: ''
   } as unknown as GuiIpcServices, roles)
 })
 
 const invoke = (channel: string, window: ReturnType<typeof testWindow>, ...args: unknown[]) =>
   electron.handlers.get(channel)!({ sender: window.webContents }, ...args)
+
+it('returns the Wayland launcher from the registered shortcut status handler', async () => {
+  await expect(invoke('pill:shortcutStatus', main)).resolves.toMatchObject({
+    waylandFallback: true,
+    launchCommand: { command: "'/home/me/My Apps/Mousse.AppImage'", isDevelopment: false }
+  })
+})
 
 it('refuses another microphone use, ignores foreign or stale releases, and frees a closed window’s claim', async () => {
   const claim = 'speech:claimMicrophone'
