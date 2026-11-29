@@ -2,14 +2,13 @@ import { UNKNOWN_COMPUTER_NAME, useComputer } from '../lib/computers'
 import { useAppStore } from '../stores/appStore'
 import '../styles/computers.css'
 
-/** What a surface of the app panel says for a thread of another computer, or undefined when it works as usual. */
+/**
+ * What a surface of the app panel says for a thread of another computer, or undefined when it works as usual. The
+ * Browser is this computer's, as for a thread of this computer: a web link in the chat opens there, and its blank page
+ * says where the agent's own browser runs (`BrowserStartPage`).
+ */
 export function surfaceNoteFor(view: string, thread: { node?: string; projectId?: string } | undefined, computer: string): { title: string; detail: string } | undefined {
   if (!thread?.node) return undefined
-  if (view === 'browser')
-    return {
-      title: `The browser for this thread runs on ${computer}`,
-      detail: `Pages the agent opens appear in ${computer}'s window. Screenshots it takes stay in the transcript.`
-    }
   if (view === 'files' && !thread.projectId)
     return {
       title: `This thread has no folder on ${computer}`,
