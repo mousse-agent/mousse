@@ -6,9 +6,8 @@ import type { RegistryAgentView } from '../src/shared/harness/types'
 import { addChoices } from '../src/renderer/components/providers/AddProviderDialog'
 import type { InstanceActions } from '../src/renderer/components/providers/CliSections'
 import { AgentEditor } from '../src/renderer/components/providers/ProviderEditor'
-import { RegistryAgentRows, RegistryConfirmStep } from '../src/renderer/components/providers/RegistryAgents'
+import { RegistryAgentRows } from '../src/renderer/components/providers/RegistryAgents'
 import {
-  UNVERIFIED_NOTE,
   checksumLabel,
   distributionLabel,
   formatMegabytes,
@@ -119,48 +118,29 @@ describe('registry source', () => {
   })
 })
 
-describe('registry list and confirm panel', () => {
-  it('lists name, version, licence, distribution and checksum; an unsupported agent is disabled with its reason', () => {
-    const html = renderToStaticMarkup(createElement(RegistryAgentRows, {
-      agents: [agent(), agent({ id: 'py', name: 'Py Agent', distribution: 'uvx', checksum: 'none', unsupported: 'Python (uvx) agents are not supported yet.' })],
-      selectedId: null,
-      disabled: false,
-      onSelect: () => undefined
-    }))
+describe('registry list', () => {
+  const rows = (agents: RegistryAgentView[]) =>
+    unescape(renderToStaticMarkup(createElement(RegistryAgentRows, { agents, busyId: null, disabled: false, error: null, onAdd: () => undefined })))
+
+  it('lists name, version, licence, distribution and checksum with Add; an unsupported agent has no Add and says why', () => {
+    const html = rows([agent(), agent({ id: 'py', name: 'Py Agent', distribution: 'uvx', checksum: 'none', unsupported: 'Python (uvx) agents are not supported yet.' })])
     expect(html).toContain('Gemini CLI')
     expect(html).toContain('v1.2.0')
     expect(html).toContain('Apache-2.0 · Binary download · Registry checksum checked')
     expect(html).toContain('Python (uvx) · No registry checksum')
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*Py Agent/)
+    expect(buttons(html)).toEqual(['Add'])
+    expect(html).toContain('aria-label="Add Gemini CLI"')
     expect(html).toContain('Python (uvx) agents are not supported yet.')
   })
 
-  const confirm = (view: RegistryAgentView) =>
-    unescape(renderToStaticMarkup(createElement(RegistryConfirmStep, { agent: view, busy: false, disabled: false, error: null, onConfirm: () => undefined })))
-
-  it('shows what a checked agent downloads and starts with, ready to add', () => {
-    const html = confirm(agent())
-    expect(html).toContain('https://example.com/gemini-1.2.0.tar.gz')
-    expect(html).toContain('--acp')
-    expect(html).toContain('GEMINI_MODE=acp')
-    expect(html).toContain('Registry checksum checked')
-    expect(html).not.toContain(UNVERIFIED_NOTE)
-    expect(html).not.toContain('type="checkbox"')
-    expect(html).toMatch(/<button type="button" class="settings-btn">Add and install<\/button>/)
-  })
-
-  it('warns about an unverified download and waits for the explicit yes', () => {
-    const html = confirm(agent({ checksum: 'none' }))
-    expect(html).toContain('No registry checksum')
-    expect(html).toContain("Mousse cannot verify this download. It records the files' fingerprints and refuses to run them if they change.")
-    expect(html).toContain('type="checkbox"')
-    expect(html).toMatch(/<button type="button" class="settings-btn" disabled="">Add and install<\/button>/)
-  })
-
-  it('shows the npm package of an npx agent', () => {
-    const html = confirm(agent({ distribution: 'npx', artifactUrl: undefined, package: '@google/gemini-cli@1.2.0', args: [], env: {} }))
-    expect(html).toContain('npm package')
-    expect(html).toContain('@google/gemini-cli@1.2.0')
+  it('keeps what the agent downloads and starts with in its tooltip', () => {
+    const html = rows([agent()])
+    expect(html).toContain('By Google')
+    expect(html).toContain('Download: https://example.com/gemini-1.2.0.tar.gz')
+    expect(html).toContain('Arguments: --acp')
+    expect(html).toContain('Variables: GEMINI_MODE=acp')
+    expect(rows([agent({ distribution: 'npx', artifactUrl: undefined, package: '@google/gemini-cli@1.2.0', args: [], env: {} })]))
+      .toContain('npm package: @google/gemini-cli@1.2.0')
   })
 })
 

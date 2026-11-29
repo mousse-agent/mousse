@@ -2,26 +2,14 @@ import {
   LOCAL_STT_MODELS,
   sttModelsFromProviders,
   type DictationSelection,
-  type LocalSttModel,
   type LocalSttModelId,
   type LocalSttModelStatus
 } from '../../shared/dictation'
-import { SpeechModelPicker, useProviderSpeechModels, type LocalModelApi, type SpeechProviderModel } from '../speechModels/SpeechModelPicker'
+import { SpeechModelPicker, useProviderSpeechModels, type LocalModelApi } from '../speechModels/SpeechModelPicker'
 import { useDictationStore } from './dictationStore'
-import { sameDictationSelection } from './selection'
+import { localSelection, providerSelection, sameDictationSelection } from './selection'
 
-export function providerSelection(model: SpeechProviderModel): DictationSelection {
-  return {
-    source: 'provider',
-    providerId: model.providerId,
-    modelId: model.modelId,
-    label: `${model.providerLabel} · ${model.label}`
-  }
-}
-
-export function localSelection(model: LocalSttModel): DictationSelection {
-  return { source: 'local', modelId: model.id, label: model.label }
-}
+export { localSelection, providerSelection }
 
 export const dictationLocalApi: LocalModelApi = {
   list: () => window.mousse.dictation.localModels(),
