@@ -260,6 +260,13 @@ let warmStartViewListening = false
 const UNDELIVERED_CATCH_UP_DELAY_MS = 1_000
 
 /**
+ * Messages in one page of a long thread's older messages. A turn of agent work is often more than a hundred of them
+ * (each tool call is one), so the service's default of 100 brought less than a turn per page. The service also caps a
+ * page's bytes, and takes at most 500.
+ */
+const EARLIER_PAGE_MESSAGES = 300
+
+/**
  * The renderer feature bridge is deliberately smaller than the legacy GUI IPC
  * surface. New profile-scoped feature clients may only invoke registrations
  * owned by the platform domain layer through this list.
@@ -2641,7 +2648,7 @@ export function registerGuiIpc(
   registerHandler('threads:loadEarlier', async (_e, threadId: string, before: string) =>
     guiMms.request<{ messages: unknown[]; earlier?: { before: string; count: number } }>(
       'thread.messages',
-      withThreadId({ before }, threadId)
+      withThreadId({ before, limit: EARLIER_PAGE_MESSAGES }, threadId)
     )
   )
   registerHandler('threads:messageImage', async (_e, threadId: string, messageId: string, index: number) =>

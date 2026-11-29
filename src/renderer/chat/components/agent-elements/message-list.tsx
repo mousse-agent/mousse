@@ -114,6 +114,7 @@ import {
   RENDER_ALL_THRESHOLD,
   estimateTurnHeight,
   lastIndexAtOrBefore,
+  holdLeadTurnKey,
   resolveTurnKey,
   shouldGlide,
   windowRowItems,
@@ -1532,6 +1533,13 @@ export const MessageList = memo(function MessageList({
   // are the thread's (`openMemory`): the turn keeps that key after the list
   // remounts, and so do the folds opened under it.
   const turnKeyAliasRef = useRef<Map<string, string>>(openMemory.turnKeys);
+  // A turn's key: its prompt's alias (a prompt sent here, or a turn that showed without its prompt first), its prompt's
+  // id, or the key of a first turn that has no prompt yet (`holdLeadTurnKey`, called on each render below).
+  const [turnKeyNames] = useState(() => ({
+    get: (id: string) => turnKeyAliasRef.current.get(id) ?? openMemory.lead.aliases.get(id),
+  }));
+  const keyOfTurn = (turn: Turn, index: number) =>
+    resolveTurnKey(turn, index, turnKeyNames, openMemory.lead.held?.key);
   const replyHoldRef = useRef<{ sawStreaming: boolean } | null>(null);
   const liveOptimisticKeyRef = useRef<string | null>(null);
 
@@ -2054,10 +2062,11 @@ export const MessageList = memo(function MessageList({
     );
     liveOptimisticKeyRef.current = null;
   }
-  // Not memoized: the alias map is a ref that the block above mutates.
-  const turnKeys = turns.map((turn, index) =>
-    resolveTurnKey(turn, index, turnKeyAliasRef.current),
-  );
+  // A first turn without its prompt (a long thread shows its newest messages first) keeps one key while earlier
+  // pages fill it in from above and bring its prompt: a new key would mount it again and lose the reader's place.
+  holdLeadTurnKey(turns, openMemory.lead);
+  // Not memoized: the alias maps are mutated by the blocks above.
+  const turnKeys = turns.map((turn, index) => keyOfTurn(turn, index));
   // Long threads mount only the turns near the viewport; short ones (and any
   // render without a window) keep every row.
   const windowed =
@@ -2102,7 +2111,7 @@ export const MessageList = memo(function MessageList({
   const findTurns = useMemo(
     () =>
       turns.map((turn, index) => ({
-        key: resolveTurnKey(turn, index, turnKeyAliasRef.current),
+        key: keyOfTurn(turn, index),
         userMsg: turn.userMsg,
         // A Steer block's messages are found as themselves, in the order they were sent.
         assistantMsgs: turn.assistantMsgs.flatMap((message) => readSteerGroup(message) ?? [message]),
@@ -2130,11 +2139,11 @@ export const MessageList = memo(function MessageList({
         ? {
             offsetOf: (id: string) =>
               virtualizationRef.current?.offsetOf(
-                turnKeyAliasRef.current.get(id) ?? id,
+                turnKeyNames.get(id) ?? id,
               ),
             scrollTo: (id: string) =>
               virtualizationRef.current?.scrollToKey(
-                turnKeyAliasRef.current.get(id) ?? id,
+                turnKeyNames.get(id) ?? id,
                 { align: "start", offset: 16 },
               ),
             subscribe: (listener: () => void) =>
@@ -2170,7 +2179,7 @@ export const MessageList = memo(function MessageList({
     dispatchFollow({ type: "navigate" });
     const navigation = virtualization.beginNavigation();
     void revealMessage(
-      { turnKey: resolveTurnKey(turns[index]!, index, turnKeyAliasRef.current), messageId },
+      { turnKey: keyOfTurn(turns[index]!, index), messageId },
       navigation,
       {
         container,
@@ -2207,7 +2216,7 @@ export const MessageList = memo(function MessageList({
     const rows = rowsRef.current;
     const virtualization = virtualizationRef.current;
     if (index < 0 || !messageId || !container || !rows || !virtualization) return;
-    const turnKey = resolveTurnKey(turns[index]!, index, turnKeyAliasRef.current);
+    const turnKey = keyOfTurn(turns[index]!, index);
     const escaped = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(toolCallId) : toolCallId.replace(/["\\]/g, "\\$&");
     // A finished turn folds settled subagent cards behind "Worked for": open that part's fold first so the card mounts.
     if (!rows.querySelector(`[data-native-subagent="${escaped}"]`)) {

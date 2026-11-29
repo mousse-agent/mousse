@@ -311,11 +311,11 @@ describe('the thread list after a change', () => {
 })
 
 describe('a long thread of another computer', () => {
-  it('reads a page of older messages and a missing image, naming the thread for the router', async () => {
+  it('reads a page of 300 older messages (more than one turn of agent work) and a missing image, naming the thread for the router', async () => {
     await invoke('threads:loadEarlier', REMOTE, 'message-9')
     await invoke('threads:messageImage', REMOTE, 'message-3', 1)
     expect(calls).toEqual([
-      { method: 'thread.messages', params: { before: 'message-9', threadId: REMOTE } },
+      { method: 'thread.messages', params: { before: 'message-9', limit: 300, threadId: REMOTE } },
       { method: 'thread.messageImage', params: { messageId: 'message-3', index: 1, threadId: REMOTE } }
     ])
   })
