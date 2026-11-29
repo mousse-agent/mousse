@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MeetingStore } from '../../src/mms/meetings/MeetingStore'
 import type { MeetingRecord, MeetingSegment } from '../../src/mms/meetings/types'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
+import { keepsResponseForReplay } from '../../src/mms/protocol/replayCache'
 import { PROTOCOL_METHODS } from '../../src/mms/protocol/types'
 import { validateRequest } from '../../src/mms/protocol/validators'
 import { classifyRoutedMethod, routedNetMethod } from '../../src/shared/bridge/routed'
@@ -58,6 +59,17 @@ describe('the local meeting record', () => {
     await expect(call('meetings.append', { id, segment: first })).rejects.toMatchObject({ code: 'invalid_state' })
     expect(await call('meetings.list', {})).toEqual([finished])
     expect(readdirSync(join(profileHome, 'meetings')).sort()).toEqual([id + '.json', id + '.jsonl'])
+  })
+
+  it('resumes a paused recording and accepts the last transcript segment while stopping', async () => {
+    const { id } = store.start(['microphone'])
+    await call('meetings.pause', { id })
+    await expect(call('meetings.resume', { id })).resolves.toMatchObject({ state: 'recording' })
+    await expect(call('meetings.transcribe', { id })).resolves.toMatchObject({ state: 'transcribing' })
+    await expect(call('meetings.resume', { id })).rejects.toMatchObject({ code: 'invalid_state' })
+    await call('meetings.append', { id, segment: first })
+    await expect(call('meetings.interrupt', { id })).resolves.toMatchObject({ state: 'interrupted' })
+    await expect(call('meetings.get', { id })).resolves.toMatchObject({ segments: [first] })
   })
 
   it('recovers recording and paused meetings and preserves acknowledged text when the last append was torn', async () => {
@@ -128,7 +140,7 @@ describe('the local meeting record', () => {
       { connection: { ...gui, clientType: 'bridge', bridgeCaller: remote } },
       { ...localOwner, connection: { ...gui, bridgeCaller: remote } }
     ] satisfies Pick<HandlerContext, 'connection' | 'ownerToken'>[]
-    expect(methods).toHaveLength(6)
+    expect(methods).toHaveLength(12)
     for (const method of methods) {
       expect(classifyRoutedMethod(method)).toMatchObject({ kind: 'local' })
       for (const name of [method, routedNetMethod(method)]) {
@@ -139,5 +151,10 @@ describe('the local meeting record', () => {
         await expect(call(method, {}, caller)).rejects.toMatchObject({ code: 'forbidden' })
     }
     await expect(call('meetings.list', {}, { ...localOwner, connection: { ...gui, clientType: 'cli' } })).resolves.toEqual([])
+  })
+
+  it('does not retain raw audio in the daemon response replay cache', () => {
+    expect(keepsResponseForReplay('meetings.audio.read')).toBe(false)
+    expect(keepsResponseForReplay('meetings.append')).toBe(true)
   })
 })

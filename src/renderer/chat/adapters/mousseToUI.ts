@@ -754,6 +754,26 @@ export function errorAction(code: unknown): ErrorAction | undefined {
   return { label: 'App limits', title: 'Open ChatGPT → Settings → Usage → App limits, where ChatGPT sets how much of your plan Mousse may use', url: CHATGPT_USAGE_URL }
 }
 
+/**
+ * Failures a CLI version cannot cause: limits, billing, sign-in and a person's own Stop. Any other failed turn may
+ * come from the provider's CLI changing.
+ */
+const NOT_THE_VERSION = new Set([
+  'provider_usage_limit',
+  'provider_app_limit',
+  'provider_rate_limited',
+  'provider_quota_exceeded',
+  'provider_not_connected',
+  'provider_auth_invalid',
+  'provider_cancelled',
+  'provider_context_overflow',
+])
+
+/** Whether a failed turn's error offers going back to the CLI version that last worked (when there is one). */
+export function offersRollback(code: unknown): boolean {
+  return !(typeof code === 'string' && NOT_THE_VERSION.has(code))
+}
+
 /** A failed turn's error text: its message, then the reference it was logged under when the message does not name it. */
 function errorText(error: { message?: string; details?: unknown }, fallback: string): string {
   const message = (error.message || fallback).trim()

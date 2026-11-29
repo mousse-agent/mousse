@@ -179,7 +179,7 @@ describe('Pi containment evidence (real pinned Pi child)', () => {
     const args = launches[0].args
     expect(args).toContain('--no-extensions')
     expect(args.filter((arg) => arg === '-e' || arg === '--extension')).toHaveLength(1)
-    expect(args[args.indexOf('-e') + 1]).toBe(join(scratch.dir, 'mousse-extension.mjs'))
+    expect(args[args.indexOf('-e') + 1]).toBe(join(scratch.dir, 'mousse-extension.js'))
     // Neither the workspace's nor the user's own extension ran.
     for (const marker of markers) expect(existsSync(marker), marker).toBe(false)
   })

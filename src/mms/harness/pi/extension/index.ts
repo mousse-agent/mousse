@@ -48,8 +48,8 @@ import {
 /**
  * Mousse's extension for Pi's agent: the only extension a Mousse-started Pi loads (`-e`; since Pi
  * 0.99 `--no-extensions` also drops Pi's built-in ones). It is bundled on its own into
- * `out/pi-runtime/mousse-extension.mjs` and imports only Node built-ins and the modules Pi provides
- * to extensions, which resolve to the runtime's own copies.
+ * `out/pi-runtime/mousse-extension.js` and imports only Node built-ins and the modules Pi provides
+ * to extensions, which are the instances Pi itself runs (`PI_EXTENSION_FILE` says why it is no `.mjs`).
  *
  * - **Providers (PR 2 §4).** The factory registers every pi-ai built-in provider and the instance's
  *   provider (with Mousse's catalogue and key) in the native form, each with its stream functions

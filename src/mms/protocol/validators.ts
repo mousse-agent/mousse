@@ -31,7 +31,7 @@ import {
 } from '../../shared/harness/types'
 import { parseCliConfigPatch } from '../harness/cliConfig'
 import { cronProblem } from '../scheduled/computeNextRun'
-import { isMeetingId, MEETING_SOURCES, type MeetingSegment, type MeetingSource } from '../meetings/types'
+import { isMeetingId, MEETING_CHUNK_BYTES, MEETING_SOURCES, type MeetingSegment, type MeetingSource, type MeetingWireChunk } from '../meetings/types'
 import {
   parseClientCommandResponse,
   parseServerCommandCancel,
@@ -87,15 +87,34 @@ const MAX_MEETING_SEGMENT_TEXT = 16_384
 export function asMeetingSegment(value: unknown): MeetingSegment {
   if (!isObject(value) || Object.keys(value).some(key => !['start', 'end', 'source', 'text'].includes(key)))
     throw invalidParams('A transcript segment needs start, end, source and text.')
-  const { start, end, source, text } = value
+  const { text } = value
+  const timing = asMeetingTiming(value)
+  if (!isBoundedString(text, MAX_MEETING_SEGMENT_TEXT, { nonEmpty: true }))
+    throw invalidParams('A transcript segment needs text of at most 16,384 characters.')
+  return { ...timing, text }
+}
+
+function asMeetingTiming(value: Record<string, unknown>): Omit<MeetingSegment, 'text'> {
+  const { start, end, source } = value
   if (!isFiniteNonNegativeNumber(start) || !isFiniteNonNegativeNumber(end) || end < start ||
       end > Number.MAX_SAFE_INTEGER)
     throw invalidParams('Invalid transcript segment times.')
   if (source !== 'You' && source !== 'Others')
     throw invalidParams('Invalid transcript segment source.')
-  if (!isBoundedString(text, MAX_MEETING_SEGMENT_TEXT, { nonEmpty: true }))
-    throw invalidParams('A transcript segment needs text of at most 16,384 characters.')
-  return { start, end, source, text }
+  return { start, end, source }
+}
+
+export function asMeetingAudio(value: unknown): MeetingWireChunk {
+  if (!isObject(value) || Object.keys(value).some(key => !['start', 'end', 'source', 'pcm'].includes(key)))
+    throw invalidParams('Expected a meeting audio chunk.')
+  const { pcm } = value
+  if (typeof pcm !== 'string' || pcm.length === 0 || pcm.length > 4 * Math.ceil(MEETING_CHUNK_BYTES / 3) ||
+      pcm.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(pcm))
+    throw invalidParams('Invalid meeting audio.')
+  const bytes = Buffer.byteLength(pcm, 'base64')
+  if (bytes === 0 || bytes > MEETING_CHUNK_BYTES || bytes % Float32Array.BYTES_PER_ELEMENT !== 0)
+    throw invalidParams('Invalid meeting audio size.')
+  return { ...asMeetingTiming(value), pcm }
 }
 
 export function isBoundedString(
