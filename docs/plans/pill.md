@@ -49,7 +49,7 @@ bot at all.
 3. Type again to go on: same thread. The toast shows the latest reply only.
 4. The toast leaves after 8 s unless the pointer or focus is on it. Copy copies the reply. Open in Mousse shows the
    main window on that thread, where the whole conversation is.
-5. Esc or × closes Quick chat. The conversation is over; the thread stays in the sidebar under No project, labelled
+5. Esc or a click on the face closes Quick chat (× on the toast closes only the toast). The conversation is over; the thread stays in the sidebar under No project, labelled
    "Quick chat". The next Quick chat is a new thread.
 6. Failure paths: the agent asks a question or for an approval → the toast shows the choices and stays until
    answered. The run fails → an error toast with Open in Mousse. Quick chat is closed while a run is going → the run
@@ -463,7 +463,9 @@ as too much memory (then option B of 4.3).
 - **Quick chat**: the first Send calls `threads:create` with `answeredAs` and no project, then
   `orchestrator.sendToThread`. It never calls `threads:select` or `createAndSelect` (6.1). Later sends go to the same
   thread. The toast shows the streaming reply of the latest turn. Questions and approvals use the existing request
-  calls. Open in Mousse calls `pill:openThread`.
+  calls. Open in Mousse calls `pill:openThread`. The composer and its toast ask main for the `menu` size, which keeps the
+  bead in place and grows the window sideways like the composer and up or down toward room; main's `toast` size
+  centres the window on the bead, which a composer that grows sideways from it does not fit.
 - The renderer build makes one stylesheet for all pages (`cssCodeSplit: false`), so the pill page loads the app's
   whole stylesheet: every rule in `pill.css` is scoped under the pill's root class and none of it styles a bare
   element.
