@@ -865,8 +865,8 @@
     "security": "04f7c680ffd36337"
   },
   "thread.fork": {
-    "version": 1,
-    "digest": "97b6aa68346e085a",
+    "version": 2,
+    "digest": "4fe5a7196c7af50f",
     "security": "1752fa5bd745efcc"
   },
   "thread.mergeBack": {

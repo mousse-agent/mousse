@@ -235,6 +235,27 @@ describe('selecting a thread on another computer', () => {
   })
 })
 
+describe('a side chat of a thread on another computer', () => {
+  it('is forked there as a side chat, and held in view while a window shows it', async () => {
+    const side = qualifyId(NODE, 'side-1')
+    request.mockImplementationOnce(async (method: string, params?: unknown) => {
+      calls.push({ method, params })
+      return { threadId: side }
+    })
+    await expect(invoke('threads:newSideChat', REMOTE)).resolves.toEqual({ threadId: side })
+    expect(sent('thread.fork').map((call) => call.params)).toEqual([expect.objectContaining({ sourceThreadId: REMOTE, sideChat: true })])
+
+    await invoke('threads:focus', side, true)
+    await invoke('threads:focus', side, false)
+    // A side chat of this computer's thread reaches every window without a hold.
+    await invoke('threads:focus', 'local-side', true)
+    expect(sent('threads.focus').map((call) => call.params)).toEqual([
+      { threadId: side, focused: true },
+      { threadId: side, focused: false }
+    ])
+  })
+})
+
 describe('a chat is created on another computer', () => {
   it('names the computer for the daemon, and only when one is picked', async () => {
     const project = qualifyId(NODE, 'project-1')
