@@ -1,0 +1,295 @@
+import { MEETING_CHUNK_SECONDS, MEETING_SAMPLE_RATE, type MeetingAudioChunk, type MeetingRecord, type MeetingSource } from '../../mms/meetings/types'
+import { findLocalSttModel, PROVIDER_STT_MAX_BYTES, type DictationSelection } from '../../shared/dictation'
+import type { MicrophoneKind } from '../../shared/microphone'
+import { isSilent, MIN_SEGMENT_SECONDS } from '../dictation/audio'
+import { LIVE_CHUNKS, LiveChunker } from '../dictation/liveChunker'
+import { disposeLocalEngine, transcribeLocalSamples, warmLocalEngine } from '../dictation/localEngine'
+import { openMicrophone } from '../dictation/microphone'
+import { capturePcm } from '../dictation/pcmCapture'
+import { transcribeWithProvider } from '../dictation/providerEngine'
+import { encodeWav } from '../speechRelay/audioEncoding'
+
+const MIN_SAMPLES = MIN_SEGMENT_SECONDS * MEETING_SAMPLE_RATE
+const MAX_PROVIDER_SECONDS = (PROVIDER_STT_MAX_BYTES - 44) / (2 * MEETING_SAMPLE_RATE)
+// Capture cannot wait for the disk from an AudioWorklet callback. Bound outstanding IPC writes too.
+const MAX_PENDING_WRITES = 4
+
+export interface MeetingRecorderSnapshot {
+  record: MeetingRecord
+  progress: { completed: number; total: number }
+  error?: string
+}
+
+export interface MeetingRecorderOptions {
+  profileId: string
+  selection: DictationSelection
+  reduceNoise?: boolean
+  onChange?: (snapshot: MeetingRecorderSnapshot) => void
+}
+
+export interface MeetingRecorder {
+  readonly snapshot: MeetingRecorderSnapshot
+  pause(): Promise<void>
+  resume(): Promise<void>
+  stop(): Promise<MeetingRecord>
+}
+
+export class MeetingMicrophoneBusyError extends Error {
+  constructor(readonly holder: MicrophoneKind) {
+    super(`The microphone is already in use by ${holder}.`)
+  }
+}
+
+/** The recorder consumes PCM from each source the same way. E3 can supply a loopback source. */
+interface RecorderSource {
+  kind: MeetingSource
+  label: MeetingAudioChunk['source']
+  open(onSamples: (samples: Float32Array) => void): Promise<{ flush(): Promise<void>; close(): void }>
+}
+
+/** Call after Start, with the speech model shown on the start card. */
+export async function startMeetingRecorder(options: MeetingRecorderOptions): Promise<MeetingRecorder> {
+  const selection = options.selection
+  const local = selection.source === 'local' ? findLocalSttModel(selection.modelId) : undefined
+  if (selection.source === 'local' && (!local || local.sampleRate !== MEETING_SAMPLE_RATE))
+    throw new Error('Choose a supported speech model to record this meeting.')
+  const maxSeconds = Math.min(MEETING_CHUNK_SECONDS, local?.maxSegmentSeconds ?? MAX_PROVIDER_SECONDS)
+  const claim = await window.mousse.speech.claimMicrophone('meeting')
+  if ('holder' in claim) throw new MeetingMicrophoneBusyError(claim.holder)
+
+  const source: RecorderSource = {
+    kind: 'microphone',
+    label: 'You',
+    open: async (onSamples) => {
+      const mic = await openMicrophone({ reduceNoise: options.reduceNoise ?? false })
+      try {
+        const pcm = await capturePcm(mic.stream, MEETING_SAMPLE_RATE, onSamples)
+        return { flush: pcm.flush, close: () => { pcm.close(); mic.stop() } }
+      } catch (error) {
+        mic.stop()
+        throw error
+      }
+    }
+  }
+
+  let record: MeetingRecord
+  try {
+    record = await window.mousse.meetings.start(options.profileId, claim.token, [source.kind])
+  } catch (error) {
+    await window.mousse.speech.releaseMicrophone(claim.token)
+    throw error
+  }
+  const recorder = new ActiveMeetingRecorder(options, record, claim.token, source, maxSeconds)
+  await recorder.start()
+  return recorder
+}
+
+class ActiveMeetingRecorder implements MeetingRecorder {
+  private readonly bridge = window.mousse.meetings
+  private readonly started = performance.now()
+  private readonly chunker: LiveChunker
+  private input?: Awaited<ReturnType<RecorderSource['open']>>
+  private cursor = 0
+  private writes = Promise.resolve()
+  private tail = 0
+  private written = 0
+  private head = 0
+  private processing?: Promise<void>
+  private completed = 0
+  private total = 0
+  private controls = Promise.resolve()
+  private stopping?: Promise<MeetingRecord>
+  private failure?: Error
+  private cleanup?: Promise<void>
+
+  constructor(
+    private readonly options: MeetingRecorderOptions,
+    private record: MeetingRecord,
+    private readonly token: number,
+    private readonly source: RecorderSource,
+    maxSeconds: number
+  ) {
+    this.chunker = new LiveChunker({ ...LIVE_CHUNKS, sampleRate: MEETING_SAMPLE_RATE, maxSeconds })
+  }
+
+  get snapshot(): MeetingRecorderSnapshot {
+    return { record: this.record, progress: { completed: this.completed, total: this.total }, error: this.failure?.message }
+  }
+
+  async start(): Promise<void> {
+    try {
+      if (this.options.selection.source === 'local') warmLocalEngine(this.options.selection.modelId)
+      this.publish()
+      await this.openCapture()
+    } catch (error) {
+      await this.interrupt(error)
+      throw this.failure
+    }
+  }
+
+  pause(): Promise<void> {
+    return this.control(async () => {
+      if (this.record.state !== 'recording') return
+      await this.closeCapture()
+      this.setRecord(await this.bridge.pause(this.options.profileId, this.record.id))
+    })
+  }
+
+  resume(): Promise<void> {
+    return this.control(async () => {
+      if (this.record.state !== 'paused') return
+      this.setRecord(await this.bridge.resume(this.options.profileId, this.record.id))
+      this.cursor = Math.max(this.cursor, performance.now() - this.started)
+      await this.openCapture()
+    })
+  }
+
+  stop(): Promise<MeetingRecord> {
+    this.stopping ??= this.control(async () => {
+      await this.closeCapture()
+      const { profileId } = this.options
+      const { id } = this.record
+      this.setRecord(await this.bridge.transcribe(profileId, id))
+      await this.writes
+      while (this.processing) await this.processing
+      if (this.failure) throw this.failure
+      this.setRecord(await this.bridge.finish(profileId, id))
+      await this.release()
+      return this.record
+    })
+    return this.stopping
+  }
+
+  private control<T>(action: () => Promise<T>): Promise<T> {
+    const run = this.controls.then(async () => {
+      if (this.failure) throw this.failure
+      const result = await action()
+      if (this.failure) throw this.failure
+      return result
+    }).catch(async error => {
+      await this.interrupt(error)
+      throw this.failure
+    })
+    this.controls = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  private async openCapture(): Promise<void> {
+    this.input = await this.source.open(samples => {
+      if (this.failure) return
+      try {
+        for (const piece of this.chunker.push(samples)) this.queue(piece)
+      } catch (error) {
+        void this.interrupt(error)
+      }
+    })
+    if (this.failure) {
+      this.input.close()
+      this.input = undefined
+      throw this.failure
+    }
+  }
+
+  private async closeCapture(): Promise<void> {
+    const input = this.input
+    if (!input) return
+    try {
+      await input.flush()
+    } finally {
+      if (this.input === input) {
+        this.input = undefined
+        input.close()
+      }
+    }
+    if (this.failure) throw this.failure
+    this.queue(this.chunker.finish())
+  }
+
+  private queue(samples: Float32Array): void {
+    const start = this.cursor
+    this.cursor += 1000 * samples.length / MEETING_SAMPLE_RATE
+    if (samples.length < MIN_SAMPLES || isSilent(samples)) return
+    const chunk = { start, end: this.cursor, source: this.source.label, samples }
+    this.total++
+    if (!this.processing && this.head === this.tail) {
+      this.drain(chunk)
+      return
+    }
+    if (this.tail - this.written >= MAX_PENDING_WRITES)
+      throw new Error('Meeting audio could not be saved fast enough.')
+    const index = this.tail++
+    this.writes = this.writes.then(async () => {
+      if (this.failure) return
+      await this.bridge.appendAudio(this.options.profileId, this.record.id, index, chunk)
+      this.written++
+      if (!this.processing) this.drain()
+    }).catch(error => { void this.interrupt(error) })
+  }
+
+  private drain(first?: MeetingAudioChunk): void {
+    this.processing = this.transcribeBatch(first).catch(error => { void this.interrupt(error) }).finally(() => {
+      this.processing = undefined
+      if (!this.failure && this.head < this.written) this.drain()
+    })
+  }
+
+  private async transcribeBatch(first?: MeetingAudioChunk): Promise<void> {
+    const { profileId } = this.options
+    const { id } = this.record
+    if (first) await this.transcribeChunk(first)
+    // Clear the first chunk while this batch may spend the rest of the meeting draining from disk.
+    first = undefined
+    while (!this.failure && this.head < this.written) {
+      const index = this.head
+      await this.transcribeChunk(await this.bridge.readAudio(profileId, id, index))
+      if (this.failure) return
+      await this.bridge.deleteAudio(profileId, id, index)
+      this.head++
+    }
+  }
+
+  private async transcribeChunk({ samples, start, end, source }: MeetingAudioChunk): Promise<void> {
+    if (this.failure) return
+    const { profileId, selection } = this.options
+    const text = (selection.source === 'local'
+      ? await transcribeLocalSamples(selection.modelId, samples)
+      : await transcribeWithProvider(selection.providerId, selection.modelId,
+          new Blob([encodeWav(samples, MEETING_SAMPLE_RATE)], { type: 'audio/wav' }))).trim()
+    if (this.failure) return
+    if (text) await this.bridge.append(profileId, this.record.id, { start, end, source, text })
+    this.completed++
+    if (this.record.state === 'transcribing') this.publish()
+  }
+
+  private interrupt(error: unknown): Promise<void> {
+    if (this.cleanup) return this.cleanup
+    this.failure = error instanceof Error ? error : new Error(String(error))
+    this.input?.close()
+    this.input = undefined
+    this.cleanup = this.bridge.interrupt(this.options.profileId, this.record.id)
+      .then(record => { this.record = record }, () => { this.record = { ...this.record, state: 'interrupted' } })
+      .finally(async () => {
+        await this.release()
+        this.publish()
+      })
+    return this.cleanup
+  }
+
+  private async release(): Promise<void> {
+    if (this.options.selection.source === 'local') disposeLocalEngine()
+    await window.mousse.speech.releaseMicrophone(this.token).catch(error => {
+      console.warn('Could not release the meeting microphone claim.', error)
+    })
+  }
+
+  private setRecord(record: MeetingRecord): void {
+    if (this.failure) throw this.failure
+    this.record = record
+    this.publish()
+  }
+
+  private publish(): void {
+    try { this.options.onChange?.(this.snapshot) }
+    catch (error) { console.error('Could not update the meeting recorder status.', error) }
+  }
+}
