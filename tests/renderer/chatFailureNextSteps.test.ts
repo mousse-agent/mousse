@@ -379,36 +379,15 @@ describe('a run a restart left uncertain (SPEC §16.4)', () => {
   const byText = (label: string) => [...host.querySelectorAll('button')].find((entry) => entry.textContent === label)
   const uncertain = { runId: 'run:1', tools: ['bash', 'mcp__fs__write'] }
 
-  it('offers no plain Continue: Continue… names the tools first, and only the confirm continues the run', () => {
+  it('offers no plain Continue: the tools that may have run show beside Continue anyway, which continues the run in one click', () => {
     const onContinue = vi.fn()
     const onContinueUncertain = vi.fn()
     render(createElement(RunInterruptedNotice, { onContinue, uncertain, onContinueUncertain }))
     expect(byText('Continue')).toBeUndefined()
-    const ask = byText('Continue…')!
-    expect(ask.title).toContain('bash, mcp__fs__write')
-    act(() => ask.click())
-    expect(onContinueUncertain).not.toHaveBeenCalled()
     expect(text()).toContain('May have run: bash, mcp__fs__write')
     act(() => byText('Continue anyway')!.click())
     expect(onContinueUncertain).toHaveBeenCalledWith('run:1')
     expect(onContinue).not.toHaveBeenCalled()
-  })
-
-  it('moves focus to Continue anyway when the confirm opens, and back to Continue… on Cancel', () => {
-    render(createElement(RunInterruptedNotice, { uncertain, onContinueUncertain: vi.fn() }))
-    act(() => byText('Continue…')!.click())
-    expect(document.activeElement).toBe(byText('Continue anyway'))
-    act(() => byText('Cancel')!.click())
-    expect(document.activeElement).toBe(byText('Continue…'))
-  })
-
-  it('Cancel goes back without continuing', () => {
-    const onContinueUncertain = vi.fn()
-    render(createElement(RunInterruptedNotice, { uncertain, onContinueUncertain }))
-    act(() => byText('Continue…')!.click())
-    act(() => byText('Cancel')!.click())
-    expect(onContinueUncertain).not.toHaveBeenCalled()
-    expect(text()).toContain('Run interrupted')
   })
 
   it('the turn actions continue the run acknowledged, through the window\'s continuation', () => {

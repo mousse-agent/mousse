@@ -501,12 +501,20 @@ export class BotChatService {
    * provider) goes on behind the answer; a failure there says why in the chat, as a refused start does. The saved row
    * is the message: a retry with the same `clientRequestId` finds it and sends nothing twice.
    */
+  /**
+   * `bots.botMessage.send` from another computer: a message from one of the owner's bots there to bot `botId` here
+   * (`BotEngine.receiveBotMessage`), held to that computer's limit (`from`). Answered once the message is kept.
+   */
+  async botMessageAccept(input: { botId: string; sender: { node: string; botId: string; name: string; chain: number }; message: string; messageId: string; since?: string; from: BotOwnerTurn }): Promise<{ replayed?: true }> {
+    return this.engine.receiveBotMessage({ botId: input.botId, from: input.sender, message: input.message, messageId: input.messageId, ...(input.since ? { since: input.since } : {}), device: input.from })
+  }
+
   async chatAccept(input: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; from?: { limit: PermissionMode; node?: string } }): Promise<{ message: BotChatMessage }> {
     const { message, started } = await this.send(input)
     void started.catch((error: unknown) => {
       const said = error instanceof Error ? error.message : String(error)
       console.warn('a bot chat turn could not start', { botId: input.botId, error: said })
-      this.engine.chatError(input.botId, said)
+      this.engine.chatError(input.botId, said, message.activationId)
     })
     return { message }
   }
@@ -802,14 +810,14 @@ export class BotChatService {
       if (turn.continues) {
         if (continued) return
         // The wall was answered meanwhile: the message starts a chat of its own.
-        this.engine.approveStarterIfNeeded(definitionId)
+        this.engine.approveStarterIfNeeded(definitionId, !tap)
         await this.engine.enqueueChat(botId, key, prompt, undefined, owner)
       } else if (refused) throw refused
       else await this.engine.startQueuedChat(botId, turn.activationId)
     } catch (error) {
       // The message is kept; the chat says why nothing answered it.
       if (!(error instanceof BotEngineError)) throw error
-      this.engine.chatError(botId, error.code)
+      this.engine.chatError(botId, error.code, turn.activationId)
     }
   }
 

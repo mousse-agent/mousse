@@ -25,7 +25,7 @@ import type { VendorSettingsView } from '../../shared/harness/vendorSettings'
 export interface DriverSettingsFile {
   /** The file an entry's processes read, from their launch environment; undefined when there is no one file. */
   path(env: NodeJS.ProcessEnv, config: InstanceConfig): string | undefined
-  read(path: string, options: { shared: boolean; confirmed?: boolean }): VendorSettingsView
+  read(path: string, options: { shared: boolean }): VendorSettingsView
   write(path: string, key: string, value: string | null, expectedRevision: string): void
   /**
    * Whether this change, once written, ends a model route an entry reading the file agreed to
@@ -479,6 +479,11 @@ export interface DriverRuntime {
   validateOverride?(path: string): void
   /** Forget the native session of a thread so its next turn hands history over instead. */
   forgetConversation?(threadId: string): void
+  /**
+   * A turn on this instance is being set up: start what its turn will need (a process, a sign-in check) now, while
+   * the workspace is prepared. Never waits and never fails; a runtime with nothing to start leaves it out.
+   */
+  warm?(): void
   /**
    * `/compact`: the runtime's own compaction of the thread's native session, outside a turn. False when no
    * native session holds `history` or the runtime compacted nothing; Mousse then compacts its own copy.

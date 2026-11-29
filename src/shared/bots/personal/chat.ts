@@ -3,6 +3,7 @@ import type { BotLook } from './look'
 import type { BotChatQuestion } from './questions'
 import type { BotChatCard } from './cards'
 import type { BotDeviceAccessMode } from './deviceAccess'
+import type { BotLane, BuiltInBot } from './definition'
 
 export type { BotChatQuestion } from './questions'
 export type { BotChatCard } from './cards'
@@ -20,6 +21,8 @@ export type BotState = 'idle' | 'working' | 'needs_you' | 'stuck' | 'paused'
 export interface BotError {
   /** "Gmail sign-in expired" / "Paused until 14:00 (your Claude usage limit)". */
   text: string
+  /** The lane that produced an error row. Older services omit this. */
+  lane?: BotLane
   /** `pick_model` opens About → Runs on (#673: a picked model that can't run). */
   action?: { kind: 'sign_in' | 'open_providers' | 'resume' | 'retry' | 'pick_model'; label: string; instanceId?: string }
 }
@@ -189,6 +192,7 @@ export interface BotChatQuote {
 export interface BotSummary {
   id: string
   name: string
+  builtIn?: BuiltInBot
   description: string
   /** The owner edited the description (its prompt) in About: Reset to default can put the earlier one back. */
   promptEdited?: true

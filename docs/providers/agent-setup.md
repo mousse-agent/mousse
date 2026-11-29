@@ -301,6 +301,14 @@ with it, see [Claude's client name](claude-native-proxy.md).
   workspaces of that email: Codex reports the email and plan, not the workspace.
 - Two entries signed in to the same account say so ("Same account as …").
 
+- The app-server of an entry on a terminal sign-in stays open between turns. A turn's setup (its workspace and
+  snapshots) starts it and checks the sign-in alongside, so the turn finds it ready. Mousse replaces it when the
+  sign-in it started with changes: in `auth.json` the sign-in mode, the API key or the account and user its tokens
+  name, in `config.toml` the credential store, forced login, ChatGPT address or model provider. A token refresh and
+  other settings (trusted projects, appearance, skills, MCP servers) are not a change. A turn already running, or
+  admitted and starting, keeps the process until it ends; the next turn gets a new one. A turn that fails because
+  Mousse closed its process names the reason ("Codex app-server was closed (sign-in changed)").
+
 ## Notes
 
 - A Custom command runs without a shell. A name without a path is looked up on PATH; a `.cmd`

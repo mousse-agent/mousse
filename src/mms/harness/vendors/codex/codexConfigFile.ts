@@ -99,8 +99,8 @@ function entryFor(setting: KnownSetting, value: string): VendorSettingEntry {
 const addable = ({ key, label, secret, url, options }: KnownSetting) => ({ key, label, secret, ...(url ? { url } : {}), ...(options ? { options } : {}) })
 
 /** What the file holds that the page shows, with the key masked. */
-export function readCodexConfigFile(path: string, options: { shared: boolean; confirmed?: boolean }): VendorSettingsView {
-  const base = { vendor: 'Codex', path, shared: options.shared, ...(options.shared ? { confirmed: options.confirmed === true } : {}) }
+export function readCodexConfigFile(path: string, options: { shared: boolean }): VendorSettingsView {
+  const base = { vendor: 'Codex', path, shared: options.shared }
   let text: string | undefined
   try {
     text = readSettingsText(path)

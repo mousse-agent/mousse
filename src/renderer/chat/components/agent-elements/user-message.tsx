@@ -13,19 +13,20 @@ import { findSentChips, sentChipName, type SentChipSpan } from "../../../../shar
 import { parseChatReference, type ChatReference } from "../../../../shared/chatReferences";
 import { openFileInPanel, openLinkedThread, routeLink } from "../../../utils/chatLinks";
 import { parseThreadLink, threadLink } from "../../../../shared/threadLink";
+import { parseQualifiedId } from "../../../../shared/threadRef";
 import { LinkLabel, threadLinkLabel } from "./link-label-view";
 import { ThreadChip } from "../../../components/ThreadChip";
 import { promptSegments } from "./prompt-links";
 import { WithSentQuotes } from "../../../components/QuotePill";
 import { Bot, File as FileIcon, IconPhoto } from "../../../lib/icons";
 import { useAppStore } from "../../../stores/appStore";
-import { threadIdHere, useSelfNode } from "../../../lib/computers";
+import { botIdHere, threadIdHere, useSelfNode } from "../../../lib/computers";
 import { useBotsStore } from "../../../stores/botsStore";
 import { useChatsStore } from "../../../stores/chatsStore";
 import { BotFace } from "../../../components/bots/face/BotFace";
 import type { AgentOrigin } from "../../../../shared/types";
 import type { BotSummary } from "../../../../shared/bots/personal/chat";
-import { BOT_COLOUR_HEX, normalizeBotLook } from "../../../../shared/bots/personal/look";
+import { BOT_COLOUR_HEX, normalizeBotLook, type BotLook } from "../../../../shared/bots/personal/look";
 
 export type UserMessageProps = {
   message: UIMessage;
@@ -103,11 +104,24 @@ export function agentOriginOfMessage(message: UIMessage): AgentOrigin | undefine
 }
 
 /**
- * The owner's bot behind a message: the one the origin names (`AgentOrigin.bot`), else, for a message stored before it
- * named one, the bot whose chat thread sent it. A sender on another computer names no thread here, so no bot.
+ * The computer the bot behind an agent's message lives on: the sender's (`from.node`), else that of the sending thread
+ * (`threadId`, qualified when the message is read from a thread of another computer). Undefined for a thread of this one.
  */
-function botOfOrigin<T extends { id: string; homeThreadId?: string }>(origin: AgentOrigin, bots: readonly T[]): T | undefined {
-  if (origin.bot) return bots.find((bot) => bot.id === origin.bot!.id);
+function originBotNode(origin: AgentOrigin): string | undefined {
+  return origin.from?.node ?? parseQualifiedId(origin.threadId)?.node;
+}
+
+/**
+ * The owner's bot behind a message, among the bots this window lists: the one the origin names (`AgentOrigin.bot`, by
+ * its id on the computer it lives on, which the Bots list names `<node>:<botId>` for another computer), else, for a
+ * message stored before it named one, the bot whose chat thread sent it. A bot not listed (deleted, or on a computer this
+ * one cannot reach) is none.
+ */
+function botOfOrigin<T extends { id: string; homeThreadId?: string }>(origin: AgentOrigin, bots: readonly T[], self: string | undefined): T | undefined {
+  if (origin.bot) {
+    const id = botIdHere(originBotNode(origin), origin.bot.id, self);
+    return bots.find((bot) => bot.id === id);
+  }
   return origin.threadId ? bots.find((bot) => bot.homeThreadId === origin.threadId) : undefined;
 }
 
@@ -148,13 +162,47 @@ function AgentSenderHeader({ origin }: { origin: AgentOrigin }) {
 }
 
 /**
- * The header inside a bot's bubble: its face, drawn still, its name, and "open", which opens its chat. A bot this window
- * does not list (deleted, or on another computer) shows the name it had when it sent, with nothing to open; a bot of
- * another computer also shows the face that came with its message.
+ * Who a message's header names. `listed`: a bot this window lists, which this device can open, shown as it is now.
+ * `saved`: a bot it does not list (deleted, or on a computer this one cannot reach), shown by the name and face saved
+ * with its message, with nothing to open. `agent`: any other agent.
  */
-function BotSenderHeader({ origin, bot }: { origin: AgentOrigin; bot: BotSummary | undefined }) {
-  const name = bot?.name ?? origin.bot?.name ?? "Bot";
-  const look = bot?.look ?? (origin.bot?.look ? normalizeBotLook(origin.bot.look) : undefined);
+type MessageSender =
+  | { kind: "listed"; bot: BotSummary }
+  | { kind: "saved"; name: string; look?: BotLook }
+  | { kind: "agent" };
+
+function messageSender(origin: AgentOrigin, bot: BotSummary | undefined): MessageSender {
+  if (bot) return { kind: "listed", bot };
+  if (origin.bot) return { kind: "saved", name: origin.bot.name, ...(origin.bot.look ? { look: normalizeBotLook(origin.bot.look) } : {}) };
+  return { kind: "agent" };
+}
+
+/** The face a bot sender shows: the listed bot's now, else the one saved with its message; none for an agent. */
+function senderLook(sender: MessageSender): BotLook | undefined {
+  return sender.kind === "listed" ? sender.bot.look : sender.kind === "saved" ? sender.look : undefined;
+}
+
+/**
+ * Who sent an agent's message (`MessageSender`); undefined for anyone else's. A window that has not read its bots yet
+ * reads them (once), so a bot's message shows its face and opens its chat.
+ */
+function useMessageSender(origin: AgentOrigin | undefined): MessageSender | undefined {
+  // A bot of a sender on another computer is that computer's, unless that computer is this one.
+  const self = useSelfNode(Boolean(origin?.bot && origin.from));
+  const bot = useBotsStore((state) => (origin ? botOfOrigin(origin, state.bots, self) : undefined));
+  const unread = useBotsStore((state) => !state.loaded);
+  const read = Boolean(origin) && !bot && unread;
+  useEffect(() => {
+    if (read) void useBotsStore.getState().refresh();
+  }, [read]);
+  return origin ? messageSender(origin, bot) : undefined;
+}
+
+/** The header inside a bot's bubble: its face, drawn still, its name, and, for a bot this window lists, "open" for its chat. */
+function BotSenderHeader({ sender }: { sender: Exclude<MessageSender, { kind: "agent" }> }) {
+  const bot = sender.kind === "listed" ? sender.bot : undefined;
+  const name = sender.kind === "listed" ? sender.bot.name : sender.name;
+  const look = senderLook(sender);
   return (
     <div className="chat-agent-sender chat-bot-sender" data-find-ignore>
       {look ? (
@@ -180,14 +228,8 @@ function BotSenderHeader({ origin, bot }: { origin: AgentOrigin; bot: BotSummary
 }
 
 /** The sender's header: a bot's name and face (`BotSenderHeader`), or "Agent · <sending thread>" (`AgentSenderHeader`). */
-function SenderHeader({ origin }: { origin: AgentOrigin }) {
-  const bot = useBotsStore((state) => botOfOrigin(origin, state.bots));
-  const loaded = useBotsStore((state) => state.loaded);
-  // In a window that has not read the bots yet, they are read (once): a bot's message shows its face and opens its chat.
-  useEffect(() => {
-    if (!bot && !loaded) void useBotsStore.getState().refresh();
-  }, [bot, loaded]);
-  return bot || origin.bot ? <BotSenderHeader origin={origin} bot={bot} /> : <AgentSenderHeader origin={origin} />;
+function SenderHeader({ origin, sender }: { origin: AgentOrigin; sender: MessageSender }) {
+  return sender.kind === "agent" ? <AgentSenderHeader origin={origin} /> : <BotSenderHeader sender={sender} />;
 }
 
 /**
@@ -328,8 +370,9 @@ export const UserMessage = memo(function UserMessage({
   const textParts = message.parts?.filter(isTextPart) ?? [];
   const text = textParts.map((p) => p.text).join("");
   const agent = agentOriginOfMessage(message);
+  const sender = useMessageSender(agent);
   // A bot's message is filled with a soft tint of its own colour (global.css: .chat-user-bubble.is-bot).
-  const botLook = useBotsStore((state) => (agent ? botOfOrigin(agent, state.bots)?.look : undefined));
+  const botLook = sender ? senderLook(sender) : undefined;
   const botColour = botLook ? BOT_COLOUR_HEX[normalizeBotLook(botLook).colour] : undefined;
   const foldable = useTallEnoughToFold(textRef, text, agent ? AGENT_FOLD_HEIGHT : PROMPT_FOLD_HEIGHT);
   const folded = foldable && !expanded;
@@ -376,7 +419,7 @@ export const UserMessage = memo(function UserMessage({
         )}
         style={botColour ? ({ "--from-colour": botColour } as CSSProperties) : undefined}
       >
-      {agent && <SenderHeader origin={agent} />}
+      {agent && sender && <SenderHeader origin={agent} sender={sender} />}
       {images.length > 0 && <div className="chat-user-image-carousel" role="region" aria-label="Attached images" tabIndex={0}>
         {images.map(({ url, name }, i) => {
           const label = name ?? `Image ${i + 1}`;

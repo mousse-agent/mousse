@@ -8,6 +8,7 @@ import { PassThrough } from 'node:stream'
 import { harnessAppError } from '../src/shared/harness/types'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
+import { setDiagSink } from '../src/mms/log/diag'
 import { codexDriver, userCodexLimitsReader } from '../src/mms/harness/drivers/codex'
 import { routeLabel } from '../src/mms/harness/oneShot/admission'
 import { LoginSession } from '../src/mms/providers/LoginSession'
@@ -767,6 +768,116 @@ describe('CodexProviderService options (managed Codex)', () => {
     expect(JSON.stringify(server.requests('turn/start').at(-1))).toContain(history)
     expect(await service.status({ force: true })).toMatchObject({ state: 'connected' })
     expect(service.account()?.subject).toBe('chatgpt:me@example.com')
+  })
+
+  /** A ChatGPT sign-in whose tokens name their user, as Codex writes it. */
+  function writeTerminalUser(dir: string, workspace: string, user: string, signature = 'fixture'): void {
+    const claims = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: workspace, chatgpt_user_id: user } })).toString('base64url')
+    const token = `fixture.${claims}.${signature}`
+    writeFileSync(join(dir, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt', tokens: { id_token: token, access_token: token, account_id: workspace }, last_refresh: signature }))
+  }
+
+  it('keeps the warm process when the Codex app rewrites config.toml or another Codex refreshes the token', async () => {
+    const codexHome = process.env.CODEX_HOME!
+    writeTerminalUser(codexHome, 'workspace-one', 'user-1')
+    const server = turnServer()
+    const service = create(server)
+    await chat(service)
+    // What the Codex app writes while Mousse runs (the failure seen on 2026-11-29), and a refresh of the same account.
+    writeFileSync(join(codexHome, 'config.toml'), "[projects.'C:\\\\work']\ntrust_level = \"trusted\"\n\n[desktop.appearance]\ntheme = \"dark\"\n")
+    writeTerminalUser(codexHome, 'workspace-one', 'user-1', 'refreshed')
+
+    await chat(service, { threadId: 'second' })
+    expect(server.launches).toHaveLength(1)
+    expect(server.processes[0]!.signalCode).toBeNull()
+    expect(server.requests('turn/start')).toHaveLength(2)
+
+    // The control: a setting that picks the credentials does start a new process.
+    writeFileSync(join(codexHome, 'config.toml'), 'forced_chatgpt_workspace_id = "workspace-one"\n')
+    await chat(service, { threadId: 'third' })
+    expect(server.launches).toHaveLength(2)
+  })
+
+  it('a sign-in change while a turn runs lets that turn finish, then the next turn gets a new process', async () => {
+    let held = true
+    const server = turnServer({ turn: () => (held ? null : { status: 'completed' }) })
+    const service = create(server)
+    const first = chat(service)
+    await vi.waitFor(() => expect(server.requests('turn/start')).toHaveLength(1))
+    writeTerminalAuth(process.env.CODEX_HOME!, 'workspace-two', 'replacement-token')
+    held = false
+
+    const second = chat(service, { threadId: 'second' })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    // The running turn owns its process: it is neither closed nor given another turn.
+    expect(server.processes[0]!.signalCode).toBeNull()
+    expect(server.requests('turn/start')).toHaveLength(1)
+
+    const threadId = (server.requests('turn/start')[0]!.params as { threadId: string }).threadId
+    server.processes[0]!.stdout.write(JSON.stringify({ method: 'turn/completed', params: { threadId, turn: { id: 'turn-1', status: 'completed', error: null } } }) + '\n')
+    await expect(first).resolves.toMatchObject({ codexThreadId: threadId })
+    await second
+    expect(server.launches).toHaveLength(2)
+    expect(server.processes[0]!.signalCode).toBe('SIGTERM')
+    expect(server.requests('turn/start')).toHaveLength(2)
+  })
+
+  it('a turn on a process Mousse closes fails with the reason it was closed', async () => {
+    const server = turnServer({ turn: () => null })
+    const service = create(server)
+    const running = chat(service)
+    await vi.waitFor(() => expect(server.requests('turn/start')).toHaveLength(1))
+    // The server reports another kind of sign-in: the process is retired.
+    server.processes[0]!.stdout.write(JSON.stringify({ method: 'account/updated', params: { authMode: 'apikey' } }) + '\n')
+    await expect(running).rejects.toThrow('Codex app-server was closed (account changed)')
+  })
+
+  it('logs where a turn spent its time, and a turn after warm finds its process ready', async () => {
+    const lines: string[] = []
+    setDiagSink((_level, line) => { lines.push(line) })
+    try {
+      const turn = async (threadId: string, warm: boolean) => {
+        const server = turnServer({ turn: () => null })
+        const service = create(server)
+        if (warm) {
+          service.warm()
+          await vi.waitFor(() => expect(server.requests('account/read').length).toBeGreaterThan(0))
+        }
+        const running = chat(service, { threadId })
+        await vi.waitFor(() => expect(server.requests('turn/start')).toHaveLength(1))
+        const started = server.requests('turn/start')[0]!.params as { threadId: string }
+        const write = (method: string, params: unknown) => server.processes[0]!.stdout.write(JSON.stringify({ method, params }) + '\n')
+        write('item/started', { threadId: started.threadId, turnId: 'turn-1', item: { type: 'agentMessage', id: 'msg-1', text: '' } })
+        write('turn/completed', { threadId: started.threadId, turn: { id: 'turn-1', status: 'completed', error: null } })
+        await running
+        expect(server.launches).toHaveLength(1)
+      }
+      await turn('cold', false)
+      await turn('warmed', true)
+
+      const logged = lines.filter((line) => line.startsWith('[codex-turn] ')).map((line) => JSON.parse(line.slice('[codex-turn] '.length)))
+      expect(logged.map((line) => [line.threadId, line.process, line.outcome])).toEqual([['cold', 'new', 'answered'], ['warmed', 'warm', 'answered']])
+      expect(logged[0]).toMatchObject({ spawnMs: expect.any(Number), initializeMs: expect.any(Number) })
+      expect(logged[1].spawnMs).toBeUndefined()
+      const order = ['connected', 'account', 'admitted', 'thread', 'turnStarted', 'firstOutput', 'settled']
+      expect(Object.keys(logged[0].ms)).toEqual(order)
+      const times = order.map((label) => logged[0].ms[label] as number)
+      expect(times).toEqual([...times].sort((a, b) => a - b))
+      expect(lines.filter((line) => line.startsWith('[codex-process] '))).toHaveLength(2)
+    } finally {
+      setDiagSink(null)
+    }
+  })
+
+  it('warm starts the app-server and checks its sign-in before any turn, once', async () => {
+    const server = turnServer()
+    const service = create(server)
+    service.warm()
+    service.warm()
+    await vi.waitFor(() => expect(server.requests('account/read').length).toBeGreaterThan(0))
+    expect(server.launches).toHaveLength(1)
+    await chat(service)
+    expect(server.launches).toHaveLength(1)
   })
 
   it('a chat that starts while the CLI is being updated waits, then starts Codex once the update ends', async () => {

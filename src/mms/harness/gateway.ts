@@ -62,7 +62,6 @@ import { hidesModel, modelsWithPrefs, ModelNamesService, ModelPrefsService, visi
 import { compareVersions, isPackageOwner, methodLabelOf, privateHomeRule, type AuthReading, type DriverRuntime, type DriverSettingsFile, type GeneratedImage, type HarnessDriver, type ImageModelFacts, type ImageRequestSpec, type RetiredPrompt, type InstallProgress, type InstanceConfig, type LiveProcessHost, type NativeCompactRequest, type NamingOrigin, type OneShotTask } from './driver'
 import { DEFAULT_HOME_ID, findOnPath, instanceEnv, ownedLaunchEnv, reservedEnvName, reservedLaunchKeys, type InstanceEnv } from './env'
 import { SettingsFileError } from './settingsFileIo'
-import { SharedSettingsConsentStore } from './sharedSettingsConsent'
 import type { SetVendorSettingInput, VendorSettingsView } from '../../shared/harness/vendorSettings'
 import type { CodexModelRoute, ModelRouteView, SetModelRouteInput } from '../../shared/harness/modelRoute'
 import { addedInstanceId, defaultInstanceId, InstanceCounterStore, instanceStateDir, isBuiltInInstance } from './instances'
@@ -304,6 +303,8 @@ export interface HarnessGateway {
    * (a runtime compaction whose result Mousse did not take).
    */
   forgetConversation(request: { threadId: string; instanceId: string }): void
+  /** A turn on `instanceId` is being set up: its runtime starts what the turn will need (`DriverRuntime.warm`). */
+  warm(instanceId: string): void
   /** Where runtimes with live processes per thread report (every instance's, now and later). */
   setLiveHost(host: LiveProcessHost | null): void
   /** The profile's Mousse MCP server, which turn bridges attach (null: none). */
@@ -493,10 +494,8 @@ export interface HarnessInstances {
    */
   vendorSettings(instanceId: string): VendorSettingsView | undefined
   /**
-   * Sets or removes one setting in that file, then checks every entry reading it again. A file shared
-   * with the user's terminal is written only once they agreed for that file (`confirmShared`, kept
-   * by the service); an edit on a file changed since `expectedRevision` is refused. Resolves with
-   * the masked view.
+   * Sets or removes one setting in that file, then checks every entry reading it again. An edit on a
+   * file changed since `expectedRevision` is refused. Resolves with the masked view.
    */
   setVendorSetting(input: SetVendorSettingInput): Promise<VendorSettingsView>
   /** Codex: the model provider the entry runs on, or the one its config.toml offers; undefined for other agents. */
@@ -966,8 +965,6 @@ export class Harness implements HarnessGateway {
   /** Sign-outs started per instance (`signOut`), so a move that copies a key never undoes one. */
   private readonly signOutsStarted = new Map<string, number>()
   private readonly facts: RuntimeFactsStore
-  /** Shared provider settings files the user agreed Mousse may edit. */
-  private readonly sharedConsent: SharedSettingsConsentStore
   /** Executable stats taken when no probe recorded one, reused for the probe TTL. */
   private readonly stats = new Map<string, { fingerprint?: BinaryFingerprint; atMs: number }>()
   /** Threads already told that an instance approves tools itself (`thread|instance`). */
@@ -1014,7 +1011,6 @@ export class Harness implements HarnessGateway {
     this.scopes = new HarnessScopeStore(options.profileHome)
     this.counters = new InstanceCounterStore(options.profileHome)
     this.facts = new RuntimeFactsStore(options.profileHome)
-    this.sharedConsent = new SharedSettingsConsentStore(options.profileHome)
     this.latest = options.latest ?? new LatestVersionCache(options.profileHome, options.now ? { now: options.now } : {})
     this.worked = new WorkedVersions(options.profileHome)
     this.prefs = new ModelPrefsService(options.prefs ?? memoryPrefs())
@@ -2258,6 +2254,14 @@ export class Harness implements HarnessGateway {
     this.recordOrUndefined(request.instanceId)?.runtime.forgetConversation?.(request.threadId)
   }
 
+  warm(instanceId: string): void {
+    try {
+      this.recordOrUndefined(instanceId)?.runtime.warm?.()
+    } catch {
+      // A head start only: the turn meets whatever went wrong.
+    }
+  }
+
   setLiveHost(host: LiveProcessHost | null): void {
     this.liveHost = host
     for (const record of this.records.values()) record.runtime.setLiveHost?.(host)
@@ -3081,7 +3085,7 @@ export class Harness implements HarnessGateway {
   }
 
   private readVendorSettings(target: VendorSettingsTarget): VendorSettingsView {
-    return target.file.read(target.path, { shared: target.shared, confirmed: target.shared && this.sharedConsent.has(target.path) })
+    return target.file.read(target.path, { shared: target.shared })
   }
 
   private settingsFileView(record: InstanceRecord): InstanceSnapshot['settingsFile'] {
@@ -3133,14 +3137,8 @@ export class Harness implements HarnessGateway {
     const record = this.record(input.instanceId, { allowDisabled: true })
     const target = this.vendorSettingsTarget(record)
     if (!target) return harnessFail('unsupported', 'Mousse does not edit the settings of this provider.', input.instanceId)
-    // The user's own file is also their terminal's: never written until they agreed once for this
-    // file. The answer is kept here, not in the window, and only a window or the CLI on this computer
-    // reaches this method (see the handler).
-    if (target.shared && !this.sharedConsent.has(target.path)) {
-      if (input.confirmShared !== true)
-        return harnessFail('unsupported', `This also changes ${this.readVendorSettings(target).vendor} in your terminal. Confirm the change first.`, input.instanceId)
-      this.sharedConsent.add(target.path)
-    }
+    // The user's own file is also their terminal's: an edit changes the CLI there too. Only a window
+    // or the CLI on this computer reaches this method (see the handler).
     // The value is never logged or echoed: a failure names the setting, not what was typed. Mousse's
     // own refusals reach the window as they are ("File changed, reload."); a file system failure
     // only by its code.

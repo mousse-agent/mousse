@@ -177,6 +177,13 @@ describe('the Bots section', () => {
     expect(button('Message Flight deals')?.title).toBe('Flight deals: Paused')
   })
 
+  it('a right-click on a built-in bot opens its menu without Delete bot', async () => {
+    await show([summary('m', { name: 'Mousse', builtIn: 'mousse' })], [], false)
+    await act(async () => { button('Message Mousse')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 60 })) })
+    expect([...document.querySelectorAll('[role="menu"][aria-label="Mousse menu"] [role="menuitem"]')].map((item) => item.textContent))
+      .toEqual(['Pin', 'Mark as unread', 'Mute notifications', 'Hide', 'Hide checklist', 'About this bot', 'Rename', 'Change look', 'Pause'])
+  })
+
   it('a right-click on a bot opens its menu, which hides its checklist and shows it again', async () => {
     await show([summary('a', { name: 'Inbox helper' })], [], false)
     const menuItems = () => [...document.querySelectorAll('[role="menu"][aria-label="Inbox helper menu"] [role="menuitem"]')].map((item) => item.textContent)

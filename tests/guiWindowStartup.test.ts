@@ -39,6 +39,10 @@ vi.mock('electron', async () => {
     readonly close = vi.fn(() => {
       setTimeout(() => { this.destroyed = true; this.emit('closed') }, 1)
     })
+    readonly destroy = vi.fn(() => {
+      this.destroyed = true
+      this.emit('closed')
+    })
     readonly loadURL = vi.fn(async (url: string) => {
       if (startup.failLoads > 0) { startup.failLoads--; throw new Error('load failed') }
       expect(startup.ipc).toBe(true)
@@ -58,6 +62,7 @@ vi.mock('electron', async () => {
     readonly getBounds = () => ({ x: 0, y: 0, width: 1200, height: 800 })
     readonly setShape = vi.fn()
     isMaximized() { return false }
+    isMinimized() { return false }
     isFullScreen() { return false }
     constructor(readonly options: unknown) { super(); startup.windows.push(this) }
     destroyed = false
@@ -198,4 +203,20 @@ it("the tray's Quit closes the window, removes the tray and quits, stopping the 
   expect(window.isDestroyed()).toBe(true)
   expect(tray.destroyed).toBe(true)
   expect(quitStops).toHaveBeenCalledTimes(1)
+})
+
+it('recreates the main window through the pill’s Open Mousse callback', async () => {
+  vi.resetModules()
+  startup.windows.length = 0
+  startup.tray.enabled = false
+  await import('../src/main/index')
+  await vi.waitFor(() => expect(startup.controller.start).toHaveBeenCalledOnce())
+  const original = startup.windows[0]
+  original.close()
+  await vi.waitFor(() => expect(original.isDestroyed()).toBe(true))
+
+  const reopened = await startup.ipcDeps.pill.openMousse()
+  expect(startup.windows.filter(window => !window.isDestroyed())).toEqual([reopened])
+  expect(reopened).not.toBe(original)
+  expect(reopened.show).toHaveBeenCalled()
 })
