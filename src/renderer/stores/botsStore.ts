@@ -217,7 +217,7 @@ interface BotsState {
   removeReference(botId: string, referenceId: string): void
   /** Reply to a message (null: not any more). */
   setReplyingTo(botId: string, quote: BotChatQuote | null): void
-  send(botId: string): Promise<void>
+  send(botId: string, spokenText?: string): Promise<void>
   /**
    * Retry on the bot's failed message `messageId`: the owner's words and files of the turn that failed are sent again
    * (`botRetryOf`), once however often it is pressed. Nothing when that message offers no Retry.
@@ -818,8 +818,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
       })
     },
 
-    async send(botId) {
-      const typed = expandComposerBotChips(expandComposerThreadChips(expandComposerQuotes(get().drafts[botId] ?? ''))).trim()
+    async send(botId, spokenText) {
+      const typed = spokenText?.trim() ?? expandComposerBotChips(expandComposerThreadChips(expandComposerQuotes(get().drafts[botId] ?? ''))).trim()
       // A bot of another computer takes words and files; this computer's threads are not sent there.
       const remote = isRemoteBot(botId)
       const attachments = get().attachments[botId] ?? []
@@ -832,6 +832,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       const refusal = attachmentsRefusal(attachments, remote)
       if (refusal) {
         set({ error: refusal, errorBotId: botId })
+        if (spokenText !== undefined) throw new Error(refusal)
         return
       }
       // The owner speaks to the bot (an answer to its question, or more work): its browser, if this window holds it, goes
@@ -850,7 +851,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       }
       set((state) => ({
         error: null,
-        drafts: { ...state.drafts, [botId]: '' },
+        drafts: spokenText === undefined ? { ...state.drafts, [botId]: '' } : state.drafts,
         attachments: { ...state.attachments, [botId]: [] },
         references: { ...state.references, [botId]: [] },
         replyingTo: withoutKey(state.replyingTo, botId),
@@ -875,13 +876,14 @@ export const useBotsStore = create<BotsState>((set, get) => {
         set((state) => ({
           error: errorText(cause),
           errorBotId: botId,
-          drafts: { ...state.drafts, [botId]: state.drafts[botId] || typed },
+          drafts: spokenText === undefined ? { ...state.drafts, [botId]: state.drafts[botId] || typed } : state.drafts,
           // The unsent threads come back, before any pasted while it was sending.
           references: { ...state.references, [botId]: [...references, ...(state.references[botId] ?? []).filter((entry) => !references.some((sent) => sent.id === entry.id))] },
           attachments: { ...state.attachments, [botId]: state.attachments[botId]?.length ? state.attachments[botId]! : attachments },
           replyingTo: replyTo && !state.replyingTo[botId] ? { ...state.replyingTo, [botId]: replyTo } : state.replyingTo,
           pending: { ...state.pending, [botId]: (state.pending[botId] ?? []).filter((entry) => entry.id !== shown.id) }
         }))
+        if (spokenText !== undefined) throw cause
       }
     },
 

@@ -308,16 +308,22 @@ export function clearBotLiveReplies(): void {
   for (const botId of bots) notify(botId)
 }
 
+export function subscribeBotLiveReply(botId: string, listener: () => void): () => void {
+  let set = listeners.get(botId)
+  if (!set) listeners.set(botId, (set = new Set()))
+  set.add(listener)
+  return () => {
+    set.delete(listener)
+    if (set.size === 0) listeners.delete(botId)
+  }
+}
+
+export function getBotLiveReply(botId: string): Readonly<LiveReply> | undefined {
+  return replies.get(botId)
+}
+
 function useBot<T>(botId: string, read: () => T): T {
-  const subscribe = useCallback((listener: () => void) => {
-    let set = listeners.get(botId)
-    if (!set) listeners.set(botId, (set = new Set()))
-    set.add(listener)
-    return () => {
-      set.delete(listener)
-      if (set.size === 0) listeners.delete(botId)
-    }
-  }, [botId])
+  const subscribe = useCallback((listener: () => void) => subscribeBotLiveReply(botId, listener), [botId])
   return useSyncExternalStore(subscribe, read, read)
 }
 

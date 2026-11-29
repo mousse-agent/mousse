@@ -1,0 +1,119 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import type { ChatMessage, TurnState } from '../src/shared/types'
+import { clearBotLiveReplies, noteThreadMessage } from '../src/renderer/stores/botLiveReplies'
+import { useAppStore } from '../src/renderer/stores/appStore'
+import { setBotsClient, useBotsStore } from '../src/renderer/stores/botsStore'
+import { applyStreamedUpdates, clearAllLiveText } from '../src/renderer/stores/liveTextStore'
+import { createBotVoiceTarget } from '../src/renderer/voice/botVoiceTarget'
+import { createQuickChatVoiceTarget, createThreadVoiceTarget, type VoiceThreadSnapshot } from '../src/renderer/voice/threadVoiceTarget'
+import type { VoiceReply, VoiceTarget } from '../src/renderer/voice/voiceTarget'
+import { AT, fakeBots, message, summary } from './renderer/fakeBotsClient'
+
+const assistant = (id: string, turnId: string, content: string, streaming = false): ChatMessage =>
+  ({ id, turnId, role: 'assistant', content, streaming, timestamp: AT })
+const turn = (id: string, phase: TurnState['phase']): TurnState =>
+  ({ threadId: 'thread', turnId: id, phase, updatedAt: AT })
+
+function read(target: VoiceTarget) {
+  const events: Array<VoiceReply | string> = []
+  const stopReplies = target.onReply((row) => events.push(row))
+  const stopEnds = target.onTurnEnd((id) => events.push(id))
+  return {
+    events,
+    texts: () => events.map((event) => typeof event === 'string' ? `end ${event}` : event.text),
+    stop: () => { stopReplies(); stopEnds() }
+  }
+}
+
+afterEach(() => {
+  clearAllLiveText()
+  clearBotLiveReplies()
+  setBotsClient(null)
+  useAppStore.setState(useAppStore.getInitialState(), true)
+  useBotsStore.setState(useBotsStore.getInitialState(), true)
+})
+
+it('uses the thread Send callback and observes both the live overlay and the final transcript', async () => {
+  const old = assistant('old', 'previous', 'Old answer.')
+  useAppStore.setState({ activeThreadId: 'thread', messages: [old] })
+  const send = vi.fn(async () => {})
+  const target = createThreadVoiceTarget('thread', send)
+  const replies = read(target)
+  await target.send('A new question')
+  expect(send).toHaveBeenCalledWith('A new question')
+
+  const draft = assistant('answer', 'new', 'First', true)
+  useAppStore.setState({ turnStates: { thread: turn('new', 'streaming') }, messages: [old, draft] })
+  applyStreamedUpdates([{ ...draft, content: 'First sentence.' }], [old, draft], () => {
+    throw new Error('The incremental update should only reach the live overlay')
+  })
+  const tool: ChatMessage = { ...assistant('tool', 'new', 'Tool payload'), kind: 'tool_call' }
+  const last = assistant('last', 'new', 'The end.')
+  useAppStore.setState({
+    messages: [old, { ...draft, content: 'First sentence.', streaming: false }, tool, last],
+    turnStates: { thread: turn('new', 'completed') }
+  })
+  expect(replies.texts()).toEqual(['First', 'First sentence.', '', 'The end.', 'end new'])
+  expect(replies.events[2]).toMatchObject({ kind: 'tool' })
+  replies.stop()
+  useAppStore.setState({ activeThreadId: 'elsewhere', messages: [assistant('ignored', 'future', 'After voice chat ended.')] })
+  await expect(target.send('Do not send this to the other thread')).rejects.toThrow('conversation was closed')
+  expect(send).toHaveBeenCalledOnce()
+  expect(replies.events).toHaveLength(5)
+})
+
+it('starts Quick chat on the first send and ends even a turn with no reply text', async () => {
+  let snapshot: VoiceThreadSnapshot = { threadId: null, messages: [] }
+  let notify: (() => void) | undefined
+  const send = vi.fn(async () => {
+    snapshot = { threadId: 'quick', messages: [], turn: turn('quick-run', 'thinking') }
+    notify?.()
+  })
+  const target = createQuickChatVoiceTarget(send, {
+    getSnapshot: () => snapshot,
+    subscribe: (refresh) => { notify = refresh; return () => { notify = undefined } }
+  })
+  const replies = read(target)
+  expect(snapshot.threadId).toBeNull()
+  await target.send('First Quick chat message')
+  snapshot = { ...snapshot, turn: turn('quick-run', 'completed') }
+  notify?.()
+  expect(replies.texts()).toEqual(['end quick-run'])
+  snapshot = { ...snapshot, turn: turn('failed-too-fast', 'failed') }
+  notify?.()
+  expect(replies.texts()).toEqual(['end quick-run', 'end failed-too-fast'])
+  replies.stop()
+})
+
+it('uses the bot’s normal chat send and matches its home-thread stream to the posted reply', async () => {
+  const idle = summary('bot', { homeThreadId: 'home', work: [] })
+  const service = fakeBots({ bots: [idle] })
+  setBotsClient(service.client)
+  useBotsStore.setState({ profileId: 'profile', bots: [idle], drafts: { bot: 'Keep my typed draft' } })
+  const target = createBotVoiceTarget('bot')
+  const replies = read(target)
+  await target.send('Spoken question')
+  expect(service.calls.find(([name]) => name === 'send')?.slice(1, 3)).toEqual(['bot', 'Spoken question'])
+  expect(useBotsStore.getState().drafts.bot).toBe('Keep my typed draft')
+
+  vi.mocked(service.client.send).mockRejectedValueOnce(new Error('Bot send was refused'))
+  await expect(target.send('Unsent speech')).rejects.toThrow('Bot send was refused')
+  expect(useBotsStore.getState().drafts.bot).toBe('Keep my typed draft')
+
+  useBotsStore.setState({ bots: [{ ...idle, chat: { activationId: 'run' } }] })
+  noteThreadMessage('home', assistant('home-reply', 'run', 'Here is', true), false)
+  await vi.waitFor(() => expect(replies.texts()).toEqual(['Here is']))
+  const [sent] = service.chats.bot
+  const answered = message(sent.seq + 1, { id: 'posted', activationId: 'run', author: 'bot', kind: 'text', text: 'Here is my answer.' })
+  useBotsStore.setState({
+    bots: [idle],
+    live: { bot: { activationId: 'run' } }
+  })
+  expect(replies.texts()).toEqual(['Here is'])
+  useBotsStore.setState({
+    chats: { bot: { messages: [answered], hasMore: false, loadingOlder: false } }
+  })
+  expect(replies.texts()).toEqual(['Here is', 'Here is my answer.', 'end run'])
+  expect(replies.events[1]).toMatchObject({ botId: 'bot', rowId: 'home-reply' })
+  replies.stop()
+})

@@ -25,7 +25,8 @@ const fail = (botId: string, text: string) => store().addNote(botId, text, true)
  * Sends what the bot's composer holds. A `/` command runs here and is never sent (the box empties); anything else goes
  * to the bot as before.
  */
-export async function submitBotChat(botId: string): Promise<void> {
+export async function submitBotChat(botId: string, spokenText?: string): Promise<void> {
+  if (spokenText !== undefined) return store().send(botId, spokenText)
   const command = parseBotCommand(store().drafts[botId] ?? '')
   if (!command) return store().send(botId)
   store().setDraft(botId, '')
