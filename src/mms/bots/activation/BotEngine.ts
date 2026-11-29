@@ -9414,10 +9414,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * the bot must know now. It arrives as a job's notice does, out of sight: a chat turn of the bot's own
    * (`threadmsg:<thread>:<request>`) that starts with the message framed as data from that thread, with its link, and it
    * wakes an idle bot. A line the owner never sees (`outOfSightRow`) is kept per message for the flood guard below. The same request again replays. Refused, in words for the thread: a deleted or paused bot, or one
-   * that can't run now; `maxWaiting` of the thread's messages still waiting for the bot to read them; or
+   * that can't run now; or
    * `MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER` of its messages since the owner last wrote, with no person in between.
    */
-  async threadMessage(botId: string, threadId: string, input: { message: string; title: string; requestKey: string; maxWaiting: number }): Promise<{ bot: string; replayed: boolean }> {
+  async threadMessage(botId: string, threadId: string, input: { message: string; title: string; requestKey: string }): Promise<{ bot: string; replayed: boolean }> {
     const registry = this.store.registry(botId)
     if (!registry || registry.deletedAt) throw new BotEngineError('bot_not_found', 'The bot that started this thread was deleted, so nothing was sent. Ask the user with question_ask if you need an answer.')
     let name = 'The bot'
@@ -9429,9 +9429,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const key = `${THREAD_MESSAGE_KEY_PREFIX}${threadId}:${input.requestKey}`
     if (this.store.activationByKey(key)) return { bot: name, replayed: true }
     if (registry.pausedReason) throw new BotEngineError('bot_paused', `${name} is paused, so it reads no messages now. Nothing was sent: carry on, or ask the user with question_ask.`)
-    const waiting = this.store.laneActivations(botId, 'chat', ['queued']).filter((row) => row.idempotencyKey.startsWith(`${THREAD_MESSAGE_KEY_PREFIX}${threadId}:`)).length
-    if (waiting >= input.maxWaiting)
-      throw new BotEngineError('agent_queue_full_per_sender', `${name} has ${waiting} messages from this thread it has not read yet, the most one thread may have waiting. Nothing was sent: carry on, and send again once it has read them.`)
     const rowPrefix = `${WAKE_LINE_PREFIX}threadmsg_${threadId}_`
     const sent = this.store.chatRowsAfter(botId, rowPrefix, this.store.ownerLastWroteSeq(botId))
     if (sent >= MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER)

@@ -841,10 +841,6 @@ export class ToolRegistry {
   private async callVariant(name: string, variant: { tool: MousseTool; args: Record<string, unknown> }, caller: McpCaller, site: CallSite): Promise<ToolOutcome> {
     const { active, turn, request } = site
     const { tool, args } = variant
-    // A native helper's call holds none of what the run is offered only because it is not a subagent (asking the person,
-    // goals, tasks, secrets, quick actions): availability alone would let it call them.
-    if (request.helper && tool.offered && tool.offered(turn) !== true && tool.offered(hostingTurn(turn)) === true)
-      return refused('unavailable', `${name} belongs to the run that hosts this helper; a helper cannot use it.`)
     const held = this.heldNow(tool, args, caller, site)
     if ('refusal' in held) return held.refusal
     const { compiled } = held

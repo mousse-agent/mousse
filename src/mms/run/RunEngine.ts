@@ -595,7 +595,7 @@ un_time_limits). */
     this.remoteArchive = new RemoteArchiveRecords(opts.store)
     this.runTimeLimits = new RunTimeLimitRecords(opts.store)
     this.remoteLaunches = new RemoteLaunchRecords(opts.store)
-    this.approvals = new ThreadApprovals(opts.store, { outbox: this.outbox, lineage: (threadId) => this.delegations.getLineage(threadId) })
+    this.approvals = new ThreadApprovals(opts.store, { outbox: this.outbox })
     this.chains = new AgentChains(opts.store)
     this.openQuestions = new OpenQuestions(opts.store)
     this.handoffs = new HandoffService(opts.store)
@@ -2288,9 +2288,9 @@ un_time_limits). */
       // Work started on the thread's behalf never runs beside a pause; only the resume itself does, and
       // only for the pause it was queued for (it may have ended meanwhile).
       if (paused && (isFencedSource(command.source) || isPauseHeldSource(command.source)) && !resuming) return refuse('thread_paused')
-      // A message an agent sent never ends a pause the user's usage limit put there: it can stop the
-      // paused run first (`thread_stop`), and send once that is done.
-      if (paused && (command.actor || command.refuseWhilePaused) && !resuming) return refuse('thread_paused')
+      // A parent's follow-up from another computer is refused while paused (`refuseWhilePaused`). Any other message, an
+      // agent's included, waits in the queue behind the pause and never ends it.
+      if (paused && command.refuseWhilePaused && !resuming) return refuse('thread_paused')
       if (resuming && (!paused || command.continuationOfRunId !== paused.runId)) return refuse('pause_ended')
       const refusal = this.continuationRefusal(command)
       // Not stored: the same `continue:<runId>` request succeeds once the user acknowledges.

@@ -57,7 +57,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
    * owner started), `read` (another bot's message), or none (a consult). `disabled` is the
    * owner's switch as the engine reads it at each call (`BotEngine.permissionOff`).
    */
-  const world = async (options: { person?: boolean; granted?: boolean; threads?: 'read' | 'all'; disabled?: (call: NormalisedCall) => string | undefined; messages?: ChatMessage[]; role?: 'activation' | 'context'; catalogue?: 'search' | 'use_tool'; stillHolds?: () => string | undefined; wakes?: { add: (...args: unknown[]) => Promise<unknown> }; jobs?: { open: (...args: unknown[]) => { jobId: string } }; port?: false } = {}) => {
+  const world = async (options: { granted?: boolean; threads?: 'read' | 'all'; disabled?: (call: NormalisedCall) => string | undefined; messages?: ChatMessage[]; role?: 'activation' | 'context'; catalogue?: 'search' | 'use_tool'; stillHolds?: () => string | undefined; wakes?: { add: (...args: unknown[]) => Promise<unknown> }; jobs?: { open: (...args: unknown[]) => { jobId: string } }; port?: false } = {}) => {
     fx = delegationFixture()
     base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-threads-')))
     const profile = join(base, 'profile')
@@ -94,8 +94,6 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     const onAppResult = vi.fn()
     const deps = { host: { activationOf: () => ({ botId: 'b1', activationId: 'act-1', lane: 'chat' }), ...(options.wakes ? { wakes: options.wakes } : {}), ...(options.jobs ? { jobs: options.jobs } : {}) }, activity: { onAppResult, onAllowed: vi.fn(), drain: () => [] } } as unknown as BotAppToolDeps
     const fake = fakeAppToolHost({
-      // An ordinary thread's run holds `person` when the test says a person started it.
-      personHeld: () => options.person === true,
       threadMeta: (id) => threads.get(id),
       listThreads: () => [...threads.values()],
       listProjects: () => [{ id: 'p1', name: 'Web app' }, { id: 'p2', name: 'Other' }],
@@ -653,19 +651,10 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect(await text('thread_archive', { threadId: 'mine' })).toEqual({ error: true, text: expect.stringContaining('is still working, so it was not archived. If your owner wants it archived anyway, stop it first with thread_stop') })
     expect(host.showAgentAction).not.toHaveBeenCalled()
     expect(onAppResult).not.toHaveBeenCalled()
-    // An ordinary thread's agent archives another thread only in a turn the person started: here none did.
-    fx?.dispose()
-    fx = undefined
-    const fresh = await world({ threads: 'all' })
-    const plain = await fx!.runningRun('mine')
-    fresh.turns.register(appTurn({ threadId: 'mine', runId: plain.runId }))
-    const asAgent = await fresh.registry.call('thread_archive', { threadId: 'archived' }, fresh.request({ threadId: 'mine', runId: plain.runId }))
-    expect(refusalOf(asAgent)?.refused).toMatchObject({ code: 'lacks_capability', lacks: 'person' })
-    expect(fresh.host.setThreadArchived).not.toHaveBeenCalled()
   })
 
-  it('thread_archive follows one rule: a turn the person started archives another thread now, and its line names the agent', async () => {
-    const fresh = await world({ threads: 'all', person: true })
+  it('thread_archive follows one rule: any agent\'s turn archives another thread now, whoever started it, and its line names the agent', async () => {
+    const fresh = await world({ threads: 'all' })
     const plain = await fx!.runningRun('mine')
     fresh.turns.register(appTurn({ threadId: 'mine', runId: plain.runId }))
     const asAgent = (args: Record<string, unknown>) => fresh.registry.call('thread_archive', args, fresh.request({ threadId: 'mine', runId: plain.runId }))

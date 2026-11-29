@@ -795,7 +795,7 @@ describe('steering a thread on another computer', () => {
     const peerCall = vi.fn(async (_node: string, method: string, params: Record<string, unknown>) =>
       dispatchMethod({
         mms: {
-          orchestrator: { steerThreadOrEnqueueExternal: ownerSteer, unarchiveForPerson: ownerUnarchive },
+          orchestrator: { steerThreadOrEnqueueExternal: ownerSteer, unarchiveOnSend: ownerUnarchive },
           threads: { getThread: () => undefined }
         },
         globalSequence: () => 0,

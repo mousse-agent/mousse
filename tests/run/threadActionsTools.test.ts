@@ -171,18 +171,17 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
       threads.set(theirs.childThreadId, thread(theirs.childThreadId))
       const error = await denied(call('thread_send', { threadId: theirs.childThreadId, content: 'x' }))
       expect(error!.code).toBe('mousse_scope_denied')
-      expect(error!.message).toContain('only its parent')
+      expect(error!.message).toContain('through its parent')
       expect(delegation.continueSubagent).toHaveBeenCalledTimes(2)
       expect(host.sendToThread).not.toHaveBeenCalled()
     })
 
-    it('refuses an archived thread as a conflict, and a trashed or unknown one like any thread the caller may not reach', async () => {
+    it('sends work to an archived thread (the host unarchives it), refuses a steer there, and refuses a trashed or unknown one like any thread the caller may not reach', async () => {
       const { call, denied, threads, host } = await world()
       threads.set('target', thread('target', { archivedAt: NOW }))
-      const archived = await denied(call('thread_send', { threadId: 'target', content: 'x' }))
-      expect(archived).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'thread_archived', threadId: 'target' } })
-      // The agent is told how to bring it back when the user wants that.
-      expect(archived!.message).toContain('thread_archive (threadId, archived: false)')
+      expect((await call('thread_send', { threadId: 'target', content: 'x' })).isError).toBeFalsy()
+      expect(host.sendToThread).toHaveBeenCalledTimes(1)
+      host.sendToThread.mockClear()
       const steer = await denied(call('thread_steer', { threadId: 'target', runId: 'any', text: 'x' }))
       expect(steer!.details).toMatchObject({ conflict: 'thread_archived' })
       // A Stop removes work: an archived thread that still has a live or paused run may be stopped.

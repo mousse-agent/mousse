@@ -142,6 +142,7 @@ const LEGACY_CODES: Readonly<Record<string, RefusalCode>> = {
 const LATER_CONFLICTS: ReadonlySet<string> = new Set([
   'thread_paused',
   'questions_pending',
+  // An older computer's queue caps, for a routed send there.
   'agent_queue_full_per_sender',
   'agent_queue_full',
   'duplicate_message',
