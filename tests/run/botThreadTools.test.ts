@@ -613,10 +613,18 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect(host.createThread).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: 'p2' }), expect.anything())
   })
 
-  it('the owner\'s switch turned off refuses the next call of a turn that started with it, and the thread_list models only show to a turn that may start one', async () => {
+  it('the owner\'s switch turned off refuses the next call of a turn that started with it, and the thread_list models show only when asked, to a turn that may start one', async () => {
     let off = false
-    const { text, host } = await world({ threads: 'all', disabled: (call) => (off && call.kind === 'app' && call.tool.startsWith('thread_') ? SWITCHED_OFF_TEXT : undefined) })
-    expect(JSON.parse((await text('thread_list', {})).text.split('\n').slice(1, -1).join('\n'))).toMatchObject({ models: [{ instanceId: 'claude', model: 'opus' }] })
+    const { text, host, registry, runId } = await world({ threads: 'all', disabled: (call) => (off && call.kind === 'app' && call.tool.startsWith('thread_') ? SWITCHED_OFF_TEXT : undefined) })
+    // The bot's thread_list offers the field; an ordinary thread's, which never lists models, does not.
+    const schemaOf = (threadId: string, run?: string) => Object.keys((registry.listForThread(threadId, run).find((tool) => tool.name === 'thread_list')?.inputSchema as { properties: object }).properties)
+    expect(schemaOf('home', runId)).toContain('includeModels')
+    expect(schemaOf('mine')).not.toContain('includeModels')
+    const listed =async (args: Record<string, unknown>, call = text) => JSON.parse((await call('thread_list', args)).text.split('\n').slice(1, -1).join('\n'))
+    expect(await listed({ includeModels: true })).toMatchObject({ models: [{ instanceId: 'claude', model: 'opus' }] })
+    // A plain list leaves the models out: on a profile with many entries they are about a hundred rows.
+    expect((await listed({})).models).toBeUndefined()
+    expect((await listed({ status: 'idle' })).models).toBeUndefined()
     off = true
     for (const [name, args] of [['thread_list', {}], ['thread_read', { threadId: 'mine' }], ['thread_create', { projectId: 'p1', title: 'X', firstMessage: 'Y' }], ['thread_send', { threadId: 'mine', content: 'Hi' }]] as const) {
       const refused = await text(name, args)
@@ -628,7 +636,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     fx?.dispose()
     fx = undefined
     const reading = await world({ threads: 'read' })
-    expect(JSON.parse((await reading.text('thread_list', {})).text.split('\n').slice(1, -1).join('\n')).models).toBeUndefined()
+    expect((await listed({ includeModels: true }, reading.text)).models).toBeUndefined()
   })
 
   it('an archive and an unarchive each leave a line naming the bot and a chip with the thread; a working thread is refused with "stop it first"', async () => {
