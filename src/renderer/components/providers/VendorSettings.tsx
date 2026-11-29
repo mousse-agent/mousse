@@ -8,18 +8,18 @@ import { Select } from '../ui/Select'
 import { EditorSection, FieldWithAction, errorText, useAsyncAction } from './parts'
 
 /**
- * The provider's own settings (Claude Code's `settings.json`): the API base URL, key or token,
- * default model and `CLAUDE_CODE_*` flags found in the file, editable in place, plus "Add setting"
- * for the common ones. Secrets arrive masked and are only ever replaced or removed. A file the
+ * The provider's own settings file (Claude Code's `settings.json`, Codex's `config.toml`): the
+ * settings Mousse knows found in the file, editable in place, plus "Add setting" for the others.
+ * A setting with a fixed set of values is a choice. Secrets arrive masked and are only ever replaced or removed. A file the
  * terminal shares is changed only after the user agrees, once per file; the service keeps that
  * answer (`confirmed`) and refuses an edit without it. An edit made on a file that changed on disk
  * since it was read is refused too, and the section offers to read it again.
  */
 
 /** What the page refuses before asking the service (which checks again). */
-export function settingInputProblem(key: string, value: string): string | undefined {
+export function settingInputProblem(entry: Pick<VendorSettingEntry, 'url'>, value: string): string | undefined {
   if (!value.trim()) return "Can't be empty."
-  if (key === 'env.ANTHROPIC_BASE_URL') {
+  if (entry.url) {
     try {
       const url = new URL(value.trim())
       if (url.protocol !== 'http:' && url.protocol !== 'https:') return 'Use an http:// or https:// URL.'
@@ -54,7 +54,7 @@ function TextSettingRow({ entry, save, autoFocus, onDiscard }: { entry: VendorSe
     const next = draft.trim()
     if (next === saved) return
     if (!next && onDiscard) return onDiscard()
-    const invalid = settingInputProblem(entry.key, next)
+    const invalid = settingInputProblem(entry, next)
     setProblem(invalid ?? null)
     if (!invalid) void run('save', () => save(entry.key, next))
   }
@@ -83,6 +83,36 @@ function TextSettingRow({ entry, save, autoFocus, onDiscard }: { entry: VendorSe
   )
 }
 
+function ChoiceSettingRow({ entry, save, onDiscard }: { entry: VendorSettingEntry; save: Save; onDiscard?: () => void }) {
+  const { busy, error, run } = useAsyncAction()
+  const options = entry.options ?? []
+  return (
+    <SettingsRow
+      title={entry.label}
+      description={error ? <span className="prov-error">{error}</span> : undefined}
+      control={
+        <FieldWithAction action={<RemoveSetting entry={entry} disabled={busy !== null} onRemove={() => (onDiscard ? onDiscard() : void run('remove', () => save(entry.key, null)))} />}>
+          <Select
+            ariaLabel={entry.label}
+            size="small"
+            value={entry.value ?? ''}
+            placeholder="Choose"
+            disabled={busy !== null}
+            options={options.map((option) => ({ value: option, label: option }))}
+            onChange={(value) => { if (value !== entry.value) void run('save', () => save(entry.key, value)) }}
+          />
+        </FieldWithAction>
+      }
+    />
+  )
+}
+
+function SettingRow({ entry, save, adding, onDiscard }: { entry: VendorSettingEntry; save: Save; adding?: boolean; onDiscard?: () => void }) {
+  if (entry.secret) return <SecretSettingRow entry={entry} save={save} startEditing={adding} onDiscard={onDiscard} />
+  if (entry.options?.length) return <ChoiceSettingRow entry={entry} save={save} onDiscard={onDiscard} />
+  return <TextSettingRow entry={adding ? { ...entry, value: '' } : entry} save={save} autoFocus={adding} onDiscard={onDiscard} />
+}
+
 function SecretSettingRow({ entry, save, startEditing, onDiscard }: { entry: VendorSettingEntry; save: Save; startEditing?: boolean; onDiscard?: () => void }) {
   const { busy, error, run } = useAsyncAction()
   const [editing, setEditing] = useState(Boolean(startEditing))
@@ -95,7 +125,7 @@ function SecretSettingRow({ entry, save, startEditing, onDiscard }: { entry: Ven
     onDiscard?.()
   }
   const submit = () => {
-    const invalid = settingInputProblem(entry.key, draft)
+    const invalid = settingInputProblem(entry, draft)
     setProblem(invalid ?? null)
     if (invalid) return
     void run('save', async () => {
@@ -188,10 +218,12 @@ export function VendorSettingsSection({ snapshot }: { snapshot: InstanceSnapshot
 
   if (!supported || (!view && !loadError)) return null
   const draftEntry = adding ? view?.addable.find((option) => option.key === adding) : undefined
+  const vendor = view?.vendor ?? snapshot.displayName
+  const fileName = (view?.path ?? snapshot.settingsFile?.path ?? '').split(/[\\/]/).pop() || 'settings file'
   return (
     <EditorSection
-      title="Claude settings"
-      anchor="providers-claude-settings"
+      title={`${vendor} settings`}
+      anchor={`providers-${snapshot.driver}-settings`}
       action={stale ? (
         <button type="button" className="settings-btn" onClick={() => setReloads((count) => count + 1)}>Reload</button>
       ) : view && !view.error && view.addable.length > 0 ? (
@@ -206,22 +238,18 @@ export function VendorSettingsSection({ snapshot }: { snapshot: InstanceSnapshot
       ) : undefined}
     >
       {loadError || view?.error ? (
-        <SettingsRow title="settings.json" description={<span className="prov-error">{loadError ?? view?.error}</span>} />
+        <SettingsRow title={fileName} description={<span className="prov-error">{loadError ?? view?.error}</span>} />
       ) : (
         <>
           {/* A reload starts the rows over, clearing their drafts and errors. */}
-          {view!.entries.map((entry) => entry.secret
-            ? <SecretSettingRow key={`${reloads}:${entry.key}`} entry={entry} save={save} />
-            : <TextSettingRow key={`${reloads}:${entry.key}`} entry={entry} save={save} />)}
-          {draftEntry && (draftEntry.secret
-            ? <SecretSettingRow key={`new:${draftEntry.key}`} entry={draftEntry} save={save} startEditing onDiscard={() => setAdding(null)} />
-            : <TextSettingRow key={`new:${draftEntry.key}`} entry={{ ...draftEntry, value: '' }} save={save} autoFocus onDiscard={() => setAdding(null)} />)}
+          {view!.entries.map((entry) => <SettingRow key={`${reloads}:${entry.key}`} entry={entry} save={save} />)}
+          {draftEntry && <SettingRow key={`new:${draftEntry.key}`} entry={draftEntry} save={save} adding onDiscard={() => setAdding(null)} />}
         </>
       )}
       {ask && (
         <Modal
           open
-          title="Change Claude in your terminal too?"
+          title={`Change ${vendor} in your terminal too?`}
           onClose={() => { ask.reject(new Error('Not changed.')); setAsk(null) }}
           footer={
             <>
@@ -230,7 +258,7 @@ export function VendorSettingsSection({ snapshot }: { snapshot: InstanceSnapshot
             </>
           }
         >
-          <p className="prov-wizard-panel">This also changes Claude in your terminal.</p>
+          <p className="prov-wizard-panel">This also changes {vendor} in your terminal.</p>
         </Modal>
       )}
     </EditorSection>

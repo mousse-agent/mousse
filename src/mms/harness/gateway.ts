@@ -42,7 +42,7 @@ import type { TurnSettlement } from '../run/mcp/McpCredentials'
 import type { ProviderRef } from '../run/types'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { INSTALL_OWNER_LABELS, type InstanceBinary, type InstanceConfigView, type NextStep, type PromptCacheHour, type UpdateAffordance } from '../../shared/harness/status'
 import { acceptsMove, foldedInto, foldedTarget, type MoveResult } from '../../shared/harness/move'
 import { harnessAppError, onRetiredBareRoute, type HarnessErrorCode, type ModelPrefs, type SignInPrompt } from '../../shared/harness/types'
@@ -59,9 +59,9 @@ import type { UserQuestionService } from '../orchestrator/UserQuestionService'
 import { LoginSession as LoginSessionImpl } from '../providers/LoginSession'
 import { fail } from '../run/db/RunStoreError'
 import { hidesModel, modelsWithPrefs, ModelNamesService, ModelPrefsService, visibleProviderOption, type ModelNamesStore, type ModelPrefsStore } from './catalog'
-import { compareVersions, isPackageOwner, methodLabelOf, privateHomeRule, type AuthReading, type DriverRuntime, type GeneratedImage, type HarnessDriver, type ImageModelFacts, type ImageRequestSpec, type RetiredPrompt, type InstallProgress, type InstanceConfig, type LiveProcessHost, type NativeCompactRequest, type NamingOrigin, type OneShotTask } from './driver'
+import { compareVersions, isPackageOwner, methodLabelOf, privateHomeRule, type AuthReading, type DriverRuntime, type DriverSettingsFile, type GeneratedImage, type HarnessDriver, type ImageModelFacts, type ImageRequestSpec, type RetiredPrompt, type InstallProgress, type InstanceConfig, type LiveProcessHost, type NativeCompactRequest, type NamingOrigin, type OneShotTask } from './driver'
 import { DEFAULT_HOME_ID, findOnPath, instanceEnv, ownedLaunchEnv, reservedEnvName, reservedLaunchKeys, type InstanceEnv } from './env'
-import { ClaudeSettingsError, claudeSettingsPath, readClaudeSettingsFile, writeClaudeSetting } from './vendors/claude/claudeSettingsFile'
+import { SettingsFileError } from './settingsFileIo'
 import { SharedSettingsConsentStore } from './sharedSettingsConsent'
 import type { SetVendorSettingInput, VendorSettingsView } from '../../shared/harness/vendorSettings'
 import type { CodexModelRoute, ModelRouteView, SetModelRouteInput } from '../../shared/harness/modelRoute'
@@ -774,6 +774,12 @@ interface InstanceRecord {
 }
 
 type StopReason = 'removed' | 'disabled'
+
+interface VendorSettingsTarget {
+  path: string
+  shared: boolean
+  file: DriverSettingsFile
+}
 
 /** One attempt on a runtime. */
 interface TurnEntry {
@@ -3074,20 +3080,20 @@ export class Harness implements HarnessGateway {
   }
 
   /**
-   * The settings file a Claude Code entry reads: `settings.json` in the home its processes start
-   * with (its own home, else the user's `CLAUDE_CONFIG_DIR` or `~/.claude`). Shared when the entry
-   * runs in the user's own home, where the terminal's Claude reads the same file. None for a
-   * relative `CLAUDE_CONFIG_DIR`, which names no one file.
+   * The CLI's own settings file an entry reads (`HarnessDriver.settingsFile`), found from the
+   * environment its processes start with (its own home, else the user's). Shared when the entry runs
+   * in the user's own home, where the terminal's CLI reads the same file.
    */
-  private vendorSettingsTarget(record: InstanceRecord): { path: string; shared: boolean } | undefined {
-    if (record.entry.driver !== 'claude') return undefined
-    const env = record.env.home ? ownedLaunchEnv('claude', record.env, record.config.env) : { ...record.env.env, ...(record.config.env ?? {}) }
-    const path = claudeSettingsPath(env)
-    return path ? { path, shared: !record.env.home } : undefined
+  private vendorSettingsTarget(record: InstanceRecord): VendorSettingsTarget | undefined {
+    const file = record.driver.settingsFile
+    if (!file) return undefined
+    const env = record.env.home ? ownedLaunchEnv(record.entry.driver, record.env, record.config.env) : { ...record.env.env, ...(record.config.env ?? {}) }
+    const path = file.path(env, record.config)
+    return path ? { path, shared: !record.env.home, file } : undefined
   }
 
-  private readVendorSettings(target: { path: string; shared: boolean }): VendorSettingsView {
-    return readClaudeSettingsFile(target.path, { shared: target.shared, confirmed: target.shared && this.sharedConsent.has(target.path) })
+  private readVendorSettings(target: VendorSettingsTarget): VendorSettingsView {
+    return target.file.read(target.path, { shared: target.shared, confirmed: target.shared && this.sharedConsent.has(target.path) })
   }
 
   private settingsFileView(record: InstanceRecord): InstanceSnapshot['settingsFile'] {
@@ -3099,7 +3105,7 @@ export class Harness implements HarnessGateway {
     } catch {
       revision = undefined
     }
-    return { ...target, ...(revision !== undefined ? { revision } : {}) }
+    return { path: target.path, shared: target.shared, ...(revision !== undefined ? { revision } : {}) }
   }
 
   private async setModelRoute(input: SetModelRouteInput): Promise<ModelRouteView> {
@@ -3116,18 +3122,25 @@ export class Harness implements HarnessGateway {
         return harnessFail('unsupported', "Codex's config.toml changed since it was shown. Check it again.", input.instanceId)
       route = { kind: 'custom', table: offer.table, baseUrl: offer.baseUrl }
     }
+    const next = await this.storeModelRoute(record, route)
+    return next.runtime.modelRoute?.() ?? view
+  }
+
+  /** Stores (or with undefined clears) an entry's model route and starts it over on it. */
+  private async storeModelRoute(record: InstanceRecord, route: CodexModelRoute | undefined): Promise<InstanceRecord> {
+    const instanceId = record.instanceId
     const config = this.storedConfig(record)
     if (route) config.modelRoute = route
     else delete config.modelRoute
     this.storeConfig(record, config)
     // Another account: threads, limits and the sign-in check start over on the new route.
-    this.counters.bumpConfig(input.instanceId)
-    this.counters.bumpAccount(input.instanceId)
-    const next = this.record(input.instanceId, { allowDisabled: true })
+    this.counters.bumpConfig(instanceId)
+    this.counters.bumpAccount(instanceId)
+    const next = this.record(instanceId, { allowDisabled: true })
     await next.runtime.modelRouteChanged?.()
-    void this.probe(input.instanceId, true)
-    this.changed(input.instanceId)
-    return next.runtime.modelRoute?.() ?? view
+    void this.probe(instanceId, true)
+    this.changed(instanceId)
+    return next
   }
 
   private async setVendorSetting(input: SetVendorSettingInput): Promise<VendorSettingsView> {
@@ -3139,24 +3152,34 @@ export class Harness implements HarnessGateway {
     // reaches this method (see the handler).
     if (target.shared && !this.sharedConsent.has(target.path)) {
       if (input.confirmShared !== true)
-        return harnessFail('unsupported', 'This also changes Claude in your terminal. Confirm the change first.', input.instanceId)
+        return harnessFail('unsupported', `This also changes ${this.readVendorSettings(target).vendor} in your terminal. Confirm the change first.`, input.instanceId)
       this.sharedConsent.add(target.path)
     }
     // The value is never logged or echoed: a failure names the setting, not what was typed. Mousse's
     // own refusals reach the window as they are ("File changed, reload."); a file system failure
     // only by its code.
     try {
-      writeClaudeSetting(target.path, input.key, input.value, input.expectedRevision)
+      target.file.write(target.path, input.key, input.value, input.expectedRevision)
     } catch (error) {
-      if (error instanceof ClaudeSettingsError) return harnessFail('unsupported', error.message, input.instanceId)
+      if (error instanceof SettingsFileError) return harnessFail('unsupported', error.message, input.instanceId)
       const code = (error as NodeJS.ErrnoException | undefined)?.code
-      return harnessFail('unsupported', `Mousse couldn't write this settings.json${typeof code === 'string' ? ` (${code})` : ''}.`, input.instanceId)
+      return harnessFail('unsupported', `Mousse couldn't write ${basename(target.path)}${typeof code === 'string' ? ` (${code})` : ''}.`, input.instanceId)
     }
-    // Every entry reading the same file runs differently now (another key, URL or model).
+    // Every entry reading the same file runs differently now (another key, URL or model). Removing
+    // the provider or its key in Mousse also ends the route an entry agreed to on it: it goes back to
+    // ChatGPT instead of stopping on a key that is gone.
+    const endsRoute = target.file.endsRoute?.(input.key, input.value) === true
     const entries = this.instanceMap.list()
     for (const instanceId of Object.keys(entries)) {
       const other = this.recordOrUndefined(instanceId)
-      if (other && this.vendorSettingsTarget(other)?.path === target.path) void this.probe(instanceId, true).catch(() => undefined)
+      if (!other || this.vendorSettingsTarget(other)?.path !== target.path) continue
+      if (endsRoute && other.config.modelRoute) {
+        try {
+          await this.storeModelRoute(other, undefined)
+        } catch (error) {
+          console.warn('[harness] could not end the model route', { instanceId, error: errorText(error) })
+        }
+      } else void this.probe(instanceId, true).catch(() => undefined)
     }
     this.emitSnapshots({ kind: 'device' })
     return this.readVendorSettings(target)

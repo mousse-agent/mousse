@@ -16,13 +16,14 @@ import { snapshot } from '../providerSnapshotFixture'
 
 const PATH = '/tmp/fake-home/.claude/settings.json'
 const view = (patch: Partial<VendorSettingsView> = {}): VendorSettingsView => ({
+  vendor: 'Claude',
   path: PATH,
   shared: true,
   confirmed: false,
   exists: true,
   revision: 'r1',
   entries: [
-    { key: 'env.ANTHROPIC_BASE_URL', label: 'API base URL', secret: false, value: 'https://proxy.example.com' },
+    { key: 'env.ANTHROPIC_BASE_URL', label: 'API base URL', secret: false, url: true, value: 'https://proxy.example.com' },
     { key: 'env.ANTHROPIC_API_KEY', label: 'API key', secret: true, masked: '•••• 1234' }
   ],
   addable: [{ key: 'model', label: 'Default model', secret: false }],
@@ -157,7 +158,7 @@ describe('Advanced of a Claude Code entry', () => {
     await settle()
     expect(advanced().textContent).toContain('File changed, reload.')
     expect(vendorSettings).toHaveBeenCalledTimes(1)
-    vendorSettings.mockImplementation(async () => view({ confirmed: true, revision: 'r2', entries: [{ key: 'env.ANTHROPIC_BASE_URL', label: 'API base URL', secret: false, value: 'https://theirs.example.com' }] }))
+    vendorSettings.mockImplementation(async () => view({ confirmed: true, revision: 'r2', entries: [{ key: 'env.ANTHROPIC_BASE_URL', label: 'API base URL', secret: false, url: true, value: 'https://theirs.example.com' }] }))
     await act(async () => { button('Reload').click() })
     await settle()
     expect(vendorSettings).toHaveBeenCalledTimes(2)

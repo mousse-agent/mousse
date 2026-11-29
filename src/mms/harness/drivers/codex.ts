@@ -27,6 +27,7 @@ import { CODEX_BOT_CHECKED_VERSIONS } from '../vendors/codex/childPolicy'
 import { codexBotRunsOnNote } from '../../../shared/harness/codexBotVersion'
 import { CODEX_APP_SERVER_FACTS, CODEX_DIRECT_FACTS } from '../oneShot/routes'
 import type { OneShotRouteDecision } from '../oneShot/route'
+import { codexSettingsFile } from '../vendors/codex/codexConfigFile'
 
 /** OpenAI's own provider with Codex's ChatGPT sign-in: a direct request with no tools (`runCodexDirectOneShot`). */
 const CODEX_DIRECT_ROUTE: OneShotRouteDecision = Object.freeze({ route: Object.freeze({ id: 'codex:direct' as const, facts: CODEX_DIRECT_FACTS }) })
@@ -413,6 +414,7 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
     // An entry on its own model provider runs them as app-server turns too: the direct request is ChatGPT's.
     oneShotRoute: ({ config }) => (config.setup === 'managed' || config.modelRoute ? CODEX_APP_SERVER_ROUTE : CODEX_DIRECT_ROUTE),
     methodLabel: (config) => (config.modelRoute ? ROUTE_METHOD_LABEL : 'ChatGPT sign-in'),
+    settingsFile: codexSettingsFile,
     // Codex forks a loaded thread when its bearer changes, so the bearer is kept after turns proven drained.
     mcpTurnBinding: 'drained_turn',
     userMcp: 'native',
