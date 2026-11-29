@@ -2300,6 +2300,16 @@ export function OrchestratorChat() {
 
   handleSendRef.current = handleSend
 
+  // Voice chat talks to the thread on screen through the same Send as the button (pill plan rule 6). A new chat has no
+  // thread to follow until its first message, so it offers none.
+  const voiceThreadId = !newChat && activeThreadId && !isWatchOnlyThread(activeThread) ? activeThreadId : null
+  const voiceChat = useMemo(() => voiceThreadId ? {
+    key: `thread:${voiceThreadId}`,
+    target: async () => (await import('../voice/threadVoiceTarget')).createThreadVoiceTarget(voiceThreadId, async (text) => {
+      if (!(await handleSendRef.current?.(undefined, { text }))) throw new Error('The spoken message was not sent.')
+    })
+  } : undefined, [voiceThreadId])
+
   return (
     <div data-mousse="chat" className={`chat${emptyThread ? ' chat--empty' : ''}`} data-new-chat-motion={emptyThread && !newChatAnimations ? 'off' : undefined} style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       <ChatWallpaper />
@@ -2485,6 +2495,7 @@ export function OrchestratorChat() {
               }}
               onStop={() => void handleStop()}
               lastPrompt={lastPrompt}
+              {...(voiceChat ? { voiceChat } : {})}
               banner={<>
                 <RemoteSubagentNotice runsOn={activeThread?.runsOn} />
                 <NativeHelperNotice thread={activeThread} />
