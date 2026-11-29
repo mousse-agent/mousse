@@ -256,23 +256,6 @@
       "expiresAt": "2026-11-30T00:29:21.718Z"
     },
     {
-      "task": "issue-565-meeting-notes-bot",
-      "session": "Aeonix-46589f",
-      "machine": "Aeonix",
-      "branch": "issue-565-meeting-notes-bot",
-      "paths": [
-        "src/mms/meetings",
-        "src/mms/bots/builtIn.ts",
-        "src/mms/protocol/handlers.ts",
-        "docs/bots.md",
-        "docs/plans/pill.md",
-        "tests/meetings",
-        "tests/bots/builtInBots.test.ts"
-      ],
-      "claimedAt": "2026-11-29T22:26:01.974Z",
-      "expiresAt": "2026-11-30T00:26:01.974Z"
-    },
-    {
       "task": "issue-565-meeting-recorder",
       "session": "Aeonix-6999ce",
       "machine": "Aeonix",
