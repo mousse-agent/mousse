@@ -4,7 +4,7 @@ import type { ShortcutOverrides } from '../../../shared/commands'
 import { DEFAULT_BOT_LOOK, type BotLook } from '../../../shared/bots/personal/look'
 import { DEFAULT_PILL_SETTINGS, type PillSettings as PillSettingsValue, type PillSize } from '../../../shared/pill'
 import type { MousseSettings, MousseSettingsUpdate } from '../../../shared/settings'
-import { Bot, Mic, Monitor, Palette } from '../../lib/icons'
+import { Bot, Mic, Monitor, NotebookPen, Palette } from '../../lib/icons'
 import { createPersonalBotsClient } from '../../services/personalBotsClient'
 import { useBotsStore } from '../../stores/botsStore'
 import { BotFace } from '../bots/face/BotFace'
@@ -167,6 +167,7 @@ export function PillSettings({
   const enabled = pill.enabled ?? DEFAULT_PILL_SETTINGS.enabled
   const toastSeconds = pill.toastSeconds ?? DEFAULT_PILL_SETTINGS.toastSeconds
   const endOfTurnMs = pill.voice?.endOfTurnMs ?? DEFAULT_PILL_SETTINGS.voice.endOfTurnMs
+  const sources = pill.meeting?.sources ?? DEFAULT_PILL_SETTINGS.meeting.sources
   const [refused, setRefused] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
 
@@ -304,6 +305,22 @@ export function PillSettings({
               label="Interrupt by voice"
               checked={pill.voice?.interruptByVoice ?? DEFAULT_PILL_SETTINGS.voice.interruptByVoice}
               onChange={(interruptByVoice) => save({ voice: { interruptByVoice } })}
+            />
+          }
+        />
+      </SettingsGroup>
+      <SettingsGroup title="Meeting notes" icon={NotebookPen}>
+        <SettingsRow
+          title="Record computer audio"
+          anchor="pill-meeting-computer-audio"
+          htmlFor="pill-meeting-computer-audio"
+          description="The others on a call, as well as your microphone. The start card can change it each time."
+          control={
+            <Switch
+              id="pill-meeting-computer-audio"
+              label="Record computer audio"
+              checked={sources.includes('computerAudio')}
+              onChange={(on) => save({ meeting: { sources: on ? ['microphone', 'computerAudio'] : ['microphone'] } })}
             />
           }
         />
