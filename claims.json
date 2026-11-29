@@ -136,6 +136,20 @@
       "expiresAt": "2026-11-29T22:41:19.041Z"
     },
     {
+      "task": "issue-2287-ipc-error-kinds",
+      "session": "Animatrix-81c133",
+      "machine": "Animatrix",
+      "branch": "issue-2287-ipc-error-kinds",
+      "paths": [
+        "src/main/ipc/registerGuiIpc.ts",
+        "src/preload/index.ts",
+        "src/shared/ipcFailure.ts",
+        "src/renderer"
+      ],
+      "claimedAt": "2026-11-29T20:41:55.809Z",
+      "expiresAt": "2026-11-29T22:41:55.809Z"
+    },
+    {
       "task": "issue-514-continue-interrupted-runs",
       "session": "LAPTOP-HIEROJK7-af5e25",
       "machine": "LAPTOP-HIEROJK7",
