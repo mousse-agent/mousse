@@ -161,27 +161,6 @@
       "expiresAt": "2026-11-29T06:08:27.353Z"
     },
     {
-      "task": "issue-565-pill-settings",
-      "session": "Aeonix-2ff34b",
-      "machine": "Aeonix",
-      "branch": "issue-565-pill-settings",
-      "paths": [
-        "src/shared/settings.ts",
-        "src/shared/pill.ts",
-        "src/shared/commands.ts",
-        "src/mms/protocol/validators.ts",
-        "src/mms/config/types.ts",
-        "src/mms/config/MousseConfigStore.ts",
-        "src/mms/settings/SettingsStore.ts",
-        "src/renderer/commands/shortcutEditing.ts",
-        "src/renderer/components/settings/ShortcutsSettings.tsx",
-        "src/renderer/components/CommandPalette.tsx",
-        "docs/plans/pill.md"
-      ],
-      "claimedAt": "2026-11-29T20:36:01.485Z",
-      "expiresAt": "2026-11-29T22:36:01.485Z"
-    },
-    {
       "task": "issue-565-streaming-speaker",
       "session": "Aeonix-ee5f34",
       "machine": "Aeonix",
