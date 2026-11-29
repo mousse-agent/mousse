@@ -202,6 +202,17 @@ export interface EngineLimits {
 /** The helper's `APP_READ_AHEAD_BYTES`: a stream's credit must cover it before the helper reads that stream. */
 export const HELPER_READ_AHEAD_BYTES = 64 * 1024
 
+/**
+ * The read-ahead the helper runs with: it inherits this environment and reads `MOUSSE_NET_APP_READ_AHEAD_BYTES` once
+ * at startup, a whole number from 64 KiB to 16 MiB (any other value stops it from starting), else its default.
+ */
+export function helperReadAheadBytes(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.MOUSSE_NET_APP_READ_AHEAD_BYTES
+  if (raw === undefined || !/^[0-9]+$/.test(raw)) return HELPER_READ_AHEAD_BYTES
+  const value = Number(raw)
+  return value >= HELPER_READ_AHEAD_BYTES && value <= 16 * 1024 * 1024 ? value : HELPER_READ_AHEAD_BYTES
+}
+
 export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   maxMessageBytes: MAX_FRAME_BYTES,
   headerReserveBytes: 4 * 1024,

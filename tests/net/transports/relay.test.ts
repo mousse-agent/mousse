@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -470,5 +470,36 @@ describe('self-hosted relay raw transport', () => {
     await expect(a.dial(b.status().routes[0], new AbortController().signal)).rejects.toMatchObject({
       code: 'invite_invalid'
     })
+  })
+  it('detects a silent half-open waiting listener via ping timeout and rearms automatically', async () => {
+    const clock = new FakeClock(),
+      p = await setup({ clock }),
+      b = p.transport(p.b),
+      a = p.transport(p.a)
+    await b.provision()
+    await a.provision()
+    let accepted: Duplex | undefined
+    await b.listen((raw) => {
+      accepted = raw
+    })
+    expect(b.status().state).toBe('ready')
+    // Simulate a blackholed socket: drop outgoing ping on the waiting WebSocket so no pong arrives.
+    const sockets = (b as unknown as { sockets: Set<WebSocket> }).sockets
+    const first = [...sockets][0]!
+    const originalPing = first.ping.bind(first)
+    first.ping = (() => undefined) as typeof first.ping
+    // Advance past ping interval (30s) + pong timeout (15s) -> dead socket terminated and rearm scheduled.
+    clock.advance(30_000)
+    clock.advance(15_000)
+    await vi.waitFor(() => expect(b.status().state).toBe('degraded'), { timeout: 5_000 })
+    // Advance past rearm backoff (1s) -> fresh waiting listener connects and accepts dials again.
+    clock.advance(1_000)
+    await vi.waitFor(() => expect(b.status().state).toBe('ready'), { timeout: 5_000 })
+    expect(b.status().routes).toHaveLength(1)
+    first.ping = originalPing
+    const raw = await a.dial(b.status().routes[0], new AbortController().signal)
+    await vi.waitFor(() => expect(accepted).toBeDefined(), { timeout: 5_000 })
+    raw.destroy()
+    accepted?.destroy()
   })
 })

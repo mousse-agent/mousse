@@ -184,11 +184,12 @@ Under `approvals: never`, a variant that produces a request is unavailable, unle
 **request**
 - Tools: `question_ask`, `question_withdraw`, `permission_ask` (bots only), `request_answer`.
 - Replaces:
-  - `ask_user`, `ask_owner` and `automation_ask` → `question_ask`;
+  - `ask_user` and `ask_owner` → `question_ask`;
   - `withdraw_question` → `question_withdraw`, which bots get too;
   - `escalate` → `permission_ask`;
   - `answer_subagent`, `approval_respond` and `question_answer` → `request_answer`.
 - `request_answer` takes the request id, its revision and a typed answer.
+- `automation_ask` stays a tool of its own. It asks under an automation draft: the question shows on the draft card, and the answer comes back as a message. `question_ask`'s listing doesn't describe that, and the Automation manager can only call tools it is listed.
 
 **checklist**
 - Tools: `task_list`, `task_create`, `task_update`, `goal_update`.

@@ -252,6 +252,13 @@ function startedAsPrompt(messages: readonly ChatMessage[], seenBefore: ReadonlyS
   return false
 }
 
+/** Why Continue cannot go out now, said on the "Run interrupted" notice; undefined when it can. */
+function continueUnready(busy: boolean): string | undefined {
+  if (busy) return 'Another run is starting. Try again when it has.'
+  if (!useAppStore.getState().workspaceReady) return 'Mousse is still starting. Try again in a moment.'
+  return undefined
+}
+
 export function OrchestratorChat() {
   countRender('OrchestratorChat')
   const messages = useAppStore((s) => s.messages)
@@ -1151,7 +1158,12 @@ export function OrchestratorChat() {
       steer?: boolean | { row: string | null },
       /** The copy of this message shown since the click (a new chat's first message): it is kept, not painted again. */
       firstPrompt?: ShownFirstPrompt,
-      steerTarget?: { runId?: string; retry?: SteerRetry }
+      steerTarget?: { runId?: string; retry?: SteerRetry },
+      /**
+       * A message sent from a control, not the composer (Continue): why it did not go out is told here instead of the
+       * notice above the composer, and its text is never put in the composer.
+       */
+      reportUnsent?: (reason: string) => void
     ) => {
       if (!content && !(images && images.length)) return
 
@@ -1329,13 +1341,15 @@ export function OrchestratorChat() {
         sendIds.current.settle(signature, requestId, observed ? 'arrived' : uncertain ? 'unknown' : 'refused')
         if (useAppStore.getState().profileId !== profileId) return
         if (observed) return true
+        const refusal = boundSendRefusal(error, Boolean(expect)) ?? sendErrorLine(error)
+        if (reportUnsent && !uncertain) reportUnsent(refusal)
         if (!stillVisible()) {
           if (uncertain) return 'uncertain' as const
           if (optimisticMessageId) useAppStore.getState().dropMessage(targetThreadId, optimisticMessageId)
           if (optimisticQueueId) setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
           return false
         }
-        setSendError(boundSendRefusal(error, Boolean(expect)) ?? sendErrorLine(error))
+        if (!reportUnsent) setSendError(refusal)
         // Settings changed since they were shown: the composer shows what the thread really runs now, and for a thread of
         // another computer that computer's default mode and this device's limit too, which the thread may run in.
         const refusedCode = errorCodeOf(error)
@@ -1374,7 +1388,9 @@ export function OrchestratorChat() {
             // It arrived: the same text sent later is a new message, not a repeat of this one.
             sendIds.current.settle(signature, requestId, outcome === 'arrived' ? 'arrived' : 'unknown')
             if (!stillVisible()) return
-            if (outcome === 'missing' && sendIds.current.retry(signature)?.id === requestId) {
+            if (outcome === 'missing' && sendIds.current.retry(signature)?.id === requestId && reportUnsent) {
+              reportUnsent(`${sendErrorLine(error)} It did not arrive.`)
+            } else if (outcome === 'missing' && sendIds.current.retry(signature)?.id === requestId) {
               setSendError(`${sendErrorLine(error)} It did not arrive, so it is back in the composer.`)
               if (onUnsent) onUnsent()
               else setInput((current) => current || extractChatReferences(content).text)
@@ -1382,7 +1398,7 @@ export function OrchestratorChat() {
           })
           return 'uncertain' as const
         }
-        if (!onUnsent) setInput((current) => current || extractChatReferences(content).text)
+        if (!onUnsent && !reportUnsent) setInput((current) => current || extractChatReferences(content).text)
         if (optimisticQueueId) {
           setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
         }
@@ -1434,14 +1450,22 @@ export function OrchestratorChat() {
         if (resendBusy || !useAppStore.getState().workspaceReady) return
         void sendMessage(content, chatMode, images, activeThreadId)
       },
+      // Continue goes through the normal send (a new turn, which resumes the provider's session where it can); a refusal
+      // is said on the "Run interrupted" notice, not above the composer.
+      sendContinuation: (content, failed) => {
+        const unready = continueUnready(resendBusy)
+        if (unready) return failed(unready)
+        void sendMessage(content, chatMode, undefined, activeThreadId, undefined, undefined, undefined, undefined, undefined, undefined, failed)
+      },
       // SPEC §16.4: a run a restart left uncertain continues as itself, with the tools the person confirmed acknowledged.
-      continueRunOf: (runId) => {
-        if (resendBusy || !useAppStore.getState().workspaceReady) return
+      continueRunOf: (runId, failed) => {
+        const unready = continueUnready(resendBusy)
+        if (unready) return failed(unready)
         void window.mousse.orchestrator.sendToThread(activeThreadId, { content: 'Continue where you left off.', mode: chatMode, continuationOfRunId: runId, acknowledgeUncertain: true })
           .then((result) => {
-            if (result.error) showToast({ tone: 'error', message: readableError(result.error, "The run couldn't be continued. Try again.") })
+            if (result.error) failed(readableError(result.error, "The run couldn't be continued. Try again."))
           })
-          .catch((error: unknown) => showToast({ tone: 'error', message: readableError(error, "The run couldn't be continued. Try again.") }))
+          .catch((error: unknown) => failed(readableError(error, "The run couldn't be continued. Try again.")))
       },
       // The fork opens once it is made; a turn that can't be forked says why.
       forkFrom: (turnId) => {
@@ -2271,6 +2295,7 @@ export function OrchestratorChat() {
         key={activeThreadId ?? 'no-thread'}
         threadId={activeThreadId}
         busy={turnActive || loading}
+        starting={Boolean(activeThreadId && promptThreadsOnTheWay.has(activeThreadId))}
         messages={shownMessages}
         status={chatStatus}
         toolRenderers={THREAD_TOOL_RENDERERS}

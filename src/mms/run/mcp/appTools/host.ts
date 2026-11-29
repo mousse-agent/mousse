@@ -51,6 +51,8 @@ export interface AgentSendResult {
   queued: boolean
   /** The same `clientRequestId` was sent before: this is the first result, nothing new was started. */
   replayed: boolean
+  /** The same message was still waiting under another request, and this one joined it: its result is that one's (issue #2044). */
+  joined?: true
 }
 
 /** What `thread_create` asks for, checked for shape by the tool. */
