@@ -45,6 +45,14 @@ export function hop(u: number): [number, number] {
 export const VOICE_FACE_STATES = ['listening', 'thinking', 'speaking'] as const
 export type VoiceFaceState = (typeof VOICE_FACE_STATES)[number]
 
+/**
+ * Whether a face in `state` holds its pose: drawn once and kept like a still face, never on the renderer's ticks.
+ * Voice chat's states move only by the CSS in `face.css`, so a face in voice chat adds no drawing loop.
+ */
+export function holdsPose(state: BotFaceState): boolean {
+  return (VOICE_FACE_STATES as readonly BotFaceState[]).includes(state)
+}
+
 /** States whose eyes are open, so they blink. */
 const BLINKS: ReadonlySet<BotFaceState> = new Set(['idle', 'working', 'needs_you', 'stuck'])
 
