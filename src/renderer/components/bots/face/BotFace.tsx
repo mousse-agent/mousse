@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from '
 import type { BotState } from '../../../../shared/bots/personal/chat'
 import { BOT_ACCESSORY_HEX, BOT_ACCESSORY_LABELS, BOT_COLOUR_HEX, botEyeColourOf, botEyesOf, botKindOf, normalizeBotLook, type BotLook, type KnownBotLook } from '../../../../shared/bots/personal/look'
 import { useMotionScale } from '../../../lib/motion'
-import { hexToRgb, VOICE_FACE_STATES, type VoiceFaceState } from './facePoses'
+import { hexToRgb, holdsPose, VOICE_FACE_STATES, type VoiceFaceState } from './facePoses'
 import { sharedFaceRenderer, sharedFaceRendererStatus, subscribeSharedFaceRenderer, type FaceHandle, type FaceSpec } from './faceRenderer'
 import { useFaceMode } from './faceMode'
 import { HybridFace } from './HybridFace'
@@ -103,8 +103,9 @@ export function BotFace(input: BotFaceProps) {
     wasFlatRef.current = flat
     if (flat) drawnRef.current = false
   })
-  // Settings → Labs → Performance (faceMode.ts): a moving face as a kept body picture with flat eyes over it.
-  if (mode === 'hybrid' && status === 'ready' && !broken && !props.still && !motionOff) {
+  // Settings → Labs → Performance (faceMode.ts): a moving face as a kept body picture with flat eyes over it. A voice
+  // state already holds a kept picture and moves by CSS, so it stays as it is.
+  if (mode === 'hybrid' && status === 'ready' && !broken && !props.still && !motionOff && !holdsPose(normalized.state)) {
     return <HybridFace look={normalized.look} state={normalized.state} size={normalized.size} view={normalized.view} className={props.className} label={props.label} resting={props.resting} away={props.away} />
   }
   if (flat) return <BotFaceStill {...props} />
