@@ -9,13 +9,17 @@ export type TurnActions = {
   retryTitle: (promptId: string) => string | null;
   /** Sends the prompt with this message id again. */
   retry: (promptId: string) => void;
-  /** Sends "Continue" to the thread. */
-  continueRun: () => void;
+  /**
+   * Sends `CONTINUE_INTERRUPTED_TEXT` to the thread after a stopped run. `failed` is called with the reason when the
+   * message did not go out (refused, or it never arrived), so the notice can say why and offer Continue again.
+   */
+  continueRun: (failed: (reason: string) => void) => void;
   /**
    * Continues a run a restart left `uncertain` (SPEC §16.4), acknowledging the tools that may have run: the send names
-   * the run (`continuationOfRunId`) with `acknowledgeUncertain`. Called only after the person confirmed.
+   * the run (`continuationOfRunId`) with `acknowledgeUncertain`. Called only after the person confirmed. `failed` as
+   * for `continueRun`.
    */
-  continueUncertain?: (runId: string) => void;
+  continueUncertain?: (runId: string, failed: (reason: string) => void) => void;
   /** Stops the thread's running compaction; the full history stays. */
   stopCompaction?: () => void;
   /** Forks the thread after the finished turn with this `turnId` and opens the fork. */
@@ -36,6 +40,13 @@ export function useTurnActions(): TurnActions | null {
 type RetryImage = { data?: string };
 
 /**
+ * What Continue sends after a stopped run: it says the run was cut off, so the agent finishes that work instead of
+ * reading a bare "Continue" as a new request. The provider's own session carries on where it can (a stopped turn
+ * leaves it resumable); otherwise the turn starts with the thread's history.
+ */
+export const CONTINUE_INTERRUPTED_TEXT = "Your last run was interrupted before it finished. Continue that work from where it stopped.";
+
+/**
  * Retry and Continue over a thread's prompts. `prompt` reads a user message by
  * id when asked (not ahead of time, so a streamed token rebuilds nothing);
  * `send` is the composer's send.
@@ -43,14 +54,17 @@ type RetryImage = { data?: string };
 export function createTurnActions<Image extends RetryImage>({
   prompt,
   send,
+  sendContinuation,
   forkFrom,
   editPrompt,
   continueRunOf,
 }: {
   prompt: (promptId: string) => { content: string; images?: Image[] } | undefined;
   send: (content: string, images?: Image[]) => void;
+  /** Sends Continue's message; `failed` as for `TurnActions.continueRun`. Without it, Continue goes through `send`. */
+  sendContinuation?: (content: string, failed: (reason: string) => void) => void;
   /** Sends the continuation of run `runId`, acknowledged (`TurnActions.continueUncertain`). */
-  continueRunOf?: (runId: string) => void;
+  continueRunOf?: (runId: string, failed: (reason: string) => void) => void;
   forkFrom?: (turnId: string) => void;
   editPrompt?: TurnActions["editPrompt"];
 }): TurnActions {
@@ -72,6 +86,6 @@ export function createTurnActions<Image extends RetryImage>({
       const images = message.images?.filter((image) => image.data);
       send(message.content, images?.length ? images : undefined);
     },
-    continueRun: () => send("Continue"),
+    continueRun: (failed) => (sendContinuation ? sendContinuation(CONTINUE_INTERRUPTED_TEXT, failed) : send(CONTINUE_INTERRUPTED_TEXT)),
   };
 }

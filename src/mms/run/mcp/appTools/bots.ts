@@ -1427,6 +1427,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           try {
             // The call's key (its clientRequestId): a retry, under either name, is the same message (`sendBotMessage`).
             const sent = await call.deps.host.bots.send(call.botId, call.activationId, { to: args.bot, message, requestKey: ctx.toolCallId })
+            if (sent.held && sent.joined) return json({ status: 'held', to: sent.to, holdId: sent.held.holdId, replayed: true, joined: true, note: `You already sent ${sent.to} this same message, and it still waits for your owner, so this call joined it: one message. Don't send it again. ${BOT_HELD_NOTE}` })
             if (sent.held) return json({ status: 'held', to: sent.to, holdId: sent.held.holdId, ...(sent.replayed ? { replayed: true } : {}), note: `Your bots have messaged each other a lot since your owner last wrote, so this message to ${sent.to} waits for them. ${BOT_HELD_NOTE}` })
             if (!sent.replayed) call.deps.activity?.onAppResult(call.activity, BOT_SEND_TOOL, { to: sent.to })
             return json({

@@ -4,6 +4,7 @@ import { isAbsolute } from 'node:path'
 import { BOT_METHODS, type BotMethod, type BotMethodRow } from '../../../shared/bots/personal/methodTable'
 import { MAX_BOT_CHAT_ATTACHMENTS, type BotChatAttachment, type BotComputerChoice, type BotElsewhereComputer } from '../../../shared/bots/personal/methods'
 import { BOT_DEVICES_REFUSALS, type BotDevicesRefusal } from '../../../shared/bots/personal/deviceAccess'
+import { BOT_SETUP_REFUSALS, BOT_SETUP_REFUSAL_METHODS, isBotSetupRefusal } from '../../bots/setupRefusals'
 import type { BotLevel } from '../../../shared/net/local'
 import { attachmentTooLargeText } from '../../../shared/bots/personal/attachments'
 import { BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, isBotStageId, isSvgName } from '../../../shared/bots/personal/remoteFiles'
@@ -503,6 +504,9 @@ export class BotRouter implements BotRouterPort {
       // A device choice refused there before it ran: the window's own wrong params, said in its words.
       if (typeof reason === 'string' && Object.hasOwn(BOT_DEVICES_REFUSALS, reason))
         throw new DomainRpcError('invalid_params', BOT_DEVICES_REFUSALS[reason as BotDevicesRefusal], (error as { details?: unknown }).details)
+      // A custom slot or a schedule refused there before it ran: said in the words its computer uses, from these params.
+      if (BOT_SETUP_REFUSAL_METHODS.includes(method) && isBotSetupRefusal(reason))
+        throw new DomainRpcError('invalid_params', BOT_SETUP_REFUSALS[reason](params), (error as { details?: unknown }).details)
       throw error
     }
     return { result: qualifyBotResult(node, raw) }

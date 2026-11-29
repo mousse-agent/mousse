@@ -80,6 +80,12 @@ describe('the bot method table', () => {
       'bots.model.setImage': 'full',
       'bots.devices.get': 'full',
       'bots.devices.set': 'full',
+      // The owner's `/clear`, `/forget`, `/reset`, a custom slot of `/model`, and a new schedule: Full only.
+      'bots.chat.clear': 'full',
+      'bots.memory.wipe': 'full',
+      'bots.reset': 'full',
+      'bots.model.setCustom': 'full',
+      'bots.schedules.add': 'full',
       'bots.reminders.cancel': 'full',
       'bots.schedules.remove': 'full',
       'bots.permissions.set': 'full',

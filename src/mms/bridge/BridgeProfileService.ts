@@ -145,6 +145,15 @@ export class BridgeProfileService {
     })
     const botReach: BotReachPort = {
       ...reach,
+      // A bot turn held to a device (its message, a schedule or reminder it added, the work they start) acts on threads
+      // no wider than the device may here now, and only reads them once the device no longer reaches the bot.
+      turnLimit: (botId, node) => {
+        if (rt.policy.isBlocked(node as NodeId)) return null
+        const present = this.peers.accountDevices()
+        if (present && !present.includes(node as NodeId)) return null
+        if (!reach.canReach(botId, node)) return null
+        return rt.policy.get(node as NodeId).maxPermissionMode
+      },
       devices: async () => {
         const view = (await this.peers.nodes()) as {
           nodes: Array<{

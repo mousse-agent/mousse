@@ -124,7 +124,8 @@ export const BOT_METHODS = {
     remote: writes(['botId', 'permissionId', 'enabled'])
   },
   'bots.permissions.revoke': { level: 'full', local: chat(['botId', 'permissionId']), remote: writes(['botId', 'permissionId']) },
-  'bots.schedules.add': { level: 'full', local: chat(['botId', 'when', 'prompt', 'model']) },
+  // `model`: a model by name, which the bot's computer saves as a pick on an entry of its own that offers it.
+  'bots.schedules.add': { level: 'full', local: chat(['botId', 'when', 'prompt', 'model']), remote: writes(['botId', 'when', 'prompt'], ['model']) },
   'bots.schedules.remove': { level: 'full', local: chat(['botId', 'scheduleId']), remote: writes(['botId', 'scheduleId']) },
   // Runs on: the bot's models and the entries they are on, as the bot's computer has them.
   'bots.model.get': { level: 'full', local: chat(['botId']), remote: reads(['botId']) },
@@ -155,10 +156,11 @@ export const BOT_METHODS = {
     local: chat(['botId', 'actionId', 'digest', 'answer']),
     remote: chats(['botId', 'actionId', 'digest', 'answer'])
   },
-  'bots.chat.clear': { level: 'full', local: chat(['botId']) },
-  'bots.memory.wipe': { level: 'full', local: chat(['botId', 'keep']) },
-  'bots.reset': { level: 'full', local: chat(['botId']) },
-  'bots.model.setCustom': { level: 'full', local: chat(['botId', 'name', 'pick', 'description']) },
+  // The owner's `/clear`, `/forget`, `/forget history`, `/reset` and a custom slot of `/model`, run on the bot's computer.
+  'bots.chat.clear': { level: 'full', local: chat(['botId']), remote: writes(['botId']) },
+  'bots.memory.wipe': { level: 'full', local: chat(['botId', 'keep']), remote: writes(['botId'], ['keep']) },
+  'bots.reset': { level: 'full', local: chat(['botId']), remote: writes(['botId']) },
+  'bots.model.setCustom': { level: 'full', local: chat(['botId', 'name', 'pick', 'description']), remote: writes(['botId', 'name', 'pick'], ['description']) },
   // Only the owner lets bots go on messaging each other (issue #1443): a person at a window on this computer.
   'bots.chainHold.answer': {
     level: 'local',

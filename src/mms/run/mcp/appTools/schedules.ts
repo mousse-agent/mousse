@@ -77,6 +77,7 @@ const FORBIDDEN_INPUTS: Readonly<Record<string, string>> = {
   accessCap: 'The access a job may be granted is set by Mousse from your own; you cannot choose it.',
   permissionCeiling: 'The permission mode a job may run in is set by Mousse from your own; you cannot choose it.',
   permissionMode: 'The permission mode a job runs in is set by Mousse from your own; you cannot choose it.',
+  heldTo: 'The permission mode a job may run in is set by Mousse from your own; you cannot choose it.',
   createdBy: 'createdBy is set by Mousse.',
   expiresAt: 'When a job ends is set by Mousse; only a person extends it.',
   projectId: 'A job takes the project of your own thread; you cannot name another.',
@@ -388,7 +389,8 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
           ...(checked.selection ? { selection: checked.selection } : {}),
           ...(input.repeat ? { repeat: input.repeat } : {}),
           createdBy: { threadId: owner, runId: ctx.caller.runId, requestId: requestKey },
-          permissionCeiling: limits.permissionCeiling
+          permissionCeiling: limits.permissionCeiling,
+          ...(limits.heldTo ? { heldTo: limits.heldTo } : {})
         }
         // The first time, the person is asked; the job is made only when they allow it, which also lets this thread add more.
         // A personal bot's owner allowed "schedule work in your threads" once: that is their Allow for the bot's jobs.
