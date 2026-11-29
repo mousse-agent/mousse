@@ -269,6 +269,16 @@ describe('a chat is created on another computer', () => {
     ])
   })
 
+  it('sends the base branch of a new worktree to the computer that makes it, this one or another', async () => {
+    await invoke('threads:create', undefined, 'project-1', { worktreeEnabled: true, baseBranch: 'feat/x' })
+    await invoke('threads:create', undefined, qualifyId(NODE, 'project-1'), { worktreeEnabled: true, baseBranch: 'feat/x', node: NODE })
+    expect(sent('threads.create').map((call) => call.params)).toEqual([
+      { name: 'New Chat', projectId: 'project-1', worktreeEnabled: true, baseBranch: 'feat/x' },
+      // Another computer too old to take it refuses the create in words (`threads.create` v6).
+      { name: 'New Chat', projectId: qualifyId(NODE, 'project-1'), worktreeEnabled: true, baseBranch: 'feat/x', node: NODE }
+    ])
+  })
+
   it('lists a chat made for a message at once on this computer, and leaves that to the other computer', async () => {
     await invoke('threads:create', undefined, undefined, { worktreeEnabled: false, started: true })
     await invoke('threads:create', undefined, qualifyId(NODE, 'project-1'), { node: NODE, started: true })

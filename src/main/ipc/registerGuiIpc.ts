@@ -2595,8 +2595,8 @@ export function registerGuiIpc(
     // A private thread stays on this computer; the daemon refuses one sent to another computer.
     ...(opts?.localOnly === true ? { localOnly: true } : {}),
     ...(typeof opts?.expiresAt === 'string' ? { expiresAt: opts.expiresAt, ...(opts.expiryStopsRun === true ? { expiryStopsRun: true } : {}) } : {}),
-    // A worktree started from another branch is made on this computer only.
-    ...(typeof opts?.baseBranch === 'string' && opts.baseBranch && !opts.node ? { baseBranch: opts.baseBranch } : {}),
+    // A new worktree started from another branch, on this computer or another (one too old to take it refuses the create).
+    ...(typeof opts?.baseBranch === 'string' && opts.baseBranch ? { baseBranch: opts.baseBranch } : {}),
     // A new chat of this window takes its project's remembered choices; another computer is never asked to.
     ...(opts?.rememberedChoices === true && !opts.node ? { rememberedChoices: true } : {}),
     // The model and mode the composer shows; another computer's create takes neither, so they are set there afterwards.
