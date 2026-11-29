@@ -1,0 +1,78 @@
+import { isThreadActivityActive, isTurnStoppable, type ChatMessage, type ThreadActivityState, type TurnState } from '../../shared/types'
+import { assistantDisplayText } from '../chat/adapters/mousseToUI'
+import { useAppStore } from '../stores/appStore'
+import { liveTextOver, subscribeLiveText } from '../stores/liveTextStore'
+import { observeVoiceTarget } from './observeVoiceTarget'
+import type { VoiceReply, VoiceTarget } from './voiceTarget'
+
+export interface VoiceThreadSnapshot {
+  /** Null while a Quick chat has no thread yet. */
+  threadId: string | null
+  messages: readonly ChatMessage[]
+  turn?: Pick<TurnState, 'turnId' | 'phase'>
+  activity?: ThreadActivityState
+}
+
+export interface VoiceThreadSource {
+  getSnapshot(): VoiceThreadSnapshot
+  /** The conversation's transcript or turn state changed. Live text is observed separately. */
+  subscribe(refresh: () => void): () => void
+}
+
+/** C4 passes the composer Send handler with a text override, including its admission errors. */
+export function createThreadVoiceTarget(threadId: string, send: VoiceTarget['send']): VoiceTarget {
+  const { profileId } = useAppStore.getState()
+  return createQuickChatVoiceTarget(async (text) => {
+    const state = useAppStore.getState()
+    if (state.activeThreadId !== threadId || state.profileId !== profileId) throw new Error('The conversation was closed')
+    await send(text)
+  }, {
+    getSnapshot: () => {
+      const state = useAppStore.getState()
+      if (state.activeThreadId !== threadId || state.profileId !== profileId) return { threadId: null, messages: [] }
+      return { threadId, messages: state.messages, turn: state.turnStates[threadId], activity: state.threadActivity[threadId] }
+    },
+    subscribe: (refresh) => useAppStore.subscribe((state, previous) => {
+      if (state.messages !== previous.messages || state.activeThreadId !== previous.activeThreadId ||
+        state.profileId !== previous.profileId || state.turnStates[threadId] !== previous.turnStates[threadId] ||
+        state.threadActivity[threadId] !== previous.threadActivity[threadId]) refresh()
+    })
+  })
+}
+
+/** C5 passes B3's Send and the transcript of the Quick chat it creates on the first message. */
+export function createQuickChatVoiceTarget(send: VoiceTarget['send'], source: VoiceThreadSource): VoiceTarget {
+  return observeVoiceTarget(send, {
+    subscribe: (refresh) => {
+      const unsubscribe = source.subscribe(refresh)
+      const unsubscribeLive = subscribeLiveText(refresh)
+      return () => {
+        unsubscribe()
+        unsubscribeLive()
+      }
+    },
+    read: () => {
+      const { threadId, messages, turn, activity } = source.getSnapshot()
+      if (threadId === null) return { activeTurnId: null, rows: [] }
+      const rows: VoiceReply[] = []
+      let lastTurnId = threadId
+      let streamingTurnId: string | null = null
+      for (const message of messages) {
+        if (message.hidden || message.inherited) continue
+        if (message.role === 'user') lastTurnId = message.turnId ?? message.id
+        if (message.role !== 'assistant' || message.error || message.turnEnd) continue
+        const turnId = message.turnId ?? lastTurnId
+        if (message.streaming) streamingTurnId = turnId
+        const kind = message.kind
+        if (!kind || kind === 'message' || kind === 'plan_card') {
+          rows.push({ threadId, turnId, rowId: message.id, text: assistantDisplayText(liveTextOver(message.id, message.content)) })
+        } else if (kind.endsWith('_tool_call') || kind === 'tool_call' || kind.endsWith('_tool_result')) {
+          rows.push({ threadId, turnId, rowId: message.id, text: '', kind: 'tool' })
+        }
+      }
+      const working = turn ? isTurnStoppable(turn) : isThreadActivityActive(activity)
+      const activeTurnId = working ? turn?.turnId ?? streamingTurnId ?? lastTurnId : turn?.turnId ? null : streamingTurnId
+      return { activeTurnId, settledTurnId: working ? null : turn?.turnId, rows }
+    }
+  })
+}

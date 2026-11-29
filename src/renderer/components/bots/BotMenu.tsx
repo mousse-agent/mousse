@@ -8,7 +8,8 @@ import { setBotChecklistHidden, useBotChecklistHidden } from './botChecklistSett
 /**
  * The bot's one menu (bot-ui §4.8): About this bot, Find in chat, Hide or Show checklist, Rename, Change look, Pause or Resume, Make private
  * (only this computer reaches it; About's Devices in one click), Delete bot. A bot of another computer has the same
- * items, greyed with why where this computer has only Use bot access there or that computer is offline.
+ * items, greyed with why where this computer has only Use bot access there or that computer is offline. A built-in bot
+ * (Mousse) has no Delete: the daemon refuses it.
  */
 export function BotMenu({ bot, onFind }: { bot: BotSummary; onFind?: () => void }) {
   const [open, setOpen] = useState(false)
@@ -51,8 +52,10 @@ export function BotMenu({ bot, onFind }: { bot: BotSummary; onFind?: () => void 
       {setupItem(<><Image size={14} aria-hidden />Change look</>, () => useBotsStore.setState({ dialog: { kind: 'look', botId: bot.id }, error: null }))}
       {setupItem(<>{paused ? <Play size={14} aria-hidden /> : <Pause size={14} aria-hidden />}{paused ? 'Resume' : 'Pause'}</>, () => void (paused ? store().resume(bot.id) : store().pause(bot.id)))}
       {canWall && setupItem(<><Lock size={14} aria-hidden />Make private</>, () => void store().makePrivate(bot.id), { title: botWallTitle(bot.lives?.name) })}
-      <hr />
-      {setupItem(<><Trash2 size={14} aria-hidden />Delete bot</>, () => useBotsStore.setState({ dialog: { kind: 'delete', botId: bot.id }, error: null }), { danger: true })}
+      {!bot.builtIn && <>
+        <hr />
+        {setupItem(<><Trash2 size={14} aria-hidden />Delete bot</>, () => useBotsStore.setState({ dialog: { kind: 'delete', botId: bot.id }, error: null }), { danger: true })}
+      </>}
     </div>}
   </div>
 }

@@ -26,7 +26,7 @@ import {
 } from '../../../shared/bridge/routed'
 import type { RemoteBackendPort, RemoteChatExtras } from './RemoteApi'
 import { mmsJson } from './jsonOutput'
-import type { BridgeOrdinaryMethod } from './capabilities'
+import { BRIDGE_REMOTE_METHODS, type BridgeOrdinaryMethod } from './capabilities'
 import { COMPOSER_COMMANDS } from '../../../shared/composerCommands'
 import { withHiddenBots } from './botReach'
 import { withLegacySettledAt, withLegacySettledAtIn } from '../../../shared/archivedAt'
@@ -174,7 +174,10 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     const result = await this.executeFor(method, params, caller)
     // A thread a bot started names that bot only to a device that reaches it ("Started by a bot" otherwise).
     // A device that runs an older Mousse reads a thread's archive time only as `settledAt`.
-    const shown = withLegacySettledAtIn(withHiddenBots(result, this.services.botReach?.hiddenFor(caller?.node)))
+    const reach = this.services.botReach
+    // A mutation's result can be replayed from the ledger after a bot's Reach changes.
+    const omitAnsweredAs = !reach || !caller || BRIDGE_REMOTE_METHODS[method].mutating
+    const shown = withLegacySettledAtIn(withHiddenBots(result, reach?.hiddenFor(caller?.node), omitAnsweredAs))
     return method === 'storage.usage' ? this.withoutBotThreadNames(shown) : shown
   }
   /**
@@ -437,7 +440,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         }
         try {
           await this.assertSkillMode(threadId, input.mode)
-          const item = s.orchestrator.enqueueAndDrain(threadId, input, 'remote')
+          const item = s.orchestrator.enqueueAndDrain(threadId, input, 'remote', caller)
           return {
             ok: true,
             item: queueRow(item),
@@ -467,7 +470,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         }
       case 'queue.promoteToSteer':
         try {
-          const ok = s.orchestrator.promoteQueueItemToSteer(threadId, params.itemId as string)
+          const { ok } = s.orchestrator.promoteQueueItem(threadId, params.itemId as string, { sender: { sentFrom: caller } })
           return { ok, items: s.orchestrator.listQueue(threadId).map(queueRow) }
         } catch (error) {
           return failure(error)
@@ -638,7 +641,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       found = this.remoteThread(threadId)
     // A thread a bot started names that bot to a reader that reaches it; with no reader (a stream any device may read),
     // only when every device does.
-    const thread = found && withLegacySettledAt(withHiddenBots(found, s.botReach?.hiddenFor(options.reader)))
+    const thread = found && withLegacySettledAt(withHiddenBots(found, s.botReach?.hiddenFor(options.reader), !s.botReach || !options.reader))
     if (!thread) throw new NetError('stream_unknown', 'Thread not found.')
     const pause = s.orchestrator.getTurnState(threadId).pause
     const limits = snapshotLimits(options)
@@ -696,6 +699,10 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       return undefined
     }
   }
+  steerRefusal(threadId: string, caller: NodeId): string | undefined {
+    return this.services.orchestrator.answeredAsSteerRefusal(threadId, { sentFrom: { node: caller } })
+  }
+
   async run(
     threadId: string,
     content: string,
@@ -715,6 +722,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         signal: control.signal,
         drainSteer: control.drainSteer,
         onUserInputAccepted: control.onAccepted,
+        ...(control.caller ? { sentFrom: { node: control.caller } } : {}),
         ...(extras.mode !== undefined ? { mode: extras.mode } : {}),
         ...(extras.images?.length ? { images: extras.images } : {})
       })

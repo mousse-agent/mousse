@@ -91,7 +91,7 @@ describe('HandoffService strategies (SPEC §16.1)', () => {
   it('passes over a failed attempt on the target provider that never opened a session: full_summary when none did', async () => {
     fx = delegationFixture()
     await ranOn('t', 'openai')
-    // The target was tried and refused before any session opened (a bot's Codex on an unchecked version).
+    // The target was tried and refused before any session opened (a bot's Codex whose settings couldn't be read).
     await ranOn('t', 'claude-subscription', { session: null, status: 'failed' })
     const run = await target('t')
     transcript([...items, { runOrdinal: 2, role: 'user', text: 'u2b' }])

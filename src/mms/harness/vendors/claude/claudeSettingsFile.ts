@@ -85,8 +85,8 @@ function entryFor(setting: KnownSetting, value: string): VendorSettingEntry {
 }
 
 /** What the file holds that the page shows (string values only), with secrets masked. */
-export function readClaudeSettingsFile(path: string, options: { shared: boolean; confirmed?: boolean }): VendorSettingsView {
-  const base = { vendor: 'Claude', path, shared: options.shared, ...(options.shared ? { confirmed: options.confirmed === true } : {}) }
+export function readClaudeSettingsFile(path: string, options: { shared: boolean }): VendorSettingsView {
+  const base = { vendor: 'Claude', path, shared: options.shared }
   const addableAll = KNOWN.filter((setting) => setting.common).map(({ key, label, secret, url }) => ({ key, label, secret, ...(url ? { url } : {}) }))
   let text: string | undefined
   try {

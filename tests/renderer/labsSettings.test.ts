@@ -164,17 +164,14 @@ describe('Settings → Labs', () => {
     expect(saved()).toBe(true)
   })
 
-  it('asks before writing a heap snapshot', async () => {
+  it('writes a heap snapshot in one click', async () => {
     store.set({ experimental: { ...store.get().experimental, profiler: { ...store.get().experimental.profiler, enabled: true } } })
     show()
     const heapSnapshot = (window as unknown as { mousse: { diagnostics: { heapSnapshot: ReturnType<typeof vi.fn> } } }).mousse.diagnostics.heapSnapshot
     heapSnapshot.mockResolvedValue({ file: 'diagnostics/heap-snapshots/heap-1.heapsnapshot', mb: 70 })
     const row = () => host.querySelector('[data-settings-anchor="labs-heap-snapshot"]')!
     const button = (text: string) => Array.from(row().querySelectorAll('button')).find((b) => b.textContent === text)
-    act(() => button('Write…')!.click())
-    expect(heapSnapshot).not.toHaveBeenCalled()
-    expect(button('Write anyway')).toBeDefined()
-    await act(async () => { button('Write anyway')!.click() })
+    await act(async () => { button('Write')!.click() })
     expect(heapSnapshot).toHaveBeenCalledTimes(1)
   })
 

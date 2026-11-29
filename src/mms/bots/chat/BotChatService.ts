@@ -250,8 +250,6 @@ export class BotChatService {
     /** The app's model listing, narrowed to `modelOptions` for the model picker Runs on shows. */
     modelListing?(): Promise<LlmProviderOption[]>
     unavailableModelReason?(instanceId: string): string | undefined
-    /** Runs on's line for a bot's row on an entry (`HarnessGateway.botRunsOnNote`): a Codex not checked for bots. */
-    runsOnNote?(instanceId: string): { text: string; title: string } | undefined
     /** Runs on's Images row (#1088). Absent: no Images row. */
     images?: BotChatImages
     /** This computer's name, as the rest of the app shows it. */
@@ -503,12 +501,20 @@ export class BotChatService {
    * provider) goes on behind the answer; a failure there says why in the chat, as a refused start does. The saved row
    * is the message: a retry with the same `clientRequestId` finds it and sends nothing twice.
    */
+  /**
+   * `bots.botMessage.send` from another computer: a message from one of the owner's bots there to bot `botId` here
+   * (`BotEngine.receiveBotMessage`), held to that computer's limit (`from`). Answered once the message is kept.
+   */
+  async botMessageAccept(input: { botId: string; sender: { node: string; botId: string; name: string; chain: number }; message: string; messageId: string; since?: string; from: BotOwnerTurn }): Promise<{ replayed?: true }> {
+    return this.engine.receiveBotMessage({ botId: input.botId, from: input.sender, message: input.message, messageId: input.messageId, ...(input.since ? { since: input.since } : {}), device: input.from })
+  }
+
   async chatAccept(input: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; from?: { limit: PermissionMode; node?: string } }): Promise<{ message: BotChatMessage }> {
     const { message, started } = await this.send(input)
     void started.catch((error: unknown) => {
       const said = error instanceof Error ? error.message : String(error)
       console.warn('a bot chat turn could not start', { botId: input.botId, error: said })
-      this.engine.chatError(input.botId, said)
+      this.engine.chatError(input.botId, said, message.activationId)
     })
     return { message }
   }
@@ -804,14 +810,14 @@ export class BotChatService {
       if (turn.continues) {
         if (continued) return
         // The wall was answered meanwhile: the message starts a chat of its own.
-        this.engine.approveStarterIfNeeded(definitionId)
+        this.engine.approveStarterIfNeeded(definitionId, !tap)
         await this.engine.enqueueChat(botId, key, prompt, undefined, owner)
       } else if (refused) throw refused
       else await this.engine.startQueuedChat(botId, turn.activationId)
     } catch (error) {
       // The message is kept; the chat says why nothing answered it.
       if (!(error instanceof BotEngineError)) throw error
-      this.engine.chatError(botId, error.code)
+      this.engine.chatError(botId, error.code, turn.activationId)
     }
   }
 
@@ -1146,16 +1152,6 @@ export class BotChatService {
     }
     // New bot's Devices step: the owner's other devices (phones too), offered only where the choice can be saved.
     const devices = this.options.deviceAccess ? ((await this.options.devices?.().catch(() => undefined)) ?? []) : []
-    // Said once in Runs on for an entry a bot's work won't run on (a Codex not checked for bots), before work is sent.
-    const notes: Record<string, { text: string; title: string }> = {}
-    for (const instanceId of new Set(options.map((option) => option.instanceId))) {
-      try {
-        const note = this.options.runsOnNote?.(instanceId)
-        if (note) notes[instanceId] = note
-      } catch {
-        // Nothing to say about it now; the turn is still refused where it starts.
-      }
-    }
     // The Images row (#1088): each ready entry's image models, or a line on what to add.
     let imageChoices: Pick<BotRunsOnChoices, 'imageProviders' | 'imagesMissing'> = {}
     if (this.options.images) {
@@ -1174,7 +1170,6 @@ export class BotChatService {
       providers,
       ...(unavailableProviders.length ? { unavailableProviders } : {}),
       ...imageChoices,
-      ...(Object.keys(notes).length ? { notes } : {}),
       ...(last ? { last: { talk: offeredNow(last.talk), light: offeredNow(last.light), medium: offeredNow(last.medium), hard: offeredNow(last.hard) } } : {}),
       ...(this.options.deviceAccess ? { reachOnCreate: true as const } : {}),
       ...(devices.length ? { devices } : {}),

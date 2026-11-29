@@ -244,7 +244,7 @@ describe('which OpenCode package an npm, pnpm or bun copy came from', () => {
     const probe = await probeVersion({ driver, env, override: join(prefix, 'opencode.cmd'), timeoutMs: 10_000 })
     expect(probe.binary).toMatchObject({ owner: 'npm', package: 'opencode-ai' })
     expect(latestSourceFor(driver, probe.binary)).toEqual({ kind: 'npm', package: 'opencode-ai' })
-    const update = updateAffordance(driver, { ...probe.binary!, version: '1.19.0' }, { state: 'untested' }, '1.19.6')
+    const update = updateAffordance(driver, { ...probe.binary!, version: '1.19.0' }, '1.19.6')
     expect(update).toMatchObject({ kind: 'advisory', command: 'npm install -g opencode-ai@latest', latestVersion: '1.19.6' })
   })
 })
@@ -279,7 +279,7 @@ describe('which Homebrew formula a Homebrew copy came from', () => {
     const probe = await probeVersion({ driver, env, override: program, timeoutMs: 10_000 })
     expect(probe.binary).toMatchObject({ owner: 'brew', package: 'anomalyco/tap/opencode' })
     expect(latestSourceFor(driver, probe.binary)).toEqual({ kind: 'brew', name: 'anomalyco/tap/opencode' })
-    const update = updateAffordance(driver, { ...probe.binary!, version: '1.19.0' }, { state: 'untested' }, '1.19.6')
+    const update = updateAffordance(driver, { ...probe.binary!, version: '1.19.0' }, '1.19.6')
     expect(update).toMatchObject({ kind: 'advisory', command: 'brew upgrade anomalyco/tap/opencode', latestVersion: '1.19.6' })
   })
 })
@@ -308,10 +308,9 @@ describe('the update of the user’s own opencode', () => {
   it.each(ROWS)('an %s copy of %s is compared with %o and offers %s', (owner, pkg, source, command) => {
     const binary = { path: '/x/bin/opencode', source: 'path' as const, owner, version: '2.4.0', ...(pkg ? { package: pkg } : {}) }
     expect(latestSourceFor(opencodeDriver(), binary)).toEqual(source)
-    const update = updateAffordance(opencodeDriver(), binary, { state: 'untested' }, '2.4.1')
+    const update = updateAffordance(opencodeDriver(), binary, '2.4.1')
     if (command) expect(update).toMatchObject({ kind: 'advisory', command, latestVersion: '2.4.1' })
-    // 2.4.1 is past the OpenCode Mousse was tested with (`COMPATIBILITY.opencode`), which the notice says.
-    else expect(update).toEqual({ kind: 'notice', latestVersion: '2.4.1', untested: true, ...(owner !== 'unknown' ? { owner } : {}) })
+    else expect(update).toEqual({ kind: 'notice', latestVersion: '2.4.1', ...(owner !== 'unknown' ? { owner } : {}) })
   })
 })
 
@@ -628,8 +627,7 @@ describe('a managed OpenCode', () => {
       const offered = (event: HarnessGatewayEvent) =>
         event.type === 'snapshots' && event.data.snapshots.some((entry) => entry.instanceId === ID && entry.update?.latestVersion === '2.4.2')
       await waitFor(() => events.some(offered))
-      // Past the tested OpenCode, which the offer says.
-      expect((await snapshot()).update).toEqual({ kind: 'one_click', owner: 'managed', latestVersion: '2.4.2', untested: true })
+      expect((await snapshot()).update).toEqual({ kind: 'one_click', owner: 'managed', latestVersion: '2.4.2' })
 
       await harness.instances.update(ID)
       await waitFor(async () => (await snapshot()).binary?.version === '2.4.2')

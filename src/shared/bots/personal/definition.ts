@@ -228,10 +228,14 @@ export const MAX_BOT_NAME_CHARS = 60
 /** Longest description: the owner's sentence. */
 export const MAX_BOT_DESCRIPTION_CHARS = 500
 
+export type BuiltInBot = 'mousse' | 'meeting_notes'
+
 /** A personal bot, format 2 (Bot Phase 1 §5.1.1): made from a look and one sentence. */
 export interface BotDefinition {
   format: 2
   id: string
+  /** The bot Mousse made, independent of its name or look. */
+  builtIn?: BuiltInBot
   /** Content hash of the published revision (absent on a draft). */
   revision?: string
   /** At most `MAX_BOT_NAME_CHARS`. */

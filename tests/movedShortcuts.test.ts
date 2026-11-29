@@ -174,8 +174,8 @@ describe('each moved shortcut can be rebound and is listed', () => {
     expect(listed(MODEL_SLOTS)).toEqual([])
   })
 
-  it('keeps scoped commands out of the application menu, which lists global ones', () => {
-    for (const id of Object.values(MENU_COMMANDS).flat()) expect(getCommand(id).scope).toBe('global')
+  it('keeps scoped commands out of the application menu, which lists app-wide ones', () => {
+    for (const id of Object.values(MENU_COMMANDS).flat()) expect(getCommand(id).scope).toBe('app')
   })
 })
 

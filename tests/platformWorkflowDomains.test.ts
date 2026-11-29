@@ -80,4 +80,18 @@ describe('profile-bound workflow definition domain', () => {
     expect((await client.list({ profileId })).map((row) => row.id)).not.toContain(created.id)
     expect((await client.list({ profileId, archived: true })).find((row) => row.id === created.id)?.archived).toBe(true)
   })
+
+  it('Undo of Archive lists the workflow again, unless another workflow took its command meanwhile', async () => {
+    const { client } = fixture()
+    const profileId = 'profile-a'
+    const kept = await client.create({ profileId, slug: 'undo-fixture' })
+    await client.archive({ profileId, id: kept.id })
+    await client.unarchive!({ profileId, id: kept.id })
+    expect((await client.list({ profileId })).find((row) => row.id === kept.id)?.archived).toBe(false)
+
+    await client.archive({ profileId, id: kept.id })
+    const taken = await client.create({ profileId, slug: 'undo-fixture' })
+    await expect(client.unarchive!({ profileId, id: kept.id })).rejects.toMatchObject({ code: 'WORKFLOW_CONCURRENCY_CONFLICT' })
+    expect((await client.list({ profileId })).map((row) => row.id)).toEqual([taken.id])
+  })
 })

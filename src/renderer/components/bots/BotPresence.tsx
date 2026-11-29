@@ -230,7 +230,7 @@ export function BotPresenceLine({ bot, typing, offline }: { bot: BotSummary; typ
           {more ? 'Show less' : <>Show more<span className="bot-thread-count">{ended.length}</span></>}
         </button>}
         {allThreads > 0 && <button type="button" className="bot-thread-all" data-nav
-          onClick={() => { close(); void showBotThreads(bot.id) }}>
+          onClick={() => { close(); showBotThreads(bot.id) }}>
           See all {allThreads === 1 ? '1 thread' : `${allThreads} threads`}<ArrowRight size={13} aria-hidden />
         </button>}
       </div>}

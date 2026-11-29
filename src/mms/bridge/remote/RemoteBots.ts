@@ -1,4 +1,5 @@
 import { botActionRefusalText, isBotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
+import { MAX_BOT_MESSAGE_CHARS } from '../../../shared/bots/personal/botMessages'
 import { NetError, type NodeCapability, type NodeId } from '../../../shared/net'
 import { launchedActive, type BotChatCard, type BotChatMessage, type BotDetail, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
 import { isQualifiedId } from '../../../shared/threadRef'
@@ -119,6 +120,9 @@ export const REMOTE_BOT_IMAGE_PART_BYTES = 40 * 1024
 /** A staged part as base64: `BOT_STAGE_PART_BYTES` of bytes, rounded up to whole groups of four. */
 const STAGE_PART_B64 = Math.ceil(BOT_STAGE_PART_BYTES / 3) * 4
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/** A time as `Date.toISOString` writes it, as `bots.db` keeps times. */
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 
 const text = (value: unknown, max: number): boolean =>
   typeof value === 'string' && value.trim().length > 0 && value.length <= max
@@ -220,6 +224,16 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       // The first part names the file and its size, and is no longer than that size; each later one the file it adds to.
       if (p.stage === undefined) ok(p.offset === 0 && text(p.name, 255) && whole(p.size, 1, REMOTE_BOT_FILE_BYTES) && length <= (p.size as number))
       else ok(isBotStageId(p.stage) && p.name === undefined && p.size === undefined)
+      break
+    }
+    case 'bots.botMessage.send': {
+      // The sending bot, its id there and its name; which turn in a row without the owner this one is.
+      const from = p.from as Record<string, unknown> | null
+      ok(!!from && typeof from === 'object' && !Array.isArray(from) && Object.keys(from).length === 3 && isBotId(from.botId) && text(from.name, MAX_BOT_NAME_CHARS) && whole(from.chain, 1, 1_000_000))
+      ok(text(p.message, MAX_BOT_MESSAGE_CHARS))
+      // Its id names the message's row there, as a message between bots of one computer does.
+      ok(UUID.test(p.clientRequestId as string))
+      if (p.since !== undefined) ok(typeof p.since === 'string' && ISO_TIME.test(p.since))
       break
     }
     case 'bots.chat.send': {
@@ -566,6 +580,8 @@ function refusal(error: unknown): never {
   if (isBotActionRefusalCode(code))
     throw new NetError('conflict', undefined, { details: { reason: code } })
   if (code === 'bot_not_found') throw new NetError('stream_unknown', 'This bot is gone.')
+  // A message between bots the bot here does not take now: the sending bot is told why, in these words.
+  if (code === 'bot_paused' || code === 'bot_message_loop') throw new NetError('conflict', message, { details: { reason: code } })
   // A browser hold that ended (taken back, run out): the window says it no longer holds it.
   if (code === 'hold_ended') throw new NetError('conflict', message, { details: { reason: 'hold_ended' } })
   // Held bot messages already answered (here or on another device): the window shows what waits now.
@@ -1023,6 +1039,25 @@ export function remoteBotMethods(options: {
       const staged = p.staged as string[] | undefined
       if (staged?.length) stagingOf().check(context.caller.node, botId(p), staged)
     })),
+    method('bots.botMessage.send', async (p, port, context) => {
+      const from = p.from as { botId: string; name: string; chain: number }
+      try {
+        // A retry with the same `clientRequestId` is the same message: it is kept once, and answers `replayed`.
+        return await port.botMessageAccept({
+          botId: botId(p),
+          sender: { node: context.caller.node, botId: from.botId, name: from.name, chain: from.chain },
+          message: p.message as string,
+          messageId: p.clientRequestId as string,
+          ...(typeof p.since === 'string' ? { since: p.since } : {}),
+          // The computer it came from: the turn it starts is held to that computer's limit here, and a message still
+          // queued when that computer loses the bot is not delivered.
+          from: { limit: limitOf(context), node: context.caller.node }
+        })
+      } catch (error) {
+        // Refused before anything was kept: said plainly, never an outcome to wonder about.
+        refusal(error)
+      }
+    }),
     method('bots.chat.stop', async (p, port) => port.chatStop(botId(p))),
     method('bots.work.stop', async (p, port) => {
       try {

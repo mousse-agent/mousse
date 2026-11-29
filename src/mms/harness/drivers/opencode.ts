@@ -7,7 +7,6 @@ import type { LlmModelOption } from '../../../shared/settings'
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
 import type { ProviderCapabilities } from '../adapter'
 import { cliLaunch } from '../cliConfig'
-import { compatibilityFields } from '../compatibility'
 import type { AgentInstalls, InstalledAgent, RegistrySource } from '../agents/install'
 import { DIST_DIR } from '../agents/receipt'
 import type { AcpRegistry } from '../agents/registry'
@@ -227,7 +226,6 @@ export function opencodeDriver(options: OpencodeDriverOptions = {}): HarnessDriv
     kind: 'opencode',
     label: OPENCODE_LABEL,
     binaryNames: cliNames('opencode'),
-    ...compatibilityFields('opencode'),
     latestVersion: { kind: 'npm', package: OPENCODE_NPM_PACKAGE },
     // npm and Homebrew each have two OpenCodes: a copy follows the one it came from.
     packageOf: opencodePackageOf,
