@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronRight, Loader2 } from '../../lib/icons'
-import { pickDistinctLook } from '../../../shared/bots/personal/look'
+import { normalizeBotLook, pickDistinctLook } from '../../../shared/bots/personal/look'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_MODEL_SLOT_KEYS, type BotModelPick, type BotModelSlotKey, type BotModelSlots } from '../../../shared/bots/personal/definition'
 import type { BotRunsOnChoices, BotShownRows, BotsPersonalV2Result } from '../../../shared/bots/personal/methods'
@@ -162,7 +162,7 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
       <div className="bot-new-body">
         <div className="bot-new-head">
           <button type="button" className="bot-new-face" aria-expanded={lookOpen} aria-label="Change look" title="Change look" disabled={busy} onClick={() => setLookOpen((open) => !open)}>
-            <BotFace look={look} state="idle" size={FACE_SIZE} view="head" label={lookLabel(look)} />
+            <BotFace look={look} state="idle" size={FACE_SIZE} view="head" label={lookLabel(normalizeBotLook(look))} />
           </button>
           <div className="bot-new-head-name">
             <label className="bot-new-label" htmlFor="bot-new-name">Name</label>
