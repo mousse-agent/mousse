@@ -389,29 +389,26 @@ as too much memory (then option B of 4.3).
   (Ctrl+Alt+P) and Meeting notes (none). Main registers them with Electron's `globalShortcut` while `pill.enabled`
   and again when `settings:changed` says they changed. A chord another app holds is reported in Settings as "In use
   by another app".
-- **`mousse --pill=<action>`.** The `second-instance` handler runs the same five actions. This always works, also
-  where global shortcuts do not (a Wayland session, where an X11 key grab sees nothing while a Wayland app has
-  focus): the person binds the command in the system's own shortcut settings, and Settings › Pill says so there.
-  Spike S2 decides whether the desktop portal can replace that.
+- **`mousse --pill=<action>`.** A first or second launch can run the same five actions without opening the main
+  window. S2 found that Xwayland key grabs cannot reach focused Wayland apps and portal support depends on the
+  desktop, so in Wayland sessions Settings › Pill directs people to bind the command in the system's shortcut settings.
 
 ### 6.2 Bots (daemon)
 
 **Built-in bots** (`src/mms/bots/builtIn.ts`)
 
 - `BotDefinition` gains an optional `builtIn: 'mousse' | 'meeting_notes'`. Old builds ignore it.
-- `ensureBuiltInBots` makes each one that is missing, found by `builtIn`, so it happens once and survives a rename.
-  It runs **only while `settings.pill.enabled` is on**: when a profile opens with it on, and when it is turned on. A
-  profile that never shows the pill gets no bot it did not ask for.
+- `ensureBuiltInBots` makes Mousse when a profile opens with the pill enabled or turns it on. The first
+  `meetings.finish` makes Meeting notes through the same path, which finds bots by `builtIn` so they survive a rename.
   - **Mousse**: look kind `mousse`. Role: a general helper for quick questions. Made by slice A4.
   - **Meeting notes**: role: turn a meeting transcript into a summary, decisions and action items, and answer
-    questions about past meetings. Made by slice E4, when there is something for it to do.
+    questions about past meetings. Made by slice E4.
 - They are made by a path of their own, not `BotChatService.create`: a fixed name and role, no naming call, no
   greeting turn and no grant (rule 5). The owner's first message in the bot's chat approves the starter permissions,
   as it does for any bot without a grant (`approveStarterIfNeeded`). Their model rows are unpicked, so Mousse chooses
   until the owner picks; this is the one case where a new bot starts unpicked, and `docs/bots.md` says so.
-- **Reach.** The path writes an explicit this-computer entry for the bot in the device-access store, and runs in
-  `MmsProfileServices` before the one-time device snapshot, so a built-in bot never gets every linked device by
-  having no entry (`BotDeviceAccessStore.ts:128-146`).
+- **Reach.** The path writes an explicit this-computer entry in the device-access store before publishing the bot, so
+  a built-in bot starts with the same Reach before and after the one-time device snapshot.
 - A built-in bot can be renamed, given another look, role and models, and paused. It cannot be deleted or moved to
   another computer: the daemon refuses, and the Chats tab does not offer either.
 - `docs/bots.md` and `docs/GLOSSARY.md` gain "Built-in bot" in the same slice. The glossary's "Bot" entry ("an agent a
@@ -446,7 +443,9 @@ as too much memory (then option B of 4.3).
 - The thread header shows "Quick chat with Mousse" (or "Meeting notes by Meeting notes") in the bar that shows
   "Started by …" today.
 - The sidebar row gets a small "Quick chat" tag. This is new: rows carry no bot label today.
-- The Threads filter and the palette treat `answeredAs` as they treat `startedByBot`.
+- The Threads filter and the palette treat `answeredAs` as they treat `startedByBot`: in the filter, picking a bot or
+  typing its name finds the thread; the palette names the bot on the thread's row and finds threads by title only. A
+  Quick chat stays out of the filter's "Bot threads" and the palette's "Bot threads" group: it is the owner's own thread.
 
 ### 6.3 The pill (renderer)
 
@@ -541,6 +540,7 @@ as too much memory (then option B of 4.3).
 - **The notes**: `meetings.finish` makes a No project thread with `answeredAs` the Meeting notes bot and kind
   `meeting_notes`, titled "Meeting notes · <date, time>", attaches the transcript as a file and sends one fixed first
   message asking for the notes. The reply is the notes. The owner can go on asking in that thread.
+  While the pill is off, Finish asks the owner to turn it back on and keeps the transcript for a later Finish.
 - An interrupted meeting keeps its transcript, and `meetings.finish` works on it.
 
 ### 6.7 Settings
