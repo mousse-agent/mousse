@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Bot, Sparkles } from '../lib/icons'
+import { answeredAsLead } from '../lib/answeredAs'
 import { openThread } from '../lib/openThread'
 import { botIdHere, threadIdHere, useComputer, useSelfNode } from '../lib/computers'
 import { showBotThreadInSidebar, useShownBotThread } from '../lib/botThread'
@@ -15,15 +16,15 @@ import { remoteSubagentParentId } from '../../shared/threadLineage'
  * Top of a thread one of the owner's bots started ("use your threads"): one short line, "Started by <bot>", whose name
  * opens the bot's chat. A bot that was deleted keeps its name there, marked "(deleted)", with nothing to open. A bot of
  * another computer is named with it ("on <computer>"). A thread the bot keeps out of the sidebar adds "Hidden" and Show in
- * sidebar (`onShow`).
+ * sidebar (`onShow`). A thread answered as a bot puts its own words before the name (`lead`: "Quick chat with").
  */
-export function ThreadStartedByBarView({ name, onOpenBot, deleted = false, computer, onShow }: { name: string; onOpenBot?: () => void; deleted?: boolean; computer?: string; onShow?: () => Promise<unknown> }) {
+export function ThreadStartedByBarView({ name, lead = 'Started by', onOpenBot, deleted = false, computer, onShow }: { name: string; lead?: string; onOpenBot?: () => void; deleted?: boolean; computer?: string; onShow?: () => Promise<unknown> }) {
   const [showing, setShowing] = useState(false)
   return (
     <div className="thread-computer-bar thread-started-by" role="note">
       <Bot size={12} strokeWidth={2} aria-hidden="true" />
       <span className="thread-computer-bar-text">
-        Started by {onOpenBot ? <button type="button" className="thread-started-by-name" title={`Open ${name}'s chat`} onClick={onOpenBot}>{name}</button> : name}{deleted ? ' (deleted)' : ''}{computer ? ` on ${computer}` : ''}
+        {lead} {onOpenBot ? <button type="button" className="thread-started-by-name" title={`Open ${name}'s chat`} onClick={onOpenBot}>{name}</button> : name}{deleted ? ' (deleted)' : ''}{computer ? ` on ${computer}` : ''}
         {onShow && <> · <span title={deleted ? 'Not in your sidebar' : `Not in your sidebar. ${name}'s chat lists it.`}>Hidden</span></>}
       </span>
       {onShow && <button type="button" className="thread-started-by-name thread-started-by-show" disabled={showing}
@@ -77,7 +78,8 @@ export function ThreadStartedByAgentBarView({ title, onOpen, computer, onShow }:
  * of another computer whose bot this device may not reach comes without the bot's name or id, and says "Started by a bot".
  * A thread an agent on another computer started names that agent's thread and computer (`Thread.startedFrom.agent`). A
  * hidden thread (`Thread.hidden`), on this computer or another, offers Show in sidebar, also once its bot is deleted. In a bot's chat
- * pane (lib/botThread.ts) only Show in sidebar shows.
+ * pane (lib/botThread.ts) only Show in sidebar shows. A thread answered as a bot (`Thread.answeredAs`) says what it is and
+ * names the bot ("Quick chat with Mousse"); a device outside the bot's Reach gets no such field, and shows nothing for it.
  */
 export function ThreadStartedByBar() {
   const thread = useAppStore((state) => state.threads.find((entry) => entry.id === state.activeThreadId))
@@ -88,16 +90,21 @@ export function ThreadStartedByBar() {
   const launcherTitle = useAppStore((state) => (launcher === undefined ? undefined : state.threads.find((entry) => entry.id === launcher)?.name))
   // The agent that started this thread on another computer (`startedFrom.agent`).
   const agentFrom = thread?.startedFrom?.agent ? thread.startedFrom : undefined
-  const self = useSelfNode(Boolean(agentFrom || started?.node))
+  const answered = thread?.answeredAs
+  const self = useSelfNode(Boolean(agentFrom || started?.node || (answered && thread?.node)))
   // The bot that started it, named by its id on its computer: the one it says (`startedByBot.node`), else the computer
   // that runs the thread, as this computer's Bots list names it.
   const startedBotId = started?.botId ? botIdHere(started.node ?? thread?.node, started.botId, self) : undefined
   const bot = useBotsStore((state) => state.bots.find((entry) => (launcher !== undefined && entry.homeThreadId === launcher) || (startedBotId !== undefined && entry.id === startedBotId)))
   // A launcher that is not listed may be a bot's chat thread: the bots are read (once) to tell it from a deleted thread.
   const unlisted = launcher !== undefined && launcherTitle === undefined && !started
+  // A thread answered as a bot (a Quick chat, Meeting notes): the bot of the computer that runs the thread, as this
+  // computer's Bots list names it, while it is in the list.
+  const answeredBotId = answered ? botIdHere(thread?.node, answered.botId, self) : undefined
+  const answeredBot = useBotsStore((state) => (answeredBotId === undefined ? undefined : state.bots.find((entry) => entry.id === answeredBotId)))
   useEffect(() => {
-    if (unlisted && !useBotsStore.getState().loaded) void useBotsStore.getState().refresh()
-  }, [unlisted])
+    if ((unlisted || answeredBotId !== undefined) && !useBotsStore.getState().loaded) void useBotsStore.getState().refresh()
+  }, [unlisted, answeredBotId])
   // A subagent an agent on another computer started is shown below that agent's thread, which the title bar's path names,
   // as a subagent of this computer is: no bar, while that thread is listed here.
   const belowParent = useAppStore((state) =>
@@ -114,6 +121,15 @@ export function ThreadStartedByBar() {
   // In the bot's chat pane the header names the bot: no "Started by", only Show in sidebar for a hidden thread.
   const inBotPane = useShownBotThread()?.threadId === threadId && threadId !== undefined
   if (inBotPane) return onShow ? <BotThreadShowBarView onShow={() => onShow().then((shown) => { if (shown) showBotThreadInSidebar(threadId) })} /> : null
+  // A thread answered as a bot: "Quick chat with Mousse", "Meeting notes by Meeting notes". A bot this device lists, here
+  // or on the computer that runs the thread, is named as it is now and opens its chat. Otherwise the name is the one from
+  // when the thread began: marked deleted once this computer's list says its own bot is gone; another computer's bot this
+  // device does not list is not deleted for it.
+  if (answered) {
+    const lead = answeredAsLead(answered.kind)
+    if (answeredBot) return <ThreadStartedByBarView lead={lead} name={answeredBot.name} onOpenBot={() => void useChatsStore.getState().openBot(answeredBot.id)} onShow={onShow} />
+    return <ThreadStartedByBarView lead={lead} name={answered.name} deleted={!thread?.node && loaded} onShow={onShow} />
+  }
   // A thread of another computer whose bot this device does not reach names no bot (`botId` empty): "Started by a bot".
   if (started && !started.botId) return <ThreadStartedByBarView name={started.name || HIDDEN_BOT_NAME} />
   // A bot of another computer started this thread (`startedByBot.node`): named with that computer. Its chat is there, and

@@ -57,7 +57,7 @@ import { loadEditors, useEditorsStore } from '../stores/editorsStore'
 
 import { StartFromPullRequestDialog } from './StartFromPullRequestDialog'
 import { AlsoOnBadge, ThreadComputerBadge } from './ComputerBadge'
-import { ThreadBranchLine, ThreadHoverCard, ThreadModelIcon, type ThreadLineShows } from './ThreadRowDetails'
+import { ThreadAnsweredAsTag, ThreadBranchLine, ThreadHoverCard, ThreadModelIcon, type ThreadLineShows } from './ThreadRowDetails'
 import { UNKNOWN_COMPUTER_NAME, offlineLabel, threadComputerState, useComputers } from '../lib/computers'
 import { groupComputers, groupOnSeveralComputers, groupProjects } from '../lib/projectGroups'
 import { projectHueColor, projectHues } from '../lib/projectHues'
@@ -298,7 +298,7 @@ export function ThreadCardBody({
   lineShows = 'branch',
   unsent = false
 }: {
-  thread: Pick<Thread, 'name' | 'projectId' | 'updatedAt' | 'pinnedAt' | 'node' | 'offline' | 'notShared' | 'localOnly' | 'expiresAt' | 'expiryStopsRun' | 'setupFailure' | 'archiveKept' | 'worktreeEnabled' | 'modelOverride'>
+  thread: Pick<Thread, 'name' | 'projectId' | 'updatedAt' | 'pinnedAt' | 'node' | 'offline' | 'notShared' | 'localOnly' | 'expiresAt' | 'expiryStopsRun' | 'setupFailure' | 'archiveKept' | 'worktreeEnabled' | 'modelOverride' | 'answeredAs'>
   projectName?: string
   /** The thread's project, for its own icon in the mark. */
   project?: Project
@@ -349,6 +349,7 @@ export function ThreadCardBody({
             </span>
           )}
           <span className="threads-sidebar-card-project">{projectName ?? 'No project'}</span>
+          <ThreadAnsweredAsTag answeredAs={thread.answeredAs} />
           {thread.pinnedAt && <Pin size={11} strokeWidth={2} className="threads-sidebar-card-pin" aria-label="Pinned" />}
           {/* A thread slow to open shows its ring where the status sits, as a row does in its gutter. */}
           <ThreadOpeningMark threadId={threadId}>
@@ -674,7 +675,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     }))
   }, [threads, projectGroups, groupOf, hueByGroup])
   const botOptions = useMemo((): BotOption[] => {
-    const lastUsed = lastUsedBy(threads, (thread) => thread.startedByBot?.botId)
+    // A bot is used by the threads it starts and those answered as it (a Quick chat).
+    const lastUsed = lastUsedBy(threads, (thread) => thread.startedByBot?.botId || thread.answeredAs?.botId)
     return bots.map((bot) => ({ id: bot.id, name: bot.name, look: bot.look, lastUsed: lastUsed.get(bot.id) }))
   }, [threads, bots])
   const computerOptions = useMemo((): ComputerOption[] => {
@@ -1607,6 +1609,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
             ) : (
               <ThreadTitle name={thread.name} fullTitle={fullTitle} provisional={thread.titleSource === 'provisional'} onDoubleClick={renameFromTitle} />
             )}
+            {!isRenaming && <ThreadAnsweredAsTag answeredAs={thread.answeredAs} />}
           </span>
           <ThreadBranchLine
             thread={thread}

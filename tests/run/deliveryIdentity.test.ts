@@ -89,7 +89,7 @@ describe('delivering a subagent result to its parent (issue #142)', () => {
       vi.spyOn(w.d.engine, 'getRun').mockReturnValue({ ...run, status: 'running' })
       ;(w.d.orch as any).executeTurnSteerEffect(effect)
       expectResultNotice(steered.mock.calls[0]![1] as string, w.out.first.delegationId)
-      expect(steered).toHaveBeenCalledWith(w.parent.id, expect.stringContaining(RESULT_NOTICE), [expect.objectContaining({ title: 'API reviewer', fullyShown: true })], { inboxIds: [w.row.inboxId], effectId: effect.effectId }, undefined, undefined, undefined, undefined, { durable: true })
+      expect(steered).toHaveBeenCalledWith(w.parent.id, expect.stringContaining(RESULT_NOTICE), [expect.objectContaining({ title: 'API reviewer', fullyShown: true })], { inboxIds: [w.row.inboxId], effectId: effect.effectId }, undefined, undefined, undefined, {}, { durable: true })
       // What the notice showed is recorded when it is built.
       expect(w.d.engine.inbox.get(w.row.inboxId)!.payload).toMatchObject({ noticeShown: true })
     })

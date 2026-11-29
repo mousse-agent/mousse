@@ -64,6 +64,23 @@ export type UpdateAffordance =
    */
   | { kind: 'notice'; latestVersion: string; owner?: InstallOwner }
 
+/**
+ * "Go back to <version>": the version the entry's executable last finished a turn on, offered while the installed
+ * one differs from it. `command` installs that version the way this copy was installed; absent when Mousse has none
+ * for its owner (Homebrew, WinGet, its own install). `manual`: the command needs rights Mousse does not have, so it
+ * is only shown.
+ */
+export interface RollbackOffer {
+  version: string
+  command?: string
+  manual?: boolean
+}
+
+/** Mousse can run the offer's command itself. */
+export function rollbackRunnable(offer: RollbackOffer | undefined): boolean {
+  return Boolean(offer?.command && !offer.manual)
+}
+
 /** The status detail for a known newer version; the provider editor shows its own update chip instead. */
 export function updateAvailableDetail(latestVersion: string): string {
   return `Update available: ${latestVersion}.`
@@ -229,6 +246,8 @@ export interface InstanceSnapshot {
    */
   compatibility?: { state: 'tested' }
   update?: UpdateAffordance
+  /** The last version that worked on this executable, while the installed one differs; absent otherwise. */
+  rollback?: RollbackOffer
   binary?: InstanceBinary
   caps: HarnessCaps
   /** Why the entry controls fewer tools than its agent can, when it does (Grok: its held launch is not proven yet). */

@@ -32,7 +32,7 @@ import { CLAUDE_LOCKED_PROFILE, CLAUDE_MANAGED_POLICY_REFUSAL, CLAUDE_NATIVE_TOO
 import { readClaudeManagedPolicy, remoteSettingsHoldPolicy, type ManagedPolicyReadInput } from '../claude/managedPolicy'
 import { CLAUDE_LOCKED_TOOLS_ITEMS, CONTAINMENT_EVIDENCE, hasContainmentEvidence, type ContainmentEvidence } from '../containmentEvidence'
 import { CLAUDE_INSTANCE_ID } from '../../../shared/providerInstances'
-import { compareVersions, decodeInstanceConfig, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver, type InstanceConfig } from '../driver'
+import { compareVersions, decodeInstanceConfig, installableVersion, packageVersionCommand, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver, type InstanceConfig } from '../driver'
 import { ownedHomeProblem } from '../ownedHome'
 import { ptyAvailable, redactSignIn, runInPty, terminalText, transcriptLinks, type PtyRun, type PtySpawn } from '../pty'
 import { runHarness } from '../spawn'
@@ -353,6 +353,9 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
       if (owner === 'standalone') return 'claude update'
       return undefined
     },
+    // The native install's `claude install <version>` reinstalls that release (Claude Code's CLI reference).
+    installVersionCommand: (owner: InstallOwner, version: string) =>
+      owner === 'standalone' ? (installableVersion(version) ? `claude install ${version}` : undefined) : packageVersionCommand(owner, '@anthropic-ai/claude-code', version),
     create(context: DriverContext): DriverRuntime {
       const signInCommand = claudeSignInCommand(context.env.home)
       let service: ClaudeSubscriptionProviderService

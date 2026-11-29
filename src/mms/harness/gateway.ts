@@ -1,6 +1,7 @@
 import type { InstanceSnapshot, ModelRefreshResult, ProviderSnapshotsEvent } from '../../shared/harness/status'
 import type {
   AddInstanceInput,
+  AddPreview,
   BinaryFingerprint,
   BindPolicy,
   CustomModel,
@@ -43,7 +44,7 @@ import type { ProviderRef } from '../run/types'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { INSTALL_OWNER_LABELS, type InstanceBinary, type InstanceConfigView, type NextStep, type PromptCacheHour, type UpdateAffordance } from '../../shared/harness/status'
+import { INSTALL_OWNER_LABELS, type InstanceBinary, type InstanceConfigView, type NextStep, type PromptCacheHour, type RollbackOffer, type UpdateAffordance } from '../../shared/harness/status'
 import { acceptsMove, foldedInto, foldedTarget, type MoveResult } from '../../shared/harness/move'
 import { harnessAppError, onRetiredBareRoute, type HarnessErrorCode, type ModelPrefs, type SignInPrompt } from '../../shared/harness/types'
 import type { ProviderLoginEvent, ProviderUsage, UseLimitResetResponse } from '../../shared/providerAuth'
@@ -88,7 +89,8 @@ import { HarnessScopeStore, instanceEnabled } from './scope'
 import { sharedShellPath, type ShellPathResult } from './shellPath'
 import { packageFolder, releaseInstallFolder } from './installHolders'
 import { runOwnerUpdate } from './ownerUpdate'
-import { fingerprintOf, PROBE_TIMEOUTS, probeInstance, sameBinary, updateAffordance, type ProbeResult } from './status'
+import { fingerprintOf, PROBE_TIMEOUTS, probeInstance, rollbackOffer, sameBinary, updateAffordance, type ProbeResult } from './status'
+import { WorkedVersions } from './workedVersions'
 import { interruptWithDeadline } from './supervise'
 import { telemetryEnforced, telemetrySwitch, telemetryView } from './telemetry'
 import {
@@ -475,7 +477,11 @@ export interface HarnessInstances {
   removeInstall(instanceId: string, options: { force: boolean }): Promise<RemoveInstallResult>
   /** Cancels a running install or update; false when it is not running. */
   cancelInstall(operationId: string): Promise<boolean>
-  update(instanceId: string): Promise<ProviderOperationStarted>
+  /**
+   * Updates the CLI; with `version`, installs that earlier version instead ("Go back to", the snapshot's `rollback`)
+   * through the same machinery, and succeeds only when the CLI then reads that version.
+   */
+  update(instanceId: string, version?: string): Promise<ProviderOperationStarted>
   /** `method` picks one of the driver's sign-in methods; absent = its default. */
   signIn(instanceId: string, method?: string): Promise<ProviderOperationStarted>
   /** False when the operation or prompt is no longer waiting. */
@@ -501,6 +507,8 @@ export interface HarnessInstances {
    * Mousse manages, and when the file no longer offers what was agreed to.
    */
   setModelRoute(input: SetModelRouteInput): Promise<ModelRouteView>
+  /** The settings file an entry added with `input` would read, before it is added (the Add dialog's setup choice). */
+  addPreview(input: Pick<AddInstanceInput, 'driver' | 'config'>): AddPreview
   refreshModels(instanceId: string): Promise<InstanceSnapshot>
   /**
    * Refreshes the model list of every enabled instance (Settings → Providers → "Refresh models"),
@@ -977,6 +985,8 @@ export class Harness implements HarnessGateway {
   private readonly scopes: HarnessScopeStore
   private readonly counters: InstanceCounterStore
   private readonly latest: LatestVersionCache
+  /** The last version of each executable a turn finished on, for "Go back to" (`rollbackFor`). */
+  private readonly worked: WorkedVersions
   private readonly prefs: ModelPrefsService
   private readonly names: ModelNamesService
   private searchPath: string[] = []
@@ -1005,6 +1015,7 @@ export class Harness implements HarnessGateway {
     this.counters = new InstanceCounterStore(options.profileHome)
     this.facts = new RuntimeFactsStore(options.profileHome)
     this.latest = options.latest ?? new LatestVersionCache(options.profileHome, options.now ? { now: options.now } : {})
+    this.worked = new WorkedVersions(options.profileHome)
     this.prefs = new ModelPrefsService(options.prefs ?? memoryPrefs())
     this.names = new ModelNamesService(options.names ?? memoryNames())
     // Captured once at boot; probes that ran before it arrived and found nothing run again.
@@ -1049,7 +1060,7 @@ export class Harness implements HarnessGateway {
       install: (instanceId) => this.install(instanceId, 'install'),
       removeInstall: (instanceId, options) => this.removeInstall(instanceId, options),
       cancelInstall: async (operationId) => this.operations.get(operationId)?.cancel() ?? false,
-      update: (instanceId) => this.update(instanceId),
+      update: (instanceId, version) => (version === undefined ? this.update(instanceId) : this.rollback(instanceId, version)),
       signIn: (instanceId, method) => this.signIn(instanceId, method),
       respondSignIn: async (operationId, response) => this.respondSignIn(operationId, response),
       signOut: (instanceId) => this.signOut(instanceId),
@@ -1065,6 +1076,7 @@ export class Harness implements HarnessGateway {
       setVendorSetting: (input) => this.setVendorSetting(input),
       modelRoute: (instanceId) => this.record(instanceId, { allowDisabled: true }).runtime.modelRoute?.(),
       setModelRoute: (input) => this.setModelRoute(input),
+      addPreview: (input) => this.addPreview(input),
       refreshModels: (instanceId) => this.refreshModels(instanceId),
       refreshAllModels: () => this.refreshAllModels(),
       move: (fromInstanceId, toInstanceId, options) => this.move(fromInstanceId, toInstanceId, options),
@@ -1625,6 +1637,8 @@ export class Harness implements HarnessGateway {
         record.turns.delete(key)
         record.active -= 1
         entry.completed = outcome === 'ok'
+        // A turn that ended normally: its executable's version worked (a map compare; written only when it changed).
+        if (outcome === 'ok') this.recordWorked(record.instanceId)
         this.stopNotice(record, entry)
         entry.finish()
         // A turn's `session/new` may have taught the runtime something; the next admission sees it.
@@ -2469,7 +2483,7 @@ export class Harness implements HarnessGateway {
     const builtIn = isBuiltInInstance(instanceId, entry.driver)
     const stateDir = instanceStateDir(this.options.profileHome, instanceId)
     const revision = this.counters.get(instanceId).configRevision
-    const home = alwaysPrivate(driver, config) || (config.home === 'private' && !builtIn) ? join(stateDir, 'home') : undefined
+    const home = this.homeFor(driver, config, instanceId)
     // The entry's telemetry switch: set last on every process it starts (Settings → Providers).
     const enforced = telemetryEnforced(driver, config, home)
     const env = instanceEnv({
@@ -2847,6 +2861,7 @@ export class Harness implements HarnessGateway {
     // Signed out in Mousse wins over a check that started before the sign-out.
     const auth = this.isSignedOut(record) ? this.signedOutReading(record) : shown?.auth ?? { state: 'unknown' as const }
     const update = this.updateFor(record)
+    const rollback = this.rollbackFor(record)
     const settingsNotice = this.settingsNotices.get(instanceId)
     const settingsFile = this.settingsFileView(record)
     const sameAccount = auth.state === 'signed_in' ? this.sameAccountNote(record) : undefined
@@ -2902,6 +2917,7 @@ export class Harness implements HarnessGateway {
       // For apps from before Mousse stopped checking agent versions, whose status line reads it.
       compatibility: { state: 'tested' },
       ...(update ? { update } : {}),
+      ...(rollback ? { rollback } : {}),
       ...(shown?.binary ? { binary: shown.binary } : {}),
       caps: driver.caps(config, shown?.binary?.version, this.currentFacts(instanceId), instanceId),
       ...this.toolControlReasonView(driver, config, shown?.binary?.version, instanceId),
@@ -2984,6 +3000,22 @@ export class Harness implements HarnessGateway {
     return updateAffordance(record.driver, good.binary, latest)
   }
 
+  /** A turn on the entry ended normally: the version its last check found worked on that executable. */
+  private recordWorked(instanceId: string): void {
+    const binary = this.probes.get(instanceId)?.lastGood?.binary
+    if (!binary?.path || !binary.version) return
+    const before = this.worked.get(binary.path)
+    this.worked.record(binary.path, binary.version)
+    // The offer of every entry on this executable goes away (or changes) with it.
+    if (before !== undefined && before !== binary.version) for (const other of this.recordsRunning(binary.path)) this.changed(other.instanceId)
+  }
+
+  /** "Go back to <version>": the last version a turn finished on with the entry's executable, while it differs. */
+  private rollbackFor(record: InstanceRecord): RollbackOffer | undefined {
+    const binary = this.probes.get(record.instanceId)?.lastGood?.binary
+    return rollbackOffer(record.driver, binary, binary?.path ? this.worked.get(binary.path) : undefined)
+  }
+
   /**
    * Looks up the newest published version of the CLIs the enabled instances run. Never awaited, never
    * on a probe or a turn; a lookup that learns something new publishes the snapshots again.
@@ -3051,8 +3083,7 @@ export class Harness implements HarnessGateway {
   private vendorSettingsTarget(record: InstanceRecord): VendorSettingsTarget | undefined {
     const file = record.driver.settingsFile
     if (!file) return undefined
-    const env = record.env.home ? ownedLaunchEnv(record.entry.driver, record.env, record.config.env) : { ...record.env.env, ...(record.config.env ?? {}) }
-    const path = file.path(env, record.config)
+    const path = file.path(launchEnvOf(record.entry.driver, record.env, record.config), record.config)
     return path ? { path, shared: !record.env.home, file } : undefined
   }
 
@@ -3220,28 +3251,16 @@ export class Harness implements HarnessGateway {
   // -- Mutations --------------------------------------------------------------------------------
 
   /**
-   * Adds an entry; an explicit add, so a removed (tombstoned) id comes back with a fresh entry. A
-   * driver with fixed ids (`instanceIdFor`) returns an existing entry unchanged (`existed`).
-   * `internal.profile` is the entry's profile, which only Mousse sets (the bot runner); no client passes one.
+   * Where `add` would put a new entry of `driver` (one without a fixed id): its id and the config it would store.
+   * Throws what `add` would refuse with. `add` and the Add dialog's preview (`addPreview`) both use it, so the
+   * settings file the dialog names is the one the entry will read.
    */
-  private async add(input: AddInstanceInput, internal: Pick<InstanceConfig, 'profile'> = {}): Promise<{ snapshot: InstanceSnapshot; existed: boolean }> {
-    const driver = this.drivers.get(input.driver)
-    if (!driver) return harnessFail('unsupported', `Mousse cannot add a ${input.driver} instance.`)
-    const patch = input.config ?? {}
-    if (input.signIn === 'ambient') {
-      // Cloud credentials are checked before anything is written: a failed check adds no entry.
-      if (!driver.instanceIdFor || !driver.verifyAmbient) return harnessFail('unsupported', `${driver.label} has no cloud credentials to check.`)
-      const instanceId = driver.instanceIdFor(patch)
-      await this.removing.get(instanceId)
-      // Read before the check: the credential it saves seeds the entry on the next read.
-      const existed = Object.prototype.hasOwnProperty.call(this.instanceMap.list(), instanceId)
-      const verified = await driver.verifyAmbient(patch)
-      if (!verified.success) return harnessFail('signed_out', verified.error || 'Could not verify the credentials.', instanceId)
-      await this.addFixed(driver, patch, false)
-      await this.credentialsChanged(instanceId, { refreshModels: true })
-      return { snapshot: this.snapshot(instanceId, { kind: 'device' }), existed }
-    }
-    if (driver.instanceIdFor) return this.addFixed(driver, patch)
+  private planAdd(
+    driver: HarnessDriver,
+    patch: InstanceConfigPatch,
+    slug: string | undefined,
+    internal: Pick<InstanceConfig, 'profile'> = {}
+  ): { instanceId: string; config: Record<string, unknown> } {
     if (patch.provider !== undefined) return harnessFail('unsupported', `${driver.label} takes no model provider.`)
     const entries = this.instanceMap.list()
     const hasOne = Object.values(entries).some((entry) => entry.driver === driver.kind)
@@ -3267,13 +3286,12 @@ export class Harness implements HarnessGateway {
       }
       // An id whose state directory is still on disk (a removal that could not delete it) is taken.
       const taken = new Set(Object.keys(entries))
-      instanceId = addedInstanceId(driver.kind, named.displayName ?? undefined, taken, input.slug)
+      instanceId = addedInstanceId(driver.kind, named.displayName ?? undefined, taken, slug)
       while (existsSync(instanceStateDir(this.options.profileHome, instanceId))) {
         taken.add(instanceId)
-        instanceId = addedInstanceId(driver.kind, named.displayName ?? undefined, taken, input.slug)
+        instanceId = addedInstanceId(driver.kind, named.displayName ?? undefined, taken, slug)
       }
     }
-    await this.removing.get(instanceId)
     const config = useOwnSetup
       ? this.applyConfigPatch({}, {
           ...(patch.displayName ? { displayName: patch.displayName } : {}),
@@ -3284,6 +3302,69 @@ export class Harness implements HarnessGateway {
         }, driver)
       : this.applyConfigPatch({ home: driver.privateHome && rule !== 'forbidden' ? 'private' : 'default' }, named, driver)
     if (internal.profile && !useOwnSetup && config.home === 'private') config.profile = internal.profile
+    return { instanceId, config }
+  }
+
+  /**
+   * The settings file a new entry of `input.driver` would read (`HarnessDriver.settingsFile`), before it is added:
+   * found as `add` would place it and as `vendorSettingsTarget` reads it. Nothing is written or started. Undefined
+   * for a driver without one, or one whose entries have fixed ids.
+   */
+  private addPreview(input: Pick<AddInstanceInput, 'driver' | 'config'>): AddPreview {
+    const driver = this.drivers.get(input.driver)
+    if (!driver) return harnessFail('unsupported', `Mousse cannot add a ${input.driver} instance.`)
+    if (!driver.settingsFile || driver.instanceIdFor) return {}
+    const { instanceId, config: stored } = this.planAdd(driver, input.config ?? {}, undefined)
+    const planned = this.settingsFileOf(driver, instanceId, stored)
+    if (!planned) return {}
+    // An entry that already reads the same file is that setup, already added.
+    const added = Object.entries(this.instanceMap.list()).find(
+      ([id, entry]) => entry.driver === driver.kind && this.settingsFileOf(driver, id, entry.config ?? {})?.path === planned.path
+    )
+    return { settingsFile: planned, ...(added ? { addedAs: { instanceId: added[0], displayName: this.storedName(added[0], added[1]) } } : {}) }
+  }
+
+  /** The settings file an entry of `driver` with `stored` config reads (as `vendorSettingsTarget` finds it), and whether the user's CLI reads it too. */
+  private settingsFileOf(driver: HarnessDriver, instanceId: string, stored: Record<string, unknown>): { path: string; shared: boolean } | undefined {
+    if (!driver.settingsFile) return undefined
+    const config = driver.decodeConfig(stored, instanceId)
+    const home = this.homeFor(driver, config, instanceId)
+    const env = instanceEnv({ instanceId, driver: driver.kind, configRevision: 0, ...(home ? { home } : {}), searchPath: this.searchPath })
+    const path = driver.settingsFile.path(launchEnvOf(driver.kind, env, config), config)
+    return path ? { path, shared: !home } : undefined
+  }
+
+  /** The private home an entry runs in, or undefined for the user's own. */
+  private homeFor(driver: HarnessDriver, config: InstanceConfig, instanceId: string): string | undefined {
+    const builtIn = isBuiltInInstance(instanceId, driver.kind)
+    return alwaysPrivate(driver, config) || (config.home === 'private' && !builtIn) ? join(instanceStateDir(this.options.profileHome, instanceId), 'home') : undefined
+  }
+
+  /**
+   * Adds an entry; an explicit add, so a removed (tombstoned) id comes back with a fresh entry. A
+   * driver with fixed ids (`instanceIdFor`) returns an existing entry unchanged (`existed`).
+   * `internal.profile` is the entry's profile, which only Mousse sets (the bot runner); no client passes one.
+   */
+  private async add(input: AddInstanceInput, internal: Pick<InstanceConfig, 'profile'> = {}): Promise<{ snapshot: InstanceSnapshot; existed: boolean }> {
+    const driver = this.drivers.get(input.driver)
+    if (!driver) return harnessFail('unsupported', `Mousse cannot add a ${input.driver} instance.`)
+    const patch = input.config ?? {}
+    if (input.signIn === 'ambient') {
+      // Cloud credentials are checked before anything is written: a failed check adds no entry.
+      if (!driver.instanceIdFor || !driver.verifyAmbient) return harnessFail('unsupported', `${driver.label} has no cloud credentials to check.`)
+      const instanceId = driver.instanceIdFor(patch)
+      await this.removing.get(instanceId)
+      // Read before the check: the credential it saves seeds the entry on the next read.
+      const existed = Object.prototype.hasOwnProperty.call(this.instanceMap.list(), instanceId)
+      const verified = await driver.verifyAmbient(patch)
+      if (!verified.success) return harnessFail('signed_out', verified.error || 'Could not verify the credentials.', instanceId)
+      await this.addFixed(driver, patch, false)
+      await this.credentialsChanged(instanceId, { refreshModels: true })
+      return { snapshot: this.snapshot(instanceId, { kind: 'device' }), existed }
+    }
+    if (driver.instanceIdFor) return this.addFixed(driver, patch)
+    const { instanceId, config } = this.planAdd(driver, patch, input.slug, internal)
+    await this.removing.get(instanceId)
     const entry: ProviderInstanceConfig = { driver: driver.kind, enabled: true, config }
     // An instance with a vendor mirror starts signed in, takes the launch settings its vendor file
     // still holds (a re-added built-in keeps them, as the seed does) unless the add set them, and
@@ -4211,14 +4292,15 @@ export class Harness implements HarnessGateway {
 
   /**
    * Installs or updates through the runtime's own install, or, given `ownerCommand`, updates a CLI
-   * Mousse did not install by running its owner's update command (`claude update`, npm, brew).
+   * Mousse did not install by running its owner's update command (`claude update`, npm, brew). A
+   * `rollback` runs the owner's command that installs `target`, an earlier version.
    */
-  private async install(instanceId: string, kind: 'install' | 'update', ownerCommand?: string): Promise<ProviderOperationStarted> {
+  private async install(instanceId: string, kind: 'install' | 'update' | 'rollback', ownerCommand?: string, target?: string): Promise<ProviderOperationStarted> {
     const record = this.record(instanceId, { allowDisabled: true })
     const runtime = record.runtime
     const abort = new AbortController()
     const work: DriverRuntime['install'] = ownerCommand
-      ? (onProgress) => this.runOwnerUpdate(record, ownerCommand, abort.signal, (message) => onProgress({ message }))
+      ? (onProgress) => this.runOwnerUpdate(record, ownerCommand, abort.signal, (message) => onProgress({ message }), target)
       : runtime.install?.bind(runtime)
     if (!work) return harnessFail('unsupported', `Mousse cannot install ${record.driver.label}. Install it yourself, then check again.`, instanceId)
     if ([...this.operations.values()].some((entry) => entry.started.instanceId === instanceId && entry.started.kind !== 'sign_in'))
@@ -4289,9 +4371,10 @@ export class Harness implements HarnessGateway {
    * executable, and anything else still running from the package's folder is closed when Mousse
    * started or orphaned it; otherwise the update stops before it starts and names what to close.
    * Afterwards the CLI is checked again: an update that left the version as it was failed, whatever
-   * the command said (it updated another copy).
+   * the command said (it updated another copy). Going back to `target` succeeds only when the CLI then
+   * reads that very version.
    */
-  private async runOwnerUpdate(record: InstanceRecord, command: string, signal: AbortSignal, onProgress: (message: string) => void): Promise<void> {
+  private async runOwnerUpdate(record: InstanceRecord, command: string, signal: AbortSignal, onProgress: (message: string) => void, target?: string): Promise<void> {
     const binary = this.probes.get(record.instanceId)?.lastGood?.binary
     const sharing = binary?.path ? this.recordsRunning(binary.path) : [record]
     if (sharing.some((other) => other.active > 0)) {
@@ -4328,6 +4411,11 @@ export class Harness implements HarnessGateway {
     await this.probeState(record.instanceId).probing
     await this.probe(record.instanceId, true)
     const after = this.probes.get(record.instanceId)?.result?.binary?.version
+    if (target) {
+      if (after !== target)
+        throw new Error(after ? `Still ${after} after ${command}. It may have installed another copy of ${record.driver.label}.` : `Mousse could not read the ${record.driver.label} version after ${command}.`)
+      return
+    }
     if (after && compareVersions(after, binary.version) <= 0)
       // The newest version is read from npm: another owner's package can trail it by hours.
       throw new Error(
@@ -4381,6 +4469,20 @@ export class Harness implements HarnessGateway {
     // Not Mousse's install: its owner's own update command, the one the editor shows to copy.
     if (update?.kind === 'advisory') return this.install(instanceId, 'update', update.command)
     return harnessFail('unsupported', 'No update is available.', instanceId)
+  }
+
+  /**
+   * "Go back to <version>": runs the owner's command that installs the version the snapshot offers (the last one a
+   * turn finished on with this executable), like an owner's update: running chats finish first, the executable is
+   * held, and the CLI is checked again for that version.
+   */
+  private async rollback(instanceId: string, version: string): Promise<ProviderOperationStarted> {
+    const record = this.record(instanceId, { allowDisabled: true })
+    const offer = this.rollbackFor(record)
+    if (!offer || offer.version !== version) return harnessFail('unsupported', `Version ${version} is not the one to go back to.`, instanceId)
+    if (!offer.command) return harnessFail('unsupported', `Mousse has no command to install ${version} of this copy. Install it the way you installed ${record.driver.label}.`, instanceId)
+    if (offer.manual) return harnessFail('unsupported', `Going back needs administrator rights. Run this in a terminal: ${offer.command}`, instanceId)
+    return this.install(instanceId, 'rollback', offer.command, version)
   }
 
   private async signIn(instanceId: string, method?: string): Promise<ProviderOperationStarted> {
@@ -4637,6 +4739,11 @@ export class Harness implements HarnessGateway {
 /** The driver keeps every instance in a Mousse-owned home (for some configs, e.g. Pi's RPC engine). */
 function alwaysPrivate(driver: HarnessDriver, config: InstanceConfig): boolean {
   return typeof driver.alwaysPrivateHome === 'function' ? driver.alwaysPrivateHome(config) : driver.alwaysPrivateHome === true
+}
+
+/** The environment an entry's processes start with: its own home's, else the user's with the entry's variables. */
+function launchEnvOf(driver: HarnessDriverKind, env: InstanceEnv, config: InstanceConfig): NodeJS.ProcessEnv {
+  return env.home ? ownedLaunchEnv(driver, env, config.env) : { ...env.env, ...(config.env ?? {}) }
 }
 
 /** Driver, revision and home: a change in any builds a new runtime (and a new epoch). */
