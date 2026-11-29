@@ -60,10 +60,15 @@ export function registerMeetingIpc(
     gui.request('meetings.append', { expectedProfileId, id, segment }))
   for (const action of ['pause', 'resume', 'transcribe', 'interrupt', 'finish', 'get'] as const) {
     register(`meetings:${action}`, async ({ sender }, expectedProfileId: string, id: string) => {
-      const record = await gui.request<MeetingRecord>(`meetings.${action}`, { expectedProfileId, id })
-      const recording = active.get(sender)
-      if ((action === 'interrupt' || action === 'finish') && recording?.id === id) recording.detach()
-      return record
+      let detach = action === 'interrupt'
+      try {
+        const record = await gui.request<MeetingRecord>(`meetings.${action}`, { expectedProfileId, id })
+        detach ||= action === 'finish'
+        return record
+      } finally {
+        const recording = active.get(sender)
+        if (detach && recording?.id === id) recording.detach()
+      }
     })
   }
 

@@ -271,6 +271,15 @@ it('discards waiting audio on renderer crash and interrupts the record', async (
   expect(await api.meetings.get(profileId, record.id)).toMatchObject({ state: 'interrupted' })
 })
 
+it('allows a new recording after interruption reports a backlog deletion error', async () => {
+  const claim = await api.speech.claimMicrophone('meeting')
+  if (!('token' in claim)) throw new Error('Expected the microphone')
+  const { id } = await api.meetings.start(profileId, claim.token, ['microphone'])
+  vi.spyOn(store.backlog, 'discard').mockImplementationOnce(() => { throw new Error('Backlog is busy') })
+  await expect(api.meetings.interrupt(profileId, id)).rejects.toThrow('Backlog is busy')
+  await expect(api.meetings.start(profileId, claim.token, ['microphone'])).resolves.toMatchObject({ state: 'recording' })
+})
+
 it('interrupts a recording when the daemon loses its owning connection', async () => {
   const claim = await api.speech.claimMicrophone('meeting')
   if (!('token' in claim)) throw new Error('Expected the microphone')
