@@ -1,12 +1,12 @@
 import { findLocalTtsModel, type LocalTtsModel, type LocalTtsModelId } from '../../shared/readAloud'
 import type { LocalTtsWorkerEvent, LocalTtsWorkerRequest } from './localTtsWorker'
 import { MAX_START_DELAY_SECONDS, gapAfter, startDelaySeconds, trimSilence, type SegmentTiming } from './localPlayback'
-import type { SpeakOptions } from './playback'
+import { playClipStream, type SpeakOptions, type StreamOutput } from './playback'
 import { createLevelMeter } from '../speech/audioLevels'
 import { serveModelFiles } from '../speechModels/pageSupport'
 import { NativeTtsSlot, nativeKokoroUnavailable, type TtsWorker } from './nativeSlot'
 import { spokenShortForms, spokenShortFormsIfEnglish } from './shortForms'
-import { splitSpeechSegments, type SpeechSegment } from './speechText'
+import { splitSpeechSegments, type SentenceCut, type SpeechSegment } from './speechText'
 
 /**
  * The models run on one WebAssembly thread per worker (only dictation asks for more), at roughly
@@ -343,7 +343,9 @@ export interface SynthesizeOptions {
    * handed over only after this returns, and voicing runs only a few segments ahead of what was
    * handed over, so a slow receiver does not pile up audio.
    */
-  onClip: (samples: Float32Array, sampleRate: number) => void | Promise<void>
+  onClip: (samples: Float32Array, sampleRate: number, cut: SentenceCut) => void | Promise<void>
+  /** Number of extra segments that can be voiced before the current one is handed over. */
+  lookahead?: number
 }
 
 /**
@@ -355,7 +357,7 @@ export interface SynthesizeOptions {
 export function synthesizeWithLocalModel(
   modelId: LocalTtsModelId,
   text: string,
-  { signal, voice, speed, onClip }: SynthesizeOptions
+  { signal, voice, speed, onClip, lookahead = LOOKAHEAD_SEGMENTS }: SynthesizeOptions
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return resolve()
@@ -394,7 +396,7 @@ export function synthesizeWithLocalModel(
 
     const dispatch = (): void => {
       for (const worker of workers) {
-        if (nextDispatch >= segments.length || nextDispatch - nextEmit > LOOKAHEAD_SEGMENTS) return
+        if (nextDispatch >= segments.length || nextDispatch - nextEmit > lookahead) return
         if (busy.has(worker)) continue
         const id = ++lastRequestId
         busy.add(worker)
@@ -426,7 +428,7 @@ export function synthesizeWithLocalModel(
         while (!settled && nextEmit < segments.length && results[nextEmit]) {
           const clip = results[nextEmit]!
           results[nextEmit] = undefined
-          if (clip.samples.length > 0) await onClip(clip.samples, clip.sampleRate)
+          if (clip.samples.length > 0) await onClip(clip.samples, clip.sampleRate, segments[nextEmit])
           // Counted done only now, so voicing stays within the lookahead of what was handed over.
           nextEmit++
           if (signal.aborted || settled) return
@@ -450,5 +452,71 @@ export function synthesizeWithLocalModel(
     signal.addEventListener('abort', onAbort)
     sessionStops.add(settle)
     dispatch()
+  })
+}
+
+/** Voices one sentence at a time, starting the next clip while the previous one plays. */
+export async function speakWithLocalStream(
+  modelId: LocalTtsModelId,
+  sentences: AsyncIterable<string>,
+  options: SpeakOptions
+): Promise<void> {
+  const { voice, speed, pause } = options
+  let gap = 0
+  try {
+    await playClipStream(options, async (queueClip, signal) => {
+      for await (const sentence of sentences) {
+        if (signal.aborted) break
+        await synthesizeWithLocalModel(modelId, sentence, {
+          signal,
+          voice,
+          speed: speed(),
+          lookahead: 1,
+          onClip: (samples, sampleRate, cut) => queueClip((output) => {
+            const playing = playLocalClip(samples, sampleRate, gap, output, signal, pause)
+            gap = gapAfter(cut)
+            return playing
+          })
+        })
+      }
+    })
+  } finally {
+    // A voice reply should leave no worker loaded while idle. Keep workers leased by another job.
+    if (activeSessions === 0 && pool?.model.id === modelId) disposeLocalEngine()
+  }
+}
+
+function playLocalClip(
+  samples: Float32Array,
+  sampleRate: number,
+  gap: number,
+  { context, node, onStart }: StreamOutput,
+  signal: AbortSignal,
+  pause: SpeakOptions['pause']
+): Promise<void> {
+  return new Promise((resolve) => {
+    const buffer = context.createBuffer(1, samples.length, sampleRate)
+    buffer.copyToChannel(samples as Float32Array<ArrayBuffer>, 0)
+    const source = context.createBufferSource()
+    source.buffer = buffer
+    source.connect(node)
+    source.start(context.currentTime + gap)
+    const unsubscribe = pause.subscribe((paused) => {
+      void (paused ? context.suspend() : context.resume()).catch(() => undefined)
+    })
+    const finish = (): void => {
+      source.onended = null
+      unsubscribe()
+      signal.removeEventListener('abort', abort)
+      source.disconnect()
+      resolve()
+    }
+    const abort = (): void => {
+      source.stop()
+      finish()
+    }
+    source.onended = finish
+    signal.addEventListener('abort', abort, { once: true })
+    onStart()
   })
 }
