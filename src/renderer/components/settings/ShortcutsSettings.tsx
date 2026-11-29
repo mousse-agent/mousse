@@ -67,7 +67,7 @@ const DESKTOP_WORDS = [
 
 /** Whether the pointer to the desktop shortcuts shows under this filter: always without one. */
 export function showsDesktopPointer(query: string): boolean {
-  return query.toLowerCase().split(/s+/).filter(Boolean).every((word) => DESKTOP_WORDS.includes(word))
+  return query.toLowerCase().split(/\s+/).filter(Boolean).every((word) => DESKTOP_WORDS.includes(word))
 }
 
 /** A row waiting for the user: a refused binding, or one that needs a choice before it is saved. */
