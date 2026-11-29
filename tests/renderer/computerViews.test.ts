@@ -117,31 +117,28 @@ describe('the line above the composer', () => {
 })
 
 describe('what the app panel says for a thread of another computer', () => {
-  it('says where the browser runs, and that a thread without a project has no folder to browse', () => {
-    expect(surfaceNoteFor('browser', { node: 'nod_a' }, 'Studio')).toEqual({
-      title: 'The browser for this thread runs on Studio',
-      detail: "Pages the agent opens appear in Studio's window. Screenshots it takes stay in the transcript."
-    })
+  it('says that a thread without a project has no folder to browse', () => {
     expect(surfaceNoteFor('files', { node: 'nod_a' }, 'Studio')?.title).toBe('This thread has no folder on Studio')
   })
 
-  it('says nothing where the surface works: files of a project, Git, the terminal, and every surface of this computer', () => {
+  it('says nothing where the surface works: files of a project, Git, the terminal, the Browser (this computer’s, for every thread), and every surface of this computer', () => {
     expect(surfaceNoteFor('files', { node: 'nod_a', projectId: 'nod_a:p' }, 'Studio')).toBeUndefined()
     expect(surfaceNoteFor('git', { node: 'nod_a' }, 'Studio')).toBeUndefined()
     expect(surfaceNoteFor('terminal', { node: 'nod_a' }, 'Studio')).toBeUndefined()
-    expect(surfaceNoteFor('browser', {}, 'Studio')).toBeUndefined()
-    expect(surfaceNoteFor('browser', undefined, 'Studio')).toBeUndefined()
+    expect(surfaceNoteFor('browser', { node: 'nod_a' }, 'Studio')).toBeUndefined()
+    expect(surfaceNoteFor('files', {}, 'Studio')).toBeUndefined()
+    expect(surfaceNoteFor('files', undefined, 'Studio')).toBeUndefined()
   })
 
   describe('as mounted', () => {
     const initial = useAppStore.getInitialState()
     const seed = (state: Partial<ReturnType<typeof useAppStore.getState>>) => { useAppStore.setState(state); Object.assign(initial, state) }
-    afterEach(() => seed({ activeThreadId: null, threads: [], mainView: 'browser' }))
+    afterEach(() => seed({ activeThreadId: null, threads: [], mainView: 'files' }))
     const thread = (patch: Partial<Thread>) => ({ id: 't', name: 'T', createdAt: '', updatedAt: '', ...patch }) as Thread
 
-    it('covers the browser for a thread of another computer, and not for a local one', () => {
-      seed({ activeThreadId: 'nod_a:t', mainView: 'browser', threads: [thread({ id: 'nod_a:t', node: 'nod_a' } as Partial<Thread>)] })
-      expect(html(createElement(ComputerSurfaceNote))).toContain('The browser for this thread runs on Another computer')
+    it('covers Files for a thread of another computer with no project, and not for a local one', () => {
+      seed({ activeThreadId: 'nod_a:t', mainView: 'files', threads: [thread({ id: 'nod_a:t', node: 'nod_a' } as Partial<Thread>)] })
+      expect(html(createElement(ComputerSurfaceNote))).toContain('This thread has no folder on Another computer')
       seed({ activeThreadId: 't', threads: [thread({})] })
       expect(html(createElement(ComputerSurfaceNote))).toBe('')
     })
