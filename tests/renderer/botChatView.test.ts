@@ -104,6 +104,23 @@ it('shows a permission switch notice as one quiet line', async () => {
   expect(host.querySelector('[data-message-id="bm_permission_check"] button')).toBeNull()
 })
 
+it('draws the theme’s wallpaper behind the bot’s chat, as a thread’s chat does, and nothing without one', async () => {
+  const { showWallpaperLayerForTests } = await import('../../src/renderer/lib/wallpaper')
+  await open()
+  const chat = host.querySelector('section[data-mousse="chat"]')!
+  expect(chat.querySelector('[data-mousse="wallpaper"]')).toBeNull()
+  try {
+    await act(async () => showWallpaperLayerForTests({ url: 'blob:wall', fit: 'cover', position: 'center', base: 'rgb(0 0 0)', opacity: 1, scrim: 0.76, dim: 0.76, floor: 0.4 }))
+    const layer = chat.querySelector<HTMLElement>(':scope > [data-mousse="wallpaper"]')!
+    expect(layer.style.backgroundImage).toContain('url("blob:wall")')
+    expect(layer.style.backgroundImage).toContain('76%')
+    expect(layer.style.backgroundSize).toBe('auto, cover')
+  } finally {
+    await act(async () => showWallpaperLayerForTests(null))
+  }
+  expect(chat.querySelector('[data-mousse="wallpaper"]')).toBeNull()
+})
+
 beforeEach(() => {
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
