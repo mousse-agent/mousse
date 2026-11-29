@@ -1691,6 +1691,7 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
 
 .threads-sidebar-model-icon {
   display: inline-flex;
+  align-items: center;
   flex-shrink: 0;
   opacity: 0.9;
 }
@@ -1733,6 +1734,7 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
 }
 
 .threads-sidebar-hover-card-item > svg,
+.threads-sidebar-hover-card-item > .provider-icon-badged,
 .threads-sidebar-hover-card-item > [data-mousse='project-icon'] > svg {
   flex-shrink: 0;
   color: var(--text-secondary);
