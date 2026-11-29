@@ -118,6 +118,32 @@ describe('a spoken turn in a thread', () => {
     expect(composer().value).toBe('')
   })
 
+  it('is taken once the thread has it, so words said while its turn runs are queued before voice chat ends', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    // As the service answers: the send that starts a turn answers only when that turn ends, after its prompt is saved;
+    // a send while the turn runs is queued and answers at once.
+    orchestrator.sendToThread = vi.fn(async (_threadId: string, request: { content: string; requestId: string }) => {
+      if (vi.mocked(orchestrator.sendToThread as () => unknown).mock.calls.length === 1) {
+        useAppStore.getState().addMessage({ id: 'saved-1', role: 'user', content: request.content, timestamp: new Date().toISOString() })
+        return new Promise(() => undefined)
+      }
+      return { message: '', actions: [], queued: true }
+    })
+    const target = await startVoiceChat()
+    // Voice chat sends each turn after the previous send is taken.
+    const spoken = (async () => {
+      await target.send('what changed today', { spoken: true })
+      await target.send('and who changed it', { spoken: true })
+    })()
+    let both = false
+    void spoken.then(() => { both = true })
+    await settle(20)
+    expect(both).toBe(true)
+    await act(async () => { button('End voice chat')!.click() })
+    const sent = vi.mocked(orchestrator.sendToThread as (threadId: string, request: { content: string }) => unknown).mock.calls.map(([, request]) => request.content)
+    expect(sent).toEqual(['what changed today', 'and who changed it'])
+  })
+
   it('rejects when the message is refused, and the words do not come back into the composer', async () => {
     orchestrator.sendToThread = vi.fn(async () => { throw new Error('The thread was deleted') })
     const target = await startVoiceChat()
