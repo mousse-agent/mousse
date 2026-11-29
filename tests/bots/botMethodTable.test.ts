@@ -92,11 +92,12 @@ describe('the bot method table', () => {
       'bots.permissions.revoke': 'full',
       'bots.memory.forget': 'full',
       'bots.memory.edit': 'full',
-      // A bot's browser: watched (and its state read) at Use; taken over, used and opened at Full.
+      // A bot's browser: watched (and its state read) at Use; taken over, used, opened and its tabs moved at Full.
       'bots.browser.get': 'use',
       'bots.browser.open': 'full',
       'bots.browser.hold': 'full',
-      'bots.browser.send': 'full'
+      'bots.browser.send': 'full',
+      'bots.browser.tab': 'full'
     })
   })
 

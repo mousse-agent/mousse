@@ -336,14 +336,14 @@ describe('the transcript', () => {
     expect(panel()!.querySelector('.bot-about')).toBeNull()
     expect(useBotsStore.getState().aboutOpen).toBe(false)
     expect(panel()!.textContent).toContain('Inbox helper hasn’t used its browser yet.')
-    // A view already open is brought to the front, not opened twice.
+    // A view already open is brought to the front, not opened twice: the picker gives way to its tab.
     await click(button('New tab', panel()!))
     await click(pick('Files'))
-    expect(tabs()).toEqual(['Files', 'Agent settings', 'Browser', 'New tab'])
+    expect(tabs()).toEqual(['Files', 'Agent settings', 'Browser'])
     expect(panel()!.getAttribute('data-view')).toBe('files')
     await click(tab('Agent settings'))
     await click(button('Close Agent settings', panel()!))
-    expect(tabs()).toEqual(['Files', 'Browser', 'New tab'])
+    expect(tabs()).toEqual(['Files', 'Browser'])
     expect(useBotsStore.getState().aboutOpen).toBe(false)
     await click(button('Close side panel'))
     expect(button('Show side panel')?.getAttribute('aria-expanded')).toBe('false')
