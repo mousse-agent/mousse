@@ -95,6 +95,28 @@ export class MeetingStore {
     return this.save({ ...record, state: 'paused' })
   }
 
+  resume(id: string): MeetingRecord {
+    const record = this.read(id)
+    if (record.state === 'recording') return record
+    if (record.state !== 'paused')
+      throw new DomainRpcError('invalid_state', 'Only a paused meeting can be resumed.')
+    return this.save({ ...record, state: 'recording' })
+  }
+
+  transcribe(id: string): MeetingRecord {
+    const record = this.read(id)
+    if (record.state === 'transcribing') return record
+    if (record.state !== 'recording' && record.state !== 'paused')
+      throw new DomainRpcError('invalid_state', 'Only an active meeting can start draining its audio.')
+    return this.save({ ...record, state: 'transcribing' })
+  }
+
+  interrupt(id: string): MeetingRecord {
+    const record = this.read(id)
+    if (record.state === 'done' || record.state === 'interrupted') return record
+    return this.save({ ...record, state: 'interrupted' })
+  }
+
   /** Seal the transcript. The notes thread can be made from the sealed record and transcript. */
   finish(id: string): MeetingRecord {
     const record = this.read(id)

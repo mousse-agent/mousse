@@ -2439,6 +2439,9 @@ function callMeetings(ctx: HandlerContext, method: string, params: unknown): unk
       meetings.append(id, asMeetingSegment(params.segment))
       return { ok: true }
     case 'meetings.pause': return meetings.pause(id)
+    case 'meetings.resume': return meetings.resume(id)
+    case 'meetings.transcribe': return meetings.transcribe(id)
+    case 'meetings.interrupt': return meetings.interrupt(id)
     case 'meetings.finish': return finishMeeting(ctx, id)
     case 'meetings.get': return meetings.get(id)
     default: throw new DomainRpcError('method_not_found', 'Unknown meeting method.')

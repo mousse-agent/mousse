@@ -60,6 +60,17 @@ describe('the local meeting record', () => {
     expect(readdirSync(join(profileHome, 'meetings')).sort()).toEqual([id + '.json', id + '.jsonl'])
   })
 
+  it('resumes a paused recording and accepts the last transcript segment while stopping', async () => {
+    const { id } = store.start(['microphone'])
+    await call('meetings.pause', { id })
+    await expect(call('meetings.resume', { id })).resolves.toMatchObject({ state: 'recording' })
+    await expect(call('meetings.transcribe', { id })).resolves.toMatchObject({ state: 'transcribing' })
+    await expect(call('meetings.resume', { id })).rejects.toMatchObject({ code: 'invalid_state' })
+    await call('meetings.append', { id, segment: first })
+    await expect(call('meetings.interrupt', { id })).resolves.toMatchObject({ state: 'interrupted' })
+    await expect(call('meetings.get', { id })).resolves.toMatchObject({ segments: [first] })
+  })
+
   it('recovers recording and paused meetings and preserves acknowledged text when the last append was torn', async () => {
     const recording = store.start(['microphone'])
     const paused = store.start(['microphone'])
@@ -128,7 +139,7 @@ describe('the local meeting record', () => {
       { connection: { ...gui, clientType: 'bridge', bridgeCaller: remote } },
       { ...localOwner, connection: { ...gui, bridgeCaller: remote } }
     ] satisfies Pick<HandlerContext, 'connection' | 'ownerToken'>[]
-    expect(methods).toHaveLength(6)
+    expect(methods).toHaveLength(9)
     for (const method of methods) {
       expect(classifyRoutedMethod(method)).toMatchObject({ kind: 'local' })
       for (const name of [method, routedNetMethod(method)]) {
