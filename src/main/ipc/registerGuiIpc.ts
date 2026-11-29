@@ -2653,7 +2653,12 @@ export function registerGuiIpc(
   /** Monotonic generation so rapid switches drop stale snapshot replies. */
   let selectGeneration = 0
 
+  const assertCanSelectThread = (senderId: number | null): void => {
+    if (senderId !== null && isPillSender(senderId)) throw new Error('Open the thread in Mousse to select it.')
+  }
+
   const selectThread = async (threadId: string): Promise<void> => {
+    assertCanSelectThread(guiMms.getCurrentSenderId())
     const gen = ++selectGeneration
     const previous = currentPresentation().getActiveThreadId()
     currentPresentation().setActiveThreadId(threadId)
@@ -2767,7 +2772,7 @@ export function registerGuiIpc(
   registerHandler(
     'threads:createAndSelect',
     async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
-      if (isPillSender(event.sender.id)) throw new Error('Open the thread in Mousse to select it.')
+      assertCanSelectThread(event.sender.id)
       const res = await guiMms.request<{ thread: { id: string }; threads: unknown[] }>(
         'threads.create',
         createParams(name, projectId, opts)
@@ -2779,8 +2784,7 @@ export function registerGuiIpc(
     }
   )
 
-  registerHandler('threads:select', async (event, threadId: string) => {
-    if (isPillSender(event.sender.id)) throw new Error('Open the thread in Mousse to select it.')
+  registerHandler('threads:select', async (_event, threadId: string) => {
     await selectThread(threadId)
   })
 
@@ -2859,7 +2863,8 @@ export function registerGuiIpc(
 
   // `/fork`: the same fork agents make with `thread_fork`, after the thread's latest finished turn. Fork on a turn
   // passes that turn's run: the fork starts after it, from the code it left.
-  registerHandler('threads:fork', async (_e, threadId: string, options?: { atRunId?: string }) => {
+  registerHandler('threads:fork', async (event, threadId: string, options?: { atRunId?: string }) => {
+    assertCanSelectThread(event.sender.id)
     const atRunId = typeof options?.atRunId === 'string' && options.atRunId ? options.atRunId : undefined
     const run = atRunId ? (await guiMms.request<{ run: { ordinal: number; threadId: string } }>('runs.get', { threadId, runId: atRunId })).run : undefined
     // The turn must be this thread's: an ordinal of another thread's run would fork this one at an unrelated turn.
