@@ -1676,8 +1676,12 @@ export function OrchestratorChat() {
     // What was typed while the row's frame was drawn (the composer is not locked yet): kept when the send clears it.
     let typedMeanwhile = ''
     // On a thread already made, what was typed after the click while the send was still being prepared (references,
-    // files, a command, the model it runs on): the clear keeps it as the start of the next message.
-    const typedSince = () => startingBlank ? '' : typedAfterSend(draft, useAppStore.getState().composerDrafts[activeThreadId ?? '__blank__'] ?? '')
+    // files, a command, the model it runs on): the clear keeps it as the start of the next message. Spoken words were
+    // never the draft, so whatever the draft holds (text an applet added during voice chat) stays as it is.
+    const typedSince = () => {
+      const now = useAppStore.getState().composerDrafts[activeThreadId ?? '__blank__'] ?? ''
+      return spokenText !== undefined ? now : startingBlank ? '' : typedAfterSend(draft, now)
+    }
     let keptTyped = ''
     const clearSent = (releaseUrls?: boolean) => {
       keptTyped = typedSince()
