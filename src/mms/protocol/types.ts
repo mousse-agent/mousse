@@ -282,6 +282,7 @@ export type ProtocolEnvelope =
  */
 export const PROTOCOL_METHODS = [
   'applets.get', 'applets.state.get', 'applets.state.save', 'applets.export',
+  'meetings.start', 'meetings.append', 'meetings.pause', 'meetings.finish', 'meetings.get', 'meetings.list',
   'health',
   'capabilities',
   'projects.list',
@@ -474,12 +475,12 @@ export const PROTOCOL_METHODS = [
   'providers.instances.signIn',
   'providers.instances.respondSignIn',
   'providers.instances.signOut',
-  'providers.instances.allowKnownProblem',
   'providers.instances.recheck',
   'providers.instances.vendorSettings',
   'providers.instances.setVendorSetting',
   'providers.instances.modelRoute',
   'providers.instances.setModelRoute',
+  'providers.instances.addPreview',
   'providers.instances.refreshModels',
   'providers.instances.refreshAllModels',
   'providers.instances.setModelPrefs',

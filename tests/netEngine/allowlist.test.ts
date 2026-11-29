@@ -34,6 +34,8 @@ describe('the engine allow-lists', () => {
       routedNetMethod('stream.close'),
       routedNetMethod('page'),
       routedNetMethod('stage'),
+      routedNetMethod('stage.open'),
+      routedNetMethod('stage.part'),
       'bridge.artifacts.open',
       'net.info',
       'bridge.access.mine',

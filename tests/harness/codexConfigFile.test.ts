@@ -56,8 +56,8 @@ function fileWith(text: string): string {
 
 describe("reading Codex's config.toml", () => {
   it('lists the settings present, masks the key, offers the ones missing, and shows the fixed values as choices', () => {
-    const view = readCodexConfigFile(fileWith(ORIGINAL), { shared: true, confirmed: false })
-    expect(view).toMatchObject({ vendor: 'Codex', shared: true, confirmed: false, exists: true })
+    const view = readCodexConfigFile(fileWith(ORIGINAL), { shared: true })
+    expect(view).toMatchObject({ vendor: 'Codex', shared: true, exists: true })
     expect(view.entries).toEqual([
       { key: 'model', label: 'Default model', secret: false, value: 'gpt-5.5' },
       { key: 'provider.base_url', label: 'Model provider base URL', secret: false, url: true, value: 'https://llm.example.com/v1' },
@@ -239,7 +239,7 @@ describe('the gateway on a Codex home shared with the terminal', () => {
     expect(harness.instances.modelRoute('codex')).toMatchObject({ kind: 'custom', table: 'mine' })
     const view = harness.instances.vendorSettings('codex')!
     // Another setting leaves the agreement alone.
-    await harness.instances.setVendorSetting({ instanceId: 'codex', key: 'model', value: 'gpt-6', expectedRevision: view.revision!, confirmShared: true })
+    await harness.instances.setVendorSetting({ instanceId: 'codex', key: 'model', value: 'gpt-6', expectedRevision: view.revision! })
     expect(stored().modelRoute).toEqual(route)
     expect(changed).not.toHaveBeenCalled()
     await harness.instances.setVendorSetting({ instanceId: 'codex', key, value: null, expectedRevision: harness.instances.vendorSettings('codex')!.revision! })
@@ -248,7 +248,50 @@ describe('the gateway on a Codex home shared with the terminal', () => {
     expect(harness.instances.modelRoute('codex')).toMatchObject({ kind: 'chatgpt' })
   })
 
-  it("names Codex, writes only with the say-so, and answers with the key masked", async () => {
+  it('names, before Add, the config.toml each Codex setup will read, and adds nothing to name it', async () => {
+    const codexHome = tempDir()
+    const profileHome = tempDir()
+    let value: unknown
+    let seedVersion: number | undefined
+    const instances = new ProviderInstanceService({
+      store: { read: () => ({ instances: value, seedVersion }), write: (next) => { value = next.instances; seedVersion = next.seedVersion } },
+      providerAuth: { credentials: { listProviderIds: () => [] } }
+    })
+    const base = adapterDriver(codexAdapter())
+    // Codex's own rules for homes: a separate (managed) entry always has one of its own.
+    const driver = { ...base, multiInstance: true, privateHome: true, privateHomeFor: (config: { setup?: string }) => (config.setup === 'managed' ? 'required' as const : 'allowed' as const), decodeConfig: decodeCodexConfig }
+    const previous = process.env.CODEX_HOME
+    process.env.CODEX_HOME = codexHome
+    const harness = testHarness({ drivers: [adapterDriver(new PiStubAdapter()), driver], instances, profileHome })
+    onTestFinished(() => {
+      harness.stop()
+      if (previous === undefined) delete process.env.CODEX_HOME
+      else process.env.CODEX_HOME = previous
+    })
+    const entries = () => Object.keys(instances.list()).sort()
+    const before = entries()
+
+    // The user's own Codex is already added: "Use my existing Codex setup" names their config.toml and that entry.
+    expect(harness.instances.vendorSettings('codex')).toMatchObject({ path: join(codexHome, 'config.toml'), shared: true })
+    const separate = harness.instances.addPreview({ driver: 'codex', config: { displayName: 'Codex', setup: 'managed' } })
+    const existing = harness.instances.addPreview({ driver: 'codex', config: { displayName: 'Codex 2', setup: 'existing', home: 'default' } })
+    expect(existing).toEqual({ settingsFile: { path: join(codexHome, 'config.toml'), shared: true }, addedAs: { instanceId: 'codex', displayName: 'Test codex' } })
+    // A separate Codex reads its own file, in a folder of its own, which no entry reads yet.
+    expect(separate.settingsFile).toMatchObject({ shared: false })
+    expect(separate.settingsFile!.path.startsWith(profileHome)).toBe(true)
+    expect(separate).not.toHaveProperty('addedAs')
+    // Naming them added nothing and made no folder.
+    expect(entries()).toEqual(before)
+    expect(existsSync(join(separate.settingsFile!.path, '..'))).toBe(false)
+
+    // Added, each reads the file it was named with.
+    const added = await harness.instances.add({ driver: 'codex', config: { displayName: 'Codex', setup: 'managed' } })
+    expect(harness.instances.vendorSettings(added.instanceId)?.path).toBe(separate.settingsFile!.path)
+    // Another separate Codex gets a folder of its own again.
+    expect(harness.instances.addPreview({ driver: 'codex', config: { displayName: 'Codex', setup: 'managed' } }).settingsFile!.path).not.toBe(separate.settingsFile!.path)
+  })
+
+  it("names Codex, writes at once, and answers with the key masked", async () => {
     const codexHome = tempDir()
     const path = join(codexHome, 'config.toml')
     writeFileSync(path, ORIGINAL)
@@ -268,11 +311,8 @@ describe('the gateway on a Codex home shared with the terminal', () => {
       else process.env.CODEX_HOME = previous
     })
     const view = harness.instances.vendorSettings('codex')
-    expect(view).toMatchObject({ vendor: 'Codex', path, shared: true, confirmed: false })
-    await expect(harness.instances.setVendorSetting({ instanceId: 'codex', key: 'model', value: 'gpt-6', expectedRevision: view!.revision! }))
-      .rejects.toThrow('This also changes Codex in your terminal. Confirm the change first.')
-    expect(readFileSync(path, 'utf8')).toBe(ORIGINAL)
-    const next = await harness.instances.setVendorSetting({ instanceId: 'codex', key: 'provider.api_key', value: 'sk-codex-new-key-1234', expectedRevision: view!.revision!, confirmShared: true })
+    expect(view).toMatchObject({ vendor: 'Codex', path, shared: true })
+    const next = await harness.instances.setVendorSetting({ instanceId: 'codex', key: 'provider.api_key', value: 'sk-codex-new-key-1234', expectedRevision: view!.revision! })
     expect(readFileSync(path, 'utf8')).toContain('experimental_bearer_token = "sk-codex-new-key-1234"')
     expect(JSON.stringify(next)).not.toContain('new-key')
     expect(next.entries).toContainEqual({ key: 'provider.api_key', label: 'API key', secret: true, masked: '•••• 1234' })

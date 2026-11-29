@@ -793,3 +793,69 @@ describe('a reply that is lost', () => {
   }, 120_000)
 })
 
+describe('a large image sent with a message', () => {
+  const image = { name: 'shot.png', mimeType: 'image/png', data: Buffer.alloc(150 * 1024, 9).toString('base64') }
+
+  it('goes up a part at a time; a part refused on the way or whose reply is lost is sent again, and the message goes through', async () => {
+    const thread = t.thread()
+    const send = vi.spyOn(t.owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
+    const methods: string[] = []
+    let refused = false
+    let dropped = false
+    const lossy = clientWith((real) => ({
+      rpc: async (method: string, params: unknown, options: unknown) => {
+        methods.push(method)
+        const offset = (params as { offset?: number }).offset ?? 0
+        if (method === 'routed.stage.part' && offset === 0 && !refused) {
+          // Refused before it reached the owner; the link stays up.
+          refused = true
+          throw new NetError('peer_offline')
+        }
+        const answer = await real.rpc(method, params, options)
+        if (method === 'routed.stage.part' && offset > 0 && !dropped) {
+          // The owner took the part; the link goes before its reply is read.
+          dropped = true
+          ;(real as unknown as { close(code: string): void }).close('peer_offline')
+          throw new NetError('peer_offline')
+        }
+        return answer
+      }
+    }))
+    await withClient(lossy, () =>
+      t.dispatch('orchestrator.send', { threadId: t.qualified(thread.id), content: 'look', images: [image], requestId: 'img-parts' })
+    )
+    expect(refused && dropped).toBe(true)
+    expect(methods).not.toContain('bridge.artifacts.open')
+    expect(send).toHaveBeenCalledTimes(1)
+    expect((send.mock.calls[0][0] as { images: unknown[] }).images).toEqual([image])
+    send.mockRestore()
+  }, 120_000)
+
+  it('goes up whole to a computer from before parts, and once more when the link drops on the way', async () => {
+    const thread = t.thread()
+    const send = vi.spyOn(t.owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
+    let opened = 0
+    const older = clientWith((real) => ({
+      rpc: async (method: string, params: unknown, options: unknown) => {
+        const answer = await real.rpc(method, params, options)
+        if (method === 'net.info') {
+          const info = answer as { routed: Record<string, number> }
+          const { 'stage.open': _open, 'stage.part': _parts, ...routed } = info.routed
+          return { ...info, routed }
+        }
+        if (method === 'bridge.artifacts.open' && ++opened === 1) {
+          ;(real as unknown as { close(code: string): void }).close('peer_offline')
+          throw new NetError('peer_offline')
+        }
+        return answer
+      }
+    }))
+    await withClient(older, () =>
+      t.dispatch('orchestrator.send', { threadId: t.qualified(thread.id), content: 'look', images: [image], requestId: 'img-whole' })
+    )
+    expect(opened).toBe(2)
+    expect((send.mock.calls[0][0] as { images: unknown[] }).images).toEqual([image])
+    send.mockRestore()
+  }, 120_000)
+})
+

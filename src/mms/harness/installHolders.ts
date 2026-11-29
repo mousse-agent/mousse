@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { basename } from 'node:path'
+import { win32 } from 'node:path'
 import type { InstallOwner } from '../../shared/harness/status'
 import { windowsTreeKillCommand } from './stopProcesses'
 
@@ -98,7 +98,8 @@ export function sortHolders(listed: readonly RunningProcess[], folder: string, c
   const sorted: SortedHolders = { closable: [], outside: [] }
   for (const entry of listed) {
     if (!entry.path || entry.pid === self || !inside(entry.path, folder)) continue
-    const holder = { pid: entry.pid, ppid: entry.ppid, name: basename(entry.path) }
+    // Windows paths (`Win32_Process`), read the same on every platform the tests run on.
+    const holder = { pid: entry.pid, ppid: entry.ppid, name: win32.basename(entry.path) }
     const orphan = !running.has(entry.ppid) && holder.name.toLowerCase() !== cli.toLowerCase()
     if (orphan) sorted.closable.push(holder)
     else sorted.outside.push(holder)

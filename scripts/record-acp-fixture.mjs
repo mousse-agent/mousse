@@ -6,7 +6,7 @@
  *   node scripts/record-acp-fixture.mjs --scenario plain-turn --adapter acp --prompt "Say hello" [--agent-version 1.0.70] -- grok agent --no-leader stdio
  *
  * The header records the agent's version (`agentVersion`), from its `initialize` answer or
- * `--agent-version`: the compatibility table (`src/mms/harness/compatibility.ts`) cites it.
+ * `--agent-version`, so the fixture says which real agent it shows.
  * Use only an agent that is already signed in: this script never signs in, and it stops if the
  * agent asks for authentication. It opens one session in a temporary folder (deleted afterwards),
  * sends one prompt, and writes what crossed the connection with tokens, home paths and the temporary
@@ -69,7 +69,7 @@ async function main() {
   }
   try {
     const initialized = await call(methods.agent.initialize, { protocolVersion: PROTOCOL_VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: 'Mousse', version: '0.0.0' } })
-    // The version the recording is evidence for (`COMPATIBILITY`): announced by the agent, or given with --agent-version.
+    // The version the recording shows: announced by the agent, or given with --agent-version.
     const agentVersion = initialized?.agentInfo?.version ?? options['agent-version']
     if (!agentVersion) throw new Error('The agent did not announce its version; pass --agent-version. Nothing was written.')
     lines[0] = { ...lines[0], agentVersion }

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { isLocalOnlyThread } from '../../../shared/threadLineage'
 import { threadFolderIsLocalOnly } from '../../data/localOnlyThreads'
 import { isAbsolute, win32 } from 'node:path'
-import { NetError, isBlobId, isId, type NodeId, type RpcArtifactRef } from '../../../shared/net'
+import { NetError, isBlobId, isId, type BlobId, type NodeId, type RpcArtifactRef } from '../../../shared/net'
 import type { NodeCapability } from '../../../shared/net'
 import {
   ROUTED_AGENT_BOT_KEY,
@@ -23,6 +23,8 @@ import {
   ROUTED_SNAPSHOT_MESSAGE_BYTES,
   ROUTED_STAGED_KEY,
   ROUTED_STAGED_MAX_PER_CALL,
+  ROUTED_STAGE_ITEM_BYTES,
+  ROUTED_STAGE_PART_BYTES,
   ROUTED_STREAM_KINDS,
   ROUTED_TRANSPORT_METHODS,
   isStageId,
@@ -173,6 +175,39 @@ function exactKeys(
     if (value[key] === undefined)
       throw new NetError('bad_request', `routed.${method} needs ${key}.`)
   return value
+}
+
+/** A part as base64: `ROUTED_STAGE_PART_BYTES` of bytes, rounded up to whole groups of four. */
+const STAGE_PART_B64 = Math.ceil(ROUTED_STAGE_PART_BYTES / 3) * 4
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
+
+/**
+ * One part of `routed.stage.part`: an offset and bytes, never more than one part's worth. The first part names the
+ * value's size and digest and no id; each later one names the id the first was given, and no size or digest.
+ */
+function validateStagePart(params: unknown): { offset: number; dataB64: string; size?: number; blob?: BlobId; stage?: string } {
+  const value = exactKeys('stage.part', ROUTED_TRANSPORT_METHODS['stage.part'].keys, params)
+  const { offset, dataB64, size, blob, stage } = value
+  const whole = (n: unknown, min: number, max: number): n is number => Number.isSafeInteger(n) && (n as number) >= min && (n as number) <= max
+  const ok = (test: boolean): void => {
+    if (!test) throw new NetError('bad_request')
+  }
+  ok(whole(offset, 0, ROUTED_STAGE_ITEM_BYTES))
+  ok(typeof dataB64 === 'string' && dataB64.length > 0 && dataB64.length <= STAGE_PART_B64 && dataB64.length % 4 === 0 && BASE64.test(dataB64))
+  if (stage === undefined) {
+    ok(offset === 0 && whole(size, 1, ROUTED_STAGE_ITEM_BYTES) && isBlobId(blob))
+    return { offset: offset as number, dataB64: dataB64 as string, size: size as number, blob: blob as BlobId }
+  }
+  ok(isStageId(stage) && size === undefined && blob === undefined)
+  return { offset: offset as number, dataB64: dataB64 as string, stage: stage as string }
+}
+
+/** `routed.stage.open`: the size and digest of a value about to be sent a part at a time. */
+function validateStageOpen(params: unknown): { size: number; blob: BlobId } {
+  const { size, blob } = exactKeys('stage.open', ROUTED_TRANSPORT_METHODS['stage.open'].keys, params)
+  if (!Number.isSafeInteger(size) || (size as number) < 1 || (size as number) > ROUTED_STAGE_ITEM_BYTES || !isBlobId(blob))
+    throw new NetError('bad_request')
+  return { size: size as number, blob }
 }
 
 /** A path given as a path of the caller's own disk, which a routed call never takes (only `projects.open` names one). */
@@ -491,6 +526,36 @@ export class OwnerRoutes {
             )
           )
       })
+    if (this.options.staging)
+      rpc.register({
+        ...common,
+        method: routedNetMethod('stage.open'),
+        capability: ROUTED_TRANSPORT_METHODS['stage.open'].capability,
+        mutating: true,
+        validate: validateStageOpen,
+        handle: (params, context) =>
+          track(
+            Promise.resolve().then(() =>
+              this.options.staging!.openParts(params as ReturnType<typeof validateStageOpen>, context.caller.node)
+            )
+          )
+      })
+    if (this.options.staging)
+      rpc.register({
+        ...common,
+        method: routedNetMethod('stage.part'),
+        capability: ROUTED_TRANSPORT_METHODS['stage.part'].capability,
+        mutating: true,
+        validate: validateStagePart,
+        handle: (params, context) => {
+          const part = params as ReturnType<typeof validateStagePart>
+          return track(
+            Promise.resolve().then(() =>
+              this.options.staging!.stagePart({ ...part, data: Buffer.from(part.dataB64, 'base64') }, context.caller.node)
+            )
+          )
+        }
+      })
   }
 
   private async openStream(
@@ -694,7 +759,9 @@ export class OwnerRoutes {
         if (row.durable || !this.options.policy.get(node).terminal) result = withHiddenLaunchSettings(result)
       }
       // A thread a bot started names that bot only to a computer that reaches it ("Started by a bot" otherwise).
-      if (!row.sequenced) result = withHiddenBots(result, this.options.services.botReach?.hiddenFor(node))
+      // A durable reply can be replayed from the ledger after a bot's Reach changes.
+      const reach = this.options.services.botReach
+      if (!row.sequenced) result = withHiddenBots(result, reach?.hiddenFor(node), !reach || row.durable)
       // A caller that runs an older Mousse reads a thread's archive time only as `settledAt`.
       if (!row.sequenced) result = withLegacySettledAtIn(result)
       if (method === 'projects.open')

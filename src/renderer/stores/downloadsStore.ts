@@ -80,8 +80,6 @@ export interface ProviderUpdateOffer {
   label: string
   fromVersion?: string
   toVersion?: string
-  /** Newer than the versions Mousse was tested with; still offered. */
-  untested: boolean
   /** Mousse cannot run the update: needs administrator rights, or the install method is unknown. */
   manual: boolean
   /** The command to copy for a manual update, when there is one. */
@@ -144,9 +142,12 @@ export function applyLocalModelStatus(
   }
 }
 
-/** Folds one agent install or update into the list; sign-ins are not downloads. */
+/**
+ * Folds one agent install or update into the list; sign-ins are not downloads, and neither is going back to an
+ * earlier version (its button follows it, and Retry here would install or update instead).
+ */
 export function applyProviderOperation(entries: readonly DownloadEntry[], event: ProviderOperationEvent, label: string, now: number): DownloadEntry[] {
-  if (event.kind === 'sign_in' || event.phase === 'prompt') return entries.slice()
+  if (event.kind === 'sign_in' || event.kind === 'rollback' || event.phase === 'prompt') return entries.slice()
   const id = `agent:${event.instanceId}`
   const current = entries.find((entry) => entry.id === id)
   const kept = current?.offer ? { offer: current.offer, fromVersion: current.fromVersion, toVersion: current.toVersion } : {}
@@ -191,7 +192,6 @@ export function providerUpdateOffers(snapshots: readonly InstanceSnapshot[] | un
       label: snapshot.displayName,
       ...(snapshot.binary?.version ? { fromVersion: snapshot.binary.version } : {}),
       ...(update.latestVersion ? { toVersion: update.latestVersion } : {}),
-      untested: Boolean(update.untested),
       manual,
       ...(manual && update.kind === 'advisory' ? { command: update.command } : {})
     })

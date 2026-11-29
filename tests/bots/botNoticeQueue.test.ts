@@ -39,7 +39,7 @@ const queued = () => f.store.laneActivations(botId, 'chat', ['queued'])
 /** A notice queued as its delivery queues it (`queueChatInTx`), then the lane looks. */
 async function queueNotice(key: string, input: string, fromBot?: { botId: string; name: string; chain: number }): Promise<string> {
   const id = `act_${key.replace(/\W/g, '_')}`
-  f.store.db.transaction(() => f.bots.queueChatInTx(botId, key, input, id, undefined, fromBot))
+  f.store.db.transaction(() => f.bots.queueChatInTx(botId, key, input, id, undefined, { fromBot }))
   await f.bots.startQueuedChat(botId, id)
   return id
 }

@@ -1,0 +1,242 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { EventEmitter } from 'node:events'
+import type { BrowserWindow } from 'electron'
+import { beforeEach, expect, it, vi } from 'vitest'
+import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { PresentationState } from '../src/main/mms/PresentationState'
+import { WindowRoles } from '../src/main/windows/windowRoles'
+import type { ProtocolEvent } from '../src/mms/protocol/types'
+
+type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>
+const electron = vi.hoisted(() => ({
+  handlers: new Map<string, Handler>(),
+  windows: [] as BrowserWindow[],
+  showOpenDialog: vi.fn(async () => ({ canceled: false, filePaths: ['/worktrees'] })),
+  banners: [] as Array<() => void>
+}))
+
+vi.mock('electron', () => ({
+  ipcMain: { handle: (channel: string, handler: Handler) => electron.handlers.set(channel, handler), removeHandler() {}, on() {} },
+  BrowserWindow: { getAllWindows: () => electron.windows },
+  Notification: class {
+    static isSupported() { return true }
+    private click = () => undefined
+    on(_event: string, click: () => undefined) { this.click = click }
+    show() { electron.banners.push(this.click) }
+  },
+  app: { getPath: () => '', getVersion: () => 'test', on() {} },
+  dialog: { showOpenDialog: electron.showOpenDialog },
+  shell: {},
+  clipboard: {},
+  nativeTheme: { on() {} },
+  screen: { on() {}, getAllDisplays: () => [] },
+  session: {},
+  webContents: {}
+}))
+
+function testWindow(id: number) {
+  return {
+    destroyed: false,
+    isDestroyed() { return this.destroyed },
+    isFocused: () => false,
+    isMinimized: () => true,
+    restore: vi.fn(),
+    show: vi.fn(),
+    focus: vi.fn(),
+    minimize: vi.fn(),
+    webContents: Object.assign(new EventEmitter(), { id, send: vi.fn(), isDestroyed: () => false })
+  }
+}
+
+const observe = vi.fn()
+const bus = new EventEmitter()
+const senderContext = new AsyncLocalStorage<number>()
+const oldThreads = [{ id: 't1', name: 'First thread' }]
+const request = vi.fn(async (method: string, _params: unknown) => {
+  if (method === 'threads.list') return { threads: oldThreads }
+  return { connection: senderContext.getStore() }
+})
+let main: ReturnType<typeof testWindow>
+let pill: ReturnType<typeof testWindow>
+let sequence: number
+const openMousse = vi.fn(async (): Promise<BrowserWindow> => main as unknown as BrowserWindow)
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  bus.removeAllListeners()
+  electron.banners.length = 0
+  sequence = 0
+  main = testWindow(1)
+  pill = testWindow(2)
+  const mainWindow = main as unknown as BrowserWindow
+  const pillWindow = pill as unknown as BrowserWindow
+  electron.windows.splice(0, electron.windows.length, mainWindow, pillWindow)
+  const roles = new WindowRoles(mainWindow)
+  roles.register(pillWindow, 'pill')
+  registerGuiIpc({
+    guiMms: {
+      on: bus.on.bind(bus),
+      request,
+      activityForSender: async () => ({ activity: { t1: 'completed' }, revision: sequence + 1 }),
+      runWithSender: (sender: { id: number }, run: () => unknown) => senderContext.run(sender.id, run),
+      getCurrentSenderId: () => senderContext.getStore() ?? null,
+      getWindowBindingForSender: () => ({ profileId: 'profile' })
+    },
+    settings: { get: () => ({ notifications: { events: { completed: { system: true, toast: true, sound: false } } } }) },
+    presentation: new PresentationState(),
+    browserView: { init() {} },
+    warmStart: { observe },
+    pill: { getWindow: () => ({ window: pillWindow }), openMousse },
+    repoRoot: ''
+  } as unknown as GuiIpcServices, roles)
+})
+
+const invoke = (channel: string, window: ReturnType<typeof testWindow>, ...args: unknown[]) =>
+  electron.handlers.get(channel)!({ sender: window.webContents }, ...args)
+
+it('refuses another microphone use, ignores foreign or stale releases, and frees a closed window’s claim', async () => {
+  const claim = 'speech:claimMicrophone'
+  const release = 'speech:releaseMicrophone'
+  const { token } = await invoke(claim, main, 'voice chat') as { token: number }
+  expect(token).toBeGreaterThan(0)
+  await invoke(release, pill, token)
+  await expect(invoke(claim, pill, 'meeting')).resolves.toEqual({ holder: 'voice chat' })
+  await expect(invoke(claim, main, 'dictation')).resolves.toEqual({ holder: 'voice chat' })
+
+  await invoke(release, main, token)
+  await expect(invoke(claim, main, 'dictation')).resolves.toHaveProperty('token')
+  await invoke(release, main, token)
+  await expect(invoke(claim, pill, 'meeting')).resolves.toEqual({ holder: 'dictation' })
+  main.webContents.emit('destroyed')
+  await expect(invoke(claim, pill, 'meeting')).resolves.toHaveProperty('token')
+})
+
+it.each([
+  ['main', 'render-process-gone'],
+  ['main', 'did-navigate'],
+  ['pill', 'destroyed'],
+  ['pill', 'render-process-gone'],
+  ['pill', 'did-navigate']
+])('frees a %s window’s microphone claim after %s', async (role, event) => {
+  const claim = 'speech:claimMicrophone'
+  const [owner, other] = role === 'pill' ? [pill, main] : [main, pill]
+  await expect(invoke(claim, owner, 'voice chat')).resolves.toHaveProperty('token')
+  owner.webContents.emit('did-navigate-in-page')
+  owner.webContents.emit('did-frame-navigate')
+  other.webContents.emit(event)
+  await expect(invoke(claim, other, 'meeting')).resolves.toEqual({ holder: 'voice chat' })
+  owner.webContents.emit(event)
+  await expect(invoke(claim, other, 'meeting')).resolves.toHaveProperty('token')
+})
+
+const deliver = (recipients: Array<ReturnType<typeof testWindow>>, type: ProtocolEvent['type'], data: unknown, threadId = 't1'): void => {
+  const event = { type, profileId: 'profile', threadId, sequence: ++sequence, data }
+  for (const win of recipients) bus.emit('window-event', { senderId: win.webContents.id, event })
+}
+
+it('uses the calling window for the dialog and the daemon request', async () => {
+  await expect(invoke('storage:chooseWorktreeFolder', pill)).resolves.toEqual({ ok: true, value: { connection: 2 } })
+  expect(electron.showOpenDialog).toHaveBeenCalledWith(pill, expect.any(Object))
+  expect(request).toHaveBeenCalledWith('storage.setWorktreeFolder', { folder: '/worktrees' })
+})
+
+it('uses the main window for caption controls, even when called from the pill', async () => {
+  await invoke('window:minimize', pill)
+  expect(main.minimize).toHaveBeenCalledOnce()
+  expect(pill.minimize).not.toHaveBeenCalled()
+})
+
+it.each(['pill first', 'main first'])('only the main window announces a completion and receives focus (%s)', (order) => {
+  const recipients = order === 'pill first' ? [pill, main] : [main, pill]
+
+  deliver(recipients, 'activity', { state: 'processing' })
+  deliver(recipients, 'activity', { state: 'completed' })
+  expect(electron.banners).toHaveLength(1)
+  expect(main.webContents.send.mock.calls.filter(([channel]) => channel === 'notifications:threadToast'))
+    .toEqual([['notifications:threadToast', expect.objectContaining({ threadId: 't1', kind: 'completed' })]])
+  expect(pill.webContents.send).not.toHaveBeenCalledWith('notifications:threadToast', expect.anything())
+  expect(pill.webContents.send).not.toHaveBeenCalledWith('threads:activity', expect.anything())
+
+  deliver(recipients, 'ui.focus-intent', {})
+  expect(main.focus).toHaveBeenCalledOnce()
+  expect(pill.focus).not.toHaveBeenCalled()
+
+  electron.banners[0]()
+  expect(main.webContents.send).toHaveBeenCalledWith('app:openThread', 't1')
+  expect(pill.webContents.send).not.toHaveBeenCalledWith('app:openThread', 't1')
+})
+
+it('announces the completion in main after the pill catches up with the finished turn', async () => {
+  deliver([main, pill], 'activity', { state: 'processing' })
+  bus.emit('window-session-reopened', { senderId: pill.webContents.id })
+  await vi.waitFor(() => expect(pill.webContents.send).toHaveBeenCalledWith('bots:changed', {}))
+
+  deliver([main], 'activity', { state: 'completed' })
+  expect(electron.banners).toHaveLength(1)
+  expect(main.webContents.send).toHaveBeenCalledWith('notifications:threadToast', expect.objectContaining({ threadId: 't1' }))
+})
+
+it('keeps the main window’s newer thread list in the warm-start cache when the pill reconnects', async () => {
+  const newThreads = [...oldThreads, { id: 't2', name: 'New thread' }]
+  deliver([main], 'threads.updated', { threads: newThreads })
+  deliver([pill], 'threads.updated', { threads: oldThreads })
+  pill.webContents.send.mockClear()
+  bus.emit('window-session-reopened', { senderId: pill.webContents.id })
+  await vi.waitFor(() => expect(pill.webContents.send).toHaveBeenCalledWith('bots:changed', {}))
+  expect(pill.webContents.send).not.toHaveBeenCalledWith('threads:updated', expect.anything())
+
+  expect(observe.mock.calls.filter(([, channel]) => channel === 'threads:updated'))
+    .toEqual([['profile', 'threads:updated', newThreads]])
+})
+
+it('forwards settings and bots, plus messages, turns and requests of the pill’s current thread', async () => {
+  const settings = { pill: { enabled: true } }
+  deliver([pill], 'settings.changed', { settings })
+  deliver([pill], 'bots.changed', { id: 'bot1' })
+  deliver([pill], 'bots.activity', { id: 'bot1', state: 'working' })
+  deliver([pill], 'thread.message', { message: { id: 'before-current' } })
+  await invoke('pill:setCurrentThread', pill, 't1')
+  deliver([pill], 'thread.message', { message: { id: 'message' } })
+  deliver([pill], 'thread.message-updated', { message: { id: 'other' } }, 't2')
+  const turn = { threadId: 't1', turnId: 'run1', phase: 'thinking' }
+  deliver([pill], 'turn.state', { state: turn, snapshot: { t1: turn, t2: { ...turn, threadId: 't2' } } })
+  deliver([pill], 'questions.pending', { requestId: 'q1', questions: [], approval: { kind: 'tool' } })
+  deliver([pill], 'questions.pending', { requestId: 'q2', questions: [] }, 't2')
+  deliver([pill], 'questions.cleared', { requestId: 'q1' })
+  deliver([pill], 'projects.updated', { projects: [] })
+  await invoke('pill:setCurrentThread', pill, null)
+  deliver([pill], 'thread.message', { message: { id: 'after-current' } })
+
+  expect(pill.webContents.send.mock.calls).toEqual([
+    ['settings:changed', settings],
+    ['bots:changed', { id: 'bot1' }],
+    ['bots:activity', { id: 'bot1', state: 'working' }],
+    ['orchestrator:thread-message', { threadId: 't1', message: { id: 'message' } }],
+    ['orchestrator:turn-state', turn],
+    ['orchestrator:questionsPending', { threadId: 't1', requestId: 'q1', questions: [], approval: { kind: 'tool' } }],
+    ['orchestrator:questionsCleared', { threadId: 't1', requestId: 'q1' }]
+  ])
+})
+
+it('sends the pill’s thread to the main window returned by Open Mousse', async () => {
+  main.destroyed = true
+  electron.windows.splice(0, electron.windows.length, pill as unknown as BrowserWindow)
+  const reopened = testWindow(3)
+  openMousse.mockResolvedValueOnce(reopened as unknown as BrowserWindow)
+
+  await invoke('pill:openThread', pill, 't1')
+  expect(openMousse).toHaveBeenCalledOnce()
+  expect(reopened.webContents.send).toHaveBeenCalledWith('app:openThread', 't1')
+  expect(pill.webContents.send).not.toHaveBeenCalled()
+  expect(request.mock.calls.some(([method]) => method.startsWith('thread'))).toBe(false)
+})
+
+it('refuses pill calls from main and refuses selection calls from the pill', async () => {
+  await expect(invoke('pill:openThread', main, 't1')).rejects.toThrow('only available in the pill')
+  await expect(invoke('threads:select', pill, 't1')).rejects.toThrow('Open the thread in Mousse')
+  await expect(invoke('threads:createAndSelect', pill)).rejects.toThrow('Open the thread in Mousse')
+  await expect(invoke('threads:fork', pill, 't1')).rejects.toThrow('Open the thread in Mousse')
+  expect(openMousse).not.toHaveBeenCalled()
+  expect(request.mock.calls.some(([method]) => method.startsWith('thread'))).toBe(false)
+  expect(main.webContents.send).not.toHaveBeenCalledWith('thread:selected', expect.anything())
+})

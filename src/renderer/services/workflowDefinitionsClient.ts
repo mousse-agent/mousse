@@ -19,6 +19,7 @@ export function createWorkflowDefinitionsClient(transport: WorkflowPlatformReque
     saveDraft: (query: Identity & { expectedDraftSemanticHash: string | null; expectedHeadRevisionId?: string | null; bundle: WorkflowBundle; visualOnly?: boolean }) => document('workflows.saveDraft', { ...query, bundle: encodeWorkflowBundle(query.bundle) }),
     publish: (query: Identity & { expectedDraftSemanticHash: string; expectedHeadRevisionId?: string | null }) => document('workflows.publish', query),
     archive: async (query: Identity): Promise<void> => { await transport.request('workflows.archive', query) },
+    unarchive: async (query: Identity): Promise<void> => { await transport.request('workflows.unarchive', query) },
     duplicate: (query: Identity) => document('workflows.duplicate', query),
     importBundle: (query: Profile & { bundle: WorkflowBundle; conflict?: 'fail' | 'rename' }) => document('workflows.importBundle', { ...query, bundle: encodeWorkflowBundle(query.bundle) }),
     exportBundle: async (query: Identity & { revision?: string }): Promise<WorkflowBundle> => decodeWorkflowBundle(await transport.request<WorkflowWireBundle>('workflows.exportBundle', query)),

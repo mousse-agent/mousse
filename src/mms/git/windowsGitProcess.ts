@@ -3,8 +3,9 @@ import type { ChildProcess } from 'node:child_process'
 /**
  * Shared by the daemon and its plain Node Git helpers. Keep all runtime dependencies inside this function so
  * the helper can use the same adapter. Node's Windows spawn job allows descendants to break away silently.
+ * `shareConsole` is for the helper alone: Git started there runs on the helper's console (see `consoleShared`).
  */
-export function windowsGitRuntime(load: NodeJS.Require, koffiPath: string) {
+export function windowsGitRuntime(load: NodeJS.Require, koffiPath: string, shareConsole = false) {
   const ffi = load(koffiPath) as typeof import('koffi')
   const { ChildProcess } = load('node:child_process') as typeof import('node:child_process')
   const { Socket } = load('node:net') as typeof import('node:net')
@@ -40,6 +41,12 @@ export function windowsGitRuntime(load: NodeJS.Require, koffiPath: string) {
   const close = kernel.func('int32_t __stdcall CloseHandle(void *)')
   const searchWorkingDirectory = kernel.func('int32_t __stdcall NeedCurrentDirectoryForExePathW(str16)')
   const setHandle = kernel.func('int32_t __stdcall SetHandleInformation(void *, uint32_t, uint32_t)')
+  const consoleProcesses = kernel.func('uint32_t __stdcall GetConsoleProcessList(_Out_ uint32_t *, uint32_t)')
+  const consoleWindow = kernel.func('void * __stdcall GetConsoleWindow()')
+  // Shared only by the helper (`gitSpawn.ts`), which Node starts with a console of its own and no window. Git started on
+  // it, and what Git starts, run on that console: Windows then starts no console process for each command, which was
+  // a third of a short Git command. Anywhere else, or should that console have a window, each Git gets its own.
+  const consoleShared = shareConsole && consoleProcesses([0], 1) > 0 && !consoleWindow()
   const module = kernel.func('void * __stdcall GetModuleHandleW(str16)')(null)
   const address = kernel.func('void * __stdcall GetProcAddress(void *, str)')
   // Use the host's libuv so descriptors belong to the same Windows CRT as Node's streams.
@@ -182,10 +189,11 @@ export function windowsGitRuntime(load: NodeJS.Require, koffiPath: string) {
           !updateAttribute(attributes, 0, 0x2000d, jobs, jobs.length, null, null)) throw failure('UpdateProcThreadAttribute')
       // EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED, plus CREATE_NEW_PROCESS_GROUP when
       // detached. Hidden unless `windowsHide: false` asks otherwise: CREATE_NO_WINDOW gives Git a console without a
-      // window, which hooks and filters it starts share. Never DETACHED_PROCESS: without a console of its own, each
-      // console program Git starts would open a new, visible one.
+      // window, which hooks and filters it starts share; on the helper, its own such console is shared instead
+      // (`consoleShared`). Never DETACHED_PROCESS: without a console, each console program Git starts would open a new,
+      // visible one.
       const hide = options.windowsHide !== false
-      const flags = 0x80404 | (options.detached ? 0x200 : 0) | (hide ? 0x08000000 : 0)
+      const flags = 0x80404 | (options.detached ? 0x200 : 0) | (hide && !consoleShared ? 0x08000000 : 0)
       const command = Buffer.from([file, ...args].map(quote).join(' ') + '\0', 'utf16le')
       const environmentBlock = Buffer.from(block, 'utf16le')
       beforeStart?.()
@@ -218,6 +226,9 @@ export function windowsGitRuntime(load: NodeJS.Require, koffiPath: string) {
     return info
   }
 
+  /** How long after its output closed a process is looked for on each turn of the event loop (see `spawn`). */
+  const EXIT_TURNS_MS = 20
+
   function spawn(file: string, args: readonly string[], options: Options, name: string, beforeStart?: () => void): ChildProcess {
     const pipes: ReturnType<typeof pipe>[] = []
     let info: ReturnType<typeof launch> | undefined
@@ -237,12 +248,36 @@ export function windowsGitRuntime(load: NodeJS.Require, koffiPath: string) {
     let exited = false
     let referenced = true
     let timer: NodeJS.Timeout | undefined
+    let immediate: NodeJS.Immediate | undefined
+    /** When the last of Git's output pipes closed: from then on its exit is looked for on each turn of the event loop. */
+    let outputsClosed: number | undefined
     let signal: NodeJS.Signals | null = null
     const outputs = [stdout, stderr].filter((stream) => stream !== null && stream !== undefined)
     let pending = outputs.length
     const maybeClose = (): void => { if (exited && pending === 0) child.emit('close', child.exitCode, child.signalCode) }
-    for (const stream of outputs) stream.once('close', () => { pending -= 1; maybeClose() })
+    const lookNext = (): void => {
+      clearTimeout(timer)
+      if (immediate) clearImmediate(immediate)
+      immediate = undefined
+      // Git's pipes close as it exits, a moment before Windows marks its process as ended. The timer's 5 ms is about
+      // 16 ms on Windows, about a quarter of a short Git command, so after that moment each turn of the event loop looks. A
+      // process that closed its output and runs on is looked at on the timer again after `EXIT_TURNS_MS`.
+      if (outputsClosed !== undefined && Date.now() - outputsClosed < EXIT_TURNS_MS) {
+        immediate = setImmediate(readExit)
+        if (!referenced) immediate.unref()
+        return
+      }
+      timer = setTimeout(readExit, 5)
+      if (!referenced) timer.unref()
+    }
+    for (const stream of outputs) stream.once('close', () => {
+      pending -= 1
+      if (exited) maybeClose()
+      // On the next turn, after every other listener of this 'close', as when the timer found the exit.
+      else if (pending === 0) { outputsClosed = Date.now(); lookNext() }
+    })
     const readExit = (): void => {
+      immediate = undefined
       if (wait(processHandle, 0) === 0) {
         const code = [1]
         exitCode(processHandle, code)
@@ -255,11 +290,10 @@ export function windowsGitRuntime(load: NodeJS.Require, koffiPath: string) {
         maybeClose()
         return
       }
-      timer = setTimeout(readExit, 5)
-      if (!referenced) timer.unref()
+      lookNext()
     }
-    child.ref = () => { referenced = true; timer?.ref() }
-    child.unref = () => { referenced = false; timer?.unref() }
+    child.ref = () => { referenced = true; timer?.ref(); immediate?.ref() }
+    child.unref = () => { referenced = false; timer?.unref(); immediate?.unref() }
     child.kill = (requested = 'SIGTERM') => {
       if (exited || !terminateProcess(processHandle, 1)) return false
       signal = typeof requested === 'string' ? requested : 'SIGTERM'

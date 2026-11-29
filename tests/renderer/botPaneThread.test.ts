@@ -59,7 +59,7 @@ describe('a bot\'s thread in the bot\'s chat pane', () => {
     vi.useRealTimers()
   })
 
-  it('opens there with the sidebar still on Chats and no thread path for the title bar; leaving Chats ends it', async () => {
+  it('opens there with the sidebar still on Chats and no thread path for the title bar; a tab click keeps it, leaving the Chats workspace ends it', async () => {
     act(() => root.render(createElement(ShownProbe)))
     await act(async () => { await openBotThread('b1', 'sfr') })
     expect(select).toHaveBeenCalledWith('sfr')
@@ -71,8 +71,11 @@ describe('a bot\'s thread in the bot\'s chat pane', () => {
     act(() => useAppStore.setState({ activeThreadId: 'sfr', openingThreadId: null }))
     expect(host.textContent).toBe('b1:sfr')
     expect(useAppStore.getState().sidebarMode).toBe('chats')
-    // A tab click away from Chats ends it.
+    // A tab click away from Chats only shows the thread lists: the pane keeps the thread.
     act(() => useAppStore.getState().setThreadsSidebarView('projects'))
+    expect(host.textContent).toBe('b1:sfr')
+    // Opening a thread from those lists leaves the Chats workspace and ends it.
+    act(() => useAppStore.getState().setSidebarMode('projects'))
     expect(useChatsStore.getState().botThread).toBeNull()
     expect(host.textContent).toBe('none')
   })

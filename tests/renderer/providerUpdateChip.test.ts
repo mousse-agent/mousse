@@ -9,7 +9,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AgentEditor } from '../../src/renderer/components/providers/ProviderEditor'
 import type { InstanceActions } from '../../src/renderer/components/providers/CliSections'
-import { describeStatus, type UpdateAffordance } from '../../src/shared/harness/status'
+import { describeStatus, type InstanceSnapshot, type RollbackOffer, type UpdateAffordance } from '../../src/shared/harness/status'
 import { snapshot } from '../providerSnapshotFixture'
 
 describe('Update chip in the provider heading', () => {
@@ -21,7 +21,7 @@ describe('Update chip in the provider heading', () => {
     const entry = snapshot({ update: affordance })
     const actions = {
       enable: vi.fn(), install: vi.fn(), cancelInstall: vi.fn(), update, signIn: vi.fn(), signOut: vi.fn(), recheck: vi.fn(),
-      allowKnownProblem: vi.fn(), configure: vi.fn(), removeInstall: vi.fn()
+      configure: vi.fn(), removeInstall: vi.fn()
     } as unknown as InstanceActions
     act(() => root.render(createElement(AgentEditor, { snapshot: entry, status: describeStatus(entry), actions, onSaveModelPrefs: async () => {}, onRefreshModels: async () => {} })))
   }
@@ -96,6 +96,54 @@ describe('Update chip in the provider heading', () => {
       expect(card()!.textContent).toContain(note)
       act(() => { wrap.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
     }
+  })
+
+  describe('Go back to the version that worked', () => {
+    let rollback: ReturnType<typeof vi.fn>
+    const mountBack = (offer: RollbackOffer | undefined, extra: Partial<InstanceSnapshot> = {}) => {
+      rollback = vi.fn(async () => {})
+      const entry = snapshot({ ...(offer ? { rollback: offer } : {}), ...extra })
+      const actions = { update, rollback } as unknown as InstanceActions
+      act(() => root.render(createElement(AgentEditor, { snapshot: entry, status: describeStatus(entry), actions, onSaveModelPrefs: async () => {}, onRefreshModels: async () => {} })))
+    }
+    const back = () => [...host.querySelectorAll<HTMLButtonElement>('.prov-update-chip')].find((button) => button.textContent?.startsWith('Go back'))
+
+    it('one click installs that version, beside the update, which stays', () => {
+      mountBack({ version: '2.1.0', command: 'claude install 2.1.0' }, { update: { kind: 'advisory', command: 'claude update', latestVersion: '2.2.0' } })
+      expect(back()!.textContent).toBe('Go back to v2.1.0')
+      expect([...host.querySelectorAll('.prov-update-chip')].map((chip) => chip.textContent)).toContain('Update now')
+      act(() => back()!.click())
+      expect(rollback).toHaveBeenCalledWith('2.1.0')
+      expect(update).not.toHaveBeenCalled()
+    })
+
+    it('its card says what it is and has the command to copy', () => {
+      // What the service sends for a native Claude Code install on 2.1.332 whose last good version was 2.1.330.
+      mountBack(
+        { version: '2.1.330', command: 'claude install 2.1.330' },
+        { binary: { path: 'C:\\Users\\Me\\.local\\bin\\claude.exe', source: 'path', owner: 'standalone', version: '2.1.332' } }
+      )
+      expect(back()!.textContent).toBe('Go back to v2.1.330')
+      act(() => { back()!.parentElement!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
+      expect(card()!.textContent).toContain('The last version that finished a turn here.')
+      expect(card()!.textContent).toContain('claude install 2.1.330')
+      expect(card()!.querySelector('[aria-label="Copy command"]')).not.toBeNull()
+    })
+
+    it('only opens the card when Mousse cannot run it', () => {
+      for (const offer of [{ version: '2.1.0' }, { version: '2.1.0', command: 'sudo npm i -g x@2.1.0', manual: true }] satisfies RollbackOffer[]) {
+        mountBack(offer)
+        act(() => back()!.click())
+        expect(rollback).not.toHaveBeenCalled()
+        expect(card()!.textContent).toContain('Go back to v2.1.0')
+        act(() => back()!.click())
+      }
+    })
+
+    it('shows nothing while the installed version is the one that worked', () => {
+      mountBack(undefined)
+      expect(back()).toBeUndefined()
+    })
   })
 
   it('shows no chip without an update', () => {

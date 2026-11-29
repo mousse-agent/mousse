@@ -1,4 +1,4 @@
-import type { BotDetail, BotSummary, BotWorkItem, BotLaunchedThread } from '../../../shared/bots/personal/chat'
+import type { BotChatMessage, BotDetail, BotSummary, BotWorkItem, BotLaunchedThread } from '../../../shared/bots/personal/chat'
 import type { BotModelPick } from '../../../shared/bots/personal/definition'
 import type { BotsPersonalV2Result } from '../../../shared/bots/personal/methods'
 import type { LlmProviderOption } from '../../../shared/settings'
@@ -7,6 +7,7 @@ import { noteBotStopAsked } from '../../stores/botLiveReplies'
 import { errorText } from '../../services/personalBotsClient'
 import { baseSlotOf, isSetupCommand, parseBotCommand, resolveModelWord, type BotCommand } from './botCommands'
 import { botSetupBlock } from './botSetup'
+import type { VoiceSendOptions } from '../../voice/voiceTarget'
 
 /**
  * Runs the owner's `/` commands in a bot's chat (`botCommands.ts` reads them). Nothing here reaches the bot: each
@@ -25,7 +26,8 @@ const fail = (botId: string, text: string) => store().addNote(botId, text, true)
  * Sends what the bot's composer holds. A `/` command runs here and is never sent (the box empties); anything else goes
  * to the bot as before.
  */
-export async function submitBotChat(botId: string): Promise<void> {
+export async function submitBotChat(botId: string, spokenText?: string, onSaved?: (message: BotChatMessage) => void, options?: VoiceSendOptions): Promise<void> {
+  if (spokenText !== undefined) return store().send(botId, spokenText, onSaved, options)
   const command = parseBotCommand(store().drafts[botId] ?? '')
   if (!command) return store().send(botId)
   store().setDraft(botId, '')

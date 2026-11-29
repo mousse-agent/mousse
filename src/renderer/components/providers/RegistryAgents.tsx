@@ -1,10 +1,9 @@
-import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useState, type ReactNode } from 'react'
 import type { InstanceSnapshot } from '../../../shared/harness/status'
 import type { RegistryAgentView, RemoveInstallResult } from '../../../shared/harness/types'
-import { Trash2 } from '../../lib/icons'
 import { ProviderIcon, registerProviderIcons } from '../../lib/providerIcons'
 import { ProvidersComputerContext, providersApi } from '../../lib/providersComputer'
-import { Modal } from '../ui/Modal'
+import { showToast } from '../ui/Toast'
 import { SettingsRow } from '../settings/SettingsRow'
 import type { InstanceActions } from './CliSections'
 import { errorText, useAsyncAction } from './parts'
@@ -24,12 +23,10 @@ import {
 
 /**
  * ACP agents Mousse installs from the registry: the Add dialog's searchable list and its confirm
- * panel, and the editor's source, update, downloaded files and remove rows. Each agent shows its
+ * panel, and the editor's source, update and downloaded files rows. Each agent shows its
  * own logo: the one Mousse ships for known brands, else the registry's icon as the daemon cleaned
  * and cached it (a `data:` URL). The renderer never loads an icon from the registry itself.
  */
-
-type UsedBy = Extract<RemoveInstallResult, { removed: false }>['usedBy']
 
 const SEARCH_DEBOUNCE_MS = 250
 /** While icons are still arriving, the list asks again this often, at most `ICON_ROUNDS` times. */
@@ -348,20 +345,9 @@ export function RegistrySourceRow({
   )
 }
 
-/** Lists the profiles whose entries still use the files. */
-function UsedByList({ usedBy }: { usedBy: UsedBy }) {
-  return (
-    <ul className="prov-used-by">
-      {usedBy.map((entry) => (
-        <li key={entry.profileId}>{usedByLabel(entry)}</li>
-      ))}
-    </ul>
-  )
-}
-
 /**
- * "Delete downloaded files (N MB)". Other entries using the same files (in any profile) block it; the
- * confirm lists them and "Delete anyway" deletes the files regardless.
+ * "Delete downloaded files (N MB)" deletes them in one click. When other entries (in any profile) use
+ * the same files, they are deleted anyway and a toast names the profiles whose entries need reinstalling.
  */
 export function DownloadedFilesRow({
   snapshot,
@@ -372,130 +358,29 @@ export function DownloadedFilesRow({
   bytes: number
   onRemoveInstall: (force: boolean) => Promise<RemoveInstallResult>
 }) {
-  const [usedBy, setUsedBy] = useState<UsedBy | null>(null)
   const { busy, error, run } = useAsyncAction()
   const size = formatMegabytes(bytes)
-  const remove = (force: boolean) =>
-    void run(force ? 'force' : 'delete', async () => {
-      const result = await onRemoveInstall(force)
-      setUsedBy(result.removed ? null : result.usedBy)
+  const remove = () =>
+    void run('delete', async () => {
+      const result = await onRemoveInstall(false)
+      if (result.removed) return
+      await onRemoveInstall(true)
+      showToast({ message: `Reinstall ${snapshot.displayName} in ${result.usedBy.map(usedByLabel).join(', ')}` })
     })
   return (
-    <>
-      <SettingsRow
-        title="Downloaded files"
-        description={error && !usedBy ? <span className="prov-error">{error}</span> : `${size} on this computer. Install downloads them again.`}
-        control={
-          <button type="button" className="settings-btn" disabled={busy !== null || snapshot.install.state === 'installing'} onClick={() => remove(false)}>
-            {busy === 'delete' ? 'Deleting…' : `Delete downloaded files (${size})`}
-          </button>
-        }
-      />
-      {usedBy && (
-        <Modal
-          open
-          title="Delete downloaded files?"
-          onClose={() => setUsedBy(null)}
-          footer={
-            <>
-              <button type="button" className="btn" disabled={busy !== null} onClick={() => setUsedBy(null)}>
-                Cancel
-              </button>
-              <button type="button" className="btn prov-btn-danger" disabled={busy !== null} onClick={() => remove(true)}>
-                {busy === 'force' ? 'Deleting…' : 'Delete anyway'}
-              </button>
-            </>
-          }
-        >
-          <div className="prov-wizard-panel">
-            {error && <p className="prov-error">{error}</p>}
-            <p>Other entries use the files of {snapshot.displayName}, in these profiles:</p>
-            <UsedByList usedBy={usedBy} />
-            <p className="settings-muted">Those entries stop working until they install it again.</p>
-          </div>
-        </Modal>
-      )}
-    </>
+    <SettingsRow
+      title="Downloaded files"
+      description={error ? <span className="prov-error">{error}</span> : `${size} on this computer. Install downloads them again.`}
+      control={
+        <button type="button" className="settings-btn" disabled={busy !== null || snapshot.install.state === 'installing'} onClick={remove}>
+          {busy === 'delete' ? 'Deleting…' : `Delete downloaded files (${size})`}
+        </button>
+      }
+    />
   )
 }
 
 export interface RemoveOptions {
   /** Delete the files Mousse downloaded for the entry before removing it. */
   deleteFiles: boolean
-}
-
-/** The trash button of an entry with downloaded files: removing asks whether to delete them too. */
-export function RemoveWithFilesButton({
-  snapshot,
-  bytes,
-  label,
-  onRemove
-}: {
-  snapshot: InstanceSnapshot
-  bytes: number
-  label: string
-  onRemove: (options: RemoveOptions) => Promise<void>
-}) {
-  const [open, setOpen] = useState(false)
-  return (
-    <>
-      <button type="button" className="settings-icon-btn danger" title={label} aria-label={label} onClick={() => setOpen(true)}>
-        <Trash2 size={14} />
-      </button>
-      {open && <RemoveProviderDialog snapshot={snapshot} bytes={bytes} onRemove={onRemove} onClose={() => setOpen(false)} />}
-    </>
-  )
-}
-
-export function RemoveProviderDialog({
-  snapshot,
-  bytes,
-  onRemove,
-  onClose
-}: {
-  snapshot: InstanceSnapshot
-  bytes: number
-  onRemove: (options: RemoveOptions) => Promise<void>
-  onClose: () => void
-}) {
-  const [deleteFiles, setDeleteFiles] = useState(false)
-  const { busy, error, run } = useAsyncAction()
-  const mounted = useRef(true)
-  useEffect(() => () => {
-    mounted.current = false
-  }, [])
-  const confirm = () =>
-    void run('remove', async () => {
-      await onRemove({ deleteFiles })
-      // Removing unmounts the editor; close only if this dialog is still there.
-      if (mounted.current) onClose()
-    })
-  return (
-    <Modal
-      open
-      title={`Remove ${snapshot.displayName}`}
-      onClose={onClose}
-      footer={
-        <>
-          <button type="button" className="btn" disabled={busy !== null} onClick={onClose}>
-            Cancel
-          </button>
-          <button type="button" className="btn prov-btn-danger" disabled={busy !== null} onClick={confirm}>
-            {busy ? 'Removing…' : 'Remove'}
-          </button>
-        </>
-      }
-    >
-      <div className="prov-wizard-panel">
-        {error && <p className="prov-error">{error}</p>}
-        <p>Mousse deletes this provider. Add it again any time.</p>
-        <ConsentCheck
-          checked={deleteFiles}
-          disabled={busy !== null}
-          label={`Delete downloaded files (${formatMegabytes(bytes)})`}
-          onChange={setDeleteFiles}
-        />
-      </div>
-    </Modal>
-  )
 }

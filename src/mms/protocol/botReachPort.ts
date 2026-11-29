@@ -14,6 +14,13 @@ export interface BotReachPort {
   /** The device's bot level here (Settings, Devices); `off` when it can't be read. */
   level(node: string): BotLevel
   /**
+   * The level the gate here lets the device through now: its bot level, lowered where its grant lacks read (Off) or
+   * write (Use), as `bridge.access.mine` answers it. Checked for the caller that last opened the device's bots feed;
+   * undefined before one has, or when it can't be checked. What the feed tells the device's window; every call is
+   * still checked as it arrives.
+   */
+  grant?(node: string): BotLevel | undefined
+  /**
    * Whether every device of the account reaches `botId`: what a stream every device may read (the phones' shared lists,
    * a thread's shared display stream) may say about it.
    */

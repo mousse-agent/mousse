@@ -228,10 +228,14 @@ export const MAX_BOT_NAME_CHARS = 60
 /** Longest description: the owner's sentence. */
 export const MAX_BOT_DESCRIPTION_CHARS = 500
 
+export type BuiltInBot = 'mousse' | 'meeting_notes'
+
 /** A personal bot, format 2 (Bot Phase 1 §5.1.1): made from a look and one sentence. */
 export interface BotDefinition {
   format: 2
   id: string
+  /** The bot Mousse made, independent of its name or look. */
+  builtIn?: BuiltInBot
   /** Content hash of the published revision (absent on a draft). */
   revision?: string
   /** At most `MAX_BOT_NAME_CHARS`. */
@@ -379,7 +383,7 @@ export type BotActivationTrigger =
    * settle (a thread the bot started waits on it, `NOTICE_SETTLE_MS`). `threadsReadOnly`: a held call's result
    * (`action_result`) whose call a turn held that could only read the owner's threads: its own turn reads them only too.
    */
-  | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; fast?: true; threadsReadOnly?: 'not_owner' }
+  | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true }
   /** `owner`: the other device the schedule was added for (`ScheduledJobBot.device`): the run is held to its limit. */
   | { kind: 'schedule'; input: string; scheduleId: string; occurrenceAt: string; owner?: BotOwnerTurn; missed?: ScheduledMissedRuns; removedTelling?: { tellMe: TellMe }; completed?: { why: string; name: string; tellMe?: TellMe; removed?: true } }
   /**

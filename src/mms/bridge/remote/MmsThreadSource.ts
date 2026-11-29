@@ -140,7 +140,9 @@ export class MmsThreadSource implements ThreadSourcePort {
       if (thread.id !== threadId) return
       // A shared stream (any device may read it) names a bot that started the thread only if every device reaches it.
       // An older computer or phone reads the archive time only as `settledAt`.
-      const data = { thread: withLegacySettledAt(withHiddenBots(thread, this.services.botReach?.hiddenFor(this.options.private?.reader))) },
+      const reach = this.services.botReach
+      const reader = this.options.private?.reader
+      const data = { thread: withLegacySettledAt(withHiddenBots(thread, reach?.hiddenFor(reader), !reach || !reader)) },
         fingerprint = JSON.stringify(data)
       if (fingerprint === lastMetadata) return
       lastMetadata = fingerprint
@@ -156,6 +158,11 @@ export class MmsThreadSource implements ThreadSourcePort {
     }
     this.services.events.on('threads:updated', lists)
     disposers.push(() => this.services.events.off('threads:updated', lists))
+    const reach = this.services.botReach
+    if (reach && this.options.private?.reader) disposers.push(reach.onChange(() => {
+      const thread = this.services.threads.getThread(threadId)
+      if (thread?.answeredAs) metadata(thread)
+    }))
     if (this.options.private) disposers.push(...this.privateNotes(threadId, deliver))
     return () => {
       for (const dispose of disposers) dispose()

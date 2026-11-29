@@ -50,6 +50,11 @@ export interface BotMethodRemote {
   optional?: readonly string[]
   /** The version `net.info` reports for it (`bots`), when above 1, so a device sends only keys this computer knows. */
   version?: number
+  /**
+   * Only another computer's bot engine sends it, for one of its bots (`bot_send`): a window's routed call
+   * (`BotRouter.dispatch`) is refused, so no window speaks as a bot.
+   */
+  fromBot?: true
 }
 
 /**
@@ -116,7 +121,7 @@ export const BOT_METHODS = {
   'bots.chat.list': { level: 'use', local: chat(['botId', 'beforeSeq', 'limit']), remote: reads(['botId'], ['beforeSeq', 'limit']) },
   'bots.chat.send': {
     level: 'use',
-    local: chat(['botId', 'text', 'attachments', 'clientRequestId', 'replyTo']),
+    local: chat(['botId', 'text', 'attachments', 'clientRequestId', 'replyTo', 'spoken']),
     // `staged`: files another device sent ahead with `bots.stage`, for this bot and from that device alone.
     remote: chats(['botId', 'text', 'clientRequestId'], ['replyTo', 'staged'])
   },
@@ -192,6 +197,11 @@ export const BOT_METHODS = {
   'bots.applets.get': { level: 'use', remote: reads(['botId', 'messageId', 'appletId', 'revisionId'], ['offset']) },
   'bots.applets.state.get': { level: 'use', remote: reads(['botId', 'messageId', 'appletId', 'revisionId'], ['offset']) },
   'bots.applets.state.save': { level: 'use', remote: chats(['botId', 'messageId', 'appletId', 'revisionId', 'state']) },
+  // A message to the bot from one of the owner's bots on the calling computer (`bot_send`, `thread_send` to
+  // `bot:<name>`): it shows in this bot's chat as that bot's and starts a chat turn here that no person started. Use, as
+  // any message to the bot. `from`: the sending bot (`{ botId, name, chain }`); `clientRequestId`: the message's id, so
+  // a retry is the same message; `since`: when the sender's owner last wrote to it (the repeat guard's start).
+  'bots.botMessage.send': { level: 'use', remote: { ...chats(['botId', 'from', 'message', 'clientRequestId'], ['since']), fromBot: true } },
 
   // ---------------------------------------------------------------- About → Devices (`BOT_DEVICE_METHODS`)
   // From another device the list always keeps that device: it never shuts itself out of a bot it sets up.

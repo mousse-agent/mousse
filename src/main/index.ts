@@ -1,5 +1,5 @@
 import { attachLinuxWindowShape } from './linuxWindowShape'
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, session, shell, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, nativeTheme, protocol, session, shell, type WebContents } from 'electron'
 import { homedir } from 'os'
 import { dirname, join } from 'path'
 import { WarmStartCache } from './warmStartCache'
@@ -69,8 +69,15 @@ import { startDevGuiPoller } from './devgui/devGuiPoller'
 import { configureLinuxGraphics, configureLinuxVsync, configureLinuxWindowing, linuxTransparencyOptions } from './linuxRendering'
 import { addToSwitchList, KEEP_GPU_PROGRAMS_FEATURE } from '../shared/chromiumSwitches'
 import { watchKeepAwake } from './keepAwake'
-import { createServiceTray, usesServiceTray } from './serviceTray'
-import { attachPairLinks, PAIR_LINK_IPC } from './pairLink'
+import { createServiceTray, updateServiceTrayMenu, usesServiceTray } from './serviceTray'
+import { PillWindow } from './pill/PillWindow'
+import { PillGlobalShortcuts } from './pill/globalShortcuts'
+import { pillActionFromArgv } from './pill/pillLaunch'
+import { resolveBindings, type CommandRun } from '../shared/commands'
+import type { MousseSettings } from '../shared/settings'
+import type { PillAction, PillPosition, PillSettings } from '../shared/pill'
+import { WindowRoles } from './windows/windowRoles'
+import { attachPairLinks, pairLinkFrom, PAIR_LINK_IPC } from './pairLink'
 
 function configureBrowserPopupPolicy(contents: WebContents, parent: BrowserWindow): void {
   contents.setWindowOpenHandler(({ url }) => {
@@ -162,7 +169,12 @@ function startGuiApp(): void {
   addToSwitchList(app.commandLine, 'enable-features', KEEP_GPU_PROGRAMS_FEATURE)
   // Allows streamed byte-range video playback over `mousse-media://` without buffering files whole in RAM.
   protocol.registerSchemesAsPrivileged([MOUSSE_MEDIA_SCHEME_PRIVILEGES])
+  const windows = new WindowRoles()
   let mainWindow: BrowserWindow | null = null
+  let mainWindowLoad: Promise<void> | null = null
+  let pillWindow: PillWindow | null = null
+  let pillSettings: PillSettings = {}
+  let pillSettingsRevision = 0
   let guiMms: GuiMmsController | null = null
   let connectionLog: GuiConnectionLog | undefined
   let attachedBrowserHost: AttachedBrowserHost | undefined
@@ -179,6 +191,7 @@ function startGuiApp(): void {
   let desktopUpdater: DesktopUpdater | null = null
   let remoteUpdateAgent: RemoteUpdateAgent | null = null
   let serviceTray: import('electron').Tray | null = null
+  let trayQuitRequested = false
   let mousseHome: string | null = null
   /** What each profile's window last showed; read once here, written in the background (see WarmStartCache). */
   let warmStart: WarmStartCache | null = null
@@ -195,6 +208,14 @@ function startGuiApp(): void {
     return
   }
 
+  const pillShortcuts = new PillGlobalShortcuts(globalShortcut, process.platform, process.env, dispatchPillShortcut, (status) => {
+    windows.getMain()?.webContents.send('pill:shortcutStatusChanged', status)
+  })
+  const launchPillAction = pairLinkFrom(process.argv) ? undefined : pillActionFromArgv(process.argv)
+  let openMainOnStartup = !launchPillAction
+  // Both launches can arrive before the first authoritative daemon settings read.
+  let pendingPillActions: PillAction[] | null = launchPillAction ? [launchPillAction] : []
+
   // `mousse://pair` links (design 1b §5.2): the launch argv, a second instance's argv, and macOS `open-url`.
   const pairLinks = attachPairLinks({
     app,
@@ -203,13 +224,8 @@ function startGuiApp(): void {
     env: process.env,
     notify: () => {
       if (isQuitting || quitAndStopService.closing) return
-      for (const window of BrowserWindow.getAllWindows())
-        if (!window.isDestroyed()) window.webContents.send(PAIR_LINK_IPC.arrived)
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        if (mainWindow.isMinimized()) mainWindow.restore()
-        mainWindow.show()
-        mainWindow.focus()
-      } else if (app.isReady()) openWindowFromBackground()
+      windows.getMain()?.webContents.send(PAIR_LINK_IPC.arrived)
+      if (app.isReady()) openWindowFromBackground()
     }
   })
 
@@ -217,22 +233,28 @@ function startGuiApp(): void {
     // Quitting: nothing comes back on screen.
     if (isQuitting || quitAndStopService.closing) return
     if (pairLinks.fromArgv(argv)) return
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) mainWindow.restore()
-      mainWindow.show()
-      mainWindow.focus()
-    } else {
-      openWindowFromBackground()
+    const action = pillActionFromArgv(argv)
+    if (action) {
+      if (pendingPillActions) pendingPillActions.push(action)
+      else dispatchPillAction(action)
+      return
     }
+    openWindowFromBackground()
   })
 
-  function openWindowFromBackground(): void {
-    if (isQuitting) return
-    if (bootstrapComplete && guiMms) {
-      void createWindow().catch((error) => console.error('Failed to create Mousse window:', error))
-    } else {
-      void bootstrap()
+  async function openMousse(): Promise<BrowserWindow | null> {
+    if (isQuitting || quitAndStopService.closing) return null
+    openMainOnStartup = true
+    if (!bootstrapComplete) {
+      await bootstrap()
+      const existing = windows.getMain()
+      if (existing || isQuitting || quitAndStopService.closing) return existing
     }
+    return createWindow()
+  }
+
+  function openWindowFromBackground(): void {
+    void openMousse().catch((error) => console.error('Failed to create Mousse window:', error))
   }
 
   /** The tray's way to end everything: Mousse goes at once and its background service stops itself. */
@@ -248,6 +270,93 @@ function startGuiApp(): void {
       void beginQuit()
     }
   })
+
+  function quitFromPillOrTray(): void {
+    if (trayQuitRequested) return
+    trayQuitRequested = true
+    quitAndStopService()
+    void quitAndStopService.decided().then((quit) => {
+      trayQuitRequested = false
+      if (!quit) syncPillWindow()
+    })
+  }
+
+  function syncPillWindow(): void {
+    if (isQuitting || quitAndStopService.closing) return
+    const controller = guiMms
+    if (!controller) return
+    if (pillSettings.enabled && !pillWindow) {
+      const pill = new PillWindow({
+        windows,
+        // A cold toggle starts from a hidden pill, so the first press shows it.
+        showOnReady: !(pendingPillActions && launchPillAction === 'toggle-pill'),
+        settings: () => pillSettings,
+        savePosition: (layout: string, position: PillPosition) =>
+          controller.request('settings.set', { partial: { pill: { position: { [layout]: position } } } }),
+        onVisibilityChanged: refreshPillTray,
+        onClosed: () => {
+          if (pillWindow === pill) pillWindow = null
+          refreshPillTray()
+        }
+      })
+      pillWindow = pill
+      refreshPillTray()
+    } else if (!pillSettings.enabled && pillWindow) {
+      pillWindow.destroy()
+    }
+  }
+
+  function applyPillSettings(next: MousseSettings): void {
+    pillSettingsRevision++
+    pillSettings = next.pill ?? {}
+    syncPillWindow()
+    pillShortcuts.update(pillSettings)
+    const actions = pendingPillActions
+    pendingPillActions = null
+    for (const action of actions ?? []) dispatchPillAction(action)
+  }
+
+  function dispatchPillAction(action: PillAction): void {
+    if (isQuitting || quitAndStopService.closing || !pillSettings.enabled) return
+    pillWindow?.dispatchAction(action)
+  }
+
+  function dispatchPillShortcut(action: PillAction, binding: string): void {
+    if (isQuitting || quitAndStopService.closing || !pillSettings.enabled) return
+    const main = windows.getMain()
+    if (main?.isFocused() && resolveBindings(getWindowShortcuts(main.webContents.id) ?? {}, process.platform).has(binding)) {
+      main.webContents.send('commands:run', { binding, source: 'key' } satisfies CommandRun)
+      return
+    }
+    dispatchPillAction(action)
+  }
+
+  async function setPillEnabled(enabled: boolean): Promise<void> {
+    if (isQuitting || quitAndStopService.closing || !guiMms) return
+    await guiMms.request('settings.set', { partial: { pill: { enabled } } })
+  }
+
+  const trayActions = { open: openWindowFromBackground, quitAndStop: quitFromPillOrTray }
+  function refreshPillTray(): void {
+    if (serviceTray) updateServiceTrayMenu(serviceTray, trayActions, pillTrayAction())
+  }
+
+  function pillTrayAction() {
+    return {
+      visible: pillWindow?.window.isVisible() ?? false,
+      toggle: () => {
+        if (isQuitting || quitAndStopService.closing) return
+        if (pillWindow) {
+          pillWindow.setVisible(!pillWindow.window.isVisible())
+          return
+        }
+        void setPillEnabled(true).catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error)
+          dialog.showErrorBox('Could not change whether the pill is shown', message)
+        })
+      }
+    }
+  }
 
   /**
    * An update install does not start once the tray's quit began: the installer would start Mousse
@@ -265,22 +374,23 @@ function startGuiApp(): void {
     const iconPath = getAppIconPath()
     if (!iconPath) return
     try {
-      serviceTray = createServiceTray(iconPath, {
-        open: openWindowFromBackground,
-        quitAndStop: quitAndStopService
-      })
+      serviceTray = createServiceTray(iconPath, trayActions, pillTrayAction())
     } catch (error) {
       console.error('Tray icon could not start:', error instanceof Error ? error.message : String(error))
     }
   }
 
-  async function createWindow(): Promise<void> {
-    if (!settings) return
+  async function createWindow(): Promise<BrowserWindow | null> {
+    if (!settings) return null
     // Do not create a second main window if one exists.
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.show()
-      mainWindow.focus()
-      return
+    const existing = windows.getMain()
+    if (existing) {
+      await mainWindowLoad
+      if (existing.isDestroyed()) return null
+      if (existing.isMinimized()) existing.restore()
+      existing.show()
+      existing.focus()
+      return existing
     }
 
     const isWindows = process.platform === 'win32'
@@ -338,12 +448,19 @@ function startGuiApp(): void {
       }
     })
 
+    windows.register(mainWindow, 'main')
+    const browserOwner = mainWindow
     mainWindow.on('close', () => console.info('[window] Main window close event'))
+    mainWindow.on('closed', () => {
+      if (mainWindow !== browserOwner) return
+      mainWindow = null
+      mainWindowLoad = null
+    })
     attachLinuxWindowShape(mainWindow)
 
     mainWindow.on('ready-to-show', () => {
-      mainWindow?.show()
-      if (settings) refreshWindowChrome(mainWindow, settings)
+      browserOwner.show()
+      if (settings) refreshWindowChrome(browserOwner, settings)
     })
 
     mainWindow.webContents.setWindowOpenHandler((details) => {
@@ -373,7 +490,6 @@ function startGuiApp(): void {
       webPreferences.sandbox = true
       params.useragent = session.fromPartition(webPreferences.partition).getUserAgent()
     })
-    const browserOwner = mainWindow
     browserOwner.webContents.on('did-attach-webview', (_event, guest) => {
       if (adoptAppletWebview(browserOwner.webContents, guest)) return
       configureBrowserPopupPolicy(guest, browserOwner)
@@ -392,15 +508,21 @@ function startGuiApp(): void {
     // Paint the actual shell before daemon discovery or profile binding. The
     // trusted IPC wrapper opens this window's session on its initial profile
     // requests; profileReady keeps domain panels and guest creation gated.
-    if (process.env.ELECTRON_RENDERER_URL) {
-      await browserOwner.loadURL(process.env.ELECTRON_RENDERER_URL)
-    } else {
-      await browserOwner.loadFile(join(__dirname, '../renderer/index.html'))
+    mainWindowLoad = process.env.ELECTRON_RENDERER_URL
+      ? browserOwner.loadURL(process.env.ELECTRON_RENDERER_URL)
+      : browserOwner.loadFile(join(__dirname, '../renderer/index.html'))
+    try {
+      await mainWindowLoad
+    } catch (error) {
+      if (!browserOwner.isDestroyed()) browserOwner.destroy()
+      throw error
     }
+    if (browserOwner.isDestroyed()) return null
 
     const mainTarget = mainWindowLoadTarget()
-    registerWindowForResumeRecovery(mainWindow, mainTarget)
-    attachWindowWebContentsRecovery(mainWindow, mainTarget)
+    registerWindowForResumeRecovery(browserOwner, mainTarget)
+    attachWindowWebContentsRecovery(browserOwner, mainTarget)
+    return browserOwner
   }
 
   /**
@@ -450,6 +572,20 @@ function startGuiApp(): void {
           request: (sender, method, params) => controller.requestAttachedBrowser(sender, method, params)
         })
         controller.setAttachedBrowserHost(attachedBrowserHost)
+        controller.on('event', (event: import('../mms/protocol/types').ProtocolEvent) => {
+          if (isQuitting || event.type !== 'settings.changed' || event.profileId !== controller.getBaseBinding()?.profileId) return
+          const next = (event.data as { settings?: MousseSettings } | null)?.settings
+          if (next) applyPillSettings(next)
+        })
+        const readPillSettings = async (): Promise<void> => {
+          const revision = pillSettingsRevision
+          const { settings: next } = await controller.request<{ settings: MousseSettings }>('settings.get')
+          if (!isQuitting && revision === pillSettingsRevision) applyPillSettings(next)
+        }
+        controller.on('resnapshot', (event: { reason?: string }) => {
+          if (!event.reason?.startsWith('reconnect:')) return
+          void readPillSettings().catch((error: unknown) => console.error('Pill settings could not be refreshed:', error))
+        })
         // While the service reports working runs, the computer does not sleep (Settings → General → Threads).
         watchKeepAwake(controller)
         guiMms = controller
@@ -474,12 +610,19 @@ function startGuiApp(): void {
             attachedBrowserHost,
             repoRoot,
             requestAppRestart: () => coordinatedRestart(),
+            pill: {
+              getWindow: () => pillWindow,
+              shortcutStatus: () => pillShortcuts.getStatus(),
+              openMousse,
+              hide: () => setPillEnabled(false),
+              quit: quitFromPillOrTray
+            },
             connectionLog,
             // Development only: see `createDevTurnEndDropper`. An installed build never reads the variable.
             devDropTurnEnd: !app.isPackaged && process.env.MOUSSE_DEV_DROP_TURN_END === '1',
             warmStart
           },
-          () => mainWindow
+          windows
         )
         ipcRegistered = true
       }
@@ -545,7 +688,7 @@ function startGuiApp(): void {
       // Start the service concurrently; failures reach the profile bootstrap
       // requests and their in-window Retry action rather than a splash/modal.
       // Restore the exact window's chats only after its renderer subscribes.
-      await createWindow()
+      if (openMainOnStartup) await createWindow()
       ensureServiceTray()
       const chromeSettings = settings
       void browserMms.start().then(async () => {
@@ -553,12 +696,16 @@ function startGuiApp(): void {
         if (isDevGuiMainEnabled() && !devGuiPollerStop) {
           devGuiPollerStop = startDevGuiPoller(browserMms, () => mainWindow)
         }
-        const snap = await browserMms.request<{ settings: import('../shared/settings').MousseSettings }>('settings.get')
+        const revision = pillSettingsRevision
+        const snap = await browserMms.request<{ settings: MousseSettings }>('settings.get')
         if (isQuitting) return
         chromeSettings.set(snap.settings)
+        if (revision === pillSettingsRevision) applyPillSettings(snap.settings)
         if (mainWindow && !mainWindow.isDestroyed()) refreshWindowChrome(mainWindow, chromeSettings)
+        if (!openMainOnStartup && !pillSettings.enabled) void beginQuit()
       }).catch((error: unknown) => {
         console.error('Workspace service startup failed:', error instanceof Error ? error.message : String(error))
+        if (!openMainOnStartup) void beginQuit()
       })
       bootstrapComplete = true
     })()
@@ -576,6 +723,7 @@ function startGuiApp(): void {
   async function coordinatedShutdown(): Promise<void> {
     if (shutdownPromise) return shutdownPromise
     isQuitting = true
+    pillShortcuts.update({})
     shutdownPromise = (async () => {
       // What the windows showed is written while the connection closes; a slow disk never holds the quit.
       const warmStartWritten = Promise.race([
@@ -615,7 +763,7 @@ function startGuiApp(): void {
   async function coordinatedRestart(): Promise<void> {
     // App restart disconnects UI client only; daemon is not stopped.
     await coordinatedShutdown()
-    app.relaunch()
+    app.relaunch({ args: process.argv.slice(1).filter((arg) => !arg.startsWith('--pill=')) })
     app.quit()
   }
 
@@ -630,12 +778,17 @@ function startGuiApp(): void {
     })
     .catch((error) => {
       console.error('Failed to start Mousse:', error)
+      if (!openMainOnStartup) {
+        void beginQuit()
+        return
+      }
       const message = error instanceof Error ? error.message : String(error)
       dialog.showErrorBox('Mousse could not finish starting', message)
     })
 
   app.on('window-all-closed', () => {
     if (process.platform === 'darwin') return
+    if (trayQuitRequested) return
     // The tray icon keeps the app reachable while the background service runs.
     if (serviceTray && !isQuitting) return
     // No embedded MMS work to retain — quit disconnects client only.
@@ -643,17 +796,8 @@ function startGuiApp(): void {
   })
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      if (bootstrapComplete && guiMms) {
-        void createWindow().catch((error) => {
-          console.error('Failed to create Mousse window:', error)
-        })
-      } else {
-        void bootstrap()
-      }
-    } else {
-      mainWindow?.show()
-    }
+    if (launchPillAction && !bootstrapComplete) return
+    openWindowFromBackground()
   })
 
   app.on('before-quit', (event) => {

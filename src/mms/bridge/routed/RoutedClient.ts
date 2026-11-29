@@ -32,7 +32,7 @@ import {
   type ComputerRef
 } from './computerErrors'
 import { reassemblePagedReply } from './pages'
-import type { RoutedStager } from './stager'
+import { uploadInParts, type RoutedStager } from './stager'
 
 /** A value larger than this goes ahead of the call as a staged value instead of inside it. */
 export const ROUTED_INLINE_MAX_BYTES = 48 * 1024
@@ -265,18 +265,18 @@ export class RoutedClient {
     if (verdict.outdated) throw computerOutdated(computer, method, verdict.key)
     // A value the owner's version of the row does not take yet is sent as the nearest one it does.
     const params = routedParamsForOwner(method, verdict.version ?? row.version, known)
-    // One signal ends the whole call: the window that asked closing (or giving up), the profile closing, and
-    // the call's own total time. It also ends the wait for a big-read slot, and the slot is given back.
-    const signal = AbortSignal.any([
-      this.deps.signal,
-      ...(options.signal ? [options.signal] : []),
-      AbortSignal.timeout(totalMs(method))
-    ])
+    // The window that asked closing (or giving up) and the profile closing end the whole call.
+    const asked = AbortSignal.any([this.deps.signal, ...(options.signal ? [options.signal] : [])])
+    // A value too large for the request goes up first, with a deadline that follows its progress: a large image over a
+    // slow relay takes as long as it keeps moving. The call's own total time starts once it is up.
+    const sent = await this.stageLarge(node, session, computer, method, row, params, asked)
+    // One signal ends the rest of the call: the window, the profile, and the call's own total time. It also ends the
+    // wait for a big-read slot, and the slot is given back.
+    const signal = AbortSignal.any([asked, AbortSignal.timeout(totalMs(method))])
     const release = ROUTED_LARGE_READS.includes(method)
       ? await this.enterLargeRead(node, signal, computer)
       : undefined
     try {
-      const sent = await this.stageLarge(node, session, computer, method, row, params, signal)
       const wire: Wire = { net: routedNetMethod(method), durable: !!row.durable, deadlineMs: deadlineOf(method), enveloped: true }
       const reply = await this.invoke(node, computer, method, wire, sent, { ...options, signal })
       // The ids in a refusal's details are the owner's own; they are named as the results are.
@@ -436,7 +436,12 @@ export class RoutedClient {
     }
   }
 
-  /** Moves a value too large for a request into a staged value the call names. */
+  /**
+   * Moves a value too large for a request into a staged value the call names. An owner that takes parts
+   * (`routed.stage.part`) gets the value a part at a time, each part a write sent like any other: a lost link waits for
+   * the link to come back and finds the part again by its request id. An older owner gets it whole, sent once more
+   * after a lost link. Either way a failure says what happened, not "offline" for every hiccup.
+   */
   private async stageLarge(
     node: NodeId,
     session: BridgeClient,
@@ -444,26 +449,74 @@ export class RoutedClient {
     method: string,
     row: RoutedRow,
     params: Record<string, unknown>,
-    signal?: AbortSignal
+    signal: AbortSignal
   ): Promise<Record<string, unknown>> {
     if (!row.stageable?.length) return params
     const big = row.stageable.filter(
       (key) => params[key] !== undefined && sizeOf(params[key]) > ROUTED_INLINE_MAX_BYTES
     )
     if (!big.length) return params
-    const versions = await this.versions(node, session)
-    if (!this.deps.stager || !routedKeysAt(row, versions?.[method] ?? 0).includes(ROUTED_STAGED_KEY))
+    const versions = await this.guard(node, session, computer, () => this.versions(node, session))
+    const inParts = versions?.['stage.open'] !== undefined
+    if ((!inParts && !this.deps.stager) || !routedKeysAt(row, versions?.[method] ?? 0).includes(ROUTED_STAGED_KEY))
       throw computerOutdated(computer, method, ROUTED_STAGED_KEY)
     const out = { ...params }
     const staged: Record<string, string> = {}
     for (const key of big) {
-      staged[key] = await this.guard(node, session, computer, () =>
-        this.deps.stager!.stage(session, params[key], signal ?? this.deps.signal)
-      )
+      staged[key] = inParts
+        ? await this.stageInParts(node, computer, params[key], signal)
+        : // A whole upload has no progress to follow: it gets the time one call does.
+          await this.stageWhole(node, computer, params[key], AbortSignal.any([signal, AbortSignal.timeout(DEFAULT_DEADLINE_MS + RECONNECT_WINDOW_MS)]))
       delete out[key]
     }
     out[ROUTED_STAGED_KEY] = staged
     return out
+  }
+
+  /**
+   * One value, a part at a time (`routed.stage.open`, `routed.stage.part`), each part sent the way every routed write
+   * is (`invoke`); answers the id the owner holds it under. The upload ends when it stops moving for as long as one call
+   * may take, not at a fixed total time (`uploadInParts`).
+   */
+  private async stageInParts(node: NodeId, computer: ComputerRef, value: unknown, signal: AbortSignal): Promise<string> {
+    const wire = (method: string): Wire => ({ net: routedNetMethod(method), durable: true, deadlineMs: DEFAULT_DEADLINE_MS, enveloped: true })
+    try {
+      return await uploadInParts(
+        (method, params, options) => this.invoke(node, computer, method, wire(method), params, options),
+        value,
+        { signal, stallMs: DEFAULT_DEADLINE_MS + RECONNECT_WINDOW_MS, stalled: () => timedOut(computer) }
+      )
+    } catch (error) {
+      // A part is not something a person did: one that went unconfirmed means the computer went or did not answer.
+      if (error instanceof DomainRpcError && error.code === 'outcome_uncertain' && !this.deps.signal.aborted)
+        throw (error.details as { offline?: unknown } | undefined)?.offline
+          ? computerOffline(computer)
+          : signal.aborted
+            ? new DomainRpcError('cancelled', 'The request was cancelled.')
+            : timedOut(computer)
+      throw error
+    }
+  }
+
+  /** One value, whole, to an owner from before parts (`RoutedStager`): sent once more after a lost link. */
+  private async stageWhole(node: NodeId, computer: ComputerRef, value: unknown, signal: AbortSignal): Promise<string> {
+    let session = await this.sessionOrOffline(node, computer, signal)
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await this.deps.stager!.stage(session, value, signal)
+      } catch (error) {
+        if (this.deps.signal.aborted) throw new DomainRpcError('cancelled', 'Mousse is shutting down.')
+        if (signal.aborted)
+          throw (signal.reason as { name?: string } | undefined)?.name === 'TimeoutError'
+            ? timedOut(computer)
+            : new DomainRpcError('cancelled', 'The request was cancelled.')
+        const lost = isLinkLoss(error) || session.state() !== 'open'
+        if (!lost) throw translateNetError(error, computer, 'stage') ?? error
+        if (attempt > 0) throw computerOffline(computer)
+        // The whole value goes again, as a new upload: the owner lets go of a half-sent one when it expires.
+        session = await this.reopened(node, computer, Date.now() + RECONNECT_WINDOW_MS, signal, false)
+      }
+    }
   }
 
   /**
