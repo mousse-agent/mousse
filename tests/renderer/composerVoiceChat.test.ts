@@ -237,6 +237,14 @@ describe('the voice bar', () => {
     expect(names()).toContain('End voice chat')
   })
 
+  it('ends when the composer goes away', async () => {
+    render()
+    await startVoiceChat()
+    const running = session()
+    act(() => root.render(createElement('div')))
+    expect(running.end).toHaveBeenCalledTimes(1)
+  })
+
   it('says why the microphone could not be used in the composer notice, and leaves the composer as it was', async () => {
     render()
     click('Voice chat')
