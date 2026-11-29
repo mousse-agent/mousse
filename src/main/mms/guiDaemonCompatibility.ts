@@ -2,7 +2,7 @@ import { isProtocolVersionMismatch, type LocalMmsClient } from '../../mms/protoc
 import { FILE_WORKSPACE_BINDING_CAPABILITY, MMS_PROTOCOL_VERSION, type ProtocolHelloOk } from '../../mms/protocol/types'
 import { BOTS_PERSONAL_V2_METHODS } from '../../shared/bots/personal/methods'
 import { AUTOMATIONS_METHODS } from '../../shared/automations'
-import { isQualifiedId } from '../../shared/threadRef'
+import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
 
 /** APIs used by the current task shell. Add required APIs when the shell adopts them. */
 export const GUI_REQUIRED_METHODS = [
@@ -117,11 +117,29 @@ export async function readThreadEditorFile(client: EditorClient, params: Record<
   return file
 }
 
+/** The save to each other computer that runs or waits last: the next one to that computer starts after it. */
+const savesByComputer = new Map<string, Promise<unknown>>()
+
+/**
+ * Runs `save` after every save to `node` asked before it. That computer writes one large save from this computer at a
+ * time and refuses the next meanwhile (this computer's service sends a large file ahead of the call), so tabs saved
+ * together, or closed together, take turns instead of one failing.
+ */
+function afterEarlierSaves<T>(node: string, save: () => Promise<T>): Promise<T> {
+  const earlier = savesByComputer.get(node) ?? Promise.resolve()
+  const run = earlier.then(save, save)
+  const settled = run.catch(() => undefined)
+  savesByComputer.set(node, settled)
+  void settled.then(() => { if (savesByComputer.get(node) === settled) savesByComputer.delete(node) })
+  return run
+}
+
 export async function writeThreadEditorFile(client: EditorClient, params: Record<string, unknown>, expectedRoot?: string): Promise<void> {
   const remote = remoteThreadOf(params)
   if (remote) {
-    // A save there is an action that computer can Undo. This computer's service sends a large file ahead of the call.
-    await client.request('files.write', { threadId: remote, path: params.path, content: params.content })
+    // The editor's save there, as `files.writeDirect` is here: the file as typed, inside the thread's folder.
+    const save = { threadId: remote, path: params.path, content: params.content }
+    await afterEarlierSaves(parseQualifiedId(remote)!.node, () => client.request('files.save', save))
     return
   }
   if (!expectedRoot || !supportsFileWorkspaceBinding(client.hello)) {

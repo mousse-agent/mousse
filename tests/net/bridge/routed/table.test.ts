@@ -260,6 +260,7 @@ describe('the routed method table', () => {
   it('lets only the rows that carry large values stage them, and never a key the row lacks', () => {
     const staging = Object.entries(ROUTED_METHODS).filter(([, row]) => row.stageable)
     expect(staging.map(([method]) => method).sort()).toEqual([
+      'files.save',
       'files.write',
       'orchestrator.answerQuestions',
       'orchestrator.send',

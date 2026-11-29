@@ -829,14 +829,45 @@ describe('the Files tab of a thread on another computer', () => {
     expect(peerCall).toHaveBeenCalledWith(NODE, 'files.read', { threadId: 'thread-1', path: 'src/app.ts' }, expect.any(Object))
   })
 
-  it('saves through files.write, and the text reaches that computer exactly as written', async () => {
+  it('saves through files.save, and the text reaches that computer exactly as written', async () => {
     const peerCall = nextThroughRouter((_method, params) => ({ path: params.path }))
     // A file can hold what a message would carry: thread references are written as they are, not renamed for that computer.
     const text = `notes\n[Mousse references data="${encodeURIComponent(JSON.stringify([{ id: 'r', kind: 'thread', title: 'T', threadId: 'local-1' }]))}"]\n  Thread ID: local-1\n[/Mousse references]\n`
     await invoke('fs:writeFile', 'src/notes.md', text, undefined, REMOTE)
     expect(sent('files.writeDirect')).toEqual([])
-    expect(sent('files.write').map((call) => call.params)).toEqual([{ threadId: REMOTE, path: 'src/notes.md', content: text }])
-    expect(peerCall).toHaveBeenCalledWith(NODE, 'files.write', { threadId: 'thread-1', path: 'src/notes.md', content: text }, expect.any(Object))
+    expect(sent('files.write')).toEqual([])
+    expect(sent('files.save').map((call) => call.params)).toEqual([{ threadId: REMOTE, path: 'src/notes.md', content: text }])
+    expect(peerCall).toHaveBeenCalledWith(NODE, 'files.save', { threadId: 'thread-1', path: 'src/notes.md', content: text }, expect.any(Object))
+  })
+
+  it('sends the saves of tabs saved together one at a time, so a large one never meets another there', async () => {
+    let finishFirst!: () => void
+    request.mockImplementationOnce(async (method, params) => {
+      calls.push({ method, params })
+      await new Promise<void>((resolve) => { finishFirst = resolve })
+      return { path: 'a.txt' }
+    })
+    const first = invoke('fs:writeFile', 'a.txt', 'first', undefined, REMOTE)
+    const second = invoke('fs:writeFile', 'b.txt', 'second', undefined, OTHER_REMOTE)
+    await vi.waitFor(() => expect(sent('files.save')).toHaveLength(1))
+    // A thread of this computer is not held up by them.
+    await invoke('fs:writeFile', 'local.txt', 'mine', undefined, 'local-thread', undefined, '/work')
+    expect(sent('files.writeDirect')).toHaveLength(1)
+    expect(sent('files.save').map((call) => (call.params as { path: string }).path)).toEqual(['a.txt'])
+    finishFirst()
+    await first
+    await second
+    expect(sent('files.save').map((call) => (call.params as { path: string }).path)).toEqual(['a.txt', 'b.txt'])
+  })
+
+  it('still sends the next save when the one before it failed', async () => {
+    request.mockImplementationOnce(async (method, params) => {
+      calls.push({ method, params })
+      throw new Error('Mac mini is offline.')
+    })
+    await expect(invoke('fs:writeFile', 'a.txt', 'first', undefined, REMOTE)).rejects.toThrow('Mac mini is offline.')
+    await invoke('fs:writeFile', 'a.txt', 'again', undefined, REMOTE)
+    expect(sent('files.save').map((call) => (call.params as { content: string }).content)).toEqual(['first', 'again'])
   })
 
   it("says a save too large for one request is not written, before sending it", async () => {
@@ -853,6 +884,6 @@ describe('the Files tab of a thread on another computer', () => {
     await invoke('fs:writeFile', 'notes.txt', 'changed', undefined, 'local-thread', undefined, '/work')
     expect(sent('files.read')[0].params).toMatchObject({ threadId: 'local-thread', path: 'notes.txt', bindRoot: true, expectedRoot: '/work' })
     expect(sent('files.writeDirect')[0].params).toMatchObject({ threadId: 'local-thread', path: 'notes.txt', content: 'changed', expectedRoot: '/work' })
-    expect(sent('files.write')).toEqual([])
+    expect(sent('files.save')).toEqual([])
   })
 })

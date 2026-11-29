@@ -269,6 +269,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'operations.abort': 'work',
     'operations.recover': 'work',
     'files.write': 'work',
+    'files.save': 'work',
     'publish.start': 'work',
     'git.checkout': 'work',
     'git.commit': 'work',

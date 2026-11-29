@@ -163,6 +163,17 @@ describe('Opening and saving a file of a thread on another computer', () => {
     await vi.waitFor(() => expect(writeFile).toHaveBeenCalledWith('src/app.ts', 'const a = 2\n', undefined, REMOTE, undefined, undefined))
   })
 
+  it('says to update Mousse there when that computer cannot save yet, and keeps the edit', async () => {
+    const { writeFile } = fileBridge(async () => READY)
+    writeFile.mockRejectedValue(new Error("Error invoking remote method 'fs:writeFile': Error: Update Mousse on Mac mini to do this."))
+    await showFiles()
+    await act(async () => openFileInPanel({ path: 'src/app.ts', threadId: REMOTE }))
+    await flush()
+    await act(async () => editor.props!.onChange!('const a = 2\n'))
+    await vi.waitFor(() => expect(host.textContent).toContain('Autosave failed: Update Mousse on Mac mini to do this.'))
+    expect(editor.props?.value).toBe('const a = 2\n')
+  })
+
   it.each([
     ['is outside the thread’s folder', async () => READY, '/etc/hosts', 'This file is outside the thread’s folder on Mac mini.'],
     ['climbs out of the thread’s folder', async () => READY, '../secrets.txt', 'This file is outside the thread’s folder on Mac mini.'],

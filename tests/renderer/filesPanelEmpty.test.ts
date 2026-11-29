@@ -29,6 +29,7 @@ vi.mock('../../src/renderer/components/FileTree', () => ({
 
 const { MainViewTabs } = await import('../../src/renderer/components/MainViewTabs')
 const { FilesPanel } = await import('../../src/renderer/components/FilesPanel')
+const { ToastHost, dismissToast } = await import('../../src/renderer/components/ui/Toast')
 
 let root: Root
 let host: HTMLElement
@@ -473,6 +474,23 @@ describe('the folder the Files tree shows', () => {
     expect(listDir).not.toHaveBeenCalled()
     expect(readFile).not.toHaveBeenCalled()
     expect(editor()).toBeNull()
+  })
+
+  it('says a linked file could not be opened when the thread’s folder cannot be found', async () => {
+    useAppStore.setState({ activeThreadId: 't1', threads: [startedThread('t1')] })
+    await act(async () => root.render(createElement(Fragment, null, createElement(MainViewTabs), createElement(FilesPanel), createElement(ToastHost))))
+    await flush()
+    window.mousse.app.getFilesRoot = async () => { throw new Error("Error invoking remote method 'app:getFilesRoot': Error: Thread not found") }
+    try {
+      await openLink('notes.txt')
+      await flush()
+      expect(document.body.textContent).toContain('Couldn’t open the file.')
+      // The reason is the message's tooltip, and goes with a Report.
+      expect(document.querySelector('.ui-toast-text')?.getAttribute('title')).toBe('Thread not found')
+      expect(editor()).toBeNull()
+    } finally {
+      act(() => dismissToast())
+    }
   })
 
   it('reads a file picked inside a registered UNC checkout with checkout scope', async () => {

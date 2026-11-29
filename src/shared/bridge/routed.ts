@@ -642,6 +642,12 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     required: ['path', 'content'],
     ...staging(['content'])
   }),
+  // The Files panel's save from another computer, the counterpart of a window's `files.writeDirect` there: the file as
+  // typed, into the folder `files.read` reads the thread's files from. It records no action and waits for no turn.
+  'files.save': write('thread', ['threadId', 'path', 'content', ROUTED_STAGED_KEY], {
+    required: ['path', 'content'],
+    ...staging(['content'])
+  }),
   'publish.start': write(
     'thread',
     ['threadId', 'targetBranch', 'expectedSourceSha', 'expectedTargetSha', GEN, 'operationId'],
@@ -1186,7 +1192,7 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   {
     methods: ['files.root', 'files.writeDirect'],
     reason:
-      'They are the Files panel of a window on the computer itself: a routed call names the thread and gets the daemon search, listing and Undo-able save instead.'
+      'They are the Files panel of a window on the computer itself: a routed call names the thread and gets the daemon search, listing and the save held inside the thread’s folder (files.save) instead.'
   },
   {
     methods: ['review.turnFile'],
