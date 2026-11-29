@@ -287,6 +287,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'thread.messageImage': read('thread', ['threadId', 'messageId', 'queueItemId', 'index'], {
     required: ['index']
   }),
+  // A picture file a reply shows by its path (`![…](C:\…\shot.png)`), in pieces: only one the named reply's own text
+  // shows, of a picture type, and only bytes that read as that picture (`handlers.ts`, `thread.replyImage`).
+  'thread.replyImage': read('thread', ['threadId', 'messageId', 'src', 'offset', 'length'], {
+    required: ['messageId', 'src']
+  }),
   'orchestrator.isTurnActive': read('thread', ['threadId']),
   'orchestrator.contextUsage': read('thread', ['threadId', 'draftInput', 'mode']),
   'orchestrator.pendingQuestions': read('thread', ['threadId']),
@@ -898,6 +903,7 @@ export const ROUTED_LARGE_READS: readonly string[] = [
   'thread.snapshot',
   'thread.messages',
   'thread.messageImage',
+  'thread.replyImage',
   'thread.changesSince',
   'files.read',
   'files.readAsset',

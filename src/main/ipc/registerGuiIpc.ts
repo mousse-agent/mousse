@@ -2659,6 +2659,12 @@ export function registerGuiIpc(
       withThreadId({ queueItemId, index }, threadId)
     )
   )
+  // A picture a reply of another computer's thread shows by its file's path: that computer reads it, in pieces.
+  registerHandler('threads:replyImage', async (_e, threadId: string, messageId: string, src: string): Promise<FileAsset> =>
+    readAssetInPieces((offset, length) =>
+      guiMms.request<AssetPiece>('thread.replyImage', withThreadId({ messageId, src, offset, length }, threadId))
+    )
+  )
 
   // What a window has in view may be older than what happened on the other computer once a call there is
   // not confirmed ("may have happened"): read it again.

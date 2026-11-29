@@ -874,6 +874,11 @@
     "digest": "e3300eb7696bc9fd",
     "security": "04f7c680ffd36337"
   },
+  "thread.replyImage": {
+    "version": 1,
+    "digest": "7027d27fed6e34dd",
+    "security": "04f7c680ffd36337"
+  },
   "thread.snapshot": {
     "version": 2,
     "digest": "f27b6fe4a93d6472",

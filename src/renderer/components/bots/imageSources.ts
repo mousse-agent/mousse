@@ -1,7 +1,8 @@
 import type { BotChatMessage } from '../../../shared/bots/personal/chat'
 import type { LightboxImage } from '../../chat/components/agent-elements/image-lightbox'
-import { markdownImages } from '../../chat/components/agent-elements/image-sources'
-import { isAbsolutePath } from '../../utils/filesBrowse'
+import { isImageFile, localImagePath, markdownImages } from '../../../shared/replyImages'
+
+export { isImageFile, SHOWN_IMAGE_TYPES } from '../../../shared/replyImages'
 
 /**
  * The images of a bot's chat: the owner's attached photos and screenshots, files from the bot's work and images in
@@ -10,9 +11,6 @@ import { isAbsolutePath } from '../../utils/filesBrowse'
  * remote image never loads (it would tell its server who read the chat and when): it shows as a link instead.
  */
 
-const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp'])
-/** The types an image file must turn out to be once read. */
-export const SHOWN_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 const DATA_IMAGE = /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[a-z0-9+/=\s]+$/i
 
 export type BotImageSource =
@@ -20,42 +18,6 @@ export type BotImageSource =
   | { kind: 'file'; path: string }
   | { kind: 'link'; url: string }
   | { kind: 'blocked' }
-
-/** True when a file name or path ends in a type the chat shows as a picture. */
-export function isImageFile(name: string): boolean {
-  const extension = /\.([a-z0-9]+)$/i.exec(name.trim())?.[1]?.toLowerCase()
-  return extension !== undefined && IMAGE_EXTENSIONS.has(extension)
-}
-
-const decoded = (value: string): string | null => {
-  try {
-    return decodeURIComponent(value)
-  } catch {
-    return null
-  }
-}
-
-/** A local image path from a `file:` URL or a full path; null for anything else (network shares included). */
-function localPath(src: string): string | null {
-  let path: string | null = src
-  if (/^file:/i.test(src)) {
-    let url: URL
-    try {
-      url = new URL(src)
-    } catch {
-      return null
-    }
-    if (url.host && url.host !== 'localhost') return null
-    path = decoded(url.pathname)
-    // file:///C:/photo.png names C:/photo.png.
-    if (path && /^\/[a-zA-Z]:[\\/]/.test(path)) path = path.slice(1)
-  } else {
-    // Markdown escapes a path's spaces and other characters (%20).
-    path = decoded(src)
-  }
-  if (!path || path.includes('\0') || /^[\\/]{2}/.test(path) || !isAbsolutePath(path)) return null
-  return isImageFile(path) ? path : null
-}
 
 /** What an image's `src` in a bot chat may show as. */
 export function botImageSource(src: string | undefined | null): BotImageSource {
@@ -70,7 +32,7 @@ export function botImageSource(src: string | undefined | null): BotImageSource {
       return { kind: 'blocked' }
     }
   }
-  const path = localPath(value)
+  const path = localImagePath(value)
   return path ? { kind: 'file', path } : { kind: 'blocked' }
 }
 

@@ -334,6 +334,7 @@ export const PROTOCOL_METHODS = [
   'thread.snapshot',
   'thread.messages',
   'thread.messageImage',
+  'thread.replyImage',
   'thread.changesSince',
   'orchestrator.send',
   'orchestrator.sendAccepted',

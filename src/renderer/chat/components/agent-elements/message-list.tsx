@@ -29,7 +29,7 @@ import { collectThreadImages } from "./image-sources";
 import { AppletCard, isAppletPart } from "../../../components/applets/AppletCard";
 import { holdReplyPacing } from "../../../lib/replyPacingSetting";
 import { LiveMarkdown } from "./live-markdown";
-import { THREAD_IMAGES, threadImageUrl } from "./thread-images";
+import { ReplyImageMessage, ReplyImageThread, THREAD_IMAGES, threadImageUrl } from "./thread-images";
 import { ErrorMessage } from "./error-message";
 import { errorAction } from "../../adapters/mousseToUI";
 import { useTurnActions } from "./turn-actions";
@@ -2298,10 +2298,14 @@ export const MessageList = memo(function MessageList({
   // An image opened anywhere in the thread steps through all of the thread's images (subagent results joined
   // to a reply show none of their own).
   const threadImages = () =>
-    collectThreadImages(normalizedMessages.filter((message) => !isResultNotice(message)), threadImageUrl);
+    collectThreadImages(
+      normalizedMessages.filter((message) => !isResultNotice(message)),
+      (src, messageId) => threadImageUrl(src, messageId, threadId),
+    );
 
   return (
     <ToolOpenContext.Provider value={toolOpenStore}>
+    <ReplyImageThread.Provider value={threadId ?? null}>
     <ImageGalleryProvider images={threadImages}>
     <div
       className="an-message-list-wrap relative flex-1 min-h-0 flex flex-col"
@@ -2433,6 +2437,7 @@ export const MessageList = memo(function MessageList({
     )}
     </div>
     </ImageGalleryProvider>
+    </ReplyImageThread.Provider>
     </ToolOpenContext.Provider>
   );
 });
@@ -3445,15 +3450,17 @@ const AssistantParts = memo(function AssistantParts({
               data-message-id={msg.id}
               data-part-index={i}
             >
-              <LiveMarkdown
-                messageId={msg.id}
-                images={THREAD_IMAGES}
-                content={text}
-                className="leading-relaxed [&_p]:leading-relaxed"
-                streaming={isLast && isStreaming}
-                // Text followed by a tool call or more text is finished: it shows whole.
-                paced={isLast && isStreaming && !parts.slice(i + 1).some((later) => isTextPart(later) || isV5ToolPart(later))}
-              />
+              <ReplyImageMessage.Provider value={msg.id}>
+                <LiveMarkdown
+                  messageId={msg.id}
+                  images={THREAD_IMAGES}
+                  content={text}
+                  className="leading-relaxed [&_p]:leading-relaxed"
+                  streaming={isLast && isStreaming}
+                  // Text followed by a tool call or more text is finished: it shows whole.
+                  paced={isLast && isStreaming && !parts.slice(i + 1).some((later) => isTextPart(later) || isV5ToolPart(later))}
+                />
+              </ReplyImageMessage.Provider>
             </div>,
           );
         }

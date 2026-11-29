@@ -316,6 +316,24 @@ describe('a long thread of another computer', () => {
     ])
   })
 
+  it('reads a picture a reply shows by its path from that computer, piece by piece, joined whole', async () => {
+    const bytes = Buffer.from('a picture of nine bytes'.slice(0, 9))
+    const piece = async (method: string, params?: unknown) => {
+      calls.push({ method, params })
+      const { offset } = params as { offset: number }
+      // Two pieces: the first five bytes, then the rest.
+      const part = offset === 0 ? bytes.subarray(0, 5) : bytes.subarray(offset)
+      return { mimeType: 'image/png', size: bytes.length, mtimeMs: 1, data: part.toString('base64') }
+    }
+    request.mockImplementationOnce(piece).mockImplementationOnce(piece)
+    const picture = (await invoke('threads:replyImage', REMOTE, 'message-4', 'C:%5Cshots%5Cpage.png')) as { data: Uint8Array; mimeType: string }
+    expect({ mimeType: picture.mimeType, bytes: Buffer.from(picture.data) }).toEqual({ mimeType: 'image/png', bytes })
+    expect(calls.map((call) => [call.method, call.params])).toEqual([
+      ['thread.replyImage', expect.objectContaining({ threadId: REMOTE, messageId: 'message-4', src: 'C:%5Cshots%5Cpage.png', offset: 0 })],
+      ['thread.replyImage', expect.objectContaining({ threadId: REMOTE, offset: 5 })]
+    ])
+  })
+
   it('hands the window the part that was left out of the first view', async () => {
     const broadcasts: Array<{ channel: string; data: unknown }> = []
     const { broadcastThreadSnapshot } = await import('../src/main/mms/protocolEventBridge')
