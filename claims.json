@@ -188,7 +188,7 @@
         "src/renderer/hooks/useStillPending.ts"
       ],
       "claimedAt": "2026-11-29T20:14:51.347Z",
-      "expiresAt": "2026-11-29T22:41:19.041Z"
+      "expiresAt": "2026-11-29T23:51:49.985Z"
     },
     {
       "task": "issue-2287-ipc-error-kinds",
