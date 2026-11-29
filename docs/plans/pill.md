@@ -225,8 +225,8 @@ Read at `e067e95b9`; file and line references are from that commit.
   linked device (`BotDeviceAccessStore.ts:128-146`, `MmsProfileServices.ts:397-407`).
 - A bot with no grant row has its starter permissions approved by the owner's first chat message
   (`approveStarterIfNeeded`, `BotEngine.ts:1925`).
-- A bot's name on a thread is hidden from devices outside the bot's reach by `withHiddenBots`
-  (`src/mms/bots/botReach.ts:150-176`), which knows only `startedByBot`.
+- At this baseline, `withHiddenBots` in `src/mms/bridge/remote/botReach.ts` hides the `startedByBot` name from
+  devices outside the bot's Reach.
 
 **The root of it:** speech is built into one composer of one window, and a bot can be talked to only in its own
 chat. The pill needs a second window, speech that is not tied to a composer, and a way for a bot to answer in an
@@ -434,8 +434,9 @@ as too much memory (then option B of 4.3).
   `instructionsOf`, which describes bot tools this thread does not have (`BotEngine.ts:3701`), or the chat's memory
   pack, which needs an activation and an epoch (`contextPack.ts:195-206`): it reads the bot's definition and its kept
   memories and changes nothing. If the bot is gone, the pack is left out and the thread carries on.
-- `withHiddenBots` (`botReach.ts`) hides `answeredAs` from a device outside the bot's reach, as it hides
-  `startedByBot`.
+- `withHiddenBots` (`botReach.ts`) hides `answeredAs` from a device outside the bot's Reach, as it hides
+  `startedByBot`. Shared streams and cached mutation replies omit `answeredAs` because they can be replayed to a
+  reader whose Reach has changed.
 - When the first turn of such a thread ends, the bot's journal gets one entry: the kind, the thread's title and its
   link.
 - Nothing else about bots changes. In particular rule 4.

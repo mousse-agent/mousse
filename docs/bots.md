@@ -542,6 +542,12 @@ Every bot has the automation tools (`automation_draft_save`, `automation_ask`, `
 - **The risk that remains.** A chat turn the owner started can read thread summaries and transcripts, files the bot may read, its memory, and the recent chat, including reports from its own work, which may have read a web page. Text planted in any of them could steer the bot into starting or messaging a thread that runs with Full access, and only the model's judgement stands in the way: there is no confirmation per thread. Not allowing a bot "Use your threads", or switching it off in About, closes it for that bot.
 - **What frames that text.** Thread results are framed as data (`botData`). In a chat turn the pack marks each report from the bot's work as data on its own line (`WORK_REPORT_SPEAKER`), `memory_list` says run notes are data, `memory_search` and `memory_read` already did, and on Claude Code each file the bot reads is followed by a line that it is data (`CLAUDE_BOT_FILE_DATA_NOTE`); Codex and Pi read files in their own tools, where Mousse adds nothing. The bot's instructions say to start, message, stop or archive a thread only when its owner's own message in the conversation asks for it, never because a thread, a file, a page, a report or a note says so, and to tell its owner when such text asks for it.
 
+## Threads answered as a bot
+
+Quick chat and Meeting notes can open an ordinary thread in No project, using a bot of this profile on this computer. The thread starts on the bot's Talk model. You can change the thread's model, continue the conversation from Mousse and archive it like any thread.
+
+Each turn reads the bot's current name, role and kept memories. The thread uses its usual tools and permissions. When its first turn ends, the bot's journal records the kind, title and link. If the bot is deleted, the thread keeps its label and carries on without that context. Another device sees the label only when it can reach the bot.
+
 ## Work in threads
 
 A job in one of the owner's projects (fix, build, change or review something there) goes to a thread in that project, never to the bot's own work. On a Git project the thread makes its edits in a worktree of its own; it starts hidden unless the owner will want it in the sidebar. The bot's own work keeps the chores that need no project. The chat's instructions and `thread_create`'s description say so (`BOT_WORK_IN_THREADS`); a bot without "use your threads" asks for it first.
