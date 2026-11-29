@@ -309,6 +309,19 @@ describe('a new chat that deletes itself (issue #672)', () => {
     await expect(prepareComposerThread({ ...deps, workspace: { worktreeEnabled: false, node, expiryMs: 3_600_000 } })).resolves.toBe(created.id)
     expect(activate).toHaveBeenLastCalledWith(created)
   })
+
+  it('on another computer, still sends to an empty chat used again when its expiry is refused there', async () => {
+    const node = 'nod_studio000000000000000000' as never
+    const draft = { id: `${node}:draft`, node, worktreeEnabled: false } as Thread
+    const setExpiry = vi.fn(async () => { throw new Error('Update Mousse on Studio to do this.') })
+    const update = vi.fn()
+    const deps = { setWorktreeEnabled: vi.fn(), update, stillVisible: () => true, activate: vi.fn(), select: vi.fn(async () => {}), create: vi.fn(), setExpiry }
+    vi.spyOn(console, 'warn').mockImplementationOnce(() => undefined)
+    await expect(prepareComposerThread({ ...deps, thread: draft, workspace: { worktreeEnabled: false, node, expiryMs: 3_600_000 } })).resolves.toBe(draft.id)
+    expect(setExpiry).toHaveBeenCalledWith(draft.id, expect.any(String), false)
+    expect(deps.create).not.toHaveBeenCalled()
+    expect(update).not.toHaveBeenCalled()
+  })
 })
 
 describe('a new worktree from another branch', () => {

@@ -289,6 +289,43 @@ describe('the row menu', () => {
     expect(row(asking.id).textContent).toContain('Input')
   })
 
+  it("says Approval on this computer's threads at once while another computer is slow to answer, and keeps that computer's once read", async () => {
+    const node = 'nod_0123456789abcdefghjkmnpqrs'
+    const there = { ...project(`${node}:p2`, 'There'), node }
+    const here = thread('a', 'Here')
+    const remote = thread(`${node}:t1`, 'There work', { node, projectId: there.id })
+    const approval = (threadId: string) =>
+      [{ requestId: 'r-' + threadId, threadId, questions: [{ id: 'q', prompt: '?', options: [{ id: 'allow', label: 'Allow once', decision: 'allow', scope: 'once' }, { id: 'reject', label: 'Reject', decision: 'reject' }] }] }]
+    let answerThere: (pending: unknown) => void = () => undefined
+    let asked: () => void = () => undefined
+    // This computer answers at once; the other computer only when the test says.
+    const pendingQuestions = vi.fn((threadId?: string) => (threadId ? new Promise((resolve) => { answerThere = resolve }) : Promise.resolve(approval(here.id))))
+    ;(window as unknown as { mousse: unknown }).mousse = preload({
+      orchestrator: { pendingQuestions, onQuestionsPending: (listener: () => void) => { asked = listener; return () => undefined }, onQuestionsCleared: () => () => undefined }
+    })
+    useAppStore.setState({
+      projects: [project('p1', 'Mousse'), there], threads: [here, remote], activeThreadId: null, threadsSidebarView: 'projects', sidebarMode: 'projects',
+      threadActivity: { [here.id]: 'awaiting_input', [remote.id]: 'awaiting_input' }
+    })
+    act(() => root.render(createElement(ThreadsSidebar)))
+    for (const toggle of host.querySelectorAll<HTMLButtonElement>('.threads-sidebar-project-toggle')) if (toggle.getAttribute('aria-expanded') !== 'true') click(toggle)
+    const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+    await settle()
+    expect(row(here.id).textContent).toContain('Approval')
+    expect(row(remote.id).textContent).toContain('Input')
+
+    await act(async () => answerThere(approval(remote.id)))
+    await settle()
+    expect(row(remote.id).textContent).toContain('Approval')
+
+    // A request asked again reads both again: the other computer's thread says Approval until its new answer comes.
+    act(() => asked())
+    await settle()
+    expect(pendingQuestions).toHaveBeenCalledTimes(4)
+    expect(row(here.id).textContent).toContain('Approval')
+    expect(row(remote.id).textContent).toContain('Approval')
+  })
+
   it('opens on a project row from its "…" button, with Remove project…', () => {
     show([thread('a', 'Fix tests')])
     click(host.querySelector('[aria-label="More actions for Mousse"]')!)
@@ -379,6 +416,26 @@ describe('failures', () => {
     click(toastButton('retry'))
     await flush()
     expect(threadsApi.pin).toHaveBeenCalledTimes(2)
+    expect(toast()).toBeNull()
+  })
+
+  it('shows why Archive after was refused on a thread of another computer, with Retry', async () => {
+    threadsApi.setExpiry.mockRejectedValueOnce(new Error("Error invoking remote method 'threads:setExpiry': Error: Update Mousse on Studio to do this."))
+    const node = 'nod_0123456789abcdefghjkmnpqrs'
+    const there = { ...project(`${node}:p2`, 'Mousse'), node }
+    const remote = thread(`${node}:t9`, 'Remote work', { node, projectId: there.id })
+    useAppStore.setState({ projects: [there], threads: [remote], threadActivity: {}, activeThreadId: null, threadsSidebarView: 'projects', sidebarMode: 'projects' })
+    act(() => root.render(createElement('div', null, createElement(ThreadsSidebar), createElement(ToastHost))))
+    openProject()
+    click(host.querySelector('[aria-label="More actions for Remote work"]')!)
+    click(menuItem('Archive after'))
+    click(menuItem('After 1 hour'))
+    await flush()
+    expect(toast()?.getAttribute('role')).toBe('alert')
+    expect(toast()?.textContent).toContain('Could not change when the thread is archived · Update Mousse on Studio to do this.')
+    click(toastButton('retry'))
+    await flush()
+    expect(threadsApi.setExpiry).toHaveBeenCalledTimes(2)
     expect(toast()).toBeNull()
   })
 

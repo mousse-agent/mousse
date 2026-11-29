@@ -130,9 +130,10 @@ export async function prepareComposerThread(deps: {
     deps.update(updated)
   }
   if (expiresAt && deps.setExpiry) {
-    const updated = await deps.setExpiry(thread.id, expiresAt, workspace.expiryStopsRun === true)
+    // An empty chat of another computer, used again (a send that failed, tried again), is kept as a new one is.
+    const updated = workspace.node ? await expireThere(thread) : await deps.setExpiry(thread.id, expiresAt, workspace.expiryStopsRun === true)
     if (!deps.stillVisible()) return null
-    deps.update(updated)
+    if (updated !== thread) deps.update(updated)
   }
   return deps.stillVisible() ? thread.id : null
 }
