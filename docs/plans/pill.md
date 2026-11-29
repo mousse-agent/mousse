@@ -295,9 +295,8 @@ chat the bot's memory tool is a later step, not in this plan.
 | B. Loudness, as `LiveChunker` does | Already there. | Triggers on noise; cannot be trusted to stop the voice. |
 | C. Press to finish each turn | Smallest. Always right. | Not a conversation. |
 
-**A**, with C always there as well: the voice bar's Send-now button and the shortcut end a turn at once. If spike S3
-shows voice activity cannot be told from the bot's own voice on laptop speakers, interrupting by voice is on only
-with headphones and a tap interrupts otherwise.
+**A**, with C always there as well: the voice bar's Send-now button and the shortcut end a turn at once. S3 could not
+verify echo cancellation on laptop speakers, so voice interruption requires the opt-in setting, and a tap interrupts otherwise.
 
 ### 4.5 How dictated text reaches another app
 
@@ -570,7 +569,7 @@ Each is a short spike with a rule for its result. A spike's code is thrown away.
 |---|---|---|---|
 | S1 | Does one window that changes size around a fixed bead stay smooth, stay above full-screen apps, keep transparent corners and not take focus, on Windows, macOS, X11 and Xwayland (KDE, GNOME)? | B1 | Two windows: the bead and a second for the composer and toast. |
 | S2 | Do Electron global shortcuts fire in a Wayland session while a Wayland app has focus? Can the GlobalShortcuts portal be used from main? | B4 | `mousse --pill=<action>` bound in system settings; Settings says so. |
-| S3 | With the voice playing through the same page, does echo cancellation leave the voice-activity model quiet on laptop speakers? | C3 | Interrupting by voice only with headphones; tap to interrupt otherwise. |
+| S3 | With the voice playing through the same page, does echo cancellation leave the voice-activity model quiet on laptop speakers? | C3 | Interrupting by voice requires the opt-in setting. Tap to interrupt otherwise. |
 | S4 | Cost of the voice-activity model while listening. | C1 | Loudness gate in front of it; if still above 5% of a core, loudness alone and no interrupting by voice. |
 | S5 | Time from a sentence to its first sound with Kokoro and with a Worker voice. | C2 | Above 1 s: speak the first clause alone to start sooner. |
 | S6 | Pressing Paste in another app per system: a Rust helper or the computer-use driver. | D1 | Clipboard only on that system. |
