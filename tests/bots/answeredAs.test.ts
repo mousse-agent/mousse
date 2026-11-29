@@ -74,10 +74,28 @@ describe('threads answered as a bot', () => {
   }
 
   it('refuses projects, unknown or foreign bots, deleted bots and callers on another computer before writing a thread', async () => {
+    const engine = mms.personalBots!
+    const foreignId = 'foreign-owner'
+    const remoteId = 'placed-elsewhere'
+    engine.createBot({ ...bot, id: foreignId })
+    engine.createBot({ ...bot, id: remoteId })
+    const readDefinition = engine.definitionOf.bind(engine)
+    // The current definition store refuses these shapes at ingress. Simulate the definitions a
+    // future owner or placement type could return, while keeping real live registry rows.
+    vi.spyOn(engine, 'definitionOf').mockImplementation((id) => {
+      const definition = readDefinition(id)
+      if (id === foreignId) return { ...definition, owner: { kind: 'person', id: 'someone-else' } } as unknown as BotDefinition
+      if (id === remoteId) return { ...definition, placement: { kind: 'another_computer' } } as unknown as BotDefinition
+      return definition
+    })
     const before = mms.threads.listAllThreads().length
     await expect(create({ projectId: 'project' })).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(create({ answeredAs: { ...answeredAs, botId: 'other-profile-bot' } })).rejects.toMatchObject({ code: 'bot_not_found' })
     await expect(create({ answeredAs: { ...answeredAs, botId: 'nod_0123456789abcdefghjkmnpqrs:ada' } })).rejects.toThrow()
+    for (const botId of [foreignId, remoteId]) {
+      expect(bots.registry(botId)?.deletedAt).toBeNull()
+      await expect(create({ answeredAs: { ...answeredAs, botId } })).rejects.toMatchObject({ code: 'bot_not_found' })
+    }
     await expect(create({}, 'bridge')).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(create({ answeredAs: { ...answeredAs, kind: 'work' } })).rejects.toMatchObject({ code: 'invalid_params' })
     bots.markDeleted(bot.id)
