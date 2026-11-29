@@ -5,9 +5,16 @@
  * image with the scrim baked into the same background, no fixed attachment and no blur.
  *
  * While a wallpaper shows (`html[data-wallpaper]`) the transcript fades through a mask, as it does for acrylic and the
- * frosted composer (polish.css), because the painted fade bands would cover the image with the pane's colour.
+ * frosted composer (polish.css; bots.css for a bot's chat), because the painted fade bands would cover the image with
+ * the pane's colour.
  */
 html[data-wallpaper] .chat {
+  isolation: isolate;
+}
+
+/* A bot's chat draws the same layer (BotChatView.tsx); its pane holds it, not the applet beside it. */
+html[data-wallpaper] .bot-conversation {
+  position: relative;
   isolation: isolate;
 }
 
