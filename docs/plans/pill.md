@@ -497,6 +497,8 @@ as too much memory (then option B of 4.3).
 - **Spoken-length replies**: a turn sent by voice carries `spoken: true`. The daemon adds one line to that turn's
   preamble asking for a short answer that reads well aloud. The message is stored and shown as any other. This is
   its own slice and voice chat works without it.
+  The hint applies when a local send starts a turn, including after it waits in the queue. A message that joins an
+  existing turn uses that turn's preamble, and sends to another computer use the existing send protocol.
 - **The composer**: in `ComposerFooter`, when there is nothing to send and no run, the send slot shows the Voice chat
   button instead of the disabled Send. During voice chat the footer is the voice bar (wave, Mute, Send now, End) the
   way the recorder bar replaces it today. The dictation microphone button stays as it is.
