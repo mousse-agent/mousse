@@ -61,6 +61,8 @@ export interface EngineDirectoryPort {
   cutOff?(node: NodeId): 'there' | 'here' | undefined
   name(node: NodeId): string | undefined
   client(node: NodeId): BridgeClient
+  /** No client of `node` is ready yet, but one is coming up. */
+  connecting?(node: NodeId): boolean
   /** Opens one live view of a bot's browser there (`mousse.botview`); throws `peer_offline` when not connected. */
   openBotView?(node: NodeId): EngineStream
   online(node: NodeId): boolean
@@ -253,6 +255,12 @@ export class PeerDirectory {
     } catch {
       return false
     }
+  }
+
+  /** An engine pairing whose client is not ready yet but is coming up, so a call may wait a moment for it. */
+  connecting(node: NodeId): boolean {
+    const engine = this.options.engine()
+    return !!engine?.isEngine(node) && engine.on() && engine.connecting?.(node) === true
   }
 
   /** An engine pairing that is serving (not removing or removed). */
