@@ -1169,10 +1169,7 @@ export function OrchestratorChat() {
 
       setConnectionFailed(false)
       setSendError(null)
-      const stillVisible = () => {
-      const store = useAppStore.getState()
-      return store.profileId === profileId && store.activeThreadId === targetThreadId && (targetThreadId !== null || store.openingThreadId === null)
-    }
+      const stillVisible = () => useAppStore.getState().profileId === profileId && useAppStore.getState().activeThreadId === targetThreadId
       const steerRunId = steerTarget?.runId
       const request = {
         content: content || (images?.length ? '[Image attachment]' : ''),
