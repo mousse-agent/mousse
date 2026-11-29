@@ -76,7 +76,7 @@ export async function startMeetingRecorder(options: MeetingRecorderOptions): Pro
   try {
     record = await window.mousse.meetings.start(options.profileId, claim.token, [source.kind])
   } catch (error) {
-    await window.mousse.speech.releaseMicrophone(claim.token)
+    await window.mousse.speech.releaseMicrophone(claim.token).catch(() => undefined)
     throw error
   }
   const recorder = new ActiveMeetingRecorder(options, record, claim.token, source, maxSeconds)
@@ -153,8 +153,9 @@ class ActiveMeetingRecorder implements MeetingRecorder {
       await this.writes
       while (this.processing) await this.processing
       if (this.failure) throw this.failure
-      this.setRecord(await this.bridge.finish(profileId, id))
+      const finished = await this.bridge.finish(profileId, id)
       await this.release()
+      this.setRecord(finished)
       return this.record
     })
     return this.stopping
