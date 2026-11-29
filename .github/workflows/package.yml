@@ -101,6 +101,8 @@ jobs:
           key: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-${{ hashFiles('native/voice-engine/Cargo.lock', 'native/voice-engine/Cargo.toml', 'native/voice-engine/build.rs', 'native/voice-engine/src/**') }}
           restore-keys: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-
       - run: npm run dist:linux
+      - name: Check the package carries the input helper
+        run: test -x "$UNPACKED/resources/input-helper/mousse-input"
       - name: Check the package carries the voice engine
         run: test -x "$UNPACKED/resources/voice-engine/mousse-voice"
       # The release helper of the engine commit the app pins (phase1b.desktop-builds).
@@ -253,6 +255,10 @@ jobs:
       - name: Check the package carries the SSH helper
         run: |
           if (-not (Test-Path "$env:UNPACKED\resources\editor-ssh\sshd.exe")) { throw "$env:UNPACKED has no resources\editor-ssh\sshd.exe" }
+      - name: Check the package carries the input helper
+        if: matrix.part == 'app'
+        run: |
+          if (-not (Test-Path "$env:UNPACKED\resources\input-helper\mousse-input.exe")) { throw "$env:UNPACKED has no resources\input-helper\mousse-input.exe" }
       - name: Check the package carries the voice engine
         if: matrix.part == 'app'
         run: |
@@ -390,6 +396,8 @@ jobs:
           out=$("$app/Contents/Resources/mousse-cli" --version)
           echo "$out"
           test "$out" = "mousse-cli $VERSION"
+      - name: Check the package carries the input helper
+        run: test -x release/mac*/Mousse.app/Contents/Resources/input-helper/mousse-input
       - name: Check the package carries the voice engine
         if: matrix.arch == 'arm64'
         run: test -x release/mac*/Mousse.app/Contents/Resources/voice-engine/mousse-voice
