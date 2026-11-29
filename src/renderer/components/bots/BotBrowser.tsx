@@ -67,9 +67,9 @@ export function BotBrowserPreview({ bot, view: given }: { bot: BotSummary; view:
 
 /**
  * The bot's browser in its side panel (the general `WatchedBrowserPane`), or full screen over the centre pane. The
- * owner watches; the switch beside the address takes it over for this window (the bot's actions wait), and everything
- * they do then reaches the page in order, each input answered; pressed again, it gives it back. A closed browser can be
- * opened again here, under the owner's control.
+ * owner watches; using the page takes it for this window (the bot's actions wait), and everything they do then reaches
+ * the page in order, each input answered. It goes back when they message the bot, close the view, or press Give back.
+ * A closed browser can be opened again here, under the owner's control.
  */
 export function BotBrowserPane({ bot, view, fullScreen }: { bot: BotSummary; view: BotBrowserView; fullScreen?: WatchedBrowserFullScreen }) {
   const busy = useBotBrowserStore((state) => state.busy)
@@ -85,9 +85,5 @@ export function BotBrowserPane({ bot, view, fullScreen }: { bot: BotSummary; vie
       <p>{view.stopped ? 'The browser stopped.' : `${bot.name}'s browser is closed.`}</p>
       <button type="button" disabled={busy || Boolean(blocked)} title={blocked} onClick={() => open(/^https?:\/\//i.test(typed) ? typed : undefined)}>Open it</button>
     </>}
-    line={(holding) => holding === 'window' ? `${bot.name} waits until you give it back.`
-      : holding === 'this-window' ? ''
-      : holding === 'another-window' ? 'Held in another window. Take over to use it here.'
-      : holding === 'agent' ? ''
-      : `Only ${bot.name} uses this browser. Open it to sign in to a site for it.`} />
+    line={(holding) => holding === 'closed' ? `Only ${bot.name} uses this browser. Open it to sign in to a site for it.` : undefined} />
 }

@@ -48,7 +48,8 @@ async function fixture() {
   const browser = new MmsBrowserService({ profileId, profileRoot: root, workerArtifactRoot, artifacts, installationBrowserRoot: MANAGED_BROWSER_ROOT,
     threadExists: () => true, createManagedBackend: () => broker })
   const idle: Array<() => void> = []
-  const bots = new BotBrowsers({ profileId, browser: () => browser, homeThread: (botId) => HOMES[botId], setTimer: (fn) => { idle.push(fn); return { clear: () => { idle.splice(idle.indexOf(fn) >>> 0, 1) } } } })
+  // The bot's actions don't wait for an owner who holds the browser here: they are refused at once.
+  const bots = new BotBrowsers({ profileId, browser: () => browser, homeThread: (botId) => HOMES[botId], ownerWaitMs: 0, setTimer: (fn) => { idle.push(fn); return { clear: () => { idle.splice(idle.indexOf(fn) >>> 0, 1) } } } })
   const site = await startFixtureSite()
   cleanups.push(async () => {
     await bots.removeBot(BOT_A, true)

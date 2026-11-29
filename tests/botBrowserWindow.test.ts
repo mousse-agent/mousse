@@ -76,7 +76,7 @@ function host() {
   const bots = new BotBrowsers({
     profileId: 'p', browser: () => service, homeThread: () => 'home', now: () => now, setTimer: () => ({ clear: () => undefined }),
     leaseTimer: (fn) => { const lease = { fn, cleared: false }; leases.push(lease); return { clear: () => { lease.cleared = true } } },
-    holdLeaseMs: 120_000, computerName: 'Desk'
+    holdLeaseMs: 120_000, computerName: 'Desk', ownerWaitMs: 0
   })
   bots.setNotice((_botId, text) => notices.push(text))
   /** The window ends by itself: closed by the person, or stopped. */
