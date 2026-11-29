@@ -1230,6 +1230,11 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const ownBots = useBotsStore((s) => s.bots)
   const mentionBots = useMemo<TaggableBot[]>(() => ownBots.filter((other) => other.id !== bot.id && !other.lives)
     .map((other) => ({ id: other.id, name: other.name, description: other.description, look: other.look })), [ownBots, bot.id])
+  // Voice chat talks to the bot through its chat's own send.
+  const voiceChat = useMemo(() => ({
+    key: `bot:${bot.id}`,
+    target: async () => (await import('../../voice/botVoiceTarget')).createBotVoiceTarget(bot.id)
+  }), [bot.id])
 
   return <BotFilesProvider botId={bot.id} open={openFile} failed={fileFailed} remote={remote}><ImageGalleryProvider images={chatImages} actions={pictureActions}>
     {/* The chat pane: the conversation, and an applet beside it. The side panel docks outside it. */}
@@ -1385,6 +1390,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             onSend={() => { if (remote || pasted.beforeSend()) void submitBotChat(bot.id) }}
             onStop={() => void store().stop(bot.id)}
             lastPrompt={lastPrompt}
+            voiceChat={voiceChat}
           />
         </ComposerNoticeProvider>}
       </div>
