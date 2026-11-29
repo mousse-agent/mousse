@@ -37,7 +37,8 @@ import { BrowserInputChannel, viewerPlatform, type ChannelHealth } from './brows
  *   is answered. Whether input arrives is known per browser (`inputHealth`), and a refusal is said once
  *   (`inputNote`).
  * - **There is no switch**: the person's use of the page takes the hold (`WatchedBrowserPane`), and it goes back by
- *   itself `WATCHED_BROWSER_IDLE_GIVE_BACK_MS` after their last input (a press, a key, a wheel turn, text), and at once
+ *   itself `WATCHED_BROWSER_IDLE_GIVE_BACK_MS` after their last input (a press, a key, a wheel turn, text, a tab they open,
+ *   show or close), and at once
  *   on their clear signals: they send a message to the browser's user (`answered`), close its view (`closePane`), or the
  *   view leaves the screen for longer than a moment (`viewShown`); and on Give back. A browser open in a real window, or
  *   taken while the agent asked for the person, goes back only on those signals (the person answers).
@@ -434,12 +435,16 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         if (!config.methods.open) throw new Error('This browser opens when its agent uses it.')
         return call(config.methods.open, params(key, { ...(url ? { url } : {}), ...(legacyService ? {} : { viewId: viewId(), platform: viewerPlatform() }) }))
       }),
-      tab: (key, request) => act(key, async () => {
-        if (!config.methods.tab || legacyService) throw new Error('Update Mousse where this browser runs to use its tabs.')
-        // What the person did on the tab they leave reaches it first.
-        await channels.get(key)?.drain(1_500)
-        return await call(config.methods.tab, params(key, { viewId: viewId(), request: request.op === 'new' ? { ...request, platform: viewerPlatform() } : request })) as { browser: V; hold?: WatchedBrowserHold }
-      }),
+      tab: async (key, request) => {
+        await act(key, async () => {
+          if (!config.methods.tab || legacyService) throw new Error('Update Mousse where this browser runs to use its tabs.')
+          // What the person did on the tab they leave reaches it first.
+          await channels.get(key)?.drain(1_500)
+          return await call(config.methods.tab, params(key, { viewId: viewId(), request: request.op === 'new' ? { ...request, platform: viewerPlatform() } : request })) as { browser: V; hold?: WatchedBrowserHold }
+        })
+        // Opening, showing or closing a tab is using the browser: while it is theirs, it goes back that long from now.
+        if (get().holds[key]) armIdle(key)
+      },
       inWindow: (key, op) => pausingIdle(key, () => act(key, async () => {
         const run = config.window?.()
         if (!run) throw new Error('This app can\'t open the browser in a window.')

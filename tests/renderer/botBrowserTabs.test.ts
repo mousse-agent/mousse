@@ -166,6 +166,34 @@ describe('a bot\'s Browser in its side panel', () => {
     expect((document.activeElement as HTMLInputElement).value).toBe('')
   })
 
+  it('opening, showing and closing tabs is using the browser: it goes back 15 seconds after the last of them', async () => {
+    botView = { ...botView!, tabs: [page('tab_1', 'https://example.com/', 'Example'), page('tab_2', 'https://news.example.org/today', '')] }
+    threadViews.thread_app = { open: false, control: 'bot' }
+    act(() => root.render(createElement(Harness)))
+    await vi.waitFor(() => expect(names()).toEqual(['Example', 'news.example.org']))
+    const holdOps = () => calls.filter((call) => call.method === 'bots.browser.hold').map((call) => (call.params.request as { op: string }).op).filter((op) => op !== 'renew')
+    const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      // A new page of the owner's is theirs.
+      act(() => button('New tab')!.click())
+      act(() => [...host.querySelectorAll('.surface-menu-row')].find((row) => row.textContent?.includes('Browser'))!.dispatchEvent(new MouseEvent('click', { bubbles: true })))
+      await wait(0)
+      await vi.waitFor(() => expect(useBotBrowserStore.getState().holds.bot_a).toBeDefined())
+      await wait(10_000)
+      choose('Example')
+      await wait(10_000)
+      act(() => (tab('news.example.org')!.querySelector('button[aria-label="Close news.example.org"]') as HTMLButtonElement).click())
+      await wait(14_000)
+      // 34 seconds since the new tab, 14 since the last close: still the owner's.
+      expect(holdOps()).toEqual([])
+      await wait(2_000)
+      expect(holdOps()).toEqual(['release'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('closing the last page closes the browser, and its tab with it', async () => {
     threadViews.thread_app = { open: false, control: 'bot' }
     act(() => root.render(createElement(Harness)))
