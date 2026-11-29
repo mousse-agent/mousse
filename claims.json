@@ -63,7 +63,7 @@
         "src/mms/bots/store/BotStore.ts"
       ],
       "claimedAt": "2026-11-29T21:40:20.664Z",
-      "expiresAt": "2026-11-29T23:40:20.664Z"
+      "expiresAt": "2026-11-30T00:57:41.973Z"
     },
     {
       "task": "cache-roster-verification",
