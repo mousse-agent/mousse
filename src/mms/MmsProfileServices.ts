@@ -70,6 +70,7 @@ import { Reconciler } from './run/Reconciler'
 import { RunEngine } from './run/RunEngine'
 import type { BotEngine } from './bots/activation/BotEngine'
 import { pullRequestStateOf, wakeThreadState, type WakeThreadDeps } from './bots/wakeSources'
+import { answeredAsJournalRow, answeredAsPreamble } from './bots/answeredAs'
 import { wakeEventLabel } from '../shared/bots/personal/wakes'
 import { botThreadReach } from './run/mcp/appTools/thread'
 import { openPersonalBots } from './bots/activation/open'
@@ -1113,6 +1114,11 @@ export class MmsProfileServices {
     const orchestrator = this.orchestrator
     const ptys = this.ptyManager
     this.orchestrator.setBotNames(personalBots ? (botId) => personalBots.botName(botId) : null)
+    const answerMemory = botMemory
+    if (personalBots && answerMemory) this.orchestrator.setAnsweredAsPreamble((botId) => {
+      const bot = this.threadAnswerBot(botId)
+      return bot ? answeredAsPreamble(bot, answerMemory.active(botId), Date.now()) : undefined
+    })
     // A bot answers for the threads it started while it exists, is not paused and holds "use your threads" (`supervisorOf`).
     const botStore = opened?.store
     this.orchestrator.setBotSupervision(personalBots && botStore ? (botId) => {
@@ -1204,6 +1210,15 @@ export class MmsProfileServices {
       if (event.type !== 'run.status') return
       const run = event.payload as RunRecord
       if (!TERMINAL_RUN_STATUSES.has(run.status)) return
+      if (answerMemory && run.startedAt && run.source !== 'bot') {
+        try {
+          const thread = this.threads.getThread(run.threadId)
+          if (thread?.answeredAs && this.threadAnswerBot(thread.answeredAs.botId))
+            answerMemory.append(answeredAsJournalRow(thread, thread.answeredAs))
+        } catch (error) {
+          console.warn('A thread answered as a bot could not be journaled', { threadId: run.threadId, error: error instanceof Error ? error.message : String(error) })
+        }
+      }
       // A work's subagent runs as a delegation: the run database says which (a plain subagent never reads bots.db).
       if (run.source !== 'bot' && !(run.source === 'delegation' && this.runEngine.delegations.getByChildRun(run.runId)?.bot)) return
       setImmediate(() => {

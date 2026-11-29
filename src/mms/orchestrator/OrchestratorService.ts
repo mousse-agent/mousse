@@ -2248,6 +2248,12 @@ export class OrchestratorService extends EventEmitter {
     this.botNames = names
   }
 
+  private answeredAsPreamble?: (botId: string) => string | undefined
+
+  setAnsweredAsPreamble(read: (botId: string) => string | undefined): void {
+    this.answeredAsPreamble = read
+  }
+
   /**
    * Whether a personal bot answers for the threads it started now (`supervisorOf`): it exists, is not paused and holds
    * "use your threads"; with its name now. Null: no bots, so no thread is supervised.
@@ -5064,6 +5070,10 @@ export class OrchestratorService extends EventEmitter {
     const [relay, running] = await Promise.all([relayRead, runningRead])
     // The list the thread holds now; a definition's list is its turn's, and a bot's follows its grant.
     const capabilityRevision = turn.definition || turn.bot ? undefined : this.capabilityRevisionOf(turn.threadId)
+    const answer = this.answeredAsPreamble && !turn.definition && !turn.bot
+      ? this.threadStore?.getThread(turn.threadId)?.answeredAs
+      : undefined
+    const botPreamble = answer ? this.answeredAsPreamble?.(answer.botId) : input.botPreamble
     return {
       turnToken: turn.turnToken,
       ...(turn.accessLevel ? { accessLevel: turn.accessLevel } : {}),
@@ -5086,7 +5096,7 @@ export class OrchestratorService extends EventEmitter {
           appletCatalogue,
           usableTools: mcpAttached ? this.usableAppTools(this.appToolTurns.get(turn.runId) ?? turn) : undefined,
           running
-        }), input.botPreamble)
+        }), botPreamble)
       })
     }
   }
