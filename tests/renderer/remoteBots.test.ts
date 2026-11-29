@@ -429,6 +429,16 @@ describe('its reply as it is written', () => {
     expect(transcript().textContent!.split('Three invoices are overdue.').length - 1).toBe(1)
   })
 
+  it('the next turn types, never showing the reply before it again when that reply\'s words come late', async () => {
+    const posted = message(2, { id: 'b2', text: 'Three invoices are overdue.', activationId: 'act1', at: '2026-11-07T09:00:05.000Z' })
+    await open(remote({ state: 'working', chat: { activationId: 'act2' } }), [message(1, { id: 'o1', author: 'owner', text: 'Sort the inbox.' }), posted, message(3, { id: 'o3', author: 'owner', text: 'And the spam?' })])
+    await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r1', role: 'assistant', text: 'Three invoices are overdue.\n\n', added: false, timestamp: '2026-11-07T09:00:00.000Z' }))
+    await frame()
+    expect(live()).toBeNull()
+    expect(transcript().querySelector('.bot-typing .bot-typing-dots')).not.toBeNull()
+    expect(transcript().textContent!.split('Three invoices are overdue.').length - 1).toBe(1)
+  })
+
   it('leaves when the turn takes a step', async () => {
     await open(remote({ state: 'working', chat: { activationId: 'act1' } }), [message(1, { id: 'o1', author: 'owner', text: 'Sort it.' })])
     await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r1', role: 'assistant', text: 'Looking now. ', added: false }))

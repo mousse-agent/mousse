@@ -123,6 +123,7 @@ interface ReplyNote {
   kind?: string
   content: string
   hidden?: boolean
+  timestamp?: string
 }
 
 function isReplyText(message: ReplyNote): boolean {
@@ -204,7 +205,7 @@ export function noteBotReply(event: BotReplyEvent | undefined): void {
   if (!event?.botId || typeof event.messageId !== 'string') return
   const bot = sources.bots().find((entry) => entry.id === event.botId)
   if (!bot) return
-  noteReply(bot, { id: event.messageId, role: event.role, ...(event.kind ? { kind: event.kind } : {}), content: event.text ?? '' }, event.added)
+  noteReply(bot, { id: event.messageId, role: event.role, ...(event.kind ? { kind: event.kind } : {}), content: event.text ?? '', ...(event.timestamp ? { timestamp: event.timestamp } : {}) }, event.added)
 }
 
 function noteReply(bot: BotSummary, message: ReplyNote, added: boolean): void {
