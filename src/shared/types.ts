@@ -1705,6 +1705,11 @@ export function threadRowAction(row: ThreadListVersion, held: ThreadListVersion 
   return row.seq <= held.seq ? 'drop' : 'apply'
 }
 
+export interface ThreadAnsweredAsInput {
+  botId: string
+  kind: 'quick_chat' | 'meeting_notes'
+}
+
 export interface Thread {
   id: string
   name: string
@@ -1738,6 +1743,8 @@ export interface Thread {
    * nothing that decides what a thread may do reads such a bot (`ownBotOf`).
    */
   startedByBot?: { botId: string; name: string; node?: string }
+  /** The bot's name when this No project thread was created. */
+  answeredAs?: ThreadAnsweredAsInput & { name: string }
   /**
    * Set on a thread kept out of the owner's sidebar: an agent started it (`thread_create`, here or from another computer)
    * and did not start it as independent, or a personal bot started it hidden or hid it later (a short background job).
