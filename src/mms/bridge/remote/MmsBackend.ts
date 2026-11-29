@@ -12,6 +12,7 @@ import { DomainRpcError } from '../../protocol/domainRegistry'
 import { NetError, type NodeId } from '../../../shared/net'
 import { REMOTE_MESSAGE_IMAGES_MAX_CHARS } from './RemoteApi'
 import { normalizePermissionMode, type PermissionMode } from '../../../shared/permissionMode'
+import { normalizeContextSettings } from '../../../shared/settings'
 import { keepImagesWithin, messagesBefore, newestPage, type EarlierMessages } from '../../protocol/transcriptPaging'
 import { cursorAt } from '../../../shared/pageCursor'
 import { isOpenActivityRow } from '../../run/restartNote'
@@ -486,7 +487,8 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     // Read together: skills are optional and must not hold back the models.
     const [skills, providers] = await Promise.all([
       this.effectiveSkills(projectPath).then(
-        (found) => found.map((skill) => ({ id: skill.id, name: skill.name, description: skill.description })),
+        // Where each comes from (project or personal, Mousse's or another app's) for the picker's icon.
+        (found) => found.map((skill) => ({ id: skill.id, name: skill.name, description: skill.description, scope: skill.scope, source: skill.source, ...(skill.managed ? { managed: true } : {}) })),
         // Skills are optional in the composer; models still load.
         () => [] as Array<{ id: string; name: string; description: string }>
       ),
@@ -512,6 +514,8 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         ...(caller && this.deviceLimit ? { limit: this.deviceLimit(caller.node) } : {})
       },
       skills,
+      // Where its threads compact, which a window's context popover shows for them.
+      context: normalizeContextSettings(settings.context),
       commands: COMPOSER_COMMANDS.filter((command) => !command.desktopOnly).map((command) => ({
         name: command.name,
         description: command.description,

@@ -207,6 +207,16 @@ export class MmsThreadSource implements ThreadSourcePort {
     on(s.orchestrator, 'thread-title-generation-failed', (payload: { threadId?: string }) => {
       if (payload?.threadId === threadId) deliver('thread.title-generation-failed', payload, true)
     })
+    // What the thread runs in the background changed (a monitor started or printed, a command ended): the whole picture,
+    // as a window on this computer is sent it (`thread.backgroundWork`), so the status row there keeps up.
+    on(s.orchestrator, 'background-work', (payload: { threadId?: string }) => {
+      if (payload?.threadId !== threadId) return
+      try {
+        deliver('thread.backgroundWork', s.orchestrator.backgroundWork(threadId), true)
+      } catch {
+        // A picture that cannot be read now is not worth failing the stream for; the reader reads it when it opens the thread.
+      }
+    })
     // A Send now click's outcome, for the window on another computer that clicked it (`orchestrator.steerNow`).
     on(s.orchestrator, 'steer-now', (payload: { threadId?: string; requestId?: string; outcome?: string }) => {
       if (payload?.threadId === threadId) deliver('steer.now', { requestId: payload.requestId, outcome: payload.outcome }, true)

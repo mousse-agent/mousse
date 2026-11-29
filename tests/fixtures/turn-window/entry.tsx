@@ -160,6 +160,8 @@ function turnMessages(index: number): UIMessage[] {
 }
 
 let messages: UIMessage[] = []
+/** The start of the first turn shown, which the next earlier page brings (`mountRange` with `cut`). */
+let cutMessages: UIMessage[] = []
 let turnCount = 0
 let epoch = 0
 let streaming = false
@@ -430,10 +432,15 @@ const qa = {
     render()
   },
   lastTurn: () => turnCount - 1,
-  /** Opens turns `from` to `to - 1`: the newest part of a long thread, as it arrives. */
-  async mountRange(from: number, to: number): Promise<void> {
+  /**
+   * Opens turns `from` to `to - 1`: the newest part of a long thread, as it arrives. With `cut`, that part starts inside
+   * turn `from`: its first `cut` messages (its prompt among them) are left for the earlier page (`prependRun`).
+   */
+  async mountRange(from: number, to: number, cut = 0): Promise<void> {
     turnCount = to
-    messages = Array.from({ length: to - from }, (_, index) => turnMessages(from + index)).flat()
+    const all = Array.from({ length: to - from }, (_, index) => turnMessages(from + index)).flat()
+    messages = all.slice(cut)
+    cutMessages = all.slice(0, cut)
     epoch += 1
     streaming = false
     render()
@@ -446,7 +453,8 @@ const qa = {
   async prependRun(from: number, to: number, sentinel: string, count = 24) {
     const el = container()
     const start = { top: targetTop(sentinel), scrollTop: el.scrollTop, windowed: qa.windowed() }
-    messages = [...Array.from({ length: to - from }, (_, index) => turnMessages(from + index)).flat(), ...messages]
+    messages = [...Array.from({ length: to - from }, (_, index) => turnMessages(from + index)).flat(), ...cutMessages, ...messages]
+    cutMessages = []
     render()
     const sample = () => ({ top: targetTop(sentinel), scrollTop: el.scrollTop })
     const samples = [sample()]

@@ -69,6 +69,25 @@ export function takePendingProvider(): string | undefined {
   return instanceId
 }
 
+let pendingProvidersComputer: string | undefined
+
+/**
+ * Opens Settings, Providers, of another of the user's computers (a node id): where the models of a chat that runs there
+ * are set up.
+ */
+export function openProvidersOf(node: string): void {
+  pendingProvidersComputer = node
+  openSettingsSection('providers')
+  window.dispatchEvent(new CustomEvent('mousse:settings-providers-computer', { detail: node }))
+}
+
+/** The computer whose Providers were asked for before the page was shown, consumed once. */
+export function takePendingProvidersComputer(): string | undefined {
+  const node = pendingProvidersComputer
+  pendingProvidersComputer = undefined
+  return node
+}
+
 let pendingAddProvider = false
 
 /** Opens Settings, Providers, with Add provider open: first-run setup's Add key. */

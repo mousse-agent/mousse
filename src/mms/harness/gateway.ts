@@ -3112,8 +3112,6 @@ export class Harness implements HarnessGateway {
     const record = this.record(input.instanceId, { allowDisabled: true })
     const view = record.runtime.modelRoute?.()
     if (!view) return harnessFail('unsupported', `${this.displayName(record)} has no model provider to choose.`, input.instanceId)
-    // A managed entry runs on its ChatGPT plan until its own settings can choose a provider.
-    if (record.config.setup === 'managed') return harnessFail('unsupported', `${this.displayName(record)} runs on its ChatGPT plan.`, input.instanceId)
     let route: CodexModelRoute | undefined
     if (input.route) {
       // Only what the file offers now, exactly as shown: a changed address is agreed to again.

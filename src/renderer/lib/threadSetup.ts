@@ -17,6 +17,15 @@ export function needsSetup(setup: ThreadSetup): boolean {
   return Boolean(setup.model || setup.permissionMode)
 }
 
+/** The thread's model is exactly the wanted one: the same account, model and reasoning level. */
+export function sameModel(has: ModelOverride | undefined, wanted: ModelOverride): boolean {
+  return !!has &&
+    (has.instanceId ?? '') === (wanted.instanceId ?? '') &&
+    has.llmProvider === wanted.llmProvider &&
+    has.model === wanted.model &&
+    (has.effort ?? '') === (wanted.effort ?? '')
+}
+
 /** The code of a refusal as the window gets it (a serialized app error or an `Error` with `code`). */
 export function errorCodeOf(error: unknown): string | undefined {
   const code = error && typeof error === 'object' ? (error as { code?: unknown }).code : undefined

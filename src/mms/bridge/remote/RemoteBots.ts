@@ -35,9 +35,9 @@ import {
   type RemoteAppletStatePage
 } from '../../../shared/bots/personal/remoteApplets'
 import { createHash } from 'node:crypto'
-import { holdRequest, isHoldId, isWatchId, sentInputs, viewPlatform } from '../../browser/viewer/watchedParams'
+import { holdRequest, isHoldId, isWatchId, sentInputs, tabRequest, viewPlatform } from '../../browser/viewer/watchedParams'
 import { browserNavigationUrl } from '../../../shared/browser/validation'
-import type { BotBrowserHoldRequest, BotBrowserSent } from '../../../shared/bots/personal/browser'
+import type { BotBrowserHoldRequest, BotBrowserSent, BotBrowserTabRequest } from '../../../shared/bots/personal/browser'
 import type { RemoteBotBrowsers } from './RemoteBotBrowsers'
 
 /**
@@ -337,6 +337,10 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       // Files come from this computer's own file dialog alone.
       ok((p.inputs as Array<{ input?: { kind?: unknown } }>).every((sent) => sent.input?.kind !== 'files'))
       break
+    case 'bots.browser.tab':
+      ok(isWatchId(p.viewId))
+      checked(() => { p.request = tabRequest(p.request) })
+      break
     default:
       break
   }
@@ -623,7 +627,7 @@ export function remoteBotMethods(options: {
    * The bots' browsers as another device reads, takes over and opens them (`RemoteBotBrowsers`), after this gate: Use
    * to read, Full for the rest. Absent: those rows answer that the browser is unavailable.
    */
-  browsers?: Pick<RemoteBotBrowsers, 'view' | 'hold' | 'send' | 'open'>
+  browsers?: Pick<RemoteBotBrowsers, 'view' | 'hold' | 'send' | 'open' | 'tab'>
 }): RpcMethod[] {
   const limitOf = (context: RpcContext): PermissionMode => {
     try {
@@ -923,6 +927,7 @@ export function remoteBotMethods(options: {
       })
     ),
     method('bots.browser.hold', async (p, _port, context) => browsers().hold(context.caller.node, botId(p), p.viewId as string, p.request as BotBrowserHoldRequest)),
+    method('bots.browser.tab', async (p, _port, context) => browsers().tab(context.caller.node, botId(p), p.viewId as string, p.request as BotBrowserTabRequest)),
     method('bots.browser.send', async (p, _port, context) =>
       browsers().send(context.caller.node, botId(p), p.viewId as string, p.holdId as string, p.inputs as BotBrowserSent[])
     ),

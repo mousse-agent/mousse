@@ -209,7 +209,7 @@ describe('bot method params', () => {
     const methods = remoteBotMethods({ bots: () => undefined })
     expect(methods.map((entry) => entry.method).sort()).toEqual(Object.keys(REMOTE_BOT_METHODS).sort())
     // A read's result (the chat, the model rows, the devices) is never kept in the request ledger.
-    expect(methods.filter((entry) => entry.ephemeral).map((entry) => entry.method).sort()).toEqual(['bots.applets.get', 'bots.applets.state.get', 'bots.browser.get', 'bots.browser.hold', 'bots.browser.open', 'bots.browser.send', 'bots.chat.attachment', 'bots.chat.file', 'bots.chat.list', 'bots.devices.get', 'bots.get', 'bots.memory.list', 'bots.model.choices', 'bots.model.get'])
+    expect(methods.filter((entry) => entry.ephemeral).map((entry) => entry.method).sort()).toEqual(['bots.applets.get', 'bots.applets.state.get', 'bots.browser.get', 'bots.browser.hold', 'bots.browser.open', 'bots.browser.send', 'bots.browser.tab', 'bots.chat.attachment', 'bots.chat.file', 'bots.chat.list', 'bots.devices.get', 'bots.get', 'bots.memory.list', 'bots.model.choices', 'bots.model.get'])
     expect(REMOTE_BOT_METHODS).toMatchObject({
       'bots.chat.attachment': { capability: 'read', mutating: false },
       'bots.chat.file': { capability: 'read', mutating: false },
@@ -247,7 +247,8 @@ describe('bot method params', () => {
       'bots.browser.get': { capability: 'read', mutating: false },
       'bots.browser.open': { capability: 'write', mutating: false },
       'bots.browser.hold': { capability: 'write', mutating: false },
-      'bots.browser.send': { capability: 'write', mutating: false }
+      'bots.browser.send': { capability: 'write', mutating: false },
+      'bots.browser.tab': { capability: 'write', mutating: false }
     })
     // What stays on the bot's own computer: the old single model, memory export, and its own list.
     for (const name of ['bots.model.set', 'bots.memory.export', 'bots.personal.list'])
@@ -613,7 +614,8 @@ describe('the bot level of the calling device', () => {
     'bots.browser.get': { botId: BOT },
     'bots.browser.open': { botId: BOT },
     'bots.browser.hold': { botId: BOT, viewId: 'v1', request: { op: 'take' } },
-    'bots.browser.send': { botId: BOT, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'back' } }] }
+    'bots.browser.send': { botId: BOT, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'back' } }] },
+    'bots.browser.tab': { botId: BOT, viewId: 'v1', request: { op: 'new' } }
   }
   const names = Object.keys(REMOTE_BOT_METHODS) as RemoteBotMethod[]
   /** The rows another device may call at Use; every other remote row needs Full. */

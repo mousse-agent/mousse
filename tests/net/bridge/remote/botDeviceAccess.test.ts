@@ -83,7 +83,8 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.browser.get': { botId },
     'bots.browser.open': { botId },
     'bots.browser.hold': { botId, viewId: 'v1', request: { op: 'take' } },
-    'bots.browser.send': { botId, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'back' } }] }
+    'bots.browser.send': { botId, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'back' } }] },
+    'bots.browser.tab': { botId, viewId: 'v1', request: { op: 'new' } }
   }
 }
 const NAMED = Object.keys(REMOTE_BOT_METHODS).filter((name) => name !== 'bots.create' && name !== 'bots.model.choices') as Named[]

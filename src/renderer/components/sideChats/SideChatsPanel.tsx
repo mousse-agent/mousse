@@ -15,7 +15,11 @@ import { formatAgo } from '../../lib/formatAgo'
 import { errorCodeOf } from '../../lib/threadSetup'
 import { sendErrorLine } from '../../lib/errorText'
 import { stopThreadNow } from '../../lib/stopThread'
-import { composerFilePaths, prestageImages } from '../../lib/composerFilePaths'
+import { composerFilePaths, fileAttachments, prestageImages, REMOTE_FILES_REFUSAL, REMOTE_PASTE_TOO_LONG } from '../../lib/composerFilePaths'
+import type { NodeId } from '../../../shared/net'
+import { remotePermissionCeiling, remotePermissionView } from '../../lib/remoteComputers'
+import { UNKNOWN_COMPUTER_NAME, useComputer } from '../../lib/computers'
+import { useRemoteComposerOptions } from '../../hooks/useRunOnDevices'
 import { preparedSend } from '../../lib/attachmentPreparation'
 import { useAttachmentPreparation } from '../../hooks/useAttachmentPreparation'
 import { pickerIdFor, pickerProviders, projectScope, useProviderSnapshots } from '../../lib/providerSnapshots'
@@ -23,7 +27,7 @@ import { MousseAgentChatShell } from '../../chat/components/MousseAgentChatShell
 import { chatStatusFromTurn, mousseToUIMessages, reuseUIMessages } from '../../chat/adapters/mousseToUI'
 import { usePermissionRequests } from '../../hooks/usePermissionRequests'
 import { usePendingQuestions } from '../../hooks/usePendingQuestions'
-import { ChatComposer, buildComposerMessageContent, type AttachedFile, type VoiceMessage } from '../ChatComposer'
+import { ChatComposer, attachedFileName, buildComposerMessageContent, type AttachedFile, type VoiceMessage } from '../ChatComposer'
 import { ComposerQuestionModal, describeAnswerOutcome } from '../ComposerQuestionModal'
 import { ComposerNoticeProvider, ComposerNoticeSlot } from '../ComposerNotice'
 import { ComputerNotice } from '../ComputerNotice'
@@ -47,7 +51,6 @@ export function SideChatsPanel() {
   const open = useOpenSideChat(parentId)
   useEffect(() => watchSideChats(), [])
   if (!parent) return <div className="side-chats-panel"><p className="side-chats-note">Open a thread to ask on the side.</p></div>
-  if (parent.node) return <div className="side-chats-panel"><p className="side-chats-note">Side chats are for threads on this computer.</p></div>
   return (
     <div className="side-chats-panel">
       {open
@@ -149,8 +152,23 @@ function chatTurnPhase(phase: TurnPhase | undefined): TurnPhase | undefined {
 /** One side chat: the chat column's transcript and composer, for a thread that is not the open one. */
 function SideChatColumn({ thread }: { thread: Thread }) {
   const threadId = thread.id
+  // The computer that runs the side chat, when it is not this one: the computer of the thread it was opened from.
+  const remoteNode = (thread.node ?? undefined) as NodeId | undefined
   const transcript = useSideChatsStore((state) => state.transcripts[threadId])
-  useEffect(() => { void loadSideChat(threadId) }, [threadId])
+  useEffect(() => {
+    if (!remoteNode) {
+      void loadSideChat(threadId)
+      return
+    }
+    // A side chat on another computer streams to this one only while a window holds it, as the selected thread does:
+    // held before it is read, so nothing said in between is missed, and let go when the column closes.
+    let shown = true
+    void window.mousse.threads.focus(threadId, true).catch(() => undefined).then(() => (shown ? loadSideChat(threadId) : undefined)).catch(() => undefined)
+    return () => {
+      shown = false
+      void window.mousse.threads.focus(threadId, false).catch(() => undefined)
+    }
+  }, [threadId, remoteNode])
   const messages = useMemo(() => sideChatMessages(transcript ?? []), [transcript])
 
   const turnPhase = useAppStore((state) => chatTurnPhase(state.turnStates[threadId]?.phase))
@@ -179,12 +197,14 @@ function SideChatColumn({ thread }: { thread: Thread }) {
   }, [threadId])
   const [attachedFiles, setAttachedFiles] = useState<AttachedFile[]>([])
   // Images are made ready as they are attached; Send uses what was prepared.
-  const preparation = useAttachmentPreparation(attachedFiles, false)
-  // Every inline image also goes as its file: a pasted one is written now, so the send does not wait for it.
-  useEffect(() => { prestageImages(attachedFiles, threadId) }, [attachedFiles, threadId])
-  const attachRules = useMemo(() => ({ remote: false, onRefused: (line: string) => setError(line) }), [])
+  const preparation = useAttachmentPreparation(attachedFiles, Boolean(remoteNode))
+  // Every inline image also goes as its file: a pasted one is written now, so the send does not wait for it. A file
+  // here is no use to an agent on another computer.
+  useEffect(() => { if (!remoteNode) prestageImages(attachedFiles, threadId) }, [attachedFiles, threadId, remoteNode])
+  const attachRules = useMemo(() => ({ remote: Boolean(remoteNode), onRefused: (line: string) => setError(line) }), [remoteNode])
 
-  // The model and mode the side chat runs on: its parent's when it was made, and its own once changed here.
+  // The model and mode the side chat runs on: its parent's when it was made, and its own once changed here. On another
+  // computer, the models and modes are that computer's.
   const [catalog, setCatalog] = useState<LlmProviderOption[]>([])
   const [defaultMode, setDefaultMode] = useState<PermissionMode>(DEFAULT_PERMISSION_MODE)
   useEffect(() => {
@@ -193,8 +213,19 @@ function SideChatColumn({ thread }: { thread: Thread }) {
     void window.mousse.settings.get().then((settings) => { if (current) setDefaultMode(normalizePermissionMode(settings.permissions?.defaultMode)) }).catch(() => undefined)
     return () => { current = false }
   }, [])
-  const { snapshots } = useProviderSnapshots(projectScope(thread.projectId))
-  const providers = useMemo(() => pickerProviders(snapshots, catalog), [snapshots, catalog])
+  const remoteOptions = useRemoteComposerOptions(remoteNode)
+  const remoteComputer = useComputer(remoteNode)
+  const { snapshots } = useProviderSnapshots(projectScope(remoteNode ? undefined : thread.projectId))
+  const providers = useMemo(
+    () => (remoteNode ? pickerProviders(undefined, remoteOptions.providers) : pickerProviders(snapshots, catalog)),
+    [remoteNode, remoteOptions.providers, snapshots, catalog]
+  )
+  const remoteMode = remoteNode
+    ? remotePermissionView({ threadMode: thread.permissionMode, permission: remoteOptions.loaded ? remoteOptions.permission : undefined })
+    : undefined
+  const permission = remoteMode
+    ? { mode: remoteMode.mode, ...remotePermissionCeiling(undefined, remoteMode.limit, remoteComputer?.name ?? UNKNOWN_COMPUTER_NAME) }
+    : { mode: normalizePermissionMode(thread.permissionMode ?? defaultMode) }
   const model = thread.modelOverride
   const selectedProviderId = model ? pickerIdFor({ instanceId: model.instanceId, llmProvider: model.llmProvider }, providers) : ''
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
@@ -221,21 +252,31 @@ function SideChatColumn({ thread }: { thread: Thread }) {
   }
 
   const send = async () => {
+    // A file goes as its path on this computer, which an agent on another computer can't read; a long paste is text,
+    // so there it goes in the message itself.
+    const inlinePastes = remoteNode ? attachedFiles.filter((attached) => attached.pastedText && !attached.path) : []
+    const asFiles = inlinePastes.length ? attachedFiles.filter((attached) => !inlinePastes.includes(attached)) : attachedFiles
+    if (remoteNode && fileAttachments(asFiles).length) {
+      setError(REMOTE_FILES_REFUSAL)
+      return
+    }
     // The images as prepared when attached; one made smaller also goes as its original file.
-    const prepared = preparedSend(attachedFiles, preparation.snapshot)
+    const prepared = preparedSend(asFiles, preparation.snapshot)
     if (!prepared) return
     const { files, images } = prepared
     let filePaths: Map<string, string>
+    let pastedTexts: Array<{ name: string; text: string }>
     try {
       filePaths = await composerFilePaths(files, threadId)
+      pastedTexts = await Promise.all(inlinePastes.map(async (attached) => ({ name: attachedFileName(attached), text: await attached.file.text() })))
     } catch (caught) {
       setError(sendErrorLine(caught))
       return
     }
-    const content = buildComposerMessageContent(input, files, NO_VOICE, [], [], filePaths).trim()
+    const content = buildComposerMessageContent(input, files, NO_VOICE, [], [], filePaths, pastedTexts).trim()
     if (!content && images.length === 0) return
     if (content.length > MMS_PROTOCOL_MAX_TEXT_LENGTH) {
-      setError('This message is too long. Attach it as a file instead.')
+      setError(pastedTexts.length ? REMOTE_PASTE_TOO_LONG : 'This message is too long. Attach it as a file instead.')
       return
     }
     const text = content || '[Image attachment]'
@@ -343,7 +384,7 @@ function SideChatColumn({ thread }: { thread: Thread }) {
                   onContextOpenChange: setContextOpen,
                   contextHidden: true
                 }}
-                permission={{ mode: normalizePermissionMode(thread.permissionMode ?? defaultMode), onSelect: (mode) => void selectMode(mode) }}
+                permission={{ ...permission, onSelect: (mode) => void selectMode(mode) }}
               />
             </ComposerNoticeProvider>
           </div>

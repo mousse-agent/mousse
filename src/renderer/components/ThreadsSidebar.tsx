@@ -628,9 +628,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     [unarchivedListThreads, agentThreadIds, draftedIds]
   )
   const projectListThreads = useMemo(() => withUnsentChats(availableThreads, unsentChats), [availableThreads, unsentChats])
-  // The listed threads the owner's bots started, which the Threads tab's menu and a project's menu hide. Only this
-  // computer's: a thread is hidden by the computer that runs it.
-  const shownBotThreads = useMemo(() => availableThreads.filter((thread) => thread.startedByBot && !thread.node && !thread.hidden), [availableThreads])
+  // The listed threads the owner's bots started, which the Threads tab's menu and a project's menu hide. A thread of
+  // another computer is hidden by that computer (`threads.setHidden` routes there).
+  const shownBotThreads = useMemo(() => availableThreads.filter((thread) => thread.startedByBot && !thread.hidden), [availableThreads])
   const archivedThreads = useMemo(
     () => sortArchivedThreads(archivedListThreads.filter((thread) => Boolean(thread.archivedAt) && isThreadStarted(thread) && !agentThreadIds.has(thread.id))),
     [archivedListThreads, agentThreadIds]
@@ -1155,15 +1155,17 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     void setPinned(target.type, target.id, !target.pinned)
   }
 
-  const handleSetExpiry = async (ms: number | null) => {
+  // A refusal is shown like Pin's: on a thread of another computer it is common (offline, an older Mousse there, a
+  // device that may only view). Retry counts the time from when it runs.
+  const handleSetExpiry = (ms: number | null) => {
     if (!contextMenu || contextMenu.target.type !== 'thread') return
     const { target } = contextMenu
     closeContextMenu()
-    try {
-      await window.mousse.threads.setExpiry(target.id, ms === null ? null : expiresAtAfter(ms), target.expiryStopsRun === true)
-    } catch (error) {
-      console.error('Setting when the thread is deleted failed', error)
-    }
+    void runWithToast(
+      'change when the thread is archived',
+      () => window.mousse.threads.setExpiry(target.id, ms === null ? null : expiresAtAfter(ms), target.expiryStopsRun === true),
+      { retry: true }
+    )
   }
 
   const handleArchive = () => {
@@ -1425,7 +1427,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       type: 'thread', id: thread.id, name: thread.name, pinned: Boolean(thread.pinnedAt), archived: isArchived,
       ...(thread.node ? { node: thread.node, computerName: nameOfComputer(thread.node) } : {}),
       ...(thread.expiresAt ? { expiresAt: thread.expiresAt, ...(thread.expiryStopsRun ? { expiryStopsRun: true } : {}) } : {}),
-      canExpire: !thread.node && !thread.lineage
+      canExpire: !thread.lineage
     }
     const menuKey = `thread:${thread.id}${inNeedsMe ? ':needs-me' : ''}`
     // The tooltip of a title that does not fit. The project is the row's parent or on the card; a row names its

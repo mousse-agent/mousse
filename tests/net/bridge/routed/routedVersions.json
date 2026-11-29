@@ -414,6 +414,11 @@
     "digest": "10c6fd7389bbd96b",
     "security": "de3ef6c62fff7e7d"
   },
+  "projects.trustGitSettings": {
+    "version": 1,
+    "digest": "0b514123a517746d",
+    "security": "de3ef6c62fff7e7d"
+  },
   "providers.catalog.addOptions": {
     "version": 1,
     "digest": "e1b2634dfa7c5469",
@@ -865,8 +870,8 @@
     "security": "04f7c680ffd36337"
   },
   "thread.fork": {
-    "version": 1,
-    "digest": "97b6aa68346e085a",
+    "version": 2,
+    "digest": "4fe5a7196c7af50f",
     "security": "1752fa5bd745efcc"
   },
   "thread.mergeBack": {
@@ -997,6 +1002,11 @@
   "threads.setExpiry": {
     "version": 1,
     "digest": "2a770365061273f0",
+    "security": "ceacd93869361a7a"
+  },
+  "threads.setHidden": {
+    "version": 1,
+    "digest": "c62eaffc5e2fa19f",
     "security": "ceacd93869361a7a"
   },
   "threads.setModel": {

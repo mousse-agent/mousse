@@ -6,7 +6,6 @@ import type {
   FileSearchResponse,
   SkillChatMode
 } from '../../shared/types'
-import type { SkillDescriptor } from '../../shared/integrations'
 import {
   applyMentionPick,
   filterComposerCommandSuggestions,
@@ -24,6 +23,7 @@ import {
   removeInlineSkillToken,
   slashSuggestions,
   type ComposerCommandDef,
+  type ComposerSkill,
   type MentionItem
 } from '../../shared/composerCommands'
 import { CommandRowContent, ComposerSuggestionList, MarkedText, markQuery, MentionRowContent, SkillRowContent, type SuggestionRow } from './ComposerSuggestionList'
@@ -170,7 +170,7 @@ export interface ChatComposerProps {
   onReferenceError?: (message: string) => void
   /** Why a pasted thread link may not go in this chat, else null; a refused paste is not inserted. */
   pastedThreadRefusal?: (threadId: string) => string | null
-  enabledSkills: SkillDescriptor[]
+  enabledSkills: ComposerSkill[]
   /**
    * The model picker and context ring (see `ComposerFooter`). A thread's composer has them; a bot's
    * has none, as a bot picks its own model.
@@ -254,7 +254,7 @@ export interface ChatComposerProps {
 
 /** A chip under the pointer: a thread chip (and whether on its remove mark) or an attachment chip, by its place in its list. */
 /** A row of the `@` list: a skill, a file or folder, or a bot to tag. */
-type ComposerMention = MentionItem<SkillDescriptor> | { kind: 'bot'; bot: TaggableBot }
+type ComposerMention = MentionItem<ComposerSkill> | { kind: 'bot'; bot: TaggableBot }
 
 interface ChipHit {
   kind: 'thread' | 'attachment'
@@ -533,7 +533,7 @@ export function ChatComposer({
     isMentionResultCurrent(mentionSearch, { scopeKey: mentionScopeKey, query: mentionQuery.query })
       ? mentionSearch
       : null
-  const fileMentions: MentionItem<SkillDescriptor>[] = mentionQuery
+  const fileMentions: MentionItem<ComposerSkill>[] = mentionQuery
     ? mergeMentionSuggestions(
         skillsPickerDisabled ? [] : enabledSkills,
         mentionResult && !mentionResult.failed ? mentionResult.results : [],
@@ -1195,7 +1195,7 @@ export function ChatComposer({
 
   // A skill picked from the `/` list becomes the same inline `@skill` token an `@` pick leaves, so it is never sent
   // as an unknown command.
-  const pickSlashSkill = (skill: SkillDescriptor) => {
+  const pickSlashSkill = (skill: ComposerSkill) => {
     if (!slash?.range || composingRef.current) return
     applySkill(skill.id, slash.range)
   }

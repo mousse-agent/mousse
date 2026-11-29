@@ -652,6 +652,10 @@ export class OwnerRoutes {
       // terminal, so the same switch.
       if (method === 'sourceControl.connect' && !this.options.policy.get(node).terminal)
         throw new DomainRpcError('forbidden', 'Connecting GitHub on that computer needs terminal access to it.')
+      // Trusting a repository's Git settings lets Mousse run the programs its filters name (git-crypt, a local Git LFS)
+      // whenever it uses Git there: as much as a terminal, so the same switch.
+      if (method === 'projects.trustGitSettings' && !this.options.policy.get(node).terminal)
+        throw new DomainRpcError('forbidden', "Trusting a repository's Git settings on that computer needs terminal access to it.")
       // Terminals: a device types into, resizes and stops only the ones it opened, takes a slot before it starts one,
       // and each numbered input is applied once.
       if (method === 'pty.create') slot = this.terminals.claim(node, thread!, String(params.agentId))

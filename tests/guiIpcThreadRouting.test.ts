@@ -101,13 +101,16 @@ describe('calls about a request name the thread for the router', () => {
     await invoke('git:cancelOperation', 'op-1', REMOTE)
     await invoke('pty:isAlive', 'pty-1', REMOTE)
     await invoke('pty:lookup', 'pty-2', REMOTE)
+    // The sidebar reads which threads of another computer wait on an approval there, one thread at a time.
+    await invoke('orchestrator:pendingQuestions', REMOTE)
     expect(calls).toEqual([
       { method: 'orchestrator.answerQuestions', params: { requestId: 'req-1', answers: { a: 'yes' }, threadId: REMOTE } },
       { method: 'orchestrator.answerQuestions', params: { requestId: 'req-2', answers: { a: 'no' }, threadId: REMOTE } },
       { method: 'orchestrator.dismissQuestions', params: { requestId: 'req-3', threadId: REMOTE } },
       { method: 'git.cancelOperation', params: { operationId: 'op-1', threadId: REMOTE } },
       { method: 'pty.isAlive', params: { ptyId: 'pty-1', threadId: REMOTE } },
-      { method: 'pty.lookup', params: { ptyId: 'pty-2', threadId: REMOTE } }
+      { method: 'pty.lookup', params: { ptyId: 'pty-2', threadId: REMOTE } },
+      { method: 'orchestrator.pendingQuestions', params: { threadId: REMOTE } }
     ])
   })
 
@@ -117,8 +120,9 @@ describe('calls about a request name the thread for the router', () => {
     await invoke('git:cancelOperation', 'op-1')
     await invoke('pty:isAlive', 'pty-1')
     await invoke('pty:lookup', 'pty-2', undefined)
+    await invoke('orchestrator:pendingQuestions')
     for (const call of calls) expect(Object.keys(call.params as object)).not.toContain('threadId')
-    expect(calls.map((call) => call.method)).toEqual(['orchestrator.answerQuestions', 'orchestrator.dismissQuestions', 'git.cancelOperation', 'pty.isAlive', 'pty.lookup'])
+    expect(calls.map((call) => call.method)).toEqual(['orchestrator.answerQuestions', 'orchestrator.dismissQuestions', 'git.cancelOperation', 'pty.isAlive', 'pty.lookup', 'orchestrator.pendingQuestions'])
   })
 
   it("names the project when a Git action of a project's folder is cancelled, and only when one is given", async () => {
@@ -235,6 +239,27 @@ describe('selecting a thread on another computer', () => {
   })
 })
 
+describe('a side chat of a thread on another computer', () => {
+  it('is forked there as a side chat, and held in view while a window shows it', async () => {
+    const side = qualifyId(NODE, 'side-1')
+    request.mockImplementationOnce(async (method: string, params?: unknown) => {
+      calls.push({ method, params })
+      return { threadId: side }
+    })
+    await expect(invoke('threads:newSideChat', REMOTE)).resolves.toEqual({ threadId: side })
+    expect(sent('thread.fork').map((call) => call.params)).toEqual([expect.objectContaining({ sourceThreadId: REMOTE, sideChat: true })])
+
+    await invoke('threads:focus', side, true)
+    await invoke('threads:focus', side, false)
+    // A side chat of this computer's thread reaches every window without a hold.
+    await invoke('threads:focus', 'local-side', true)
+    expect(sent('threads.focus').map((call) => call.params)).toEqual([
+      { threadId: side, focused: true },
+      { threadId: side, focused: false }
+    ])
+  })
+})
+
 describe('a chat is created on another computer', () => {
   it('names the computer for the daemon, and only when one is picked', async () => {
     const project = qualifyId(NODE, 'project-1')
@@ -311,11 +336,11 @@ describe('the thread list after a change', () => {
 })
 
 describe('a long thread of another computer', () => {
-  it('reads a page of older messages and a missing image, naming the thread for the router', async () => {
+  it('reads a page of 300 older messages (more than one turn of agent work) and a missing image, naming the thread for the router', async () => {
     await invoke('threads:loadEarlier', REMOTE, 'message-9')
     await invoke('threads:messageImage', REMOTE, 'message-3', 1)
     expect(calls).toEqual([
-      { method: 'thread.messages', params: { before: 'message-9', threadId: REMOTE } },
+      { method: 'thread.messages', params: { before: 'message-9', limit: 300, threadId: REMOTE } },
       { method: 'thread.messageImage', params: { messageId: 'message-3', index: 1, threadId: REMOTE } }
     ])
   })

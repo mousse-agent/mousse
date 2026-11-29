@@ -260,6 +260,13 @@ let warmStartViewListening = false
 const UNDELIVERED_CATCH_UP_DELAY_MS = 1_000
 
 /**
+ * Messages in one page of a long thread's older messages. A turn of agent work is often more than a hundred of them
+ * (each tool call is one), so the service's default of 100 brought less than a turn per page. The service also caps a
+ * page's bytes, and takes at most 500.
+ */
+const EARLIER_PAGE_MESSAGES = 300
+
+/**
  * The renderer feature bridge is deliberately smaller than the legacy GUI IPC
  * surface. New profile-scoped feature clients may only invoke registrations
  * owned by the platform domain layer through this list.
@@ -2054,8 +2061,9 @@ export function registerGuiIpc(
     return res.requests
   })
   // Every thread's waiting questions and approval requests, so the sidebar can tell which threads wait for an approval.
-  registerHandler('orchestrator:pendingQuestions', async () => {
-    const res = await guiMms.request<{ pending: PendingUserQuestions[] }>('orchestrator.pendingQuestions', {})
+  // Given a thread, only its own: a thread of another computer is read there (`orchestrator.pendingQuestions` routes).
+  registerHandler('orchestrator:pendingQuestions', async (_e, threadId?: string) => {
+    const res = await guiMms.request<{ pending: PendingUserQuestions[] }>('orchestrator.pendingQuestions', withThreadId({}, threadId))
     return res.pending
   })
 
@@ -2641,7 +2649,7 @@ export function registerGuiIpc(
   registerHandler('threads:loadEarlier', async (_e, threadId: string, before: string) =>
     guiMms.request<{ messages: unknown[]; earlier?: { before: string; count: number } }>(
       'thread.messages',
-      withThreadId({ before }, threadId)
+      withThreadId({ before, limit: EARLIER_PAGE_MESSAGES }, threadId)
     )
   )
   registerHandler('threads:messageImage', async (_e, threadId: string, messageId: string, index: number) =>
@@ -2734,9 +2742,9 @@ export function registerGuiIpc(
     return { threadId: forked.threadId }
   })
 
-  // A side chat: a fork of the thread as it is now, kept in its side panel. The open thread stays open.
+  // A side chat: a fork of the thread as it is now, kept in its side panel. The open thread stays open. A side chat of a
+  // thread on another computer is made there, and reaches this computer's lists with that computer's next list.
   registerHandler('threads:newSideChat', async (_e, threadId: string) => {
-    if (isQualifiedId(threadId)) throw new Error('Side chats are for threads on this computer.')
     const forked = await guiMms.request<{ threadId: string }>('thread.fork', {
       sourceThreadId: threadId,
       atRunOrdinal: 'latest_stable',
@@ -2745,6 +2753,14 @@ export function registerGuiIpc(
       clientRequestId: randomUUID()
     })
     return { threadId: forked.threadId }
+  })
+
+  // A window shows a thread of another computer that is not its selected one (an open side chat): its live events reach
+  // this computer only while a window holds it (`threads.focus`), as selecting a thread does. A thread of this computer
+  // reaches every window anyway.
+  registerHandler('threads:focus', async (_e, threadId: string, focused: boolean) => {
+    if (!isQualifiedId(threadId)) return
+    await guiMms.request('threads.focus', { threadId, focused: focused === true })
   })
 
   registerHandler('threads:clearContext', async (_e, threadId: string) => {

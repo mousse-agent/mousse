@@ -114,7 +114,7 @@ export function pendingThreadRow(input: {
       ...(projectId ? { projectId } : {}),
       ...(workspace.localOnly ? { localOnly: true } : workspace.node ? { node: workspace.node } : {}),
       ...(projectId && workspace.worktreeEnabled ? { worktreeEnabled: true } : {}),
-      ...(workspace.expiryMs !== undefined && !workspace.node
+      ...(workspace.expiryMs !== undefined
         ? { expiresAt: new Date(at + workspace.expiryMs).toISOString(), ...(workspace.expiryStopsRun ? { expiryStopsRun: true } : {}) }
         : {})
     },

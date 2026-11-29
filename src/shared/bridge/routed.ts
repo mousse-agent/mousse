@@ -613,13 +613,18 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'threads.dismissArchiveKept': write('thread', ['threadId']),
   'threads.delete': write('thread', ['threadId', 'operationId', 'expectedGeneration']),
   'threads.regenerateTitle': write('thread', ['threadId']),
+  // Show in sidebar, and hiding again, of a thread an agent or a bot started there (`Thread.hidden`). The owner refuses to
+  // hide a thread a person started, from anywhere.
+  'threads.setHidden': write('thread', ['threadId', 'hidden']),
   'threads.setWorktreeEnabled': write('thread', ['threadId', 'enabled']),
   // When the thread archives itself, or null for never; the owner's daemon archives it.
   'threads.setExpiry': write('thread', ['threadId', 'expiresAt', 'stopsRun']),
+  // Version 2: `sideChat`, a side chat of the thread. An owner from before it would fork a plain thread, so a side chat
+  // is refused there as needing an update (`RoutedClient.unsupportedKey`), never sent without the key.
   'thread.fork': write(
     'thread',
-    ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'seedFrom'],
-    { threadIds: ['sourceThreadId'] }
+    ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'seedFrom', 'sideChat'],
+    { threadIds: ['sourceThreadId'], version: 2, since: { sideChat: 2 } }
   ),
   'thread.mergeBack': write('thread', ['forkThreadId', 'clientRequestId'], {
     threadIds: ['forkThreadId']
@@ -773,6 +778,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'projects.rename': write('project', ['projectId', 'name'], { required: ['name'] }),
   'projects.pin': write('project', ['projectId', 'pinned']),
   'projects.remove': write('project', ['projectId']),
+  // Trust this repository's Git settings: its own filters (git-crypt, a local Git LFS) as they are now are the person's, and
+  // Mousse runs them. That is as much as a terminal there, so the owner also needs terminal access for the caller (`OwnerRoutes`).
+  'projects.trustGitSettings': write('project', ['projectId']),
   // The one call that names a path of the owner; the backend refuses what a device may not open.
   'projects.open': write('computer', ['path'], {
     via: 'backend',
@@ -1171,10 +1179,6 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'They describe or control the daemon a window is connected to, not a thread.'
   },
   {
-    methods: ['threads.setHidden'],
-    reason: "Show in sidebar is offered on the computer that runs a hidden thread: in its bot's chat, or in the top bar of a thread an agent started there (issue #1217)."
-  },
-  {
     methods: ['threads.focus'],
     reason:
       'A window asks its own daemon to keep a thread of another computer in view; the router answers it.'
@@ -1184,9 +1188,8 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Sidebar order is an overlay each computer keeps for itself.'
   },
   {
-    methods: ['projects.identity', 'projects.trustGitSettings'],
-    reason:
-      'Repository identity and trust of a folder are about a local folder; other computers match projects through projects.match.'
+    methods: ['projects.identity'],
+    reason: 'Repository identity is about a local folder; other computers match projects through projects.match.'
   },
   {
     methods: ['projects.icon', 'projects.setIcon'],

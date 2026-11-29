@@ -137,3 +137,34 @@ describe('the row', () => {
     expect(writeText).toHaveBeenCalledWith('du -sh * | sort -h')
   })
 })
+
+describe('the row of a thread of another computer', () => {
+  it('reads the picture again when its stream could only say that it changed (too large to send whole)', async () => {
+    const { useBackgroundWork } = await import('../../src/renderer/hooks/useBackgroundWork')
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    const id = 'nod_0123456789abcdefghjkmnpqrs:t1'
+    let push!: (work: ThreadBackgroundWork) => void
+    const whole = { ...work([item('mon-1', 'command', 'Watch the build')]), threadId: id }
+    const backgroundWork = vi.fn(async () => ({ ...work([]), threadId: id }))
+    ;(window as unknown as { mousse: unknown }).mousse = {
+      threads: { backgroundWork, onBackgroundWork: (listener: typeof push) => { push = listener; return () => undefined } }
+    }
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    function Row() {
+      const shown = useBackgroundWork(id)
+      return createElement('span', null, shown ? shown.items.map((entry) => entry.description).join(',') : 'unread')
+    }
+    await act(async () => root.render(createElement(Row)))
+    expect(host.textContent).toBe('unread')
+    backgroundWork.mockResolvedValueOnce(whole)
+    await act(async () => push({ threadId: id, omitted: true } as unknown as ThreadBackgroundWork))
+    expect(backgroundWork).toHaveBeenLastCalledWith(id)
+    expect(host.textContent).toBe('Watch the build')
+    // A whole picture is taken as it comes: nothing runs any more.
+    await act(async () => push({ ...work([]), threadId: id }))
+    expect(host.textContent).toBe('unread')
+    act(() => root.unmount())
+    useAppStore.setState({ backgroundWorkByThread: {} })
+  })
+})

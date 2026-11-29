@@ -507,6 +507,10 @@ export class AttachedThreads {
       case 'thread.title-generation-failed':
       case 'steer.now':
         return [{ type, data: qualified(type, isRecord(data) ? { threadId: owner, ...data } : data) }]
+      // The whole picture, with the thread's id qualified; one too large to send says only that it changed
+      // (`omitted`), and the window reads it again.
+      case 'thread.backgroundWork':
+        return isRecord(data) ? [{ type, data: qualified(type, { ...data, threadId: owner }) }] : []
       // The thread's row is a row of the merged lists: it is updated there, and windows hear it as `threads.updated`.
       case 'thread.metadata':
         if (isRecord(data) && isRecord(data.thread)) this.options.onMetadata?.(attachment.node, data.thread)

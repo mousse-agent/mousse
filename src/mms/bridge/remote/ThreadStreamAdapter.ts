@@ -61,6 +61,9 @@ export const PRIVATE_DELTA_TYPES = [
   'workspace.updated',
   'git.selectionChanged',
   'thread.title-generation-failed',
+  // What the thread runs in the background (the composer's status row): the whole picture, which is small. A reader
+  // from before it ignores it, as it ignores any note it does not know.
+  'thread.backgroundWork',
   // A Send now click's outcome (`applied` or `stale`): the window that clicked leaves "Sending…". Phones cannot Send now.
   'steer.now',
   // A bot's live chip (one per activation) and its reply as its chat turn writes it, on that bot's own stream.
