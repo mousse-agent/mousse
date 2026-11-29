@@ -600,6 +600,8 @@ export class BridgeProfileService {
     for (const method of remoteBotMethods({
       browsers: this.botViews,
       staging: botStaging,
+      // A memory export from another device goes in a folder here it could make a project, never in or above these.
+      saveFolders: { homes: () => [services.getProfileHomeDir(), services.getHomeDir()] },
       // Each bot's applets, kept where its thread published them; read and saved only through a message of that bot.
       applets: services.applets,
       bots: () => services.personalBots?.service ?? undefined,

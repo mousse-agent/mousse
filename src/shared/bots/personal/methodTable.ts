@@ -143,8 +143,8 @@ export const BOT_METHODS = {
   'bots.model.set': { level: 'full', local: chat(['botId', 'model']) },
   'bots.memory.list': { level: 'use', local: chat(['botId', 'history']), remote: reads(['botId']) },
   'bots.memory.forget': { level: 'full', local: chat(['botId', 'id']), remote: writes(['botId', 'id']) },
-  // Writes into a folder on this computer.
-  'bots.memory.export': { level: 'local', local: chat(['botId', 'dir']) },
+  // Writes a new folder into a folder of the bot's computer: from another device, one that could be a project for it.
+  'bots.memory.export': { level: 'full', local: chat(['botId', 'dir']), remote: writes(['botId', 'dir']) },
 
   // ---------------------------------------------------------------- added after the Bot UI set (`BOTS_WORK_METHODS`)
   'bots.reminders.snooze': { level: 'use', local: chat(['botId', 'messageId', 'choice']), remote: chats(['botId', 'messageId', 'choice']) },
@@ -154,7 +154,8 @@ export const BOT_METHODS = {
   'bots.model.choices': { level: 'full', local: chat([]), remote: reads([]) },
   'bots.model.setSlots': { level: 'full', local: chat(['botId', 'slots', 'oneWork']), remote: writes(['botId'], ['slots', 'oneWork']) },
   'bots.model.setImage': { level: 'full', local: chat(['botId', 'pick']), remote: writes(['botId', 'pick']) },
-  'bots.chat.react': { level: 'use', local: chat(['botId', 'messageId', 'emoji']) },
+  // The owner's reaction, from any device that may chat with the bot; the bot reads it with its next turn.
+  'bots.chat.react': { level: 'use', local: chat(['botId', 'messageId', 'emoji']), remote: chats(['botId', 'messageId', 'emoji']) },
   'bots.questions.answer': {
     level: 'use',
     local: chat(['botId', 'questionId', 'choice', 'clientRequestId']),

@@ -3,6 +3,7 @@ import { ChevronRight, Clock, Pause, Play, TerminalSquare, X } from '../../lib/i
 import type { BotAutomationCard, BotWatcherCard } from '../../../shared/bots/personal/cards'
 import { useBotsStore, watchBotDetail } from '../../stores/botsStore'
 import { openAutomationRuns } from '../automations/inbox/inboxStore'
+import { qualifyId } from '../../../shared/threadRef'
 import '../../chat/components/agent-elements/tools/subagent-card.css'
 import '../subagentAvatar.css'
 import './botStartedCards.css'
@@ -68,6 +69,9 @@ export function BotAutomationRow({ botId, card }: { botId: string; card: BotAuto
   const run = runs?.find((entry) => entry.jobId === card.jobId)
   const gone = runs !== undefined && !run
   const paused = run?.paused === true
+  // A bot of another computer set it up there: Automations and Pause name it as this computer names that computer's.
+  const there = useBotsStore((s) => s.bots.find((bot) => bot.id === botId)?.lives?.node)
+  const jobId = there ? qualifyId(there, card.jobId) : card.jobId
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
   const toggle = () => {
@@ -75,7 +79,7 @@ export function BotAutomationRow({ botId, card }: { botId: string; card: BotAuto
     setBusy(true)
     setFailed(null)
     const scheduled = window.mousse.scheduled
-    void (paused ? scheduled.resume(card.jobId) : scheduled.pause(card.jobId))
+    void (paused ? scheduled.resume(jobId) : scheduled.pause(jobId))
       .then(() => useBotsStore.getState().loadDetail(botId))
       .catch((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)))
       .finally(() => setBusy(false))
@@ -90,7 +94,7 @@ export function BotAutomationRow({ botId, card }: { botId: string; card: BotAuto
         disabled={gone}
         title={gone ? `${card.name} was removed` : `Open ${card.name} in Automations`}
         aria-label={gone ? `${card.name}, removed` : `Open automation ${card.name}`}
-        onClick={() => openAutomationRuns(card.jobId)}
+        onClick={() => openAutomationRuns(jobId)}
       >
         <span className="subagent-avatar is-chip" aria-hidden="true"><Clock size={14} /></span>
         <span className="subagent-card-body">
