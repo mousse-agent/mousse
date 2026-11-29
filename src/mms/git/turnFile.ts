@@ -1,8 +1,13 @@
+import { realpathSync } from 'node:fs'
 import { lstat, realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, posix, relative, sep, win32 } from 'node:path'
 import type { ReviewFileResult } from '../../shared/review'
 import type { TurnFileResult } from '../../shared/turnFiles'
+import { isNetworkOrDevicePath } from '../bridge/remote/remoteFolders'
 import { waitForFolderAccess } from '../files/folderAccess'
+import { isInsidePath } from '../files/pathGuard'
+import { realPathOrAncestor } from '../files/realPath'
+import { sensitiveFolderContaining, type FolderRuleEnvironment } from '../files/sensitiveFolders'
 import { checkRepoPrograms, guardedGit } from './repoPrograms'
 import { readFileVersions } from './reviewDiff'
 
@@ -24,6 +29,52 @@ export function threadWroteFile(written: readonly string[], target: string, fold
     const resolved = turnFilePath(path, folder, platform)
     return resolved !== null && key(resolved) === wanted
   })
+}
+
+function realOrSelf(path: string): string {
+  try {
+    return realpathSync.native(path)
+  } catch {
+    return path
+  }
+}
+
+/**
+ * Why another of the user's computers may not read `path`, a file the thread's agent wrote (absolute, already matched
+ * against the thread's writes), or undefined when it may. A window of this computer reads any such file; a routed
+ * call is also refused
+ * - a network share or a Windows device path, which would make this computer reach out to (and sign in to) a host;
+ * - a file whose real path, every link and junction followed, or whose path as written lies in Mousse's data folders
+ *   (`dataFolders`: this computer's keys and every profile) or in a folder of the user's sign-ins and keys
+ *   (`sensitiveFolders`), as the routed Files and review reads are.
+ * The content that is then read never follows a link at the file itself, and a folder link that leaves the file's
+ * repository reads as absent (`readFileVersions`).
+ */
+export async function routedTurnFileRefusal(
+  path: string,
+  dataFolders: readonly string[],
+  environment?: FolderRuleEnvironment
+): Promise<string | undefined> {
+  if (isNetworkOrDevicePath(path, environment?.platform)) return 'A file on a network share opens only on the computer that runs the thread.'
+  // A drive that stopped answering fails the call at once instead of hanging the daemon on the lookup.
+  await waitForFolderAccess([dirname(path)])
+  let real: string
+  try {
+    real = realPathOrAncestor(path)
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error)
+  }
+  const spellings = [path, real]
+  for (const folder of dataFolders) {
+    const folders = [folder, realOrSelf(folder)]
+    if (spellings.some((spelling) => folders.some((data) => isInsidePath(spelling, data))))
+      return 'That file is in the Mousse data folder, so another computer cannot reach it.'
+  }
+  for (const spelling of spellings) {
+    const holds = sensitiveFolderContaining(spelling, environment)
+    if (holds) return `That folder holds ${holds}, so another computer cannot reach it.`
+  }
+  return undefined
 }
 
 /**

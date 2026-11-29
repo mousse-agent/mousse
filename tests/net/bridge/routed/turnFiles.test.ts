@@ -1,0 +1,98 @@
+/**
+ * A file a thread's agent wrote, opened from another computer (`review.turnFile`): the changed-files summary under a
+ * turn opens it as a diff against its own repository, as a file, or says it is gone. The computer that runs the thread
+ * answers only for a path the thread's own Edit and Write calls name, and never for one on a network share, in its
+ * Mousse data folder or in a folder of the user's keys, also when a link leads there.
+ */
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { forgetResolvedSensitiveFolders } from '../../../../src/mms/files/sensitiveFolders'
+import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
+import type { ChatMessage } from '../../../../src/shared/types'
+import { cleanup } from '../hub/fixture'
+import { repo, routedOwner } from './routedFixture'
+
+const folders: string[] = []
+const keysBefore = process.env.GNUPGHOME
+afterEach(async () => {
+  await cleanup()
+  for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true })
+  if (keysBefore === undefined) delete process.env.GNUPGHOME
+  else process.env.GNUPGHOME = keysBefore
+  forgetResolvedSensitiveFolders()
+})
+
+const folder = (prefix: string) => {
+  const path = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+  folders.push(path)
+  return path
+}
+const write = (path: string): ChatMessage => ({
+  id: `w:${path}`, role: 'system', kind: 'tool_call', content: '', timestamp: '2026-11-29T00:00:00.000Z',
+  toolCall: { title: 'Write', summary: 'Write', details: [], status: 'complete', toolName: 'Write', input: { file_path: path, content: 'x' } }
+})
+
+async function owner() {
+  const routed = await routedOwner()
+  // The thread works in one repository; its agent also wrote files in another, in a folder of no repository, in a
+  // folder of keys, through a link into that folder, and in Mousse's own data folder.
+  const own = repo()
+  const other = repo()
+  writeFileSync(join(other, 'a.txt'), 'two\n')
+  const loose = folder('turn-files-loose-')
+  writeFileSync(join(loose, 'free.txt'), 'free\n')
+  writeFileSync(join(loose, 'unwritten.txt'), 'not the agent’s\n')
+  mkdirSync(join(loose, 'sub'))
+  const keys = folder('turn-files-keys-')
+  writeFileSync(join(keys, 'key.txt'), 'secret\n')
+  process.env.GNUPGHOME = keys
+  forgetResolvedSensitiveFolders()
+  // A junction on Windows needs no extra rights; elsewhere a link to the folder.
+  symlinkSync(keys, join(loose, 'link'), process.platform === 'win32' ? 'junction' : 'dir')
+  const data = join(routed.f.mms.getProfileHomeDir(), 'agent-notes.txt')
+  writeFileSync(data, 'in the data folder\n')
+  const share = String.raw`\\fileserver\share\notes.txt`
+  const project = routed.f.mms.projects.openProject(own)
+  const thread = routed.f.mms.threads.createThread('Outside files', project.id)
+  const written = [
+    join(other, 'a.txt'), join(loose, 'free.txt'), join(loose, 'gone.txt'), join(loose, 'sub', 'x.txt'),
+    join(keys, 'key.txt'), join(loose, 'link', 'key.txt'), data, share
+  ]
+  routed.f.mms.orchestrator.replaceConversationState(thread.id, written.map(write), { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
+  return { ...routed, threadId: thread.id, other, loose, keys, data, share }
+}
+
+describe('a file a thread wrote, opened from another computer', () => {
+  it('comes back only for a file the thread wrote, and never from a share, a folder of keys or Mousse’s data', async () => {
+    const { call, threadId, other, loose, keys, data, share } = await owner()
+    const ask = (path: string) => call('review.turnFile', { threadId, path })
+
+    // Outside the thread's folder: a diff against its own repository, a plain file, or gone.
+    const diff = await ask(join(other, 'a.txt'))
+    expect(diff).toMatchObject({ ok: true, result: { kind: 'diff', version: { original: { content: 'one\n' }, modified: { content: 'two\n' } } } })
+    expect(await ask(join(loose, 'free.txt'))).toMatchObject({ ok: true, result: { kind: 'plain' } })
+    expect(await ask(join(loose, 'gone.txt'))).toMatchObject({ ok: true, result: { kind: 'missing' } })
+
+    const refused: Array<[string, string, string]> = [
+      // [why, path, code]
+      ['the thread never wrote it', join(loose, 'unwritten.txt'), 'forbidden'],
+      ['it climbs out of a written file’s folder to one the thread never wrote', join(loose, 'sub', '..', 'unwritten.txt'), 'forbidden'],
+      ['it has a NUL in it', `${join(loose, 'free.txt')}\0.png`, 'invalid_params'],
+      ['it is in a folder of keys', join(keys, 'key.txt'), 'forbidden'],
+      ['a link in an ordinary folder leads into a folder of keys', join(loose, 'link', 'key.txt'), 'forbidden'],
+      ['it is in Mousse’s data folder', data, 'forbidden']
+    ]
+    // A network share is a Windows path; elsewhere it is an ordinary folder's name.
+    if (process.platform === 'win32') refused.push(['it is on a network share', share, 'forbidden'])
+    for (const [why, path, code] of refused) expect(await ask(path), why).toMatchObject({ ok: false, error: { code } })
+  }, 120_000)
+
+  it('leaves a window of this computer as it was: it still opens a file in a folder of keys the thread wrote', async () => {
+    const { f, threadId, keys } = await owner()
+    const window = { id: 'window-1', clientType: 'gui' as const, capabilities: new Set<string>(), binding: { profileId: f.mms.profileId, epoch: 1 } }
+    const result = await dispatchMethod({ mms: f.mms, connection: window, globalSequence: () => 0 }, 'review.turnFile', { threadId, path: join(keys, 'key.txt') })
+    expect(result).toMatchObject({ kind: 'plain' })
+  }, 120_000)
+})

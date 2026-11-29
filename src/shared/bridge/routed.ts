@@ -334,6 +334,10 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'review.file': read('folder', [...FOLDER, 'scope', 'path', 'oldPath'], {
     required: ['scope', 'path']
   }),
+  // A file the thread's agent wrote, wherever it is on the owner (the changed-files summary under a turn opens it), so
+  // `path` may be absolute: only a path the thread's own Edit and Write calls name, never one on a network share, in
+  // Mousse's data folders or in a folder of sign-ins and keys (`handlers.ts`, `review.turnFile`).
+  'review.turnFile': read('thread', ['threadId', 'path'], { required: ['path'], absolutePath: true }),
   'git.status': read('folder', [...FOLDER, ...GIT_READ], gitReadV2),
   // How far the branch and its upstream are apart on the remote now, read on the computer that has the folder.
   'git.checkUpstream': read('folder', [...FOLDER]),
@@ -904,6 +908,7 @@ export const ROUTED_LARGE_READS: readonly string[] = [
   'git.diff',
   'git.changes',
   'review.file',
+  'review.turnFile',
   'runs.events'
 ]
 export const ROUTED_LARGE_READS_PER_CALLER = 2
@@ -1187,11 +1192,6 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     methods: ['files.root', 'files.writeDirect'],
     reason:
       'They are the Files panel of a window on the computer itself: a routed call names the thread and gets the daemon search, listing and Undo-able save instead.'
-  },
-  {
-    methods: ['review.turnFile'],
-    reason:
-      'A file a thread’s agent wrote outside its folder is read from a window on that computer only; another computer reviews the thread’s own changes.'
   },
   {
     methods: ['files.drives'],
