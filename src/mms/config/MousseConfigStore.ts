@@ -95,6 +95,7 @@ function splitSettings(full: MousseSettings): {
       appearance: full.appearance,
       notifications: full.notifications,
       shortcuts: full.shortcuts,
+      ...(full.pill ? { pill: full.pill } : {}),
       permissions: full.permissions,
       context: full.context,
       agentAccess: full.agentAccess,
@@ -610,6 +611,7 @@ export class MousseConfigStore {
       partial.appearance ||
       partial.notifications ||
       partial.shortcuts ||
+      partial.pill ||
       partial.permissions ||
       partial.context ||
       partial.agentAccess ||
@@ -623,6 +625,7 @@ export class MousseConfigStore {
       partial.botModel
     ) {
       this.updateSettingsSection({
+        ...(partial.pill ? { pill: partial.pill } : {}),
         ...(partial.context ? { context: partial.context as MousseSettingsSection['context'] } : {}),
         ...(partial.agentAccess ? { agentAccess: partial.agentAccess as MousseSettingsSection['agentAccess'] } : {}),
         ...(partial.runs ? { runs: partial.runs as MousseSettingsSection['runs'] } : {}),

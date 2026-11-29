@@ -1,0 +1,113 @@
+export type PillSize = 'small' | 'medium' | 'large'
+export type PillMeetingSource = 'microphone' | 'computerAudio'
+
+/** The bead's position in screen coordinates. Negative coordinates can be on a display. */
+export type PillPosition = { x: number; y: number }
+
+export type PillSettings = {
+  enabled?: boolean
+  /** Null uses the built-in bot. */
+  botId?: string | null
+  size?: PillSize
+  restOpacity?: number
+  toastSeconds?: number
+  /** Positions keyed by screen layout. */
+  position?: Record<string, PillPosition>
+  voice?: {
+    endOfTurnMs?: number
+    interruptByVoice?: boolean
+  }
+  meeting?: {
+    sources?: PillMeetingSource[]
+  }
+}
+
+export const DEFAULT_PILL_SETTINGS = {
+  enabled: false,
+  botId: null,
+  size: 'medium',
+  restOpacity: 0.75,
+  toastSeconds: 8,
+  voice: { endOfTurnMs: 800, interruptByVoice: false },
+  meeting: { sources: ['microphone'] }
+} as const satisfies PillSettings
+
+/** Keep valid saved fields or refuse an invalid update through the protocol's error callback. */
+export function parsePillSettings(
+  value: unknown,
+  invalid: (path: string, expected: string) => void = () => {}
+): PillSettings | undefined {
+  function object(item: unknown, path: string, keys?: readonly string[]): Record<string, unknown> | undefined {
+    if (item === undefined) return undefined
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      invalid(path, 'must be an object')
+      return undefined
+    }
+    if (keys) {
+      for (const key of Object.keys(item)) if (!keys.includes(key)) invalid(`${path}.${key}`, 'is not allowed')
+    }
+    return item as Record<string, unknown>
+  }
+
+  function field<K extends string, T>(
+    source: Record<string, unknown>, key: K, path: string, accepts: (item: unknown) => item is T, expected: string
+  ): Partial<Record<K, T>> {
+    const item = source[key]
+    if (item === undefined) return {}
+    if (accepts(item)) return { [key]: item } as Record<K, T>
+    invalid(`${path}.${key}`, expected)
+    return {}
+  }
+
+  const pill = object(value, 'pill', ['enabled', 'botId', 'size', 'restOpacity', 'toastSeconds', 'position', 'voice', 'meeting'])
+  if (!pill) return undefined
+
+  const bool = (item: unknown): item is boolean => typeof item === 'boolean'
+  const inRange = (min: number, max: number, whole = false) => (item: unknown): item is number =>
+    typeof item === 'number' && item >= min && item <= max && (!whole || Number.isInteger(item))
+
+  const position = object(pill.position, 'pill.position')
+  const positions: [string, PillPosition][] = []
+  for (const [layout, item] of Object.entries(position ?? {})) {
+    const path = `pill.position.${layout}`
+    if (!layout.trim() || layout.length > 256 || ['__proto__', 'constructor', 'prototype'].includes(layout)) {
+      invalid(path, 'must use a screen layout key of 1 to 256 characters')
+      continue
+    }
+    const point = object(item, path, ['x', 'y'])
+    const { x, y } = point ?? {}
+    if (typeof x !== 'number' || typeof y !== 'number' || !Number.isSafeInteger(x) || !Number.isSafeInteger(y)) {
+      invalid(path, 'must have whole-number x and y coordinates')
+      continue
+    }
+    positions.push([layout, { x, y }])
+  }
+
+  const voice = object(pill.voice, 'pill.voice', ['endOfTurnMs', 'interruptByVoice'])
+  const meeting = object(pill.meeting, 'pill.meeting', ['sources'])
+  return {
+    ...field(pill, 'enabled', 'pill', bool, 'must be a boolean'),
+    ...field(pill, 'botId', 'pill', (item): item is string | null =>
+      item === null || (typeof item === 'string' && item.trim().length > 0 && item.length <= 256),
+    'must be a bot id or null'),
+    ...field(pill, 'size', 'pill', (item): item is PillSize =>
+      item === 'small' || item === 'medium' || item === 'large', 'must be small, medium or large'),
+    ...field(pill, 'restOpacity', 'pill', inRange(0.1, 1), 'must be between 0.1 and 1'),
+    ...field(pill, 'toastSeconds', 'pill', inRange(1, 60, true), 'must be a whole number from 1 to 60'),
+    ...(position ? { position: Object.fromEntries(positions) } : {}),
+    ...(voice ? {
+      voice: {
+        ...field(voice, 'endOfTurnMs', 'pill.voice', inRange(500, 1500, true), 'must be a whole number from 500 to 1500'),
+        ...field(voice, 'interruptByVoice', 'pill.voice', bool, 'must be a boolean')
+      }
+    } : {}),
+    ...(meeting ? {
+      meeting: {
+        ...field(meeting, 'sources', 'pill.meeting', (item): item is PillMeetingSource[] =>
+          Array.isArray(item) && item.length > 0 && new Set(item).size === item.length &&
+          item.every((source) => source === 'microphone' || source === 'computerAudio'),
+        'must list microphone, computerAudio or both, without duplicates')
+      }
+    } : {})
+  }
+}
