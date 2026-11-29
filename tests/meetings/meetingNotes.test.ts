@@ -78,6 +78,7 @@ describe('finishing a meeting with notes', () => {
     const threadId = result.notesThreadId!
     const bot = engine.service.list().bots.find(bot => bot.builtIn === 'meeting_notes')!
     expect(bot).toMatchObject({ name: 'Meeting notes' })
+    expect(mms.botDeviceAccess.saved(bot.id)).toBe(true)
     expect(mms.botDeviceAccess.get(bot.id).access).toEqual(DEFAULT_BOT_DEVICE_ACCESS)
     expect(engine.get(bot.id).summary.grant).toBeNull()
     expect(engine.service.chatList(bot.id).messages).toEqual([])
