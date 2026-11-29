@@ -186,6 +186,12 @@ export function recordSubagentCall(
     for (const key of ['started', 'answered'] as const) if (typeof value[key] === 'boolean') kept[key] = value[key]
     const message = clip(value.message)
     if ((value.started === false || value.answered === false) && message) kept.message = message
+    // A refusal (`{"refused": {code, message}}`): the row says why the call did nothing.
+    const refusal = value.refused && typeof value.refused === 'object' ? (value.refused as Record<string, unknown>) : undefined
+    const refusedCode = clip(refusal?.code)
+    const refusedMessage = clip(refusal?.message)
+    if (refusedCode && kept.code === undefined) kept.code = refusedCode
+    if (refusedMessage) kept.message = refusedMessage
   } else if (result.isError) {
     const message = clip(result.text)
     if (message) kept.message = message
