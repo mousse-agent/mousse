@@ -105,11 +105,13 @@ describe('a message past the limit waits for the owner', () => {
 
   it('the same message again while it waits joins it: the repeat\'s key replays that one message after Continue', async () => {
     const turn = await plusyPastItsLimit()
-    const keyed = (requestKey: string) => f.bots.tools.bots!.send(plusy, turn.activation.id, { to: 'Alpha', message: 'Signup fails.', requestKey })
+    const keyed = (requestKey: string, message = 'Signup fails.') => f.bots.tools.bots!.send(plusy, turn.activation.id, { to: 'Alpha', message, requestKey })
     const first = (await keyed('k1')).held!
     const repeat = JSON.parse((await tool('bot_send', turn.prepared, turn.payload.threadId, { bot: 'Alpha', message: 'Signup fails.' })).text)
     expect(repeat).toMatchObject({ status: 'held', holdId: first.holdId, joined: true, note: expect.stringContaining('joined it') })
     expect(await keyed('k2')).toEqual({ to: 'Alpha', held: first, replayed: true, joined: true })
+    // The repeat's key names that message: other words under it are a conflict, not the held one's answer.
+    await expect(keyed('k2', 'Login fails.')).rejects.toMatchObject({ code: 'client_request_id_conflict' })
     expect(card(plusy)).toMatchObject({ held: 1 })
     expect(await answer(plusy, first.holdId, 'continue')).toEqual({ sent: 1, stopped: 0, failed: 0 })
     expect(await keyed('k2')).toEqual({ to: 'Alpha', replayed: true, joined: true })
@@ -128,6 +130,19 @@ describe('a message past the limit waits for the owner', () => {
     expect(again.held?.holdId).not.toBe(first.holdId)
     expect(again.joined).toBeUndefined()
     expect(card(plusy)).toMatchObject({ held: 2 })
+  })
+
+  it('one held before holds knew their chain is never joined: the same words are still refused, so Continue sends one', async () => {
+    const turn = await plusyPastItsLimit()
+    const first = (await send(plusy, turn.activation.id, 'Alpha', 'Signup fails.')).held!
+    // As an older version kept it, without `budgetFrom`.
+    const hold = f.store.chainHold(first.holdId)!
+    const { budgetFrom: _dropped, ...legacy } = hold.payload as { budgetFrom?: number }
+    f.store.updateHeldChainStep(first.holdId, legacy)
+    await expect(send(plusy, turn.activation.id, 'Alpha', 'Signup fails.')).rejects.toMatchObject({ code: 'bot_message_loop' })
+    expect(card(plusy)).toMatchObject({ held: 1 })
+    expect(await answer(plusy, first.holdId, 'continue')).toEqual({ sent: 1, stopped: 0, failed: 0 })
+    expect(received(alpha)).toEqual([expect.stringContaining('Signup fails.')])
   })
 
   it('a bot it was for that is gone by Continue: nothing is sent, and the bot reads why', async () => {

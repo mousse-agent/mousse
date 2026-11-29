@@ -10943,7 +10943,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!row || row.botId !== botId || !turnRightsOf(row).botSend) throw new BotEngineError('invalid_params', "Only your chat, your work and your scheduled runs message your owner's other bots. Say in your report what you would have told it.")
     if (row.status !== 'running') throw new BotEngineError('invalid_params', 'This turn has ended; nothing was sent.')
     const messageId = input.requestKey ? requestedMessageId(`bot:${botId}:thread:${row.threadId ?? from}`, input.requestKey) : randomUUID()
-    const replayed = input.requestKey ? this.replayedBotMessage(botId, messageId, input.to) : undefined
+    const replayed = input.requestKey ? this.replayedBotMessage(botId, messageId, input.to, input.message.trim()) : undefined
     if (replayed) return replayed
     const message = input.message.trim()
     if (!message) throw new BotEngineError('invalid_params', 'bot_send needs a message.')
@@ -10972,10 +10972,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // The same message to the same bot while its first copy waits for the owner, since the same owner message or
     // Continue, becomes that copy (issue #2044): the repeat's id replays it from now on. One held before the owner wrote
     // again is another chain's: this one is a new message, held behind it.
-    const same = held.find((hold) => {
-      const payload = hold.payload as HeldBotMessage
-      return payload.to === target.botId && payload.message === message && payload.budgetFrom === budgetFrom
-    })
+    const copies = held.filter((hold) => (hold.payload as HeldBotMessage).to === target.botId && (hold.payload as HeldBotMessage).message === message)
+    // A hold kept before holds knew their chain (`budgetFrom`) can't be matched to one: the same message stays refused.
+    if (copies.some((hold) => (hold.payload as HeldBotMessage).budgetFrom === undefined))
+      throw new BotEngineError('bot_message_loop', `This same message to ${target.name} already waits for your owner. Nothing more was sent.`)
+    const same = copies.find((hold) => (hold.payload as HeldBotMessage).budgetFrom === budgetFrom)
     if (same) {
       const payload = same.payload as HeldBotMessage
       if (input.requestKey && !payload.joined?.includes(messageId)) this.store.updateHeldChainStep(same.holdId, { ...payload, joined: [...payload.joined ?? [], messageId] } satisfies HeldBotMessage)
@@ -10997,10 +10998,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /**
    * What a send under the same request key did before (`sendBotMessage`): held, and still waiting or since sent; or
    * delivered. A held message the owner stopped, or that Continue could not send, is refused again, with why. A send to
-   * another bot under that key is refused as `client_request_id_conflict`: the key names one message. Undefined when
-   * nothing was sent under it.
+   * another bot under that key, or with other words under a key that joined a held copy, is refused as
+   * `client_request_id_conflict`: the key names one message. Undefined when nothing was sent under it.
    */
-  private replayedBotMessage(botId: string, messageId: string, to: string): { to: string; held?: { holdId: string }; replayed: true; joined?: true } | undefined {
+  private replayedBotMessage(botId: string, messageId: string, to: string, message: string): { to: string; held?: { holdId: string }; replayed: true; joined?: true } | undefined {
     const named = to.replace(/\s+/g, ' ').trim()
     // `to` is the bot's id (an address resolved it) or its name.
     const sameBot = (recipient: string, name: string) => {
@@ -11011,8 +11012,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const own = this.store.chainHold(heldMessageId(messageId))
     const hold = own?.botId === botId ? own : this.store.chainHoldJoinedBy(botId, messageId)
     if (hold?.botId === botId && hold.kind === 'message') {
-      const { toName, to: recipient } = hold.payload as HeldBotMessage
+      const { toName, to: recipient, message: words } = hold.payload as HeldBotMessage
       sameBot(recipient, toName)
+      if (hold !== own && words !== message)
+        throw new BotEngineError('client_request_id_conflict', `This clientRequestId was first used for another message to ${toName}. Nothing was sent: use a new clientRequestId for a new message.`)
       const joined = hold === own ? {} : { joined: true as const }
       if (hold.status === 'held') return { to: toName, held: { holdId: hold.holdId }, replayed: true, ...joined }
       if (hold.status === 'continued') return { to: toName, replayed: true, ...joined }

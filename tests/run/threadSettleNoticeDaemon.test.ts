@@ -422,6 +422,68 @@ describe('the settle notice: an agent that sends with notify is told when the wo
       await waitFor(() => w.noticeTurns(w.parent.id).length === 1, 'the notice turn', 30_000)
       expect(w.d.engine.listRuns(w.other.id)).toHaveLength(2)
     })
+
+    /** `sendToThreadAsAgent` itself, for sends a test makes outside a tool call. */
+    type AgentSend = (threadId: string, input: { content: string }, options: Record<string, unknown>) => Promise<Record<string, unknown>>
+    const watchOf = (d: Phase6Daemon, messageKey: string) => d.engine.store.db.statement('SELECT * FROM thread_watches WHERE message_key = ?').get(messageKey) as Record<string, unknown> | undefined
+
+    it('a repeat that joins while Continue is sending the held copy still gets its watch', async () => {
+      const sent: Array<Record<string, unknown>> = []
+      let senderRun = ''
+      const w = world(async (input, mcp, d) => {
+        if (input.threadId === w.parent.id && input.prompt === GO) {
+          senderRun = input.runId
+          spendChain(d.engine, `chain:${input.runId}`, w.parent.id, w.other.id)
+          sent.push(parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'held work', clientRequestId: 'a' })))
+        }
+        return 'ok'
+      })
+      await w.attach()
+      await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
+      await waitFor(() => sent.length === 1 && w.d.engine.listRuns(w.parent.id).every((run) => run.status === 'completed'), 'the held send')
+      // The repeat arrives after Continue read the hold and before its send settled it.
+      const orch = w.d.orch as unknown as { sendToThreadAsAgent: AgentSend }
+      const original = orch.sendToThreadAsAgent.bind(w.d.orch)
+      let repeat: Record<string, unknown> | undefined
+      vi.spyOn(orch, 'sendToThreadAsAgent').mockImplementation(async (threadId, input, options) => {
+        if (options.chainHold && !repeat) {
+          const actor = { kind: 'agent', threadId: w.parent.id, runId: senderRun, toolCallId: 'late' }
+          repeat = await original(w.other.id, { content: 'held work' }, { clientRequestId: 'b', actor, notify: { messageKey: 'late-notify' } }).catch((error: { held: Record<string, unknown> }) => error.held)
+        }
+        return original(threadId, input, options)
+      })
+      expect(await w.d.orch.answerChainHold(w.parent.id, String(sent[0]!.chainId), 'continue')).toMatchObject({ sent: 1 })
+      expect(repeat).toMatchObject({ holdId: sent[0]!.holdId, joined: true })
+      expect(watchOf(w.d, 'late-notify')).toMatchObject({ watcher_thread_id: w.parent.id, target_thread_id: w.other.id, run_id: w.d.engine.listRuns(w.other.id)[0]!.runId })
+      expect(w.d.engine.chains.pendingWatchHolds()).toEqual([])
+    })
+
+    it('a crash between Continue\'s send and its watch: the next start makes the watch', async () => {
+      const sent: Array<Record<string, unknown>> = []
+      const script: Script = async (input, mcp, d) => {
+        if (input.threadId === w.parent.id && input.prompt === GO) {
+          spendChain(d.engine, `chain:${input.runId}`, w.parent.id, w.other.id)
+          sent.push(parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'held work', clientRequestId: 'a', notify: true })))
+        }
+        return 'ok'
+      }
+      const w = world(script)
+      await w.attach()
+      await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
+      await waitFor(() => sent.length === 1 && w.d.engine.listRuns(w.parent.id).every((run) => run.status === 'completed'), 'the held send')
+      // Continue's send, without the watch it makes after (as a crash right after the send leaves it).
+      const hold = w.d.engine.chains.heldFor(String(sent[0]!.chainId))[0]!
+      const work = hold.payload as { threadId: string; input: { content: string }; clientRequestId: string; actor: Record<string, unknown>; watchKey: string }
+      const orch = w.d.orch as unknown as { sendToThreadAsAgent: AgentSend }
+      await orch.sendToThreadAsAgent.call(w.d.orch, work.threadId, work.input, { clientRequestId: work.clientRequestId, actor: work.actor, chainHold: hold.holdId })
+      expect(watchOf(w.d, work.watchKey)).toBeUndefined()
+      expect(w.d.engine.chains.pendingWatchHolds().map((pending) => pending.holdId)).toEqual([hold.holdId])
+      await w.crash()
+
+      const again = daemon(script, home, 2)
+      expect(watchOf(again.d, work.watchKey)).toMatchObject({ watcher_thread_id: w.parent.id, target_thread_id: w.other.id })
+      expect(again.d.engine.chains.pendingWatchHolds()).toEqual([])
+    })
   })
 
   describe('it never starts a turn where the sender must not be woken; it waits in the sender\'s queue', () => {
