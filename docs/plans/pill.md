@@ -428,7 +428,7 @@ as too much memory (then option B of 4.3).
   send from the main window, archive it.
 - The GUI passes the field through: `createParams` in `registerGuiIpc.ts:2598-2617` forwards only fields it knows,
   so it and the preload's `threads.create` gain `answeredAs`.
-- On each turn of such a thread, the orchestrator adds a short pack, the bot's name, role and what it remembers, to
+- On a turn started here or by a known device within the bot's Reach, the orchestrator adds a short pack, the bot's name, role and what it remembers, to
   the turn's preamble through the seam bot turns already use (`botPreamble` and `withBotPack`,
   `OrchestratorService.ts:1218, 5056-5062`). The pack comes from a new pure builder in the bot code. It cannot reuse
   `instructionsOf`, which describes bot tools this thread does not have (`BotEngine.ts:3701`), or the chat's memory
