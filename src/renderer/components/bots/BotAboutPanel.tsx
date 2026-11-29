@@ -561,9 +561,10 @@ export function BotAboutPanel({ bot, inPanel = false }: { bot: BotSummary; inPan
       <button type="button" className="settings-btn" onClick={() => void (paused ? store().resume(bot.id) : store().pause(bot.id))}>
         {paused ? <Play size={14} aria-hidden /> : <Pause size={14} aria-hidden />}{paused ? 'Resume' : 'Pause'}
       </button>
-      <button type="button" className="settings-btn danger" onClick={() => useBotsStore.setState({ dialog: { kind: 'delete', botId: bot.id }, error: null })}>
+      {/* A built-in bot (Mousse) cannot be deleted: the daemon refuses it. */}
+      {bot.builtIn ? null : <button type="button" className="settings-btn danger" onClick={() => useBotsStore.setState({ dialog: { kind: 'delete', botId: bot.id }, error: null })}>
         <Trash2 size={14} aria-hidden />Delete bot
-      </button>
+      </button>}
     </div>
   </aside>
 }
