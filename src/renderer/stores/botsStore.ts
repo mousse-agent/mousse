@@ -859,7 +859,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       }))
       try {
         const files = await Promise.all(attachments.map(attachmentOf))
-        const [message] = placeRemoteFiles(botId, [await bots().send(botId, text, admission.clientRequestId, files, replyTo?.id, options)])
+        const [message] = placeRemoteFiles(botId, [await bots().send(botId, text, admission.clientRequestId, files, replyTo?.id, ...(options?.spoken ? [options] as const : []))])
         // The pictures shown while sending go to the sent message's files (unless its copy came first and took them);
         // any left over are no longer needed.
         if (owner === epoch) handOverPreviews(botId, [shown], [message!])
