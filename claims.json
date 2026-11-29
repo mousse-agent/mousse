@@ -2,22 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "bot-browser-tabs",
-      "session": "Animatrix-643639",
-      "machine": "Animatrix",
-      "branch": "bot-browser-tabs",
-      "paths": [
-        "src/mms/bots/browser",
-        "src/mms/browser/viewer",
-        "src/renderer/components/bots/BotSidePanel.tsx",
-        "src/shared/browser/watched.ts",
-        "src/browser-worker/session/Session.ts",
-        "src/mms/browser/automation/BrowserSessionManager.ts"
-      ],
-      "claimedAt": "2026-11-29T14:43:56.635Z",
-      "expiresAt": "2026-11-29T19:07:57.767Z"
-    },
-    {
       "task": "codex-settings-editor",
       "session": "LAPTOP-HIEROJK7-d83269",
       "machine": "LAPTOP-HIEROJK7",
