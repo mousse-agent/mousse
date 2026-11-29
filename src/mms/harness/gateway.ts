@@ -3287,11 +3287,23 @@ export class Harness implements HarnessGateway {
     if (!driver) return harnessFail('unsupported', `Mousse cannot add a ${input.driver} instance.`)
     if (!driver.settingsFile || driver.instanceIdFor) return {}
     const { instanceId, config: stored } = this.planAdd(driver, input.config ?? {}, undefined)
+    const planned = this.settingsFileOf(driver, instanceId, stored)
+    if (!planned) return {}
+    // An entry that already reads the same file is that setup, already added.
+    const added = Object.entries(this.instanceMap.list()).find(
+      ([id, entry]) => entry.driver === driver.kind && this.settingsFileOf(driver, id, entry.config ?? {})?.path === planned.path
+    )
+    return { settingsFile: planned, ...(added ? { addedAs: { instanceId: added[0], displayName: this.storedName(added[0], added[1]) } } : {}) }
+  }
+
+  /** The settings file an entry of `driver` with `stored` config reads (as `vendorSettingsTarget` finds it), and whether the user's CLI reads it too. */
+  private settingsFileOf(driver: HarnessDriver, instanceId: string, stored: Record<string, unknown>): { path: string; shared: boolean } | undefined {
+    if (!driver.settingsFile) return undefined
     const config = driver.decodeConfig(stored, instanceId)
     const home = this.homeFor(driver, config, instanceId)
     const env = instanceEnv({ instanceId, driver: driver.kind, configRevision: 0, ...(home ? { home } : {}), searchPath: this.searchPath })
     const path = driver.settingsFile.path(launchEnvOf(driver.kind, env, config), config)
-    return path ? { settingsFile: { path, shared: !home } } : {}
+    return path ? { path, shared: !home } : undefined
   }
 
   /** The private home an entry runs in, or undefined for the user's own. */

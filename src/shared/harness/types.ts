@@ -591,10 +591,12 @@ export interface AddInstanceInput {
 /**
  * `providers.instances.addPreview`: what an entry added with `{ driver, config }` would read on its computer, before
  * it is added. `settingsFile` is the agent's own settings file there (Codex's config.toml), `shared` when the user's
- * terminal CLI reads it too; absent for an agent without one.
+ * terminal CLI reads it too; absent for an agent without one. `addedAs` is the entry there that already reads that
+ * same file: the setup is already added, and the Add dialog offers it as added instead of adding it again.
  */
 export interface AddPreview {
   settingsFile?: { path: string; shared: boolean }
+  addedAs?: { instanceId: string; displayName: string }
 }
 
 /** How an Add option signs in once added: a pasted key, a browser sign-in, or the environment's credentials. */

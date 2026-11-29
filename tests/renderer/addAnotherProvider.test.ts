@@ -154,6 +154,29 @@ describe('the Codex setup', () => {
     expect(handlers.add).toHaveBeenCalledExactlyOnceWith('codex', { displayName: 'Codex', setup: 'existing', home: 'default' })
   })
 
+  it('offers the existing setup as added once an entry reads it, never as a folder of its own, and adds only a separate Codex', async () => {
+    // The computer answers that the user's own config.toml is already read by its entry "Codex".
+    const addPreview = vi.fn(async (input: { config: { setup?: string } }) =>
+      input.config.setup === 'managed' ? preview(input.config) : { ...preview(input.config), addedAs: { instanceId: 'codex', displayName: 'Codex' } })
+    ;(window as unknown as { mousse: unknown }).mousse = { providers: { instances: { install, addPreview } } }
+    const codex = snapshot({ instanceId: 'codex', driver: 'codex', displayName: 'Codex' })
+    const { handlers } = open([snapshot(), codex])
+    await click(choice('Codex 2'))
+    await click(button('Configure manually'))
+    await act(async () => {})
+    // The existing setup is asked of on the user's own home, never a folder of its own.
+    expect(addPreview).toHaveBeenCalledWith({ driver: 'codex', config: { displayName: 'Codex 2', setup: 'existing', home: 'default' } })
+    expect(addPreview.mock.calls.every(([input]) => (input.config as { home?: string }).home !== 'private')).toBe(true)
+    // It shows as added, greyed, naming the entry, with the file in the tooltip.
+    expect(choice('Use my existing Codex setup')!.disabled).toBe(true)
+    expect(description()).toContain('Your Codex setup is added as Codex')
+    expect(row().querySelector(`[title="${OWN}"]`)).not.toBeNull()
+    expect(description()).toContain('Reads its own config.toml')
+    // Only a separate Codex is added.
+    await click(button('Add'))
+    expect(handlers.add).toHaveBeenCalledExactlyOnceWith('codex', { displayName: 'Codex 2', setup: 'managed' })
+  })
+
   it("asks the other computer the page shows, and names it", async () => {
     const remote = vi.fn(async (_node: string, _method: string, params: { config: { setup?: string } }) => preview(params.config))
     ;(window as unknown as { mousse: unknown }).mousse = { providers: { instances: { install }, remote } }

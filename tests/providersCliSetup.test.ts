@@ -372,19 +372,14 @@ describe('Add provider choices', () => {
     expect(label(named('Work'))).toBe('Antigravity 2')
   })
 
-  it('offers Codex managed or on the user’s Codex CLI, and the CLI again as another account once theirs is added', () => {
+  it('offers Codex managed or on the user’s own Codex setup, the same two once an entry is added', () => {
     const managed = snapshot({ instanceId: 'codex:work', driver: 'codex', displayName: 'Work', config: { home: 'private', args: [], env: {}, setup: 'managed' } })
-    const another = snapshot({ instanceId: 'codex:work', driver: 'codex', displayName: 'Work', config: { home: 'private', args: [], env: {}, setup: 'existing' } })
     const pick = (snapshots: Parameters<typeof addChoices>[0]) => addChoices(snapshots, []).find((choice) => choice.key === 'new:codex')
-    // The first entry on the CLI is the user's own setup; any further one is another account.
+    // Whether the user's own setup is already added is the computer's answer (`AddPreview.addedAs`), not the list's.
     expect(pick([claude])).toMatchObject({ label: 'Codex', setups: ['managed', 'existing'] })
-    expect(pick([claude])).not.toHaveProperty('ownSetup')
     expect(pick([claude])).not.toHaveProperty('another')
-    expect(pick([claude, codex])).toMatchObject({ label: 'Codex 2', setups: ['managed', 'existing'], ownSetup: true, another: true })
+    expect(pick([claude, codex])).toMatchObject({ label: 'Codex 2', setups: ['managed', 'existing'], another: true })
     expect(pick([claude, managed])).toMatchObject({ label: 'Codex 2', setups: ['managed', 'existing'], another: true })
-    expect(pick([claude, managed])).not.toHaveProperty('ownSetup')
-    expect(pick([claude, codex, managed])).toMatchObject({ label: 'Codex 2', setups: ['managed', 'existing'], ownSetup: true })
-    expect(pick([claude, codex, another])).toMatchObject({ setups: ['managed', 'existing'], ownSetup: true })
   })
 
   it('always offers a Custom command, never as another account', () => {

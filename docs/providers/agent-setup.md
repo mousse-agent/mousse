@@ -245,10 +245,9 @@ with it, see [Claude's client name](claude-native-proxy.md).
   existing Codex setup** and **Set up a separate Codex in Mousse** (a managed entry, which downloads
   its own Codex and signs in with ChatGPT inside Mousse). Each names the `config.toml` it would read
   on the computer the page shows, as that computer answers `providers.instances.addPreview`.
-- Use my existing Codex setup, once the user's own Codex is added, adds
-  another account on the same `codex` with a home of its own. An
-  added entry may also be put on the user's own home; it then runs as the built-in does, with the
-  terminal sign-in.
+- Use my existing Codex setup always reads the user's own `config.toml`, never a folder of its own.
+  Once an entry on the computer reads that file, the computer says so (`addedAs`) and the choice
+  shows as added, greyed and naming that entry; another account is a separate Codex in Mousse.
 - An added entry with its own home runs every process (status, chats, sign-in, sign-out) with
   `CODEX_HOME` and `CODEX_SQLITE_HOME` set to that home. `HOME` is not changed. Nothing in the
   `CODEX_*` (except `CODEX_CA_CERTIFICATE`), `OPENAI_*`, `CHATGPT_*`, `AZURE_*` or `AWS_*` families,

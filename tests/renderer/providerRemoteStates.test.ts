@@ -48,13 +48,18 @@ describe("a Codex entry's model provider rows", () => {
 
 describe('the config.toml each Codex setup would read', () => {
   const OWN = { path: '/home/me/.codex/config.toml', shared: true }
-  const named = (setup: 'existing' | 'managed', file: typeof OWN | undefined) => ({ status: 'fulfilled' as const, value: [setup, file] as const })
+  const named = (setup: 'existing' | 'managed', file: typeof OWN | undefined, addedAs?: string) =>
+    ({ status: 'fulfilled' as const, value: [setup, { ...(file ? { settingsFile: file } : {}), ...(addedAs ? { addedAs: { instanceId: 'codex', displayName: addedAs } } : {}) }] as const })
 
   it('names the file of each setup the computer named', () => {
     expect(setupFilesFrom([named('existing', OWN), named('managed', undefined)])).toEqual({
       kind: 'named',
       files: { existing: OWN }
     })
+  })
+
+  it('carries the entry that already reads a file, so the dialog offers that setup as added', () => {
+    expect(setupFilesFrom([named('existing', OWN, 'Codex')])).toEqual({ kind: 'named', files: { existing: { ...OWN, addedAs: 'Codex' } } })
   })
 
   it('names a computer too old to say, and names nothing after another failure', () => {
