@@ -161,17 +161,6 @@
       "expiresAt": "2026-11-29T06:08:27.353Z"
     },
     {
-      "task": "issue-565-bot-face-voice-states",
-      "session": "Aeonix-c467ab",
-      "machine": "Aeonix",
-      "branch": "issue-565-bot-face-voice-states",
-      "paths": [
-        "src/renderer/components/bots/face"
-      ],
-      "claimedAt": "2026-11-29T20:39:41.877Z",
-      "expiresAt": "2026-11-29T22:39:41.877Z"
-    },
-    {
       "task": "issue-565-pill-settings",
       "session": "Aeonix-2ff34b",
       "machine": "Aeonix",
