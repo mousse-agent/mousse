@@ -311,6 +311,15 @@ with it, see [Claude's client name](claude-native-proxy.md).
 
 ## Notes
 
+- Where an agent's CLI is found: Mousse's own PATH, `~/.local/bin`, then the PATH a terminal would have (the
+  login shell's; on Windows the PATH stored in the registry). On Windows Mousse also looks where npm and
+  the Node version managers put programs, since their folders are on PATH only in shells that ran
+  their setup: `%APPDATA%
+pm`, fnm's default Node (`FNM_DIR`, `%APPDATA%nm` or Scoop's), nvm-windows'
+  `NVM_SYMLINK`, Volta, pnpm, Yarn, Bun and Scoop's shims. Check again reads the stored PATH and those
+  variables again (at most every 30 seconds), so a CLI installed or moved after Mousse started is found
+  without a restart. Update checks where the CLI is first and refuses when it is gone or another copy
+  replaced it, rather than running the old install tool's command.
 - A Custom command runs without a shell. A name without a path is looked up on PATH; a `.cmd`
   shim counts only once it resolves to the program it runs.
 - In `initialize`, Mousse advertises `auth.terminal` (only where `node-pty` loads) and
