@@ -1260,6 +1260,22 @@ describe('a reply as it is written', () => {
     expect(live()?.textContent).toBe('One more thing.')
   })
 
+  it('the next turn types, never showing the reply before it again when an update of that reply comes late', async () => {
+    // Another computer's window gets the home thread's events over the link: the last update of the earlier reply can
+    // come after the next turn started and before that turn's own message reaches the home thread.
+    const before = '2026-11-07T08:59:58.000Z'
+    await openWriting()
+    await write('The first drive is faster.\n\n', { timestamp: before })
+    await act(async () => fake.emit.message('inbox', message(2, { text: 'The first drive is faster.', activationId: 'act_c1' })))
+    fake.bots = [{ ...writer, chat: { activationId: 'act_c2' } }]
+    await act(async () => { await useBotsStore.getState().refresh() })
+    clearBotLiveReplies()
+    await write('The first drive is faster.\n\n', { timestamp: before, streaming: false })
+    expect(live()).toBeNull()
+    expect(transcript().querySelector('.bot-typing .bot-typing-dots')).not.toBeNull()
+    expect(transcript().textContent?.match(/The first drive is faster\./g)).toHaveLength(1)
+  })
+
   it('shows the dots alone until the bot says what it does; Mousse adds no words of its own; the bot’s words then stay', async () => {
     await openWriting()
     const status = () => transcript().querySelector('.bot-typing .bot-typing-status')

@@ -58,9 +58,10 @@ export interface BotStreamEvents {
   'bots.activity': { botId: string; activationId: string; chip: BotChip | null; status?: string }
   /**
    * The bot's chat turn writing its reply, from the bot's home thread: the reply's text so far (`text`, assistant rows
-   * only), or a new message or step there (`added`) that ends the reply shown. Display only, never stored.
+   * only), or a new message or step there (`added`) that ends the reply shown, and when that message was made (`timestamp`).
+   * Display only, never stored.
    */
-  'bots.reply': { botId: string; messageId: string; role: string; kind?: string; text?: string; added: boolean }
+  'bots.reply': { botId: string; messageId: string; role: string; kind?: string; text?: string; added: boolean; timestamp?: string }
 }
 
 interface Emitter {
@@ -276,7 +277,7 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
           data: { botId, activationId: event.activationId, chip: event.chip ?? null, ...(event.status ? { status: event.status } : {}) } satisfies BotStreamEvents['bots.activity']
         })
       }
-      const reply = (added: boolean) => (payload: { threadId?: string; message?: { id?: unknown; role?: unknown; kind?: unknown; content?: unknown; hidden?: unknown } }): void => {
+      const reply = (added: boolean) => (payload: { threadId?: string; message?: { id?: unknown; role?: unknown; kind?: unknown; content?: unknown; hidden?: unknown; timestamp?: unknown } }): void => {
         const message = payload?.message
         if (!home || payload?.threadId !== home || !message || typeof message.id !== 'string' || message.hidden === true) return
         const role = typeof message.role === 'string' ? message.role : ''
@@ -292,7 +293,8 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
             role,
             ...(typeof message.kind === 'string' ? { kind: message.kind } : {}),
             ...(text !== undefined ? { text } : {}),
-            added
+            added,
+            ...(typeof message.timestamp === 'string' ? { timestamp: message.timestamp } : {})
           } satisfies BotStreamEvents['bots.reply']
         })
       }

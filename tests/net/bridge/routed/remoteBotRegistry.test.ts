@@ -259,9 +259,10 @@ describe('the copy of a bot’s chat', () => {
     h.chat(KEEPER).update({ kind: 'event', type: 'bots.message', data: { botId: KEEPER, message: message(2, 'edited') } })
     const before = h.disk()
     h.chat(KEEPER).delta!('bots.activity', { botId: KEEPER, activationId: 'act_1', chip: { kind: 'tool', label: 'Reading' } })
-    h.chat(KEEPER).delta!('bots.reply', { botId: KEEPER, messageId: 'msg_1', role: 'assistant', text: 'The servers', added: false })
+    h.chat(KEEPER).delta!('bots.reply', { botId: KEEPER, messageId: 'msg_1', role: 'assistant', text: 'The servers', added: false, timestamp: '2026-11-07T09:00:00.000Z' })
     // The window hears them; the copy does not change.
     expect(heard.map(([type]) => type)).toEqual(['bots.activity', 'bots.reply'])
+    expect(heard[1]![1]).toMatchObject({ messageId: 'msg_1', timestamp: '2026-11-07T09:00:00.000Z' })
     expect(h.disk()).toEqual(before)
     expect(registry.chats.messages(h.node, KEEPER).map((each) => [each.id, each.text])).toEqual([['bm_1', 'message 1'], ['bm_2', 'edited'], ['bm_3', 'message 3']])
   })
