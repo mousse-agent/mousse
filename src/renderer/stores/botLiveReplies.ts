@@ -18,6 +18,7 @@ import { assistantDisplayText } from '../chat/adapters/mousseToUI'
  *
  * What counts as the reply: the latest plain text of the chat's turn. A step (a tool call) after it makes it the bot's
  * status line instead (`statusLineOf`), so it leaves; a new message to the bot (its turn starting, a steer) does too.
+ * A reply older than a bot message the chat already holds is never shown: it was posted already.
  *
  * How it ends:
  * - its message is posted (a bot message of the same activation, after the reply began): it goes at once, even when
@@ -133,6 +134,12 @@ function lastSeq(botId: string): number {
   return sources.messages(botId).at(-1)?.seq ?? 0
 }
 
+/** Whether `botId`'s chat holds a bot message posted after `at` (a home-thread message's time; both are the bot's computer's). */
+function postedAfter(botId: string, at: string | undefined): boolean {
+  const time = at ? Date.parse(at) : NaN
+  return !Number.isNaN(time) && sources.messages(botId).some((message) => message.author === 'bot' && Date.parse(message.at) > time)
+}
+
 function finish(botId: string, messageId: string): void {
   const list = finished.get(botId) ?? []
   if (!list.includes(messageId)) finished.set(botId, [...list, messageId].slice(-FINISHED_KEPT))
@@ -217,6 +224,12 @@ function noteReply(bot: BotSummary, message: ReplyNote, added: boolean): void {
   }
   if (finished.get(bot.id)?.includes(message.id)) return
   const prior = held.get(bot.id)
+  // A reply this window first hears of after a later bot message was posted is an earlier one, already posted (its
+  // update came late or again, as over another computer's link): never the next turn's.
+  if (prior?.messageId !== message.id && replies.get(bot.id)?.messageId !== message.id && postedAfter(bot.id, message.timestamp)) {
+    finish(bot.id, message.id)
+    return
+  }
   const since = prior?.messageId === message.id ? prior : { afterSeq: lastSeq(bot.id), activationId: bot.chat?.activationId }
   held.set(bot.id, { messageId: message.id, text, afterSeq: since.afterSeq, ...(since.activationId ? { activationId: since.activationId } : {}) })
   schedule()
