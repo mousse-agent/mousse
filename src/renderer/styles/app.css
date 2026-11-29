@@ -2718,6 +2718,11 @@ html[data-chat-width='full'] .chat {
   -webkit-text-fill-color: currentColor;
 }
 
+/* Voice chat's words as they are heard read as text, not as a hint. */
+html .composer-input.composer-input-mirrored[data-voice-words]::placeholder {
+  color: var(--text-primary);
+}
+
 .composer-input.composer-input-mirrored::selection {
   background: rgba(var(--accent-rgb), 0.28);
 }
