@@ -463,6 +463,7 @@ function normalizeSendContent(request: OrchestratorSendInput): {
   await?: 'ack'
   steer?: boolean
   steerRunId?: string
+  spoken?: true
 } {
   if (typeof request === 'string') return { content: request }
   return {
@@ -475,6 +476,7 @@ function normalizeSendContent(request: OrchestratorSendInput): {
       : {}),
     ...(request.expect && typeof request.expect === 'object' ? { expect: request.expect } : {}),
     ...(request.steer === true ? { steer: true, ...(typeof request.steerRunId === 'string' ? { steerRunId: request.steerRunId } : {}) } : {}),
+    ...(request.spoken === true ? { spoken: true } : {}),
     mode: request.mode,
     images: request.images
   }
@@ -565,6 +567,25 @@ export function registerGuiIpc(
 
   // Bot names seen in the Bot UI's replies, and the bot rows already announced, for bot notifications.
   const botNotifications = new BotNotificationIndex()
+  async function sendWithSpokenHint<T>(
+    method: 'orchestrator.send' | 'bots.chat.send',
+    params: Record<string, unknown>,
+    targetId: string,
+    spoken?: true
+  ): Promise<T> {
+    if (!spoken || isQualifiedId(targetId)) return guiMms.request<T>(method, params)
+    try {
+      return await guiMms.request<T>(method, { ...params, spoken })
+    } catch (error) {
+      // Older daemons reject the field before admission. Retry that refusal with the same request ID.
+      const [code, message] = method === 'orchestrator.send'
+        ? ['invalid_params', 'spoken is not allowed']
+        : ['unknown_field', 'Unexpected field: spoken']
+      if (!(error instanceof MmsProtocolError) || error.code !== code || error.message !== message) throw error
+      return guiMms.request<T>(method, params)
+    }
+  }
+
   const BOT_NAMED_REPLIES = new Set(['bots.personal.list', 'bots.create', 'bots.get', 'bots.update', 'bots.personal.pause', 'bots.personal.resume'])
   registerHandler('platform:request', async (event, request: unknown): Promise<PlatformResponse<unknown>> => {
     try {
@@ -587,7 +608,14 @@ export function registerGuiIpc(
       if (Buffer.byteLength(encoded, 'utf8') > 512 * 1024) {
         throw new PlatformRequestError('platform_params_too_large', 'Platform parameters exceed the size limit')
       }
-      const value = await guiMms.request(method, params)
+      const botSend = method === 'bots.chat.send' ? params as Record<string, unknown> | undefined : undefined
+      let value: unknown
+      if (botSend?.spoken === true && typeof botSend.botId === 'string') {
+        const { spoken, ...body } = botSend
+        value = await sendWithSpokenHint('bots.chat.send', body, botSend.botId, spoken)
+      } else {
+        value = await guiMms.request(method, params)
+      }
       if (BOT_NAMED_REPLIES.has(method)) {
         const profileId = guiMms.getWindowBindingForSender(event.sender.id)?.profileId
         if (profileId) botNotifications.note(profileId, value)
@@ -2087,7 +2115,7 @@ export function registerGuiIpc(
       // SPEC §16.4: a continuation of a run is `continue:<runId>`, so a second click replays the first. Only the
       // receipt key: `requestId` stays the send's own (a slash workflow's receipt, 64 characters at most).
       const clientRequestId = body.continuationOfRunId ? `continue:${body.continuationOfRunId}` : requestId
-      const result = await guiMms.request<{ queued?: boolean; heldByPause?: boolean; message?: string }>(
+      const result = await sendWithSpokenHint<{ queued?: boolean; heldByPause?: boolean; message?: string }>(
         'orchestrator.send',
         {
           threadId: targetThreadId,
@@ -2106,7 +2134,9 @@ export function registerGuiIpc(
           ...(body.steer && !isQualifiedId(targetThreadId) ? { steer: true, ...(body.steerRunId ? { steerRunId: body.steerRunId } : {}) } : {}),
           // Opt-in: answer once the run is committed, so a caller that watches the turn is not held for all of it.
           ...(body.await === 'ack' ? { await: 'ack' } : {})
-        }
+        },
+        targetThreadId,
+        body.spoken
       )
       if (result.heldByPause) {
         // The message waits behind a usage-limit pause: nothing started, so the thread shows what it showed before.
