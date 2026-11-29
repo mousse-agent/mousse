@@ -242,6 +242,8 @@ class ActiveMeetingRecorder implements MeetingRecorder {
       device.stop()
       return
     }
+    capture.cursor = Math.max(capture.cursor, performance.now() - this.started)
+    this.tryDrain()
     try {
       // Own the device before the worklet is ready so Cancel can stop its tracks immediately.
       capture.input = { flush: async () => {}, close: device.stop }
