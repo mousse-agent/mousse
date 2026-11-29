@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { SHOWN_IMAGE_TYPES } from "../../../../shared/replyImages";
+import { SHOWN_IMAGE_TYPES, localImagePath } from "../../../../shared/replyImages";
 
 /**
  * Pictures a reply of another computer's thread shows by a file's path. That computer reads the file
@@ -15,13 +15,17 @@ const listeners = new Set<() => void>();
 const RETRY_DELAYS_MS = [1000, 4000];
 const retries = new Map<string, { attempt: number; timer?: ReturnType<typeof setTimeout> }>();
 /** Answers that will not change on a second try: the reply names no such picture, or that computer can't read it. */
-const FINAL = /no such picture|not a picture|too large|Update Mousse|not allowed|refused|view threads only/i;
+const FINAL = /no such picture|not a picture|too large|Update Mousse|not allowed|refused|view threads only|no such file|outside the thread['’]s folder|That folder holds/i;
 /** Reads one computer serves a window at once: the rest wait their turn instead of being refused. */
 const AT_ONCE = 2;
 let running = 0;
 const waiting: Array<() => void> = [];
 
-const keyOf = (threadId: string, messageId: string, src: string) => `${threadId}\n${messageId}\n${src}`;
+/**
+ * A picture is kept by the file it names, not by how `src` spells it: the Markdown renderer hands over
+ * `C:%5Cshots%5Cpage.png` where the reply's text (and so the thread's preview) has `C:\shots\page.png`.
+ */
+const keyOf = (threadId: string, messageId: string, src: string) => `${threadId}\n${messageId}\n${localImagePath(src) ?? src}`;
 
 /** The picture of `src` in the reply `messageId` of the thread, once read. */
 export function replyImageUrl(threadId: string, messageId: string, src: string): string | undefined {
