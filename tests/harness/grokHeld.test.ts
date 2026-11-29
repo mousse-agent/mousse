@@ -156,6 +156,7 @@ describe('reads Mousse allows unasked on the held launch', () => {
       ['an unknown tool', ask({ tool_name: 'srv__x' }, 'other'), false],
       ...(linked ? [
         ['a read through a link that leaves the folder', ask({ variant: 'ReadFile', target_file: join(cwd, 'link', 'secret.txt') }), false],
+        ['a case variant of the folder through the link', ask({ variant: 'ReadFile', target_file: join(cwd.slice(0, -4) + 'REPO', 'link', 'secret.txt') }), false],
         ['a listing of the link', ask({ variant: 'ListDir', target_directory: 'link' }, 'other'), false],
         ['a search of the link', ask({ variant: 'Grep', pattern: 'x', path: 'link' }, 'search'), false],
         ['a search of a folder with no link under it', ask({ variant: 'Grep', pattern: 'x', path: 'src' }, 'search'), true]

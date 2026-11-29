@@ -6,7 +6,8 @@ import path from 'node:path'
  * turn's folder, checked when Mousse answers (never cached, so a path that changes is checked again on its next
  * request). Refused (the person is asked) unless every rule holds:
  * - the path is the folder or inside it, written relative to the folder or as an absolute path on the folder's drive
- *   (Windows: no drive-relative `C:x`, root-relative `\x`, UNC or device form, and no other drive);
+ *   (Windows: no drive-relative `C:x`, root-relative `\x`, UNC or device form, and no other drive); the folder written
+ *   in other case counts where the disk ignores case;
  * - it exists, and neither it nor any folder between the turn's folder and it is a link or a junction;
  * - its real path is inside the folder's real path;
  * - for a search that walks folders, no link or junction sits anywhere under its root, within a bounded walk
@@ -28,10 +29,15 @@ export function confinedPath(cwd: string, target: string, platform: NodeJS.Platf
   }
   const resolved = lib.resolve(cwd, target)
   if (platform === 'win32' && lib.parse(resolved).root.toLowerCase() !== lib.parse(lib.resolve(cwd)).root.toLowerCase()) return undefined
-  const rel = lib.relative(lib.resolve(cwd), resolved)
-  if (rel === '..' || rel.startsWith(`..${lib.sep}`) || lib.isAbsolute(rel)) return undefined
+  const base = lib.resolve(cwd)
+  let rel = lib.relative(base, resolved)
+  if (rel === '..' || rel.startsWith(`..${lib.sep}`) || lib.isAbsolute(rel)) {
+    const variant = caseVariantRest(base, resolved, lib.sep)
+    if (variant === undefined) return undefined
+    rel = variant
+  }
   // Every step from the folder down to the target: present, and not a link or a junction.
-  let current = lib.resolve(cwd)
+  let current = base
   for (const part of rel ? rel.split(lib.sep) : []) {
     current = lib.join(current, part)
     try {
@@ -53,6 +59,23 @@ export function confinedPath(cwd: string, target: string, platform: NodeJS.Platf
   if (realRel === '..' || realRel.startsWith(`..${lib.sep}`) || lib.isAbsolute(realRel)) return undefined
   if (!same(lib.join(root, realRel), real)) return undefined
   return real
+}
+
+/**
+ * The rest of `resolved` after the folder `base`, when `resolved` starts with `base` written in other case and that
+ * names `base` itself: on a disk that ignores case (macOS by default; `path.win32` already ignores case), both have
+ * one real path. On a disk that keeps case the variant is another folder or none, and the read asks.
+ */
+function caseVariantRest(base: string, resolved: string, sep: string): string | undefined {
+  const head = resolved.slice(0, base.length)
+  if (head.toLowerCase() !== base.toLowerCase()) return undefined
+  if (resolved.length > base.length && resolved[base.length] !== sep) return undefined
+  try {
+    if (realpathSync.native(head) !== realpathSync.native(base)) return undefined
+  } catch {
+    return undefined
+  }
+  return resolved.slice(base.length + 1)
 }
 
 /** Whether no link or junction sits under `root` (a confined folder), within `WALK_ENTRY_LIMIT` entries. */
