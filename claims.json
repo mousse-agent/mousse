@@ -216,16 +216,19 @@
       "branch": "issue-565-computer-audio",
       "paths": [
         "src/main/pill/systemAudio.ts",
+        "src/main/pill/PillWindow.ts",
         "src/main/index.ts",
         "src/main/ipc/meetingIpc.ts",
         "src/main/ipc/registerGuiIpc.ts",
+        "src/shared/pill.ts",
         "src/renderer/meeting",
         "src/preload/index.ts",
         "docs/plans/pill.md",
+        "tests/guiWindowRoles.test.ts",
         "tests/meetings"
       ],
       "claimedAt": "2026-11-29T23:24:50.102Z",
-      "expiresAt": "2026-11-30T01:24:50.102Z"
+      "expiresAt": "2026-11-30T01:35:00.844Z"
     },
     {
       "task": "issue-565-pill-menu-placement",
