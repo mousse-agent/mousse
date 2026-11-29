@@ -1,8 +1,8 @@
-import type { IpcMain, Session, WebContents, WebFrameMain } from 'electron'
+import type { IpcMain, WebContents, WebFrameMain } from 'electron'
 import { MEETING_CHUNK_BYTES, type MeetingAudioChunk, type MeetingRecord, type MeetingWireChunk } from '../../mms/meetings/types'
 import { logWarn } from '../../mms/log/diag'
 import type { GuiMmsController } from '../mms/GuiMmsController'
-import { installSystemAudioHandler, systemAudioAvailability } from '../pill/systemAudio'
+import { installSystemAudioHandler, systemAudioAvailability, type SystemAudioHost } from '../pill/systemAudio'
 
 interface ActiveRecording {
   id?: string
@@ -17,11 +17,12 @@ export function registerMeetingIpc(
   register: IpcMain['handle'],
   gui: Pick<GuiMmsController, 'request' | 'runWithSender'>,
   mayRecord: (sender: WebContents, token: unknown) => boolean,
-  audioSession?: Pick<Session, 'setDisplayMediaRequestHandler'>,
-  platform: NodeJS.Platform = process.platform
+  systemAudio?: SystemAudioHost
 ): void {
+  const platform = systemAudio?.platform ?? process.platform
   const active = new Map<WebContents, ActiveRecording>()
-  if (audioSession) installSystemAudioHandler(audioSession, platform, frame => {
+  if (systemAudio) installSystemAudioHandler(systemAudio.session, platform, frame => {
+    if (!systemAudio.isPillFrame(frame)) return false
     for (const [sender, recording] of active) {
       if (recording.frame !== frame || recording.capture !== 'armed' || sender.isDestroyed() ||
           sender.mainFrame !== frame || !mayRecord(sender, recording.token)) continue
@@ -38,8 +39,9 @@ export function registerMeetingIpc(
     if (typeof expectedProfileId !== 'string' || !expectedProfileId || !mayRecord(sender, token))
       throw new Error('The pill must hold the microphone to start a meeting.')
     if (active.has(sender)) throw new Error('A meeting recorder already runs in this window.')
-    if (Array.isArray(sources) && sources.includes('computerAudio') &&
-        (!audioSession || platform !== 'win32' || !senderFrame || senderFrame !== sender.mainFrame))
+    const computerAudio = Array.isArray(sources) && sources.includes('computerAudio')
+    if (computerAudio && (platform !== 'win32' || !senderFrame ||
+        senderFrame !== sender.mainFrame || !systemAudio?.isPillFrame(senderFrame)))
       throw new Error('Computer audio cannot be captured here.')
 
     let abandoned = false
@@ -57,7 +59,7 @@ export function registerMeetingIpc(
     const recording: ActiveRecording = {
       frame: senderFrame ?? null,
       token,
-      computerAudio: false,
+      computerAudio,
       capture: 'closed',
       detach: () => {
         sender.removeListener('destroyed', close)
@@ -78,8 +80,7 @@ export function registerMeetingIpc(
         close()
         throw new Error('The recording window closed.')
       }
-      recording.computerAudio = record.sources.includes('computerAudio')
-      if (recording.computerAudio) recording.capture = 'armed'
+      if (computerAudio) recording.capture = 'armed'
       return record
     } catch (error) {
       recording.detach()

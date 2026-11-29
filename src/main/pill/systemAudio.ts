@@ -1,6 +1,12 @@
 import type { Session, WebFrameMain } from 'electron'
 import type { SystemAudioAvailability } from '../../shared/pill'
 
+export interface SystemAudioHost {
+  session: Pick<Session, 'setDisplayMediaRequestHandler'>
+  isPillFrame(frame: WebFrameMain): boolean
+  platform?: NodeJS.Platform
+}
+
 export function systemAudioAvailability(platform: NodeJS.Platform, hasOutput?: boolean): SystemAudioAvailability {
   if (platform !== 'win32')
     return { available: false, reason: 'Computer audio cannot be captured here.' }

@@ -610,7 +610,10 @@ function startGuiApp(): void {
             attachedBrowserHost,
             repoRoot,
             requestAppRestart: () => coordinatedRestart(),
-            systemAudioSession: session.defaultSession,
+            systemAudio: {
+              session: session.defaultSession,
+              isPillFrame: frame => pillWindow?.ownsRendererFrame(frame) === true
+            },
             pill: {
               getWindow: () => pillWindow,
               shortcutStatus: () => pillShortcuts.getStatus(),

@@ -1,5 +1,6 @@
 import type { WindowRoles } from '../windows/windowRoles'
 import type { PillWindow } from '../pill/PillWindow'
+import type { SystemAudioHost } from '../pill/systemAudio'
 import { forwardPillEvent } from '../pill/pillEvents'
 import type { PillShortcutStatus, PillSizeRequest } from '../../shared/pill'
 import { ROLLOUT_METHOD_LIST } from '../../shared/updateRollout'
@@ -247,7 +248,7 @@ export interface GuiIpcServices {
   attachedBrowserHost?: AttachedBrowserHost
   repoRoot: string
   requestAppRestart?: () => Promise<void>
-  systemAudioSession?: Pick<Electron.Session, 'setDisplayMediaRequestHandler'>
+  systemAudio?: SystemAudioHost
   pill?: {
     shortcutStatus?: () => PillShortcutStatus
     getWindow(): Pick<PillWindow, 'window' | 'resize' | 'focusForTyping'> | null
@@ -4229,7 +4230,7 @@ export function registerGuiIpc(
     registerHandler,
     guiMms,
     (sender, token) => isPillSender(sender.id) && ownsMicrophone(sender, 'meeting', token),
-    services.systemAudioSession
+    services.systemAudio
   )
   const localSttModels = new LocalModelManager({
     rootDir: defaultLocalModelsRoot('stt'),

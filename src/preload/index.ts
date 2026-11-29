@@ -1,6 +1,5 @@
 import type { AppletApi, AppletUiEvent } from '../shared/appletRuntime'
 import type { MeetingAudioChunk, MeetingDetail, MeetingRecord, MeetingSegment, MeetingSource } from '../mms/meetings/types'
-import type { SystemAudioAvailability } from '../shared/pill'
 import type { GitSetup } from '../shared/gitSetup'
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 import type { BreachKind, MemoryNotice, MemoryStatus } from '../shared/diagnostics/memory'
@@ -130,7 +129,7 @@ import type {
 import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '../shared/profiles/types'
 import type { WarmStartView } from '../shared/warmStart'
 import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent, TitleOptions } from '../shared/settings'
-import type { PillAction, PillContentBounds, PillShortcutStatus, PillSizeRequest } from '../shared/pill'
+import type { PillAction, PillContentBounds, PillShortcutStatus, PillSizeRequest, SystemAudioAvailability } from '../shared/pill'
 import type { LineEditStatsSnapshot, UsageStatsSnapshot } from '../shared/lineEditStats'
 import type {
   McpConfigSourceDescriptor,
