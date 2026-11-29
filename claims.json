@@ -216,7 +216,7 @@
         "tests/streamingSpeaker.test.ts"
       ],
       "claimedAt": "2026-11-29T20:36:22.425Z",
-      "expiresAt": "2026-11-29T22:36:22.425Z"
+      "expiresAt": "2026-11-29T23:02:59.010Z"
     },
     {
       "task": "issue-565-text-delivery",
