@@ -762,14 +762,16 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Version 3: `hidden`, read only with `agent`: a thread an agent starts is out of the sidebar unless it is false.
   // Version 4: `subagent`, read only with `agent`: the thread is the sender's subagent (`ThreadStartedFrom.agent.subagent`).
   // Version 5: `inheritDefault`, read only with `agent`: apply the owner's default at create time, within the agent's limits.
+  // Version 6: `baseBranch`, a window's: the branch of the project a new worktree starts from (`threads.create` checks it
+  // there). Never droppable: a caller whose owner predates it is refused, so the branch is never silently left out.
   'threads.create': write(
     'computer',
-    ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', ROUTED_AGENT_KEY, 'hidden', 'subagent', 'inheritDefault'],
+    ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', ROUTED_AGENT_KEY, 'hidden', 'subagent', 'inheritDefault', 'baseBranch'],
     {
       via: 'backend',
       required: ['name'],
-      version: 5,
-      since: { [ROUTED_AGENT_KEY]: 2, hidden: 3, subagent: 4, inheritDefault: 5 }
+      version: 6,
+      since: { [ROUTED_AGENT_KEY]: 2, hidden: 3, subagent: 4, inheritDefault: 5, baseBranch: 6 }
     }
   ),
   'projects.rename': write('project', ['projectId', 'name'], { required: ['name'] }),

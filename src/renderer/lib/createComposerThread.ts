@@ -22,9 +22,12 @@ export async function createComposerThread(deps: {
   return deps.stillVisible() ? thread.id : null
 }
 
-/** The branch a new worktree starts from when it is not the project folder's own: made on this computer, in a project. */
-export function composerBaseBranch(workspace: { projectId?: string; worktreeEnabled?: boolean; node?: string; baseBranch?: string }): string | undefined {
-  return workspace.projectId && workspace.worktreeEnabled && !workspace.node && workspace.baseBranch ? workspace.baseBranch : undefined
+/**
+ * The branch a new worktree starts from when it is not the project folder's own, in a project of the computer the chat
+ * runs on. Another computer too old to take it refuses the create in words ("Update Mousse on …").
+ */
+export function composerBaseBranch(workspace: { projectId?: string; worktreeEnabled?: boolean; baseBranch?: string }): string | undefined {
+  return workspace.projectId && workspace.worktreeEnabled && workspace.baseBranch ? workspace.baseBranch : undefined
 }
 
 /**

@@ -336,12 +336,17 @@ describe('a new worktree from another branch', () => {
     expect(create).toHaveBeenCalledWith('p1', { worktreeEnabled: true, baseBranch: 'feat/x' })
   })
 
-  it('sends no branch for the current checkout or another computer, so an older daemon behaves the same', async () => {
+  it('sends no branch for the current checkout, so an older daemon behaves the same', async () => {
     const create = vi.fn(async () => ({ id: 'fresh' }) as Thread)
     await prepareComposerThread({ ...deps(create), workspace: { projectId: 'p1', worktreeEnabled: false, baseBranch: 'feat/x' } })
     expect(create).toHaveBeenLastCalledWith('p1', { worktreeEnabled: false })
-    await prepareComposerThread({ ...deps(create), workspace: { projectId: 'p1', worktreeEnabled: true, node: 'nod_mac' as never, baseBranch: 'feat/x' } })
-    expect(create).toHaveBeenLastCalledWith('p1', { worktreeEnabled: true, node: 'nod_mac' })
+  })
+
+  it('carries the branch to another computer, which makes the new thread there', async () => {
+    const create = vi.fn(async () => ({ id: 'fresh' }) as Thread)
+    const draft = { id: 'draft', projectId: 'p1', worktreeEnabled: true, node: 'nod_mac' } as Thread
+    await prepareComposerThread({ ...deps(create), thread: draft, workspace: { projectId: 'p1', worktreeEnabled: true, node: 'nod_mac' as never, baseBranch: 'feat/x' } })
+    expect(create).toHaveBeenLastCalledWith('p1', { worktreeEnabled: true, node: 'nod_mac', baseBranch: 'feat/x' })
   })
 })
 
@@ -354,7 +359,8 @@ describe('whether a send makes a new thread', () => {
     expect(composerCreatesThread(empty, { projectId: 'p', localOnly: true })).toBe(true)
     // Another base branch: only a new thread can carry it (the composer shows that thread's choices).
     expect(composerCreatesThread(empty, { projectId: 'p', worktreeEnabled: true, baseBranch: 'feature' })).toBe(true)
-    // A base branch counts only for a new worktree on this computer.
+    // A base branch counts only for a new worktree, on this computer or another.
     expect(composerCreatesThread(empty, { projectId: 'p', worktreeEnabled: false, baseBranch: 'feature' })).toBe(false)
+    expect(composerCreatesThread({ ...empty, node: 'nod_mac' }, { projectId: 'p', worktreeEnabled: true, node: 'nod_mac' as never, baseBranch: 'feature' })).toBe(true)
   })
 })
