@@ -214,6 +214,19 @@
       "expiresAt": "2026-11-29T06:59:43.939Z"
     },
     {
+      "task": "routed-upload-resume",
+      "session": "Animatrix-a0e9c0",
+      "machine": "Animatrix",
+      "branch": "routed-upload-resume",
+      "paths": [
+        "src/mms/bridge/routed/staging.ts",
+        "src/mms/bridge/routed/stager.ts",
+        "src/shared/bridge/routed.ts"
+      ],
+      "claimedAt": "2026-11-29T20:38:14.082Z",
+      "expiresAt": "2026-11-29T22:38:14.082Z"
+    },
+    {
       "task": "sidebar-tab-switch-keeps-main-view",
       "session": "Animatrix-c5e339",
       "machine": "Animatrix",
