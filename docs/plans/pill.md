@@ -160,8 +160,9 @@ Read at `e067e95b9`; file and line references are from that commit.
   it to a profile and subscribes to events (`src/main/mms/GuiMmsController.ts:863-924, 980-993`). `events.subscribe`
   takes only `afterSequence`, so every window gets every event of the profile.
 - What a window does with an event is decided per window in `registerGuiIpc`'s `window-event` handler
-  (`registerGuiIpc.ts:1259-1377`): notifications, thread toasts, focus intent and the warm-start cache. Whichever
-  window's connection delivers first wins the shared trackers, and focus intent focuses every window.
+  (`registerGuiIpc.ts:1259-1377`): notifications, thread toasts, focus intent and the warm-start cache. For profile
+  events, the first connection to deliver an activity transition can consume it, and focus intent focuses each
+  recipient. Installation-wide events already have a separate handler on the base connection.
 - Selecting a thread is broadcast to every window of the profile (`thread:selected`, `registerGuiIpc.ts:2524`), and
   the main window follows it (`App.tsx:464`).
 - On Linux, closing the last window quits the GUI (`index.ts:637-643`). The daemon keeps running. On macOS,

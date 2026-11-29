@@ -22,6 +22,7 @@ vi.mock('electron', () => ({
 }))
 
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 
 /** Services the handlers under test do not use: every method does nothing. */
@@ -42,7 +43,7 @@ beforeAll(() => {
   registerGuiIpc({
     guiMms: inert({ request: async () => ({}), supports: async () => true, runWithSender: (_sender: unknown, run: () => unknown) => run() }), presentation: new PresentationState(),
     settings: inert(), browserView: inert(), repoRoot: '', attachedBrowserHost: host
-  } as unknown as GuiIpcServices, () => null)
+  } as unknown as GuiIpcServices, new WindowRoles())
 })
 beforeEach(() => { vi.clearAllMocks() })
 

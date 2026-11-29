@@ -36,6 +36,7 @@ vi.mock('electron', () => ({
 }))
 
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 
 const inert = (base: object = {}): object =>
@@ -93,7 +94,7 @@ const msg = (id: string, content: string) => ({ id, role: 'assistant', content, 
 beforeAll(() => {
   registerGuiIpc(
     { guiMms: inert(guiMms), presentation: new PresentationState(), settings: inert({ get: () => ({ notifications: {} }) }), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices,
-    () => mockWin as never
+    new WindowRoles(mockWin as never)
   )
 })
 
