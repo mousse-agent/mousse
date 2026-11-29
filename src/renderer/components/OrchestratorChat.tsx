@@ -106,7 +106,7 @@ import { ThreadOpeningView, useOpenFailedShown } from './ThreadOpening'
 import { ThreadStartedByBar } from './ThreadStartedByBar'
 import { ThreadModeBar } from './ThreadModeBar'
 import { EarlierMessagesBar } from './EarlierMessagesBar'
-import { forgetMessageImageRequests, hydrateMessageImages, missingImages } from '../lib/messageImages'
+import { forgetMessageImageRequests, hydrateMessageImages, imagesNotSentLine, missingImages, withAllImageBytes } from '../lib/messageImages'
 import { isOutcomeUncertain, settleUncertainSend } from '../lib/uncertainSend'
 import { SendRetryIds, type SendRetry } from '../lib/sendRetryIds'
 import { composerAutoModel, composerSelection, fallbackModel, onProviderListingsChanged, pickerListsModel, pickerOffers, pickerIdFor, pickerProviders, projectScope, useProviderSnapshots, type PickerSelection } from '../lib/providerSnapshots'
@@ -1447,6 +1447,10 @@ export function OrchestratorChat() {
         if (resendBusy || !useAppStore.getState().workspaceReady) return
         void sendMessage(content, chatMode, images, activeThreadId)
       },
+      // Retry sends the prompt's images too: one known here by name only (an older or large one, another computer's
+      // thread) is fetched first, and when one cannot be, Retry sends nothing and says which.
+      fetchImage: (promptId, index) => window.mousse.threads.messageImage(activeThreadId, promptId, index),
+      retryFailed: (reason) => showToast({ tone: 'error', message: reason }),
       // Continue goes through the normal send (a new turn, which resumes the provider's session where it can); a refusal
       // is said on the "Run interrupted" notice, not above the composer.
       sendContinuation: (content, failed) => {
@@ -1480,13 +1484,14 @@ export function OrchestratorChat() {
           if (!action) throw new Error("This message can't be edited now.")
           // The prompt's images and files go with the edit. They are read now, before the switch puts back the
           // conversation from before the prompt; an image known here by name only (another computer's thread) is
-          // fetched first. The editor shows only the text, so the files are named again after it.
+          // fetched first, and when one cannot be, nothing changes and the line names it. The editor shows only the
+          // text, so the files are named again after it.
           const prompt = useAppStore.getState().messages.find((message) => message.id === promptId && message.role === 'user')
           const original = prompt?.images ?? []
           const files = attachedFilesIn(prompt?.content ?? '')
           const content = files.length ? [text.trim(), formatAttachedFilesMarker(files)].filter(Boolean).join('\n\n') : text
-          const images = await Promise.all(original.map(async (image, index) => image.data ? image
-            : { ...image, ...await window.mousse.threads.messageImage(activeThreadId, promptId, index) }))
+          const { images, missing } = await withAllImageBytes(original, (index) => window.mousse.threads.messageImage(activeThreadId, promptId, index))
+          if (missing.length) throw new Error(imagesNotSentLine(missing))
           const { branch } = await window.mousse.actions.fork({
             threadId: activeThreadId, actionId: action.id, at: 'start', activate: true, name: 'Edited', expectedJournalGeneration: history.journalGeneration
           }) as { branch: { id: string } }
