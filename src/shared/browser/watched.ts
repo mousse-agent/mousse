@@ -118,6 +118,22 @@ export type WatchedBrowserHoldRequest =
 
 export type WatchedBrowserHoldEnd = 'expired' | 'taken' | 'closed' | 'tab-closed'
 
+/** One tab of the browser as a view lists it: its id (for the person's Show and Close), address and title. */
+export interface WatchedBrowserTab {
+  id: string
+  url: string
+  title: string
+}
+
+/** The person's tab operations in a view: show one, open a new one (theirs, taken over), close one. */
+export type WatchedBrowserTabRequest =
+  | { op: 'show'; tabId: string }
+  | { op: 'new'; url?: string; platform?: 'mac' | 'other' }
+  | { op: 'close'; tabId: string }
+
+/** The most tabs a view is told of; a browser with more lists its first ones. */
+export const MAX_WATCHED_BROWSER_TABS = 64
+
 /** What one view is told of the browser: whether it is open, who holds it, and the followed tab. */
 export interface WatchedBrowserView {
   /** Whether the browser is open now. A closed one keeps its last picture. */
@@ -126,6 +142,10 @@ export interface WatchedBrowserView {
   control: 'bot' | 'owner'
   /** The tab the views follow: the tab the person took while they hold the browser, else the one its user follows. */
   tab?: { url: string; title: string }
+  /** The followed tab's id, among `tabs`. */
+  tabId?: string
+  /** Every open tab, in the order they opened, while the browser lists them (a bot's). */
+  tabs?: WatchedBrowserTab[]
   /** The latest picture, when asked for (`frame: true`), or the last one once it closed. */
   frame?: WatchedBrowserFrame
   /** Where the agent acted last, while it is recent: drawn over the picture, never in the page. */
@@ -175,6 +195,10 @@ export interface WatchedBrowserUpdate {
   /** The page's size in CSS pixels, when it changed (and with the first picture). */
   viewport?: { width: number; height: number }
   tab?: { url: string; title: string }
+  /** The followed tab's id, when it changed. */
+  tabId?: string
+  /** Every open tab, when the list changed (a tab opened, closed, or one's address or title changed). */
+  tabs?: WatchedBrowserTab[]
   /** Where the agent acts; null clears it. */
   cursor?: BrowserAgentCursor | null
   /** The followed tab went behind (true) or came to the front (false). */

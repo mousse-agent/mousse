@@ -37,7 +37,8 @@ import { BrowserInputChannel, viewerPlatform, type ChannelHealth } from './brows
  *   is answered. Whether input arrives is known per browser (`inputHealth`), and a refusal is said once
  *   (`inputNote`).
  * - **There is no switch**: the person's use of the page takes the hold (`WatchedBrowserPane`), and it goes back by
- *   itself `WATCHED_BROWSER_IDLE_GIVE_BACK_MS` after their last input (a press, a key, a wheel turn, text), and at once
+ *   itself `WATCHED_BROWSER_IDLE_GIVE_BACK_MS` after their last input (a press, a key, a wheel turn, text, a tab they open,
+ *   show or close), and at once
  *   on their clear signals: they send a message to the browser's user (`answered`), close its view (`closePane`), or the
  *   view leaves the screen for longer than a moment (`viewShown`); and on Give back. A browser open in a real window, or
  *   taken while the agent asked for the person, goes back only on those signals (the person answers).
@@ -115,6 +116,11 @@ export interface WatchedBrowserState<V extends WatchedBrowserView> {
   /** Opens a closed browser for the person, under their control (a bot's only). */
   open(key: string, url?: string): Promise<void>
   /**
+   * The person's tabs (a bot's only): show one, open a new one of theirs (this window's hold), or close one (the last
+   * closes the browser). Resolves once the service answered; a refusal is the store's error.
+   */
+  tab(key: string, request: { op: 'show' | 'close'; tabId: string } | { op: 'new'; url?: string }): Promise<void>
+  /**
    * The page asks for files: this computer's own file dialog (opened by the app, not the page) picks
    * them, and the page gets only those, by a one-time token; the paths never pass through here.
    */
@@ -148,6 +154,8 @@ export interface WatchedBrowserStoreConfig<E extends WatchedBrowserUpdate> {
     send: string
     /** A service's own Open (the person opens a closed browser): a bot's only. */
     open?: string
+    /** The person's tab operations (show, new, close): a bot's only. */
+    tab?: string
     /** What a service that predates holds takes instead (`control`, `input`): a bot's only. */
     legacy?: { control: string; input: string }
   }
@@ -427,6 +435,16 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         if (!config.methods.open) throw new Error('This browser opens when its agent uses it.')
         return call(config.methods.open, params(key, { ...(url ? { url } : {}), ...(legacyService ? {} : { viewId: viewId(), platform: viewerPlatform() }) }))
       }),
+      tab: async (key, request) => {
+        await act(key, async () => {
+          if (!config.methods.tab || legacyService) throw new Error('Update Mousse where this browser runs to use its tabs.')
+          // What the person did on the tab they leave reaches it first.
+          await channels.get(key)?.drain(1_500)
+          return await call(config.methods.tab, params(key, { viewId: viewId(), request: request.op === 'new' ? { ...request, platform: viewerPlatform() } : request })) as { browser: V; hold?: WatchedBrowserHold }
+        })
+        // Opening, showing or closing a tab is using the browser: while it is theirs, it goes back that long from now.
+        if (get().holds[key]) armIdle(key)
+      },
       inWindow: (key, op) => pausingIdle(key, () => act(key, async () => {
         const run = config.window?.()
         if (!run) throw new Error('This app can\'t open the browser in a window.')
@@ -672,6 +690,8 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       if (event.chooser === null) delete next.chooser
       else if (event.chooser) next.chooser = event.chooser
       if (event.tab) next.tab = event.tab
+      if (event.tabId) next.tabId = event.tabId
+      if (event.tabs) next.tabs = event.tabs
       if (event.cursor === null) delete next.cursor
       else if (event.cursor) next.cursor = event.cursor
       if (event.behind === true) next.behind = true

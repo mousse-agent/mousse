@@ -5,8 +5,10 @@ import {
   watchedBrowserPageSize,
   type WatchedBrowserHoldRequest,
   type WatchedBrowserPageSize,
-  type WatchedBrowserSent
+  type WatchedBrowserSent,
+  type WatchedBrowserTabRequest
 } from '../../../shared/browser/watched'
+import { browserNavigationUrl } from '../../../shared/browser/validation'
 import { BrowserAutomationError } from '../automation/BrowserSessionManager'
 import type { HandlerContext } from '../../protocol/handlers'
 import { DomainRpcError, domainObject } from '../../protocol/domainRegistry'
@@ -53,6 +55,31 @@ export function holdRequest(value: unknown): WatchedBrowserHoldRequest {
     return { op, holdId: r.holdId }
   }
   throw new DomainRpcError('invalid_params', 'request must take, renew or release a hold')
+}
+
+/** A tab's id as the browser names it (`tab_…`). */
+export const isTabId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9:_-]{1,160}$/.test(value)
+
+/** The person's tab operation (`tab`): show or close a tab by its id, or open a new one, on an address when given. */
+export function tabRequest(value: unknown): WatchedBrowserTabRequest {
+  const op = (value as { op?: unknown } | null)?.op
+  if (op === 'show' || op === 'close') {
+    const r = domainObject(value, ['op', 'tabId'])
+    if (!isTabId(r.tabId)) throw new DomainRpcError('invalid_params', 'A tab id is required')
+    return { op, tabId: r.tabId }
+  }
+  if (op === 'new') {
+    const r = domainObject(value, ['op', 'url', 'platform'])
+    let url: string | undefined
+    try {
+      url = r.url === undefined ? undefined : browserNavigationUrl(r.url)
+    } catch (error) {
+      throw new DomainRpcError('invalid_params', error instanceof Error ? error.message : String(error))
+    }
+    const os = viewPlatform(r.platform)
+    return { op, ...(url ? { url } : {}), ...(os ? { platform: os } : {}) }
+  }
+  throw new DomainRpcError('invalid_params', 'request must show, open or close a tab')
 }
 
 export function sentInputs(value: unknown): WatchedBrowserSent[] {

@@ -329,6 +329,32 @@ export class BrowserSessionManager {
     return { tabs: payload.tabs ?? (Array.isArray(result) ? result as BrowserTab[] : []), ...opened }
   }
 
+  /**
+   * A managed session's tabs as a person watching sees them: each one's title as its page set it now. Host-side only,
+   * like `frame`: never a model's call.
+   */
+  async viewerTabs(context: BrowserToolContext, input: { sessionId: string }): Promise<BrowserTab[]> {
+    this.authorize(context, undefined, 'browser.observe', 'read', input)
+    const entry = this.requireOwned(input.sessionId, context)
+    if (entry.record.backend !== 'managed-chromium') throw new BrowserAutomationError({ code: 'unsupported', message: 'Only a managed browser session lists its tabs for a viewer' })
+    const result = await this.call(context.execution.profileId, 'tabs.list', { sessionId: input.sessionId, viewer: true }, this.signal(context)) as { tabs?: BrowserTab[] }
+    return Array.isArray(result?.tabs) ? result.tabs : []
+  }
+
+  /**
+   * The person's own new tab in a managed session they hold (their control lease): blank, in front, theirs. Host-side
+   * only, like `humanInput`: a model's `browser_tabs` never reaches it.
+   */
+  async personTab(context: BrowserToolContext, input: { sessionId: string }): Promise<BrowserTab> {
+    this.authorize(context, undefined, 'browser.action', 'external', input)
+    const entry = this.requireOwned(input.sessionId, context)
+    if (entry.record.backend !== 'managed-chromium') throw new BrowserAutomationError({ code: 'unsupported', message: 'Only a managed browser session opens a tab for a person here' })
+    if (entry.record.lifecycle !== 'human-controlled' || !entry.record.controlLeaseId) throw new BrowserAutomationError({ code: 'human_controlled', message: 'Take control of the browser first' })
+    const result = await this.call(context.execution.profileId, 'tabs.new', { sessionId: input.sessionId, person: true, controlLeaseId: entry.record.controlLeaseId }, this.signal(context)) as { id?: unknown; title?: unknown; url?: unknown }
+    if (typeof result?.id !== 'string') throw new BrowserAutomationError({ code: 'worker_disconnected', message: 'The new tab did not open' })
+    return { id: result.id, title: typeof result.title === 'string' ? result.title : '', url: typeof result.url === 'string' ? result.url : '' }
+  }
+
   async observe(context: BrowserToolContext, input: { sessionId: string; tabId?: string; ref?: string; includeScreenshot?: boolean; maxElements?: number }, tool: 'browser_observe' | 'browser_screenshot' = 'browser_observe'): Promise<BrowserToolOutput> {
     this.authorize(context, tool, 'browser.observe', 'read', input)
     const entry = this.requireOwned(input.sessionId, context)
