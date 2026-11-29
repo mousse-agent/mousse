@@ -1,7 +1,7 @@
 import { hostname } from 'node:os'
 import { BROWSER_AUTOMATION_TOOLS, type BrowserAutomationTool, type BrowserToolContext, type BrowserToolOutput, type BrowserToolResult } from '../../../shared/browser/automation'
 import { MAX_BROWSER_VIEW_ASK_CHARS, type ThreadBrowserFrameEvent, type ThreadBrowserView } from '../../../shared/browser/threadView'
-import type { WatchedBrowserAck, WatchedBrowserHold, WatchedBrowserHoldRequest, WatchedBrowserPageSize, WatchedBrowserSent, WatchedBrowserView } from '../../../shared/browser/watched'
+import { WATCHED_BROWSER_AGENT_WAIT_MS, type WatchedBrowserAck, type WatchedBrowserHold, type WatchedBrowserHoldRequest, type WatchedBrowserPageSize, type WatchedBrowserSent, type WatchedBrowserView } from '../../../shared/browser/watched'
 import { browserTakeoverMessage, type BrowserSessionRecord } from '../../../shared/browser/types'
 import type { BrowserProblem } from '../../../shared/browser/navigation'
 import type { ExecutionPolicySnapshot } from '../../../shared/execution/types'
@@ -46,6 +46,8 @@ export interface ThreadBrowsersOptions {
   leaseTimer?(fn: () => void, ms: number): { clear(): void }
   /** The computer's name for "Not reaching …" (default its network name). */
   computerName?: string
+  /** How long an agent's action waits for the person to finish with the browser (default `WATCHED_BROWSER_AGENT_WAIT_MS`; tests). */
+  personWaitMs?: number
 }
 
 /** One view that watches a thread's browser, on one connection. */
@@ -70,7 +72,7 @@ const LIVE: ReadonlySet<BrowserSessionRecord['lifecycle']> = new Set(['ready', '
 
 /** What an agent hears when it tries to act, open or load a page while the person holds the browser. */
 function userHolds(): BrowserAutomationError {
-  return new BrowserAutomationError({ code: 'human_controlled', message: 'The user is using this browser now. It comes back to you when they reply or close it: carry on without it meanwhile, or ask them in your reply.' })
+  return new BrowserAutomationError({ code: 'human_controlled', message: 'The user is using this browser now. It comes back to you once they leave it for 15 seconds, reply or close it: carry on without it meanwhile, or ask them in your reply.' })
 }
 
 /** The person's input waited too long for the agent's call under way. */
@@ -165,7 +167,10 @@ export class ThreadBrowsers {
     if (known) this.sync(known)
     const sessionId = typeof params.sessionId === 'string' ? params.sessionId : undefined
     const followed = Boolean(known?.sessionId && sessionId === known.sessionId)
-    if (known?.viewer.held && ((name === 'browser_open') || (followed && (actsOrLoads(name, params) || name === 'browser_request_human')))) return failure(userHolds())
+    // The person is using the browser: the action waits for them to finish (they stop for a while, reply or close it),
+    // then goes; one that would wait too long is refused in plain words. Reads go on meanwhile.
+    if (known?.viewer.held && ((name === 'browser_open') || (followed && (actsOrLoads(name, params) || name === 'browser_request_human')))
+      && !await known.viewer.whenFree(this.options.personWaitMs ?? WATCHED_BROWSER_AGENT_WAIT_MS, context.signal)) return failure(userHolds())
     let result: BrowserToolResult
     try {
       if (known && followed && actsOrLoads(name, params) && known.askedIn !== context.execution.turnId && this.asking(known)) {
@@ -216,7 +221,7 @@ export class ThreadBrowsers {
     const navigation = output.navigation ?? output.action?.navigation
     if (actsOrLoads(name, params) && navigation) state.viewer.noteProblem(navigation.problem)
     // The person took the browser over while this ran: the agent hears it in the person's terms, and whether it took effect.
-    if (output.action?.takeover) return { ok: true, value: { ...output, action: { ...output.action, message: browserTakeoverMessage(output.action.takeover, 'The user') + ' It comes back to you when they reply or close it: carry on without it meanwhile.' } } }
+    if (output.action?.takeover) return { ok: true, value: { ...output, action: { ...output.action, message: browserTakeoverMessage(output.action.takeover, 'The user') + ' It comes back to you once they leave it for 15 seconds, reply or close it.' } } }
     return result
   }
 

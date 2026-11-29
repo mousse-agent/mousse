@@ -2,6 +2,7 @@ import { useEffect, useRef, type RefObject } from 'react'
 import { create } from 'zustand'
 import {
   WATCHED_BROWSER_HOLD_BEAT_MS,
+  WATCHED_BROWSER_IDLE_GIVE_BACK_MS,
   WATCHED_BROWSER_RENEW_MS,
   type WatchedBrowserAck,
   type WatchedBrowserFrame,
@@ -35,9 +36,11 @@ import { BrowserInputChannel, viewerPlatform, type ChannelHealth } from './brows
  *   (whatever is on screen); every input goes on the hold's numbered channel (`BrowserInputChannel`) and
  *   is answered. Whether input arrives is known per browser (`inputHealth`), and a refusal is said once
  *   (`inputNote`).
- * - **There is no switch**: the person's use of the page takes the hold (`WatchedBrowserPane`), and it goes back on
- *   their clear signals: they send a message to the browser's user (`answered`), close its view (`closePane`), or the
- *   view leaves the screen for longer than a moment (`useHeldView`); and on Give back.
+ * - **There is no switch**: the person's use of the page takes the hold (`WatchedBrowserPane`), and it goes back by
+ *   itself `WATCHED_BROWSER_IDLE_GIVE_BACK_MS` after their last input (a press, a key, a wheel turn, text), and at once
+ *   on their clear signals: they send a message to the browser's user (`answered`), close its view (`closePane`), or the
+ *   view leaves the screen for longer than a moment (`viewShown`); and on Give back. A browser open in a real window, or
+ *   taken while the agent asked for the person, goes back only on those signals (the person answers).
  */
 
 /** How often a service that cannot push pictures is asked for one while the browser is seen. */
@@ -213,6 +216,13 @@ export function viewId(): string {
   return windowViewId
 }
 
+/** Input that shows the person is using the page: a press, a key, a wheel turn, text (not a hover, nor letting go). */
+function activeInput(input: WatchedBrowserInput): boolean {
+  if (input.kind === 'pointer') return input.type === 'down'
+  if (input.kind === 'keys') return input.type === 'down'
+  return input.kind !== 'release'
+}
+
 /** Inputs whose refusal is worth a line (a hover's is not). */
 function worthSaying(input: WatchedBrowserInput): boolean {
   if (input.kind === 'pointer') return input.type === 'down'
@@ -288,6 +298,21 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
   /** How many views the person can use are on screen, per browser, and the give-back armed when the last one went. */
   const shown = new Map<string, number>()
   const unseen = new Map<string, ReturnType<typeof setTimeout>>()
+  /** Per browser this window holds, the give-back armed by the person's last input. */
+  const idle = new Map<string, ReturnType<typeof setTimeout>>()
+  /** Holds taken while their agent asked for the person: those wait for the person's answer, never their idle time. */
+  const askedHolds = new Set<string>()
+  /** Takes the browser (`take`); taken while its agent asks for the person, the hold is marked so. */
+  async function takeAndMark(key: string, take: () => Promise<void>): Promise<void> {
+    const asked = (useStore.getState().views[key] as { asks?: string } | undefined)?.asks !== undefined
+    await take()
+    const hold = useStore.getState().holds[key]
+    if (!asked || !hold) return
+    askedHolds.add(hold.id)
+    const armed = idle.get(key)
+    if (armed) clearTimeout(armed)
+    idle.delete(key)
+  }
 
   const call: WatchedBrowserCall = (method, params) => (transport ?? ((m, p) => window.mousse.platformRequest.request(m as never, p)))(method, params)
   const subscribeFrames: WatchedBrowserFrames<E> = (listener) => (frameSource ?? config.frames)(listener)
@@ -353,7 +378,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         set({ pane: null, error: null, errorDetail: null })
         if (closing) void handBack(closing)
       },
-      takeOver: (key, force) => act(key, async () => {
+      takeOver: (key, force) => takeAndMark(key, () => act(key, async () => {
         const legacy = config.methods.legacy
         if (!legacyService) {
           try {
@@ -367,7 +392,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         const answer = await call(legacy!.control, params(key, { control: 'owner' }))
         adoptHold(key, { id: LEGACY_HOLD, lastSeq: 0, computer: 'this computer' })
         return answer
-      }),
+      })),
       giveBack: (key) => act(key, async () => {
         const hold = get().holds[key]
         // What the person did before Give back reaches the page first.
@@ -382,6 +407,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       send(key, input, picture) {
         const channel = channels.get(key)
         if (!channel) return { seq: 0, done: Promise.resolve({ seq: 0, status: 'refused', reason: 'not-held', text: 'You don\'t hold the browser now' } satisfies WatchedBrowserAck) }
+        if (activeInput(input)) armIdle(key)
         return channel.push(input, picture)
       },
       retry: (key) => channels.get(key)?.retry(),
@@ -485,6 +511,22 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     })
   }
 
+  /**
+   * The person's last input was now: the browser goes back by itself `WATCHED_BROWSER_IDLE_GIVE_BACK_MS` from now, unless
+   * it is open in a real window or was taken while the agent asked for them.
+   */
+  function armIdle(key: string): void {
+    const armed = idle.get(key)
+    if (armed) clearTimeout(armed)
+    idle.delete(key)
+    const hold = useStore.getState().holds[key]
+    if (!hold || hold.id === LEGACY_HOLD || windowHolds.has(hold.id) || askedHolds.has(hold.id)) return
+    idle.set(key, setTimeout(() => {
+      idle.delete(key)
+      if (useStore.getState().holds[key]?.id === hold.id) useStore.getState().answered(key)
+    }, WATCHED_BROWSER_IDLE_GIVE_BACK_MS))
+  }
+
   /** This window holds the browser (taken now, or picked up again after a reload): its channel and heartbeat. */
   function adoptHold(key: string, hold: WatchedBrowserHold): void {
     if (givenBack.has(hold.id)) return
@@ -506,6 +548,8 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     channels.set(key, channel)
     useStore.setState((state) => ({ holds: { ...state.holds, [key]: { id: hold.id, computer: hold.computer } } }))
     if (legacy) return
+    // Taken, or picked up after a reload with nothing done yet: it goes back unless the person uses it.
+    armIdle(key)
     // Said every 5 seconds while this window holds it, whatever is on screen: a window that goes away lets it go after 2 minutes.
     let unanswered = false
     const beat = () => {
@@ -532,6 +576,9 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
 
   /** This window no longer holds the browser: what it sent with no answer is refused here. */
   function dropHold(key: string, why?: string): void {
+    const armed = idle.get(key)
+    if (armed) clearTimeout(armed)
+    idle.delete(key)
     const beat = beats.get(key)
     if (beat) {
       clearInterval(beat.timer)
@@ -850,6 +897,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     for (const armed of unseen.values()) clearTimeout(armed)
     unseen.clear()
     shown.clear()
+    askedHolds.clear()
     legacyService = false
     fixedPage = false
     unsubscribeFrames?.()

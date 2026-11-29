@@ -7,7 +7,7 @@ import type {
   BotBrowserSent,
   BotBrowserView
 } from '../../../shared/bots/personal/browser'
-import type { WatchedBrowserPageSize, WatchedBrowserView } from '../../../shared/browser/watched'
+import { WATCHED_BROWSER_AGENT_WAIT_MS, type WatchedBrowserPageSize, type WatchedBrowserView } from '../../../shared/browser/watched'
 import { browserTakeoverMessage } from '../../../shared/browser/types'
 import type { BotLane } from '../../../shared/bots/personal/definition'
 import { BOT_BROWSER_TOOLS } from '../../../shared/bots/personal/manifest'
@@ -65,6 +65,8 @@ export interface BotBrowsersOptions {
   homeThread(botId: string): string | undefined
   /** How long a browser no activation uses stays open while nobody watches (default `BOT_BROWSER_IDLE_MS`). */
   idleMs?: number
+  /** How long the bot's action waits for its owner to finish with the browser (default `WATCHED_BROWSER_AGENT_WAIT_MS`; tests). */
+  ownerWaitMs?: number
   /**
    * The same when the last activation let go of it to wait for its owner (default `BOT_BROWSER_HANDOFF_IDLE_MS`, or three
    * times a given `idleMs`).
@@ -201,7 +203,7 @@ export const WINDOW_STOPPED_NOTICE = 'My browser window stopped unexpectedly. I 
 
 /** The bot's answer when it tries to act, open or load a page while its owner holds the browser. */
 function ownerHolds(): BrowserAutomationError {
-  return new BrowserAutomationError({ code: 'human_controlled', message: 'Your owner is using your browser now. It comes back to you when they reply or close it: carry on without it meanwhile, or ask them in your reply.' })
+  return new BrowserAutomationError({ code: 'human_controlled', message: 'Your owner is using your browser now. It comes back to you once they leave it for 15 seconds, reply or close it: carry on without it meanwhile, or ask them in your reply.' })
 }
 
 /** The owner's input waited too long for the call under way. */
@@ -512,9 +514,10 @@ export class BotBrowsers implements BotBrowserHost {
     this.markUsed(state, activationId)
     state.idle?.clear()
     state.idle = undefined
-    // While the owner holds the browser the bot reads it, and acts, opens or loads nothing.
+    // While the owner holds the browser the bot reads it; an action that acts, opens or loads waits for them to finish
+    // (they stop for a while, reply or close it), and one that would wait too long is refused.
     const opens = actsOrLoads(name, params)
-    if (opens && state.viewer.held) throw ownerHolds()
+    if (opens && state.viewer.held && !await state.viewer.whenFree(this.options.ownerWaitMs ?? WATCHED_BROWSER_AGENT_WAIT_MS, context.signal)) throw ownerHolds()
     // A page the bot could not open (in a tab that closed again, too): its owner's view says so.
     // Only the run the view follows: another run's page never shows over its tab.
     const noted = (error: unknown): never => {
@@ -580,7 +583,7 @@ export class BotBrowsers implements BotBrowserHost {
     }
     // Its owner took the browser over while this action ran: the bot hears it in its owner's terms,
     // and whether the action took effect.
-    if (result.action?.takeover) result = { ...result, action: { ...result.action, message: browserTakeoverMessage(result.action.takeover, 'Your owner') + ' It comes back to you when they reply or close it: carry on without it meanwhile.' } }
+    if (result.action?.takeover) result = { ...result, action: { ...result.action, message: browserTakeoverMessage(result.action.takeover, 'Your owner') + ' It comes back to you once they leave it for 15 seconds, reply or close it.' } }
     const navigation = result.navigation ?? result.action?.navigation
     if (opens && navigation && this.isFollowed(state, activation)) state.viewer.noteProblem(navigation.problem)
     const tabId = result.observation?.tabId ?? result.action?.observation?.tabId

@@ -120,9 +120,21 @@ describe('a thread agent\'s browser without a window, in its Browser panel', () 
     await vi.waitFor(() => expect(note().textContent).toBe('The agent asks for you: Sign in to the shop.'))
     expect(note().getAttribute('title')).toBe('Sign in to the shop. Use the page; the agent has it again when you reply.')
     const page = host.querySelector<HTMLElement>('[aria-label="Use The agent\'s browser"]')!
-    act(() => { page.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true })) })
-    await vi.waitFor(() => expect(button('Give back')).toBeDefined())
-    expect(calls.find((call) => call.method === 'browser.view.hold')!.params).toMatchObject({ threadId: 'thread_a', request: { op: 'take', force: true } })
+    const releases = () => calls.filter((call) => call.method === 'browser.view.hold' && (call.params.request as { op: string }).op === 'release').length
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      act(() => { page.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true })) })
+      await vi.waitFor(() => expect(button('Give back')).toBeDefined())
+      expect(calls.find((call) => call.method === 'browser.view.hold')!.params).toMatchObject({ threadId: 'thread_a', request: { op: 'take', force: true } })
+      // Taken while the agent asks: it stays the person's past their idle time, until they answer.
+      await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+      expect(releases()).toBe(0)
+      await act(async () => { useThreadBrowserStore.getState().answered('thread_a') })
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
+      expect(releases()).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('shows no line for a thread whose agent has no browser open', async () => {

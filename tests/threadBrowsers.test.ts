@@ -39,14 +39,14 @@ const OTHER = 'thread-other'
 const VIEW = 'view-one'
 const PLATFORM = process.platform === 'darwin' ? 'mac' as const : 'other' as const
 /** What the agent reads when it acts, opens or loads while the person holds its browser. */
-const USER_HOLDS = /^human_controlled: The user is using this browser now\. It comes back to you when they reply or close it: carry on without it meanwhile, or ask them in your reply\.$/
+const USER_HOLDS = /^human_controlled: The user is using this browser now\. It comes back to you once they leave it for 15 seconds, reply or close it: carry on without it meanwhile, or ask them in your reply\.$/
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-async function fixture(options: { holdLeaseMs?: number } = {}) {
+async function fixture(options: { holdLeaseMs?: number; personWaitMs?: number } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'mousse-thread-browser-'))
   const workerArtifactRoot = join(root, 'worker-artifacts')
   await mkdir(workerArtifactRoot)
@@ -55,7 +55,8 @@ async function fixture(options: { holdLeaseMs?: number } = {}) {
   const artifacts = new BrowserArtifactService({ profileId, profileRoot: root, workerArtifactRoot })
   const browser = new MmsBrowserService({ profileId, profileRoot: root, workerArtifactRoot, artifacts, installationBrowserRoot: MANAGED_BROWSER_ROOT,
     threadExists: (threadId) => threadId === THREAD || threadId === OTHER, createManagedBackend: () => broker,
-    views: { computerName: 'Test computer', ...(options.holdLeaseMs ? { holdLeaseMs: options.holdLeaseMs } : {}) } })
+    // The agent's actions wait a moment for a person who holds the browser (a real one waits 20 seconds).
+    views: { computerName: 'Test computer', personWaitMs: options.personWaitMs ?? 300, ...(options.holdLeaseMs ? { holdLeaseMs: options.holdLeaseMs } : {}) } })
   const site = await startFixtureSite()
   cleanups.push(async () => {
     await browser.dispose()
@@ -192,7 +193,7 @@ describe.skipIf(!chrome.ok)('a thread agent\'s browser without a window, from th
     expect(told.isError).toBe(true)
     const result = told.json as { action: { outcome: string; code: string; takeover: string; message: string } }
     expect(result.action).toMatchObject({ outcome: 'blocked', code: 'human_controlled', takeover: 'not-applied' })
-    expect(result.action.message).toMatch(/^The user took over the browser before this action ran: it was not applied\. .* It comes back to you when they reply or close it: carry on without it meanwhile\.$/)
+    expect(result.action.message).toMatch(/^The user took over the browser before this action ran: it was not applied\. .* It comes back to you once they leave it for 15 seconds, reply or close it\.$/)
   }, 60_000)
 
   it('follows the thread\'s newest open session, stays on the one a person holds, and says when there is none; another thread\'s view never reaches it', async () => {
@@ -243,6 +244,22 @@ describe.skipIf(!chrome.ok)('a thread agent\'s browser without a window, from th
     await expect(browser.views.hold(THREAD, VIEW, { op: 'renew', holdId: hold!.id }, 'c1')).rejects.toMatchObject({ code: 'hold_ended' })
     const opened = await agent('browser_tabs', { sessionId, operation: 'new', url: `${origin}/nav-a.html` })
     expect(opened.isError).toBe(false)
+  }, 60_000)
+
+  it('the agent\'s action waits while the person uses the browser and goes once it is given back; reads go on meanwhile', async () => {
+    const { browser, agent, lifecycle, origin } = await fixture({ personWaitMs: 10_000 })
+    const sessionId = ((await agent('browser_open', { url: `${origin}/form.html` })).json as Opened).session.id
+    const { hold } = await browser.views.hold(THREAD, VIEW, { op: 'take', platform: PLATFORM }, 'c1')
+    let done = false
+    const waiting = agent('browser_tabs', { sessionId, operation: 'new', url: `${origin}/nav-a.html` }).finally(() => { done = true })
+    // A read goes at once; the action waits.
+    expect((await agent('browser_tabs', { sessionId, operation: 'list' })).isError).toBe(false)
+    await sleep(400)
+    expect(done).toBe(false)
+    expect(lifecycle(sessionId)).toBe('human-controlled')
+    // Given back (the view's idle time ran out, a message, Give back): the action goes.
+    await browser.views.hold(THREAD, VIEW, { op: 'release', holdId: hold!.id }, 'c1')
+    expect((await waiting).isError).toBe(false)
   }, 60_000)
 
   it('an agent that asked for the person waits in the turn that asked; in a later turn, with nobody holding the browser, it has it again', async () => {

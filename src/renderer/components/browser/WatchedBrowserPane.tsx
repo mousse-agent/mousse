@@ -25,9 +25,9 @@ import './watchedBrowser.css'
  * There is no switch. Using the page takes it for this window: a click, a wheel turn or a key on the page, Back,
  * Forward, Reload or an address (from another window that holds it, or while the agent asks for the person, too). The
  * agent's actions are then refused in plain words, and everything the person does reaches the page in order, each
- * input answered. It goes back on the person's clear signals: a message sent to the browser's user, the view closed or
- * gone from the screen (`watchedBrowserStore`), or Give back, shown in the line under the picture only while they have
- * it. That line always says who is using it.
+ * input answered. It goes back by itself 15 seconds after their last input, and at once on their clear signals: a
+ * message sent to the browser's user, the view closed or gone from the screen (`watchedBrowserStore`), or Give back,
+ * shown in the line under the picture only while they have it. That line always says who is using it, with no countdown.
  */
 
 /** How long, in a few characters: "8 s", "3 min", "2 h". */
@@ -276,7 +276,7 @@ function BrowserMenu({ at, anchor, onClose, children }: { at: { x: number; y: nu
 }
 
 /** How it goes back, for the tooltip of the line while the person has it. */
-const GOES_BACK = 'It goes back when you send a message, close the browser or press Give back.'
+const GOES_BACK = 'It goes back after 15 seconds without your input, or at once when you send a message, close the browser or press Give back.'
 
 /**
  * Who is using the browser, in the line under the picture when nothing else is to be said: `user` ("Noobesh", "The

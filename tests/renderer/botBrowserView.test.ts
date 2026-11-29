@@ -423,6 +423,28 @@ describe('the split view', () => {
     expect(watches().at(-1)).toMatchObject({ width: 480, fps: 5 })
   })
 
+  it('goes back to the bot by itself 15 seconds after the owner\'s last input, each input starting the wait again', async () => {
+    fake.chats.noobesh = [message(1, { text: 'Here it is.', activationId: 'act1' })]
+    await open()
+    await click(button('Expand Noobesh\'s browser'))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await takeOver()
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+      // A key (not a hover) starts the 15 seconds again.
+      act(() => { useBotBrowserStore.getState().send('noobesh', { kind: 'pointer', type: 'move', x: 5, y: 5, button: 'none', buttons: 0 }) })
+      act(() => { useBotBrowserStore.getState().send('noobesh', { kind: 'keys', type: 'down', key: 'a', code: 'KeyA', keyCode: 65, modifiers: 0, text: 'a' }) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(14_000) })
+      expect(holdOps()).toEqual(['take'])
+      expect(paneLine().querySelector('span')!.textContent).toBe('You\'re using it. Noobesh waits.')
+      await act(async () => { await vi.advanceTimersByTimeAsync(3_000) })
+      expect(holdOps()).toEqual(['take', 'release'])
+      expect(paneLine().textContent).toBe('Noobesh is using it')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('a message to the bot gives its browser back first, and so does its view leaving the screen for more than a moment', async () => {
     const { UNSEEN_GIVE_BACK_MS } = await import('../../src/renderer/stores/watchedBrowserStore')
     fake.chats.noobesh = [message(1, { text: 'Please sign in for me.', activationId: 'act1' })]
