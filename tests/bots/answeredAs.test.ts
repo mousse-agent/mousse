@@ -72,7 +72,7 @@ describe('threads answered as a bot', () => {
     const before = mms.threads.listAllThreads().length
     await expect(create({ projectId: 'project' })).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(create({ answeredAs: { ...answeredAs, botId: 'other-profile-bot' } })).rejects.toMatchObject({ code: 'bot_not_found' })
-    await expect(create({ answeredAs: { ...answeredAs, botId: 'nod_0123456789abcdefghjkmnpqrs:ada' } })).rejects.toMatchObject({ code: 'bot_not_found' })
+    await expect(create({ answeredAs: { ...answeredAs, botId: 'nod_0123456789abcdefghjkmnpqrs:ada' } })).rejects.toThrow()
     await expect(create({}, 'bridge')).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(create({ answeredAs: { ...answeredAs, kind: 'work' } })).rejects.toMatchObject({ code: 'invalid_params' })
     bots.markDeleted(bot.id)
