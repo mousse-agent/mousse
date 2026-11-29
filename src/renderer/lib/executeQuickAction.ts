@@ -6,7 +6,7 @@ import { holdNewChat } from './pendingThreadRows'
 import { normalizePermissionMode } from '../../shared/permissionMode'
 import type { SendExpectation, Thread } from '../../shared/types'
 import { composerCreatesThread } from './createComposerThread'
-import { isNewEmptyThread, isWorkspacePending, localWorkspaceFor, rememberedChoiceOf } from './newThread'
+import { composerWorkspaceFor, isNewEmptyThread, isWorkspacePending, localWorkspaceFor, rememberedChoiceOf } from './newThread'
 import { boundSendRefusal, sendIsFirst } from './threadSetup'
 
 const TERMINAL_SPAWN_TIMEOUT_MS = 15_000
@@ -93,7 +93,9 @@ async function preparedThreadForSend(profileId: string, beforeSwitch?: (threadId
     return current.profileId === profileId && current.activeThreadId === targetId
   }
   try {
-    const workspace = localWorkspaceFor(store.composerWorkspaceDrafts[startId ?? '__blank__'], thread, store.projects)
+    // A message goes where the chat runs: a new chat for another computer is made there. A terminal is opened here.
+    const draft = store.composerWorkspaceDrafts[startId ?? '__blank__']
+    const workspace = bind ? composerWorkspaceFor(draft, thread, store.projects) : localWorkspaceFor(draft, thread, store.projects)
     const defaultMode = bind ? normalizePermissionMode((await window.mousse.settings.get()).permissions?.defaultMode) : undefined
     if (!stillVisible()) return null
     const creates = composerCreatesThread(thread, workspace)
@@ -123,9 +125,10 @@ async function preparedThreadForSend(profileId: string, beforeSwitch?: (threadId
       }
     })
     if (!threadId) return null
-    // Bound to the thread as it was made, else as it was shown at the start (the empty thread this send reuses).
+    // Bound to the thread as it was made, else as it was shown at the start (the empty thread this send reuses). One on
+    // another computer runs on what that computer gives it, as any send there does: this computer's default mode is not it.
     const basis = made ?? (!creates && thread?.id === threadId ? thread : undefined)
-    const expect = bind && basis ? expectationOf(basis, defaultMode) : undefined
+    const expect = bind && basis && !basis.node ? expectationOf(basis, defaultMode) : undefined
     return { threadId, ...(expect ? { expect } : {}) }
   } finally {
     releaseHold()
@@ -201,9 +204,12 @@ export async function executeSendInNewChat(action: QuickAction, profileId: strin
   const mode = store.chatMode
   const trimmed = action.payload.trim()
   if (!trimmed) return
+  // On the computer the chat shown runs on: a thread of another computer, or a new chat for one.
+  const shown = store.threads.find((entry) => entry.id === store.activeThreadId)
+  const node = composerWorkspaceFor(store.composerWorkspaceDrafts[store.activeThreadId ?? '__blank__'], shown, store.projects).node
   store.setLoading(true)
   try {
-    const thread = await window.mousse.threads.createAndSelect(action.label.slice(0, 60))
+    const thread = await window.mousse.threads.createAndSelect(action.label.slice(0, 60), undefined, node ? { node } : undefined)
     const current = requireActiveProfile(profileId)
     // createAndSelect broadcasts selection; mirror it locally for instant feedback.
     current.switchToThread(thread.id)

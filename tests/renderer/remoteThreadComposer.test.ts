@@ -1,0 +1,253 @@
+// @vitest-environment jsdom
+/**
+ * The composer of a thread on another computer works with that computer: `/` and `@` list its skills (the thread's
+ * project's too), `/new` starts the new chat there, the model picker's Add provider opens its Providers, the context
+ * popover shows where it compacts, and a file or project of this computer is refused in plain words. A thread of this
+ * computer keeps this computer's. Mounted over a stubbed bridge; that computer answers `bridge.hub.composerOptions`.
+ */
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { MOUSSE_REFERENCE_MIME } from '../../src/shared/chatReferences'
+import type { SkillDescriptor } from '../../src/shared/integrations'
+import type { LlmProviderOption, MousseSettings } from '../../src/shared/settings'
+import type { ContextUsageSnapshot, Thread } from '../../src/shared/types'
+import { setContextRingInComposer } from '../../src/renderer/lib/contextRingSetting'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+// The transcript is not part of this check: the shell shows the composer and its notices only.
+vi.mock('../../src/renderer/chat/components/MousseAgentChatShell', async () => {
+  const { createElement: create } = await import('react')
+  const { ComposerNoticeProvider } = await import('../../src/renderer/components/ComposerNotice')
+  return { MousseAgentChatShell: ({ composer }: { composer: never }) => create(ComposerNoticeProvider, null, composer) }
+})
+vi.mock('../../src/renderer/dictation/microphone', () => ({}))
+
+const STUDIO = 'nod_0123456789abcdefghjkmnpqrs'
+const now = new Date().toISOString()
+const thread = (id: string, node?: string): Thread => ({
+  id, name: 'A', createdAt: now, updatedAt: now, startedAt: now, order: 0,
+  modelOverride: { llmProvider: 'claude-subscription', model: 'opus' }, ...(node ? { node } : {})
+}) as unknown as Thread
+const REMOTE = thread(`${STUDIO}:thread-a`, STUDIO)
+const LOCAL = thread('thread-a')
+
+const catalog = (): LlmProviderOption[] => [{ id: 'claude-subscription', label: 'Claude Code', models: [{ id: 'opus', label: 'Opus 5.5' }] }]
+const settings = (): MousseSettings => ({
+  provider: { llmProvider: 'claude-subscription', model: 'opus' },
+  permissions: { defaultMode: 'ask' },
+  // This computer compacts at 128K; the studio at 300K.
+  context: { compactionEnabled: true, compactionTokens: 128_000, idleCompaction: 'suggest' },
+  integrations: { skills: { enabledSkills: [] } }
+} as unknown as MousseSettings)
+/** A skill of this computer only. */
+const localSkill: SkillDescriptor = { id: 'mousse-profile:here-only', name: 'here-only', description: 'Only on this computer', rootPath: '/s', skillPath: '/s/SKILL.md', scope: 'global', source: 'mousse-profile' }
+
+/** What the studio's composer offers: a new chat there gets its personal skills, its thread its project's too. */
+function studioOptions(params: { threadId?: string }) {
+  return {
+    providers: studioProviders,
+    defaultModel: null,
+    permission: { defaultMode: 'ask' },
+    context: { compactionEnabled: true, compactionTokens: 300_000, idleCompaction: 'suggest' },
+    skills: params.threadId === 'thread-a'
+      ? [{ id: 'mousse-project:deploy', name: 'deploy', description: 'Ship the studio build', scope: 'project', source: 'mousse-project' }]
+      : [{ id: 'mousse-profile:personal', name: 'personal', description: 'A personal skill there' }]
+  }
+}
+
+const usage = (): ContextUsageSnapshot => ({ percent: 12, used: 120_000, limit: 1_000_000, modelName: 'opus', source: 'measured', categories: [{ label: 'Messages', color: '#22c55e', tokens: 120_000 }] })
+
+let root: Root
+let host: HTMLElement
+let createAndSelect: ReturnType<typeof vi.fn>
+let composerOptionsCalls: Array<{ target: string; threadId?: string }>
+/** The models the studio offers; none until a provider is added there. */
+let studioProviders: LlmProviderOption[]
+
+function stubBridge(): void {
+  const pending = () => new Promise(() => undefined)
+  const section = (overrides: Record<string, unknown>): unknown =>
+    new Proxy(overrides, {
+      get: (target, key) => {
+        if (typeof key !== 'string') return undefined
+        if (key in target) return target[key]
+        return key.startsWith('on') ? () => () => undefined : (..._args: unknown[]) => pending()
+      }
+    })
+  const sections: Record<string, unknown> = {
+    settings: section({
+      get: () => Promise.resolve(settings()),
+      getOptions: () => Promise.resolve({ themes: [], accentColors: [], llmProviders: catalog(), agentTypes: [] })
+    }),
+    skills: section({ list: () => Promise.resolve({ skills: [localSkill] }) }),
+    threads: section({ createAndSelect: (...args: unknown[]) => createAndSelect(...args) }),
+    orchestrator: section({ getContextUsage: async () => usage(), isTurnActive: async () => false }),
+    chatReferences: section({ resolve: async (reference: unknown) => reference }),
+    platformRequest: section({
+      request: (method: string, params: { target: string; threadId?: string }) => {
+        if (method !== 'bridge.hub.composerOptions') return pending()
+        composerOptionsCalls.push(params)
+        return Promise.resolve(studioOptions(params))
+      }
+    })
+  }
+  ;(window as unknown as { mousse: unknown }).mousse = new Proxy(sections, {
+    get: (target, key) => {
+      if (typeof key !== 'string') return undefined
+      if (!(key in target)) target[key] = section({})
+      return target[key]
+    }
+  })
+}
+
+async function settle(rounds = 12): Promise<void> {
+  for (let i = 0; i < rounds; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+}
+
+async function render(shown: Thread): Promise<void> {
+  const { useAppStore } = await import('../../src/renderer/stores/appStore')
+  const { useComputersStore } = await import('../../src/renderer/lib/computers')
+  useAppStore.setState({
+    profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false, settingsOpen: false,
+    activeThreadId: shown.id, threads: [shown], composerDrafts: {}, composerReferences: {},
+    messages: [{ id: 'm-1', role: 'user', content: 'First message', timestamp: now }]
+  } as never)
+  const studio = { node: STUDIO, name: 'Studio', caps: ['read', 'chat', 'write'], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: false, revoked: false, state: 'open' }
+  useComputersStore.setState({ loaded: true, routed: true, byNode: { [STUDIO]: { node: STUDIO, name: 'Studio' } }, devices: [studio] } as never)
+  const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
+  await act(async () => root.render(createElement(OrchestratorChat)))
+  await settle()
+}
+
+const box = () => host.querySelector<HTMLTextAreaElement>('textarea.composer-input')!
+async function type(value: string): Promise<void> {
+  const node = box()
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(node, value)
+    node.setSelectionRange(value.length, value.length)
+    node.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await settle(3)
+}
+const suggestions = () => [...host.querySelectorAll<HTMLElement>('[role="option"]')].map((row) => row.textContent ?? '')
+const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find((element) => element.getAttribute('aria-label') === label || element.textContent?.trim() === label)
+async function click(element: Element | undefined | null): Promise<void> {
+  await act(async () => { (element as HTMLElement).click() })
+  await settle(3)
+}
+/** Drops a reference the window drags (a Files row, a sidebar project) on the composer. */
+async function drop(reference: Record<string, unknown>): Promise<void> {
+  const data = JSON.stringify({ id: `${reference.kind}:${Math.random()}`, ...reference })
+  const event = new Event('drop', { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'dataTransfer', { value: { types: [MOUSSE_REFERENCE_MIME], files: [], getData: (type: string) => (type === MOUSSE_REFERENCE_MIME ? data : '') } })
+  await act(async () => { host.querySelector('.composer')!.dispatchEvent(event) })
+  await settle(4)
+}
+const pills = () => [...host.querySelectorAll('.composer-reference-pill')].map((pill) => pill.textContent?.trim())
+
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  Element.prototype.scrollIntoView ??= () => {}
+  createAndSelect = vi.fn(async (_name?: string, _projectId?: string, opts?: { node?: string }) => thread(opts?.node ? `${opts.node}:thread-new` : 'thread-new', opts?.node))
+  composerOptionsCalls = []
+  studioProviders = catalog()
+  stubBridge()
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+
+afterEach(() => {
+  setContextRingInComposer(false)
+  act(() => root.unmount())
+  host.remove()
+  document.body.innerHTML = ''
+  vi.unstubAllGlobals()
+})
+
+describe('skills in the composer', () => {
+  it("lists the other computer's skills for its thread, its project's included, and none of this computer's", async () => {
+    await render(REMOTE)
+    // Asked for this thread, by its id there.
+    expect(composerOptionsCalls).toContainEqual({ target: STUDIO, threadId: 'thread-a' })
+    await type('/')
+    expect(suggestions().some((row) => row.includes('deploy'))).toBe(true)
+    expect(suggestions().some((row) => row.includes('here-only'))).toBe(false)
+    expect(suggestions().some((row) => row.includes('personal'))).toBe(false)
+    await type('@dep')
+    expect(suggestions().some((row) => row.includes('deploy'))).toBe(true)
+  })
+
+  it("lists this computer's skills for a thread of this computer", async () => {
+    await render(LOCAL)
+    await type('/')
+    expect(suggestions().some((row) => row.includes('here-only'))).toBe(true)
+    expect(suggestions().some((row) => row.includes('deploy'))).toBe(false)
+  })
+})
+
+describe('/new', () => {
+  it('starts the new chat on the computer that runs the thread', async () => {
+    await render(REMOTE)
+    await type('/new')
+    await click(button('Send message'))
+    expect(createAndSelect).toHaveBeenCalledWith(undefined, undefined, { node: STUDIO })
+  })
+
+  it('starts it on this computer from a thread of this computer', async () => {
+    await render(LOCAL)
+    await type('/new')
+    await click(button('Send message'))
+    expect(createAndSelect).toHaveBeenCalledTimes(1)
+    expect(createAndSelect.mock.calls[0][2]).toBeUndefined()
+  })
+})
+
+describe('files and projects dropped on the composer', () => {
+  it("refuses one of this computer in plain words, and takes one of the thread's own folder", async () => {
+    await render(REMOTE)
+    await drop({ kind: 'file', title: 'notes.md', path: 'C:/work/notes.md' })
+    expect(document.body.textContent).toContain("That file is on this computer; Studio can't open it.")
+    expect(pills()).toEqual([])
+    await drop({ kind: 'project', title: 'mousse', projectId: 'prj-local' })
+    expect(document.body.textContent).toContain("That project is on this computer; Studio can't open it.")
+    // A file of the thread's own Files panel is the studio's.
+    await drop({ kind: 'file', title: 'build.ts', path: '/Users/me/app/build.ts', threadId: REMOTE.id })
+    expect(pills()).toEqual(['build.ts'])
+  })
+
+  it('takes a file of this computer in a thread of this computer', async () => {
+    await render(LOCAL)
+    await drop({ kind: 'file', title: 'notes.md', path: 'C:/work/notes.md' })
+    expect(pills()).toEqual(['notes.md'])
+    expect(document.body.textContent).not.toContain("can't open it")
+  })
+})
+
+describe('the model picker and the context popover', () => {
+  it("opens that computer's Providers from the model picker's Add provider", async () => {
+    studioProviders = []
+    await render(REMOTE)
+    await click(host.querySelector('.composer-model-btn'))
+    await click(button('Add provider'))
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    expect(useAppStore.getState().settingsOpen).toBe(true)
+    const { takePendingProvidersComputer } = await import('../../src/renderer/lib/settingsNavigation')
+    expect(takePendingProvidersComputer()).toBe(STUDIO)
+  })
+
+  it.each([
+    ['a thread of another computer', REMOTE, 'Compacts at 300K'],
+    ['a thread of this computer', LOCAL, 'Compacts at 128K']
+  ])('shows where %s compacts, from the computer that runs it', async (_name, shown, line) => {
+    setContextRingInComposer(true)
+    await render(shown)
+    // The meter reads the usage after a short debounce.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)) })
+    await settle()
+    await click(host.querySelector('button[aria-label^="Context usage"]'))
+    expect(document.querySelector('.context-usage-compaction-text')?.textContent).toBe(line)
+  })
+})

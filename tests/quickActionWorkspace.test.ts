@@ -169,6 +169,45 @@ describe('send-in-current-chat on a new chat', () => {
   })
 })
 
+describe('a quick action in a chat that runs on another computer', () => {
+  const STUDIO = 'nod_0123456789abcdefghjkmnpqrs'
+
+  it('makes the new chat for that computer there, and sends on what that computer gives the thread', async () => {
+    const created = thread({ id: `${STUDIO}:made`, node: STUDIO, projectId: `${STUDIO}:p`, settingsRevision: 1 })
+    const mousse = stubMousse(created)
+    useAppStore.setState({
+      activeThreadId: null,
+      composerWorkspaceDrafts: { __blank__: { projectId: `${STUDIO}:p`, worktreeEnabled: false, node: STUDIO } }
+    })
+
+    await executeQuickAction(action, 'default')
+
+    expect(mousse.create).toHaveBeenCalledWith(undefined, `${STUDIO}:p`, expect.objectContaining({ node: STUDIO }))
+    // This computer's default mode is not what that computer runs it in: the send is not bound to it.
+    expect(mousse.sendToThread).toHaveBeenCalledWith(`${STUDIO}:made`, expect.not.objectContaining({ expect: expect.anything() }))
+  })
+
+  it.each([
+    ['a thread of that computer', thread({ id: `${STUDIO}:t1`, node: STUDIO, startedAt: '2026-01-01T00:00:00Z' }), { node: STUDIO }],
+    ['a thread of this computer', thread({ id: 't1', startedAt: '2026-01-01T00:00:00Z' }), undefined]
+  ])('Create new chat and send there, from %s, makes it on the computer the chat runs on', async (_name, shown, opts) => {
+    const createAndSelect = vi.fn(async (_name?: string, _projectId?: string, made?: { node?: string }) => thread({ id: made?.node ? `${made.node}:new` : 'new', ...(made?.node ? { node: made.node } : {}) }))
+    const sendToThread = vi.fn(async () => ({ queued: false }))
+    vi.stubGlobal('window', {
+      localStorage: { getItem: () => null, setItem: () => undefined },
+      mousse: { threads: { createAndSelect }, orchestrator: { sendToThread, isTurnActive: vi.fn(async () => false) } }
+    })
+    useAppStore.setState({ activeThreadId: shown.id, threads: [shown] })
+
+    await executeQuickAction(createQuickAction({ label: 'Review', kind: 'send-new-chat', payload: 'Review this', isBuiltIn: false }), 'default')
+
+    expect(createAndSelect).toHaveBeenCalledTimes(1)
+    expect(createAndSelect.mock.calls[0][0]).toBe('Review')
+    expect(createAndSelect.mock.calls[0][2]).toEqual(opts)
+    expect(sendToThread).toHaveBeenCalledWith(opts ? `${STUDIO}:new` : 'new', expect.objectContaining({ content: 'Review this' }))
+  })
+})
+
 describe('preparing a new chat from a quick action', () => {
   const deferred = <T,>() => {
     let resolve!: (value: T) => void
