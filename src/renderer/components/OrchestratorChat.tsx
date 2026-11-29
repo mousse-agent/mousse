@@ -93,6 +93,7 @@ import '../chat/components/agent-elements/agent-ui.css'
 import type { NodeId } from '../../shared/net'
 import { isQualifiedId, qualifyId } from '../../shared/threadRef'
 import { composerCreatesThread, prepareComposerThread } from '../lib/createComposerThread'
+import { openingThreadForSend } from '../lib/threadActions'
 import { boundSendRefusal, errorCodeOf, needsSetup, sendIsFirst, setupRefusalLine, type ThreadSetup } from '../lib/threadSetup'
 import { openRemoteProject, refreshRemoteComposerOptions, remoteErrorMessage, remotePermissionCeiling, remotePermissionView, workspaceOnDevice } from '../lib/remoteComputers'
 import { UNKNOWN_COMPUTER_NAME, useComputer } from '../lib/computers'
@@ -464,6 +465,13 @@ export function OrchestratorChat() {
   // Staged media swap with the thread in the render that shows it, matching composerDrafts / browser chips: no frame,
   // and no send, offers one thread's files or voice notes under another's heading. The thread left keeps its own in
   // the map (its setters mirror them there); React draws this render again with the restored ones before showing it.
+  useEffect(() => useAppStore.subscribe((state, previous) => {
+    const id = state.promotedComposerDraft
+    const media = mediaByThreadRef.current.__blank__
+    if (!id || id === previous.promotedComposerDraft || !media) return
+    mediaByThreadRef.current[id] = media
+    delete mediaByThreadRef.current.__blank__
+  }), [])
   const mediaKey = composerMediaKey(activeThreadId)
   if (activeMediaKeyRef.current !== mediaKey) {
     activeMediaKeyRef.current = mediaKey
@@ -1586,6 +1594,9 @@ export function OrchestratorChat() {
     // Held from the click, without a render: a quick action or a second Send for this chat is refused until it ends.
     const releaseHold = startingBlank ? holdNewChat(profileId, activeThreadId) : undefined
     if (startingBlank && !releaseHold) return
+    const openingThread = startingBlank && !activeThreadId ? openingThreadForSend(profileId, workspace) : undefined
+    // The create can fail before this Send reaches workspace preparation.
+    if (openingThread) void openingThread.catch(() => undefined)
     // Only this send's own lock is cleared, never one a quick action set.
     let locked = false
     const lockWorkspace = () => {
@@ -1601,7 +1612,10 @@ export function OrchestratorChat() {
       store.setWorkspacePending(profileId, activeThreadId, false)
       store.setWorkspacePending(profileId, targetThreadId, false)
     }
-    const stillVisible = () => useAppStore.getState().profileId === profileId && useAppStore.getState().activeThreadId === targetThreadId
+    const stillVisible = () => {
+      const store = useAppStore.getState()
+      return store.profileId === profileId && store.activeThreadId === targetThreadId && (targetThreadId !== null || store.openingThreadId === null)
+    }
     let pendingRow: PendingThreadRow | undefined
     // The message as shown in the transcript from the click, and the threads it was shown in (the chat at the click,
     // then the thread made for it).
@@ -1844,40 +1858,55 @@ export function OrchestratorChat() {
       // Apply this draft's workspace before sending; a project change creates a
       // new hidden draft instead of moving another thread's transcript storage.
       // A thread made on this computer is made with the shown model and permission mode, so nothing is left to set.
+      const created = openingThread ? await openingThread : undefined
+      const reuse = created && (useAppStore.getState().threads.find((thread) => thread.id === created.id) ?? created)
+      if (!stillVisible()) return
+      let prepared = reuse
+      const activate = (thread: Thread) => {
+        made = thread
+        const store = useAppStore.getState()
+        store.upsertThread(thread)
+        // Move the staged prompt and media with this draft when its project changes.
+        // A selection/model failure must leave the prompt recoverable on the new thread.
+        store.setComposerDraft(thread.id, input)
+        store.clearComposerDraft(activeThreadId)
+        references.forEach((reference) => store.addComposerReference(thread.id, reference))
+        store.clearComposerReferences(activeThreadId)
+        browserElements.forEach((element) => store.addBrowserElementAttachment(thread.id, element))
+        store.clearBrowserElementAttachments(activeThreadId)
+        store.setComposerWorkspaceDraft(activeThreadId)
+        mediaByThreadRef.current[thread.id] = { files: attachedFiles, voice: voiceMessages }
+        mediaByThreadRef.current[composerMediaKey(activeThreadId)] = { files: [], voice: [] }
+        activeMediaKeyRef.current = thread.id
+        targetThreadId = thread.id
+        store.setWorkspacePending(profileId, thread.id, true)
+        // The message shown since the click moves with the chat to its thread.
+        const carried = firstPrompt ? store.messages.find((message) => message.id === firstPrompt?.id) : undefined
+        if (carried) firstPromptIn.add(thread.id)
+        store.switchToThread(thread.id, carried ? { carry: [carried] } : undefined)
+      }
       const id = await prepareComposerThread({
-        thread: activeThread,
+        thread: activeThread ?? reuse,
         workspace,
         started: true,
         ...actions,
         // The pending row becomes the made thread's row, whatever the composer shows by the time it is made.
         ...(row ? { create: async (...args: Parameters<typeof actions.create>) => claimPendingThreadRow(row.key, await actions.create(...args), listIfMissing) } : {}),
+        update: (thread) => {
+          if (thread.id === reuse?.id) prepared = thread
+          actions.update(thread)
+        },
         shown: { ...(wanted ? { model: wanted } : {}), ...(!remoteDraft ? { permissionMode } : {}) },
         picked,
         stillVisible,
-        activate: (thread) => {
-          made = thread
-          const store = useAppStore.getState()
-          store.upsertThread(thread)
-          // Move the staged prompt and media with this draft when its project changes.
-          // A selection/model failure must leave the prompt recoverable on the new thread.
-          store.setComposerDraft(thread.id, input)
-          store.clearComposerDraft(activeThreadId)
-          references.forEach((reference) => store.addComposerReference(thread.id, reference))
-          store.clearComposerReferences(activeThreadId)
-          browserElements.forEach((element) => store.addBrowserElementAttachment(thread.id, element))
-          store.clearBrowserElementAttachments(activeThreadId)
-          store.setComposerWorkspaceDraft(activeThreadId)
-          mediaByThreadRef.current[thread.id] = { files: attachedFiles, voice: voiceMessages }
-          mediaByThreadRef.current[composerMediaKey(activeThreadId)] = { files: [], voice: [] }
-          activeMediaKeyRef.current = thread.id
-          targetThreadId = thread.id
-          store.setWorkspacePending(profileId, thread.id, true)
-          // The message shown since the click moves with the chat to its thread.
-          const carried = firstPrompt ? store.messages.find((message) => message.id === firstPrompt?.id) : undefined
-          if (carried) firstPromptIn.add(thread.id)
-          store.switchToThread(thread.id, carried ? { carry: [carried] } : undefined)
-        }
+        activate
       })
+      if (prepared && id === prepared.id && stillVisible()) {
+        // New Thread already made the compatible empty draft. Keep its id for this Send.
+        if (row) claimPendingThreadRow(row.key, prepared, listIfMissing)
+        activate(prepared)
+        void actions.select(id).catch(() => undefined)
+      }
       if (!id) return
       if (!stillVisible()) return
       // The thread as read once: what its creation answered, else the empty thread shown at the click. Never the store
