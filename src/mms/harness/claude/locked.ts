@@ -17,7 +17,7 @@ import { CLAUDE_MOUSSE_TOOL_PREFIX, CLAUDE_RELAY_TOOL_PREFIX } from '../../run/m
 import type { ToolLedger } from '../../run/mcp/appTools/types'
 import { readRefusal } from '../../run/mcp/appTools/refusal'
 import type { ToolHost } from '../adapter'
-import { CLAUDE_LOCKED_TOOLS_ITEMS, hasContainmentEvidence, type ContainmentEvidence } from '../compatibility'
+import { CLAUDE_LOCKED_TOOLS_ITEMS, hasContainmentEvidence, type ContainmentEvidence } from '../containmentEvidence'
 import { CLAUDE_TURN_EXTRA_ARGS } from '../vendors/claude/turnFrames'
 import { spawnProviderProcess, windowsProviderTree, type WindowsProviderTree } from '../windowsProviderProcess'
 import { trackChildProcess } from '../../diagnostics/liveCounts'

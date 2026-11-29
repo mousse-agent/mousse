@@ -7,7 +7,7 @@ import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
 import { codexDriver, codexUpdateEnv } from '../../src/mms/harness/drivers/codex'
 import { latestSourceFor } from '../../src/mms/harness/gateway'
 import { brewInfoVersion, LatestVersionCache } from '../../src/mms/harness/latest'
-import { compatibilityOf, updateAffordance } from '../../src/mms/harness/status'
+import { updateAffordance } from '../../src/mms/harness/status'
 import type { InstallOwner, InstanceBinary } from '../../src/shared/harness/status'
 
 const homes: string[] = []
@@ -168,13 +168,15 @@ describe('the update command per install method', () => {
   })
 })
 
-describe('the update offered, and the tested range', () => {
+describe('the update offered', () => {
   const at = (version: string, owner: InstallOwner, extra: Partial<InstanceBinary> = {}): InstanceBinary => ({ path: '/x/claude', version, source: 'path', owner, ...extra })
-  const offer = (binary: InstanceBinary, latest: string, driver: HarnessDriver = claude) => updateAffordance(driver, binary, compatibilityOf(driver, binary.version), latest)
+  const offer = (binary: InstanceBinary, latest: string, driver: HarnessDriver = claude) => updateAffordance(driver, binary, latest)
 
-  it('marks a version newer than tested, and still offers it', () => {
+  it('offers any newer version the same way, and nothing for the same or an older one', () => {
     expect(offer(at('2.1.300', 'standalone'), '2.1.320')).toEqual({ kind: 'advisory', command: 'claude update', owner: 'standalone', latestVersion: '2.1.320' })
-    expect(offer(at('2.1.300', 'standalone'), '2.2.0')).toEqual({ kind: 'advisory', command: 'claude update', owner: 'standalone', latestVersion: '2.2.0', untested: true })
+    expect(offer(at('2.1.300', 'standalone'), '9.0.0')).toEqual({ kind: 'advisory', command: 'claude update', owner: 'standalone', latestVersion: '9.0.0' })
+    expect(offer(at('2.1.300', 'standalone'), '2.1.300')).toBeUndefined()
+    expect(offer(at('2.1.300', 'standalone'), '2.1.200')).toBeUndefined()
   })
 
   it('shows the command to copy when updating needs administrator rights', () => {

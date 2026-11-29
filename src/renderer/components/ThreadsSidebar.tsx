@@ -21,10 +21,10 @@ import { useSidebarOpenStore } from '../lib/sidebarOpen'
 import { useSidebarShowMoreStore } from '../lib/sidebarShowMore'
 import { setReferenceDragData } from '../../shared/chatReferences'
 import { useAppStore } from '../stores/appStore'
-import { workspaceModeFor, type SidebarTab } from '../stores/sidebarTabAgreement'
-import { confirmNavigation } from '../services/navigationGuards'
+import type { SidebarTab } from '../stores/sidebarTabFollow'
 import { useChatsStore } from '../stores/chatsStore'
 import { archiveThread, setThreadArchived, createAndSelectNoProjectThread, createAndSelectProjectThread, hideThreads, selectThread } from '../lib/threadActions'
+import { useShownBotThread } from '../lib/botThread'
 import { draftedThreadIds, draftedThreadsKey, unsentChatTitle, withUnsentChats } from '../lib/sidebarDrafts'
 import { dropPendingThreadRows, isPendingRowId, pruneRowKeys, servedPendingRows, usePendingThreadRows, withPendingRows } from '../lib/pendingThreadRows'
 import { runWithToast } from '../lib/actionToast'
@@ -392,7 +392,11 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const agentThreadIds = useMemo(() => new Set(agentChats.map((chat) => chat.threadId)), [agentChats])
 
   // A thread being opened is highlighted from the click on, while the chat still shows the one before (`openingThreadId`).
-  const storeActiveThreadId = useAppStore((s) => s.openingThreadId ?? s.activeThreadId)
+  // Only a thread on screen is: the list looked at from a bot's chat marks none, unless that chat shows the thread.
+  const selectedThreadId = useAppStore((s) => s.openingThreadId ?? s.activeThreadId)
+  const threadWorkspace = useAppStore((s) => s.sidebarMode === 'projects')
+  const shownBotThread = useShownBotThread()
+  const storeActiveThreadId = threadWorkspace || shownBotThread ? selectedThreadId : null
   const speakingThreadId = useSpeakingThreadId()
 
   // The activity the list is drawn from. A push that only swaps Working and Waiting on a plain thread keeps the one
@@ -453,13 +457,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const [pullRequestProject, setPullRequestProject] = useState<{ id: string; name: string } | null>(null)
 
   const sidebarView = useAppStore((s) => s.threadsSidebarView)
-  const workspaceMode = useAppStore((s) => s.sidebarMode)
-  const setSidebarView = async (view: SidebarView) => {
-    const state = useAppStore.getState()
-    if (state.sidebarMode !== workspaceModeFor(view) && !await confirmNavigation()) return
-    // The workspace follows the tab (`agreeWithTab`).
-    useAppStore.getState().setThreadsSidebarView(view)
-  }
+  // A tab only swaps the list: the workspace beside the sidebar stays as it is until a row is opened
+  // (`tabFollowsWorkspace`).
+  const setSidebarView = (view: SidebarView) => useAppStore.getState().setThreadsSidebarView(view)
 
   // Tab switch motion (sidebar-view-motion.css). The content follows the tabs at once: the new view shows in
   // the click's own update and settles in with a short lift as its panel unhides. With motion off (the setting,
@@ -1842,7 +1842,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
           tabs={SIDEBAR_TABS}
           value={sidebarView === 'chats' ? 'chats' : 'threads'}
           // Threads comes back in the view used last.
-          onSelect={(tab) => void setSidebarView(tab === 'chats' ? 'chats' : useAppStore.getState().lastThreadListView)}
+          onSelect={(tab) => setSidebarView(tab === 'chats' ? 'chats' : useAppStore.getState().lastThreadListView)}
           onTabContextMenu={openTabMenu}
           ariaLabel="Sidebar"
           idPrefix={tabsId}
@@ -1850,7 +1850,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       </div>
 
       {contentView !== 'chats' && (
-        <ThreadFilterBar view={contentView} projects={projectOptions} bots={botOptions} computers={computerOptions} onSwapView={() => void setSidebarView(contentView === 'projects' ? 'threads' : 'projects')} />
+        <ThreadFilterBar view={contentView} projects={projectOptions} bots={botOptions} computers={computerOptions} onSwapView={() => setSidebarView(contentView === 'projects' ? 'threads' : 'projects')} />
       )}
 
       <div ref={scrollRef} className="threads-sidebar-scroll" data-view={contentView} data-fill={footerHidden || undefined} data-more-below={moreBelow || undefined}>

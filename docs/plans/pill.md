@@ -187,7 +187,8 @@ Read at `e067e95b9`; file and line references are from that commit.
 - Read aloud: `src/renderer/readAloud/readAloudStore.ts`. One session at a time. Kokoro runs in the Rust
   `native/voice-engine` process, shared through per-window slots (`src/main/readAloud/NativeTtsSlots.ts`); the other
   local voices run in Workers. `speakWithLocalModel` needs the whole text before it starts
-  (`readAloud/localEngine.ts:171-180`).
+  (`readAloud/localEngine.ts:171-180`). The local engine also offers clip-by-clip synthesis for phone speech,
+  with playback owned by its caller.
 - Speech choices are in the renderer's `localStorage` per profile (`src/renderer/speech/speechPreferences.ts`), not
   in the daemon.
 - Missing entirely: end-of-turn detection, speaking text that is still arriving, interrupting by voice, choosing an
@@ -476,8 +477,8 @@ as too much memory (then option B of 4.3).
 - **`streamingSpeaker`**: takes text as it arrives, cuts it into sentences, turns each into what read aloud would
   say, and plays them in order with at most two voiced ahead. Code blocks, tables and tool rows are not spoken.
   `abort()` stops within one clip. It takes over the single read-aloud session, so the sidebar's speaking indicator
-  and its Stop work; `readAloudStore` gains a way to start a session whose text is still arriving (its session is
-  private and `start` needs the whole text today, `readAloudStore.ts:54, 74`).
+  and its Stop work. Complete prose sentences can play before the line ends. Pipe-delimited lines and possible
+  table dividers wait for enough Markdown to identify the table.
 - **`VoiceSession`**: the loop. States: starting, listening, hearing, thinking, speaking, muted, ended. It knows
   nothing about threads; it talks to a **target** with three calls: send a turn's text, hear the reply's text as it
   streams, hear that the turn ended. There are three targets:

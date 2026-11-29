@@ -350,7 +350,6 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'providers.instances.signIn': 'work',
     'providers.instances.respondSignIn': 'work',
     'providers.instances.signOut': 'work',
-    'providers.instances.allowKnownProblem': 'work',
     'providers.instances.refreshModels': 'work',
     'providers.instances.refreshAllModels': 'work',
     'providers.instances.setModelPrefs': 'work',

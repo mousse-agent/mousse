@@ -447,7 +447,6 @@ function DownloadRow({ entry, name, way, notesOpen, onToggleNotes, onInstall, on
             {downloadDetail(entry, notApplied)}
             {way && entry.phase === 'available' && !notApplied ? ` · ${way}` : ''}
           </span>
-          {offer?.untested && entry.phase === 'available' && <span className="downloads-row-note">Not yet tested with Mousse</span>}
           {offer?.manual && entry.phase === 'available' && <span className="downloads-row-note">Update manually</span>}
         </span>
         {actions.length > 0 && <span className="downloads-row-actions">{actions}</span>}

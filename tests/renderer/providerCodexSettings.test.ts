@@ -34,7 +34,7 @@ const view = (patch: Partial<VendorSettingsView> = {}): VendorSettingsView => ({
 })
 
 const noop = async () => {}
-const actions = { configure: noop, enable: noop, install: noop, cancelInstall: noop, update: noop, signIn: noop, signOut: noop, recheck: noop, allowKnownProblem: noop, removeInstall: async () => ({ removed: true }) } as unknown as InstanceActions
+const actions = { configure: noop, enable: noop, install: noop, cancelInstall: noop, update: noop, signIn: noop, signOut: noop, recheck: noop, removeInstall: async () => ({ removed: true }) } as unknown as InstanceActions
 
 describe("a Codex entry's Codex settings", () => {
   let host: HTMLDivElement
