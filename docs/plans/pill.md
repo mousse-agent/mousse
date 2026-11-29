@@ -538,6 +538,7 @@ as too much memory (then option B of 4.3).
 
 - `MousseSettings.pill` (daemon, optional, default off): `enabled`, `botId`, `size`, `restOpacity`, `toastSeconds`,
   `position` (by screen layout), `voice.endOfTurnMs`, `voice.interruptByVoice`, `meeting.sources`.
+  Desktop shortcuts use `pill.shortcuts` so builds that predate the pill preserve their overrides when saving other settings.
 - Settings › Pill follows the mockup's page: Show the pill; Bot; Size; Opacity at rest; Reply toast; the five
   shortcuts; Voice chat; Dictation; Meeting notes. The rows the mockup dropped stay dropped.
 - "Show the pill" is **off by default**. A floating window that appears after an update without being asked for is
