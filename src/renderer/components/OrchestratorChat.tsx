@@ -595,11 +595,14 @@ export function OrchestratorChat() {
   const [lastSteer, setLastSteer] = useState<{ text: string; at: number } | null>(null)
   // Once a push has shown the saved row, the queue owns its lifetime. A send reply can still carry that row
   // after the queue has taken it, including when the thread was hidden for both updates.
-  const sendsAwaitingQueue = useRef(new Map<string, { threadId: string; observed: boolean }>())
+  const sendsAwaitingQueue = useRef(new Map<string, { threadId: string; observed: boolean; onObserved?: () => void }>())
   const onQueueObserved = useCallback((id: string, items: QueuedMessage[]) => {
     for (const item of items) {
       const sent = item.clientRequestId && sendsAwaitingQueue.current.get(item.clientRequestId)
-      if (sent && sent.threadId === id) sent.observed = true
+      if (sent && sent.threadId === id) {
+        sent.observed = true
+        sent.onObserved?.()
+      }
     }
     if (items.length) setOptimisticQueueItems((current) => {
       const remaining = current.filter((optimistic) => optimistic.threadId !== id || !items.some((item) => sameQueuedSend(item, optimistic)))
@@ -1169,7 +1172,12 @@ export function OrchestratorChat() {
        * notice above the composer, and its text is never put in the composer.
        */
       reportUnsent?: (reason: string) => void,
-      options?: { spoken?: true }
+      /**
+       * `onAdmitted`: called once the service has the message, which is sooner than this resolves for a message that
+       * starts a turn (its send answers when that turn ends): its saved prompt shows, its queue row shows, or the send
+       * answers.
+       */
+      options?: { spoken?: true; onAdmitted?: () => void }
     ) => {
       if (!content && !(images && images.length)) return
       // The person speaks to the agent: its browser, if this window holds it, goes back to it first. Nothing waits for that.
@@ -1255,6 +1263,16 @@ export function OrchestratorChat() {
           setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
         })
         : undefined
+      let admitted = !options?.onAdmitted
+      const admit = () => {
+        if (admitted) return
+        admitted = true
+        stopWatchingAdmission?.()
+        options?.onAdmitted?.()
+      }
+      const stopWatchingAdmission = admitted ? undefined : useAppStore.subscribe((state, previous) => {
+        if (state.messages !== previous.messages && startedAsPrompt(state.messages, seenBefore, request.content)) admit()
+      })
       // Optimistically mark the selected thread busy; queue accepts keep loading true.
       setLoading(true)
       // Promote drafts immediately and pin the thread to the top of its group
@@ -1285,7 +1303,7 @@ export function OrchestratorChat() {
         // The service's retry key: a send that may have arrived lends its id to the same message sent again.
         requestId = sendIds.current.begin(signature, request.steerRunId, retry)
         const sentId = requestId
-        const pendingQueue = targetThreadId ? { threadId: targetThreadId, observed: false } : undefined
+        const pendingQueue = targetThreadId ? { threadId: targetThreadId, observed: false, onObserved: admit } : undefined
         if (pendingQueue) sendsAwaitingQueue.current.set(sentId, pendingQueue)
         if (paintsSteer) setSteersOnTheWay((current) => new Set(current).add(sentId))
         // The daemon's item carries the same id: whichever arrives first, the queue shows one.
@@ -1295,6 +1313,7 @@ export function OrchestratorChat() {
           : window.mousse.orchestrator.send({ requestId: sentId, ...request })
         ).finally(() => sendIds.current.replied(sentId))
         if (result.error && result.requestAcknowledged === false) throw result.error
+        admit()
         sendIds.current.settle(signature, requestId, 'answered')
         if (useAppStore.getState().profileId !== profileId) return
         // Another computer's thread needs a separate Send now for the original thread.
@@ -1420,6 +1439,7 @@ export function OrchestratorChat() {
         if (steerRow) queue.endComposerSteer(steerRow, false)
         if (promptThread) notePromptOnTheWay(promptThread, -1)
         stopWatchingStart?.()
+        stopWatchingAdmission?.()
       }
     },
     [activeThreadId, profileId, chatMode, loading, turnActive, compactionRunning, replyTakesSteer, setLoading, notePromptOnTheWay, refreshSelection, queue.threadId, queue.items.length, queue.steer, queue.beginComposerSteer, queue.endComposerSteer]
@@ -1600,7 +1620,7 @@ export function OrchestratorChat() {
    * path, but words refused never come back to the composer. Resolves true once the message, an answer to the open
    * questions or a composer command was taken; anything else was refused or stopped and said so.
    */
-  const handleSend = async (skillMode?: SkillChatMode, options?: { steer?: boolean; skipQuestions?: boolean; spoken?: true; text?: string }) => {
+  const handleSend = async (skillMode?: SkillChatMode, options?: { steer?: boolean; skipQuestions?: boolean; spoken?: true; text?: string; onAdmitted?: () => void }) => {
     if (!useAppStore.getState().workspaceReady) return
     const spokenText = options?.text
     const draft = spokenText ?? input
@@ -2326,9 +2346,20 @@ export function OrchestratorChat() {
   const voiceChat = useMemo(() => voiceThreadId ? {
     key: `thread:${voiceThreadId}`,
     // The target's send options (`spoken`, which asks for a reply that reads well aloud) go into Send with the words.
-    target: async () => (await import('../voice/threadVoiceTarget')).createThreadVoiceTarget(voiceThreadId, async (text, options) => {
-      if (!(await handleSendRef.current?.(undefined, { ...(options?.spoken ? { spoken: true as const } : {}), text }))) throw new Error('The spoken message was not sent.')
-    })
+    // It resolves once the thread has the message (saved or queued), not when the turn it starts ends: voice chat then
+    // sends what is said next at once, queued as typed (voiceTarget.ts).
+    target: async () => (await import('../voice/threadVoiceTarget')).createThreadVoiceTarget(voiceThreadId, (text, options) => new Promise<void>((resolve, reject) => {
+      let admitted = false
+      const admit = () => {
+        admitted = true
+        resolve()
+      }
+      const send = handleSendRef.current?.(undefined, { ...(options?.spoken ? { spoken: true as const } : {}), text, onAdmitted: admit })
+      void Promise.resolve(send).then((taken) => {
+        if (taken) admit()
+        else if (!admitted) reject(new Error('The spoken message was not sent.'))
+      }, (error: unknown) => { if (!admitted) reject(error) })
+    }))
   } : undefined, [voiceThreadId])
 
   return (
