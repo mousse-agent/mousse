@@ -4,7 +4,6 @@ import type { BotAuthority } from '../../../../shared/bots/personal/authority'
 import type { PermissionMode } from '../../../../shared/permissionMode'
 import type { ChildTurnPolicy } from '../../adapter'
 import type { AskForApproval, SandboxMode, SandboxPolicy } from './protocol'
-import { CODEX_MANAGED_VERSION } from './release'
 
 /**
  * What a turn's permission mode and delegation policy decide about Codex's sandbox and approvals: one of Codex's
@@ -127,8 +126,9 @@ export const CODEX_COMMAND_FEATURES: readonly string[] = ['shell_tool', 'unified
  * Codex's features that add a tool no bot turn may have, whatever it holds, as `codex features list` names them (Codex
  * 0.162.1). Each runs or reads without an approval the bot's authority could answer, or reaches past what Mousse holds
  * the bot to; the owner's own Codex config may switch any of them on, and the thread config switches them off again.
- * Codex ignores a name it does not know, so this list holds only on the versions it was checked against
- * (`CODEX_BOT_CHECKED_VERSIONS`).
+ * Codex ignores a name it does not know. A bot runs on whatever Codex its owner has, so a tool a newer release adds
+ * under a new feature reaches a bot until its feature is added here; `tests/harness/codexBotTools.test.ts` finds such
+ * tools on a real binary.
  * - `view_image`: opens any image by its path, with no approval and outside every sandbox (Mousse's own data included).
  * - `image_generation`: makes images and saves them where Codex keeps them.
  * - `multi_agent`, `multi_agent_v2`: subagents (`spawn_agent` and the rest of `collaboration`), threads Mousse does not
@@ -143,7 +143,7 @@ export const CODEX_COMMAND_FEATURES: readonly string[] = ['shell_tool', 'unified
  * - `request_permissions_tool`: asks for more sandbox permissions.
  * - `default_mode_request_user_input`, `send_message_to_user_async`: questions and messages to a person, who is not there.
  * - `goals`, `sleep_tool`, `tool_suggest`, `skill_search`: goals Codex follows on its own, waiting, and suggestions.
- * Found with every feature a checked release lists switched on in the owner's config (`CODEX_BOT_CHECKED`), each tool
+ * Found with every feature a release lists switched on in the owner's config (0.162.1 to 0.170.0), each tool
  * traced to its feature by leaving features out (`MOUSSE_CODEX_FEATURES_LEFT_OUT`):
  * - `token_budget`: `new_context` (starts the model's context over, which can drop the bot's own rules) and
  *   `get_context_remaining`.
@@ -237,31 +237,6 @@ export const CODEX_BOT_ACCOUNTED_TOOLS: Readonly<Record<string, string>> = {
 }
 
 /**
- * The Codex versions a bot may run on, each with the day its tools were read from the real binary
- * (`tests/harness/codexBotTools.test.ts`, every feature on) and found to be only `CODEX_BOT_ACCOUNTED_TOOLS` with
- * `CODEX_BOT_FEATURES_OFF` and `CODEX_COMMAND_FEATURES` off. Codex ignores a feature name it doesn't know, so on any
- * other version a tool added or renamed there could reach a bot: a bot's turn runs only on these
- * (`codexBotVersionRefusal`), whatever entry runs it. The owner's own threads are not affected. Adding a release is one
- * line here after that test passes on it (docs/bots.md, "Checking a new Codex release").
- */
-export const CODEX_BOT_CHECKED: ReadonlyArray<{ version: string; checked: string }> = [
-  { version: CODEX_MANAGED_VERSION, checked: '2026-11-13' },
-  { version: '0.163.0', checked: '2026-11-13' },
-  { version: '0.164.0', checked: '2026-11-13' },
-  { version: '0.165.0', checked: '2026-11-13' },
-  { version: '0.166.0', checked: '2026-11-13' },
-  { version: '0.167.0', checked: '2026-11-13' },
-  { version: '0.167.1', checked: '2026-11-13' },
-  { version: '0.167.2', checked: '2026-11-13' },
-  { version: '0.168.0', checked: '2026-11-13' },
-  { version: '0.169.0', checked: '2026-11-13' },
-  { version: '0.170.0', checked: '2026-11-19' }
-]
-
-/** The versions of `CODEX_BOT_CHECKED`. */
-export const CODEX_BOT_CHECKED_VERSIONS: readonly string[] = CODEX_BOT_CHECKED.map((entry) => entry.version)
-
-/**
  * The name of the permission profile a bot's commands run under on Linux and macOS, defined in its thread config
  * (`codexBotSandboxConfig`), which wins over a profile of that name in the user's own Codex config.
  */
@@ -302,7 +277,7 @@ function codexBotSandboxOnly(sandbox: CodexBotSandbox): Record<string, CodexConf
 /**
  * Whether a bot's turn has Codex's hosted web search switched off: when its grant holds no web (`web_search` or
  * `web_fetch`, Mousse's own web tools), or the turn is the bot's chat, the thread's config sets
- * `web_search = "disabled"`, which every checked version honours (`tests/harness/codexBotTools.test.ts`). The chat's web
+ * `web_search = "disabled"`, which every Codex read so far honours (`tests/harness/codexBotTools.test.ts`). The chat's web
  * goes through Mousse's own tools only, which keep to the chat's deadlines (`BotQuickCalls`); work with the web keeps
  * Codex's beside them.
  */

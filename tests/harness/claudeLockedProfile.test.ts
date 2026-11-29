@@ -27,7 +27,7 @@ import {
   claudeSandboxFact,
   type ClaudeLockedTurn
 } from '../../src/mms/harness/claude/locked'
-import { CONTAINMENT_EVIDENCE, hasContainmentEvidence, type ContainmentEvidence } from '../../src/mms/harness/compatibility'
+import { CONTAINMENT_EVIDENCE, hasContainmentEvidence, type ContainmentEvidence } from '../../src/mms/harness/containmentEvidence'
 import { isProviderTurnCap, PROVIDER_TURN_CAP, providerFailureText } from '../../src/shared/harness/types'
 import { normalizeAppError, serializeAppError } from '../../src/shared/errors'
 import { botFixture, createBot, finish as botFinish, runDispatch, start as botStart } from '../bots/botFixture'

@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { failureText } from '../../src/mms/bots/activation/BotEngine'
-import { CODEX_BOT_VERSION_TEXT, codexBotSettingText } from '../../src/shared/harness/codexBotVersion'
+import { CODEX_BOT_SETUP_UNREADABLE_TEXT, codexBotSettingText } from '../../src/shared/harness/codexBotRefusals'
 
 /** What a bot's chat says when its turn ends failed, from the error its run recorded (`[code] message`, or a code). */
 describe('bot failure text', () => {
   it("keeps a Codex refusal's own sentence when the run recorded it with its code in front", () => {
-    expect(failureText(`[policy_unenforceable] ${CODEX_BOT_VERSION_TEXT}`)).toBe(CODEX_BOT_VERSION_TEXT)
+    expect(failureText(`[policy_unenforceable] ${CODEX_BOT_SETUP_UNREADABLE_TEXT}`)).toBe(CODEX_BOT_SETUP_UNREADABLE_TEXT)
     const setting = codexBotSettingText(['multi_env_copy_file'])
     expect(failureText(`[policy_unenforceable] ${setting}`)).toBe(setting)
   })
