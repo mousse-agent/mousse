@@ -31,6 +31,13 @@ const READ_WAIT_MS = 4_000
 /** Keys a window sends that name this computer's own binding; the bot's computer has its own. */
 const LOCAL_BINDING_KEYS = new Set(['profileId', 'expectedProfileId'])
 
+/** The bot's computer has not given this device the chat grant: said plainly, not as an update to make. */
+const chatNotAllowed = (computer: ComputerRef): DomainRpcError =>
+  new DomainRpcError(
+    'computer_forbidden',
+    `This device is not allowed to chat with bots on ${computer.name}. Allow it in Settings, Devices, on the computer that manages your devices.`,
+    { node: computer.node, name: computer.name, reason: 'capability' }
+  )
 const withoutKey = (params: Record<string, unknown>, key: string): Record<string, unknown> => Object.fromEntries(Object.entries(params).filter(([name]) => name !== key))
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 const rowOf = (method: string): BotMethodRow | undefined =>
@@ -76,7 +83,7 @@ function windowRow(row: RemoteBotRow, level: BotLevel | undefined): BotSummary {
 
 export interface BotRouterOptions {
   /** Calls to other computers, on the transport their threads use (`ThreadRouter.client`). */
-  client: Pick<RoutedClient, 'callBot'>
+  client: Pick<RoutedClient, 'callBot' | 'botVersions'>
   /** The other computers' bots as this one lists them, with the copies of their chats. */
   registry: Pick<RemoteBotRegistry, 'row' | 'rows' | 'onChange'> &
     Partial<Pick<RemoteBotRegistry, 'computers' | 'levelOn' | 'levelRefused'>> & { chats: Pick<RemoteBotRegistry['chats'], 'open' | 'messages'> }
@@ -228,8 +235,10 @@ export class BotRouter implements BotRouterPort {
       if (reason === 'hold_ended') throw new DomainRpcError('hold_ended', "You don't hold this browser now.")
       // Held bot messages already answered there: the same refusal as for a bot of this computer.
       if (reason === 'hold_settled') throw new DomainRpcError('hold_settled', 'These were already answered. The chat shows what waits now.')
-      // A computer from before answers from other devices refuses the call with no reason: it needs an update to.
-      if (person && error instanceof DomainRpcError && error.code === 'computer_forbidden' && reason === 'unknown') throw computerOutdated(computer, method)
+      // Refused with no reason: a computer from before answers from other devices (it does not list the method) needs
+      // an update; one that lists it refused this device's chat grant there, which an update does not change.
+      if (person && error instanceof DomainRpcError && error.code === 'computer_forbidden' && reason === 'unknown')
+        throw (await this.offers(node, method)) ? chatNotAllowed(computer) : computerOutdated(computer, method)
       // A device choice refused there before it ran: the window's own wrong params, said in its words.
       if (typeof reason === 'string' && Object.hasOwn(BOT_DEVICES_REFUSALS, reason))
         throw new DomainRpcError('invalid_params', BOT_DEVICES_REFUSALS[reason as BotDevicesRefusal], (error as { details?: unknown }).details)
@@ -239,6 +248,15 @@ export class BotRouter implements BotRouterPort {
       throw error
     }
     return { result: qualifyBotResult(node, raw) }
+  }
+
+  /** Whether `node` says it offers `method` to other devices; false when it cannot say (an older computer). */
+  private async offers(node: NodeId, method: string): Promise<boolean> {
+    try {
+      return (await this.options.client.botVersions(node))?.[method] !== undefined
+    } catch {
+      return false
+    }
   }
 
   /**

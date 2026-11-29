@@ -1074,8 +1074,8 @@ export function remoteBotMethods(options: {
       actionSize(p, port)
     })),
     // The owner's Continue or Stop on what the bot holds past the limit between bots (#2045), as their Mousse window here
-    // answers it. A batch already answered, here or on another device, is `hold_settled`, before anything is taken; an
-    // answer that meets another one still sending is refused the same plain way. Continue sends each held step once:
+    // answers it. A batch already answered, here or on another device, is `hold_settled`, before anything is taken; so
+    // is an answer that meets another one still sending (`chainHoldCheck`), never an uncertain outcome. Continue sends each held step once:
     // a second answer, or a retry of this one, finds the batch settled.
     method(
       'bots.chainHold.answer',
