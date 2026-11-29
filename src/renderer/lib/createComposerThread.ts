@@ -2,6 +2,7 @@ import type { NodeId } from '../../shared/net'
 import type { PermissionMode } from '../../shared/permissionMode'
 import type { ModelOverride } from '../../shared/providerInstances'
 import type { Thread } from '../../shared/types'
+import type { ComposerWorkspace } from './newThread'
 import { errorCodeOf } from './threadSetup'
 
 /** Keep an asynchronous blank-composer creation from overriding later navigation. */
@@ -29,18 +30,20 @@ export function composerBaseBranch(workspace: { projectId?: string; worktreeEnab
 /**
  * Whether sending the new chat makes a thread instead of using the empty one shown. An empty thread is reused only
  * where the chat is to run: the same computer, the same project, and the same mode (Private is fixed when a thread
- * is created). A worktree from another branch also takes a new thread, since only a new thread can carry it. The
+ * is created). A worktree from another branch also takes a new thread. A local model or mode picked before the
+ * daemon finished creating the draft is applied on creation with the rest of the picks. The
  * composer and `prepareComposerThread` both ask this, so what the composer shows is what the send makes.
  */
 export function composerCreatesThread(
   thread: Pick<Thread, 'projectId' | 'node' | 'localOnly'> | undefined,
-  workspace: { projectId?: string; worktreeEnabled?: boolean; node?: string; localOnly?: boolean; baseBranch?: string }
+  workspace: Pick<ComposerWorkspace, 'projectId' | 'node' | 'localOnly' | 'baseBranch' | 'model' | 'permissionMode'> & { worktreeEnabled?: boolean }
 ): boolean {
   return (
     !thread ||
     thread.projectId !== workspace.projectId ||
     (thread.node ?? undefined) !== (workspace.node ?? undefined) ||
     Boolean(thread.localOnly) !== Boolean(workspace.localOnly) ||
+    (!workspace.node && Boolean(workspace.model || workspace.permissionMode)) ||
     composerBaseBranch(workspace) !== undefined
   )
 }
@@ -51,7 +54,7 @@ export function composerCreatesThread(
  */
 export async function prepareComposerThread(deps: {
   thread?: Thread
-  workspace: { projectId?: string; worktreeEnabled: boolean; node?: NodeId; localOnly?: boolean; expiryMs?: number; expiryStopsRun?: boolean; baseBranch?: string; worktreePicked?: true }
+  workspace: ComposerWorkspace
   /**
    * The new thread is made for a message being sent now: the sidebar lists it as soon as it exists, rather than
    * after the selection, model and send round trips that follow. Off for a pick applied without a message.

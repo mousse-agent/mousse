@@ -1427,6 +1427,12 @@ html[data-chat-width='full'] .chat {
   background: var(--ui-hover);
 }
 
+/* A row that can't run here: greyed, saying why in its title and description. */
+.composer-command-suggestion[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: default;
+}
+
 /* Selection is a neutral raised fill; polish.css adds the shared specular light. Never an accent tint or an edge bar. */
 .composer-command-suggestion.selected {
   background: color-mix(in srgb, var(--text-primary) 8%, var(--ui-raised));

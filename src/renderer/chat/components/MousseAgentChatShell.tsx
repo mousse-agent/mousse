@@ -56,11 +56,15 @@ function MousseInputBarSlot() {
 /**
  * The last turn of a stopped run; Continue picks the work up again. A run a restart left `uncertain` (SPEC §16.4) may
  * have run tools without a recorded result: Continue names them first, and only a confirm continues the run.
+ * `failed`: why the last Continue did not go out; the notice says so in place of "Run interrupted" and offers Continue
+ * again. `disabled`: another run is starting, so Continue waits.
  */
-export function RunInterruptedNotice({ onContinue, uncertain, onContinueUncertain }: {
+export function RunInterruptedNotice({ onContinue, uncertain, onContinueUncertain, failed, disabled = false }: {
   onContinue?: () => void
   uncertain?: { runId: string; tools: string[] }
   onContinueUncertain?: (runId: string) => void
+  failed?: string
+  disabled?: boolean
 }) {
   const [confirming, setConfirming] = useState(false)
   // Focus follows the row: Continue anyway when it opens, Continue… again when it is cancelled.
@@ -81,14 +85,14 @@ export function RunInterruptedNotice({ onContinue, uncertain, onContinueUncertai
       {uncertain && confirming
         ? <>
             <span title={detail}>May have run: {tools}</span>
-            {onContinueUncertain && <button ref={confirmRef} type="button" className="chat-run-interrupted-action" onClick={() => { opened.current = false; setConfirming(false); onContinueUncertain(uncertain.runId) }}>Continue anyway</button>}
+            {onContinueUncertain && <button ref={confirmRef} type="button" className="chat-run-interrupted-action" disabled={disabled} onClick={() => { opened.current = false; setConfirming(false); onContinueUncertain(uncertain.runId) }}>Continue anyway</button>}
             <button type="button" className="chat-run-interrupted-action" onClick={() => setConfirming(false)}>Cancel</button>
           </>
         : <>
-            <span>Run interrupted</span>
+            {failed ? <span className="chat-run-interrupted-failed">Couldn't continue: {failed}</span> : <span>Run interrupted</span>}
             {uncertain
-              ? onContinueUncertain && <button ref={askRef} type="button" className="chat-run-interrupted-action" title={detail} onClick={() => setConfirming(true)}>Continue…</button>
-              : onContinue && <button type="button" className="chat-run-interrupted-action" onClick={onContinue}>Continue</button>}
+              ? onContinueUncertain && <button ref={askRef} type="button" className="chat-run-interrupted-action" title={detail} disabled={disabled} onClick={() => setConfirming(true)}>Continue…</button>
+              : onContinue && <button type="button" className="chat-run-interrupted-action" disabled={disabled} onClick={onContinue}>Continue</button>}
           </>}
     </span>
   </div>
@@ -131,6 +135,8 @@ function HeldSteerProvider({ threadId, messages, children }: { threadId?: string
 interface MousseAgentChatShellProps {
   threadId?: string | null
   busy?: boolean
+  /** A message sent here is on its way (the thread reports its turn later): "Run interrupted" gives way to it. */
+  starting?: boolean
   messages: UIMessage[]
   status: ChatStatus
   onSend: (message: { role: 'user'; content: string }) => void
@@ -158,6 +164,7 @@ interface MousseAgentChatShellProps {
 export function MousseAgentChatShell({
   threadId,
   busy = false,
+  starting = false,
   messages,
   status,
   onSend,
@@ -174,7 +181,11 @@ export function MousseAgentChatShell({
   enableFind = true,
 }: MousseAgentChatShellProps) {
   const profileId = useAppStore(state => state.profileId)
-  const interrupted = useAppStore(state => Boolean(threadId && state.turnStates[threadId]?.phase === 'stopped'))
+  // The stopped turn this thread shows, as one key: a Continue belongs to that interruption only.
+  const stoppedTurn = useAppStore(state => {
+    const turn = threadId ? state.turnStates[threadId] : undefined
+    return turn?.phase === 'stopped' ? `${threadId}:${turn.turnId ?? turn.startedAt ?? ''}` : null
+  })
   const uncertain = useAppStore(state => (threadId ? state.turnStates[threadId]?.uncertain : undefined))
   const slots = useMemo(
     () => ({ InputBar: MousseInputBarSlot as never }),
@@ -183,13 +194,35 @@ export function MousseAgentChatShell({
   const subagentCards = useSubagentCardModels(threadId, messages)
   const threadProvider = useThreadProviderId(threadId)
   const queued = useMemo(() => (queue ? <QueuedMessages queue={queue} /> : null), [queue])
+  // Continue of the stopped turn: sent once (the notice gives way while its run starts), or refused with the reason.
+  const [continued, setContinued] = useState<{ turn: string; failed?: string } | null>(null)
+  const continuedHere = continued && continued.turn === stoppedTurn ? continued : null
+  const failed = continuedHere?.failed
+  // The notice goes once a run starts: this Continue's, or any message sent here (the thread's turn reports it later).
+  // A refused Continue keeps it, saying why, with Continue off until the window's send has settled.
+  const runStarting = busy || starting
+  const interrupted = stoppedTurn !== null && (failed !== undefined || (!continuedHere && !runStarting))
+  // The interruption a Continue is on its way or sent for, read at the click: a second click sends nothing.
+  const sentFor = useRef<string | null>(null)
+  const continueWith = useCallback((send: (failed: (reason: string) => void) => void) => {
+    const turn = stoppedTurn
+    if (!turn || sentFor.current === turn) return
+    sentFor.current = turn
+    setContinued({ turn })
+    send((reason) => {
+      if (sentFor.current === turn) sentFor.current = null
+      setContinued((now) => (now?.turn === turn ? { turn, failed: reason } : now))
+    })
+  }, [stoppedTurn])
+  const continueRunAction = turnActions?.continueRun
+  const continueUncertainAction = turnActions?.continueUncertain
   // The same element while nothing in it changes, so the last turn does not render again with every delta.
-  const continueRun = turnActions && !busy ? turnActions.continueRun : undefined
-  const continueUncertain = turnActions && !busy ? turnActions.continueUncertain : undefined
+  const continueRun = useMemo(() => continueRunAction && (() => continueWith(continueRunAction)), [continueRunAction, continueWith])
+  const continueUncertain = useMemo(() => continueUncertainAction && ((runId: string) => continueWith((report) => continueUncertainAction(runId, report))), [continueUncertainAction, continueWith])
   const lastTurnNotice = useMemo(() => <>
     <WorkspaceRecoveryBanner threadId={threadId} />
-    {interrupted ? <RunInterruptedNotice onContinue={continueRun} uncertain={uncertain} onContinueUncertain={continueUncertain} /> : undefined}
-  </>, [threadId, interrupted, continueRun, uncertain, continueUncertain])
+    {interrupted ? <RunInterruptedNotice onContinue={continueRun} uncertain={uncertain} onContinueUncertain={continueUncertain} failed={failed} disabled={runStarting} /> : undefined}
+  </>, [threadId, interrupted, continueRun, uncertain, continueUncertain, failed, runStarting])
   const onSendRef = useRef(onSend)
   onSendRef.current = onSend
   const onStopRef = useRef(onStop)

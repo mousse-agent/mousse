@@ -44,15 +44,15 @@ describe('agent spawning', () => {
     expect(calls).toEqual([{ tool: 'delegateTask', toolCallId: 'call-42', input: { prompt: 'Fix the parser', title: 'Parser fixer', workspace: 'isolated', role: 'implement', wake: undefined, provider: undefined, model: undefined } }])
   })
 
-  it('rejects delegate_task without a prompt or a valid workspace before reaching the host', async () => {
+  it('rejects delegate_task without a prompt (the message of thread_create), a valid workspace or a title before reaching the host', async () => {
     const { host, calls } = fakeHost()
-    await expect(dispatchDelegationTool(host, call('delegate_task', { workspace: 'isolated' }))).rejects.toThrow('prompt')
+    await expect(dispatchDelegationTool(host, call('delegate_task', { workspace: 'isolated' }))).rejects.toThrow('needs message')
     await expect(dispatchDelegationTool(host, call('delegate_task', { prompt: 'x', workspace: 'scratch' }))).rejects.toThrow('workspace')
     await expect(dispatchDelegationTool(host, call('delegate_task', { prompt: 'x', workspace: 'shared', wake: 'never' }))).rejects.toThrow('wake')
     await expect(dispatchDelegationTool(host, call('delegate_task', { prompt: 'x', workspace: 'isolated', provider: '' }))).rejects.toThrow('provider must be a non-empty string')
     await expect(dispatchDelegationTool(host, call('delegate_task', { prompt: 'x', workspace: 'isolated', model: 7 }))).rejects.toThrow('model must be a non-empty string')
-    await expect(dispatchDelegationTool(host, call('delegate_task', { prompt: 'x', workspace: 'isolated' }))).rejects.toThrow('requires a title')
-    await expect(dispatchDelegationTool(host, call('delegate_task', { prompt: 'x', title: '  ', workspace: 'isolated' }))).rejects.toThrow('requires a title')
+    await expect(dispatchDelegationTool(host, call('delegate_task', { prompt: 'x', workspace: 'isolated' }))).rejects.toThrow('needs title')
+    await expect(dispatchDelegationTool(host, call('delegate_task', { prompt: 'x', title: '  ', workspace: 'isolated' }))).rejects.toThrow('needs title')
     expect(calls).toEqual([])
   })
 

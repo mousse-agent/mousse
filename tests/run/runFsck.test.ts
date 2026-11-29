@@ -208,6 +208,30 @@ describe('RunFsck', () => {
     expect(codes()).toEqual([])
   })
 
+  it('a repeat that joined a sent copy or a held one names that copy; one that names nothing is a finding (issue #2044)', () => {
+    const store = seed()
+    const run = store.createRun({ threadId: 't', source: 'agent' })
+    const at = '2026-10-12T00:00:00.000Z'
+    store.putReceipt({ clientRequestId: 'copy', threadId: 't', commandKind: 'send', status: 'accepted', result: { runId: run.runId, sequence: 1 }, createdAt: at })
+    db!.statement(`INSERT INTO agent_chain_holds(hold_id, chain_id, request_key, kind, sender_thread_id, target_thread_id, payload, status, created_at)
+      VALUES ('hold', 'chain', 'held-copy', 'work', 's', 't', '{}', 'held', ?)`).run(at)
+    const joined = (key: string, joinedKey: string, threadId = 't') =>
+      store.putReceipt({ clientRequestId: key, threadId, commandKind: 'send_joined', status: 'accepted', result: { joinedKey, fingerprint: 'f' }, createdAt: at })
+    joined('repeat-of-sent', 'copy')
+    joined('repeat-of-held', 'held-copy')
+    expect(check()).toEqual([])
+
+    db = new ProfileDatabase({ profileHome: profileHome! })
+    const again = new RunStore(db)
+    again.putReceipt({ clientRequestId: 'dangling', threadId: 't', commandKind: 'send_joined', status: 'accepted', result: { joinedKey: 'nothing', fingerprint: 'f' }, createdAt: at })
+    again.putReceipt({ clientRequestId: 'other-thread', threadId: 'u', commandKind: 'send_joined', status: 'accepted', result: { joinedKey: 'copy', fingerprint: 'f' }, createdAt: at })
+    const findings = check()
+    expect(findings.map((finding) => [finding.code, finding.details?.clientRequestId])).toEqual([
+      ['joined_send_unknown_copy', 'dangling'],
+      ['joined_send_unknown_copy', 'other-thread']
+    ])
+  })
+
   it('multiple_active_runs: two active runs on one thread', () => {
     const store = seed()
     const a = store.createRun({ threadId: 't', source: 'gui' })

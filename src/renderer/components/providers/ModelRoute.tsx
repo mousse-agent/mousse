@@ -32,7 +32,7 @@ function OfferRow({ offer, busy, failure, onUse }: { offer: ModelRouteOffer; bus
 
 export function ModelRouteRows({ snapshot }: { snapshot: InstanceSnapshot }) {
   const instances = typeof window === 'undefined' ? undefined : window.mousse?.providers?.instances
-  const supported = snapshot.driver === 'codex' && Boolean(instances?.modelRoute)
+  const supported = Boolean(snapshot.canRouteModels && instances?.modelRoute)
   const [view, setView] = useState<ModelRouteView | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const { busy, error, run } = useAsyncAction()

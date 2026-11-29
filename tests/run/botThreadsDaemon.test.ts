@@ -44,7 +44,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
    * tools (a chat turn its owner's message started holds them all). `owner`: what the bot's records say of the turn (its
    * owner's message started it, from a device held to `limit`); null, a turn no message of the owner's started.
    */
-  const world = (options: { held?: readonly string[]; role?: 'activation' | 'context'; owner?: { limit?: PermissionMode } | null; defaultMode?: PermissionMode; script?: (input: { threadId: string; prompt: string; signal: AbortSignal }) => string | Promise<string>; runs?: Partial<RunSettings> } = {}) => {
+  const world = (options: { held?: readonly string[]; role?: 'activation' | 'context'; owner?: { limit?: PermissionMode } | null; device?: { node?: string; limit: PermissionMode; readOnly?: true }; defaultMode?: PermissionMode; script?: (input: { threadId: string; prompt: string; signal: AbortSignal }) => string | Promise<string>; runs?: Partial<RunSettings> } = {}) => {
     const home = mkdtempSync(join(tmpdir(), 'mousse-bot-threads-'))
     previousHome ??= process.env.MOUSSE_HOME
     process.env.MOUSSE_HOME = home
@@ -72,7 +72,8 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     d.orch.setBotThreads({
       roleOf: (threadId) => (threadId === chat.id ? options.role ?? 'activation' : undefined),
       botOf: (threadId) => (threadId === chat.id ? { botId: 'b1', name: 'alpha' } : undefined),
-      ownerTurn: () => (options.owner === null ? undefined : options.owner ?? {})
+      ownerTurn: () => (options.owner === null ? undefined : options.owner ?? {}),
+      ownerDevice: () => (options.device ? { botId: 'b1', ...options.device } : undefined)
     })
     const orch = d.orch as unknown as {
       createThreadAsAgent(input: Record<string, unknown>, options: Record<string, unknown>): Promise<AgentCreatedThread>
@@ -167,7 +168,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     queueSnapshot(threadId: string): { revision: string; items: Array<{ content: string; permissionMode?: PermissionMode; origin?: { kind: string; threadId?: string } }> }
     steerRunAsAgent(threadId: string, runId: string, text: string, options: Record<string, unknown>): Promise<{ status: string; reason?: string }>
     answerApprovalAsAgent(threadId: string, requestId: string, answers: Record<string, string>, options: Record<string, unknown>): { ok: boolean; reason?: string }
-    scheduledCreatorLimits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode }
+    scheduledCreatorLimits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode; heldTo?: Record<string, unknown> }
   }
 
   it('it queues a message in a thread as the bot, in the thread\'s own mode, and steers as itself; a turn that may only read does neither', async () => {
@@ -207,6 +208,9 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
   it('the jobs it makes from a turn its owner\'s other device started run no wider than that device, and from a turn that may not act, in Ask', async () => {
     const limited = world({ owner: { limit: 'accept_edits' } })
     expect(service(limited).scheduledCreatorLimits({ threadId: limited.chat.id, runId: limited.actor.runId })).toEqual({ permissionCeiling: 'accept_edits' })
+    // The device is kept on the job, so each run is held to it then too (`ScheduledJobService`, ScheduledJobHeldTo).
+    const phone = world({ owner: { limit: 'accept_edits' }, device: { node: 'n_phone', limit: 'accept_edits' } })
+    expect(service(phone).scheduledCreatorLimits({ threadId: phone.chat.id, runId: phone.actor.runId })).toEqual({ permissionCeiling: 'accept_edits', heldTo: { botId: 'b1', node: 'n_phone', limit: 'accept_edits' } })
     const notOwner = world({ owner: null })
     expect(service(notOwner).scheduledCreatorLimits({ threadId: notOwner.chat.id, runId: notOwner.actor.runId })).toEqual({ permissionCeiling: 'ask' })
   })

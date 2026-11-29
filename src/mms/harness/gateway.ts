@@ -2972,6 +2972,7 @@ export class Harness implements HarnessGateway {
       ...(nextStep ? { nextStep } : {}),
       ...(settingsNotice ? { settingsNotice } : {}),
       ...(settingsFile ? { settingsFile } : {}),
+      ...(runtime.modelRoute ? { canRouteModels: true as const } : {}),
       telemetry: telemetryView(driver, config, record.env.home)
     }
   }
