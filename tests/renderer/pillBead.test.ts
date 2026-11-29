@@ -18,13 +18,17 @@ const INBOX = bot('b-inbox', 'Inbox helper')
 const ELSEWHERE = bot('b-far', 'Office bot', { lives: { node: 'n2', name: 'Office PC' } })
 
 type Daemon = ReturnType<typeof mockDaemon>
-function mockDaemon(options: { botId?: string | null; bots?: BotSummary[] } = {}) {
+function mockDaemon(options: { botId?: string | null; bots?: BotSummary[]; menuSide?: 'above' | 'below' } = {}) {
   let bots = options.bots ?? [MOUSSE, INBOX, ELSEWHERE]
   let settings: MousseSettings = { ...getDefaultSettings(), pill: { enabled: true, botId: options.botId ?? null } }
   const settingsListeners: Array<(next: MousseSettings) => void> = []
   const botListeners: Array<() => void> = []
-  const resize = vi.fn(async (size: PillSizeRequest): Promise<PillContentBounds> =>
-    ({ width: size.width, height: size.height, beadX: 0, beadY: Math.max(0, (size.height - size.beadSize) / 2) }))
+  // As main places it: a menu grows the window up or down from the bead and names that side; the rest centre on it.
+  const resize = vi.fn(async (size: PillSizeRequest): Promise<PillContentBounds> => {
+    if (size.layout !== 'menu') return { width: size.width, height: size.height, beadX: 0, beadY: (size.height - size.beadSize) / 2 }
+    const menuSide = options.menuSide ?? 'above'
+    return { width: size.width, height: size.height, beadX: 0, beadY: menuSide === 'above' ? size.height - size.beadSize : 0, menuSide }
+  })
   const pill = {
     resize,
     openMousse: vi.fn(async () => undefined),
@@ -268,6 +272,18 @@ describe('More', () => {
     expect(daemon.pill[call]).toHaveBeenCalledTimes(1)
     for (const other of ['openMousse', 'hide', 'quit'] as const) if (other !== call) expect(daemon.pill[other]).not.toHaveBeenCalled()
     expect(host.querySelector('[role="menu"]')).toBeNull()
+  })
+
+  it.each(['above', 'below'] as const)('asks for the bead and the menu alone, and draws the menu %s the bead as main says', async (menuSide) => {
+    await mount({ menuSide })
+    await openMore()
+    const request = daemon.pill.resize.mock.lastCall![0]
+    // The bead's box, the 6 px gap, More's 135 px, and 8 px for its shadow: nothing of the app behind is covered for nothing.
+    expect(request).toMatchObject({ layout: 'menu', height: 56 + 6 + 135 + 8, beadSize: 56 })
+    const top = parseFloat((host.querySelector('[role="menu"]') as HTMLElement).style.top)
+    const beadTop = menuSide === 'above' ? request.height - 56 : 0
+    if (menuSide === 'above') expect(top + 135).toBeLessThanOrEqual(beadTop)
+    else expect(top).toBeGreaterThanOrEqual(beadTop + 56)
   })
 
   it('opens from a right-click on the bead, names the bot, and closes when the pointer leaves the pill', async () => {
