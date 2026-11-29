@@ -26,6 +26,7 @@ import { normalizeErrorReportSettings } from '../shared/bugReports'
 import { rewriteMovedDefaults } from './settings/movedDefaults'
 import { ProviderAuthService } from './providers/ProviderAuthService'
 import { AppletStore } from './applets/AppletStore'
+import { MeetingStore } from './meetings/MeetingStore'
 import { ClaudeSubscriptionProviderService } from './harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { ClaudeIntegrationResolver } from './harness/vendors/claude/integrations'
 import { removeClaudeBotTemp } from './harness/claude/locked'
@@ -324,6 +325,7 @@ export class MmsProfileServices {
   private catalogUnsubscribe?: () => void
   readonly projects: ProjectManager
   readonly applets: AppletStore
+  readonly meetings: MeetingStore
   readonly threads: ThreadDataStore
   readonly lifecycle: ResourceLifecycleCoordinator
   private readonly threadDeletes: ThreadDeleter
@@ -673,6 +675,7 @@ export class MmsProfileServices {
       console.warn('the New thread picker default could not be saved', error instanceof Error ? error.message : String(error))
     }
     this.applets = new AppletStore(homeDir, id => this.threads.getThreadDir(id))
+    this.meetings = new MeetingStore(homeDir)
     this.projects.setThreadStore(this.threads)
     this.platform = new MmsProfilePlatform(this)
 
@@ -3028,6 +3031,8 @@ export class MmsProfileServices {
     this.requests.assertAccepting()
     if (this.started) return
     this.started = true
+
+    startupPhase('start.meetingRecovery', () => this.meetings.recover())
 
     // Runs the previous daemon left active cannot resume (SPEC §5); settle them before any turn,
     // and before anything that can send one (H4): scheduled jobs and the network both

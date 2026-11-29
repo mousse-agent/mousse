@@ -30,6 +30,7 @@ import {
 } from '../../shared/harness/types'
 import { parseCliConfigPatch } from '../harness/cliConfig'
 import { cronProblem } from '../scheduled/computeNextRun'
+import { isMeetingId, MEETING_SOURCES, type MeetingSegment, type MeetingSource } from '../meetings/types'
 import {
   parseClientCommandResponse,
   parseServerCommandCancel,
@@ -66,6 +67,34 @@ export function isObject(v: unknown): v is Record<string, unknown> {
 
 export function isFiniteNonNegativeNumber(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0
+}
+
+export function asMeetingId(value: unknown): string {
+  if (!isMeetingId(value)) throw invalidParams('Invalid meeting id.')
+  return value
+}
+
+export function asMeetingSources(value: unknown): MeetingSource[] {
+  if (!Array.isArray(value) || value.length < 1 || value.length > MEETING_SOURCES.length ||
+      !value.every(source => MEETING_SOURCES.includes(source)) || new Set(value).size !== value.length)
+    throw invalidParams('Choose at least one distinct meeting audio source.')
+  return [...value]
+}
+
+const MAX_MEETING_SEGMENT_TEXT = 16_384
+
+export function asMeetingSegment(value: unknown): MeetingSegment {
+  if (!isObject(value) || Object.keys(value).some(key => !['start', 'end', 'source', 'text'].includes(key)))
+    throw invalidParams('A transcript segment needs start, end, source and text.')
+  const { start, end, source, text } = value
+  if (!isFiniteNonNegativeNumber(start) || !isFiniteNonNegativeNumber(end) || end < start ||
+      end > Number.MAX_SAFE_INTEGER)
+    throw invalidParams('Invalid transcript segment times.')
+  if (source !== 'You' && source !== 'Others')
+    throw invalidParams('Invalid transcript segment source.')
+  if (!isBoundedString(text, MAX_MEETING_SEGMENT_TEXT, { nonEmpty: true }))
+    throw invalidParams('A transcript segment needs text of at most 16,384 characters.')
+  return { start, end, source, text }
 }
 
 export function isBoundedString(

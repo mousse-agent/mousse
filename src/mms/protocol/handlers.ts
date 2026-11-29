@@ -86,6 +86,9 @@ import {
   asOptionalAnswerAttachments,
   asInstanceConfigPatch,
   asInstanceId,
+  asMeetingId,
+  asMeetingSegment,
+  asMeetingSources,
   asModelPrefsPatch,
   asProviderScope,
   asSignInResponse,
@@ -2225,8 +2228,38 @@ function botMarksMethod(ctx: HandlerContext, method: 'bots.marks.list' | 'bots.m
   return { marks }
 }
 
+function callMeetings(ctx: HandlerContext, method: string, params: unknown): unknown {
+  if (!isLocalWindow(ctx) || ctx.connection?.bridgeCaller)
+    throw new DomainRpcError('forbidden', 'Only a Mousse window on this computer can open or record meetings.')
+  if (!isObject(params)) throw new DomainRpcError('invalid_params', 'Expected meeting parameters.')
+  const expectedProfileId = asOptionalString(params.expectedProfileId, 256)
+  if (expectedProfileId !== undefined && expectedProfileId !== ctx.mms.profileId)
+    throw new DomainRpcError('profile_mismatch', 'Profile changed. The meeting request was not made.')
+  const meetings = ctx.mms.meetings
+  if (method === 'meetings.start') {
+    rejectUnknownKeys(params, ['expectedProfileId', 'sources'])
+    return meetings.start(asMeetingSources(params.sources))
+  }
+  if (method === 'meetings.list') {
+    rejectUnknownKeys(params, ['expectedProfileId'])
+    return meetings.list()
+  }
+  const id = asMeetingId(params.id)
+  rejectUnknownKeys(params, ['expectedProfileId', 'id', ...(method === 'meetings.append' ? ['segment'] : [])])
+  switch (method) {
+    case 'meetings.append':
+      meetings.append(id, asMeetingSegment(params.segment))
+      return { ok: true }
+    case 'meetings.pause': return meetings.pause(id)
+    case 'meetings.finish': return meetings.finish(id)
+    case 'meetings.get': return meetings.get(id)
+    default: throw new DomainRpcError('method_not_found', 'Unknown meeting method.')
+  }
+}
+
 async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
   if (method === 'bots.marks.list' || method === 'bots.marks.set') return botMarksMethod(ctx, method, params)
+  if (method.startsWith('meetings.')) return callMeetings(ctx, method, params)
   // A call that names a thread (or project) of another of the user's computers goes to that computer.
   // This runs inside the profile's request barrier, so such calls drain with the profile.
   // A bot of another computer (a qualified `botId`, or a computer named by `node`) is that computer's: its call goes
