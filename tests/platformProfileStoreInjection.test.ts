@@ -15,6 +15,7 @@ import { ProfileHost } from '../src/mms/profiles/ProfileHost'
 import { ProfileDatabase } from '../src/mms/run/db/ProfileDatabase'
 import { RunEngine } from '../src/mms/run/RunEngine'
 import { RunStore } from '../src/mms/run/RunStore'
+import { MeetingStore } from '../src/mms/meetings/MeetingStore'
 
 const fixture = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-profile-injection-'))
 let sequence = 0
@@ -243,11 +244,14 @@ describe('profile start order (H4)', () => {
   it('recovers the run engine before scheduled jobs or the network can send a turn, and leaves the network engine for after readiness', async () => {
     const profileHome = home('start-order')
     const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome })) })
+    const meeting = new MeetingStore(profileHome).start(['microphone'])
+    const meetings = new MeetingStore(profileHome)
     const calls: string[] = []
     let netRunId = ''
     const service = Object.assign(Object.create(MmsProfileServices.prototype) as object, {
       started: false,
       requests: { assertAccepting: () => undefined },
+      meetings,
       config: { getScheduledSection: () => ({ enabled: true }) },
       pullRequestWatch: { start: () => undefined },
       storagePolicy: { initialize: () => undefined },
@@ -292,6 +296,7 @@ describe('profile start order (H4)', () => {
       const startOwned = (MmsProfileServices.prototype as unknown as { startOwned: (this: typeof service) => Promise<void> }).startOwned
       await startOwned.call(service)
       expect(calls).toEqual(['recover', 'workers', 'scheduled', 'net'])
+      expect(meetings.get(meeting.id).state).toBe('interrupted')
       // Boot recovery ran first, so the remote send's live run was not interrupted as a leftover.
       expect(engine.getRun(netRunId)!.status).toBe('running')
     } finally {
