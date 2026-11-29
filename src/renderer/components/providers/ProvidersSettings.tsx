@@ -365,12 +365,14 @@ function ProvidersPage({
       update: async () => {
         await instances.update(id)
       },
+      rollback: async (version) => {
+        await instances.update(id, version)
+      },
       signIn: () => startAgentSignIn(id, snapshot.displayName),
       // The sign-in command was copied to run in a terminal: Mousse learns of it only by checking.
       signInElsewhere: () => void watchPendingSignIn(id, node),
       signOut: async () => apply(await instances.signOut(id)),
       recheck: async () => apply(await instances.recheck(id)),
-      allowKnownProblem: async (version) => apply(await instances.allowKnownProblem(id, version)),
       configure: async (patch) => apply(await instances.configure(id, patch)),
       removeInstall: (force) => instances.removeInstall(id, force)
     }

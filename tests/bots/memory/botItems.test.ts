@@ -37,7 +37,7 @@ function setup(jobs: BotJob[] = []) {
   })
   const size = { now: 'small' as 'small' | 'high' | 'hard' }
   const verdict = (epoch: BotChatEpoch | undefined, digest: BotChatDigestState): BotChatEpochVerdict =>
-    !epoch ? 'none' : epoch.ended ? epoch.ended : size.now === 'small' ? undefined : size.now === 'high' && digest === 'coming' ? 'due' : 'full'
+    !epoch ? 'none' : epoch.ended ? epoch.ended : size.now === 'small' ? undefined : size.now === 'high' && digest === 'coming' ? 'prepare' : 'full'
   const turn = (activationId: string) => packs.chatContext({ botId: 'ada', activationId, start: true, selection: SEL, keep: verdict })
   const settle = (activationId: string) =>
     packs.afterDispatch({ botId: 'ada', activationId, dispatchId: `${activationId}:1`, lane: 'chat', memoryLane: 'chat', threadId: 'home', endedBy: 'settled' })

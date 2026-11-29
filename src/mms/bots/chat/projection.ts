@@ -329,7 +329,7 @@ export class BotChatProjection {
         text: shown.text,
         chips: input.chips ?? [],
         askId: input.askId ?? null,
-        error: input.error ?? null,
+        error: input.error && input.lane ? { ...input.error, lane: input.lane } : input.error ?? null,
         activationId: input.activationId ?? null,
         attachments: shown.attachments.length ? shown.attachments : null,
         clientRequestId: input.clientRequestId ?? null,
@@ -620,8 +620,11 @@ export class BotChatProjection {
     // sight: no typing, no working line. Only what it says shows, as any reply.
     const liveRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant']).filter((row) => !unattendedChatTurn(row))
     const live = liveRows.length
-    // The chat and its work are apart: the chat's turn has the status line and Stop, work its own line.
+    // The chat and its work are apart: the chat's turn has the status line and Stop, work its own line. The chat's turn is
+    // the owner's reply coming, from the moment their message is kept: the turn that runs, or else the one waiting to
+    // start (a moment, while its model and context are read), unless the bot is paused or stuck and it can't start.
     const chatTurn = liveRows.find((row) => row.lane === 'chat' && row.status === 'running')
+      ?? (paused || error ? undefined : liveRows.find((row) => row.lane === 'chat' && row.status === 'queued'))
     // Work that waits to go on keeps its line (with Stop): held while it waits, waiting its turn once allowed.
     const workRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant', 'paused', 'blocked'])
       .filter((row) => row.lane === 'run' && (row.status !== 'blocked' || workWaits(row)))
@@ -684,6 +687,7 @@ export class BotChatProjection {
     return {
       id: definition.id,
       name: definition.name,
+      ...(definition.builtIn ? { builtIn: definition.builtIn } : {}),
       description: definition.description,
       ...(definition.promptDefault ? { promptEdited: true as const } : {}),
       look: normalizeBotLook(definition.look),

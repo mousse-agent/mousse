@@ -116,9 +116,10 @@ function botRowAction(bot: BotSummary, action: BotRowAction, checklistHidden: bo
  */
 function botSetupTarget(bot: BotSummary): NonNullable<BotRowMenuTarget['setup']> {
   const paused = bot.state === 'paused'
-  if (!bot.lives) return { paused, canWall: bot.reach !== undefined && bot.reach !== 'this_computer' }
+  const builtIn = bot.builtIn ? { builtIn: true } : {}
+  if (!bot.lives) return { paused, canWall: bot.reach !== undefined && bot.reach !== 'this_computer', ...builtIn }
   const off = botSetupBlock(bot)
-  return { paused, canWall: true, wallTitle: botWallTitle(bot.lives.name), ...(off ? { off } : {}) }
+  return { paused, canWall: true, wallTitle: botWallTitle(bot.lives.name), ...(off ? { off } : {}), ...builtIn }
 }
 
 /** A bot row's menu, kept outside the row's hover card. Closing it returns the focus to the row unless it moved on. */

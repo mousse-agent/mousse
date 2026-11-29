@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 /**
- * Settings → Computer use: says whether Cua Driver is installed (with its version), installs it on a click, lets the
- * person choose a driver file or go back to finding it, and switches agents' computer use, saving the whole setting.
+ * Settings → Computer use: says whether Cua Driver is installed (with its version), installs it on a click (which also
+ * turns agents' computer use on once the driver runs), lets the person choose a driver file or go back to finding it,
+ * and switches agents' computer use, saving the whole setting.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -56,6 +57,18 @@ describe('Settings → Computer use', () => {
     expect(text()).toContain('Installed')
     expect(text()).toContain('v0.38.0')
     expect(button('Install')).toBeUndefined()
+  })
+
+  it.each([
+    ['runs', found, true],
+    ['failed', { ...found, error: 'The installer failed: network down' }, false]
+  ] as const)('turns "Agents can use this computer" on when the driver Install put there %s', async (_name, afterInstall, turnsOn) => {
+    bridge(missing, afterInstall)
+    const base = getDefaultSettings()
+    const onUpdate = await show({ ...base, agentAccess: { ...base.agentAccess, computerUse: false, answerApprovals: true } })
+    await click(button('Install'))
+    if (turnsOn) expect(onUpdate).toHaveBeenCalledExactlyOnceWith({ agentAccess: expect.objectContaining({ computerUse: true, answerApprovals: true }) })
+    else expect(onUpdate).not.toHaveBeenCalled()
   })
 
   it('looks again on Check again', async () => {

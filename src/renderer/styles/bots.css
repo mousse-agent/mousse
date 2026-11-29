@@ -480,13 +480,22 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-new-label-gap { margin-top: 12px; }
 .chat-dialog .bot-new-name, .chat-dialog .bot-new-text { display: block; width: 100%; padding: 9px 12px; margin-bottom: 16px; border-radius: 9px; border: 1px solid rgba(var(--accent-pale-rgb), .15); background: #0002; color: var(--text-primary); font: inherit; font-size: 13px; line-height: 1.5; }
 .chat-dialog .bot-new-text { min-height: 76px; resize: none; margin-bottom: 0; }
-/* New bot's steps: one height for every step, so the dialog and Back / Next stay where they are; an error sits at its foot. */
-.bot-new-step { display: flex; flex-direction: column; height: 300px; margin-top: 16px; min-height: 0; }
-.bot-new-step .bot-look-picker { margin-bottom: 0; }
-.chat-dialog .bot-new-step .bot-new-text { flex: 1; min-height: 76px; }
-.chat-dialog .bot-new-error { margin: auto 0 0; padding-top: 10px; }
-/* Runs on: the computer, then the model rows (About's), stacked; with Advanced open they still fit the step's height. */
-.bot-new-runs-on-step { display: flex; flex-direction: column; gap: 4px; }
+/* New bot is one form: the face beside the name, the sentence, the model rows, then More; an error sits at its foot. */
+.bot-new-body { display: flex; flex-direction: column; margin-top: 16px; min-height: 0; max-height: min(560px, calc(100vh - 200px)); overflow-y: auto; }
+.bot-new-head { display: flex; align-items: flex-end; gap: 12px; margin-bottom: 16px; }
+.bot-new-head-name { flex: 1; min-width: 0; }
+.chat-dialog .bot-new-head .bot-new-name { margin-bottom: 0; }
+.bot-new-face { flex-shrink: 0; display: inline-grid; place-items: center; width: 64px; height: 64px; padding: 0; border-radius: 12px; background: color-mix(in srgb, var(--text-secondary) 8%, transparent); }
+.bot-new-face:hover:not(:disabled), .bot-new-face[aria-expanded="true"] { background: color-mix(in srgb, var(--text-secondary) 16%, transparent); }
+.bot-new-body .bot-look-picker { margin-bottom: 16px; }
+.bot-new-body > .bot-new-runs-on { margin-top: 12px; }
+.chat-dialog .bot-new-error { margin: 0; padding-top: 10px; }
+/* More: Lives on and Devices, folded. */
+.bot-new-more { margin-top: 8px; }
+.bot-new-more-toggle { display: inline-flex; align-items: center; gap: 4px; padding: 4px 0; font-size: 12px; color: var(--text-secondary); }
+.bot-new-more-toggle:hover { color: var(--text-primary); }
+.bot-new-more-chevron { transition: transform 160ms var(--ui-collapse-ease, ease); }
+.bot-new-more-toggle[aria-expanded="true"] .bot-new-more-chevron { transform: rotate(90deg); }
 .bot-new-runs-on { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--text-secondary); }
 .bot-new-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; }
 .bot-new-runs-on-computer { color: var(--text-primary); }
@@ -495,8 +504,6 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-new-foot { display: flex; align-items: center; gap: 10px; margin-top: 18px; }
 .bot-new-foot .chat-primary-button { margin-left: auto; padding: 9px 16px; display: inline-flex; align-items: center; gap: 6px; }
 .bot-new-foot .chat-primary-button[disabled] { opacity: .4; }
-.bot-new-foot .bot-ghost-button + .chat-primary-button { margin-left: 0; }
-.bot-new-foot .bot-ghost-button:first-child { margin-left: auto; }
 .bot-dialog-text { margin: 0; font-size: 13px; line-height: 1.6; color: var(--text-secondary); }
 .chat-primary-button.bot-danger-button { background: var(--error, #e79090); color: var(--surface-strong, #18151c); }
 
@@ -734,7 +741,6 @@ html[data-theme] .bot-prompt-card textarea.bot-prompt-field { background: transp
 .bot-model-rows .settings-model-picker { display: flex; width: 100%; }
 .bot-model-rows .settings-model-btn { flex: 1; max-width: none; }
 .bot-model-rows .settings-model-btn-label { flex: 1; text-align: left; }
-.bot-model-note { margin: 4px 0 0; font-size: 12px; color: var(--text-secondary); }
 .bot-model-advanced { display: flex; align-items: center; justify-content: space-between; padding: 6px 0 3px; font-size: 12px; color: var(--text-secondary); }
 /* About is a narrow panel: a tighter label column, so a model, its level and the entry's icon fit. */
 .bot-about .bot-model-picker { --bot-row-label: 78px; }

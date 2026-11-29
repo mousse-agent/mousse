@@ -103,7 +103,7 @@ export function RefreshButton({ label, busy, disabled, onClick }: { label: strin
   )
 }
 
-export { ConfirmRemoveButton as RemoveButton } from '../settings/IconButtons'
+export { RemoveButton } from '../settings/IconButtons'
 
 /** Opens the native file picker; `onPick` gets the chosen absolute path (nothing when cancelled). */
 export function BrowseButton({

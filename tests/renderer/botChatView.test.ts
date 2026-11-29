@@ -1844,6 +1844,12 @@ describe('the menu', () => {
     expect(host.querySelector('[role="menu"]')).toBeNull()
   })
 
+  it('a built-in bot keeps Rename, Change look and Pause, without Delete bot', async () => {
+    await open({ ...inbox, name: 'Mousse', builtIn: 'mousse' })
+    await click(button('Bot menu'))
+    expect([...host.querySelectorAll('[role="menuitem"]')].map((element) => element.textContent)).toEqual(['About this bot', 'Find in chat', 'Hide checklist', 'Rename', 'Change look', 'Pause'])
+  })
+
   it('shows the name and its presence in the header, and opens About from the face', async () => {
     await open()
     // What the bot does is in About, not under the name: under it is only its presence.

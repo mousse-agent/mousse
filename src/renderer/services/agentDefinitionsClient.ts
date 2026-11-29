@@ -10,6 +10,7 @@ export function createAgentDefinitionsClient(transport: AgentPlatformRequester):
     saveDraft: (params) => transport.request('agentDefinitions.saveDraft', params),
     publish: (params) => transport.request('agentDefinitions.publish', params),
     archive: (params) => transport.request('agentDefinitions.archive', params),
+    unarchive: (params) => transport.request('agentDefinitions.unarchive', params),
     duplicate: (params) => transport.request('agentDefinitions.duplicate', params),
     importBundle: (params) => transport.request('agentDefinitions.importBundle', params),
     exportBundle: (params) => transport.request('agentDefinitions.exportBundle', params),

@@ -304,7 +304,6 @@ describe('archiving the profile in use', () => {
         archive: () => new Promise<void>((resolve) => { finishArchive = resolve })
       }
     }
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
   })
 
   afterEach(() => {

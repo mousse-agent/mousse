@@ -35,11 +35,11 @@ export type PlatformRequestMethod = ChatMethod | ChatResourceMethod | WorkflowRu
   | SourceControlMethod
   | BugReportMethod
   | 'workflows.list' | 'workflows.get' | 'workflows.getRevision' | 'workflows.create'
-  | 'workflows.saveDraft' | 'workflows.publish' | 'workflows.archive'
+  | 'workflows.saveDraft' | 'workflows.publish' | 'workflows.archive' | 'workflows.unarchive'
   | 'workflows.duplicate' | 'workflows.importBundle' | 'workflows.exportBundle'
   | 'workflows.validate' | 'workflows.listRevisions' | 'workflows.restoreRevision'
   | 'agentDefinitions.list' | 'agentDefinitions.get' | 'agentDefinitions.create'
-  | 'agentDefinitions.saveDraft' | 'agentDefinitions.publish' | 'agentDefinitions.archive'
+  | 'agentDefinitions.saveDraft' | 'agentDefinitions.publish' | 'agentDefinitions.archive' | 'agentDefinitions.unarchive'
   | 'agentDefinitions.duplicate' | 'agentDefinitions.importBundle'
   | 'agentDefinitions.exportBundle' | 'agentDefinitions.validate' | 'agentDefinitions.tryRun'
   | 'agentDefinitions.tryRunPending' | 'agentDefinitions.tryRunAnswer'

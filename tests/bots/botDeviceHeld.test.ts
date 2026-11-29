@@ -180,7 +180,7 @@ describe('what comes back from a turn held to another device is held to that dev
 
   it('the thread messaging the bot, and its end, each start a turn held to the device', async () => {
     await handOff('t1', 'p1', 'ask')
-    await f.bots.threadMessage(botId, 't1', { message: 'Which branch?', title: 'Fix the login page', requestKey: 'k1', maxWaiting: 3 })
+    await f.bots.threadMessage(botId, 't1', { message: 'Which branch?', title: 'Fix the login page', requestKey: 'k1' })
     const [message] = keyed('threadmsg:')
     expect(f.bots.ownerTurn(message!.id)).toEqual({ limit: 'ask' })
     await finish(f, (await start(f, message!.id)).payload, 'completed', { text: 'Main.' })
@@ -197,7 +197,7 @@ describe('what comes back from a turn held to another device is held to that dev
 
   it('from this computer\'s window, the same are held to no device', async () => {
     await handOff('t2', 'd1')
-    await f.bots.threadMessage(botId, 't2', { message: 'Which branch?', title: 'Fix the login page', requestKey: 'k1', maxWaiting: 3 })
+    await f.bots.threadMessage(botId, 't2', { message: 'Which branch?', title: 'Fix the login page', requestKey: 'k1' })
     expect(f.bots.ownerTurn(keyed('threadmsg:')[0]!.id)).toEqual({})
     await finish(f, (await start(f, keyed('threadmsg:')[0]!.id)).payload, 'completed', { text: 'Main.' })
     threads.set('t2', { status: 'done', title: 'Fix the login page', result: 'Fixed.' })
@@ -210,7 +210,7 @@ describe('what comes back from a turn held to another device is held to that dev
     await handOff('tP', 'p1', 'ask')
     await handOff('tL', 'd1')
     const busy = await chatTurn('Meanwhile, sort my threads.', 'd2')
-    const say = (threadId: string, requestKey: string) => f.bots.threadMessage(botId, threadId, { message: `Which branch? (${requestKey})`, title: 'Fix the login page', requestKey, maxWaiting: 3 })
+    const say = (threadId: string, requestKey: string) => f.bots.threadMessage(botId, threadId, { message: `Which branch? (${requestKey})`, title: 'Fix the login page', requestKey })
     await say('tL', 'k1')
     await say('tP', 'k2')
     await say('tP', 'k3')
@@ -233,20 +233,23 @@ describe('what comes back from a turn held to another device is held to that dev
     await finish(f, phone.payload, 'completed', { text: 'Main, both.' })
   })
 
-  it('the owner\'s own message on this computer takes in only waiting notices held to no device', async () => {
+  it('a running notice turn is handed at its next step only the notices held to its own device', async () => {
     await handOff('tP', 'p1', 'ask')
     await handOff('tL', 'd1')
-    // The phone's turn holds the lane, so this computer's message below starts a turn of its own.
-    const busy = await chatTurn('Meanwhile, sort my threads.', 'p2', 'ask')
-    await f.bots.threadMessage(botId, 'tP', { message: 'Which branch? (phone)', title: 'Fix the login page', requestKey: 'k1', maxWaiting: 3 })
-    await f.bots.threadMessage(botId, 'tL', { message: 'Which branch? (here)', title: 'Fix the login page', requestKey: 'k2', maxWaiting: 3 })
-    await f.bots.service.chatSend({ botId, text: 'And then the mail.', clientRequestId: 'd3' })
-    const owners = f.store.activationByKey('chat:d3')!
-    await finish(f, busy.turn.payload, 'completed', { text: 'Sorted.' })
+    // A notice turn held to no device runs; a message from each thread comes while it does.
+    await f.bots.enqueueChat(botId, 'wake:busy', 'A wake-up is due.')
     await flush()
-    await start(f, owners.id)
-    expect(f.store.dispatch(owners.id, 1)!.prompt.merged).toEqual([f.store.activationByKey('threadmsg:tL:k2')!.id])
-    expect(f.store.activation(f.store.activationByKey('threadmsg:tP:k1')!.id)!.status).toBe('queued')
+    const [busy] = keyed('wake:')
+    const { prepared } = await start(f, busy!.id)
+    await f.bots.threadMessage(botId, 'tP', { message: 'Which branch? (phone)', title: 'Fix the login page', requestKey: 'k1' })
+    await f.bots.threadMessage(botId, 'tL', { message: 'Which branch? (here)', title: 'Fix the login page', requestKey: 'k2' })
+    const step = prepared.steer!.peek()!
+    expect(step).toContain('Which branch? (here)')
+    expect(step).not.toContain('(phone)')
+    // The phone's message waits for a turn of its own, held to the phone.
+    const phone = f.store.activationByKey('threadmsg:tP:k1')!
+    expect(f.store.activation(phone.id)!.status).toBe('queued')
+    expect(f.bots.ownerTurn(phone.id)).toEqual({ limit: 'ask' })
   })
 
   it('a job held to the narrowest device that took part: a phone\'s turn joining a job this computer opened holds its notices to the phone', async () => {
@@ -276,7 +279,7 @@ describe('what comes back from a turn held to another device is held to that dev
     f.bots.launchedThreadChanged(home, 't1')
     const [followUp] = f.store.openJobsOn('t1')
     expect(followUp).toMatchObject({ activationId: '' })
-    await f.bots.threadMessage(botId, 't1', { message: 'Which base branch?', title: 'Fix the login page', requestKey: 'k1', maxWaiting: 3 })
+    await f.bots.threadMessage(botId, 't1', { message: 'Which base branch?', title: 'Fix the login page', requestKey: 'k1' })
     expect(f.bots.ownerTurn(keyed('threadmsg:')[0]!.id)).toEqual({ limit: 'ask' })
     await finish(f, (await start(f, keyed('threadmsg:')[0]!.id)).payload, 'completed', { text: 'Main.' })
     threads.set('t1', { status: 'done', title: 'Fix the login page', result: 'Opened PR #12.' })
@@ -292,7 +295,10 @@ describe('what comes back from a turn held to another device is held to that dev
     // At another limit, so it starts a turn of its own rather than joining the running one.
     await f.bots.service.chatSend({ botId, text: 'And then the mail.', clientRequestId: 'p3', from: { limit: 'accept_edits', node: PHONE } })
     const owners = f.store.activationByKey('chat:p3')!
-    await f.bots.threadMessage(botId, 't1', { message: 'Which branch?', title: 'Fix the login page', requestKey: 'k1', maxWaiting: 3 })
+    // A notice turn runs, so the thread's message waits on the notices' side.
+    await f.bots.enqueueChat(botId, 'wake:busy', 'A wake-up is due.')
+    await flush()
+    await f.bots.threadMessage(botId, 't1', { message: 'Which branch?', title: 'Fix the login page', requestKey: 'k1' })
     const [message] = keyed('threadmsg:')
     expect(f.store.laneActivations(botId, 'chat', ['queued']).map((row) => row.id).sort()).toEqual([owners.id, message!.id].sort())
     expect(message!.trigger).toMatchObject({ owner: { node: PHONE } })

@@ -4,7 +4,7 @@ import remarkParse from 'remark-parse'
 import { unified } from 'unified'
 import { speakWithLocalStream } from '../readAloud/localEngine'
 import { speakWithProviderStream } from '../readAloud/providerEngine'
-import { useReadAloudStore } from '../readAloud/readAloudStore'
+import { useReadAloudStore, type StreamingReadOptions } from '../readAloud/readAloudStore'
 import { markdownToSpeechText, splitSentences } from '../readAloud/speechText'
 
 export interface StreamingSpeaker {
@@ -69,7 +69,7 @@ async function* sentencesFrom(stream: ReadableStream<string>, signal: AbortSigna
 }
 
 /** Starts a reply in the same session the sidebar uses for Read aloud. Opens the model picker if needed. */
-export function startStreamingSpeaker(key: string, threadId: string | null): StreamingSpeaker | null {
+export function startStreamingSpeaker(key: string, threadId: string | null, lifecycle?: StreamingReadOptions): StreamingSpeaker | null {
   let output!: ReadableStreamDefaultController<string>
   const stream = new ReadableStream<string>({
     start(controller) { output = controller }
@@ -79,7 +79,7 @@ export function startStreamingSpeaker(key: string, threadId: string | null): Str
     return selection.source === 'local'
       ? speakWithLocalStream(selection.modelId, sentences, options)
       : speakWithProviderStream(selection.providerId, selection.modelId, sentences, options)
-  })
+  }, lifecycle)
   if (!session) return null
 
   const spokenByBlock = new Map<number, number>()

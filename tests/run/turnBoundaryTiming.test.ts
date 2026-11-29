@@ -138,6 +138,9 @@ describe('turn boundary timing for an ordinary thread', () => {
     const project = d.projects.openProject(projectDir)
     const thread = d.store.createThread('Timed thread', project.id)
     d.orch.setThreadModelOverride(thread.id, { llmProvider: 'claude-subscription', model: 'vendor-model' })
+    // Resolved before tracing starts: the test's own Git commands must not land in the traces. Run just before the
+    // first turn's end, their last one can start within the end boundary's rounding margin and be counted as its own.
+    const identity = resolveRepositoryIdentity(projectDir)
     const traces = join(home, 'git-trace')
     mkdirSync(traces)
     // From here every Git process Mousse starts writes its own trace file: Mousse's Git environment keeps this variable.
@@ -146,7 +149,7 @@ describe('turn boundary timing for an ordinary thread', () => {
     const first = await d.orch.send('write first', false, { threadId: thread.id, clientRequestId: 'first', awaitMode: 'ack' })
     await waitFor(() => adapter.turns.length === 1, 'the first turn to reach the provider', 180_000)
     // Another thread's checkpoint holds the repository: the first turn's end waits for it, and the next message waits too.
-    held = await acquireRepositoryLease(resolveRepositoryIdentity(projectDir))
+    held = await acquireRepositoryLease(identity)
     adapter.answer()
     await waitFor(() => d.engine.getRun(first.runId!)?.status === 'finalizing', 'the first turn to wait for its checkpoint', 180_000)
     const second = await d.orch.send('write second', false, { threadId: thread.id, clientRequestId: 'second', awaitMode: 'ack' })

@@ -147,7 +147,7 @@ const SKIPPED = new Set(['messages', 'content', 'text', 'images', 'scrollback'])
  * "a bot": this computer cannot tell which devices may see it (its own computer names it again, `MergedLists.withBot`).
  * Everything else is left as it is; a value with nothing to change is returned as it was.
  */
-export function withHiddenBots<T>(value: T, hidden: ((botId: string) => boolean) | undefined): T {
+export function withHiddenBots<T>(value: T, hidden: ((botId: string) => boolean) | undefined, omitAnsweredAs = false): T {
   const walk = (item: Json, depth: number): Json => {
     if (depth > 32 || item === null || typeof item !== 'object') return item
     if (Array.isArray(item)) {
@@ -165,8 +165,17 @@ export function withHiddenBots<T>(value: T, hidden: ((botId: string) => boolean)
       const { createdByThreadId: _launcher, ...rest } = record
       copy = { ...rest, startedByBot: { botId: '', name: HIDDEN_BOT_NAME } }
     }
+    const answer = record.answeredAs as { botId?: unknown } | undefined
+    if (answer && typeof answer.botId === 'string' && (omitAnsweredAs || hidden?.(answer.botId))) {
+      copy ??= { ...record }
+      delete copy.answeredAs
+    }
+    if (Object.hasOwn(record, 'answeredAsJournaled')) {
+      copy ??= { ...record }
+      delete copy.answeredAsJournaled
+    }
     for (const [key, entry] of Object.entries(record)) {
-      if (SKIPPED.has(key) || key === 'startedByBot') continue
+      if (SKIPPED.has(key) || key === 'startedByBot' || key === 'answeredAs') continue
       const next = walk(entry, depth + 1)
       if (next !== entry) (copy ??= { ...record })[key] = next
     }

@@ -120,6 +120,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'stream.open': 'view',
     'stream.close': 'view',
     stage: 'work',
+    // Opens an upload sent a part at a time (or reads how much of it is here), then its parts.
+    'stage.open': 'work',
     'stage.part': 'work'
   }),
 
@@ -350,10 +352,13 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'providers.instances.signIn': 'work',
     'providers.instances.respondSignIn': 'work',
     'providers.instances.signOut': 'work',
-    'providers.instances.allowKnownProblem': 'work',
     'providers.instances.refreshModels': 'work',
     'providers.instances.refreshAllModels': 'work',
     'providers.instances.setModelPrefs': 'work',
+    // A Codex entry's model provider: reading the summary is a view; agreeing to it (or back to ChatGPT) is work.
+    'providers.instances.modelRoute': 'view',
+    'providers.instances.setModelRoute': 'work',
+    'providers.instances.addPreview': 'view',
     // Local model servers: finding them is a view; connecting one, setting a window or checking tools is work.
     'providers.local.detect': 'view',
     'providers.local.connect': 'work',

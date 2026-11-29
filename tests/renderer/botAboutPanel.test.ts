@@ -28,12 +28,9 @@ const section = (title: string) => [...host.querySelectorAll('.bot-about-fold')]
 const rows = (title: string) => [...section(title)?.querySelectorAll('.settings-item-title') ?? []].map((element) => element.firstChild?.textContent ?? '')
 /** Runs on: each line's label. */
 const setupRows = () => [...section('Runs on')?.querySelectorAll('.bot-about-line, .bot-about-row') ?? []].map((element) => element.querySelector('span')?.textContent)
-/** Remove asks first, as everywhere in Settings: the first click only arms it. */
-async function remove(label: string, confirm = 'Confirm remove') {
-  const before = fake.calls.length
+/** Remove acts on the first click. */
+async function remove(label: string) {
   await click(button(label))
-  expect(fake.calls.length).toBe(before)
-  await click(button(confirm))
 }
 const ALL_OPEN = ['context', 'prompt', 'permissions', 'automations', 'reminders', 'setup']
 async function show(current = bot) {
@@ -212,23 +209,6 @@ describe('About this bot', () => {
       await click(host.querySelector('.bot-model-advanced [role="switch"]') ?? undefined)
       expect(saves().at(-1)).toEqual({ oneWork: true })
       expect(labels()).toEqual(['Talk', 'Work'])
-    })
-
-    it('a row picked on a Codex not checked for bots says so once, with the versions in its tooltip, before any work is sent', async () => {
-      const note = { text: 'Bots\' work won\'t run on this version of Codex: it hasn\'t been checked for bots yet.', title: 'Codex 0.999.0 is installed here. Checked for bots: 0.162.1.' }
-      const onKey = { instanceId: 'pi:key', model: 'opus' }
-      // The entry with the note is offered, but no row is on it: nothing to say.
-      withRows({ talk: { instanceId: 'claude', model: 'opus' }, light: null, medium: null, hard: null }, { notes: { 'pi:key': note } })
-      await show()
-      expect(host.querySelector('[data-testid="bot-model-note"]')).toBeNull()
-      // Talk and Work both on it: one line.
-      served = { talk: onKey, light: onKey, medium: onKey, hard: onKey }
-      await pick('Work', 'Opus', 'Anthropic API')
-      await act(async () => {})
-      const shown = host.querySelectorAll<HTMLElement>('[data-testid="bot-model-note"]')
-      expect(shown).toHaveLength(1)
-      expect(shown[0]!.textContent).toBe(note.text)
-      expect(shown[0]!.title).toBe(note.title)
     })
 
     it('a pick not offered now says so; a refused save goes back with the service\'s words', async () => {
@@ -434,7 +414,7 @@ describe('About this bot', () => {
       'Follows up when acme/app#12 merges'
     ])
     expect(reminders()[3]!.querySelector('.settings-item-desc [title]')!.getAttribute('title')).toBe(`Gives up: ${reminderWhenText(at)}`)
-    await remove('Cancel reminder: Call mum.', 'Confirm cancel')
+    await remove('Cancel reminder: Call mum.')
     expect(fake.calls).toContainEqual(['cancelReminder', 'b1', 'rem_1'])
     expect(reminders().map((row) => row.querySelector('.bot-about-clamp')!.textContent)).toEqual(['Check the weather.', 'Look at the logs again.', 'Tell them it shipped.'])
   })
@@ -489,6 +469,18 @@ describe('About this bot', () => {
     await click(button('Delete bot'))
     expect(useBotsStore.getState().dialog).toEqual({ kind: 'delete', botId: 'b1' })
     expect(fake.calls.some(([name]) => name === 'remove')).toBe(false)
+  })
+
+  it('says a built-in bot is built in and offers no Delete; an ordinary bot is unchanged', async () => {
+    const facts = () => [...host.querySelectorAll('.bot-about-facts dt, .bot-about-facts dd')].map((element) => element.textContent)
+    await show()
+    expect(facts()).not.toContain('Built in')
+    expect(button('Delete bot')).toBeDefined()
+    await show({ ...bot, name: 'Mousse', builtIn: 'mousse' })
+    expect(facts().slice(0, 2)).toEqual(['Type', 'Built in'])
+    expect(button('Delete bot')).toBeUndefined()
+    await click(button('Pause'))
+    expect(fake.calls).toContainEqual(['pause', 'b1'])
   })
 
   it('closes', async () => {
