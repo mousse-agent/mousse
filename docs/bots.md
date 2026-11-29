@@ -17,7 +17,9 @@ A bot is an agent made from a **look** and one sentence ("What should it do?"). 
 
 Enabling the pill adds Mousse, a helper for quick questions, to the profile's Chats tab. A profile that opens with the pill enabled gets the same bot if it is missing. The format 2 definition and the chat summary both carry `builtIn: 'mousse'`, so renaming it or changing its look keeps its identity. It stays in Chats when the pill is turned off.
 
-Mousse starts with an empty chat, no model call and no grant. The owner's first chat message approves the starter grant. Its Reach is saved as this computer before publishing it, so the first device snapshot keeps it local. Built-in bots are the one case where a new bot's model rows start unpicked. Mousse chooses until the owner picks.
+The first meeting you finish adds **Meeting notes**, which summarizes transcripts, records decisions and action items, and answers questions about past meetings. Each finished meeting has a No project thread answered as this bot, with the transcript attached to the first message. Continue the conversation in that thread to ask about the meeting.
+
+Both bots start with an empty bot chat, no model call and no grant. The owner's first message in the bot chat approves the starter grant. Reach is saved as this computer before publishing either bot. Built-in bots are the one case where a new bot's model rows start unpicked. Mousse chooses until the owner picks.
 
 The owner can rename the bot, change its look, prompt and models, and pause it. The daemon refuses Delete with `bot_built_in`. The Chats tab offers no Delete for it (the bot menu, the Bots list's row menu and About), and About says "Built in".
 
