@@ -146,22 +146,6 @@
       "expiresAt": "2026-11-29T13:36:04.615Z"
     },
     {
-      "task": "remote-thread-reply-images",
-      "session": "Animatrix-c28574",
-      "machine": "Animatrix",
-      "branch": "remote-thread-reply-images",
-      "paths": [
-        "src/renderer/chat/components/agent-elements/thread-images.tsx",
-        "src/renderer/components/bots/fileImageCache.ts",
-        "src/shared/bridge/routed.ts",
-        "src/mms/protocol/handlers.ts",
-        "src/main/ipc/registerGuiIpc.ts",
-        "src/preload/index.ts"
-      ],
-      "claimedAt": "2026-11-29T10:22:30.399Z",
-      "expiresAt": "2026-11-29T12:22:30.399Z"
-    },
-    {
       "task": "remote-thread-turn-files",
       "session": "Animatrix-8e91db",
       "machine": "Animatrix",
