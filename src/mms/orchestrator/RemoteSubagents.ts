@@ -1,4 +1,5 @@
 import { modelFacingReplyText } from '../../shared/applets'
+import { qualifyRoutedResult, type QualifyContext } from '../../shared/bridge/routedIds'
 import { ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_KEY, ROUTED_DEADLINE_KEY, ROUTED_DEADLINE_SINCE, type RoutedAgentMark } from '../../shared/bridge/routed'
 import { qualifyId } from '../../shared/threadRef'
 import type { ThreadRunsOn } from '../../shared/types'
@@ -560,6 +561,7 @@ export class RemoteSubagents {
         }
       }, {
         computerName: name,
+        context: this.context(record.node),
         call: (method, params, idem) => this.call(record, method, params, idem),
         created: (id) => {
           remoteThreadId = id
@@ -721,11 +723,18 @@ export class RemoteSubagents {
     return true
   }
 
+  /** The task's computer and this one, which name the threads in what is sent there and read from there. */
+  private context(node: string): QualifyContext {
+    const self = this.deps.port()?.self?.()
+    return { node, ...(self ? { self } : {}) }
+  }
+
   /** The far run's final message, with where its work is when it had a worktree there. */
   private async resultText(record: RemoteSubagentRecord, run: Record<string, unknown>): Promise<string | undefined> {
     let text: string | undefined
     try {
-      const snapshot = await this.call(record, 'thread.snapshot', { threadId: record.remoteThreadId, transcript: true })
+      // Named as a window here reads that thread: its links open here, and a parent that sends one back names it there.
+      const snapshot = qualifyRoutedResult('thread.snapshot', await this.call(record, 'thread.snapshot', { threadId: record.remoteThreadId, transcript: true }), this.context(record.node))
       text = finalAssistantText(isRecord(snapshot) ? snapshot.messages : undefined, typeof run.userMessageId === 'string' ? run.userMessageId : null)
     } catch {
       /* the status still ends the task; the text can be read on that computer */

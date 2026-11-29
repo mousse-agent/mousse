@@ -9,7 +9,7 @@
  * Inputs listed before the cases:
  * - reading: events and messages (with textOffset), ids qualified; a thread the caller did not launch;
  * - waiting: the run ends there, it waits on a person there, an older computer without `runs.wait` (polling), nothing to
- *   wait for;
+ *   wait for; a thread link in the run's final reply, read here and sent back;
  * - messaging: a send as the agent's, its replay with the same request id, a steer into a looser run;
  * - stopping: an agent-started run, a run a person there started, a person's Stop of the launcher with the link up and
  *   with the link down (kept, delivered after a restart), the launcher deleted;
@@ -223,6 +223,27 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     expect(isTerminal(runId!)).toBe(true)
     // Nothing to wait for: idle.
     expect((await tool('thread_wait', { threadId: id, timeoutMs: 1_000 })).body).toMatchObject({ status: 'idle' })
+  }, 120_000)
+
+  // A run's final reply there links that computer's threads by their own ids. An agent here reads them as this computer
+  // names them (thread_wait, and a run.result event in thread_read), and sending one back gives that computer its own id.
+  it('reads a thread link in a run\'s final reply there as this computer names it, and sends it back as that computer does', async () => {
+    standInForTurns()
+    const { tool, launch } = await launcher()
+    const { id, runId } = await launch('Split the work.')
+    running(runId!)
+    const child = t.owner.threads.createThread(`Child ${++seq}`)
+    t.owner.runEngine.markTerminal(runId!, 'completed', undefined, { resultText: `Started mousse://thread/${child.id}.` })
+    const named = `mousse://thread/${t.qualified(child.id)}`
+    const done = await tool('thread_wait', { threadId: id, runId, timeoutMs: 5_000 })
+    expect(done.body).toMatchObject({ status: 'finished', resultText: `Started ${named}.` })
+    const events = await tool('thread_read', { threadId: id })
+    expect(events.body.events.find((event: Loose) => event.type === 'run.result')?.payload?.text).toBe(`Started ${named}.`)
+    turns = []
+    const sent = await tool('thread_send', { threadId: id, content: `Check ${named} first.`, clientRequestId: `echo-${seq}` })
+    expect(sent.isError, JSON.stringify(sent.body)).toBeUndefined()
+    await vi.waitFor(() => expect(turns).toHaveLength(1))
+    expect(String(turns[0]!.input.content)).toContain(`Check mousse://thread/${child.id} first.`)
   }, 120_000)
 
   it('on a computer without runs.wait, asks the run\'s status every few seconds instead', async () => {

@@ -560,11 +560,12 @@ export class RemoteLaunchedThreads {
   /** A note (`thread_send` intent note): a marked `orchestrator.steer` there. What the owner refuses is thrown with its code. */
   async steer(target: RemoteTarget, runId: string, text: string, options: { clientRequestId: string; mark: RoutedAgentMark }): Promise<{ status: 'accepted'; runId: string } | { status: 'ignored'; reason: string; runId?: string } | RemoteUncertain> {
     this.assertAllowed(target)
+    const self = this.deps.port()?.self?.()
     let result: unknown
     try {
       result = (await this.call(target, 'orchestrator.steer', {
         threadId: target.remoteThreadId,
-        text,
+        text: outgoingMessageText(text, { node: target.node, ...(self ? { self } : {}) }),
         runId,
         clientRequestId: options.clientRequestId,
         [ROUTED_AGENT_KEY]: options.mark
