@@ -47,6 +47,20 @@
       "expiresAt": "2026-11-29T23:40:20.664Z"
     },
     {
+      "task": "bot-epoch-sends-only-changes",
+      "session": "Animatrix-d27414",
+      "machine": "Animatrix",
+      "branch": "bot-epoch-sends-only-changes",
+      "paths": [
+        "src/mms/bots/memory/contextPack.ts",
+        "src/mms/bots/memory/contextBudget.ts",
+        "src/mms/bots/activation/BotEngine.ts",
+        "src/mms/orchestrator/OrchestratorService.ts"
+      ],
+      "claimedAt": "2026-11-29T21:54:54.401Z",
+      "expiresAt": "2026-11-29T23:54:54.401Z"
+    },
+    {
       "task": "bot-grant-on-feed",
       "session": "Animatrix-f7682c",
       "machine": "Animatrix",
