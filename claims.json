@@ -147,6 +147,26 @@
       "expiresAt": "2026-11-29T16:53:03.932Z"
     },
     {
+      "task": "remote-thread-more-routed-rows",
+      "session": "Animatrix-333ba5",
+      "machine": "Animatrix",
+      "branch": "remote-thread-more-routed-rows",
+      "paths": [
+        "src/shared/bridge/routed.ts",
+        "src/shared/net/accessClasses.ts",
+        "src/shared/bridge/deviceActivity.ts",
+        "src/shared/bridge/routedIds.ts",
+        "src/mms/bridge/routed/OwnerRoutes.ts",
+        "src/renderer/components/ThreadStartedByBar.tsx",
+        "src/renderer/components/bots/BotPresence.tsx",
+        "src/renderer/components/ThreadsContextMenu.tsx",
+        "src/renderer/components/ThreadsSidebar.tsx",
+        "tests/net/bridge/routed/routedVersions.json"
+      ],
+      "claimedAt": "2026-11-29T15:26:33.332Z",
+      "expiresAt": "2026-11-29T17:26:33.332Z"
+    },
+    {
       "task": "remote-thread-shown-controls",
       "session": "Animatrix-333ba5",
       "machine": "Animatrix",
