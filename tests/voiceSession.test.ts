@@ -263,6 +263,24 @@ it('reports a speaker failure and can speak the next reply', async () => {
   expect(mocks.startStreamingSpeaker).toHaveBeenCalledTimes(2)
 })
 
+it('drops a pending transcription even if the microphone is unmuted before it resolves', async () => {
+  mocks.selection = { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' }
+  const session = await start()
+  const transcription = Promise.withResolvers<string>()
+  mocks.transcribeRecording.mockReturnValueOnce(transcription.promise)
+  frames(6, 0.9)
+  frames(25, 0)
+  expect(mocks.transcribeRecording).toHaveBeenCalledOnce()
+  session.setMuted(true)
+  session.setMuted(false)
+  transcription.resolve('Discard these words')
+
+  frames(6, 0.9)
+  frames(25, 0)
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith('Provider words'))
+  expect(chat.target.send).toHaveBeenCalledOnce()
+})
+
 it('ends audio, capture and subscriptions, dropping transcription that comes back afterward', async () => {
   mocks.selection = { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' }
   const session = await start()

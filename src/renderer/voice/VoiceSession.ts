@@ -53,6 +53,7 @@ export class VoiceSession {
   private started = false
   private awaitingReply = false
   private sends = Promise.resolve()
+  private captureGeneration = 0
   private preparing = 0
   private partial = ''
   private error: string | undefined
@@ -161,6 +162,7 @@ export class VoiceSession {
   setMuted(muted: boolean): void {
     if (this.lifetime.signal.aborted || this.muted === muted) return
     this.muted = muted
+    if (muted) this.captureGeneration++
     this.heard = false
     this.interruptCandidate = false
     this.partial = ''
@@ -186,6 +188,7 @@ export class VoiceSession {
 
   end(): void {
     if (this.lifetime.signal.aborted) return
+    this.captureGeneration++
     this.lifetime.abort()
     for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe()
     for (const speaker of this.draining) speaker.abort()
@@ -234,6 +237,7 @@ export class VoiceSession {
   private sendTurn(sendNow = false): void {
     const { signal } = this.lifetime
     if (!this.input) return
+    const generation = this.captureGeneration
     this.heard = false
     this.partial = ''
     this.preparing++
@@ -242,7 +246,7 @@ export class VoiceSession {
     this.sends = this.sends.then(async () => {
       try {
         const [result] = await text
-        if (signal.aborted) return
+        if (generation !== this.captureGeneration) return
         if (result.status === 'rejected') throw result.reason
         const words = result.value.trim()
         if (!words) return
