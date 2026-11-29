@@ -329,9 +329,10 @@ export interface AgentScheduleHost {
   validate(job: ScheduledJobOptionsInput): { selection?: ModelOverride; threadId?: string }
   /**
    * What a job created or changed by this caller may run in: the permission mode its run is bound to, the narrowest
-   * when the run is not a person's turn, which the tools refuse before they ask.
+   * when the run is not a person's turn, which the tools refuse before they ask. `heldTo`: a bot's turn held to another
+   * device's limit, saved on the job it creates so each run is held to that device then too.
    */
-  limits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode }
+  limits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode; heldTo?: ScheduledJob['heldTo'] }
   create(input: CreateScheduledJobInput): ScheduledJob
   update(id: string, patch: Partial<ScheduledJob>): ScheduledJob | null
   pause(id: string, reason?: string): ScheduledJob | null
