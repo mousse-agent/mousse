@@ -15,7 +15,7 @@ describe('BOT_BASE_INSTRUCTIONS', () => {
       'permission_ask',
       'bot_schedule_add',
       'memory_save',
-      'absolute dates',
+      "without today's date",
       'owner entry',
       'memory_search',
       'files folder',
