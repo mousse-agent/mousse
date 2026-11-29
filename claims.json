@@ -314,6 +314,20 @@
       "expiresAt": "2026-11-29T06:59:43.939Z"
     },
     {
+      "task": "remote-view-open",
+      "session": "Animatrix-ac4162",
+      "machine": "Animatrix",
+      "branch": "remote-view-open",
+      "paths": [
+        "src/renderer/components/bots",
+        "src/mms/bridge",
+        "src/shared/bridge/routed.ts",
+        "src/renderer/components/threads"
+      ],
+      "claimedAt": "2026-11-29T21:17:45.384Z",
+      "expiresAt": "2026-11-29T23:17:45.384Z"
+    },
+    {
       "task": "routed-upload-resume",
       "session": "Animatrix-a0e9c0",
       "machine": "Animatrix",
