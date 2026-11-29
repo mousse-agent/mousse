@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { build } from 'esbuild'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { getPiExtensionBuildOptions } from '../../scripts/build-pi-runtime.mjs'
+import { getPiExtensionBuildOptions, PI_EXTENSION_FILE, PI_EXTENSION_PACKAGE } from '../../scripts/build-pi-runtime.mjs'
 import { instanceEnv } from '../../src/mms/harness/env'
 import { PiBridge } from '../../src/mms/harness/pi/bridge'
 import { piLaunch, startPiProcess, type PiProcess, type PiRuntimePaths } from '../../src/mms/harness/pi/launch'
@@ -117,8 +117,9 @@ describe('Pi runtime process', () => {
   /** The pinned Pi with Mousse's extension built from source, started through the launcher. */
   async function startPi() {
     const { dir, stateDir, base, env } = setup()
-    const extension = join(dir, 'mousse-extension.mjs')
+    const extension = join(dir, PI_EXTENSION_FILE)
     await build({ ...getPiExtensionBuildOptions(repoRoot), outfile: extension, logLevel: 'silent' })
+    writeFileSync(join(dir, 'package.json'), PI_EXTENSION_PACKAGE)
     const runtime: PiRuntimePaths = { root: piPackage, entry: join(piPackage, 'dist/bundle/rpc-entry.js'), extension }
     // Mousse's extension loads only with its bridge to the engine (a provider with no models of its own).
     const bridge = new PiBridge()

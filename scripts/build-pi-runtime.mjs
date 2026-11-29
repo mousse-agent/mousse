@@ -3,7 +3,7 @@
 //   pi-coding-agent/package.json, pi-coding-agent/dist/bundle/**   the pinned CLI bundle (rpc-entry.js and its chunks)
 //   pi-coding-agent/node_modules/<package>/**                      the packages the bundle still imports (RUNTIME_PACKAGES)
 //   pi-coding-agent/dist/modes/interactive/theme/*.json             the built-in themes RPC mode loads at startup
-//   mousse-extension.mjs                                           Mousse's extension, bundled on its own
+//   mousse-extension.js, package.json                              Mousse's extension, bundled on its own (see PI_EXTENSION_FILE)
 //   runtime.json                                                   the versions copied
 //
 // The runtime is launched from these files on disk, as its own process; packaged builds unpack
@@ -15,6 +15,19 @@ import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
+/**
+ * The extension's file name, beside a `package.json` that does not say `"type": "module"`. Pi loads
+ * extensions with jiti, which imports a `.mjs` file (or a `.js` one in a module package) natively:
+ * Node then resolves `@earendil-works/*` and `typebox` from any node_modules above the runtime (in a
+ * checkout, the repository's), loading a second copy of Pi's packages, file by file, with registries
+ * of their own. Any other file jiti compiles, and its imports get the modules Pi itself runs (its
+ * `virtualModules`), as in the packaged app, where nothing above the runtime has them.
+ */
+export const PI_EXTENSION_FILE = 'mousse-extension.js'
+/** The `package.json` beside the extension (see {@link PI_EXTENSION_FILE}). */
+export const PI_EXTENSION_PACKAGE = `${JSON.stringify({ private: true, type: 'commonjs' }, null, 2)}
+`
+
 /** Modules Pi hands to extensions (its `virtualModules`); everything else must be a Node built-in. */
 const PI_PROVIDED = /^(?:@earendil-works\/[^/]+|typebox|@sinclair\/typebox)(?:\/|$)/
 
@@ -25,7 +38,7 @@ const PI_PROVIDED = /^(?:@earendil-works\/[^/]+|typebox|@sinclair\/typebox)(?:\/
 export function getPiExtensionBuildOptions(projectRoot = root, options = {}) {
   return {
     entryPoints: [resolve(projectRoot, 'src/mms/harness/pi/extension/index.ts')],
-    outfile: resolve(projectRoot, 'out/pi-runtime/mousse-extension.mjs'),
+    outfile: resolve(projectRoot, 'out/pi-runtime', PI_EXTENSION_FILE),
     bundle: true, platform: 'node', format: 'esm', target: 'node22', sourcemap: false,
     define: { __MOUSSE_PI_TEST__: options.test ? 'true' : 'false' },
     plugins: [{
@@ -131,7 +144,8 @@ export async function buildPiRuntime(projectRoot = root, options = {}) {
 
   // Loaded here so the check script can import this module where esbuild has no native binary.
   const { build } = await import('esbuild')
-  await build({ ...getPiExtensionBuildOptions(projectRoot), outfile: join(out, 'mousse-extension.mjs') })
+  await build({ ...getPiExtensionBuildOptions(projectRoot), outfile: join(out, PI_EXTENSION_FILE) })
+  writeFileSync(join(out, 'package.json'), PI_EXTENSION_PACKAGE)
   const { version } = JSON.parse(readFileSync(join(pi, 'package.json'), 'utf8'))
   writeFileSync(join(out, 'runtime.json'), `${JSON.stringify({ pi: version, packages: versions }, null, 2)}
 `)
