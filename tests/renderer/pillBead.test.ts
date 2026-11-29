@@ -1,0 +1,302 @@
+// @vitest-environment jsdom
+import { act, createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { PillApp } from '../../src/renderer/pill/PillApp'
+import { resetPillStore, usePillStore, type PillSigns } from '../../src/renderer/pill/pillStore'
+import { startPill } from '../../src/renderer/pill/startPill'
+import type { BotSummary } from '../../src/shared/bots/personal/chat'
+import type { PillContentBounds, PillSizeRequest } from '../../src/shared/pill'
+import { getDefaultSettings, type MousseSettings } from '../../src/shared/settings'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const bot = (id: string, name: string, extra: Partial<BotSummary> = {}): BotSummary =>
+  ({ id, name, look: { colour: 'teal', accessory: 'none' }, state: 'idle', stateText: '', description: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z', ...extra }) as BotSummary
+const MOUSSE = bot('b-mousse', 'Mousse', { builtIn: 'mousse', look: { colour: 'coral', accessory: 'none', kind: 'mousse' } })
+const INBOX = bot('b-inbox', 'Inbox helper')
+const ELSEWHERE = bot('b-far', 'Office bot', { lives: { node: 'n2', name: 'Office PC' } })
+
+type Daemon = ReturnType<typeof mockDaemon>
+function mockDaemon(options: { botId?: string | null; bots?: BotSummary[]; menuSide?: 'above' | 'below' } = {}) {
+  let bots = options.bots ?? [MOUSSE, INBOX, ELSEWHERE]
+  let settings: MousseSettings = { ...getDefaultSettings(), pill: { enabled: true, botId: options.botId ?? null } }
+  const settingsListeners: Array<(next: MousseSettings) => void> = []
+  const botListeners: Array<() => void> = []
+  // As main places it: a menu grows the window up or down from the bead and names that side; the rest centre on it.
+  const resize = vi.fn(async (size: PillSizeRequest): Promise<PillContentBounds> => {
+    if (size.layout !== 'menu') return { width: size.width, height: size.height, beadX: 0, beadY: (size.height - size.beadSize) / 2 }
+    const menuSide = options.menuSide ?? 'above'
+    return { width: size.width, height: size.height, beadX: 0, beadY: menuSide === 'above' ? size.height - size.beadSize : 0, menuSide }
+  })
+  const pill = {
+    resize,
+    openMousse: vi.fn(async () => undefined),
+    hide: vi.fn(async () => undefined),
+    quit: vi.fn(async () => undefined),
+    focusForTyping: vi.fn(async () => true)
+  }
+  const set = vi.fn(async (partial: { pill?: { botId?: string | null } }) => {
+    settings = { ...settings, pill: { ...settings.pill, ...partial.pill } }
+    return settings
+  })
+  ;(window as { mousse?: unknown }).mousse = {
+    platform: 'win32',
+    pill,
+    settings: {
+      get: vi.fn(async () => settings),
+      set,
+      onChanged: (cb: (next: MousseSettings) => void) => {
+        settingsListeners.push(cb)
+        return () => undefined
+      }
+    },
+    personalBots: {
+      onChanged: (cb: () => void) => {
+        botListeners.push(cb)
+        return () => undefined
+      }
+    }
+  }
+  return {
+    pill,
+    set,
+    listBots: vi.fn(async () => bots),
+    /** The daemon's bot list changes and says so. */
+    changeBots: (next: BotSummary[]) => act(async () => {
+      bots = next
+      botListeners.forEach((cb) => cb())
+    }),
+    pushSettings: (pill: MousseSettings['pill']) => act(async () => {
+      settings = { ...settings, pill }
+      settingsListeners.forEach((cb) => cb(settings))
+    })
+  }
+}
+
+let host: HTMLDivElement
+let root: Root
+let stop: () => void
+let daemon: Daemon
+
+async function mount(options?: Parameters<typeof mockDaemon>[0]) {
+  daemon = mockDaemon(options)
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  await act(async () => {
+    stop = startPill(daemon.listBots)
+    root.render(createElement(PillApp))
+  })
+  await settle()
+}
+
+const settle = () => act(async () => {
+  for (let i = 0; i < 5; i += 1) await Promise.resolve()
+})
+const bead = () => host.querySelector('.pill-bead')!
+const capsule = () => host.querySelector('.pill-capsule')!
+const button = (name: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)
+const menuItem = (name: string) => [...host.querySelectorAll<HTMLElement>('[role^="menuitem"]')].find((item) => item.textContent === name)
+const click = async (element: Element | null | undefined) => {
+  expect(element).toBeTruthy()
+  await act(async () => { (element as HTMLElement).click() })
+  await settle()
+}
+const hover = async () => {
+  await act(async () => { capsule().dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: document.body })) })
+  await settle()
+}
+const leave = async () => {
+  await act(async () => { host.querySelector('.pill-root')!.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: null })) })
+  await settle()
+}
+
+beforeEach(() => {
+  resetPillStore()
+  // No WebGL here: faces draw flat, as they do before the shader is ready.
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  stop()
+  document.body.replaceChildren()
+  vi.restoreAllMocks()
+})
+
+describe('the bead at rest', () => {
+  it('shows the bead alone, at the configured size, until hovered', async () => {
+    await mount()
+    expect(bead().getAttribute('aria-label')).toBe('Mousse')
+    expect(button('More')).toBeNull()
+    expect(daemon.pill.resize).toHaveBeenCalledTimes(1)
+    expect(daemon.pill.resize).toHaveBeenLastCalledWith({ layout: 'bead', width: 56, height: 56, beadSize: 56 })
+
+    await daemon.pushSettings({ enabled: true, size: 'large' })
+    expect(daemon.pill.resize).toHaveBeenLastCalledWith({ layout: 'bead', width: 64, height: 64, beadSize: 64 })
+  })
+
+  it('grows into the capsule on hover with one size request, and back on leave', async () => {
+    await mount()
+    daemon.pill.resize.mockClear()
+    await hover()
+    expect(daemon.pill.resize).toHaveBeenCalledTimes(1)
+    expect(daemon.pill.resize.mock.calls[0][0]).toMatchObject({ layout: 'composer', height: 56, beadSize: 56 })
+    expect(button('More')).not.toBeNull()
+    expect(button("Choose the pill's bot")).not.toBeNull()
+
+    await leave()
+    expect(daemon.pill.resize).toHaveBeenCalledTimes(2)
+    expect(daemon.pill.resize).toHaveBeenLastCalledWith({ layout: 'bead', width: 56, height: 56, beadSize: 56 })
+    expect(button('More')).toBeNull()
+  })
+
+  it('requests no animation frame and no timer under a second at rest (rule 11)', async () => {
+    const frames = vi.spyOn(window, 'requestAnimationFrame')
+    const timeouts = vi.spyOn(window, 'setTimeout')
+    const intervals = vi.spyOn(window, 'setInterval')
+    await mount({ botId: 'b-inbox' })
+    await daemon.pushSettings({ enabled: true, botId: 'b-inbox', size: 'small' })
+    await daemon.changeBots([MOUSSE, INBOX])
+    await settle()
+    expect(bead().getAttribute('aria-label')).toBe('Inbox helper')
+    expect(frames).not.toHaveBeenCalled()
+    const short = (calls: unknown[][]) => calls.filter(([, ms]) => typeof ms !== 'number' || ms < 1000)
+    expect(short(timeouts.mock.calls)).toEqual([])
+    expect(short(intervals.mock.calls)).toEqual([])
+  })
+})
+
+describe('the bead\'s signs', () => {
+  const cases: Array<[Partial<PillSigns>, string, string | null, boolean]> = [
+    [{}, 'Mousse', null, false],
+    [{ working: true }, 'Mousse, working', null, true],
+    [{ waiting: true }, 'Mousse, waiting for you', 'waiting', false],
+    [{ replyReady: true }, 'Mousse, reply ready', 'replyReady', false],
+    [{ recording: true }, 'Mousse, recording', 'recording', false],
+    [{ working: true, waiting: true }, 'Mousse, waiting for you, working', 'waiting', true],
+    [{ recording: true, replyReady: true }, 'Mousse, recording, reply ready', 'recording', false]
+  ]
+  it.each(cases)('%o draws as "%s"', async (signs, label, dot, sticker) => {
+    await mount()
+    await act(async () => usePillStore.getState().setSigns(signs))
+    expect(bead().getAttribute('aria-label')).toBe(label)
+    expect(bead().querySelector('.pill-bead-dot')?.getAttribute('data-sign') ?? null).toBe(dot)
+    expect(bead().querySelector('[data-sign="working"]') !== null).toBe(sticker)
+  })
+
+  it('stays solid while it waits for you or records, and fades otherwise', async () => {
+    await mount()
+    const root = () => host.querySelector('.pill-root')!
+    expect(root().getAttribute('data-faded')).toBe('true')
+    await act(async () => usePillStore.getState().setSigns({ waiting: true }))
+    expect(root().getAttribute('data-faded')).toBeNull()
+    await act(async () => usePillStore.getState().setSigns({ waiting: false, recording: true }))
+    expect(root().getAttribute('data-faded')).toBeNull()
+    await act(async () => usePillStore.getState().setSigns({ recording: false, working: true }))
+    expect(root().getAttribute('data-faded')).toBe('true')
+  })
+})
+
+describe('the bot list', () => {
+  const openList = async () => {
+    await hover()
+    await click(button("Choose the pill's bot"))
+  }
+
+  it('lists this computer\'s bots with a check on the pill\'s bot, without taking focus', async () => {
+    await mount()
+    await openList()
+    const items = [...host.querySelectorAll('[role="menuitemradio"]')]
+    expect(items.map((item) => item.textContent)).toEqual(['Inbox helper', 'Mousse'])
+    expect(items.map((item) => item.getAttribute('aria-checked'))).toEqual(['false', 'true'])
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('writes the chosen bot as settings.pill.botId, and Mousse as the default', async () => {
+    await mount()
+    await openList()
+    await click(menuItem('Inbox helper'))
+    expect(daemon.set).toHaveBeenLastCalledWith({ pill: { botId: 'b-inbox' } })
+    expect(bead().getAttribute('aria-label')).toBe('Inbox helper')
+    expect(host.querySelector('[role="menu"]')).toBeNull()
+
+    await openList()
+    await click(menuItem('Mousse'))
+    expect(daemon.set).toHaveBeenLastCalledWith({ pill: { botId: null } })
+    expect(bead().getAttribute('aria-label')).toBe('Mousse')
+  })
+
+  it('puts the earlier bot back when the daemon refuses the choice', async () => {
+    await mount({ botId: 'b-inbox' })
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    daemon.set.mockRejectedValueOnce(new Error('offline'))
+    await openList()
+    await click(menuItem('Mousse'))
+    expect(bead().getAttribute('aria-label')).toBe('Inbox helper')
+  })
+
+  it('shows Mousse when the pill\'s bot is deleted (rule 2)', async () => {
+    await mount({ botId: 'b-inbox' })
+    expect(bead().getAttribute('aria-label')).toBe('Inbox helper')
+    await daemon.changeBots([MOUSSE])
+    await settle()
+    expect(bead().getAttribute('aria-label')).toBe('Mousse')
+    await openList()
+    expect([...host.querySelectorAll('[role="menuitemradio"]')].map((item) => [item.textContent, item.getAttribute('aria-checked')]))
+      .toEqual([['Mousse', 'true']])
+  })
+
+  it('shows Mousse for a bot id that was never listed', async () => {
+    await mount({ botId: 'b-gone' })
+    expect(bead().getAttribute('aria-label')).toBe('Mousse')
+  })
+})
+
+describe('More', () => {
+  const openMore = async () => {
+    await hover()
+    await click(button('More'))
+  }
+
+  it.each([
+    ['Open Mousse', 'openMousse'],
+    ['Hide the pill', 'hide'],
+    ['Quit Mousse', 'quit']
+  ] as const)('%s calls window.mousse.pill.%s and closes the menu', async (label, call) => {
+    await mount()
+    await openMore()
+    expect(document.activeElement).toBe(document.body)
+    await click(menuItem(label))
+    expect(daemon.pill[call]).toHaveBeenCalledTimes(1)
+    for (const other of ['openMousse', 'hide', 'quit'] as const) if (other !== call) expect(daemon.pill[other]).not.toHaveBeenCalled()
+    expect(host.querySelector('[role="menu"]')).toBeNull()
+  })
+
+  it.each(['above', 'below'] as const)('asks for the bead and the menu alone, and draws the menu %s the bead as main says', async (menuSide) => {
+    await mount({ menuSide })
+    await openMore()
+    const request = daemon.pill.resize.mock.lastCall![0]
+    // The bead's box, the 6 px gap, More's 135 px, and 8 px for its shadow: nothing of the app behind is covered for nothing.
+    expect(request).toMatchObject({ layout: 'menu', height: 56 + 6 + 135 + 8, beadSize: 56 })
+    const top = parseFloat((host.querySelector('[role="menu"]') as HTMLElement).style.top)
+    const beadTop = menuSide === 'above' ? request.height - 56 : 0
+    if (menuSide === 'above') expect(top + 135).toBeLessThanOrEqual(beadTop)
+    else expect(top).toBeGreaterThanOrEqual(beadTop + 56)
+  })
+
+  it('opens from a right-click on the bead, names the bot, and closes when the pointer leaves the pill', async () => {
+    await mount()
+    await act(async () => { bead().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })) })
+    await settle()
+    const menu = host.querySelector('[role="menu"]')
+    expect(menu?.getAttribute('aria-label')).toBe('More')
+    expect(menu?.textContent).toContain('Mousse')
+    expect(daemon.pill.resize.mock.lastCall?.[0].height).toBeGreaterThan(56)
+
+    await leave()
+    expect(host.querySelector('[role="menu"]')).toBeNull()
+    expect(daemon.pill.resize).toHaveBeenLastCalledWith({ layout: 'bead', width: 56, height: 56, beadSize: 56 })
+  })
+})

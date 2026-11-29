@@ -26,13 +26,20 @@ export type PillPosition = { x: number; y: number }
 // Measurements are in CSS pixels at the pill's default zoom. The bead's
 // offset tells the renderer where to draw it inside the returned window size.
 export type PillSizeRequest = {
-  layout: 'bead' | 'composer' | 'toast'
+  layout: 'bead' | 'composer' | 'toast' | 'menu'
   width: number
   height: number
   beadSize: number
 }
 
-export type PillContentBounds = { width: number; height: number; beadX: number; beadY: number }
+export type PillContentBounds = {
+  width: number
+  height: number
+  beadX: number
+  beadY: number
+  /** The side with room for the menu, returned for the menu layout. */
+  menuSide?: 'above' | 'below'
+}
 
 export const PILL_BEAD_SIZE: Record<PillSize, number> = { small: 48, medium: 56, large: 64 }
 

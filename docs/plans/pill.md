@@ -456,7 +456,10 @@ as too much memory (then option B of 4.3).
 - **At rest**: the bot's face, still. Signs on the bead: working, waiting for you (an ask is open in the pill's
   thread), reply ready, recording. Hover shows the buttons; the arrow beside the face opens the bot list (every bot
   of this profile on this computer, 16 px face and name, a check on the current one), which writes
-  `settings.pill.botId`.
+  `settings.pill.botId`. An open menu asks main for its own `menu` size, which grows toward the side with room.
+  Known gap in rule 11: each time the pill window is made, its first face compiles the shared face shader and asks
+  for a frame every display frame until it is ready (a few seconds), even when a saved picture of the face exists;
+  after that the still face asks for no frame.
 - **Quick chat**: the first Send calls `threads:create` with `answeredAs` and no project, then
   `orchestrator.sendToThread`. It never calls `threads:select` or `createAndSelect` (6.1). Later sends go to the same
   thread. The toast shows the streaming reply of the latest turn. Questions and approvals use the existing request
