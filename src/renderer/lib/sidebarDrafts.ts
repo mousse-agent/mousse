@@ -5,9 +5,12 @@ import type { Thread } from '../../shared/types'
  * profile's workspace); whitespace alone is not a draft.
  */
 
-/** The threads whose composer holds unsent text, as one string: a store selector that changes only when that set does. */
-export function draftedThreadsKey(drafts: Readonly<Record<string, string>>): string {
-  return Object.keys(drafts).filter((id) => Boolean(drafts[id]?.trim())).sort().join('\n')
+/**
+ * The threads whose composer holds unsent text, as one string: a store selector that changes only when that set does.
+ * With `among`, only those threads count.
+ */
+export function draftedThreadsKey(drafts: Readonly<Record<string, string>>, among?: ReadonlySet<string>): string {
+  return Object.keys(drafts).filter((id) => (!among || among.has(id)) && Boolean(drafts[id]?.trim())).sort().join('\n')
 }
 
 export function draftedThreadIds(key: string): ReadonlySet<string> {
