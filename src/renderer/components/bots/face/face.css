@@ -56,7 +56,39 @@
   .bot-face-moon { animation: none !important; }
 }
 
-/* The look picker: a large preview with Shuffle and the character on the left; colours, eyes and
+/* Voice chat: listening, thinking and speaking hold their pose, drawn once (`holdsPose` in facePoses.ts), and move only
+   here, while the state shows. In steps, as the z: a few frames a second, never every frame. A still face (`data-still`,
+   reduced motion) shows the pose alone. */
+.bot-face-live:is([data-state="listening"], [data-state="thinking"], [data-state="speaking"]) .bot-face-canvas { transform-origin: 50% 92%; }
+/* Listening: leans in towards you and back, slowly. */
+.bot-face-live[data-state="listening"]:not([data-still]) .bot-face-canvas {
+  animation: bot-face-listen 1.6s steps(8, jump-none) infinite alternate;
+}
+@keyframes bot-face-listen {
+  to { transform: scale(1.035); }
+}
+/* Thinking: a slow sway while it ponders. */
+.bot-face-live[data-state="thinking"]:not([data-still]) .bot-face-canvas {
+  animation: bot-face-think 2s steps(8, jump-none) infinite alternate;
+}
+@keyframes bot-face-think {
+  from { transform: rotate(-1.5deg); }
+  to { transform: rotate(2deg); }
+}
+/* Speaking: three bobs in the rhythm of syllables, then a pause between phrases. */
+.bot-face-live[data-state="speaking"]:not([data-still]) .bot-face-canvas {
+  animation: bot-face-speak 1.6s steps(3, jump-none) infinite;
+}
+@keyframes bot-face-speak {
+  0%, 25%, 50%, 75%, 100% { transform: none; }
+  12.5%, 62.5% { transform: translateY(-3%) scaleY(1.02); }
+  37.5% { transform: translateY(-2%) scaleY(1.012); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bot-face-live .bot-face-canvas { animation: none !important; }
+}
+
+/* The look picker:a large preview with Shuffle and the character on the left; colours, eyes and
    accessories on the right, as compact face-only tiles (eight to a row), so the dialog fits without
    scrolling. The picked tile shows by its background alone: no border, outline or edge bar. */
 .bot-look-picker { display: flex; gap: 16px; align-items: flex-start; }
