@@ -31,7 +31,7 @@ export function threadCreateTool(kinds: { subagent: MousseTool; thread?: MousseT
     subagent: { ...kinds.subagent, capabilities: ['threads.delegate'] },
     ...(kinds.thread ? { thread: kinds.thread } : {})
   }
-  const properties = { subagent: propertiesOf(kinds.subagent.inputSchema), thread: propertiesOf(kinds.thread?.inputSchema) }
+  const properties = { subagent: subagentProperties(propertiesOf(kinds.subagent.inputSchema)), thread: propertiesOf(kinds.thread?.inputSchema) }
   const { definition: _definition, ...subagent } = kinds.subagent
   return {
     ...subagent,
@@ -57,6 +57,47 @@ function withThreadKind(schema: JsonSchema): JsonSchema {
 }
 
 /**
+ * The subagent kind's arguments as `thread_create` lists them (docs/plans/tool-api.md §2.1): its task is `message`, as a
+ * thread's first message is, and `workspace` defaults to `isolated` (§2.10). `delegate_task`'s `prompt` still works.
+ */
+function subagentProperties(properties: Record<string, JsonSchema>): Record<string, JsonSchema> {
+  const { prompt: _prompt, workspace, ...rest } = properties
+  return {
+    message: { type: 'string', description: 'Its task, standing on its own: the subagent has none of your conversation. prompt is its older name.' },
+    ...rest,
+    ...(workspace ? { workspace: { ...workspace, description: 'isolated (the default): a worktree of its own. shared: your own folder, where its edits land in your files.' } } : {})
+  }
+}
+
+/**
+ * A subagent's call as `delegate_task` takes it: `message` is its `prompt`, `workspace` is `isolated` unless named, and
+ * what is missing or wrong is refused in `thread_create`'s words, never `delegate_task`'s.
+ */
+function subagentArgs(args: Record<string, unknown>): Record<string, unknown> | { refused: ToolOutcome } {
+  const { message, ...rest } = args
+  if (message !== undefined && rest.prompt !== undefined) return { refused: refused('invalid_arguments', 'Give the task once, as message (prompt is its older name).') }
+  const prompt = message ?? rest.prompt
+  if (typeof prompt !== 'string' || !prompt.trim()) return { refused: refused('invalid_arguments', 'thread_create kind "subagent" needs message: its task, standing on its own.') }
+  if (typeof rest.title !== 'string' || !rest.title.trim())
+    return { refused: refused('invalid_arguments', 'thread_create kind "subagent" needs title: a short role-like name, such as "API reviewer", that you address it by later.') }
+  const workspace = rest.workspace ?? 'isolated'
+  if (workspace !== 'isolated' && workspace !== 'shared')
+    return { refused: refused('invalid_arguments', 'workspace of kind "subagent" is "isolated" (the default: a worktree of its own) or "shared" (your own folder).') }
+  return { ...rest, prompt, workspace }
+}
+
+/** Each kind's older name for `message`. */
+const OLDER_MESSAGE: Record<ThreadCreateKind, string> = { subagent: 'prompt', thread: 'firstMessage' }
+
+/** A thread's call as its kind takes it: `message` is its `firstMessage`, which is its older name. */
+function threadArgs(args: Record<string, unknown>): Record<string, unknown> | { refused: ToolOutcome } {
+  const { message, ...rest } = args
+  if (message === undefined) return args
+  if (rest.firstMessage !== undefined) return { refused: refused('invalid_arguments', 'Give the first message once, as message (firstMessage is its older name).') }
+  return { ...rest, firstMessage: message }
+}
+
+/**
  * The kind a call is, and the arguments that kind takes. A call that names none is an older caller's thread, passed on
  * as it came (no `kind`), so the thread kind can tell it from a new caller's (its `hidden`, `thread.ts`).
  */
@@ -69,9 +110,12 @@ function kindOf(args: Record<string, unknown>, site: VariantSite, variants: Part
   if (!tool) return { refused: refused('unavailable', `kind "${kind}" is not available here.`) }
   // An argument of the other kind only is a mistake about the kind, never one to drop.
   const other = kind === 'subagent' ? 'thread' : 'subagent'
-  const foreign = Object.keys(args).filter((key) => key in properties[other] && !(key in properties[kind]))
+  // The older names count as their kind's: `prompt` a subagent's, `firstMessage` a thread's.
+  const takes = (of: ThreadCreateKind, key: string) => key in properties[of] || key === OLDER_MESSAGE[of]
+  const foreign = Object.keys(args).filter((key) => takes(other, key) && !takes(kind, key))
   if (foreign.length) return { refused: refused('invalid_arguments', `${foreign.join(', ')} ${foreign.length === 1 ? 'is' : 'are'} for kind "${other}", not "${kind}".`) }
-  return { tool, args }
+  const taken = kind === 'subagent' ? subagentArgs(args) : threadArgs(args)
+  return 'refused' in taken ? taken as { refused: ToolOutcome } : { tool, args: taken }
 }
 
 function propertiesOf(schema: JsonSchema | undefined): Record<string, JsonSchema> {
