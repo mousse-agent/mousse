@@ -546,7 +546,7 @@ Every bot has the automation tools (`automation_draft_save`, `automation_ask`, `
 
 Quick chat and Meeting notes can open an ordinary thread in No project, using a bot of this profile on this computer. The thread starts on the bot's Talk model. You can change the thread's model, continue the conversation from Mousse and archive it like any thread.
 
-Messages sent from this computer or a device within the bot's Reach get the bot's current name, role and kept memories. The thread uses its usual tools and permissions. Its first provider turn adds the kind, title and link to the bot's journal. Forget history removes that entry for good. If the bot is deleted, the thread keeps its label and carries on without that context. Another device sees the label only when it can reach the bot.
+Messages sent from this computer's GUI or CLI, or from a device within the bot's Reach, get the bot's current name, role and kept memories. A message without a known sender runs with ordinary thread history. Steering requires the same access to the bot. The thread uses its usual tools and permissions. Its first provider turn adds the kind, title and link to the bot's journal. Forget history removes that entry for good. If the bot is deleted, the thread keeps its label and carries on without that context. Another device sees the label only when it can reach the bot.
 
 ## Work in threads
 

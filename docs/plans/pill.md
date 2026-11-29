@@ -428,12 +428,12 @@ as too much memory (then option B of 4.3).
   send from the main window, archive it.
 - The GUI passes the field through: `createParams` in `registerGuiIpc.ts:2598-2617` forwards only fields it knows,
   so it and the preload's `threads.create` gain `answeredAs`.
-- On a turn started here or by a known device within the bot's Reach, the orchestrator adds a short pack, the bot's name, role and what it remembers, to
+- On a turn started by this computer's GUI or CLI or by a device within the bot's Reach, the orchestrator adds a short pack, the bot's name, role and what it remembers, to
   the turn's preamble through the seam bot turns already use (`botPreamble` and `withBotPack`,
   `OrchestratorService.ts:1218, 5056-5062`). The pack comes from a new pure builder in the bot code. It cannot reuse
   `instructionsOf`, which describes bot tools this thread does not have (`BotEngine.ts:3701`), or the chat's memory
   pack, which needs an activation and an epoch (`contextPack.ts:195-206`): it reads the bot's definition and its kept
-  memories and changes nothing. If the bot is gone, the pack is left out and the thread carries on.
+  memories and changes nothing. A sender without Reach or a known identity gets ordinary thread history, as does a turn after the bot is deleted. Steering requires the same access to the bot.
 - `withHiddenBots` (`botReach.ts`) hides `answeredAs` from a device outside the bot's Reach, as it hides
   `startedByBot`. Shared streams and cached mutation replies omit `answeredAs` because they can be replayed to a
   reader whose Reach has changed.
