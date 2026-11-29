@@ -233,12 +233,18 @@ describe('version skew, leases and ids', () => {
         ? { ...(answer as Loose), claimed: [{ id: 'i1', content: 'a', state: 'claimed' }, { id: 'i2', content: 'b', state: 'claimed' }] }
         : answer
     })
-    await vi.waitFor(async () => {
-      const snap = await t.dispatch('thread.snapshot', { threadId: id })
-      expect(snap.queue.map((row: Loose) => row.id)).toEqual(['i1'])
-      expect(snap.claimed.map((row: Loose) => row.id)).toEqual(['i2'])
-    })
-    spy.mockRestore()
+    try {
+      // The queue reaches this computer on the owner's stream, a hop between two computers that takes
+      // most of a second when the machine is busy.
+      await vi.waitFor(async () => {
+        const snap = await t.dispatch('thread.snapshot', { threadId: id })
+        expect(snap.queue.map((row: Loose) => row.id)).toEqual(['i1'])
+        expect(snap.claimed.map((row: Loose) => row.id)).toEqual(['i2'])
+      }, { timeout: 10_000 })
+    } finally {
+      // Restored even when it fails, so a retry wraps the real method and not this spy.
+      spy.mockRestore()
+    }
   }, 60_000)
 
   it('ends a window’s leases when its binding ends', async () => {

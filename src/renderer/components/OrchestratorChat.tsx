@@ -93,6 +93,7 @@ import '../chat/components/agent-elements/agent-ui.css'
 import type { NodeId } from '../../shared/net'
 import { isQualifiedId, qualifyId } from '../../shared/threadRef'
 import { composerCreatesThread, prepareComposerThread } from '../lib/createComposerThread'
+import { openingThreadForSend } from '../lib/threadActions'
 import { boundSendRefusal, errorCodeOf, needsSetup, sendIsFirst, setupRefusalLine, type ThreadSetup } from '../lib/threadSetup'
 import { openRemoteProject, refreshRemoteComposerOptions, remoteErrorMessage, remotePermissionCeiling, remotePermissionView, workspaceOnDevice } from '../lib/remoteComputers'
 import { UNKNOWN_COMPUTER_NAME, useComputer } from '../lib/computers'
@@ -249,6 +250,13 @@ function startedAsPrompt(messages: readonly ChatMessage[], seenBefore: ReadonlyS
     if (message.role === 'user' && !message.id.startsWith('optimistic:') && message.content === content) return true
   }
   return false
+}
+
+/** Why Continue cannot go out now, said on the "Run interrupted" notice; undefined when it can. */
+function continueUnready(busy: boolean): string | undefined {
+  if (busy) return 'Another run is starting. Try again when it has.'
+  if (!useAppStore.getState().workspaceReady) return 'Mousse is still starting. Try again in a moment.'
+  return undefined
 }
 
 export function OrchestratorChat() {
@@ -457,6 +465,13 @@ export function OrchestratorChat() {
   // Staged media swap with the thread in the render that shows it, matching composerDrafts / browser chips: no frame,
   // and no send, offers one thread's files or voice notes under another's heading. The thread left keeps its own in
   // the map (its setters mirror them there); React draws this render again with the restored ones before showing it.
+  useEffect(() => useAppStore.subscribe((state, previous) => {
+    const id = state.promotedComposerDraft
+    const media = mediaByThreadRef.current.__blank__
+    if (!id || id === previous.promotedComposerDraft || !media) return
+    mediaByThreadRef.current[id] = media
+    delete mediaByThreadRef.current.__blank__
+  }), [])
   const mediaKey = composerMediaKey(activeThreadId)
   if (activeMediaKeyRef.current !== mediaKey) {
     activeMediaKeyRef.current = mediaKey
@@ -1143,7 +1158,12 @@ export function OrchestratorChat() {
       steer?: boolean | { row: string | null },
       /** The copy of this message shown since the click (a new chat's first message): it is kept, not painted again. */
       firstPrompt?: ShownFirstPrompt,
-      steerTarget?: { runId?: string; retry?: SteerRetry }
+      steerTarget?: { runId?: string; retry?: SteerRetry },
+      /**
+       * A message sent from a control, not the composer (Continue): why it did not go out is told here instead of the
+       * notice above the composer, and its text is never put in the composer.
+       */
+      reportUnsent?: (reason: string) => void
     ) => {
       if (!content && !(images && images.length)) return
 
@@ -1318,13 +1338,15 @@ export function OrchestratorChat() {
         sendIds.current.settle(signature, requestId, observed ? 'arrived' : uncertain ? 'unknown' : 'refused')
         if (useAppStore.getState().profileId !== profileId) return
         if (observed) return true
+        const refusal = boundSendRefusal(error, Boolean(expect)) ?? sendErrorLine(error)
+        if (reportUnsent && !uncertain) reportUnsent(refusal)
         if (!stillVisible()) {
           if (uncertain) return 'uncertain' as const
           if (optimisticMessageId) useAppStore.getState().dropMessage(targetThreadId, optimisticMessageId)
           if (optimisticQueueId) setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
           return false
         }
-        setSendError(boundSendRefusal(error, Boolean(expect)) ?? sendErrorLine(error))
+        if (!reportUnsent) setSendError(refusal)
         // Settings changed since they were shown: the composer shows what the thread really runs now, and for a thread of
         // another computer that computer's default mode and this device's limit too, which the thread may run in.
         const refusedCode = errorCodeOf(error)
@@ -1363,7 +1385,9 @@ export function OrchestratorChat() {
             // It arrived: the same text sent later is a new message, not a repeat of this one.
             sendIds.current.settle(signature, requestId, outcome === 'arrived' ? 'arrived' : 'unknown')
             if (!stillVisible()) return
-            if (outcome === 'missing' && sendIds.current.retry(signature)?.id === requestId) {
+            if (outcome === 'missing' && sendIds.current.retry(signature)?.id === requestId && reportUnsent) {
+              reportUnsent(`${sendErrorLine(error)} It did not arrive.`)
+            } else if (outcome === 'missing' && sendIds.current.retry(signature)?.id === requestId) {
               setSendError(`${sendErrorLine(error)} It did not arrive, so it is back in the composer.`)
               if (onUnsent) onUnsent()
               else setInput((current) => current || extractChatReferences(content).text)
@@ -1371,7 +1395,7 @@ export function OrchestratorChat() {
           })
           return 'uncertain' as const
         }
-        if (!onUnsent) setInput((current) => current || extractChatReferences(content).text)
+        if (!onUnsent && !reportUnsent) setInput((current) => current || extractChatReferences(content).text)
         if (optimisticQueueId) {
           setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
         }
@@ -1423,14 +1447,22 @@ export function OrchestratorChat() {
         if (resendBusy || !useAppStore.getState().workspaceReady) return
         void sendMessage(content, chatMode, images, activeThreadId)
       },
+      // Continue goes through the normal send (a new turn, which resumes the provider's session where it can); a refusal
+      // is said on the "Run interrupted" notice, not above the composer.
+      sendContinuation: (content, failed) => {
+        const unready = continueUnready(resendBusy)
+        if (unready) return failed(unready)
+        void sendMessage(content, chatMode, undefined, activeThreadId, undefined, undefined, undefined, undefined, undefined, undefined, failed)
+      },
       // SPEC §16.4: a run a restart left uncertain continues as itself, with the tools the person confirmed acknowledged.
-      continueRunOf: (runId) => {
-        if (resendBusy || !useAppStore.getState().workspaceReady) return
+      continueRunOf: (runId, failed) => {
+        const unready = continueUnready(resendBusy)
+        if (unready) return failed(unready)
         void window.mousse.orchestrator.sendToThread(activeThreadId, { content: 'Continue where you left off.', mode: chatMode, continuationOfRunId: runId, acknowledgeUncertain: true })
           .then((result) => {
-            if (result.error) showToast({ tone: 'error', message: readableError(result.error, "The run couldn't be continued. Try again.") })
+            if (result.error) failed(readableError(result.error, "The run couldn't be continued. Try again."))
           })
-          .catch((error: unknown) => showToast({ tone: 'error', message: readableError(error, "The run couldn't be continued. Try again.") }))
+          .catch((error: unknown) => failed(readableError(error, "The run couldn't be continued. Try again.")))
       },
       // The fork opens once it is made; a turn that can't be forked says why.
       forkFrom: (turnId) => {
@@ -1562,6 +1594,9 @@ export function OrchestratorChat() {
     // Held from the click, without a render: a quick action or a second Send for this chat is refused until it ends.
     const releaseHold = startingBlank ? holdNewChat(profileId, activeThreadId) : undefined
     if (startingBlank && !releaseHold) return
+    const openingThread = startingBlank && !activeThreadId ? openingThreadForSend(profileId, workspace) : undefined
+    // The create can fail before this Send reaches workspace preparation.
+    if (openingThread) void openingThread.catch(() => undefined)
     // Only this send's own lock is cleared, never one a quick action set.
     let locked = false
     const lockWorkspace = () => {
@@ -1577,7 +1612,10 @@ export function OrchestratorChat() {
       store.setWorkspacePending(profileId, activeThreadId, false)
       store.setWorkspacePending(profileId, targetThreadId, false)
     }
-    const stillVisible = () => useAppStore.getState().profileId === profileId && useAppStore.getState().activeThreadId === targetThreadId
+    const stillVisible = () => {
+      const store = useAppStore.getState()
+      return store.profileId === profileId && store.activeThreadId === targetThreadId && (targetThreadId !== null || store.openingThreadId === null)
+    }
     let pendingRow: PendingThreadRow | undefined
     // The message as shown in the transcript from the click, and the threads it was shown in (the chat at the click,
     // then the thread made for it).
@@ -1820,40 +1858,55 @@ export function OrchestratorChat() {
       // Apply this draft's workspace before sending; a project change creates a
       // new hidden draft instead of moving another thread's transcript storage.
       // A thread made on this computer is made with the shown model and permission mode, so nothing is left to set.
+      const created = openingThread ? await openingThread : undefined
+      const reuse = created && (useAppStore.getState().threads.find((thread) => thread.id === created.id) ?? created)
+      if (!stillVisible()) return
+      let prepared = reuse
+      const activate = (thread: Thread) => {
+        made = thread
+        const store = useAppStore.getState()
+        store.upsertThread(thread)
+        // Move the staged prompt and media with this draft when its project changes.
+        // A selection/model failure must leave the prompt recoverable on the new thread.
+        store.setComposerDraft(thread.id, input)
+        store.clearComposerDraft(activeThreadId)
+        references.forEach((reference) => store.addComposerReference(thread.id, reference))
+        store.clearComposerReferences(activeThreadId)
+        browserElements.forEach((element) => store.addBrowserElementAttachment(thread.id, element))
+        store.clearBrowserElementAttachments(activeThreadId)
+        store.setComposerWorkspaceDraft(activeThreadId)
+        mediaByThreadRef.current[thread.id] = { files: attachedFiles, voice: voiceMessages }
+        mediaByThreadRef.current[composerMediaKey(activeThreadId)] = { files: [], voice: [] }
+        activeMediaKeyRef.current = thread.id
+        targetThreadId = thread.id
+        store.setWorkspacePending(profileId, thread.id, true)
+        // The message shown since the click moves with the chat to its thread.
+        const carried = firstPrompt ? store.messages.find((message) => message.id === firstPrompt?.id) : undefined
+        if (carried) firstPromptIn.add(thread.id)
+        store.switchToThread(thread.id, carried ? { carry: [carried] } : undefined)
+      }
       const id = await prepareComposerThread({
-        thread: activeThread,
+        thread: activeThread ?? reuse,
         workspace,
         started: true,
         ...actions,
         // The pending row becomes the made thread's row, whatever the composer shows by the time it is made.
         ...(row ? { create: async (...args: Parameters<typeof actions.create>) => claimPendingThreadRow(row.key, await actions.create(...args), listIfMissing) } : {}),
+        update: (thread) => {
+          if (thread.id === reuse?.id) prepared = thread
+          actions.update(thread)
+        },
         shown: { ...(wanted ? { model: wanted } : {}), ...(!remoteDraft ? { permissionMode } : {}) },
         picked,
         stillVisible,
-        activate: (thread) => {
-          made = thread
-          const store = useAppStore.getState()
-          store.upsertThread(thread)
-          // Move the staged prompt and media with this draft when its project changes.
-          // A selection/model failure must leave the prompt recoverable on the new thread.
-          store.setComposerDraft(thread.id, input)
-          store.clearComposerDraft(activeThreadId)
-          references.forEach((reference) => store.addComposerReference(thread.id, reference))
-          store.clearComposerReferences(activeThreadId)
-          browserElements.forEach((element) => store.addBrowserElementAttachment(thread.id, element))
-          store.clearBrowserElementAttachments(activeThreadId)
-          store.setComposerWorkspaceDraft(activeThreadId)
-          mediaByThreadRef.current[thread.id] = { files: attachedFiles, voice: voiceMessages }
-          mediaByThreadRef.current[composerMediaKey(activeThreadId)] = { files: [], voice: [] }
-          activeMediaKeyRef.current = thread.id
-          targetThreadId = thread.id
-          store.setWorkspacePending(profileId, thread.id, true)
-          // The message shown since the click moves with the chat to its thread.
-          const carried = firstPrompt ? store.messages.find((message) => message.id === firstPrompt?.id) : undefined
-          if (carried) firstPromptIn.add(thread.id)
-          store.switchToThread(thread.id, carried ? { carry: [carried] } : undefined)
-        }
+        activate
       })
+      if (prepared && id === prepared.id && stillVisible()) {
+        // New Thread already made the compatible empty draft. Keep its id for this Send.
+        if (row) claimPendingThreadRow(row.key, prepared, listIfMissing)
+        activate(prepared)
+        void actions.select(id).catch(() => undefined)
+      }
       if (!id) return
       if (!stillVisible()) return
       // The thread as read once: what its creation answered, else the empty thread shown at the click. Never the store
@@ -2239,6 +2292,7 @@ export function OrchestratorChat() {
         key={activeThreadId ?? 'no-thread'}
         threadId={activeThreadId}
         busy={turnActive || loading}
+        starting={Boolean(activeThreadId && promptThreadsOnTheWay.has(activeThreadId))}
         messages={shownMessages}
         status={chatStatus}
         toolRenderers={THREAD_TOOL_RENDERERS}

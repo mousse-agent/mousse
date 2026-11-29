@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { ProfileDatabase, type Migration, type ProfileDatabaseFault } from '../../run/db/ProfileDatabase'
-import type { BotActivationStatus, BotActivationTrigger, BotLane, BotManifest, BotModelOverride, BotModelPick, BotSchedule } from '../../../shared/bots/personal/definition'
+import type { BotActivationStatus, BotActivationTrigger, BotLane, BotManifest, BotModelOverride, BotModelPick, BotOwnerTurn, BotSchedule } from '../../../shared/bots/personal/definition'
 import { canonicalManifest } from '../../../shared/bots/personal/manifest'
 import type { ActivationLimits } from './scopes'
 import type { BotThreadRole } from '../../../shared/bots/personal/authority'
@@ -19,6 +19,7 @@ import { BOT_JOB_ENDED, THREAD_MESSAGE_KEY_PREFIX, type BotJob, type BotJobAsker
 import { BOT_MEMORY_SCHEMA_SQL } from '../memory/schema'
 import { runProvenance } from '../activation/turnKinds'
 import { narrowPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
+import { deviceToSave, savedDevice, type SavedDevice } from '../../../shared/bots/personal/definition'
 
 /**
  * `<profileHome>/bots/bots.db` (PR 6 §4): personal bots' grants, threads, activations, dispatches
@@ -550,7 +551,27 @@ CREATE TABLE bot_chain_holds(
 ) STRICT;
 CREATE INDEX bot_chain_holds_held ON bot_chain_holds(bot_id, status);
 `
+  },
+  {
+    // A reminder, wake or watcher set in a turn held to another device keeps that device and its limit (`BotOwnerTurn`),
+    // so what it starts later is held to the device too. Older rows have none and start what they started before. The
+    // other v17 columns are added by `V17_ADDED_COLUMNS`, as a build before them already wrote v17.
+    version: 17,
+    sql: `
+ALTER TABLE bot_reminders ADD COLUMN device_json TEXT;
+`
   }
+]
+
+/**
+ * Columns of v17 that a first build of v17 did not add, added when missing each time `bots.db` opens (`BotStore`), so
+ * a profile that build opened gets them too. Empty in an older row: none.
+ * - `bot_actions.answered_from_json`: the device a held call was answered from; its result turn is held to it.
+ * - `bot_jobs.device_json`: the narrowest device of the turns that took part in a job; its notices are held to it.
+ */
+const V17_ADDED_COLUMNS: ReadonlyArray<readonly [table: string, column: string]> = [
+  ['bot_actions', 'answered_from_json'],
+  ['bot_jobs', 'device_json']
 ]
 
 /** The `end_reason` of a queued notice a chat turn took in and answered (`BotDispatchRow.prompt.merged`): it never ran. */
@@ -783,6 +804,11 @@ export interface BotReminderRow {
   ownerSet?: boolean | null
   /** The work this timer wakes (v11); existing writers leave it null. */
   workId?: string | null
+  /**
+   * The other device the turn that set it was held to (v17): the work or wake it starts is held to that device too
+   * (`BotEngine.deviceOf`). Absent: set on this computer, or before v17. `readOnly`: saved but unreadable.
+   */
+  device?: SavedDevice
 }
 
 function jsonOf<T>(value: unknown): T | null {
@@ -792,6 +818,21 @@ function jsonOf<T>(value: unknown): T | null {
   } catch {
     return null
   }
+}
+
+/**
+ * A reminder's saved device (v17). None when the column is empty (NULL); one that is there but can't be read (bad JSON,
+ * `{}`, an unknown or empty limit) is read-only (`savedDevice`), never this computer's own.
+ */
+function deviceOf(value: unknown): { device?: SavedDevice } {
+  if (value === null || value === undefined) return {}
+  let parsed: unknown
+  try {
+    parsed = typeof value === 'string' ? JSON.parse(value) : undefined
+  } catch {
+    parsed = undefined
+  }
+  return { device: savedDevice(parsed ?? 'unreadable') }
 }
 
 function reminderOf(row: Row): BotReminderRow {
@@ -815,7 +856,8 @@ function reminderOf(row: Row): BotReminderRow {
     chain: num(row.chain) ?? 0,
     workId: str(row.work_id),
     snoozedFrom: str(row.snoozed_from),
-    ownerSet: num(row.owner_set) === null ? null : num(row.owner_set) === 1
+    ownerSet: num(row.owner_set) === null ? null : num(row.owner_set) === 1,
+    ...deviceOf(row.device_json)
   }
 }
 
@@ -1379,10 +1421,20 @@ export class BotStore {
     try {
       this.copyBeforeMigration()
       this.db.migrate(BOTS_MIGRATIONS)
+      this.addMissingColumns()
     } catch (error) {
       this.db.close()
       throw error
     }
+  }
+
+  /** `V17_ADDED_COLUMNS` that the database lacks, added in one transaction. */
+  private addMissingColumns(): void {
+    const missing = V17_ADDED_COLUMNS.filter(([table, column]) => !this.db.database.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(table, column))
+    if (!missing.length) return
+    this.db.transaction(() => {
+      for (const [table, column] of missing) this.db.database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`)
+    })
   }
 
   /**
@@ -1698,7 +1750,8 @@ export class BotStore {
     const row = this.activation(id)
     if (!row || row.lane !== 'chat' || row.trigger.kind !== 'manual') return false
     const held = row.trigger.owner?.limit
-    const trigger = { ...row.trigger, owner: { limit: held ? narrowPermissionMode(held, limit) : limit } }
+    // The device it was held to stays named (its limit now still applies), and one that can't be read stays read-only.
+    const trigger = { ...row.trigger, owner: { ...row.trigger.owner, limit: held ? narrowPermissionMode(held, limit) : limit } }
     return this.run('UPDATE bot_activations SET trigger_json = ? WHERE id = ?', JSON.stringify(trigger), id) > 0
   }
 
@@ -1998,26 +2051,43 @@ export class BotStore {
    * part of it: that row is kept (and touched), and no second one opens. A follow-up the bot did not hand off (no
    * turn: `activationId` empty, opened when the thread worked again) becomes this hand-off: its turn, request and asker
    * are this one's. Returns the job's row.
+   * `device`: the device the job is held to from now on (`bot_jobs.device_json`), whichever row it is: the caller
+   * narrows it with the device of the job it joins (`BotEngine.openJob`). None for this computer's own.
    */
-  openJob(row: Pick<BotJob, 'id' | 'botId' | 'activationId' | 'threadId' | 'title' | 'request' | 'askedBy'> & { project?: string }): BotJob {
+  openJob(row: Pick<BotJob, 'id' | 'botId' | 'activationId' | 'threadId' | 'title' | 'request' | 'askedBy'> & { project?: string; device?: SavedDevice }): BotJob {
     return this.db.transaction(() => {
-      const open = this.get('SELECT * FROM bot_jobs WHERE bot_id = ? AND thread_id = ? AND ended_at IS NULL ORDER BY created_at DESC LIMIT 1', row.botId, row.threadId)
+      const open = this.openJobOn(row.botId, row.threadId)
       const now = this.now()
-      if (open && String(open.activation_id) === '' && row.activationId) {
-        this.run('UPDATE bot_jobs SET updated_at = ?, title = ?, activation_id = ?, request = ?, asked_by = ? WHERE id = ?', now, row.title, row.activationId, row.request, row.askedBy, String(open.id))
-        return this.job(String(open.id))!
+      const device = row.device ? JSON.stringify(deviceToSave(row.device)) : null
+      if (open && open.activationId === '' && row.activationId) {
+        this.run('UPDATE bot_jobs SET updated_at = ?, title = ?, activation_id = ?, request = ?, asked_by = ?, device_json = ? WHERE id = ?', now, row.title, row.activationId, row.request, row.askedBy, device, open.id)
+        return this.job(open.id)!
       }
       if (open) {
-        this.run('UPDATE bot_jobs SET updated_at = ?, title = ? WHERE id = ?', now, row.title, String(open.id))
-        return jobOf({ ...open, updated_at: now, title: row.title })
+        this.run('UPDATE bot_jobs SET updated_at = ?, title = ?, device_json = ? WHERE id = ?', now, row.title, device, open.id)
+        return { ...open, updatedAt: now, title: row.title }
       }
       this.run(
-        `INSERT INTO bot_jobs(id, bot_id, activation_id, thread_id, title, project, request, asked_by, state, created_at, updated_at)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)`,
-        row.id, row.botId, row.activationId, row.threadId, row.title, row.project ?? null, row.request, row.askedBy, now, now
+        `INSERT INTO bot_jobs(id, bot_id, activation_id, thread_id, title, project, request, asked_by, state, created_at, updated_at, device_json)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`,
+        row.id, row.botId, row.activationId, row.threadId, row.title, row.project ?? null, row.request, row.askedBy, now, now, device
       )
       return this.job(row.id)!
     })
+  }
+
+  /** The bot's newest job on `threadId` not ended: the one `openJob` joins. */
+  openJobOn(botId: string, threadId: string): BotJob | undefined {
+    const row = this.get('SELECT * FROM bot_jobs WHERE bot_id = ? AND thread_id = ? AND ended_at IS NULL ORDER BY created_at DESC LIMIT 1', botId, threadId)
+    return row ? jobOf(row) : undefined
+  }
+
+  /**
+   * The device job `id` is held to (`bot_jobs.device_json`); one saved that can't be read is read-only (`savedDevice`).
+   * Undefined when none is saved: this computer's own, or a job an older build opened (`BotEngine.jobDevice`).
+   */
+  jobDevice(id: string): SavedDevice | undefined {
+    return deviceOf(this.get('SELECT device_json FROM bot_jobs WHERE id = ?', id)?.device_json).device
   }
 
   job(id: string): BotJob | undefined {
@@ -2718,11 +2788,13 @@ export class BotStore {
 
   // -- Reminders (bot_reminders, v6): a bot's one-off times; repeating ones are schedules in the shared store --------
 
-  insertReminder(row: Omit<BotReminderRow, 'workId' | 'status' | 'deliveredAt' | 'messageId' | 'activationId' | 'wake' | 'event' | 'fired' | 'chain' | 'snoozedFrom' | 'ownerSet'> & Partial<Pick<BotReminderRow, 'wake' | 'event' | 'chain' | 'ownerSet' | 'snoozedFrom' | 'workId'>>): void {
+  insertReminder(row: Omit<BotReminderRow, 'workId' | 'status' | 'deliveredAt' | 'messageId' | 'activationId' | 'wake' | 'event' | 'fired' | 'chain' | 'snoozedFrom' | 'ownerSet' | 'device'> & Partial<Pick<BotReminderRow, 'wake' | 'event' | 'chain' | 'ownerSet' | 'snoozedFrom' | 'workId' | 'device'>>): void {
+    const device = deviceToSave(row.device)
     this.run(
-      "INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, wake, event_json, chain, owner_set, snoozed_from, work_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, wake, event_json, chain, owner_set, snoozed_from, work_id, device_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?)",
       row.id, row.botId, row.dueAt, row.text, row.work?.title ?? null, row.work?.brief ?? null, row.replyTo, row.createdAt,
-      row.wake ? 1 : 0, row.event ? JSON.stringify(row.event) : null, row.chain ?? 0, row.ownerSet == null ? null : row.ownerSet ? 1 : 0, row.snoozedFrom ?? null, row.workId ?? null
+      row.wake ? 1 : 0, row.event ? JSON.stringify(row.event) : null, row.chain ?? 0, row.ownerSet == null ? null : row.ownerSet ? 1 : 0, row.snoozedFrom ?? null, row.workId ?? null,
+      device ? JSON.stringify(device) : null
     )
   }
 
@@ -2827,6 +2899,18 @@ export class BotStore {
   /** What the bot holds for its owner now, oldest first. */
   heldChainSteps(botId: string): BotChainHold[] {
     return this.all("SELECT * FROM bot_chain_holds WHERE bot_id = ? AND status = 'held' ORDER BY created_at, rowid", botId).map(chainHoldOf)
+  }
+
+  /** Replaces what a step still held keeps for Continue; false when it is not held any more. */
+  updateHeldChainStep(holdId: string, payload: unknown): boolean {
+    return this.run("UPDATE bot_chain_holds SET payload_json = ? WHERE hold_id = ? AND status = 'held'", JSON.stringify(payload), holdId) > 0
+  }
+
+  /** The held message a repeat under `messageId` joined (its payload's `joined`), whatever became of it since. */
+  chainHoldJoinedBy(botId: string, messageId: string): BotChainHold | undefined {
+    const row = this.get(`SELECT h.* FROM bot_chain_holds h WHERE h.bot_id = ? AND h.kind = 'message'
+      AND EXISTS (SELECT 1 FROM json_each(h.payload_json, '$.joined') j WHERE j.value = ?)`, botId, messageId)
+    return row ? chainHoldOf(row) : undefined
   }
 
   /** Moves a held step to its end; false when it had already left `held` (sent, stopped or failed before). */

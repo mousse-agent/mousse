@@ -24,7 +24,7 @@ describe("a Codex entry's model provider", () => {
   let root: Root
   let modelRoute: ReturnType<typeof vi.fn>
   let setModelRoute: ReturnType<typeof vi.fn>
-  const entry: InstanceSnapshot = snapshot({ instanceId: 'codex', driver: 'codex', displayName: 'Codex', config: { home: 'default', args: [], env: {} } })
+  const entry: InstanceSnapshot = snapshot({ instanceId: 'codex', driver: 'codex', displayName: 'Codex', canRouteModels: true, config: { home: 'default', args: [], env: {} } })
   const settle = async () => {
     for (let round = 0; round < 6; round += 1) await act(async () => { await new Promise((done) => setTimeout(done, 0)) })
   }

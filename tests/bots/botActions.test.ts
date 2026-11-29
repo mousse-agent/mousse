@@ -1827,7 +1827,7 @@ it.each(['stop', 'failed', 'limits', 'week', 'clear', 'reset', 'delete', 'forget
   await t.call(); await finish(f, t.work.payload)
   const a = f.bots.actions.forWork(t.workId)!
   // A second work's running call is independent and must retain its run-once record.
-  f.store.run(`INSERT INTO bot_actions SELECT id || '_running', call_key || '_running', bot_id, activation_id, lane, kind, target_json, exec_args, args_json, args_digest, binding_json, place_json, card_json, bot_note, 'running', result_json, message_id, next_at, nudges, expires_at, answered_at, answered_device, created_at, ran_at FROM bot_actions WHERE id = ?`, a.id)
+  f.store.run(`INSERT INTO bot_actions SELECT id || '_running', call_key || '_running', bot_id, activation_id, lane, kind, target_json, exec_args, args_json, args_digest, binding_json, place_json, card_json, bot_note, 'running', result_json, message_id, next_at, nudges, expires_at, answered_at, answered_device, created_at, ran_at, answered_from_json FROM bot_actions WHERE id = ?`, a.id)
   if (path === 'stop') await f.bots.stopWork(t.botId, t.workId)
   if (['failed', 'limits', 'week'].includes(path)) f.store.moveActivation(t.workId, ['blocked'], 'failed', { endReason: path })
   if (path === 'allowed') Object.assign(t.descriptor, { readOnlyHint: true })
@@ -3789,6 +3789,31 @@ it("a held call's result turn keeps the threads rule and device limit of the tur
   expect(turn.prepared.authority.threadsReadOnly).toBe('not_owner')
 })
 
+it("Send from a phone on a call this computer's own turn held starts the result turn held to the phone's limit", async () => {
+  const answer = 'send', input = 'delivered'
+  const t = await setup(true)
+  const { talk, action } = await chatHold(t)
+  await finish(f, talk.payload)
+  const method = remoteBotMethods({ bots: () => f.bots.service, deviceLimit: () => 'ask' }).find(m => m.method === 'bots.actions.answer')!
+  const context = { caller: { node: 'n_phone', user: 'owner' } } as never
+  const params = method.validate!({ botId: t.botId, actionId: action.id, digest: action.args_digest, answer })
+  method.authorize?.(params, context)
+  method.authorizeNew?.(params, context)
+  await method.handle(params, context)
+  const [result] = resultTurns(t.botId)
+  expect(result!.trigger).toMatchObject({ input: expect.stringContaining(input), owner: { limit: 'ask', node: 'n_phone' } })
+  expect(f.bots.ownerTurn(result!.id)).toEqual({ limit: 'ask' })
+})
+
+it("a call held by a turn held to one device and answered from another starts the result turn at the lower limit of the two", async () => {
+  const t = await setup(true)
+  const { talk, action } = await chatHold(t, { key: 'botmsg:b1:m1', owner: { limit: 'ask' } })
+  await finish(f, talk.payload)
+  await f.bots.service.answerAction({ botId: t.botId, actionId: action.id, digest: action.args_digest, answer: 'send', from: { limit: 'full', node: 'n_laptop' } })
+  const [result] = resultTurns(t.botId)
+  expect(result!.trigger).toMatchObject({ owner: { limit: 'ask', node: 'n_laptop' } })
+})
+
 it('a chat card that runs past its 60-second timer settles uncertain, and its result still reaches the chat once', async () => {
   const t = await setup(true)
   f.host.chatCallLimits = { actionMs: 100 }
@@ -4563,7 +4588,7 @@ it.each(['place', 'schema', 'config', 'off', 'hour', 'day', 'removed'] as const)
   if (change === 'hour' || change === 'day') {
     const first = f.bots.actions.forWork(t.id)!
     const total = change === 'hour' ? 20 : 100
-    for (let i = 1; i < total; i++) f.store.run(`INSERT INTO bot_actions SELECT ? , ?, bot_id, activation_id, lane, kind, target_json, NULL, args_json, args_digest, binding_json, place_json, card_json, bot_note, status, result_json, message_id, next_at, nudges, expires_at, answered_at, answered_device, created_at, ? FROM bot_actions WHERE id = ?`, `cap-${i}`, `cap-key-${i}`, new Date(f.clock.now - (change === 'day' ? 2 * 3600_000 : 0)).toISOString(), first.id)
+    for (let i = 1; i < total; i++) f.store.run(`INSERT INTO bot_actions SELECT ? , ?, bot_id, activation_id, lane, kind, target_json, NULL, args_json, args_digest, binding_json, place_json, card_json, bot_note, status, result_json, message_id, next_at, nudges, expires_at, answered_at, answered_device, created_at, ?, answered_from_json FROM bot_actions WHERE id = ?`, `cap-${i}`, `cap-key-${i}`, new Date(f.clock.now - (change === 'day' ? 2 * 3600_000 : 0)).toISOString(), first.id)
   }
   const next = await aloneNext(t, args)
   if (change === 'off') { expect(next.action).toBeUndefined(); return }

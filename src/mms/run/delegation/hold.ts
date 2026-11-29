@@ -193,9 +193,43 @@ export function isResultRun(run: RunRecord, ownRunId: string): boolean {
   return run.startedAt !== null || run.runId === ownRunId
 }
 
-/** The latest run of the thread whose result `delegation` publishes, or null. */
+/**
+ * The run whose result `delegation` publishes, or null: the latest result run of its own part of the thread, from its
+ * own run up to the next task's run. Fifteen tasks queued into one subagent each publish the answer to their own
+ * message, never the last one's. A task whose runs started subagents of their own keeps the thread's latest result run
+ * (issue #142): the turn that reads their results, after later tasks' runs, is how that task ends. So does a task
+ * whose thread was woken once the next task's run was made (`WAKE_SOURCES`): work it left running (a Claude
+ * background helper, a monitor, a background command) told the subagent it ended, and the turn that answers that
+ * notice, even one Claude folded into the next task's turn, is how the task ends.
+ */
 export function latestResultRun(store: RunStore, delegation: Pick<DelegationRecord, 'childThreadId' | 'childRunId'>): RunRecord | null {
-  return store.listRuns(delegation.childThreadId).find((run) => isResultRun(run, delegation.childRunId)) ?? null
+  const runs = store.listRuns(delegation.childThreadId)
+  const own = runs.find((run) => run.runId === delegation.childRunId)
+  const nextTask = own ? nextTaskOrdinal(store, delegation.childThreadId, own.ordinal) : undefined
+  const part = own && nextTask !== undefined ? runs.filter((run) => run.ordinal >= own.ordinal && run.ordinal < nextTask) : undefined
+  const wokenLater = nextTask !== undefined && runs.some((run) => run.ordinal > nextTask && WAKE_SOURCES.has(run.source))
+  const scope = part && !wokenLater && !startedSubagents(store, delegation.childThreadId, part) ? part : runs
+  return scope.find((run) => isResultRun(run, delegation.childRunId)) ?? null
+}
+
+/** Sources of the runs that answer a notice the subagent was woken for, whether the run happened or was folded into a live turn. */
+const WAKE_SOURCES: ReadonlySet<string> = new Set(['wake', 'provider-continuation'])
+
+/** The ordinal of the first run of `threadId` after `ordinal` that is a task's own run, if any. */
+function nextTaskOrdinal(store: RunStore, threadId: string, ordinal: number): number | undefined {
+  const row = store.db
+    .statement(
+      `SELECT MIN(r.ordinal) AS next FROM delegations d JOIN runs r ON r.run_id = d.child_run_id
+       WHERE d.child_thread_id = ? AND r.thread_id = ? AND r.ordinal > ?`
+    )
+    .get(threadId, threadId, ordinal)
+  return typeof row?.next === 'number' ? row.next : undefined
+}
+
+/** Whether any of `runs` (of `threadId`) delegated a task of its own. */
+function startedSubagents(store: RunStore, threadId: string, runs: readonly RunRecord[]): boolean {
+  const started = store.db.statement('SELECT 1 FROM delegations WHERE parent_thread_id = ? AND parent_run_id = ? LIMIT 1')
+  return runs.some((run) => Boolean(started.get(threadId, run.runId)))
 }
 
 /**
@@ -292,9 +326,9 @@ function deliveryFailureResult(row: InboxRecord, run: RunRecord | null): Delegat
 
 /**
  * Publishes the `running` delegations into `childThreadId` once the child is no longer busy, and
- * returns them. Every one publishes together, with the result of the child's latest conversational
- * run (`isResultRun`): its text, else its error, else `NO_FINAL_MESSAGE`, with the outcome of that
- * run. If a notice the child was waiting on could not be delivered (an exhausted row newer than the
+ * returns them. Every one publishes together, each with the result of its own latest conversational
+ * run (`latestResultRun`, `isResultRun`): its text, else its error, else `NO_FINAL_MESSAGE`, with the
+ * outcome of that run. If a notice the child was waiting on could not be delivered (an exhausted row newer than the
  * task), the task publishes `failed` with that error instead, so the parent hears. A cancelled
  * delegation is never published.
  *

@@ -85,6 +85,7 @@ export interface ScheduledJobDefinition {
   workspace?: ScheduledJob['workspace']
   permissionMode?: ScheduledJob['permissionMode']
   permissionCeiling?: ScheduledJob['permissionCeiling']
+  heldTo?: ScheduledJob['heldTo']
   createdBy?: ScheduledJob['createdBy']
   accessCap?: ScheduledJob['accessCap']
   expiresAt?: ScheduledJob['expiresAt']

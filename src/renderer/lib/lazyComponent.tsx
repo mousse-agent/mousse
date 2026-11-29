@@ -158,7 +158,10 @@ const PRELOAD_STEP_DEADLINE_MS = 10_000
 export function preloadWhenIdle(loaders: ReadonlyArray<() => Promise<unknown>>, deadlineMs = PRELOAD_STEP_DEADLINE_MS): Promise<void> {
   return (async () => {
     for (const load of loaders) {
+      // A window that is gone (closed, or a test's torn down) has nothing left to warm.
+      if (typeof window === 'undefined') return
       await idle()
+      if (typeof window === 'undefined') return
       let timer: ReturnType<typeof setTimeout> | undefined
       await Promise.race([
         Promise.resolve().then(load).catch(() => undefined),
