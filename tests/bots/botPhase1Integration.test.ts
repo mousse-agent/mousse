@@ -438,7 +438,7 @@ describe('the owner\'s fresh starts: /clear, /forget history, /reset', () => {
 describe('a saved preference reaches every turn', () => {
   const WISH = 'The owner wants no em dashes in my messages.'
   const followsCore = (prepared: PreparedBotTurn) => {
-    expect(prepared.preamble).toContain(`About the owner:\n[m1 · 7 Nov 2026] ${WISH}`)
+    expect(prepared.preamble).toContain(`About the owner:\n[m1 · 7 Nov 2026, 09:01] ${WISH}`)
     expect(prepared.preamble).toContain('Core memory is what the owner told you and your own standing notes. Follow it in every message and report')
     expect(prepared.instructions).toContain('Follow its core memory every time, in chat replies, reports and wake-ups')
   }
