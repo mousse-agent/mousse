@@ -120,6 +120,7 @@ function OpacitySlider({ value, onSave }: { value: number; onSave: (next: number
         max={100}
         step={5}
         value={shown}
+        aria-valuetext={`${shown}%`}
         style={{ '--fill': `${fill}%` } as CSSProperties}
         onChange={(event) => {
           const next = Number(event.currentTarget.value)

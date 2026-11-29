@@ -143,6 +143,7 @@ describe('Settings › Pill', () => {
       await show()
       const slider = host.querySelector<HTMLInputElement>('#pill-rest-opacity')!
       expect(slider.value).toBe('75')
+      expect(slider.getAttribute('aria-valuetext')).toBe('75%')
       const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
       for (const value of ['60', '45']) {
         await act(async () => {
