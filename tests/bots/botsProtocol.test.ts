@@ -19,7 +19,7 @@ function setup(available = true) {
   const service = {
     list: vi.fn(() => ({ bots: [] })),
     pause: vi.fn(() => { throw new BotEngineError('bot_not_found', 'No bot with that id.') }),
-    chatSend: vi.fn(async (input: unknown) => ({ message: { seq: 1, input } }))
+    chatAccept: vi.fn(async (input: unknown) => ({ message: { seq: 1, input } }))
   }
   const profiles: string[] = []
   registerPersonalBotMethods(domains, (profileId) => (profiles.push(profileId), available ? service as unknown as BotChatService : null))
@@ -42,14 +42,14 @@ describe('personal bot methods', () => {
     await expect(domains.dispatch({ connection: { id: 'c', capabilities: new Set() } } as unknown as HandlerContext, 'bots.personal.list', {})).rejects.toMatchObject({ code: 'profile_binding_required' })
     await expect(domains.dispatch(context('p2'), 'bots.chat.send', { botId: 'site-editor', text: 'Fix the footer', clientRequestId: 'c-1' })).resolves.toMatchObject({ message: { seq: 1 } })
     expect(profiles).toEqual(['p2'])
-    expect(service.chatSend).toHaveBeenCalledWith({ botId: 'site-editor', text: 'Fix the footer', clientRequestId: 'c-1' })
+    expect(service.chatAccept).toHaveBeenCalledWith({ botId: 'site-editor', text: 'Fix the footer', clientRequestId: 'c-1' })
   })
 
   it('validates exact keys', async () => {
     const { domains, service } = setup()
     await expect(domains.dispatch(context(), 'bots.chat.send', { botId: 'Site Editor', text: 'x', clientRequestId: 'c' })).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(domains.dispatch(context(), 'bots.chat.send', { botId: 'site-editor', text: 'x', clientRequestId: 'c', model: 'opus' })).rejects.toMatchObject({ code: 'unknown_field' })
-    expect(service.chatSend).not.toHaveBeenCalled()
+    expect(service.chatAccept).not.toHaveBeenCalled()
   })
 
   it('keeps the engine\'s error codes, and reports bots unavailable when bots.db could not be opened', async () => {
