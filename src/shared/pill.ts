@@ -19,6 +19,7 @@ export type PillShortcutStatus = {
 
 export type PillSize = 'small' | 'medium' | 'large'
 export type PillMeetingSource = 'microphone' | 'computerAudio'
+export type SystemAudioAvailability = { available: true; reason: null } | { available: false; reason: string }
 
 /** The bead's position in screen coordinates. Negative coordinates can be on a display. */
 export type PillPosition = { x: number; y: number }

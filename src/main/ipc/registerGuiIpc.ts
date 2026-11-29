@@ -247,6 +247,7 @@ export interface GuiIpcServices {
   attachedBrowserHost?: AttachedBrowserHost
   repoRoot: string
   requestAppRestart?: () => Promise<void>
+  systemAudioSession?: Pick<Electron.Session, 'setDisplayMediaRequestHandler'>
   pill?: {
     shortcutStatus?: () => PillShortcutStatus
     getWindow(): Pick<PillWindow, 'window' | 'resize' | 'focusForTyping'> | null
@@ -4224,7 +4225,12 @@ export function registerGuiIpc(
 
   // Dictation. Same installation-wide model state as read aloud, for speech-to-text.
   const ownsMicrophone = registerMicrophoneIpc(registerHandler)
-  registerMeetingIpc(registerHandler, guiMms, (sender, token) => isPillSender(sender.id) && ownsMicrophone(sender, 'meeting', token))
+  registerMeetingIpc(
+    registerHandler,
+    guiMms,
+    (sender, token) => isPillSender(sender.id) && ownsMicrophone(sender, 'meeting', token),
+    services.systemAudioSession
+  )
   const localSttModels = new LocalModelManager({
     rootDir: defaultLocalModelsRoot('stt'),
     models: LOCAL_STT_MODELS,

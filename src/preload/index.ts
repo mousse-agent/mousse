@@ -1,5 +1,6 @@
 import type { AppletApi, AppletUiEvent } from '../shared/appletRuntime'
 import type { MeetingAudioChunk, MeetingDetail, MeetingRecord, MeetingSegment, MeetingSource } from '../mms/meetings/types'
+import type { SystemAudioAvailability } from '../shared/pill'
 import type { GitSetup } from '../shared/gitSetup'
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 import type { BreachKind, MemoryNotice, MemoryStatus } from '../shared/diagnostics/memory'
@@ -1737,6 +1738,8 @@ const api = {
       ipcRenderer.invoke('dialog:pickFolder', options ?? {})
   },
   meetings: {
+    systemAudioAvailability: (hasOutput?: boolean): Promise<SystemAudioAvailability> =>
+      ipcRenderer.invoke('meetings:systemAudioAvailability', hasOutput),
     start: (profileId: string, token: number, sources: MeetingSource[]): Promise<MeetingRecord> =>
       ipcRenderer.invoke('meetings:start', profileId, token, sources),
     append: (profileId: string, id: string, segment: MeetingSegment): Promise<{ ok: true }> =>
