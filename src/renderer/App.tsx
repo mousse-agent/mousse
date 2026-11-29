@@ -141,7 +141,8 @@ export default function App() {
     if (profileReady) scheduleHighlighterWarmup()
   }, [profileReady])
   const sidebarMode = useAppStore((s) => s.sidebarMode)
-  const threadsSidebarView = useAppStore((s) => s.threadsSidebarView)
+  // Only whether the sidebar shows Chats: switching it between Projects and Threads redraws the sidebar, not the app.
+  const chatsListShown = useAppStore((s) => s.threadsSidebarView === 'chats')
   // The workspace beside the sidebar swaps when a thread or a bot is opened from the other side (the sidebar's tabs
   // alone never swap it): the new one shows at once and settles in (sidebar-view-motion.css).
   const sidebarAnimations = useAppStore((s) => s.sidebarAnimations)
@@ -157,7 +158,7 @@ export default function App() {
     if (!profileReady) return
     useChatsStore.getState().activate(profileId)
     void useChatsStore.getState().refresh()
-    if (sidebarMode !== 'chats' && threadsSidebarView !== 'chats') return
+    if (sidebarMode !== 'chats' && !chatsListShown) return
     return followPushedList({
       refresh: () => { void useChatsStore.getState().refresh() },
       onChanged: (listener) => window.mousse.chats?.onChanged(listener) ?? (() => undefined),
@@ -165,7 +166,7 @@ export default function App() {
       window,
       document
     })
-  }, [profileId, profileReady, sidebarMode, threadsSidebarView])
+  }, [profileId, profileReady, sidebarMode, chatsListShown])
 
   const setMainAreaWidth = useAppStore((s) => s.setMainAreaWidth)
 

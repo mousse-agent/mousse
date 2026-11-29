@@ -15,7 +15,7 @@ import { CODEX_CAPABILITIES, CodexAdapter } from './codex/adapter'
 import { cliNames, ownedLaunchEnv, ownedUserArgs, ownedUserEnv } from '../env'
 import { telemetryOf } from '../telemetry'
 import { reportedUsageWindows, snapshotPlan, snapshotResets, usageWindows } from '../vendors/codex/rateLimits'
-import { decodeInstanceConfig, realPathOf, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver, type InstanceConfig, type RuntimeUsage } from '../driver'
+import { decodeInstanceConfig, packageVersionCommand, realPathOf, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver, type InstanceConfig, type RuntimeUsage } from '../driver'
 import { createManagedCodexRuntime } from '../vendors/codex/managedRuntime'
 import { codexModelRouteView, ROUTE_METHOD_LABEL, ROUTE_USAGE, routeAuthReading } from '../vendors/codex/routeRuntime'
 import { ownedHomeProblem } from '../ownedHome'
@@ -251,6 +251,14 @@ export function codexUpdateCommand(owner: InstallOwner, _pkg?: string, path?: st
   }
 }
 
+/**
+ * The command that installs Codex `version` ("Go back to"): the package managers only. `codex update` takes no
+ * version, and Homebrew, WinGet, Scoop and Chocolatey are not offered an older one here.
+ */
+export function codexInstallVersionCommand(owner: InstallOwner, version: string): string | undefined {
+  return packageVersionCommand(owner, '@openai/codex', version)
+}
+
 function isCask(path: string): boolean {
   return [path, realPathOf(path)].some((candidate) => candidate?.replace(/\\/g, '/').toLowerCase().includes('/caskroom/'))
 }
@@ -394,6 +402,7 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
     botHold: () => ({ runtime: 'codex', hostedSearch: 'off_without_web' }),
     nativeToolNames: (neutral) => CODEX_NATIVE_TOOLS[neutral] ?? [],
     updateCommand: codexUpdateCommand,
+    installVersionCommand: codexInstallVersionCommand,
     updateEnv: codexUpdateEnv,
     create(context: DriverContext): DriverRuntime {
       // A managed entry keeps its own runtime and ChatGPT sign-in.
@@ -418,7 +427,7 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
   }
 
   /** What every Codex runtime does with its service: turns, listings, usage, refresh. */
-  function serviceRuntime(service: CodexProviderService): Pick<DriverRuntime, 'adapter' | 'configured' | 'configuredProvider' | 'llmProvider' | 'models' | 'modelsRefreshedAt' | 'usage' | 'useLimitReset' | 'permissionLimits' | 'refreshModels' | 'forgetConversation' | 'compactConversation' | 'oneShotTransport' | 'releaseExecutable' | 'holdExecutable' | 'modelRoute' | 'modelRouteChanged'> {
+  function serviceRuntime(service: CodexProviderService): Pick<DriverRuntime, 'adapter' | 'configured' | 'configuredProvider' | 'llmProvider' | 'models' | 'modelsRefreshedAt' | 'usage' | 'useLimitReset' | 'permissionLimits' | 'refreshModels' | 'forgetConversation' | 'compactConversation' | 'oneShotTransport' | 'releaseExecutable' | 'holdExecutable' | 'modelRoute' | 'modelRouteChanged' | 'warm'> {
     return {
       adapter: new CodexAdapter(() => service),
       configured: () => service.configured(),
@@ -443,7 +452,8 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
       // No new app-server while the update replaces codex.exe: it would hold the files again.
       holdExecutable: (held) => service.holdExecutable(held),
       modelRoute: () => codexModelRouteView(service.agreedRoute(), service.codexHome()),
-      modelRouteChanged: () => service.modelRouteChanged()
+      modelRouteChanged: () => service.modelRouteChanged(),
+      warm: () => service.warm()
     }
   }
 

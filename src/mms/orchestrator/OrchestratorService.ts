@@ -131,6 +131,7 @@ import { AgentMessageHeld, CHAIN_BUDGET, chainIdOf, holdOutcomeNote, JOINED_SEND
 import { postNote } from '../run/mcp/appTools/threadNotes'
 import type { PlannedQueueCommand, QueueEffects } from '../queue/queueJournal'
 import { modeFactsFor, prepareSkills, sessionInstructions, settingsToolEnabled, turnPreamble, type SkillsContext } from '../run/mcp/appTools/assemble'
+import { SPOKEN_REPLY_PREAMBLE } from '../run/spokenReply'
 import type { AutomationToolHost } from '../run/mcp/appTools/automations'
 import type { AppearanceToolHost } from '../run/mcp/appTools/appearance'
 import { AUTOMATION_MANAGER_INSTRUCTIONS } from '../automations/automationManager'
@@ -169,7 +170,7 @@ import { RemoteThreadLaunches, type RemoteLaunchOutcome } from './RemoteThreadLa
 import { RemoteLaunchedThreads, RemoteThreadRefusal, chainRefusal } from './RemoteLaunchedThreads'
 import { RemoteHeldSends } from './remoteHeldSends'
 import { ROUTED_AGENT_BOT_SINCE, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
-import { lookFields, type BotLook } from '../../shared/bots/personal/look'
+import { lookFields, normalizeBotLook, type BotLook } from '../../shared/bots/personal/look'
 import { REMOTE_THREAD_COMMAND, remoteThreadFingerprint, remoteThreadRefusal } from './remoteThreadRequest'
 import type { RemoteLaunchRecord } from '../run/delegation/remoteLaunches'
 import { RemoteSubagents } from './RemoteSubagents'
@@ -496,6 +497,7 @@ function readSharedFolderSnapshots(file: string): Record<string, { start?: strin
 interface NormalizedOrchestratorSendRequest {
   content: string
   mode: ChatMode
+  spoken?: true
   images?: ChatImageAttachment[]
   workflowInvocationId?: string
   conversationBranchId?: string
@@ -516,6 +518,7 @@ function normalizeSendRequest(request: OrchestratorSendInput): NormalizedOrchest
     workflowInvocationId: request.workflowInvocationId,
     mode: normalizeChatMode(request.mode),
     images: request.images?.filter((img) => img.data && img.mimeType),
+    ...(request.spoken === true ? { spoken: true } : {}),
     ...(request.conversationBranchId ? { conversationBranchId: request.conversationBranchId } : {})
   }
 }
@@ -5048,7 +5051,7 @@ export class OrchestratorService extends EventEmitter {
    */
   private async completeAppTurn(
     registered: AppToolTurn,
-    input: { browser?: AppToolTurn['browser']; onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; grants?: EffectiveAgentGrants }
+    input: { browser?: AppToolTurn['browser']; onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: true; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; grants?: EffectiveAgentGrants }
   ): Promise<TurnAppContext> {
     // The relay's listing and the running note read nothing the skills change: they are read side by side with them.
     // Only a profile with an MCP manager can relay; the others start the turn without waiting.
@@ -5119,13 +5122,13 @@ export class OrchestratorService extends EventEmitter {
           // The Automation manager's thread runs the default agent with its own brief (v4 Automations).
           ...(mcpAttached && this.threadStore?.getThread(turn.threadId)?.automationManager ? [AUTOMATION_MANAGER_INSTRUCTIONS] : [])
         ].filter(Boolean).join('\n\n'),
-        turnPreamble: withBotPack(turnPreamble({
+        turnPreamble: [withBotPack(turnPreamble({
           loadedSkills: turn.loadedSkills,
           modePrompt,
           appletCatalogue,
           usableTools: mcpAttached ? botUsableTools(this.usableAppTools(this.appToolTurns.get(turn.runId) ?? turn), input.botToolsHeld) : undefined,
           running
-        }), input.botPreamble)
+        }), input.botPreamble), input.spoken ? SPOKEN_REPLY_PREAMBLE : undefined].filter(Boolean).join('\n\n')
       })
     }
   }
@@ -6113,11 +6116,17 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * A message the owner's bot sends, labelled as the bot's (`botMessage`), with its sender: the bot's chat thread and run,
-   * where the bot's words sit in the text, and the bot (`AgentOrigin.bot`), so the thread shows its name and face.
+   * where the bot's words sit in the text, and the bot (`AgentOrigin.bot`) with its look then, so the thread shows its
+   * name and face on every computer, also where no record of the bot is listed. A bot named without its look (the first
+   * message of a thread it started, from the launch's stored intent) is looked up by its thread.
    */
-  private botLetter(sender: AgentActor, bot: { botId: string; name: string }, content: string): { content: string; sender: AgentSender } {
+  private botLetter(sender: AgentActor, bot: { botId: string; name: string; look?: BotLook }, content: string): { content: string; sender: AgentSender } {
     const envelope = botMessage(bot.name, content)
-    return { content: envelope.text, sender: { ...sender, body: { head: envelope.head, tail: envelope.tail }, bot: { id: bot.botId, name: bot.name.trim().slice(0, AGENT_TITLE_MAX_CHARS) } } }
+    const look = bot.look ?? this.botThreads?.botOf?.(sender.threadId)?.look
+    return {
+      content: envelope.text,
+      sender: { ...sender, body: { head: envelope.head, tail: envelope.tail }, bot: { id: bot.botId, name: bot.name.trim().slice(0, AGENT_TITLE_MAX_CHARS), ...(look ? { look: normalizeBotLook(look) } : {}) } }
+    }
   }
 
   /**
@@ -7451,19 +7460,20 @@ export class OrchestratorService extends EventEmitter {
   /**
    * "Use your threads" no longer holds for a bot (Remove, or its switch went off in About): the messages it sent that
    * wait in its owner's threads and have not started are taken out of their queues, and each thread says so in one line.
-   * A message already running is left to finish; its owner can stop it. Returns how many were withdrawn.
+   * A message already running is left to finish; its owner can stop it. `threadIds`: the bot's chat threads its messages
+   * were sent from (the owner's side's and the notices'). Returns how many were withdrawn.
    */
-  withdrawBotThreadMessages(bot: { homeThreadId: string; name: string }): number {
+  withdrawBotThreadMessages(bot: { threadIds: readonly string[]; name: string }): number {
     const engine = this.runEngine
     if (!engine) return 0
     let threads: string[]
     try {
       // Only threads where one of its messages has a run that has not started: one query, so the settings save that
       // switches it off never reads the queue of every thread the bot ever messaged.
-      threads = [...new Set([
-        ...engine.store.receiptThreadsWithWaitingRuns(`thread_send:${bot.homeThreadId}:`, 'send'),
-        ...engine.store.receiptThreadsWithWaitingRuns(`thread_create:${bot.homeThreadId}:`, 'send')
-      ])]
+      threads = [...new Set(bot.threadIds.flatMap((from) => [
+        ...engine.store.receiptThreadsWithWaitingRuns(`thread_send:${from}:`, 'send'),
+        ...engine.store.receiptThreadsWithWaitingRuns(`thread_create:${from}:`, 'send')
+      ]))]
     } catch (error) {
       console.warn('the threads a bot messaged could not be read', { error: error instanceof Error ? error.message : String(error) })
       return 0
@@ -7473,7 +7483,7 @@ export class OrchestratorService extends EventEmitter {
       let withdrawn = 0
       try {
         this.mutateQueue(threadId, (items) => {
-          const gone = items.filter((item) => item.state !== 'claimed' && item.origin?.kind === 'agent' && item.origin.threadId === bot.homeThreadId)
+          const gone = items.filter((item) => item.state !== 'claimed' && item.origin?.kind === 'agent' && item.origin.threadId !== undefined && bot.threadIds.includes(item.origin.threadId))
           if (gone.length === 0) return items
           this.releaseQueuedRows(gone)
           this.cancelQueuedRuns(gone.map((item) => item.runId))
@@ -8657,6 +8667,26 @@ export class OrchestratorService extends EventEmitter {
       return effective.refused ? requested : effective.mode
     } catch {
       return requested
+    }
+  }
+
+  /**
+   * Tells the instance this turn will run on that its setup has begun (`HarnessGateway.warm`): the binding its run
+   * recorded (a retry or restart), else the thread's selection now, resolved as the turn resolves it later. A selection
+   * that does not resolve warms nothing; the turn reports it.
+   */
+  private warmTurnProvider(session: ThreadSession, input: OrchestratorSendInput, opts?: { runId?: string; modelOverride?: ModelOverride }): void {
+    try {
+      const recorded = opts?.runId ? this.runEngine?.bindingForRun(opts.runId) : undefined
+      const instanceId = recorded && !onRetiredBareRoute(recorded.instanceId)
+        ? recorded.instanceId
+        : this.harness.resolveStored(this.turnSelection(session, normalizeSendRequest(input).mode, opts?.modelOverride), {
+          purpose: 'turn',
+          scope: this.threadScope(session.threadId)
+        }).instanceId
+      this.harness.warm(instanceId)
+    } catch {
+      // Nothing to warm: the turn resolves its selection again and says what is wrong.
     }
   }
 
@@ -12024,6 +12054,7 @@ export class OrchestratorService extends EventEmitter {
           workflowInvocationId: request.workflowInvocationId,
           mode: request.mode,
           images: request.images,
+          spoken: request.spoken,
           intent: opts?.intent ?? 'normal',
           source: opts?.source,
           clientRequestId: opts?.clientRequestId,
@@ -12056,6 +12087,7 @@ export class OrchestratorService extends EventEmitter {
       workflowInvocationId: request.workflowInvocationId,
       mode: request.mode,
       images: request.images,
+      spoken: request.spoken,
       intent: opts?.intent ?? 'normal',
       source: opts?.source,
       clientRequestId: opts?.clientRequestId,
@@ -15244,7 +15276,7 @@ export class OrchestratorService extends EventEmitter {
     let steerItemId: string | undefined
     const clientRequestId = opts?.clientRequestId ?? uuidv4()
     if (this.runEngine) {
-      const { content: text, mode, images, workflowInvocationId } = normalizeSendRequest(input)
+      const { content: text, mode, images, workflowInvocationId, spoken } = normalizeSendRequest(input)
       if (opts?.steer) steerRunId ??= this.steerTarget(session)
       const result = await this.runEngine.dispatch({
         kind: 'send',
@@ -15256,7 +15288,7 @@ export class OrchestratorService extends EventEmitter {
         ...(steerRunId && this.threadStore ? {
           steer: {
             runId: steerRunId,
-            message: { content: text, mode, images, workflowInvocationId, source: opts?.source, permissionMode: opts?.permissionMode, origin: opts?.queueOrigin, sentFrom: opts?.sentFrom, localSender: opts?.localSender }
+            message: { content: text, mode, images, workflowInvocationId, spoken, source: opts?.source, permissionMode: opts?.permissionMode, origin: opts?.queueOrigin, sentFrom: opts?.sentFrom, localSender: opts?.localSender }
           }
         } : {}),
         ...(opts?.agent ? { actor: opts.agent } : {}),
@@ -16165,6 +16197,9 @@ export class OrchestratorService extends EventEmitter {
       const item = this.enqueueForThread(session.threadId, input, { source, sentFrom: opts?.sentFrom, localSender: opts?.localSender, runId: opts?.runId, permissionMode: opts?.permissionMode, origin, ...(behindLease ? { waitsForLease: true } : {}) })
       return { message: '', actions: [], queued: true, queueItem: item }
     }
+    // The provider starts what the turn will need (a Codex app-server, its sign-in check) while the folders, the
+    // workspace and its snapshots are prepared below, instead of after them.
+    this.warmTurnProvider(session, input, opts)
     // Before recovery and provisioning read the folder synchronously: a pending macOS permission prompt
     // then holds only this turn, not the daemon. Turns from schedules, channels and restarts start here too.
     if (session.threadId !== '__unbound__') {
@@ -17416,6 +17451,7 @@ export class OrchestratorService extends EventEmitter {
         // What another thread's agent wrote is never read for `/skill` mentions: only a person invokes a skill.
         userContent: opts?.agent ? '' : userContent,
         instanceId: instance.instanceId, model: selectedModel.model, approvals: opts?.bot ? 'never' : binding.policy.approvals,
+        ...(request.spoken && displayUserMessage && !reuseLastUser && !turnInput.continuation ? { spoken: true } : {}),
         ...(opts?.bot?.instructions ? { botInstructions: opts.bot.instructions } : {}),
         ...(botPreamble ? { botPreamble } : {}),
         ...(opts?.bot?.usableToolsHeld ? { botToolsHeld: opts.bot.usableToolsHeld.bind(opts.bot) } : {})
@@ -18470,7 +18506,8 @@ export class OrchestratorService extends EventEmitter {
         content: queued.content,
         workflowInvocationId: queued.workflowInvocationId,
         mode: queued.mode,
-        images: queued.images
+        images: queued.images,
+        spoken: queued.spoken
       },
       reuseLastUser: false,
       displayUserMessage: !queued.internal,

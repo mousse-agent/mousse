@@ -95,7 +95,7 @@ describe('the Move dialog for such an entry', () => {
   it('asks for a fresh ChatGPT sign-in on a managed target, and holds Move until it is signed in', () => {
     const target = managed({ auth: { state: 'signed_out', account: undefined, canSignIn: true } })
     const html = dialog(chatgpt(), [target])
-    expect(html).toContain('Managed by Mousse, signs in with ChatGPT')
+    expect(html).toContain('A separate Codex in Mousse, signs in with ChatGPT')
     expect(buttons(html).map((entry) => entry.label)).toContain('Continue with ChatGPT')
     expect(html).toContain('no sign-in is copied from the old connection')
     expect(disabled(html, 'Move')).toBe(true)

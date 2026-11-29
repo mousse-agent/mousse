@@ -547,6 +547,8 @@ export interface ChatImageAttachment {
 }
 
 export interface OrchestratorSendRequest {
+  /** Ask for a reply suitable for reading aloud on the turn this message starts. */
+  spoken?: true
   content: string
   /**
    * SPEC §16.4: the run a restart cut off that this message continues. The send's `clientRequestId` is
@@ -1242,6 +1244,8 @@ export interface QueuedMessageClaim {
  * Claimed normal items stay at their original order until acknowledged or released.
  */
 export interface QueuedMessage {
+  /** Kept with the pending send until it can start a turn. */
+  spoken?: true
   id: string
   threadId: string
   content: string
@@ -1397,9 +1401,10 @@ export interface AgentOrigin {
   /** The sending thread's title when it sent, shown for a sender that was deleted since. */
   title?: string
   /**
-   * The owner's bot that sent it ("use your threads"), whose chat thread is `threadId`: its id, and its name when it sent,
-   * shown for a bot this window does not list (deleted, or on another computer). Absent on an agent's message, and on a
-   * bot's stored before it was kept.
+   * The owner's bot that sent it ("use your threads"), whose chat thread is `threadId`: its id on the computer it lives
+   * on (that of `threadId`, or `from.node`), and its name when it sent, shown for a bot this window does not list
+   * (deleted, or on a computer this one does not reach). Absent on an agent's message, and on a bot's stored before it
+   * was kept.
    */
   bot?: AgentOriginBot
 }
@@ -1409,8 +1414,9 @@ export interface AgentOriginBot {
   id: string
   name: string
   /**
-   * Its face, for a bot of another computer: a window there has no record of it (`ROUTED_AGENT_BOT_KEY`). Absent on a
-   * bot of this computer, whose window reads its face from the bots it lists.
+   * Its face when it sent, of known values only (`normalizeBotLook`): shown where no record of the bot is listed (a bot
+   * of another computer, `ROUTED_AGENT_BOT_KEY`, or one this window cannot reach or that was deleted). A window that
+   * lists the bot shows its face now instead. Absent on a message stored before it was kept.
    */
   look?: BotLook
 }

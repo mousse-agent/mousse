@@ -49,7 +49,7 @@ export function hasLiveText(id: string): boolean {
   return entries.has(id)
 }
 
-function subscribeVersion(listener: () => void): () => void {
+export function subscribeLiveText(listener: () => void): () => void {
   versionListeners.add(listener)
   return () => {
     versionListeners.delete(listener)
@@ -58,7 +58,7 @@ function subscribeVersion(listener: () => void): () => void {
 
 /** `subscribeVersion`, telling its listener at most once every `everyMs`: at the first change, then once at the end of the interval. */
 function subscribeVersionEvery(everyMs: number): (listener: () => void) => () => void {
-  if (everyMs <= 0) return subscribeVersion
+  if (everyMs <= 0) return subscribeLiveText
   return (listener) => {
     let lastAt = -Infinity
     let timer: ReturnType<typeof setTimeout> | null = null
@@ -67,7 +67,7 @@ function subscribeVersionEvery(everyMs: number): (listener: () => void) => () =>
       lastAt = Date.now()
       listener()
     }
-    const unsubscribe = subscribeVersion(() => {
+    const unsubscribe = subscribeLiveText(() => {
       if (timer !== null) return
       const wait = lastAt + everyMs - Date.now()
       if (wait <= 0) tell()

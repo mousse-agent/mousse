@@ -70,7 +70,7 @@ describe('the turns a device causes', () => {
     const session = t.owner.orchestrator.getOrCreateSession(thread.id)
     session.activeTurn = { abort: new AbortController(), pendingSteer: [] } as never
     t.owner.orchestrator.steerThread(thread.id, 'steer text', undefined, undefined, undefined, 'ask', undefined, {
-      node: t.callerNode
+      sentFrom: { node: t.callerNode }
     })
     expect(session.activeTurn!.pendingSteer[0]).toMatchObject({ sentFrom: { node: t.callerNode }, permissionMode: 'ask' })
     session.activeTurn = null

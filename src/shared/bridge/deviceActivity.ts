@@ -331,6 +331,7 @@ const PHRASES: Record<string, Phrase> = {
   'providers.instances.refreshModels': PROVIDER,
   'providers.instances.refreshAllModels': PROVIDER,
   'providers.instances.setModelPrefs': PROVIDER,
+  'providers.instances.setModelRoute': PROVIDER,
   'providers.instances.setSecret': PROVIDER_KEY,
   'providers.local.connect': PROVIDER,
   'providers.local.setModel': PROVIDER,

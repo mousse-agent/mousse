@@ -121,7 +121,7 @@ export const BOT_METHODS = {
   'bots.chat.list': { level: 'use', local: chat(['botId', 'beforeSeq', 'limit']), remote: reads(['botId'], ['beforeSeq', 'limit']) },
   'bots.chat.send': {
     level: 'use',
-    local: chat(['botId', 'text', 'attachments', 'clientRequestId', 'replyTo']),
+    local: chat(['botId', 'text', 'attachments', 'clientRequestId', 'replyTo', 'spoken']),
     // `staged`: files another device sent ahead with `bots.stage`, for this bot and from that device alone.
     remote: chats(['botId', 'text', 'clientRequestId'], ['replyTo', 'staged'])
   },

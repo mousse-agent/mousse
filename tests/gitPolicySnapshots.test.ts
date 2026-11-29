@@ -15,7 +15,7 @@ import { releaseExecutionLeaseHandle, waitAcquireExecutionLease } from '../src/m
 import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdmission'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { registerBranchNamer } from '../src/mms/workspace/branchNaming'
-import { actionOptions, gitFoundationFixture } from './fixtures/gitFoundation'
+import { actionOptions, gitFoundationFixture, SETTLE_MS } from './fixtures/gitFoundation'
 
 /**
  * The central Git check refuses, and every decision it makes is recorded: a turn snapshot, Undo, Publish, retirement
@@ -33,12 +33,15 @@ beforeEach(() => {
   entries = []
   stop = onGitPolicyEntry((entry) => entries.push(entry))
 })
-afterEach(() => {
-  stop()
-  if (previousMode === undefined) delete process.env.MOUSSE_GIT_POLICY
-  else process.env.MOUSSE_GIT_POLICY = previousMode
-  f.dispose()
-})
+afterEach(async () => {
+  try {
+    await f.settle()
+  } finally {
+    stop()
+    if (previousMode === undefined) delete process.env.MOUSSE_GIT_POLICY
+    else process.env.MOUSSE_GIT_POLICY = previousMode
+  }
+}, SETTLE_MS)
 const refuse = () => { process.env.MOUSSE_GIT_POLICY = 'refuse' }
 const violations = () => entries.filter((entry) => entry.kind === 'violation').map((entry) => `${entry.command} (${entry.decision.reason})`)
 const turn = (actions: ThreadActionService, cwd: string, id: string, mutate: () => void, start = 0) =>

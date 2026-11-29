@@ -248,6 +248,49 @@ describe('the gateway on a Codex home shared with the terminal', () => {
     expect(harness.instances.modelRoute('codex')).toMatchObject({ kind: 'chatgpt' })
   })
 
+  it('names, before Add, the config.toml each Codex setup will read, and adds nothing to name it', async () => {
+    const codexHome = tempDir()
+    const profileHome = tempDir()
+    let value: unknown
+    let seedVersion: number | undefined
+    const instances = new ProviderInstanceService({
+      store: { read: () => ({ instances: value, seedVersion }), write: (next) => { value = next.instances; seedVersion = next.seedVersion } },
+      providerAuth: { credentials: { listProviderIds: () => [] } }
+    })
+    const base = adapterDriver(codexAdapter())
+    // Codex's own rules for homes: a separate (managed) entry always has one of its own.
+    const driver = { ...base, multiInstance: true, privateHome: true, privateHomeFor: (config: { setup?: string }) => (config.setup === 'managed' ? 'required' as const : 'allowed' as const), decodeConfig: decodeCodexConfig }
+    const previous = process.env.CODEX_HOME
+    process.env.CODEX_HOME = codexHome
+    const harness = testHarness({ drivers: [adapterDriver(new PiStubAdapter()), driver], instances, profileHome })
+    onTestFinished(() => {
+      harness.stop()
+      if (previous === undefined) delete process.env.CODEX_HOME
+      else process.env.CODEX_HOME = previous
+    })
+    const entries = () => Object.keys(instances.list()).sort()
+    const before = entries()
+
+    // The user's own Codex is already added: "Use my existing Codex setup" names their config.toml and that entry.
+    expect(harness.instances.vendorSettings('codex')).toMatchObject({ path: join(codexHome, 'config.toml'), shared: true })
+    const separate = harness.instances.addPreview({ driver: 'codex', config: { displayName: 'Codex', setup: 'managed' } })
+    const existing = harness.instances.addPreview({ driver: 'codex', config: { displayName: 'Codex 2', setup: 'existing', home: 'default' } })
+    expect(existing).toEqual({ settingsFile: { path: join(codexHome, 'config.toml'), shared: true }, addedAs: { instanceId: 'codex', displayName: 'Test codex' } })
+    // A separate Codex reads its own file, in a folder of its own, which no entry reads yet.
+    expect(separate.settingsFile).toMatchObject({ shared: false })
+    expect(separate.settingsFile!.path.startsWith(profileHome)).toBe(true)
+    expect(separate).not.toHaveProperty('addedAs')
+    // Naming them added nothing and made no folder.
+    expect(entries()).toEqual(before)
+    expect(existsSync(join(separate.settingsFile!.path, '..'))).toBe(false)
+
+    // Added, each reads the file it was named with.
+    const added = await harness.instances.add({ driver: 'codex', config: { displayName: 'Codex', setup: 'managed' } })
+    expect(harness.instances.vendorSettings(added.instanceId)?.path).toBe(separate.settingsFile!.path)
+    // Another separate Codex gets a folder of its own again.
+    expect(harness.instances.addPreview({ driver: 'codex', config: { displayName: 'Codex', setup: 'managed' } }).settingsFile!.path).not.toBe(separate.settingsFile!.path)
+  })
+
   it("names Codex, writes at once, and answers with the key masked", async () => {
     const codexHome = tempDir()
     const path = join(codexHome, 'config.toml')

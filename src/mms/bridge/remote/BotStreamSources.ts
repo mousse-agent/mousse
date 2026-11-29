@@ -2,6 +2,7 @@ import type { BotChatMessage, BotChip, BotSummary } from '../../../shared/bots/p
 import type { BotAttention } from '../../../shared/bots/personal/telling'
 import type { BotReachPort } from '../../protocol/botReachPort'
 import { NetError } from '../../../shared/net'
+import { isBotLevel, type BotLevel } from '../../../shared/net/local'
 import { mmsJson } from './jsonOutput'
 import { fittedBotMessage, fittedBotPage, remoteBotSummary, type RemoteBotMessage, type RemoteBotPage } from './RemoteBots'
 import type { ThreadSourceEvent } from './ThreadStreamAdapter'
@@ -37,10 +38,17 @@ export interface BotsFeedSnapshot {
   version: 1
   bots: BotFeedRow[]
   /**
-   * The reader's bot level here (Settings, Devices), so its window learns at once when it changes: it then asks
-   * `bridge.access.mine` for the level the gate lets through. Absent from an older computer.
+   * The reader's bot level here (Settings, Devices), so its window learns at once when it changes. A reader that finds
+   * no `grant` beside it asks `bridge.access.mine` for the level the gate lets through. Absent from an older computer.
    */
   level?: 'use' | 'full'
+  /**
+   * The level the gate here lets the reader through now (`BotReachPort.grant`): what its window shows it may do with
+   * these bots, sent again whenever the device's grant, bot level, block or connection here changes. Every call is
+   * still checked here as it arrives. Absent from an older computer, and while it can't be checked; the reader then
+   * asks `bridge.access.mine`.
+   */
+  grant?: BotLevel
 }
 
 /** One bot's chat: its row and its newest messages, as `bots.chat.list` answers another device. */
@@ -147,7 +155,14 @@ export function botsFeedSource(services: BotStreamsServices, reader: string): So
     } catch {
       // Not readable now: the reader keeps the level it has.
     }
-    return { kind: 'mousse.bots', version: 1, bots, ...(level ? { level } : {}) }
+    let grant: BotLevel | undefined
+    try {
+      const raw = services.botReach?.grant?.(reader)
+      if (isBotLevel(raw)) grant = raw
+    } catch {
+      // Not checkable now: the reader asks `bridge.access.mine`.
+    }
+    return { kind: 'mousse.bots', version: 1, bots, ...(level ? { level } : {}), ...(grant ? { grant } : {}) }
   }
   return {
     snapshot: () => mmsJson(read()),

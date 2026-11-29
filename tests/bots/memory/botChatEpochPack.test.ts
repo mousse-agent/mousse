@@ -3,10 +3,11 @@ import { estimateTokens } from '../../../src/shared/bots/personal/memory'
 import { createBotMemoryAdmin } from '../../../src/mms/bots/memory/admin'
 import { createBotJournal } from '../../../src/mms/bots/memory/capture'
 import { BOT_EPOCH_PROTOCOL_LINE, BOT_MEMORY_PROTOCOL, CHAT_EPOCH_KEY, createBotContextProvider, SITUATION_UPDATE_HEADING, type BotSituation } from '../../../src/mms/bots/memory/contextPack'
-import { BOT_CHAT_EPOCH_MARKS, chatEpochEnd, contextBudget, type BotChatDigestState, type BotChatEpoch, type BotChatEpochEnd, type BotChatEpochVerdict } from '../../../src/mms/bots/memory/contextBudget'
+import { BOT_CHAT_DIGEST_LEAD, BOT_CHAT_FOLD_TAIL_TOKENS, chatEpochEnd, contextBudget, type BotChatDigestState, type BotChatEpoch, type BotContextBudget, type BotChatEpochEnd, type BotChatEpochVerdict } from '../../../src/mms/bots/memory/contextBudget'
 import type { BotTurnUsageRow } from '../../../src/mms/bots/store/BotStore'
+import { contextCompactionPoint, settingCompactionPoint } from '../../../src/shared/settings'
 import { BOT_CHANGELOG_LATEST } from '../../../src/mms/bots/changelog'
-import { disposeFixtures, HOUR, later, memoryFixture, type MemoryFixture } from './memoryFixture'
+import { disposeFixtures, later, memoryFixture, type MemoryFixture } from './memoryFixture'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -219,7 +220,7 @@ describe('a new epoch', () => {
     expect(base.text).toContain('Bot reply 40.')
     expect(base.text).not.toContain('Owner message 1.')
     const recent = base.text.slice(base.text.indexOf('Recent chat'), base.text.indexOf('\n\nSituation:'))
-    expect(estimateTokens(recent)).toBeLessThanOrEqual(BOT_CHAT_EPOCH_MARKS.tail + 200)
+    expect(estimateTokens(recent)).toBeLessThanOrEqual(BOT_CHAT_FOLD_TAIL_TOKENS + 200)
     expect(fx.store.getState<{ text: string }>('ada', 'chat_summary')?.text).toBeTruthy()
   })
 
@@ -267,51 +268,47 @@ describe('a new epoch', () => {
 })
 
 describe('when the epoch ends (chatEpochEnd)', () => {
-  const T = Date.parse('2026-11-16T12:00:00.000Z')
   const epoch: BotChatEpoch = { id: 'e:1', startedAt: '', instanceId: SEL.instanceId, model: SEL.model, deliveredSeq: 0, ran: [], outsideMemory: '', addedTokens: 0 }
-  const usage = (lastPrompt: number | null, at = T, compactions = 0) => ({ lastPrompt, lastRequestAt: at, compactions, contextWindow: 200_000, cacheTtlMs: HOUR }) as unknown as BotTurnUsageRow
-  const budget = () => contextBudget({ contextWindow: 200_000, cacheTtlMs: HOUR })
-  const M = BOT_CHAT_EPOCH_MARKS
-  // Each input: the epoch, the turns it ran (first one 20k: system text, tools, base and first message), and when.
-  const rows: Array<[string, { epoch?: BotChatEpoch; selection?: typeof SEL; turns?: BotTurnUsageRow[]; now?: number; digest?: BotChatDigestState }, BotChatEpochVerdict]> = [
+  const usage = (lastPrompt: number | null, compactions = 0, contextWindow = 200_000) => ({ lastPrompt, compactions, contextWindow }) as unknown as BotTurnUsageRow
+  // The owner's Compact context, on at 120k: the epoch folds where a thread under it compacts.
+  const on = { compactionEnabled: true, compactionTokens: 120_000 } as const
+  const P = settingCompactionPoint(on, 200_000)!
+  const atSetting = () => contextBudget({ contextWindow: 200_000, context: on })
+  // Auto on a 1M-token model: no fixed mark of its own folds a bot's chat early.
+  const auto = () => contextBudget({ contextWindow: 1_000_000, context: { compactionEnabled: true, compactionTokens: 'model-max' } })
+  const rows: Array<[string, { epoch?: BotChatEpoch; selection?: typeof SEL; turns?: BotTurnUsageRow[]; digest?: BotChatDigestState; budget?: () => BotContextBudget }, BotChatEpochVerdict]> = [
     ['no epoch yet', { epoch: undefined }, 'none'],
     ['an ended one', { epoch: { ...epoch, ended: 'failed' } }, 'failed'],
     ['another model', { selection: { ...SEL, model: 'claude-sonnet' } }, 'model'],
     ['another entry', { selection: { ...SEL, instanceId: 'codex' } }, 'model'],
-    ['a runtime compaction', { turns: [usage(20_000), usage(30_000, T, 1)] }, 'compacted'],
-    ['small and warm', { turns: [usage(20_000), usage(20_000 + M.prepare - 1)], now: T + 60_000, digest: 'coming' }, undefined],
-    ['at the high mark', { turns: [usage(20_000), usage(20_000 + M.high)] }, 'full'],
-    ['past 40% of the window', { turns: [usage(79_000), usage(81_000)] }, 'full'],
-    ['past the mid mark, cache expired', { turns: [usage(20_000), usage(20_000 + M.mid)], now: T + HOUR + 1 }, 'cold'],
-    ['past the mid mark, cache warm', { turns: [usage(20_000), usage(20_000 + M.mid)], now: T + HOUR - 1 }, undefined],
-    ['below the mid mark, cache expired', { turns: [usage(20_000), usage(20_000 + M.mid - 1)], now: T + 3 * HOUR }, undefined],
-    ['no sizes reported: the pack\'s estimate', { epoch: { ...epoch, addedTokens: M.high }, turns: [usage(null)] }, 'full'],
-    // From the prepare mark (or that far below the cap) the digest of the coming fold is asked for, so it is ready by the high mark.
-    ['at the prepare mark, digest coming', { turns: [usage(20_000), usage(20_000 + M.prepare)], digest: 'coming' }, 'prepare'],
-    ['at the prepare mark, digest ready', { turns: [usage(20_000), usage(20_000 + M.prepare)], digest: 'ready' }, undefined],
-    ['at the prepare mark, no digest', { turns: [usage(20_000), usage(20_000 + M.prepare)], digest: 'none' }, undefined],
-    ['near the cap, digest coming', { turns: [usage(80_000 - (M.high - M.prepare) - 1_000), usage(80_000 - (M.high - M.prepare))], digest: 'coming' }, 'prepare'],
-    // Past the high mark the epoch waits for its digest, but never past the hard mark or the cap.
-    ['past the high mark, digest coming', { turns: [usage(20_000), usage(20_000 + M.high + 1_000)], digest: 'coming' }, 'due'],
-    ['past the high mark, digest ready', { turns: [usage(20_000), usage(20_000 + M.high + 1_000)], digest: 'ready' }, 'full'],
-    ['past the high mark, no digest', { turns: [usage(20_000), usage(20_000 + M.high + 1_000)], digest: 'none' }, 'full'],
-    ['at the hard mark, digest coming', { turns: [usage(10_000), usage(10_000 + M.hard)], digest: 'coming' }, 'full'],
-    ['past 40% of the window, digest coming', { turns: [usage(79_000), usage(81_000)], digest: 'coming' }, 'full']
+    ['a runtime compaction', { turns: [usage(20_000), usage(30_000, 1)] }, 'compacted'],
+    ['below the fold point', { turns: [usage(20_000), usage(P - 1)] }, undefined],
+    ['at the fold point', { turns: [usage(20_000), usage(P)] }, 'full'],
+    ["no sizes reported: the pack's estimate", { epoch: { ...epoch, addedTokens: P }, turns: [usage(null)] }, 'full'],
+    ['Auto on 1M tokens, 300k sent: it goes on', { turns: [usage(30_000, 0, 1_000_000), usage(300_000, 0, 1_000_000)], budget: auto }, undefined],
+    // Near the fold point the digest of the coming fold is asked for, so it is usually ready; the fold never waits for it.
+    ['near the fold point, digest coming', { turns: [usage(Math.ceil(P * BOT_CHAT_DIGEST_LEAD))], digest: 'coming' }, 'prepare'],
+    ['near the fold point, digest ready', { turns: [usage(Math.ceil(P * BOT_CHAT_DIGEST_LEAD))], digest: 'ready' }, undefined],
+    ['near the fold point, no digest', { turns: [usage(Math.ceil(P * BOT_CHAT_DIGEST_LEAD))], digest: 'none' }, undefined],
+    ['at the fold point, digest coming', { turns: [usage(P)], digest: 'coming' }, 'full']
   ]
   it.each(rows)('%s', (_name, input, expected) => {
     expect(chatEpochEnd({
       epoch: 'epoch' in input ? input.epoch : epoch,
       selection: input.selection ?? SEL,
       turns: input.turns ?? [],
-      now: input.now ?? T,
-      budget,
+      budget: input.budget ?? atSetting,
       ...(input.digest ? { digest: input.digest } : {})
     })).toBe(expected)
   })
 
-  it('the budget: 40% of the window, under the owner\'s compaction point, and the short cache when none was reported', () => {
-    expect(contextBudget({ contextWindow: 200_000 })).toMatchObject({ cap: 80_000, cacheTtlMs: 5 * 60_000 })
-    expect(contextBudget({ contextWindow: 200_000, compactAt: 60_000 }).cap).toBe(54_000)
-    expect(contextBudget({}).cap).toBe(Infinity)
+  it("the fold point is where a thread compacts under the same setting; with it off, or unread, the window's own limit", () => {
+    expect(atSetting().foldAt).toBe(P)
+    expect(auto().foldAt).toBe(settingCompactionPoint({ compactionEnabled: true, compactionTokens: 'model-max' }, 1_000_000))
+    // Auto before the window is known waits for it, as a thread does.
+    expect(contextBudget({ context: { compactionEnabled: true, compactionTokens: 'model-max' } }).foldAt).toBe(Infinity)
+    expect(contextBudget({ contextWindow: 200_000, context: { compactionEnabled: false, compactionTokens: 120_000 } }).foldAt).toBe(contextCompactionPoint(200_000))
+    expect(contextBudget({ contextWindow: 200_000 }).foldAt).toBe(contextCompactionPoint(200_000))
+    expect(contextBudget({}).foldAt).toBe(Infinity)
   })
 })

@@ -1,4 +1,5 @@
 import { createErrorProvider, knownAppError } from '../../shared/errors'
+import { MicrophoneInUseError } from '../speech/microphoneClaim'
 const voiceErrors = createErrorProvider({
   voice_permission_denied: { category: 'denied', retryable: false, message: 'Microphone access was denied. Allow microphone access in system or browser settings, then retry.' },
   voice_device_missing: { category: 'unavailable', retryable: false, message: 'No microphone was found. Connect a microphone, then retry.' },
@@ -6,6 +7,9 @@ const voiceErrors = createErrorProvider({
   voice_unsupported: { category: 'unsupported', retryable: false, message: 'Microphone recording is unavailable in this environment.' }
 })
 export function normalizeVoiceError(error: unknown) {
+  if (error instanceof MicrophoneInUseError) {
+    return knownAppError({ code: 'voice_microphone_in_use', message: error.message }, { category: 'unavailable', retryable: true })
+  }
   const name = error && typeof error === 'object' && 'name' in error ? error.name : undefined
   if (name === 'NotAllowedError' || name === 'SecurityError') return voiceErrors.create('voice_permission_denied', error)
   if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return voiceErrors.create('voice_device_missing', error)
