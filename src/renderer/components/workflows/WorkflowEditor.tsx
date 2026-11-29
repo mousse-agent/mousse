@@ -1,6 +1,7 @@
 import { Redo2, Undo2, Code2, Network, Wand2, Play, ListTree, History, CircleCheck } from '../../lib/icons'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { ArchiveDefinitionDialog, FixIssuesLink, PublishImpactDialog, SaveFailed, SaveStateLabel, useAutosave, type PublishUser } from '../automations/EditorParts'
+import { ArchiveDefinitionDialog, FixIssuesLink, PublishImpact, SaveFailed, SaveStateLabel, showArchivedToast, useAutosave, usePublishUsers, type PublishUser } from '../automations/EditorParts'
+import { confirmNavigation } from '../../services/navigationGuards'
 import { parseWorkflowCommand } from '../../../shared/workflows/workflowCommand'
 import { definitionSaveState, publishBlockReason } from '../automations/editorState'
 import { RowMenu } from '../integrations/RowMenu'
@@ -114,8 +115,6 @@ export function WorkflowEditor({
   const [saving, setSaving] = useState(false)
   /** The last save failed: its message, shown with Retry. */
   const [saveError, setSaveError] = useState<string | null>(null)
-  /** Automations that run this workflow, asked about before Publish. */
-  const [publishUsers, setPublishUsers] = useState<PublishUser[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [conflictMessage, setConflictMessage] = useState<string | null>(null)
   const [leaveOpen, setLeaveOpen] = useState(false)
@@ -299,17 +298,10 @@ export function WorkflowEditor({
       return []
     }
   }
+  const publishUsers = usePublishUsers(usersOf, document ? `${document.id}:${document.slug}` : null)
 
-  const publish = async (confirmed = false) => {
+  const publish = async () => {
     if (!document || dirty || blocking.length > 0) return
-    if (!confirmed) {
-      const users = await usersOf()
-      if (users.length) {
-        setPublishUsers(users)
-        return
-      }
-    }
-    setPublishUsers(null)
     setSaving(true)
     setError(null)
     const started = gate.current.current()
@@ -506,6 +498,12 @@ export function WorkflowEditor({
         if (!shouldApplyAsyncResult(started, gate.current.current())) return
         archived.current = true
         onBack()
+        const { id } = document
+        const unarchive = client.unarchive?.bind(client)
+        showArchivedToast(document.name || draft.manifest.name || 'Untitled workflow', unarchive && (async () => {
+          await unarchive({ profileId, id })
+          if (onOpenDefinition && await confirmNavigation()) onOpenDefinition(id)
+        }))
       })
       .catch((caught: unknown) => {
         if (shouldApplyAsyncResult(started, gate.current.current())) {
@@ -550,6 +548,7 @@ export function WorkflowEditor({
         ) : (
           <SaveStateLabel state={saveState} extra={sourceError ? 'Invalid source' : saving ? 'Saving…' : null} />
         )}
+        {!readOnly && saveState === 'changes' ? <PublishImpact users={publishUsers} /> : null}
         {!readOnly && !dirty ? <FixIssuesLink issues={blocking} onShow={showBlockingIssue} /> : null}
         <div className="wf-actions">
           {readOnly ? (
@@ -622,13 +621,12 @@ export function WorkflowEditor({
                 title: dirty ? 'Save or discard your edits to export the saved draft.' : undefined,
                 onSelect: exportBundle
               },
-              ...(archiveSupported ? [{ label: 'Archive', action: 'archive', danger: true, onSelect: () => setArchiveOpen(true) }] : [])
+              ...(archiveSupported ? [{ label: 'Archive', action: 'archive', danger: true, onSelect: () => (dirty ? setArchiveOpen(true) : archive()) }] : [])
             ]}
           />
         </div>
       </header>
       {saveError ? <SaveFailed message={saveError} busy={saving} onRetry={() => void saveDraft()} /> : null}
-      {publishUsers ? <PublishImpactDialog users={publishUsers} onCancel={() => setPublishUsers(null)} onPublish={() => void publish(true)} /> : null}
       {error ? (
         <div className="wf-banner wf-banner--error" role="alert">
           {error}
@@ -829,7 +827,6 @@ export function WorkflowEditor({
         open={archiveOpen}
         kind="workflow"
         name={document.name || draft.manifest.name || 'Untitled workflow'}
-        dirty={dirty}
         onCancel={() => setArchiveOpen(false)}
         onConfirm={() => {
           setArchiveOpen(false)

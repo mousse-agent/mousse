@@ -26,7 +26,7 @@ import type { VendorSettingsView } from '../../shared/harness/vendorSettings'
 export interface DriverSettingsFile {
   /** The file an entry's processes read, from their launch environment; undefined when there is no one file. */
   path(env: NodeJS.ProcessEnv, config: InstanceConfig): string | undefined
-  read(path: string, options: { shared: boolean; confirmed?: boolean }): VendorSettingsView
+  read(path: string, options: { shared: boolean }): VendorSettingsView
   write(path: string, key: string, value: string | null, expectedRevision: string): void
   /**
    * Whether this change, once written, ends a model route an entry reading the file agreed to

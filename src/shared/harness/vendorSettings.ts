@@ -23,17 +23,12 @@ export interface VendorSettingEntry {
 }
 
 export interface VendorSettingsView {
-  /** The provider's name in copy ("Codex settings", "This also changes Codex in your terminal."). */
+  /** The provider's name in copy ("Codex settings"). */
   vendor: string
   /** The file the provider reads, which edits are written to. */
   path: string
   /** The file is the user's own (shared with the terminal): an edit changes the CLI there too. */
   shared: boolean
-  /**
-   * A shared file only: the user already agreed, once for this file, that edits change their
-   * terminal's CLI too. The service keeps that answer; until then it refuses an edit without it.
-   */
-  confirmed?: boolean
   exists: boolean
   /**
    * The file's contents as read, as an opaque tag (it says nothing about the values). An edit names
@@ -55,9 +50,4 @@ export interface SetVendorSettingInput {
   value: string | null
   /** The `revision` of the view the edit was made on. */
   expectedRevision: string
-  /**
-   * The user agreed, in this request, that edits of this shared file also change the CLI in their
-   * terminal. The service remembers it for the file.
-   */
-  confirmShared?: boolean
 }

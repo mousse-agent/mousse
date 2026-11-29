@@ -28,12 +28,9 @@ const section = (title: string) => [...host.querySelectorAll('.bot-about-fold')]
 const rows = (title: string) => [...section(title)?.querySelectorAll('.settings-item-title') ?? []].map((element) => element.firstChild?.textContent ?? '')
 /** Runs on: each line's label. */
 const setupRows = () => [...section('Runs on')?.querySelectorAll('.bot-about-line, .bot-about-row') ?? []].map((element) => element.querySelector('span')?.textContent)
-/** Remove asks first, as everywhere in Settings: the first click only arms it. */
-async function remove(label: string, confirm = 'Confirm remove') {
-  const before = fake.calls.length
+/** Remove acts on the first click. */
+async function remove(label: string) {
   await click(button(label))
-  expect(fake.calls.length).toBe(before)
-  await click(button(confirm))
 }
 const ALL_OPEN = ['context', 'prompt', 'permissions', 'automations', 'reminders', 'setup']
 async function show(current = bot) {
@@ -434,7 +431,7 @@ describe('About this bot', () => {
       'Follows up when acme/app#12 merges'
     ])
     expect(reminders()[3]!.querySelector('.settings-item-desc [title]')!.getAttribute('title')).toBe(`Gives up: ${reminderWhenText(at)}`)
-    await remove('Cancel reminder: Call mum.', 'Confirm cancel')
+    await remove('Cancel reminder: Call mum.')
     expect(fake.calls).toContainEqual(['cancelReminder', 'b1', 'rem_1'])
     expect(reminders().map((row) => row.querySelector('.bot-about-clamp')!.textContent)).toEqual(['Check the weather.', 'Look at the logs again.', 'Tell them it shipped.'])
   })
