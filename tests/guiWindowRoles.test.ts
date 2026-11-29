@@ -43,7 +43,7 @@ function testWindow(id: number) {
     show: vi.fn(),
     focus: vi.fn(),
     minimize: vi.fn(),
-    webContents: { id, send: vi.fn() }
+    webContents: Object.assign(new EventEmitter(), { id, send: vi.fn(), isDestroyed: () => false })
   }
 }
 
@@ -88,8 +88,25 @@ beforeEach(() => {
   } as unknown as GuiIpcServices, roles)
 })
 
-const invoke = (channel: string, window: ReturnType<typeof testWindow>) =>
-  electron.handlers.get(channel)!({ sender: window.webContents })
+const invoke = (channel: string, window: ReturnType<typeof testWindow>, ...args: unknown[]) =>
+  electron.handlers.get(channel)!({ sender: window.webContents }, ...args)
+
+it('refuses another microphone use, ignores foreign or stale releases, and frees a closed window’s claim', async () => {
+  const claim = 'speech:claimMicrophone'
+  const release = 'speech:releaseMicrophone'
+  const { token } = await invoke(claim, main, 'voice chat') as { token: number }
+  expect(token).toBeGreaterThan(0)
+  await invoke(release, pill, token)
+  await expect(invoke(claim, pill, 'meeting')).resolves.toEqual({ holder: 'voice chat' })
+  await expect(invoke(claim, main, 'dictation')).resolves.toEqual({ holder: 'voice chat' })
+
+  await invoke(release, main, token)
+  await expect(invoke(claim, main, 'dictation')).resolves.toHaveProperty('token')
+  await invoke(release, main, token)
+  await expect(invoke(claim, pill, 'meeting')).resolves.toEqual({ holder: 'dictation' })
+  main.webContents.emit('destroyed')
+  await expect(invoke(claim, pill, 'meeting')).resolves.toHaveProperty('token')
+})
 
 const deliver = (recipients: Array<ReturnType<typeof testWindow>>, type: ProtocolEvent['type'], data: unknown): void => {
   const event = { type, profileId: 'profile', threadId: 't1', sequence: ++sequence, data }
