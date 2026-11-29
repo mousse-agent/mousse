@@ -19,7 +19,7 @@ import { allPinned, isCustomSlotName, isPinned, plainLabel, shownPick, slotsAllO
 import type { BotImageOption } from '../images/BotImageMaker'
 import { botPickProviderOptions, type LlmProviderOption } from '../../../shared/settings'
 import { copyBotAttachments, removeBotAttachments, type SavedBotAttachment } from './attachments'
-import { BotEngineError, type BotEngine } from '../activation/BotEngine'
+import { BotEngineError, memoryLaneOf, type BotEngine } from '../activation/BotEngine'
 import type { BotMemoryAdmin } from '../seams'
 import type { BotQuestionRow, BotStore } from '../store/BotStore'
 import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
@@ -788,13 +788,15 @@ export class BotChatService {
   /**
    * Messages from another device whose chat turn has not started, from a device that can no longer reach the bot
    * (`lost`, read now): none is delivered. Its turn is cancelled and the chat says so in one line. A turn already running
-   * carries on, and so does the bot's work: they are the owner's, not the device's.
+   * carries on, and so does the bot's work: they are the owner's, not the device's. A turn the device's message did not
+   * start (a wake, a held call's result) is held to the device too, but is not a message: it still runs, reading the
+   * owner's threads only (`BotEngine.ownerTurn`).
    */
   async withdrawQueued(lost: (botId: string, node: string) => boolean): Promise<number> {
     let withdrawn = 0
     for (const botId of this.engine.botIds())
       for (const row of this.store.laneActivations(botId, 'chat', ['queued'])) {
-        const node = row.trigger.kind === 'manual' ? row.trigger.owner?.node : undefined
+        const node = row.trigger.kind === 'manual' && memoryLaneOf(row) === 'chat' ? row.trigger.owner?.node : undefined
         if (!node || !lost(botId, node)) continue
         await this.engine.stop(row.id)
         if (this.store.activation(row.id)?.status !== 'cancelled') continue
@@ -1026,10 +1028,11 @@ export class BotChatService {
    * `bots.schedules.add`: the owner gives the bot a schedule from the Automations page. A model picked by hand for it
    * (#673) is saved on the entry that offers it now, as a row's pick is (refused when none does), and like any pick it
    * runs there or not at all; its name is kept beside it for older builds. Without one, its runs take the Work rows.
+   * `from`: another device added it; its runs act on the owner's threads no wider than that device may here.
    */
-  async addSchedule(botId: string, when: BotSchedule['when'], prompt: string, model?: string): Promise<BotDetail> {
+  async addSchedule(botId: string, when: BotSchedule['when'], prompt: string, model?: string, from?: BotOwnerTurn): Promise<BotDetail> {
     const pick = await this.scheduleChecked(botId, when, prompt, model)
-    this.engine.addSchedule(botId, { when, prompt, ...(model && pick ? { model, pick } : {}) }, 'owner')
+    this.engine.addSchedule(botId, { when, prompt, ...(model && pick ? { model, pick } : {}) }, 'owner', false, from)
     return this.detailOf(botId)
   }
 

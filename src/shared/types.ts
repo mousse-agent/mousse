@@ -125,6 +125,13 @@ export interface ScheduledJobBot {
    * runs run there or not at all. Absent on one saved by name only, which is matched by name as before.
    */
   pick?: { instanceId: string; model: string; effort?: string; credential?: 'subscription' | 'api_key' | 'ambient'; account?: string }
+  /**
+   * The other device it was added for: from that device (`bots.schedules.add`), or by the bot in a turn held to that
+   * device's limit (`bot_schedule_add`). Its runs act on the owner's threads no wider than `limit` and that device's
+   * limit at each run, and only read them once the device no longer reaches the bot. `node` is absent when the device
+   * was not named. Absent: added on this computer, and its runs are held to no device.
+   */
+  device?: { node?: string; limit: PermissionMode }
 }
 
 /** The saved agent a job's runs use (`ScheduledJob.agent`): its latest published revision at each run. */

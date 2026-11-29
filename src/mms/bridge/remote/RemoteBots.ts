@@ -1120,11 +1120,12 @@ export function remoteBotMethods(options: {
     method('bots.chat.clear', async (p, port) => port.chatClear(botId(p))),
     method('bots.memory.wipe', async (p, port) => port.memoryWipe(botId(p), p.keep === 'saved' ? 'saved' : undefined)),
     method('bots.reset', async (p, port) => ({ bot: remoteBotSummary((await port.reset(botId(p))).bot) })),
-    // An automation the owner gives the bot, as one added on this computer's Automations page. It grants no permission:
-    // its runs use the permissions the bot holds. Its time, its prompt, the bot's ceiling of schedules and a model no
-    // longer offered are refused first.
-    method('bots.schedules.add', async (p, port) =>
-      remoteBotDetail(await port.addSchedule(botId(p), p.when as BotSchedule['when'], p.prompt as string, typeof p.model === 'string' ? p.model : undefined)),
+    // An automation the owner gives the bot from this device. It grants no permission: its runs use the permissions the
+    // bot holds, and act on the owner's threads no wider than this device may here, at each run (its limit saved now and
+    // its limit then, the narrower); once the device no longer reaches the bot, they only read them. Its time, its
+    // prompt, the bot's ceiling of schedules and a model no longer offered are refused first.
+    method('bots.schedules.add', async (p, port, context) =>
+      remoteBotDetail(await port.addSchedule(botId(p), p.when as BotSchedule['when'], p.prompt as string, typeof p.model === 'string' ? p.model : undefined, { limit: limitOf(context), node: context.caller.node })),
       first((p, port) => asked(() => port.scheduleCheck(botId(p), p.when as BotSchedule['when'], p.prompt as string, typeof p.model === 'string' ? p.model : undefined)))
     ),
     method('bots.devices.get', async (p, _port, context) => devicesView(botId(p), context.caller.node)),

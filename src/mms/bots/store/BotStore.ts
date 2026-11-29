@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { ProfileDatabase, type Migration, type ProfileDatabaseFault } from '../../run/db/ProfileDatabase'
-import type { BotActivationStatus, BotActivationTrigger, BotLane, BotManifest, BotModelOverride, BotModelPick, BotSchedule } from '../../../shared/bots/personal/definition'
+import type { BotActivationStatus, BotActivationTrigger, BotLane, BotManifest, BotModelOverride, BotModelPick, BotOwnerTurn, BotSchedule } from '../../../shared/bots/personal/definition'
 import { canonicalManifest } from '../../../shared/bots/personal/manifest'
 import type { ActivationLimits } from './scopes'
 import type { BotThreadRole } from '../../../shared/bots/personal/authority'
@@ -18,7 +18,7 @@ import { WAKE_LINE_PREFIX, type BotWakeEvent, type BotWakeFired } from '../../..
 import { BOT_JOB_ENDED, THREAD_MESSAGE_KEY_PREFIX, type BotJob, type BotJobAsker, type BotJobState } from '../../../shared/bots/personal/jobs'
 import { BOT_MEMORY_SCHEMA_SQL } from '../memory/schema'
 import { runProvenance } from '../activation/turnKinds'
-import { narrowPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
+import { isPermissionMode, narrowPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 
 /**
  * `<profileHome>/bots/bots.db` (PR 6 §4): personal bots' grants, threads, activations, dispatches
@@ -550,6 +550,14 @@ CREATE TABLE bot_chain_holds(
 ) STRICT;
 CREATE INDEX bot_chain_holds_held ON bot_chain_holds(bot_id, status);
 `
+  },
+  {
+    // A reminder, wake or watcher set in a turn held to another device keeps that device and its limit (`BotOwnerTurn`),
+    // so what it starts later is held to the device too. Older rows have none and start what they started before.
+    version: 17,
+    sql: `
+ALTER TABLE bot_reminders ADD COLUMN device_json TEXT;
+`
   }
 ]
 
@@ -783,6 +791,11 @@ export interface BotReminderRow {
   ownerSet?: boolean | null
   /** The work this timer wakes (v11); existing writers leave it null. */
   workId?: string | null
+  /**
+   * The other device the turn that set it was held to (v17): the work or wake it starts is held to that device too
+   * (`BotEngine.deviceOf`). Absent: set on this computer, or before v17.
+   */
+  device?: BotOwnerTurn
 }
 
 function jsonOf<T>(value: unknown): T | null {
@@ -792,6 +805,13 @@ function jsonOf<T>(value: unknown): T | null {
   } catch {
     return null
   }
+}
+
+/** A reminder's saved device (v17), when it names a known limit; anything else is none. */
+function deviceOf(value: unknown): { device?: BotOwnerTurn } {
+  const saved = jsonOf<{ limit?: unknown; node?: unknown }>(value)
+  if (!saved || !isPermissionMode(saved.limit)) return {}
+  return { device: { limit: saved.limit, ...(typeof saved.node === 'string' && saved.node ? { node: saved.node } : {}) } }
 }
 
 function reminderOf(row: Row): BotReminderRow {
@@ -815,7 +835,8 @@ function reminderOf(row: Row): BotReminderRow {
     chain: num(row.chain) ?? 0,
     workId: str(row.work_id),
     snoozedFrom: str(row.snoozed_from),
-    ownerSet: num(row.owner_set) === null ? null : num(row.owner_set) === 1
+    ownerSet: num(row.owner_set) === null ? null : num(row.owner_set) === 1,
+    ...deviceOf(row.device_json)
   }
 }
 
@@ -2718,11 +2739,13 @@ export class BotStore {
 
   // -- Reminders (bot_reminders, v6): a bot's one-off times; repeating ones are schedules in the shared store --------
 
-  insertReminder(row: Omit<BotReminderRow, 'workId' | 'status' | 'deliveredAt' | 'messageId' | 'activationId' | 'wake' | 'event' | 'fired' | 'chain' | 'snoozedFrom' | 'ownerSet'> & Partial<Pick<BotReminderRow, 'wake' | 'event' | 'chain' | 'ownerSet' | 'snoozedFrom' | 'workId'>>): void {
+  insertReminder(row: Omit<BotReminderRow, 'workId' | 'status' | 'deliveredAt' | 'messageId' | 'activationId' | 'wake' | 'event' | 'fired' | 'chain' | 'snoozedFrom' | 'ownerSet' | 'device'> & Partial<Pick<BotReminderRow, 'wake' | 'event' | 'chain' | 'ownerSet' | 'snoozedFrom' | 'workId' | 'device'>>): void {
+    const device = row.device?.limit ? { limit: row.device.limit, ...(row.device.node ? { node: row.device.node } : {}) } : undefined
     this.run(
-      "INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, wake, event_json, chain, owner_set, snoozed_from, work_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, wake, event_json, chain, owner_set, snoozed_from, work_id, device_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?)",
       row.id, row.botId, row.dueAt, row.text, row.work?.title ?? null, row.work?.brief ?? null, row.replyTo, row.createdAt,
-      row.wake ? 1 : 0, row.event ? JSON.stringify(row.event) : null, row.chain ?? 0, row.ownerSet == null ? null : row.ownerSet ? 1 : 0, row.snoozedFrom ?? null, row.workId ?? null
+      row.wake ? 1 : 0, row.event ? JSON.stringify(row.event) : null, row.chain ?? 0, row.ownerSet == null ? null : row.ownerSet ? 1 : 0, row.snoozedFrom ?? null, row.workId ?? null,
+      device ? JSON.stringify(device) : null
     )
   }
 
