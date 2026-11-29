@@ -328,7 +328,6 @@ const PHRASES: Record<string, Phrase> = {
   'providers.instances.removeInstall': PROVIDER,
   'providers.instances.cancelInstall': PROVIDER,
   'providers.instances.update': PROVIDER,
-  'providers.instances.allowKnownProblem': PROVIDER,
   'providers.instances.refreshModels': PROVIDER,
   'providers.instances.refreshAllModels': PROVIDER,
   'providers.instances.setModelPrefs': PROVIDER,

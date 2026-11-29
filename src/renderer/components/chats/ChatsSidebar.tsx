@@ -21,6 +21,7 @@ import { setBotChecklistHidden, useBotChecklistHidden } from '../bots/botCheckli
 import { botSetupBlock, botWallTitle } from '../bots/botSetup'
 import { ComputerBadgeView } from '../ComputerBadge'
 import { offlineLabel, useComputer } from '../../lib/computers'
+import { ThreadSpeechIndicator, useSpeakingBotId } from '../../readAloud/ThreadSpeechIndicator'
 import '../../styles/chats.css'
 import '../../styles/bots.css'
 
@@ -158,9 +159,11 @@ function BotPinButton({ bot, pinned }: { bot: BotSummary; pinned: boolean }) {
 
 export function ChatsSidebar() {
   const snapshot = useChatsStore((s) => s.snapshot)
+  // Only what the workspace shows is chosen: the list looked at from a thread marks no chat or bot. A bot being opened
+  // shows as chosen from the click on (`openingBotId`).
+  const chatsWorkspace = useAppStore((s) => s.sidebarMode === 'chats')
   const activeId = useChatsStore((s) => s.activeChatId)
   const openChat = useChatsStore((s) => s.openChat)
-  // A bot being opened shows as chosen from the click on (`openingBotId`).
   const activeBotId = useChatsStore((s) => s.openingBotId ?? s.activeBotId)
   const openBot = useChatsStore((s) => s.openBot)
   const bots = useBotsStore((s) => s.bots)
@@ -168,6 +171,8 @@ export function ChatsSidebar() {
   const marks = useBotsStore((s) => s.marks)
   const filter = useBotsStore((s) => s.filter)
   const botsProfile = useBotsStore((s) => s.profileId)
+  // The bot whose chat is being read aloud: its row has Pause and Stop, as a thread's row has.
+  const speakingBotId = useSpeakingBotId()
   // The marks and the saved filter are read when the list shows, never at app open.
   useEffect(() => { useBotsStore.getState().showList() }, [botsProfile])
   const [networkOpen, setNetworkOpen] = useState(false)
@@ -189,7 +194,7 @@ export function ChatsSidebar() {
   // The sidebar lists the bots itself: after a restart it shows without the chat pane.
   useBotsPolling()
   const newBot = () => useBotsStore.getState().openNewBot()
-  const row = (chat: ChatSummary) => <button type="button" key={chat.id} className={`chat-list-row${chat.id === activeId ? ' active' : ''}`} onClick={() => void openChat(chat.id)}>
+  const row = (chat: ChatSummary) => <button type="button" key={chat.id} className={`chat-list-row${chatsWorkspace && chat.id === activeId ? ' active' : ''}`} onClick={() => void openChat(chat.id)}>
     <ChatAvatar name={chat.name} group={chat.kind === 'group'} />
     <span className="chat-list-text"><span className="chat-list-name">{chat.name}</span><span className="chat-list-preview">{chat.presentation === 'network' ? 'Space conversation' : chat.run?.state === 'running' ? 'Working…' : chat.lastMessage?.text || `${chat.participants.filter((p) => p.kind === 'agent').length} agent${chat.kind === 'group' ? 's' : ''}`}</span></span>
     {chat.run?.state === 'running' && <span className="chat-working-dot" aria-label="Working" />}
@@ -220,7 +225,8 @@ export function ChatsSidebar() {
             ? <div className="bot-list">{listed.map((bot) => {
               const own = marks[bot.id] ?? NO_MARKS
               return <BotHoverCard key={bot.id} bot={bot}>
-                <BotRow bot={bot} marks={own} active={bot.id === activeBotId} happyUntil={happy[bot.id]} onOpen={() => void openBot(bot.id)} onMenu={openBotMenu(bot)} />
+                <BotRow bot={bot} marks={own} active={chatsWorkspace && bot.id === activeBotId} happyUntil={happy[bot.id]} onOpen={() => void openBot(bot.id)} onMenu={openBotMenu(bot)} />
+                {speakingBotId === bot.id && <ThreadSpeechIndicator wave />}
                 <BotPinButton bot={bot} pinned={Boolean(own.pinnedAt)} />
               </BotHoverCard>
             })}</div>

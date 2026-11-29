@@ -8,8 +8,7 @@ import type { ProviderLoginResult } from '../../../shared/providerAuth'
 import type { LoginSession } from '../../providers/LoginSession'
 import { cliLaunch, withUserEnv, type CliLaunch } from '../cliConfig'
 import type { AcpConnection, AcpLaunchRequest } from '../acp/connection'
-import { GROK_LABEL, GROK_PRESET, GROK_TESTED_VERSION, grokCaps } from '../acp/presets/grok'
-import { compatibilityFields } from '../compatibility'
+import { GROK_LABEL, GROK_PRESET, GROK_MANAGED_VERSION, grokCaps } from '../acp/presets/grok'
 import type { AgentInstalls, PackageBinarySpec } from '../agents/install'
 import { DIST_DIR } from '../agents/receipt'
 import { compareVersions, decodeInstanceConfig, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver, type ManagedInstall } from '../driver'
@@ -149,7 +148,6 @@ export function grokDriver(options: GrokDriverOptions = {}): HarnessDriver {
     kind: 'grok',
     label: GROK_LABEL,
     binaryNames: cliNames('grok'),
-    ...compatibilityFields('grok'),
     latestVersion: { kind: 'npm', package: '@xai-official/grok' },
     multiInstance: true,
     privateHome: true,
@@ -221,10 +219,10 @@ function createGrokRuntime(context: DriverContext, options: GrokDriverOptions, r
     }
   }
 
-  /** The managed copy of the tested version, when it is installed. */
+  /** The managed copy of `GROK_MANAGED_VERSION`, when it is installed. */
   const spec = (): PackageBinarySpec | undefined => {
     try {
-      return grokPackageSpec(GROK_TESTED_VERSION)
+      return grokPackageSpec(GROK_MANAGED_VERSION)
     } catch {
       return undefined
     }

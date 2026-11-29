@@ -6,6 +6,8 @@ import { useReadAloudStore } from '../readAloud/readAloudStore'
 
 /** Marks a conversation whose selected text can be replied to from its composer. */
 export const QUOTE_SOURCE_ATTRIBUTE = 'data-quote-source'
+/** On a conversation that is a bot's chat: that bot's id, whose row in Chats shows a reading of its selected text. */
+export const SPEECH_BOT_ATTRIBUTE = 'data-speech-bot'
 
 interface Spot {
   /** Where the selection ends: the bar starts here, moved left as far as its width needs to stay in the window. */
@@ -14,6 +16,8 @@ interface Spot {
   text: string
   /** The conversation's composer, for Reply; null where there is none (Read aloud only). */
   target: HTMLTextAreaElement | null
+  /** The bot whose chat the text is in (`ReadAloudOptions.botId`); null in a thread. */
+  botId: string | null
 }
 
 const GAP = 6
@@ -62,7 +66,8 @@ function readSpot(): Spot | null {
     anchor: end.right - EDGE,
     top: below ? end.bottom + GAP : Math.max(EDGE, end.top - GAP - BAR_HEIGHT),
     text,
-    target
+    target,
+    botId: source.getAttribute(SPEECH_BOT_ATTRIBUTE)
   }
 }
 
@@ -70,7 +75,7 @@ function readSpot(): Spot | null {
  * The bar beside text selected in a conversation: Read aloud, and Reply where the conversation has a composer (#364).
  * Reply puts the text in that composer as a Reply pill, at the caret; the agent gets it in double quotes, alone in its
  * paragraph. Read aloud keeps the selection, so the bar stays and shows Stop while it plays; clicking away closes the
- * bar and the reading goes on; Stop beside the thread in the sidebar ends it.
+ * bar and the reading goes on; Stop beside the thread in the sidebar (beside the bot, in Chats) ends it.
  */
 export function SelectionReplyButton() {
   const [spot, setSpot] = useState<Spot | null>(null)
@@ -153,7 +158,7 @@ export function SelectionReplyButton() {
       <button
         type="button"
         className="selection-action"
-        onClick={() => useReadAloudStore.getState().toggle(speechKey!, spot.text)}
+        onClick={() => useReadAloudStore.getState().toggle(speechKey!, spot.text, spot.botId ? { botId: spot.botId } : undefined)}
         aria-label={readLabel}
         aria-busy={status === 'loading' || undefined}
         title={error ?? (status === 'loading' ? 'Preparing audio, click to stop' : undefined)}

@@ -116,7 +116,7 @@ const SENTENCE_MARK = /[.!?…]+["'’”)\]]*(?=\s|$)/g
  * "Dr.") never does. After "etc." or a word with dots in it ("a.m.", "notes.md"), it does only
  * before a capital letter or the end of the text.
  */
-export function endsSentence(text: string, at: number, mark: string): boolean {
+export function endsSentence(text: string, at: number, mark: string, followedByMore = false): boolean {
   if (!mark.startsWith('.') || mark.startsWith('..')) return true
   const word = /([A-Za-z0-9]+(?:\.[A-Za-z0-9]+)*)$/.exec(text.slice(0, at))?.[1]
   if (!word) return true
@@ -124,22 +124,23 @@ export function endsSentence(text: string, at: number, mark: string): boolean {
   if (ABBREVIATIONS.has(lower) || TITLES.has(word)) return false
   if (lower !== 'etc' && !word.includes('.')) return true
   const next = text.slice(at + mark.length).trimStart()
-  return next === '' || /^["'“‘(]?[A-Z]/.test(next)
+  return next === '' ? !followedByMore : /^["'“‘(]?[A-Z]/.test(next)
 }
 
 /** The sentences of one paragraph. Decimals, file names and versions keep their dots. */
-export function splitSentences(paragraph: string): string[] {
+export function splitSentences(paragraph: string, completeOnly = false): string[] {
   const sentences: string[] = []
   let start = 0
   for (const match of paragraph.matchAll(SENTENCE_MARK)) {
-    if (!endsSentence(paragraph, match.index, match[0])) continue
     const end = match.index + match[0].length
+    if (completeOnly && end === paragraph.length) continue
+    if (!endsSentence(paragraph, match.index, match[0], completeOnly)) continue
     const sentence = paragraph.slice(start, end).trim()
     if (sentence) sentences.push(sentence)
     start = end
   }
   const rest = paragraph.slice(start).trim()
-  if (rest) sentences.push(rest)
+  if (rest && !completeOnly) sentences.push(rest)
   return sentences
 }
 

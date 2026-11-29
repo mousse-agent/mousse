@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from '
 import type { BotState } from '../../../../shared/bots/personal/chat'
 import { BOT_ACCESSORY_HEX, BOT_ACCESSORY_LABELS, BOT_COLOUR_HEX, botEyeColourOf, botEyesOf, botKindOf, normalizeBotLook, type BotLook, type KnownBotLook } from '../../../../shared/bots/personal/look'
 import { useMotionScale } from '../../../lib/motion'
-import { hexToRgb } from './facePoses'
+import { hexToRgb, holdsPose, VOICE_FACE_STATES, type VoiceFaceState } from './facePoses'
 import { sharedFaceRenderer, sharedFaceRendererStatus, subscribeSharedFaceRenderer, type FaceHandle, type FaceSpec } from './faceRenderer'
 import { useFaceMode } from './faceMode'
 import { HybridFace } from './HybridFace'
@@ -14,9 +14,10 @@ import './face.css'
  * `happy` is the renderer-only "done" moment. `head` shows the head (lists, header, messages: 34 to
  * 48 px); `full` the whole mouse (About, the empty page: 88 to 104 px). `still` draws the pose
  * without motion; reduced motion does the same. `sleep` shows an idle face resting: the paused pose with its
- * floating z, at full colour, since a resting bot is not paused.
+ * floating z, at full colour, since a resting bot is not paused. `listening`, `thinking` and `speaking` are voice
+ * chat's (`VOICE_FACE_STATES`).
  */
-export type BotFaceState = BotState | 'happy'
+export type BotFaceState = BotState | 'happy' | VoiceFaceState
 
 export interface BotFaceProps {
   look: BotLook
@@ -45,7 +46,7 @@ function drawnProps(props: BotFaceProps): DrawnFaceProps {
   return props.sleep === true && props.state === 'idle' ? { ...props, state: 'paused', resting: true } : props
 }
 
-export const BOT_FACE_STATES: readonly BotFaceState[] = ['idle', 'working', 'needs_you', 'stuck', 'paused', 'happy']
+export const BOT_FACE_STATES: readonly BotFaceState[] = ['idle', 'working', 'needs_you', 'stuck', 'paused', 'happy', ...VOICE_FACE_STATES]
 const DEFAULT_SIZE = 40
 const MIN_SIZE = 16
 const MAX_SIZE = 256
@@ -102,8 +103,9 @@ export function BotFace(input: BotFaceProps) {
     wasFlatRef.current = flat
     if (flat) drawnRef.current = false
   })
-  // Settings → Labs → Performance (faceMode.ts): a moving face as a kept body picture with flat eyes over it.
-  if (mode === 'hybrid' && status === 'ready' && !broken && !props.still && !motionOff) {
+  // Settings → Labs → Performance (faceMode.ts): a moving face as a kept body picture with flat eyes over it. A voice
+  // state already holds a kept picture and moves by CSS, so it stays as it is.
+  if (mode === 'hybrid' && status === 'ready' && !broken && !props.still && !motionOff && !holdsPose(normalized.state)) {
     return <HybridFace look={normalized.look} state={normalized.state} size={normalized.size} view={normalized.view} className={props.className} label={props.label} resting={props.resting} away={props.away} />
   }
   if (flat) return <BotFaceStill {...props} />
@@ -204,6 +206,9 @@ export function BotFaceStill(input: DrawnFaceProps) {
   const asleep = state === 'paused'
   const mousse = botKindOf(known) === 'mousse'
   const mouseInk = botEyeColourOf(known) === 'white' ? '#f2f2f0' : '#1c1c1f'
+  // Listening opens the eyes wide, as needs you does; thinking looks up and away.
+  const tall = state === 'needs_you' || state === 'listening'
+  const glance = state === 'thinking' ? GLANCE : undefined
   return (
     <svg
       className={`bot-face bot-face-still${props.className ? ` ${props.className}` : ''}`}
@@ -220,7 +225,7 @@ export function BotFaceStill(input: DrawnFaceProps) {
       {...a11y(props.label)}
     >
       {mousse ? (
-        <MousseStill colour={body} whiteEyes={botEyeColourOf(known) === 'white'} asleep={asleep} tall={state === 'needs_you'} />
+        <MousseStill colour={body} whiteEyes={botEyeColourOf(known) === 'white'} asleep={asleep} tall={tall} glance={glance} />
       ) : (
         <>
           <circle cx="10" cy="11" r="7" fill={body} />
@@ -232,9 +237,9 @@ export function BotFaceStill(input: DrawnFaceProps) {
               <line x1="23" y1="22" x2="26.5" y2="22" />
             </g>
           ) : (
-            <g fill={mouseInk}>
-              <ellipse cx="15.5" cy="21.5" rx="1.8" ry={state === 'needs_you' ? 3 : 2.4} />
-              <ellipse cx="24.5" cy="21.5" rx="1.8" ry={state === 'needs_you' ? 3 : 2.4} />
+            <g fill={mouseInk} transform={glance}>
+              <ellipse cx="15.5" cy="21.5" rx="1.8" ry={tall ? 3 : 2.4} />
+              <ellipse cx="24.5" cy="21.5" rx="1.8" ry={tall ? 3 : 2.4} />
             </g>
           )}
           <circle cx="20" cy="27" r="1.3" fill="#1c1c1f" />
@@ -258,6 +263,9 @@ export function BotFaceStill(input: DrawnFaceProps) {
   )
 }
 
+/** Where a flat face's eyes move to look up and away (thinking), in its 40 × 40 box. */
+const GLANCE = 'translate(1.4 -1.6)'
+
 /** Mixes two colours given as 0 to 1 channels, into a hex colour. */
 function mixRgb(a: readonly number[], b: readonly number[], t: number): string {
   return `#${a.map((v, i) => Math.round(Math.min(1, v + (b[i] - v) * t) * 255).toString(16).padStart(2, '0')).join('')}`
@@ -267,7 +275,7 @@ function mixRgb(a: readonly number[], b: readonly number[], t: number): string {
  * The Mousse traced from the face shader's shape: the mousse with its curl (light at the top, deep
  * at the bottom), the glass outline and rim, and flat eyes in white or near-black.
  */
-function MousseStill({ colour, whiteEyes, asleep, tall }: { colour: string; whiteEyes: boolean; asleep: boolean; tall: boolean }) {
+function MousseStill({ colour, whiteEyes, asleep, tall, glance }: { colour: string; whiteEyes: boolean; asleep: boolean; tall: boolean; glance?: string }) {
   const id = useId()
   const c = hexToRgb(colour)
   const white = [1, 1, 1]
@@ -303,7 +311,7 @@ function MousseStill({ colour, whiteEyes, asleep, tall }: { colour: string; whit
           <line x1="21.6" y1="29.4" x2="25" y2="29.4" />
         </g>
       ) : (
-        <g fill={ink}>
+        <g fill={ink} transform={glance}>
           <ellipse cx="16.7" cy="29.2" rx="1.9" ry={tall ? 3.2 : 2.6} />
           <ellipse cx="23.3" cy="29.2" rx="1.9" ry={tall ? 3.2 : 2.6} />
         </g>

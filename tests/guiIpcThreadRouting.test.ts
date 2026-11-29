@@ -30,6 +30,7 @@ vi.mock('../src/renderer/components/profiles/ProfileSwitcher', () => ({ ProfileS
 vi.mock('../src/renderer/components/chats/ChatsSidebar', () => ({ ChatsSidebar: () => null }))
 
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import { MmsProtocolError, type LocalMmsClient } from '../src/mms/protocol/client'
 import { GUI_REQUIRED_METHODS, connectGuiClient, daemonSupports, readThreadEditorFile, writeThreadEditorFile } from '../src/main/mms/guiDaemonCompatibility'
@@ -88,10 +89,21 @@ const sent = (method: string) => calls.filter((call) => call.method === method)
 
 beforeAll(() => {
   expect(isQualifiedId(REMOTE)).toBe(true)
-  registerGuiIpc({ guiMms: inert(guiMms), presentation, settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, () => null)
+  registerGuiIpc({ guiMms: inert(guiMms), presentation, settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, new WindowRoles())
 })
 beforeEach(() => { calls.length = 0; windows.length = 0; presentation.setActiveThreadId(null) })
 afterEach(() => { legacyClient = undefined; vi.restoreAllMocks() })
+
+it('forwards the selected bot and answer kind through the thread-create handler', async () => {
+  const answeredAs = { botId: 'garden-helper', kind: 'quick_chat' }
+  const thread = { id: 'new-thread', name: 'Garden', answeredAs: { ...answeredAs, name: 'Garden helper' } }
+  request.mockImplementationOnce(async (method, params) => {
+    calls.push({ method, params })
+    return { thread, threads: [thread] }
+  })
+  await expect(invoke('threads:create', 'Garden', undefined, { answeredAs })).resolves.toEqual(thread)
+  expect(sent('threads.create')).toEqual([{ method: 'threads.create', params: { name: 'Garden', projectId: undefined, answeredAs } }])
+})
 
 describe('calls about a request name the thread for the router', () => {
   it('forwards the thread id given by the window', async () => {

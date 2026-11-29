@@ -5,6 +5,7 @@ import {readFileSync,readdirSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {GuiMmsController} from '../../../src/main/mms/GuiMmsController'
 import {registerGuiIpc} from '../../../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../../../src/main/windows/windowRoles'
 import {PresentationState} from '../../../src/main/mms/PresentationState'
 import {newId} from '../../../src/shared/net'
 import {getDefaultSettings} from '../../../src/shared/settings'
@@ -20,18 +21,18 @@ const hash=(bytes:Uint8Array)=>createHash('sha256').update(bytes).digest('hex')
 async function run(){
   await app.whenReady()
   const gui=new GuiMmsController({homeDir:config.home,endpointOverride:config.endpoint,ownerTokenOverride:config.ownerToken,disableAutoStart:true,requestTimeoutMs:10000});gui.on('error',()=>{})
-  let active:BrowserWindow|null=null
-  registerGuiIpc({guiMms:gui,presentation:new PresentationState(),settings:{get:()=>getDefaultSettings()} as never,browserView:{init:()=>{}} as never,repoRoot:config.home},()=>active)
+  const roles = new WindowRoles()
+  registerGuiIpc({guiMms:gui,presentation:new PresentationState(),settings:{get:()=>getDefaultSettings()} as never,browserView:{init:()=>{}} as never,repoRoot:config.home}, roles)
   const windows:BrowserWindow[]=[]
   const win=()=>{const result=new BrowserWindow({show:false,webPreferences:{preload:config.preload,sandbox:false,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});windows.push(result);return result}
   const owner=win(),member=win()
-  const call=<T=any>(window:BrowserWindow,method:string,params:unknown={}):Promise<T>=>{active=window;return window.webContents.executeJavaScript(`window.mousse.platformRequest.request(${JSON.stringify(method)},${JSON.stringify(params)})`) as Promise<T>}
-  const deny=async(window:BrowserWindow,method:string,params:unknown):Promise<string|undefined>=>{active=window;return window.webContents.executeJavaScript(`window.mousse.platformRequest.request(${JSON.stringify(method)},${JSON.stringify(params)}).then(()=>({allowed:true}),error=>({code:error.code})).then(value=>value.code)`) as Promise<string|undefined>}
+  const call=<T=any>(window:BrowserWindow,method:string,params:unknown={}):Promise<T>=>{return window.webContents.executeJavaScript(`window.mousse.platformRequest.request(${JSON.stringify(method)},${JSON.stringify(params)})`) as Promise<T>}
+  const deny=async(window:BrowserWindow,method:string,params:unknown):Promise<string|undefined>=>{return window.webContents.executeJavaScript(`window.mousse.platformRequest.request(${JSON.stringify(method)},${JSON.stringify(params)}).then(()=>({allowed:true}),error=>({code:error.code})).then(value=>value.code)`) as Promise<string|undefined>}
   try{
     await gui.start()
     for(const window of windows){await gui.prepareWindow(window.webContents);await window.loadURL('data:text/html,<html><body>Actual production Net and Chats IPC</body></html>')}
-    active=owner;await owner.webContents.executeJavaScript(`window.mousse.profiles.bind(${JSON.stringify(config.ownerProfile)})`)
-    active=member;await member.webContents.executeJavaScript(`window.mousse.profiles.bind(${JSON.stringify(config.memberProfile)})`)
+    roles.register(owner, 'main');await owner.webContents.executeJavaScript(`window.mousse.profiles.bind(${JSON.stringify(config.ownerProfile)})`)
+    roles.register(member, 'pill');await member.webContents.executeJavaScript(`window.mousse.profiles.bind(${JSON.stringify(config.memberProfile)})`)
     const exposed=await owner.webContents.executeJavaScript(`({bridge:typeof window.mousse.platformRequest.request==='function',nodeUnavailable:typeof window.require==='undefined',ownerTokenUnavailable:!('ownerToken' in window.mousse),legacyControlUnavailable:!('control' in window.mousse)})`)
     await call(owner,'net.init',{listen:true,port:0,name:'GUI owner'});await call(owner,'net.protect',{passphrase:config.passphrase})
     await call(member,'net.init',{listen:true,port:0,name:'GUI member'});await call(member,'net.protect',{passphrase:config.passphrase})

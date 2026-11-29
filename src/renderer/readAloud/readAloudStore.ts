@@ -16,11 +16,17 @@ interface PendingRead {
   key: string
   text: string
   threadId: string | null
+  botId: string | null
 }
 
 export interface ReadAloudOptions {
   /** False for audio that belongs to no thread, like the sample in Settings. Defaults to true. */
   inThread?: boolean
+  /**
+   * The bot whose chat the text is in. Its reading shows beside that bot in the Chats sidebar, and beside no thread:
+   * a bot's chat leaves the thread chosen last selected.
+   */
+  botId?: string
 }
 
 interface ReadAloudState {
@@ -28,6 +34,8 @@ interface ReadAloudState {
   activeKey: string | null
   /** Thread the speaking message belongs to, for the indicator in the threads sidebar. */
   threadId: string | null
+  /** Bot whose chat the speaking message is in, for the same indicator in the Chats sidebar. */
+  botId: string | null
   status: ReadAloudStatus
   /** Loudness of the audio that is playing, for the sound wave. */
   levels: AudioLevels | null
@@ -39,6 +47,11 @@ interface ReadAloudState {
   pending: PendingRead | null
   syncProfile: (profileId: string) => void
   toggle: (key: string, markdown: string, options?: ReadAloudOptions) => void
+  startStreaming: (
+    key: string,
+    threadId: string | null,
+    speak: (selection: ReadAloudSelection, options: SpeakOptions) => Promise<void>
+  ) => StreamingRead | null
   stop: () => void
   /** Pauses or resumes the message that is playing. */
   togglePause: () => void
@@ -47,6 +60,12 @@ interface ReadAloudState {
   confirmPicker: (selection: ReadAloudSelection) => void
   setSelection: (selection: ReadAloudSelection | null) => void
   deleteLocalModel: (modelId: LocalTtsModelId) => Promise<LocalTtsModelStatus>
+}
+
+interface StreamingRead {
+  signal: AbortSignal
+  abort: () => void
+  done: Promise<void>
 }
 
 const ERROR_VISIBLE_MS = 6000
@@ -68,14 +87,14 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
   const endSession = (): void => {
     session?.controller.abort()
     session = null
-    set({ activeKey: null, threadId: null, status: 'idle', levels: null })
+    set({ activeKey: null, threadId: null, botId: null, status: 'idle', levels: null })
   }
 
-  const start = ({ key, text, threadId }: PendingRead, selection: ReadAloudSelection): void => {
+  const start = ({ key, text, threadId, botId }: PendingRead, selection: ReadAloudSelection): void => {
     endSession()
     const mine = { id: ++lastSessionId, controller: new AbortController(), pause: new PauseGate() }
     session = mine
-    set({ activeKey: key, threadId, status: 'loading', error: null })
+    set({ activeKey: key, threadId, botId, status: 'loading', error: null })
     const options: SpeakOptions = {
       signal: mine.controller.signal,
       onPlaying: () => {
@@ -99,13 +118,14 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       .finally(() => {
         if (session !== mine) return
         session = null
-        set({ activeKey: null, threadId: null, status: 'idle', levels: null })
+        set({ activeKey: null, threadId: null, botId: null, status: 'idle', levels: null })
       })
   }
 
   return {
     activeKey: null,
     threadId: null,
+    botId: null,
     status: 'idle',
     levels: null,
     error: null,
@@ -133,7 +153,8 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
         showError(key, 'There is nothing to read aloud in this message')
         return
       }
-      const read: PendingRead = { key, text, threadId: options?.inThread === false ? null : useAppStore.getState().activeThreadId }
+      const botId = options?.botId ?? null
+      const read: PendingRead = { key, text, threadId: botId || options?.inThread === false ? null : useAppStore.getState().activeThreadId, botId }
       const { selection } = get()
       if (!selection) {
         endSession()
@@ -141,6 +162,45 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
         return
       }
       start(read, selection)
+    },
+
+    startStreaming: (key, threadId, speak) => {
+      get().syncProfile(useAppStore.getState().profileId)
+      endSession()
+      const { selection } = get()
+      if (!selection) {
+        get().openPicker()
+        return null
+      }
+
+      const mine = { id: ++lastSessionId, controller: new AbortController(), pause: new PauseGate() }
+      const signal = mine.controller.signal
+      const abort = (): void => {
+        if (session === mine) endSession()
+      }
+      session = mine
+      set({ activeKey: key, threadId, status: 'loading', error: null })
+      const options: SpeakOptions = {
+        signal,
+        voice: voiceFor(currentSpeechPreferences(), selection),
+        speed: () => currentSpeechPreferences().speed,
+        pause: mine.pause,
+        onPlaying: () => {
+          if (session === mine) set({ status: mine.pause.paused ? 'paused' : 'playing' })
+        },
+        onLevels: (levels) => {
+          if (session === mine) set({ levels })
+        }
+      }
+      const done = Promise.resolve()
+        .then(() => {
+          if (!signal.aborted) return speak(selection, options)
+        })
+        .catch((error: unknown) => {
+          if (session === mine) showError(key, ipcErrorMessage(error) || 'Read aloud failed')
+        })
+        .finally(abort)
+      return { signal, abort, done }
     },
 
     stop: endSession,

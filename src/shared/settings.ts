@@ -1,6 +1,7 @@
 import { normalizeErrorReportSettings, type ErrorReportSettings } from './bugReports'
 import { normalizeProfilerSettings, type ProfilerSettings } from './diagnostics/profiler'
 import { normalizeDriverPath } from './computerUse'
+import type { PillSettings } from './pill'
 import type { MousseIntegrationsSettings, SkillModelSettings } from './integrations'
 import { isExpiryPreset, type ExpiryPreset } from './threadExpiry'
 import type { LocalModelFacts } from './localServers'
@@ -559,6 +560,8 @@ export interface MousseSettings {
   notifications: NotificationSettings
   /** Keyboard shortcut overrides by command id; only changes are stored, `null` unbinds. */
   shortcuts: ShortcutOverrides
+  /** Absent until set. The pill's defaults live in DEFAULT_PILL_SETTINGS. */
+  pill?: PillSettings
   permissions: PermissionSettings
   context: ContextSettings
   agentAccess: AgentAccessSettings

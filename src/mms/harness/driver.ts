@@ -9,7 +9,6 @@ import type { CliProviderConfigPatch, ConfiguredProvider, ProviderLoginResult, P
 import type { LlmModelOption, LlmProviderOption } from '../../shared/settings'
 import type { UserQuestionService } from '../orchestrator/UserQuestionService'
 import type { AcpSource } from './acp/preset'
-import type { KnownBrokenVersions } from './compatibility'
 import type { LoginSession } from '../providers/LoginSession'
 import type { ProviderAdapter } from './adapter'
 import type { McpTurnBinding } from '../run/mcp/appTools/registry'
@@ -26,7 +25,7 @@ import type { VendorSettingsView } from '../../shared/harness/vendorSettings'
 export interface DriverSettingsFile {
   /** The file an entry's processes read, from their launch environment; undefined when there is no one file. */
   path(env: NodeJS.ProcessEnv, config: InstanceConfig): string | undefined
-  read(path: string, options: { shared: boolean; confirmed?: boolean }): VendorSettingsView
+  read(path: string, options: { shared: boolean }): VendorSettingsView
   write(path: string, key: string, value: string | null, expectedRevision: string): void
   /**
    * Whether this change, once written, ends a model route an entry reading the file agreed to
@@ -536,10 +535,6 @@ export interface HarnessDriver {
   readonly label: string
   /** Executable names searched on PATH; empty for runtimes Mousse hosts itself. */
   readonly binaryNames: readonly string[]
-  /** Versions Mousse was tested with (`COMPATIBILITY`); a newer one is reported, never blocked. */
-  readonly testedVersions?: { min: string; max: string }
-  /** Versions known not to work (`COMPATIBILITY`): turns on them are refused until the user allows the version. */
-  readonly knownBroken?: readonly KnownBrokenVersions[]
   /** Where the newest published version is known from; none for an agent whose releases Mousse cannot see. */
   readonly latestVersion?: LatestVersionSource
   /**
@@ -586,7 +581,7 @@ export interface HarnessDriver {
   toolControlReason?(config: InstanceConfig, installedVersion: string | undefined, instanceId: string): string | undefined
   /**
    * Its caps are proven for one executable (Grok's held check): every admission stats the executable again, and one that
-   * changed since its last check is refused until it is checked again, as a known-broken version's is.
+   * changed since its last check is refused until it is checked again.
    */
   readonly binaryBoundCaps?: boolean
   /** How the driver's instances sign in, for display; per entry when it depends on the entry's config (`methodLabelOf`). */
@@ -723,12 +718,6 @@ export interface HarnessDriver {
    * where its sandbox can't run), read with the installed version. Absent or empty: every granted tool is offered.
    */
   botWithheldTools?(config: InstanceConfig, installedVersion?: string, instanceId?: string): readonly NeutralTool[]
-  /**
-   * Why a bot's work won't run on the entry, as Runs on says it once (a Codex whose installed version hasn't been checked
-   * for bots), read with the installed version; the tooltip says more. Absent or undefined: nothing to say. The turn
-   * itself is refused where it starts, whatever this says.
-   */
-  botRunsOnNote?(config: InstanceConfig, installedVersion?: string): { text: string; title: string } | undefined
   /**
    * How the runtime holds a bot's turn on this computer now (its sandbox for commands, its hosted web search), for the
    * hold rule of a bot's subagents (`subagentHold`): a subagent is never held less tightly than its work. `env`: the

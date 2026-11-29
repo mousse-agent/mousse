@@ -64,13 +64,9 @@ export class LiveChunker {
     return pieces
   }
 
-  /** Hands out everything left, for when the recording ends. */
-  finish(): Float32Array {
-    const rest = this.buffer.slice(0, this.length)
-    this.length = 0
-    this.frames = []
-    this.loudest = 0
-    return rest
+  /** Hands out the requested prefix of pending audio, or everything when the recording ends. */
+  finish(samples = this.length): Float32Array {
+    return this.take(samples)
   }
 
   private append(samples: Float32Array): void {
@@ -93,10 +89,13 @@ export class LiveChunker {
 
   private nextPiece(): Float32Array | null {
     const cut = this.pauseCut() ?? (this.length >= this.maxSamples ? this.forcedCut() : null)
-    if (cut === null) return null
-    const piece = this.buffer.slice(0, cut)
-    this.buffer.copyWithin(0, cut, this.length)
-    this.length -= cut
+    return cut === null ? null : this.take(cut)
+  }
+
+  private take(samples: number): Float32Array {
+    const piece = this.buffer.slice(0, samples)
+    this.buffer.copyWithin(0, samples, this.length)
+    this.length -= samples
     this.frames = []
     this.loudest = 0
     this.measureFrames()

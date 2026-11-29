@@ -48,6 +48,7 @@ export interface EnqueueMessageInput {
   permissionMode?: PermissionMode
   origin?: QueuedMessage['origin']
   sentFrom?: QueuedMessage['sentFrom']
+  localSender?: true
   /** Queued because the thread's lease was held (`QueuedMessage.waitsForLease`). */
   waitsForLease?: boolean
 }
@@ -280,6 +281,7 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       ...(item.heldAfterStop === true ? { heldAfterStop: true as const } : {}),
       ...(item.waitsForLease === true && state === 'pending' && intent === 'normal' ? { waitsForLease: true as const } : {}),
       ...(isPermissionMode(item.permissionMode) ? { permissionMode: item.permissionMode } : {}),
+      ...(item.localSender === true ? { localSender: true as const } : {}),
       ...(typeof item.sentFrom?.node === 'string' && item.sentFrom.node ? { sentFrom: { node: item.sentFrom.node } } : {}),
       // Only a steering item is bound to a run.
       ...(state === 'steering' && typeof item.steerRunId === 'string' && item.steerRunId ? { steerRunId: item.steerRunId } : {}),
@@ -401,6 +403,7 @@ export function enqueueMessage(
     ...(input.stopGeneration !== undefined ? { stopGeneration: input.stopGeneration } : {}),
     ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
     ...(input.sentFrom ? { sentFrom: input.sentFrom } : {}),
+    ...(input.localSender === true ? { localSender: true as const } : {}),
     ...(input.origin ? { origin: input.origin } : {}),
     ...(input.waitsForLease && (input.intent ?? 'normal') === 'normal' ? { waitsForLease: true as const } : {})
   }
@@ -480,6 +483,8 @@ export interface QueuedMessagePatch {
   origin?: AgentOrigin | null
   /** A mode the edited item must not exceed; it can only tighten what the item already had. */
   permissionMode?: PermissionMode
+  /** The edited text has no known sender. */
+  clearSender?: true
   /** The computer the edit came from: the text is theirs now. */
   sentFrom?: QueuedMessage['sentFrom']
   /**
@@ -523,10 +528,12 @@ export function editQueuedMessage(
     content = patch.content.trim()
     if (!content && !(current.images && current.images.length > 0)) throw new QueueValidationError('Queued message content is required.')
   }
-  const { runId: _runId, ...withoutRun } = current
-  const { origin: _origin, ...withoutOrigin } = patch.dropRun ? withoutRun : current
+  const { localSender: _localSender, sentFrom: _sentFrom, ...anonymous } = current
+  const original = patch.clearSender ? anonymous : current
+  const { runId: _runId, ...withoutRun } = original
+  const { origin: _origin, ...withoutOrigin } = patch.dropRun ? withoutRun : original
   const item: QueuedMessage = {
-    ...(patch.origin === null ? withoutOrigin : patch.dropRun ? withoutRun : current),
+    ...(patch.origin === null ? withoutOrigin : patch.dropRun ? withoutRun : original),
     content,
     ...(patch.mode !== undefined ? { mode: normalizeChatMode(patch.mode) } : {}),
     ...(patch.origin ? { origin: patch.origin } : {}),

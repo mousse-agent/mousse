@@ -14,7 +14,7 @@ import { describeStatus, type InstanceSnapshot } from '../../src/shared/harness/
 import { snapshot } from '../providerSnapshotFixture'
 
 const noop = async () => {}
-const actions = { configure: noop, enable: noop, install: noop, cancelInstall: noop, update: noop, signIn: noop, signOut: noop, recheck: noop, allowKnownProblem: noop, removeInstall: async () => ({ removed: true }) } as unknown as InstanceActions
+const actions = { configure: noop, enable: noop, install: noop, cancelInstall: noop, update: noop, signIn: noop, signOut: noop, recheck: noop, removeInstall: async () => ({ removed: true }) } as unknown as InstanceActions
 const BASE = 'https://llm.example.com/v1'
 const OFFER = { table: 'mine', name: 'Mine', baseUrl: BASE, host: 'llm.example.com', keyMasked: '•••• 9z8y' }
 const RUNNING: ModelRouteView = { kind: 'custom', table: 'mine', name: 'Mine', host: 'llm.example.com', keyMasked: '•••• 9z8y' }

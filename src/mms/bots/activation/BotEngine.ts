@@ -119,7 +119,9 @@ import { botTaskItems } from './botTasks'
 import type { BackgroundJobService } from '../../background/BackgroundJobService'
 import { BotWatchers, DEFAULT_WATCHER_MINUTES, MAX_WATCHER_COMMAND_CHARS, MAX_WATCHER_MINUTES, watcherMatchProblem, type WatcherEnd, type WatcherSpec, type WatcherView } from '../watchers'
 import { lockedEnv } from '../../harness/env'
-import { MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, type BotMessageSender } from '../../../shared/bots/personal/botMessages'
+import { MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, otherComputerNote, type BotMessageSender, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
+import { qualifyId } from '../../../shared/threadRef'
+import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
 import { message as mousseMessage, notice as mousseNotice, quoted } from '../../../shared/mousseContext'
 import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, MAX_WAKE_BRIEF_CHARS, WAKE_LINE_PREFIX, wakeEventLabel, wakeFiredLabel, wakeInput, wakeLoopKey, SILENT_REPLY, type BotWakeEvent, type BotWakeFired } from '../../../shared/bots/personal/wakes'
 import type { LlmProviderOption } from '../../../shared/settings'
@@ -139,8 +141,8 @@ import { BotDefinitionError, upgradeDefinitionV1, type BotDefinitionEntry, type 
 import { chipCallOf } from '../activity/BotActivitySink'
 import { botFilesFolder, botManifestDigest, compileBotThread, subagentManifest, type BotPermissions, type CompileInput } from '../grants/compile'
 import { shortModelName } from '../../../shared/modelNames'
-import { isCodexBotRefusal } from '../../../shared/harness/codexBotVersion'
-import { BOT_RUN_REPORT_LINE } from '../memory/contextPack'
+import { isCodexBotRefusal } from '../../../shared/harness/codexBotRefusals'
+import { BOT_RUN_REPORT_LINE, usableToolsSignature } from '../memory/contextPack'
 import { BOT_CHAT_TURN_END_KEY, BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TEXT } from '../../../shared/bots/personal/memory'
 import { rollUpChips, type BotChipCall } from '../../../shared/bots/personal/chips'
 import type { BotActivityCalls, BotActivityContext, BotChainHeld, BotActivitySink, BotContextProvider, BotDispatchEnd, BotJournal, BotJournalInput, BotMcpListing, BotMemoryAdmin, BotModelChange, BotModelProblem, BotModelResolution, BotModelResolver, BotProcessSupervision, BotToolHost, BotWorkList, BotWorkModel, BotWorkStarted } from '../seams'
@@ -219,6 +221,14 @@ function requestedMessageId(sender: string, requestKey: string): string {
 function heldMessageId(messageId: string): string {
   return `bhold_${messageId}`
 }
+/**
+ * Another of the owner's bots as `bot_list` names it: one of this computer, or one of another computer (`elsewhere`:
+ * where it lives, its id there, and whether that computer is offline now), named here by its qualified id.
+ */
+interface OtherBot { botId: string; name: string; does: string; paused: boolean; elsewhere?: { node: string; botId: string; computer: string; offline: boolean } }
+/** The repeat guard's start for a bot whose owner never wrote to it: every message it ever sent counts. */
+const EPOCH = new Date(0).toISOString()
+
 /** A held wake: what `addWake` would have set. */
 /** `device`: the other device the turn that set it was held to; the wake, once continued, keeps it. */
 interface HeldWake { brief: string; dueAt: string; event: BotWakeEvent | null; hours: number; chain: number; replyTo: string | null; device?: BotOwnerTurn }
@@ -315,6 +325,11 @@ export interface BotEngineHost {
    */
   deviceLimit?(botId: string, node: string): PermissionMode | null | undefined
   /**
+   * The bots of the owner's other computers (`bot_list`, `bot_send`), while Bridge is on: those each computer lets this
+   * one reach, and a message sent to the bot's own computer. Absent, or undefined now: only this computer's bots.
+   */
+  otherComputersBots?(): OtherComputersBotsPort | undefined
+  /**
    * The bots' schedules, in the shared scheduled-job store (`BotScheduleBook`): automations whose Who is the bot. The
    * one scheduler claims each occurrence and hands it to `runScheduledOccurrence`. Absent: no bot has schedules here.
    */
@@ -394,8 +409,6 @@ export interface BotEngineHost {
   /** The app's model listing (`harness.llmProviders`), which Runs on narrows to `modelOptions` for the model picker. */
   modelListing?(): Promise<LlmProviderOption[]>
   unavailableModelReason?(instanceId: string): string | undefined
-  /** Runs on's line for a bot's row on an entry (`HarnessGateway.botRunsOnNote`): a Codex not checked for bots. */
-  runsOnNote?(instanceId: string): { text: string; title: string } | undefined
   /** Runs on's Images row (#1088): the image models on offer, and a bot's pictures today (`BotImageMaker`). */
   images?: BotChatImages
   /** This computer's name, the one computer a bot runs on for now. */
@@ -1113,7 +1126,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(host.modelOptions ? { modelOptions: host.modelOptions } : {}),
       ...(host.modelListing ? { modelListing: host.modelListing } : {}),
       ...(host.unavailableModelReason ? { unavailableModelReason: host.unavailableModelReason } : {}),
-      ...(host.runsOnNote ? { runsOnNote: host.runsOnNote } : {}),
       ...(host.images ? { images: host.images } : {}),
       ...(host.computerName ? { computerName: host.computerName } : {}),
       ...(host.otherComputers ? { otherComputers: host.otherComputers } : {}),
@@ -3432,6 +3444,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // its preamble: the system text stays the same on every turn, so a runtime keeps its thread and cache.
     const readOnlyThreads = row.lane === 'chat' && compiled.permissions.threads !== undefined && threadsReadOnlyOf(row) ? BOT_THREADS_READ_ONLY_TURN_NOTE : undefined
     const preamble = [pack, readOnlyThreads].filter(Boolean).join('\n\n') || undefined
+    // A later turn of a running chat epoch is not sent the list of Mousse tools again when its conversation holds it.
+    const epochTools = epoch ? this.host.context?.epochTools?.(row.botId, epoch.id) : undefined
+    const usableToolsHeld = epochTools ? (names: readonly string[]): boolean => {
+      const signature = usableToolsSignature(names)
+      if (signature === epochTools.held) return true
+      epochTools.hold(signature)
+      return false
+    } : undefined
     const browser = compiled.permissions.browser ? this.browserTurn(row, payload.runId, controller.signal) : undefined
     let confirmationAttempted = false
     // What the owner allows now, from the permissions this dispatch runs with: a chat turn is told what its work
@@ -3484,6 +3504,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       history: dispatch.kind === 'start' ? (cleared ? 'cleared' : epoch ? 'thread' : 'none') : 'thread',
       lane: row.lane,
       ...(preamble ? { preamble } : {}),
+      ...(usableToolsHeld ? { usableToolsHeld } : {}),
       ...(browser ? { browser } : {}),
       steer: this.steerFor(row, dispatch.n)
     }
@@ -7597,15 +7618,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * A subagent's turn compiled for `selection`'s runtime, with what the work's turn holds now (`subagentManifestOf`), by
    * the same code that compiles the bot's own turns (`compileBotThread` with `subagent`), less
    * what that runtime would hold less tightly than the work's (`holdOf`): refused when that runtime can't run without it,
-   * can't hold the bot to its grant, or (Codex) is a version not checked for bots.
+   * or can't hold the bot to its grant.
    */
   private compileSubagent(row: BotActivationRow, selection: ProviderSelection, deadline: number, parentRunId?: string): { compiled: Extract<ReturnType<typeof compileBotThread>, { ok: true }>; effective: BotManifest; definition: BotDefinition; grant: { digest: string; manifest: BotManifest }; hold: BotSubagentHold } | { refused: string; hold?: BotSubagentHold; manifest?: BotManifest; parentEntry?: string } {
     const definition = this.host.definitions.revision(row.botId, row.revision)
     const grant = this.store.activeGrant(row.botId)
     // A grant narrowed since the work started (About → Remove) holds the subagent to what it holds now.
     if (!definition || !grant) return { refused: `Your permissions changed since this work started. ${SUBAGENT_NOTHING_STARTED}` }
-    const unchecked = this.host.runsOnNote?.(selection.instanceId)
-    if (unchecked) return { refused: `${unchecked.text} ${SUBAGENT_NOTHING_STARTED}` }
     // A subagent's own subagent holds no more than that subagent (what it was compiled from, within the grant now), and
     // is held against that subagent's entry, not the work's: never less tightly than its parent.
     const parent = parentRunId !== undefined ? this.subagentHeld.get(parentRunId) : undefined
@@ -9974,7 +9993,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       show: (botId, activationId, card) => this.showCard(botId, activationId, card)
     },
     bots: {
-      list: (botId) => this.otherBots(botId).map((bot) => ({ botId: bot.botId, name: bot.name, does: bot.does, ...(bot.paused ? { paused: true as const } : {}) })),
+      list: (botId) => this.otherBots(botId).map((bot) => ({
+        botId: bot.botId,
+        name: bot.name,
+        does: bot.does,
+        ...(bot.paused ? { paused: true as const } : {}),
+        ...(bot.elsewhere ? { computer: bot.elsewhere.computer, ...(bot.elsewhere.offline ? { offline: true as const } : {}) } : {})
+      })),
+      elsewhere: () => this.computersElsewhere(),
       send: (botId, from, input) => this.sendBotMessage(botId, from, input)
     },
     jobs: {
@@ -11001,13 +11027,39 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   // changes no grant.
 
   /** The owner's other bots, as `bot_list` names them: each one's name, what it does, and whether it is paused. */
-  private otherBots(botId: string): Array<{ botId: string; name: string; does: string; paused: boolean }> {
-    return this.store.listRegistry().filter((row) => row.botId !== botId).flatMap((row) => {
+  private otherBots(botId: string): OtherBot[] {
+    const here = this.store.listRegistry().filter((row) => row.botId !== botId).flatMap((row): OtherBot[] => {
       const entry = this.host.definitions.get(row.botId)
       if (!entry) return []
       const definition = entry.published ?? entry.draft
       return [{ botId: row.botId, name: definition.name, does: plainLabel(definition.description, 200), paused: Boolean(row.pausedReason) }]
     })
+    // The owner's bots on their other computers that let this computer reach them, named by their qualified ids.
+    const elsewhere = this.elsewhereNow()?.bots ?? []
+    return [...here, ...elsewhere.map((bot): OtherBot => ({
+      botId: bot.id,
+      name: bot.name,
+      does: plainLabel(bot.does, 200),
+      paused: Boolean(bot.paused),
+      elsewhere: { node: bot.node, botId: bot.botId, computer: bot.computer, offline: Boolean(bot.offline) }
+    }))]
+  }
+
+  /** What this computer keeps of the owner's other computers' bots now; undefined while Bridge is off or it can't be read. */
+  private elsewhereNow(): ReturnType<OtherComputersBotsPort['list']> | undefined {
+    try {
+      return this.host.otherComputersBots?.()?.list()
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * The owner's other computers whose bots this one's bots can't message now, and why (`bot_list`): one with bots
+   * listed is left out, as its bots say it.
+   */
+  private computersElsewhere(): Array<{ computer: string; status: OtherComputerBotsStatus; note: string }> {
+    return (this.elsewhereNow()?.computers ?? []).flatMap((c) => c.status === 'reached' ? [] : [{ computer: c.computer, status: c.status, note: otherComputerNote(c.status, c.computer) }])
   }
 
   /**
@@ -11045,19 +11097,30 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (message.length > MAX_BOT_MESSAGE_CHARS) throw new BotEngineError('invalid_params', `A message to another bot is at most ${MAX_BOT_MESSAGE_CHARS} characters. Shorten it; nothing was sent.`)
     const others = this.otherBots(botId)
     const named = input.to.replace(/\s+/g, ' ').trim()
-    const matches = others.filter((bot) => bot.botId === named || bot.name.trim().toLowerCase() === named.toLowerCase())
-    if (!matches.length)
+    const matches = others.filter((bot) => botNamed({ ...bot, computer: bot.elsewhere?.computer }, named))
+    if (!matches.length) {
+      // Their other computers whose bots can't be messaged now say why, so a bot left out there is never just missing.
+      const why = this.computersElsewhere().map((c) => ` ${c.note}`).join('')
       throw new BotEngineError('bot_not_found', others.length
-        ? `Your owner has no other bot named "${plainLabel(named, 60)}". Their other bots: ${others.map((bot) => bot.name).join(', ')}. Nothing was sent.`
-        : 'Your owner has no other bots. Nothing was sent: tell your owner instead.')
-    if (matches.length > 1) throw new BotEngineError('invalid_params', `Your owner has ${matches.length} bots named "${plainLabel(named, 60)}", so the message can't go to one of them. Nothing was sent: tell your owner instead.`)
+        ? `Your owner has no other bot named "${plainLabel(named, 60)}". Their other bots: ${others.map((bot) => botAddressName({ name: bot.name, computer: bot.elsewhere?.computer })).join(', ')}.${why} Nothing was sent.`
+        : `Your owner has no other bots you can message.${why} Nothing was sent: tell your owner instead.`)
+    }
+    if (matches.length > 1) {
+      // Bots of the same name on different computers are told apart by their computer's name.
+      const names = matches.map((bot) => botAddressName({ name: bot.name, computer: bot.elsewhere?.computer }))
+      throw new BotEngineError('invalid_params', new Set(names.map((name) => name.toLowerCase())).size === names.length
+        ? `Your owner has ${matches.length} bots named "${plainLabel(named, 60)}": ${names.map((name) => `"${name}"`).join(', ')}. Name the one you mean that way. Nothing was sent.`
+        : `Your owner has ${matches.length} bots named "${plainLabel(named, 60)}", so the message can't go to one of them. Nothing was sent: tell your owner instead.`)
+    }
     const target = matches[0]!
     const chain = this.unownedChainOf(row) + 1
     if (target.paused) throw new BotEngineError('bot_paused', `${target.name} is paused, so it reads no messages now. Nothing was sent: tell your owner instead.`)
+    if (target.elsewhere?.offline) throw new BotEngineError('computer_offline', `${target.elsewhere.computer} is offline, so ${target.name} can't get messages now. Nothing was sent: tell your owner instead.`)
     const entry = this.entry(botId)
     const sender: BotMessageSender = { botId, name: (entry.published ?? entry.draft).name, chain }
-    // Loop detection, the one limit on messages between bots: the same words to the same bot again before the owner writes.
-    if (this.store.botMessageRowAfter(target.botId, botMessageRowText(sender.name, message), this.store.ownerLastWroteSeq(botId)))
+    // Loop detection, the one limit on messages between bots: the same words to the same bot again before the owner
+    // writes. A bot of another computer keeps its chat there, which checks it (`receiveBotMessage`'s `since`).
+    if (!target.elsewhere && this.store.botMessageRowAfter(target.botId, botMessageRowText(sender.name, message), this.store.ownerLastWroteSeq(botId)))
       throw new BotEngineError('bot_message_loop', `You already sent ${target.name} this same message since your owner last wrote. Nothing was sent: that would be a loop. Tell your owner where things stand instead.`)
     // Ping-pong: bots that keep answering each other with new words. Past `MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER` messages
     // from other bots since its owner last wrote or chose Continue, the message is held for the owner (issue #1443), and
@@ -11082,12 +11145,64 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.changed({ botId })
       return { to: target.name, held: { holdId: hold.holdId } }
     }
+    if (target.elsewhere) {
+      // Its computer posts it in that bot's chat, under this id, so a retry is the same message there.
+      const sent = await this.sendElsewhere(target.elsewhere, { from: sender, message, messageId, since: this.store.ownerLastWroteAt(botId) || EPOCH })
+      return { to: target.name, ...(sent.replayed ? { replayed: true as const } : {}) }
+    }
     const activationId = newActivationId()
     const refused = this.store.db.transaction(() => this.deliverBotMessageInTx(botId, target.botId, sender, message, activationId, messageId))
     if (refused) throw new BotEngineError(refused.code, `${target.name} can't take messages now. Nothing was sent: tell your owner instead.`)
     this.changed({ botId: target.botId })
     await this.startQueuedChat(target.botId, activationId)
     return { to: target.name }
+  }
+
+  /** Sends a message to a bot of another computer; why it did not go, in words for the sending bot. */
+  private async sendElsewhere(target: NonNullable<OtherBot['elsewhere']>, message: OtherComputerBotMessage): Promise<{ replayed?: true }> {
+    const port = this.host.otherComputersBots?.()
+    if (!port) throw new BotEngineError('computer_offline', `${target.computer} can't be reached from here now. Nothing was sent: tell your owner instead.`)
+    try {
+      return await port.send(target.node, target.botId, message)
+    } catch (error) {
+      if (error instanceof OtherComputerBotRefusal) throw new BotEngineError(error.code, error.message)
+      throw error
+    }
+  }
+
+  /**
+   * `bots.botMessage.send`: a bot of the owner's on another computer (`from.node`) sends bot `botId` here a message, as
+   * `sendBotMessage` does for a bot of this computer: shown in its chat as the sender's, it starts a chat turn here that
+   * no person started, held to the sending computer's device limit (`device`), and dropped while queued once that
+   * computer no longer reaches the bot. `messageId` makes it one message: a retry is `replayed`. Refused: the bot
+   * paused or unable to run, or the same words from the same bot since `since` (when the sender's owner last wrote to
+   * it), a loop. The bot's computer answers before the turn starts.
+   */
+  async receiveBotMessage(input: { botId: string; from: { node: string; botId: string; name: string; chain: number }; message: string; messageId: string; since?: string; device: BotOwnerTurn }): Promise<{ replayed?: true }> {
+    const registry = this.store.registry(input.botId)
+    if (!registry) throw new BotEngineError('bot_not_found', 'This bot is gone.')
+    const senderId = qualifyId(input.from.node, input.from.botId)
+    if (this.store.activationByKey(botMessageKey(senderId, input.messageId))) return { replayed: true }
+    const entry = this.entry(input.botId)
+    const name = (entry.published ?? entry.draft).name
+    if (registry.pausedReason) throw new BotEngineError('bot_paused', `${name} is paused, so it reads no messages now. Nothing was sent: tell your owner instead.`)
+    const message = input.message.trim()
+    const sender: BotMessageSender = { botId: senderId, name: input.from.name, chain: input.from.chain }
+    if (input.since !== undefined && this.store.botMessageRowSince(input.botId, botMessageRowText(sender.name, message), input.since))
+      throw new BotEngineError('bot_message_loop', `You already sent ${name} this same message since your owner last wrote. Nothing was sent: that would be a loop. Tell your owner where things stand instead.`)
+    let computer: string | undefined
+    try {
+      computer = this.host.otherComputersBots?.()?.computerName(input.from.node)
+    } catch {
+      computer = undefined
+    }
+    const activationId = newActivationId()
+    const refused = this.store.db.transaction(() => this.deliverBotMessageInTx(senderId, input.botId, sender, message, activationId, input.messageId, { device: input.device, ...(computer ? { computer } : {}) }))
+    if (refused) throw new BotEngineError(refused.code, `${name} can't take messages now. Nothing was sent: tell your owner instead.`)
+    this.changed({ botId: input.botId })
+    // The sending computer waits for the message to be kept, not for the turn it starts.
+    void this.startQueuedChat(input.botId, activationId).catch((error: unknown) => this.chatError(input.botId, error instanceof Error ? error.message : String(error)))
+    return {}
   }
 
   /**
@@ -11130,11 +11245,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Posts a bot's message in `to`'s chat, labelled as the sender's, and queues the chat turn that reads it, under
    * `messageId`; nothing more when a message under that id was delivered already.
    */
-  private deliverBotMessageInTx(botId: string, to: string, sender: BotMessageSender, message: string, activationId: string, messageId: string = randomUUID()): BotEngineError | undefined {
+  private deliverBotMessageInTx(botId: string, to: string, sender: BotMessageSender, message: string, activationId: string, messageId: string = randomUUID(), elsewhere?: { device: BotOwnerTurn; computer?: string }): BotEngineError | undefined {
     if (this.store.activationByKey(botMessageKey(botId, messageId))) return undefined
     // The turn this message starts is told when it is the last its bot may answer before its owner writes.
     const last = this.store.botMessagesReceivedAfter(to, this.store.chainBudgetFrom(to).seq) + 1 >= MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER
-    const error = this.queueChatInTx(to, botMessageKey(botId, messageId), botMessageInput({ fromName: sender.name, message, last }), activationId, undefined, sender)
+    // From a bot of another computer: held to that computer's limit here, and told where it came from.
+    const input = botMessageInput({ fromName: sender.name, message, last, ...(elsewhere?.computer ? { computer: elsewhere.computer } : {}) })
+    const error = this.queueChatInTx(to, botMessageKey(botId, messageId), input, activationId, elsewhere?.device, sender)
     // The owner reads it in the receiving bot's chat, labelled as the sender's.
     if (!error) this.chat.post({ id: botMessageRowId(botId, messageId), botId: to, author: 'bot', kind: 'notice', text: botMessageRowText(sender.name, message), lane: 'chat' })
     return error
@@ -11210,6 +11327,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const target = this.otherBots(hold.botId).find((bot) => bot.botId === message.to)
     if (!target) throw new BotEngineError('bot_not_found', `${message.toName} is no longer one of your owner's bots.`)
     if (target.paused) throw new BotEngineError('bot_paused', `${target.name} is paused.`)
+    if (target.elsewhere) {
+      // Sent first, under the id it was held with: its computer takes it once, so a Continue that settles after another
+      // sent it adds nothing there. The owner's Continue is past the repeat guard, as for a bot of this computer.
+      await this.sendElsewhere(target.elsewhere, { from: message.sender, message: message.message, messageId: message.messageId ?? randomUUID() })
+      return this.store.settleChainHold(hold.holdId, 'continued')
+    }
     const activationId = newActivationId()
     const sent = this.store.db.transaction(() => {
       if (!this.store.settleChainHold(hold.holdId, 'continued')) return false

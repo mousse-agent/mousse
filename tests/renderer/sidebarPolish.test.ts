@@ -259,7 +259,7 @@ describe('the project menu', () => {
       'New thread', 'New thread from a pull request', '—',
       'Open in Cursor', 'Show in Finder', 'Copy path', '—',
       'Pin', 'Rename', 'Change folder…', 'Change icon…', 'Git', '—',
-      'Remove project…'
+      'Remove project'
     ])
   })
 
@@ -289,7 +289,7 @@ describe('the project menu', () => {
     expect(menu()).not.toBeNull()
     // The parent's arrows skip the closed submenu.
     key(menuItem('Git'), { key: 'ArrowDown' })
-    expect(document.activeElement?.textContent).toBe('Remove project…')
+    expect(document.activeElement?.textContent).toBe('Remove project')
 
     act(() => { menuItem('Git').parentElement!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body })) })
     click(menuItem('Trust this repository\'s Git settings'))

@@ -14,7 +14,7 @@ import { VendorSettingsSection } from './VendorSettings'
 import { ModelRouteRows } from './ModelRoute'
 import { ProviderModelsSection, modelsSummary } from './ProviderModelsSection'
 import { EditorSection, RemoveButton, useAsyncAction, useRelativeTime } from './parts'
-import { DownloadedFilesRow, RegistrySourceRow, RemoveWithFilesButton, type RemoveOptions } from './RegistryAgents'
+import { DownloadedFilesRow, RegistrySourceRow, type RemoveOptions } from './RegistryAgents'
 import { DRIVER_INFO, formatVersion, iconIdOf, isManagedSetup, modelsFreshness } from './providerView'
 
 /** Agents whose subscription usage the Subscription usage page shows. */
@@ -45,8 +45,6 @@ export function EditorHeader({
 }) {
   const removal = useAsyncAction()
   const version = formatVersion(snapshot.binary?.version)
-  // An entry with downloaded files asks whether to delete them too; others confirm in place.
-  const downloaded = snapshot.install.downloaded
   return (
     <section className="settings-group prov-editor-section">
       <div className="settings-group-head">
@@ -62,11 +60,7 @@ export function EditorHeader({
           {version && <code className="prov-version">{version}</code>}
           {onRemove && removeLabel && (
             <span title={removeHint}>
-              {downloaded ? (
-                <RemoveWithFilesButton snapshot={snapshot} bytes={downloaded.bytes} label={removeLabel} onRemove={onRemove} />
-              ) : (
-                <RemoveButton label={removeLabel} disabled={removal.busy !== null} onRemove={() => void removal.run('remove', () => onRemove({ deleteFiles: false }))} />
-              )}
+              <RemoveButton label={removeLabel} disabled={removal.busy !== null} onRemove={() => void removal.run('remove', () => onRemove({ deleteFiles: false }))} />
             </span>
           )}
         </div>

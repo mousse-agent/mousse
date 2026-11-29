@@ -1315,6 +1315,8 @@ export interface QueuedMessage {
   permissionMode?: PermissionMode
   /** The other computer of the user this message was sent or last edited from (a routed call); absent for this computer's own. */
   sentFrom?: ThreadSentFrom
+  /** The daemon received this message from its own GUI or CLI. */
+  localSender?: true
   /**
    * The run a promoted item (`steering`) was promoted into. Only that run's steer drain takes the text, and
    * only when the run's mode is no stricter than the item's own; any other run that meets the item reverts it
@@ -1707,6 +1709,11 @@ export function threadRowAction(row: ThreadListVersion, held: ThreadListVersion 
   return row.seq <= held.seq ? 'drop' : 'apply'
 }
 
+export interface ThreadAnsweredAsInput {
+  botId: string
+  kind: 'quick_chat' | 'meeting_notes'
+}
+
 export interface Thread {
   id: string
   name: string
@@ -1740,6 +1747,10 @@ export interface Thread {
    * nothing that decides what a thread may do reads such a bot (`ownBotOf`).
    */
   startedByBot?: { botId: string; name: string; node?: string }
+  /** The bot's name when this No project thread was created. */
+  answeredAs?: ThreadAnsweredAsInput & { name: string }
+  /** Local record of the first provider turn, independent of the bot's journal retention. */
+  answeredAsJournaled?: true
   /**
    * Set on a thread kept out of the owner's sidebar: an agent started it (`thread_create`, here or from another computer)
    * and did not start it as independent, or a personal bot started it hidden or hid it later (a short background job).
