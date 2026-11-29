@@ -183,6 +183,25 @@
       "expiresAt": "2026-11-29T23:01:02.023Z"
     },
     {
+      "task": "issue-565-pill-window",
+      "session": "Aeonix-e5564a",
+      "machine": "Aeonix",
+      "branch": "issue-565-pill-window",
+      "paths": [
+        "src/main/pill",
+        "src/main/index.ts",
+        "src/main/ipc/registerGuiIpc.ts",
+        "src/preload/index.ts",
+        "src/renderer/pill.html",
+        "src/renderer/pill",
+        "electron.vite.config.ts",
+        "src/main/serviceTray.ts",
+        "docs/plans/pill.md"
+      ],
+      "claimedAt": "2026-11-29T21:02:28.934Z",
+      "expiresAt": "2026-11-29T23:02:28.934Z"
+    },
+    {
       "task": "issue-565-streaming-speaker",
       "session": "Aeonix-ee5f34",
       "machine": "Aeonix",
