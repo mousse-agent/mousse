@@ -430,3 +430,65 @@ describe('no update without a new click', () => {
     expect(away.installs).toBe(1)
   })
 })
+
+describe('finishing, re-checking and expiry', () => {
+  it('flips manual and offline rows to updated once those computers report the target version', async () => {
+    const w = world({
+      self: TARGET,
+      boxes: [
+        { node: 'laptop' },
+        { node: 'mac', self: false, app: false },
+        { node: 'away', online: false }
+      ]
+    })
+    await w.rollouts.start(TARGET)
+    w.rollouts.confirm({ laptop: 0 })
+    await w.until(() => w.saved()!.step === 'done', 'done')
+    expect(w.row('laptop')?.phase).toBe('updated')
+    expect(w.row('mac')?.phase).toBe('manual')
+    expect(w.row('away')?.phase).toBe('offline')
+
+    // Updated by hand: peer presence reports the target version for mac, and away comes back on it.
+    w.boxes.get('mac')!.seen = TARGET
+    w.boxes.get('mac')!.version = TARGET
+    w.boxes.get('away')!.online = true
+    w.boxes.get('away')!.version = TARGET
+    w.advance(LIMITS.rolloutRecheckMs)
+    await w.rollouts.view()
+    await w.until(() => w.row('mac')?.phase === 'updated' && w.row('away')?.phase === 'updated', 'manual and offline updated')
+    expect(w.row('mac')?.error).toBeUndefined()
+    expect(w.row('away')?.error).toBeUndefined()
+  })
+
+  it('drops a done rollout once a newer version is offered or running, or its TTL passes', async () => {
+    const w = world({ self: TARGET, boxes: [{ node: 'laptop' }, { node: 'mac', self: false, app: false }] })
+    await w.rollouts.start(TARGET)
+    w.rollouts.confirm({ laptop: 0 })
+    await w.until(() => w.saved()!.step === 'done', 'done')
+
+    // A newer version is offered: stale rollout drops and the plan for the new version is returned.
+    const next = await w.rollouts.view('1.4.0')
+    expect(next.rollout).toBeNull()
+    expect(w.saved()).toBeNull()
+    expect(next.plan?.some((row) => row.node === SELF_NODE)).toBe(true)
+
+    // TTL expiry on a done rollout.
+    w.boxes.get('laptop')!.version = '1.2.0'
+    w.boxes.get('laptop')!.seen = '1.2.0'
+    await w.rollouts.start(TARGET)
+    w.rollouts.confirm({ laptop: 0 })
+    await w.until(() => w.saved()!.step === 'done', 'done again')
+    w.advance(LIMITS.rolloutDoneTtlMs)
+    expect((await w.rollouts.view()).rollout).toBeNull()
+    expect(w.saved()).toBeNull()
+  })
+
+  it('allows dismissing a rollout with no active rows regardless of step', async () => {
+    const w = world({ self: TARGET, boxes: [{ node: 'laptop', full: false }] })
+    await w.rollouts.start(TARGET)
+    expect(w.saved()!.step).toBe('preparing')
+    expect(w.row('laptop')?.phase).toBe('failed')
+    expect(() => w.rollouts.dismiss()).not.toThrow()
+    expect(w.saved()).toBeNull()
+  })
+})

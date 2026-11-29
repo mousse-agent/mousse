@@ -39,7 +39,7 @@ const request = async <T>(method: (typeof ROLLOUT_METHODS)[keyof typeof ROLLOUT_
 /** The answer of a read or an action; a plan comes only with a read for a version, and is kept until the next one. */
 function receive(answer: { rollout?: unknown; plan?: unknown }, target?: string): void {
   const plan = target ? parseRolloutRows(answer.plan) : null
-  useRolloutStore.setState({ rollout: parseRollout(answer.rollout), ...(plan ? { plan, planFor: target } : {}) })
+  useRolloutStore.setState({ rollout: parseRollout(answer.rollout), error: undefined, ...(plan ? { plan, planFor: target } : {}) })
 }
 
 let reading: Promise<void> | undefined
@@ -135,7 +135,7 @@ export function rowTone(row: RolloutRow): RowTone {
 export { canRetryRow, isRowActive }
 
 /** The rollout as one line for the indicator. */
-export function rolloutSummary(rollout: Rollout): { status: 'downloading' | 'installing' | 'failed' | 'done'; label: string } {
+export function rolloutSummary(rollout: Rollout): { status: 'downloading' | 'installing' | 'failed' | 'available' | 'done'; label: string } {
   const targets = rolloutTargets(rollout.rows)
   if (rollout.rows.some(isRowActive)) {
     const installing = rollout.step !== 'preparing' || rollout.rows.some((row) => row.phase === 'installing')
@@ -144,6 +144,20 @@ export function rolloutSummary(rollout: Rollout): { status: 'downloading' | 'ins
   const bad = rollout.rows.filter((row) => row.phase === 'failed' || row.phase === 'unverified').length
   if (bad) return { status: 'failed', label: bad === 1 ? "1 computer didn't update" : `${bad} computers didn't update` }
   const updated = rollout.rows.filter((row) => row.phase === 'updated').length
+  const manual = rollout.rows.filter((row) => row.phase === 'manual').length
+  const offline = rollout.rows.filter((row) => row.phase === 'offline').length
+  const remaining = manual + offline
+  if (remaining > 0) {
+    const rest = manual && !offline ? `${manual} by hand` : offline && !manual ? `${offline} offline` : `${remaining} left`
+    const label = updated > 0
+      ? `${updated} updated · ${rest}`
+      : manual && !offline
+        ? `${computersCount(manual)} to update by hand`
+        : offline && !manual
+          ? `${computersCount(offline)} offline`
+          : `${computersCount(remaining)} left`
+    return { status: 'available', label }
+  }
   return { status: 'done', label: `${computersCount(updated)} updated` }
 }
 
