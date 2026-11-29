@@ -160,7 +160,7 @@
         "src/main/ipc/registerGuiIpc.ts"
       ],
       "claimedAt": "2026-11-29T10:26:32.170Z",
-      "expiresAt": "2026-11-29T12:26:32.170Z"
+      "expiresAt": "2026-11-29T12:50:32.743Z"
     },
     {
       "task": "remote-thread-reply-images",
