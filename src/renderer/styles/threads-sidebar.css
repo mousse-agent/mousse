@@ -871,6 +871,7 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 .threads-sidebar-archived-list .threads-sidebar-thread.archived :is(
   .threads-sidebar-card-mark,
   .threads-sidebar-card-project,
+  .threads-sidebar-answered-tag,
   .threads-sidebar-card-pin,
   .threads-sidebar-card-status:not(.threads-sidebar-card-status-input),
   .threads-sidebar-card-age,
@@ -891,6 +892,7 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 .threads-sidebar:not(.menu-open) .threads-sidebar-archived-list .threads-sidebar-thread-container:hover > .threads-sidebar-thread.archived :is(
   .threads-sidebar-card-mark,
   .threads-sidebar-card-project,
+  .threads-sidebar-answered-tag,
   .threads-sidebar-card-status,
   .threads-sidebar-card-age,
   .threads-sidebar-card-title,
@@ -900,6 +902,7 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 .threads-sidebar-archived-list .threads-sidebar-thread-container:is(:has(:focus-visible), [data-menu-open]) > .threads-sidebar-thread.archived :is(
   .threads-sidebar-card-mark,
   .threads-sidebar-card-project,
+  .threads-sidebar-answered-tag,
   .threads-sidebar-card-status,
   .threads-sidebar-card-age,
   .threads-sidebar-card-title,
