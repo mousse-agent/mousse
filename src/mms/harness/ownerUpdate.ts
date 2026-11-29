@@ -69,6 +69,17 @@ export function wingetHasNoUpgrade(command: string, code: number | null, output:
   return (code !== null && WINGET_NO_UPGRADE.includes(code)) || /no (applicable|available) upgrade found|no newer package versions are available/i.test(output)
 }
 
+/**
+ * The file an update could not replace because a program still had it open: WinGet's "remove:
+ * Access is denied.: "<path>"", or npm's `EBUSY` on a path. Undefined for any other failure.
+ */
+export function lockedFile(output: string): string | undefined {
+  const winget = /access is denied\.?:?\s*"([^"\r\n]+)"/i.exec(output)?.[1]
+  const npm = /\bEBUSY\b[^\r\n]*?'([^'\r\n]+)'/.exec(output)?.[1]
+  const path = winget ?? npm
+  return path ? (path.split(/[\\/]/).pop() || undefined) : undefined
+}
+
 function lastLines(text: string, max = 600): string {
   const trimmed = text.trim()
   return trimmed.length > max ? `…${trimmed.slice(-max)}` : trimmed
@@ -87,6 +98,8 @@ export async function runOwnerUpdate(input: {
   signal: AbortSignal
   onProgress: (message: string) => void
   timeoutMs?: number
+  /** The CLI's name for messages ("Codex"). */
+  label?: string
 }): Promise<void> {
   const env = withUpdateEnv(input.env, input.updateEnv)
   const resolved = ownerUpdateLaunch(input.command, input.binary, env)
@@ -104,6 +117,8 @@ export async function runOwnerUpdate(input: {
   if (wingetHasNoUpgrade(input.command, result.code, `${result.stdout}\n${result.stderr}`))
     throw new Error(`WinGet has no version newer than ${input.binary?.version ?? 'this one'} yet. Try again later.`)
   if (result.code !== 0) {
+    const locked = lockedFile(`${result.stdout}\n${result.stderr}`)
+    if (locked) throw new Error(`Close ${input.label ?? 'the program'} first: ${locked} is still running and can't be replaced.`)
     const output = lastLines(result.stderr) || lastLines(result.stdout)
     throw new Error(`${input.command} failed (exit ${result.code})${output ? `: ${output}` : '.'}`)
   }

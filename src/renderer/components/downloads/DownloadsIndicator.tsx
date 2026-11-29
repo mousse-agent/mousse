@@ -301,9 +301,13 @@ export function versionChange(entry: Pick<DownloadEntry, 'fromVersion' | 'toVers
  */
 export function shortUpdateError(message: string): string {
   const output = message.replace(/^[^\n]*? failed \(exit [^)]*\):\s*/, '')
-  const lines = output.split(/\r?\n|(?= npm (?:ERR!|error) )/).map((part) => part.replace(/^\s*npm (?:ERR!|error)\s*/i, '').trim()).filter(Boolean)
-  // npm leads with bare fields ("code ECONNRESET"); the sentence after says more.
-  const line = lines.find((part) => !/^(code|errno|syscall)\s/.test(part)) ?? lines[0] ?? message
+  const all = output.split(/\r?\n|(?= npm (?:ERR!|error) )/).map((part) => part.replace(/^\s*npm (?:ERR!|error)\s*/i, '').trim()).filter(Boolean)
+  // Output kept from its end starts mid-line ("…ages"): that piece says nothing.
+  const lines = all.filter((part, index) => index > 0 || !part.startsWith('…') || all.length === 1)
+  // npm leads with bare fields ("code ECONNRESET"), WinGet with its progress: the first line that
+  // reports a failure says more, else the first that is not such a field.
+  const failure = lines.find((part) => /\b(error|denied|failed|cannot|can't|could not|unable)\b/i.test(part) && !/:$/.test(part) && !/^(code|errno|syscall)\s/.test(part))
+  const line = failure ?? lines.find((part) => !/^(code|errno|syscall)\s/.test(part)) ?? lines[0] ?? message
   return line.length > 90 ? `${line.slice(0, 89)}…` : line
 }
 

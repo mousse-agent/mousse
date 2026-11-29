@@ -244,6 +244,52 @@ describe('bots.chat.send', () => {
   })
 })
 
+describe('bots.chat.send answers once the message is saved', () => {
+  /** Holds every chat start until `release`, as a slow internet check or provider start would. */
+  function holdStarts() {
+    const real = f.bots.startQueuedChat.bind(f.bots)
+    let release!: () => void
+    const released = new Promise<void>((resolve) => { release = resolve })
+    let calls = 0
+    f.bots.startQueuedChat = async (...args) => { calls += 1; await released; return real(...args) }
+    return { release, calls: () => calls }
+  }
+
+  it('answers before the turn starts, and the turn then starts with the message', async () => {
+    const held = holdStarts()
+    const { message } = await f.bots.service.chatAccept({ botId, text: 'What came in today?', clientRequestId: 'a1' })
+    expect(message).toMatchObject({ author: 'owner', text: 'What came in today?', clientRequestId: 'a1' })
+    expect(held.calls()).toBe(1)
+    expect(chatActivation(['queued'])).toMatchObject({ trigger: { input: 'What came in today?' } })
+    held.release()
+    await flush()
+    expect(chatActivation()).toMatchObject({ status: 'running', trigger: { input: 'What came in today?' } })
+  })
+
+  it('a second message while the first turn is still starting joins it; the same request again adds nothing', async () => {
+    const held = holdStarts()
+    await f.bots.service.chatAccept({ botId, text: 'First', clientRequestId: 'a1' })
+    await f.bots.service.chatAccept({ botId, text: 'Second', clientRequestId: 'a2' })
+    const again = await f.bots.service.chatAccept({ botId, text: 'Second', clientRequestId: 'a2' })
+    expect(chatOf(f, botId).filter((row) => row.author === 'owner').map((row) => row.text)).toEqual(['First', 'Second'])
+    expect(again.message.clientRequestId).toBe('a2')
+    held.release()
+    await flush()
+    const turns = f.store.listActivations(botId).filter((row) => row.lane === 'chat' && row.status !== 'done')
+    expect(turns).toHaveLength(1)
+    expect(turns[0]).toMatchObject({ status: 'running', trigger: { input: 'First' } })
+    expect(chatOf(f, botId).filter((row) => row.author === 'owner').every((row) => row.activationId === turns[0]!.id)).toBe(true)
+  })
+
+  it('a start that fails after the answer says so in the chat; the message is kept', async () => {
+    f.bots.startQueuedChat = async () => { throw new Error('the provider would not start') }
+    const { message } = await f.bots.service.chatAccept({ botId, text: 'Hello', clientRequestId: 'a1' })
+    await flush()
+    expect(chatOf(f, botId).find((row) => row.id === message.id)).toMatchObject({ author: 'owner', text: 'Hello' })
+    expect(chatOf(f, botId).at(-1)).toMatchObject({ author: 'bot', kind: 'error', error: { text: expect.stringContaining('the provider would not start') } })
+  })
+})
+
 describe('startup', () => {
   it('catch-up runs before anything is admitted, and no schedule ticks before the startup pass', async () => {
     const g = botFixture()
