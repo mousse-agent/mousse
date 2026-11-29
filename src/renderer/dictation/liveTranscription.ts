@@ -11,8 +11,13 @@ import { capturePcm, type PcmCapture } from './pcmCapture'
  */
 export interface LiveTranscription {
   /**
+   * Transcribes the PCM received so far and returns that turn's text. Capture continues, and
+   * subsequent partials and results belong to the next turn.
+   */
+  flush: () => Promise<string>
+  /**
    * Stops listening. `captured` settles once the audio up to the stop is in, after which the
-   * microphone can be released; `text` is the whole transcript.
+   * microphone can be released. `text` is the transcript since the start or the latest flush.
    */
   finish: () => { captured: Promise<void>; text: Promise<string> }
   /** Stops listening and drops the transcript. */
@@ -20,7 +25,7 @@ export interface LiveTranscription {
 }
 
 export interface LiveTranscriptionOptions {
-  /** Receives the text of the pieces done so far after each one. */
+  /** Receives the turn's text so far each time a piece is transcribed. */
   onPartial?: (text: string) => void
   /** Tests replace the Web Audio capture. */
   capture?: typeof capturePcm
@@ -45,7 +50,7 @@ export async function startLiveTranscription(
   if (!model) throw new Error(`Unknown local dictation model: ${modelId}`)
   const chunker = new LiveChunker({ sampleRate: model.sampleRate, ...LIVE_CHUNKS })
   const minSamples = Math.ceil(MIN_SEGMENT_SECONDS * model.sampleRate)
-  const parts: string[] = []
+  let parts: string[] = []
   let queue: Promise<void> = Promise.resolve()
   let failure: Error | null = null
   let listening = true
@@ -56,14 +61,15 @@ export async function startLiveTranscription(
   /** Queues a piece; pieces are transcribed one at a time, in order. */
   const send = (piece: Float32Array): void => {
     if (piece.length < minSamples || isSilent(piece)) return
+    const turn = parts
     pieces++
     queue = queue.then(async () => {
       if (cancelled || failure) return
       try {
         const text = await transcribeLocalSamples(model.id, piece)
         if (cancelled || !text) return
-        parts.push(text)
-        onPartial?.(parts.join(' '))
+        turn.push(text)
+        onPartial?.(turn.join(' '))
       } catch (error) {
         failure = error instanceof Error ? error : new Error(String(error))
       }
@@ -77,6 +83,14 @@ export async function startLiveTranscription(
   })
 
   return {
+    flush: async () => {
+      send(chunker.finish())
+      const turn = parts
+      parts = []
+      await queue
+      if (failure) throw failure
+      return turn.join(' ')
+    },
     finish: () => {
       const stopped = performance.now()
       const captured = pcm.flush().then(() => {

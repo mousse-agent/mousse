@@ -34,6 +34,27 @@ beforeEach(() => {
 })
 
 describe('local dictation transcribed while the user speaks', () => {
+  it('flushes sub-three-second turns in order and reports partials per turn', async () => {
+    transcribeLocalSamples.mockResolvedValueOnce('First turn.').mockResolvedValueOnce('Second turn.').mockResolvedValueOnce('Last turn.')
+    const { capture, state } = fakeCapture()
+    const partials: string[] = []
+    const live = await startLiveTranscription('parakeet-tdt-110m', stream, { capture, onPartial: (text) => partials.push(text) })
+
+    state.send(speech(1))
+    const first = live.flush()
+    state.send(speech(0.5))
+    const second = live.flush()
+
+    expect(await first).toBe('First turn.')
+    expect(await second).toBe('Second turn.')
+    expect(state.closed).toBe(false)
+    expect(partials).toEqual(['First turn.', 'Second turn.'])
+
+    state.send(speech(1))
+    expect(await live.finish().text).toBe('Last turn.')
+    expect(partials).toEqual(['First turn.', 'Second turn.', 'Last turn.'])
+  })
+
   it('transcribes each piece at its pause and only the rest after the stop', async () => {
     transcribeLocalSamples.mockResolvedValueOnce('First sentence.').mockResolvedValueOnce('Second one.')
     const { capture, state } = fakeCapture()
