@@ -3,10 +3,12 @@
  * by their own ids (`mousse://thread/<id>`); read here they are qualified with that computer, so the link opens the
  * thread instead of saying "That thread is no longer here". A link a person here wrote to a thread of this computer
  * reaches the owner qualified with this computer, so the owner's agent does not take it for one of its own, and reads
- * back as the person wrote it. Text that is not the transcript keeps its links as written: a file read from that
- * computer is saved back from here, and an edit card shows what the tool wrote. How a qualified link opens in the chat
- * is `tests/renderer/threadLinks.test.ts`.
+ * back as the person wrote it. A run's final reply, which agents here read and may send back, is named the same way.
+ * Other text keeps its links as written: a file read from that computer is saved back from here, an edit card shows what
+ * the tool wrote, and a commit message is committed as the person wrote it. How a qualified link opens in the chat is
+ * `tests/renderer/threadLinks.test.ts`; an agent sending a run's link back is `threadToolsRemote.test.ts`.
  */
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -61,10 +63,19 @@ describe('a thread link in the transcript of a thread on another computer', () =
     expect(read(qualifyRoutedResult(method, value, context))).toBe(named)
   })
 
+  // A run's final reply, as `thread_wait`, a notice and `thread_read` give it to an agent here.
+  it.each([
+    ['a wait\'s result', 'runs.wait', { status: 'finished', resultText: plain }, (out: Loose) => out.resultText],
+    ['a run.result event', 'runs.events', { events: [{ seq: 1, type: 'run.result', payload: { text: plain } }], maxSeq: 1 }, (out: Loose) => out.events[0].payload.text],
+    ['a subagent task\'s result', 'runs.events', { events: [{ seq: 1, type: 'delegation.status', payload: { result: { runStatus: 'completed', text: plain } } }], maxSeq: 1 }, (out: Loose) => out.events[0].payload.result.text]
+  ])('names the thread in %s', (_case, method, value, read) => {
+    expect(read(qualifyRoutedResult(method, value, context))).toBe(named)
+  })
+
   // What a tool read or wrote is shown as it is: the edit card's lines are the file's.
   it.each([
     ['a Write tool\'s file', { toolCall: { title: 'Write', summary: '', details: [], input: { file_path: 'a.md', content: plain } } }, (message: Loose) => message.toolCall.input.content],
-    ['a command\'s output', { activity: { kind: 'command', command: 'cat a.md', output: plain, content: plain } }, (message: Loose) => message.activity.content]
+    ['a command\'s output', { activity: { kind: 'command', command: 'cat a.md', output: plain, exitCode: 0 } }, (message: Loose) => message.activity.output]
   ])('leaves %s as the tool wrote it', (_case, part, read) => {
     const out = qualifyRoutedEvent('thread.message', { message: { id: 'm', role: 'assistant', kind: 'tool_call', content: '', ...part } }, context) as Loose
     expect(read(out.message)).toBe(plain)
@@ -132,5 +143,24 @@ describe('through a real owner and caller', () => {
     expect(kept?.content).toBe(`Compare ${link(`${t.callerNode}:t-here`)} with ${link('t-there')}.`)
     const listed = await t.dispatch('queue.list', { threadId: id })
     expect(listed.items.find((item: Loose) => item.id === queued.item.id)?.content).toBe(written)
+  }, 60_000)
+
+  // Only a chat message is renamed on its way there. A commit message names whatever the person meant and is kept for
+  // good, so it is committed as written; the same goes for a saved file and a task's note.
+  it('commits a message there as the person wrote it, links and all', async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'routed-commit-links-')))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', ...args], { cwd: dir, encoding: 'utf8' })
+    git('init', '-q')
+    git('config', 'user.name', 'T')
+    git('config', 'user.email', 't@example.com')
+    git('commit', '-q', '--allow-empty', '-m', 'root')
+    const project = t.owner.projects.openProject(dir)
+    // A thread in the project's own folder, so the change made there is the one it commits.
+    const thread = t.owner.threads.createThread('Committer', project.id, dir, { started: true, worktreeEnabled: false })
+    writeFileSync(join(dir, 'notes.md'), 'notes\n')
+    const message = `Notes for ${link(t.qualified('t-plan'))} and ${link('t-here')}`
+    await t.dispatch('git.commit', { threadId: t.qualified(thread.id), message })
+    expect(git('log', '-1', '--format=%B').trim()).toBe(message)
   }, 60_000)
 })

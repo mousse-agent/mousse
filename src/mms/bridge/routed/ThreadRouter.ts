@@ -73,8 +73,18 @@ const GIT_PROGRESS = new Set([
 const SENDS = new Set(['orchestrator.send', 'queue.enqueue'])
 /** Methods whose request id the caller supplies, so a retry of the same request reaches the same execution. */
 const REQUEST_ID_IS_IDEM = new Set(['orchestrator.send', 'queue.enqueue'])
-/** Saves whose `content` is a file's text: it is written as it is, never renamed like a message's references. */
-const FILE_CONTENT_METHODS = new Set(['files.write', 'files.save'])
+/**
+ * The calls that send a person's chat text to a thread there, and the param that holds it. Its references and thread
+ * links are named the way the owner names threads (`outgoingMessageText`). Any other text is sent as written: a saved
+ * file's content, a commit message, a task's note.
+ */
+const MESSAGE_TEXT_PARAMS: Readonly<Record<string, string>> = {
+  'orchestrator.send': 'content',
+  'orchestrator.steer': 'text',
+  'queue.enqueue': 'content',
+  'queue.edit': 'content',
+  'pullRequests.startThread': 'message'
+}
 
 /** Keys a window sends that name this computer's own binding; the owner supplies its own. */
 const LOCAL_BINDING_KEYS = ['profileId', 'expectedProfileId']
@@ -360,11 +370,8 @@ export class ThreadRouter implements ThreadRouterPort {
       // Numbers belong to the router: a window never picks one.
       if ((ROUTED_FORBIDDEN_KEYS as readonly string[]).includes(key) || !row.keys.includes(key) || (key === 'seq' && row.sequenced))
         throw new DomainRpcError('invalid_params', `${method} does not take ${key} for a thread on another computer.`)
-      // References in the text name threads the way the owner does. A saved file's content is written as it is.
-      params[key] =
-        typeof value === 'string' && (key === 'content' || key === 'text' || key === 'message') && !FILE_CONTENT_METHODS.has(method)
-          ? outgoingMessageText(value, context)
-          : value
+      // A chat message's references and thread links name threads the way the owner does; other text goes as written.
+      params[key] = typeof value === 'string' && MESSAGE_TEXT_PARAMS[method] === key ? outgoingMessageText(value, context) : value
     }
     return params
   }

@@ -125,6 +125,8 @@ const REFERENCE_BLOCK = /(\[Mousse references data=")([^"]+)("\])/g
 const REFERENCE_LINES = /^(\s*(?:Thread|Project) ID: )(\S+)/gm
 /** A thread's link in text (`threadLink.ts`): `mousse://thread/<id>`, or `<node>:<id>` for a thread of another computer. */
 const THREAD_LINKS = /(mousse:\/\/thread\/)([A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)?)/gi
+/** Whether text holds a thread's link at all, read without copying it (every streamed message passes here). */
+const HAS_THREAD_LINK = /mousse:\/\/thread\//i
 
 /**
  * Results and events that carry a thread's transcript: its messages, its queue and a steer, which the agent and the
@@ -152,6 +154,16 @@ const TRANSCRIPT_EVENTS: ReadonlySet<string> = new Set([
 ])
 /** The parts of a transcript message that hold what a tool read or wrote, not what anyone wrote to a person. */
 const TOOL_KEYS: ReadonlySet<string> = new Set(['toolCall', 'activity'])
+/**
+ * Where a run's final reply is in a result that is not a transcript: `runs.wait`'s `resultText` (`thread_wait`, and the
+ * notice of work an agent here asked to hear about), and a `run.result` event's text and a subagent task's result among
+ * `runs.events` (`thread_read`). An agent here reads it and may send its links back, so its thread links are named as
+ * in a transcript.
+ */
+const RUN_TEXT_PATHS: Readonly<Record<string, readonly IdPath[]>> = {
+  'runs.wait': ['resultText'],
+  'runs.events': ['events[].payload.text', 'events[].payload.result.text']
+}
 
 export interface QualifyContext {
   /** The computer that runs the thread. */
@@ -208,7 +220,7 @@ function mapReferenceText(
 
 /** Every thread link in `content`, its id mapped; a link whose id is not a thread's stays as written. */
 function mapThreadLinks(content: string, map: (id: string) => string): string {
-  if (!content.toLowerCase().includes('mousse://thread/')) return content
+  if (!HAS_THREAD_LINK.test(content)) return content
   return content.replace(THREAD_LINKS, (whole, prefix: string, id: string) =>
     id.includes(':') && !parseQualifiedId(id) ? whole : `${prefix}${map(id)}`
   )
@@ -368,7 +380,10 @@ function rewritePaths(
 
 /** A result of the routed `method`, with every thread and project of the owner named by a qualified id. */
 export function qualifyRoutedResult(method: string, value: unknown, context: QualifyContext): unknown {
-  return walk(rewritePaths(value, ROUTED_RESULT_ID_PATHS[method], context), context, 0, TRANSCRIPT_RESULTS.has(method))
+  let out = walk(rewritePaths(value, ROUTED_RESULT_ID_PATHS[method], context), context, 0, TRANSCRIPT_RESULTS.has(method))
+  for (const path of RUN_TEXT_PATHS[method] ?? [])
+    out = rewriteAt(out, path.split('.'), (text) => qualifyReferenceText(text, context, true))
+  return out
 }
 
 /** An event of the owner (by its local name), qualified like a result. */
