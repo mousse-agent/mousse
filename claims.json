@@ -55,21 +55,6 @@
       "expiresAt": "2026-11-29T08:39:31.517Z"
     },
     {
-      "task": "issue-2030-remote-bot-browser",
-      "session": "Avarnics-Mac-mini.local-7ee761",
-      "machine": "Avarnics-Mac-mini.local",
-      "branch": "issue-2030-remote-bot-browser",
-      "paths": [
-        "src/mms/netEngine/session",
-        "src/mms/netEngine/helper/connections.ts",
-        "src/mms/bots/browser",
-        "src/mms/bridge/routed/BotRouter.ts",
-        "src/renderer/components/bots/BotBrowser.tsx"
-      ],
-      "claimedAt": "2026-11-28T11:00:19.649Z",
-      "expiresAt": "2026-11-28T13:00:19.649Z"
-    },
-    {
       "task": "issue-2044-join-repeated-messages",
       "session": "LAPTOP-HIEROJK7-987856",
       "machine": "LAPTOP-HIEROJK7",
@@ -110,6 +95,20 @@
       ],
       "claimedAt": "2026-11-28T19:38:07.004Z",
       "expiresAt": "2026-11-28T21:38:07.004Z"
+    },
+    {
+      "task": "new-chat-drafts",
+      "session": "Animatrix-39b284",
+      "machine": "Animatrix",
+      "branch": "new-chat-drafts",
+      "paths": [
+        "src/renderer/lib/sidebarDrafts.ts",
+        "src/renderer/lib/threadActions.ts",
+        "src/renderer/components/ThreadsSidebar.tsx",
+        "src/renderer/components/ThreadsContextMenu.tsx"
+      ],
+      "claimedAt": "2026-11-29T14:23:06.233Z",
+      "expiresAt": "2026-11-29T16:23:06.233Z"
     },
     {
       "task": "pair-ip-tabs",
