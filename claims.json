@@ -41,6 +41,21 @@
       "expiresAt": "2026-11-29T16:43:56.635Z"
     },
     {
+      "task": "browser-implicit-handoff",
+      "session": "Animatrix-78a7a6",
+      "machine": "Animatrix",
+      "branch": "browser-implicit-handoff",
+      "paths": [
+        "src/renderer/components/browser/WatchedBrowserPane.tsx",
+        "src/renderer/stores/watchedBrowserStore.ts",
+        "src/renderer/components/browser/useBrowserInput.ts",
+        "src/mms/browser/viewer/ThreadBrowsers.ts",
+        "src/mms/browser/viewer/WatchedBrowser.ts"
+      ],
+      "claimedAt": "2026-11-29T14:44:27.007Z",
+      "expiresAt": "2026-11-29T16:44:27.007Z"
+    },
+    {
       "task": "codex-settings-editor",
       "session": "LAPTOP-HIEROJK7-d83269",
       "machine": "LAPTOP-HIEROJK7",
