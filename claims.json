@@ -283,6 +283,17 @@
       "expiresAt": "2026-11-30T00:20:45.756Z"
     },
     {
+      "task": "issue-565-spoken-replies",
+      "session": "Aeonix-2501ea",
+      "machine": "Aeonix",
+      "branch": "issue-565-spoken-replies",
+      "paths": [
+        "src/shared/types.ts"
+      ],
+      "claimedAt": "2026-11-29T22:35:26.337Z",
+      "expiresAt": "2026-11-30T00:35:26.337Z"
+    },
+    {
       "task": "mac-self-update",
       "session": "Animatrix-72cfe2",
       "machine": "Animatrix",
