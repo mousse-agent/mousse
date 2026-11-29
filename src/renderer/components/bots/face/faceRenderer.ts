@@ -212,7 +212,10 @@ const FRAME_TICKS: Record<BotFaceState, number> = {
   stuck: 1,
   happy: 1,
   idle: 2,
-  paused: 2
+  paused: 2,
+  listening: 2,
+  thinking: 2,
+  speaking: 2
 }
 /**
  * Faces smaller than this (the sidebar's, the chat header's) draw at most 15 frames a second in every state. At that size

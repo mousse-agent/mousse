@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from '
 import type { BotState } from '../../../../shared/bots/personal/chat'
 import { BOT_ACCESSORY_HEX, BOT_ACCESSORY_LABELS, BOT_COLOUR_HEX, botEyeColourOf, botEyesOf, botKindOf, normalizeBotLook, type BotLook, type KnownBotLook } from '../../../../shared/bots/personal/look'
 import { useMotionScale } from '../../../lib/motion'
-import { hexToRgb } from './facePoses'
+import { hexToRgb, VOICE_FACE_STATES, type VoiceFaceState } from './facePoses'
 import { sharedFaceRenderer, sharedFaceRendererStatus, subscribeSharedFaceRenderer, type FaceHandle, type FaceSpec } from './faceRenderer'
 import { useFaceMode } from './faceMode'
 import { HybridFace } from './HybridFace'
@@ -14,9 +14,10 @@ import './face.css'
  * `happy` is the renderer-only "done" moment. `head` shows the head (lists, header, messages: 34 to
  * 48 px); `full` the whole mouse (About, the empty page: 88 to 104 px). `still` draws the pose
  * without motion; reduced motion does the same. `sleep` shows an idle face resting: the paused pose with its
- * floating z, at full colour, since a resting bot is not paused.
+ * floating z, at full colour, since a resting bot is not paused. `listening`, `thinking` and `speaking` are voice
+ * chat's (`VOICE_FACE_STATES`).
  */
-export type BotFaceState = BotState | 'happy'
+export type BotFaceState = BotState | 'happy' | VoiceFaceState
 
 export interface BotFaceProps {
   look: BotLook
@@ -45,7 +46,7 @@ function drawnProps(props: BotFaceProps): DrawnFaceProps {
   return props.sleep === true && props.state === 'idle' ? { ...props, state: 'paused', resting: true } : props
 }
 
-export const BOT_FACE_STATES: readonly BotFaceState[] = ['idle', 'working', 'needs_you', 'stuck', 'paused', 'happy']
+export const BOT_FACE_STATES: readonly BotFaceState[] = ['idle', 'working', 'needs_you', 'stuck', 'paused', 'happy', ...VOICE_FACE_STATES]
 const DEFAULT_SIZE = 40
 const MIN_SIZE = 16
 const MAX_SIZE = 256

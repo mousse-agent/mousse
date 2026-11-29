@@ -38,6 +38,13 @@ export function hop(u: number): [number, number] {
   return [0, 1 - 0.11 * Math.sin((Math.PI * (u - 1)) / 0.3)]
 }
 
+/**
+ * Voice chat's states (pill plan §6.4): listening while you talk, thinking before the answer, speaking it. Poses
+ * from `docs/plans/mockups/pill-ui/source/pet/pillPoses.ts`.
+ */
+export const VOICE_FACE_STATES = ['listening', 'thinking', 'speaking'] as const
+export type VoiceFaceState = (typeof VOICE_FACE_STATES)[number]
+
 /** States whose eyes are open, so they blink. */
 const BLINKS: ReadonlySet<BotFaceState> = new Set(['idle', 'working', 'needs_you', 'stuck'])
 
@@ -138,6 +145,33 @@ export class FaceMotion {
       T.earL = T.earR = -0.2
       T.armL = T.armR = 1.9
       T.yaw = Math.sin(tt * 1.7) * 0.14
+    } else if (s === 'listening') {
+      // Ears up, a curious tilt, eyes a little wider, leaning in.
+      T.earL = -0.34
+      T.earR = -0.3
+      T.es = 1.08
+      T.open = 1.04
+      T.pitch = -0.05
+      T.hroll = 0.13
+      T.lookX = 0.06
+      T.lookY = 0.03
+      T.yaw = 0.05
+    } else if (s === 'thinking') {
+      // Eyes up and away, the head turned after them.
+      T.lookX = 0.5
+      T.lookY = 0.17
+      T.yaw = 0.2
+      T.pitch = -0.1
+      T.hroll = -0.08
+      T.open = 0.86
+      T.earL = 0.04
+      T.earR = -0.12
+    } else if (s === 'speaking') {
+      // Facing you, ears a little up and a paw raised: the mouse has no mouth, so the paw and the bob carry the words.
+      T.earL = -0.16
+      T.earR = -0.14
+      T.armL = 0.55
+      T.pitch = -0.02
     }
     return T
   }
