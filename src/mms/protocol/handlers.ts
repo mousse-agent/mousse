@@ -4631,7 +4631,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       // `version`: go back to that earlier version (the snapshot's `rollback`) instead of updating.
       const version = asOptionalString(p.version, 64)
-      return { operation: await harnessGateway(ctx).instances.update(asInstanceId(p.instanceId), version) }
+      const instances = harnessGateway(ctx).instances
+      const instanceId = asInstanceId(p.instanceId)
+      return { operation: await (version === undefined ? instances.update(instanceId) : instances.update(instanceId, version)) }
     }
     case 'providers.instances.signIn': {
       const p = isObject(params) ? params : {}

@@ -286,7 +286,6 @@ export function RollbackChip({ snapshot, operation, actions }: { snapshot: Insta
   const label = going ? 'Going back…' : `Go back to ${version}`
   return (
     <OfferChip
-      anchor="providers-rollback"
       icon={<RotateCcw size={12} />}
       label={label}
       ariaLabel={label}
@@ -321,7 +320,8 @@ function OfferChip({
   running,
   onRun
 }: {
-  anchor: string
+  /** The settings search target (data-settings-anchor); absent for a chip search does not lead to. */
+  anchor?: string
   icon: ReactNode
   label: string
   ariaLabel: string
