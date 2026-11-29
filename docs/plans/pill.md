@@ -500,7 +500,8 @@ as too much memory (then option B of 4.3).
   button instead of the disabled Send. During voice chat the footer is the voice bar (wave, Mute, Send now, End) the
   way the recorder bar replaces it today. The dictation microphone button stays as it is.
 - **`BotFace`** gains listening, thinking and speaking, from the mockup's poses
-  (`docs/plans/mockups/pill-ui/source/pet/`).
+  (`docs/plans/mockups/pill-ui/source/pet/`). Unlike the bot states, which the face shader moves on its own ticks,
+  these hold their pose, drawn once, and move only by CSS in steps while they show (rule 11).
 - Voice chat uses this computer's speech models. If PR #2165 has merged and speech is set to run on another
   computer, voice chat says it needs a model on this computer and opens the picker.
 
