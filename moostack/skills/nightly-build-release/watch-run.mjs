@@ -19,7 +19,8 @@ const pollMs = Number(pollArg ?? 30) * 1000
 const seenFile = join(tmpdir(), `mousse-run-${run}.seen`)
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-const view = () => JSON.parse(execFileSync('gh', ['run', 'view', run, '--json', 'status,conclusion,jobs'], { encoding: 'utf8' }))
+// A stalled gh call fails after a minute and is retried, instead of keeping the watch going long after the run ended.
+const view = () => JSON.parse(execFileSync('gh', ['run', 'view', run, '--json', 'status,conclusion,jobs'], { encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL' }))
 const line = (job) => `${job.conclusion || job.status}\t${job.name}`
 
 for (;;) {
