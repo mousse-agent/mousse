@@ -843,7 +843,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'providers.instances.install': write('computer', ['instanceId'], { required: ['instanceId'] }),
   'providers.instances.removeInstall': write('computer', ['instanceId', 'force'], { required: ['instanceId'] }),
   'providers.instances.cancelInstall': write('computer', ['operationId'], { required: ['operationId'] }),
-  'providers.instances.update': write('computer', ['instanceId'], { required: ['instanceId'] }),
+  // `version` (2): go back to that earlier version instead of updating.
+  'providers.instances.update': write('computer', ['instanceId', 'version'], { required: ['instanceId'], version: 2, since: { version: 2 } }),
   'providers.instances.signIn': write('computer', ['instanceId', 'method'], { required: ['instanceId'] }),
   'providers.instances.respondSignIn': write('computer', ['operationId', 'response'], { required: ['operationId', 'response'] }),
   'providers.instances.signOut': write('computer', ['instanceId'], { required: ['instanceId'] }),

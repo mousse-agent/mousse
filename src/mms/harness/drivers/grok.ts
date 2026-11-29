@@ -11,7 +11,7 @@ import type { AcpConnection, AcpLaunchRequest } from '../acp/connection'
 import { GROK_LABEL, GROK_PRESET, GROK_MANAGED_VERSION, grokCaps } from '../acp/presets/grok'
 import type { AgentInstalls, PackageBinarySpec } from '../agents/install'
 import { DIST_DIR } from '../agents/receipt'
-import { compareVersions, decodeInstanceConfig, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver, type ManagedInstall } from '../driver'
+import { compareVersions, decodeInstanceConfig, packageVersionCommand, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver, type ManagedInstall } from '../driver'
 import { cliNames, resolveCommand } from '../env'
 import { grokCredential, grokHome, type GrokCredential } from '../grok/credential'
 import { GROK_API_KEY_VARIABLE } from '../grok/variables'
@@ -187,6 +187,8 @@ export function grokDriver(options: GrokDriverOptions = {}): HarnessDriver {
       return why ? { refused: `${why} Choose another model for thread titles, or Automatic.` } : GROK_ACP_ROUTE
     },
     updateCommand: (owner: InstallOwner) => (owner === 'standalone' ? 'grok update' : owner === 'npm' ? 'npm install -g @xai-official/grok@latest' : undefined),
+    // npm only, as for an update: `grok update` takes no version.
+    installVersionCommand: (owner: InstallOwner, version: string) => (owner === 'npm' ? packageVersionCommand(owner, '@xai-official/grok', version) : undefined),
     create: (context) => createGrokRuntime(context, options, (entry) => entries.set(context.instanceId, entry), (version) => recordOf(version, context.instanceId))
   }
 }

@@ -110,7 +110,8 @@ import { EarlierMessagesBar } from './EarlierMessagesBar'
 import { forgetMessageImageRequests, hydrateMessageImages, imagesNotSentLine, missingImages, withAllImageBytes } from '../lib/messageImages'
 import { isOutcomeUncertain, settleUncertainSend } from '../lib/uncertainSend'
 import { SendRetryIds, type SendRetry } from '../lib/sendRetryIds'
-import { composerAutoModel, composerSelection, fallbackModel, onProviderListingsChanged, pickerListsModel, pickerOffers, pickerIdFor, pickerProviders, projectScope, useProviderSnapshots, type PickerSelection } from '../lib/providerSnapshots'
+import { composerAutoModel, composerSelection, fallbackModel, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerOffers, pickerIdFor, pickerProviders, projectScope, useProviderSnapshots, type PickerSelection } from '../lib/providerSnapshots'
+import { providerRollbackAction } from '../lib/providerRollback'
 import { compactNowFailureLine, errorText, isRequestTimeout, readableError, sendErrorLine } from '../lib/errorText'
 import { openProvidersOf, openSettingsSection } from '../lib/settingsNavigation'
 import { showToast } from './ui/Toast'
@@ -1442,6 +1443,19 @@ export function OrchestratorChat() {
   // Stop run is bound to a key; the command's own rule limits it to a thread with a run going.
   useCommand('run.stop', () => void handleStop())
 
+  // "Go back to <version>" beside a failed turn's error: the thread's provider entry on this computer, while its CLI
+  // changed since a turn last finished on it.
+  const rollbackInstanceId = remoteNode ? undefined : selectedInstanceId ?? providers.find((entry) => entry.id === selectedProviderId)?.instanceId
+  const rollbackSnapshot = rollbackInstanceId ? providerSnapshots?.find((snapshot) => snapshot.instanceId === rollbackInstanceId) : undefined
+  const rollback = useMemo(
+    () => providerRollbackAction(rollbackSnapshot, {
+      start: (instanceId, version) => window.mousse.providers.instances.update(instanceId, version),
+      outcome: operationOutcome,
+      say: (tone, message) => void showToast({ tone, message })
+    }),
+    // A new snapshot object for the same offer builds the same action.
+    [rollbackSnapshot?.instanceId, rollbackSnapshot?.displayName, rollbackSnapshot?.rollback?.version, rollbackSnapshot?.rollback?.command, rollbackSnapshot?.rollback?.manual]
+  )
   // Retry and Continue on the last turn send through the normal path, never while a run is going.
   const resendBusy = turnActive || loading
   const turnActions = useMemo<TurnActions | null>(() => {
@@ -1509,8 +1523,12 @@ export function OrchestratorChat() {
         }
       }
     })
-    return { ...actions, stopCompaction: () => void window.mousse.threads.stopCompaction(activeThreadId).catch(() => undefined) }
-  }, [activeThreadId, resendBusy, sendMessage, chatMode])
+    return {
+      ...actions,
+      stopCompaction: () => void window.mousse.threads.stopCompaction(activeThreadId).catch(() => undefined),
+      ...(rollback ? { rollback } : {})
+    }
+  }, [activeThreadId, resendBusy, sendMessage, chatMode, rollback])
 
   // Compact now (the composer's chip, the context popover): it starts at once and runs while the person types.
   // Until the daemon's compaction row arrives, and while the request is out, the chip reads Compacting….

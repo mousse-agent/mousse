@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { accountEmail, INSTALL_OWNER_LABELS, updateAvailableDetail, type InstanceSnapshot, type StatusDescription, type UpdateAffordance } from '../../../shared/harness/status'
+import { accountEmail, INSTALL_OWNER_LABELS, rollbackRunnable, updateAvailableDetail, type InstanceSnapshot, type RollbackOffer, type StatusDescription, type UpdateAffordance } from '../../../shared/harness/status'
 import type { InstanceConfigPatch, ProviderOperationEvent, RemoveInstallResult, TelemetrySetting } from '../../../shared/harness/types'
 import { Select } from '../ui/Select'
 import { FloatingPortal, useFloatingPosition } from '../../lib/floatingLayer'
@@ -33,6 +33,8 @@ export interface InstanceActions {
   install: () => Promise<void>
   cancelInstall: (operationId: string) => Promise<void>
   update: () => Promise<void>
+  /** Installs `version`, the earlier one the snapshot offers to go back to (`rollback`). */
+  rollback?: (version: string) => Promise<void>
   /** Starts the sign-in; its prompts open the sign-in dialog. */
   signIn: () => Promise<void>
   /** The user copied the sign-in command to run elsewhere: the page checks again by itself for a while. */
@@ -240,6 +242,99 @@ export function updateNote(update: UpdateAffordance): string {
  * update that needs administrator rights, or a copy whose owner is unknown, only opens the card.
  */
 export function UpdateChip({ snapshot, operation, actions }: { snapshot: InstanceSnapshot; operation?: ProviderOperationEvent; actions: InstanceActions }) {
+  const update = snapshot.update
+  if (!update) return null
+  const target = formatVersion(update.latestVersion)
+  const updating = operation?.kind === 'update' && (operation.phase === 'progress' || operation.phase === 'prompt')
+  const canRun = update.kind === 'one_click' || (update.kind === 'advisory' && !update.manual)
+  const label = updating ? 'Updating…' : canRun ? 'Update now' : 'Update available'
+  return (
+    <OfferChip
+      anchor="providers-update"
+      icon={<Download size={12} />}
+      label={label}
+      ariaLabel={target ? `${label}, ${target}` : label}
+      title={target ? `Update to ${target}` : 'Update available'}
+      note={updating && operation?.phase === 'progress' ? operation.message : updateNote(update)}
+      command={update.kind === 'advisory' ? update.command : undefined}
+      copyLabel="Copy update command"
+      canRun={canRun}
+      running={updating}
+      onRun={actions.update}
+    />
+  )
+}
+
+/** The card's line above the command for going back: what Mousse can do about it. */
+export function rollbackNote(offer: RollbackOffer): string {
+  const worked = 'The last version that finished a turn here.'
+  if (!offer.command) return `${worked} Mousse can't install it for how this copy was installed; install it there.`
+  return `${worked} ${offer.manual ? 'Needs administrator rights. Run it yourself in a terminal:' : 'Mousse runs this, or run it yourself in a terminal:'}`
+}
+
+/**
+ * "Go back to <version>", beside the update chip, while the installed version differs from the last one a turn
+ * finished on with this executable. One click runs the owner's command that installs it; the card says what it is,
+ * with the command to copy. A copy Mousse has no command for, or one needing administrator rights, only opens the card.
+ */
+export function RollbackChip({ snapshot, operation, actions }: { snapshot: InstanceSnapshot; operation?: ProviderOperationEvent; actions: InstanceActions }) {
+  const offer = snapshot.rollback
+  if (!offer || !actions.rollback) return null
+  const rollback = actions.rollback
+  const version = formatVersion(offer.version) ?? offer.version
+  const going = operation?.kind === 'rollback' && (operation.phase === 'progress' || operation.phase === 'prompt')
+  const label = going ? 'Going back…' : `Go back to ${version}`
+  return (
+    <OfferChip
+      anchor="providers-rollback"
+      icon={<RotateCcw size={12} />}
+      label={label}
+      ariaLabel={label}
+      title={`Go back to ${version}`}
+      note={going && operation?.phase === 'progress' ? operation.message : rollbackNote(offer)}
+      command={offer.command}
+      copyLabel="Copy command"
+      canRun={rollbackRunnable(offer)}
+      // Neutral: the update beside it keeps the one accent.
+      accent={false}
+      running={going}
+      onRun={() => rollback(offer.version)}
+    />
+  )
+}
+
+/**
+ * A chip in the editor's heading with a card that opens on pointing or focus: the card names what the chip does and,
+ * where there is one, the command to copy for a terminal. A runnable chip runs `onRun` on click; any other opens the card.
+ */
+function OfferChip({
+  anchor,
+  icon,
+  label,
+  ariaLabel,
+  title,
+  note,
+  command,
+  copyLabel,
+  canRun,
+  accent = true,
+  running,
+  onRun
+}: {
+  anchor: string
+  icon: ReactNode
+  label: string
+  ariaLabel: string
+  title: string
+  note: string
+  command?: string
+  copyLabel: string
+  canRun: boolean
+  /** A runnable chip takes the accent (default); false keeps it neutral. */
+  accent?: boolean
+  running: boolean
+  onRun: () => Promise<void>
+}) {
   const { busy, error, run } = useAsyncAction()
   const [open, setOpen] = useState(false)
   const anchorRef = useRef<HTMLSpanElement>(null)
@@ -249,8 +344,6 @@ export function UpdateChip({ snapshot, operation, actions }: { snapshot: Instanc
   const style = useFloatingPosition({ open, anchorRef, contentRef: cardRef, placement: 'below-end', gap: 6 })
   useEffect(() => { if (error) setOpen(true) }, [error])
   useEffect(() => () => clearTimeout(closeTimer.current), [])
-  const update = snapshot.update
-  if (!update) return null
 
   const show = () => {
     clearTimeout(closeTimer.current)
@@ -261,18 +354,11 @@ export function UpdateChip({ snapshot, operation, actions }: { snapshot: Instanc
     clearTimeout(closeTimer.current)
     closeTimer.current = setTimeout(() => setOpen(false), 150)
   }
-  const target = formatVersion(update.latestVersion)
-  const updating = operation?.kind === 'update' && (operation.phase === 'progress' || operation.phase === 'prompt')
-  const canRun = update.kind === 'one_click' || (update.kind === 'advisory' && !update.manual)
-  const command = update.kind === 'advisory' ? update.command : undefined
-  const note = updating && operation?.phase === 'progress' ? operation.message : updateNote(update)
-  const label = updating ? 'Updating…' : canRun ? 'Update now' : 'Update available'
-  const title = target ? `Update to ${target}` : 'Update available'
   return (
     <span
       ref={anchorRef}
       className="prov-update-chip-wrap"
-      data-settings-anchor="providers-update"
+      data-settings-anchor={anchor}
       onMouseEnter={show}
       onMouseLeave={hide}
       onFocus={show}
@@ -281,13 +367,13 @@ export function UpdateChip({ snapshot, operation, actions }: { snapshot: Instanc
     >
       <button
         type="button"
-        className={`prov-update-chip${canRun ? ' is-runnable' : ''}`}
-        aria-label={target ? `${label}, ${target}` : label}
+        className={`prov-update-chip${canRun && accent ? ' is-runnable' : ''}`}
+        aria-label={ariaLabel}
         aria-describedby={open ? cardId : undefined}
-        disabled={canRun && (busy !== null || updating)}
-        onClick={() => (canRun ? void run('update', actions.update) : setOpen((was) => !was))}
+        disabled={canRun && (busy !== null || running)}
+        onClick={() => (canRun ? void run('run', onRun) : setOpen((was) => !was))}
       >
-        <Download size={12} />
+        {icon}
         {label}
       </button>
       {open && (
@@ -306,7 +392,7 @@ export function UpdateChip({ snapshot, operation, actions }: { snapshot: Instanc
           >
             <span className="prov-update-card-title">{title}</span>
             <span className={error ? 'prov-error' : 'prov-update-card-note'}>{error ?? note}</span>
-            {command && <CommandBox command={command} label="Copy update command" />}
+            {command && <CommandBox command={command} label={copyLabel} />}
           </div>
         </FloatingPortal>
       )}

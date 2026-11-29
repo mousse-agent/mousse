@@ -739,10 +739,44 @@ export interface HarnessDriver {
    */
   updateCommand?(owner: InstallOwner, pkg?: string, path?: string): string | undefined
   /**
+   * The command that installs `version` (an earlier one that worked: "Go back to") for a binary installed by
+   * `owner`, when there is one; arguments as for `updateCommand`. Mousse runs it the way it runs an update.
+   * `version` is always a plain version number (`installableVersion`).
+   */
+  installVersionCommand?(owner: InstallOwner, version: string, pkg?: string, path?: string): string | undefined
+  /**
    * Variables the owner's update command needs over the entry's own environment: `codex update`
    * updates the install under the CODEX_HOME it reads, which is not a private home's.
    */
   updateEnv?(owner: InstallOwner, path: string): Record<string, string> | undefined
+}
+
+/** A version a command may name: digits and dots, with an optional pre-release or build part (`2.1.3`, `0.5.0-beta.1`). */
+export function installableVersion(version: string): boolean {
+  return /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)
+}
+
+/**
+ * The JavaScript package managers' command that installs `pkg` at exactly `version` globally, for
+ * `HarnessDriver.installVersionCommand`; undefined for any other owner or a version no command should name.
+ */
+export function packageVersionCommand(owner: InstallOwner, pkg: string | undefined, version: string): string | undefined {
+  if (!pkg || !installableVersion(version)) return undefined
+  const spec = `${pkg}@${version}`
+  switch (owner) {
+    case 'npm':
+      return `npm install -g ${spec}`
+    case 'pnpm':
+      return `pnpm add -g ${spec}`
+    case 'yarn':
+      return `yarn global add ${spec}`
+    case 'bun':
+      return `bun add -g ${spec}`
+    case 'volta':
+      return `volta install ${spec}`
+    default:
+      return undefined
+  }
 }
 
 /** The owners whose copies come from a package or formula (`HarnessDriver.packageOf`). */

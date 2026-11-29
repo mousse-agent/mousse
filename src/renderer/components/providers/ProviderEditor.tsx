@@ -8,7 +8,7 @@ import { ProvidersComputerContext } from '../../lib/providersComputer'
 import { confirmNavigation } from '../../services/navigationGuards'
 import { useAppStore } from '../../stores/appStore'
 import { Segmented, SettingsAdvanced, SettingsRow } from '../settings/SettingsRow'
-import { ArgsRow, EnvRow, ExecutableRow, PromptCacheHourRow, SetupRow, TelemetryRow, UpdateChip, type InstanceActions } from './CliSections'
+import { ArgsRow, EnvRow, ExecutableRow, PromptCacheHourRow, RollbackChip, SetupRow, TelemetryRow, UpdateChip, type InstanceActions } from './CliSections'
 import { ProviderInfoSection, agentInfoRows, apiInfoRows } from './ProviderInfo'
 import { VendorSettingsSection } from './VendorSettings'
 import { ModelRouteRows } from './ModelRoute'
@@ -163,10 +163,15 @@ export function AgentEditor({
                 : 'Deletes this provider from Mousse. Your CLI and its sign-in stay; add it again any time.'
         }
         onRemove={onRemove}
-        update={info.bundled ? undefined : <UpdateChip snapshot={snapshot} operation={operation} actions={actions} />}
+        update={info.bundled ? undefined : (
+          <>
+            <RollbackChip snapshot={snapshot} operation={operation} actions={actions} />
+            <UpdateChip snapshot={snapshot} operation={operation} actions={actions} />
+          </>
+        )}
       />
       <EditorSection title="Setup">
-        <SetupRow snapshot={snapshot} status={status} operation={operation?.kind === 'update' ? undefined : operation} actions={actions} updateRow={!info.bundled} onOpenUsage={!remote && USAGE_DRIVERS.has(snapshot.driver) ? openUsagePage : undefined} />
+        <SetupRow snapshot={snapshot} status={status} operation={operation?.kind === 'update' || operation?.kind === 'rollback' ? undefined : operation} actions={actions} updateRow={!info.bundled} onOpenUsage={!remote && USAGE_DRIVERS.has(snapshot.driver) ? openUsagePage : undefined} />
         {/* Codex's model provider comes from the config.toml on this computer, a managed entry's own included. */}
         {!remote && <ModelRouteRows snapshot={snapshot} />}
         {source && <RegistrySourceRow snapshot={snapshot} source={source} actions={actions} />}

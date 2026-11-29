@@ -142,9 +142,12 @@ export function applyLocalModelStatus(
   }
 }
 
-/** Folds one agent install or update into the list; sign-ins are not downloads. */
+/**
+ * Folds one agent install or update into the list; sign-ins are not downloads, and neither is going back to an
+ * earlier version (its button follows it, and Retry here would install or update instead).
+ */
 export function applyProviderOperation(entries: readonly DownloadEntry[], event: ProviderOperationEvent, label: string, now: number): DownloadEntry[] {
-  if (event.kind === 'sign_in' || event.phase === 'prompt') return entries.slice()
+  if (event.kind === 'sign_in' || event.kind === 'rollback' || event.phase === 'prompt') return entries.slice()
   const id = `agent:${event.instanceId}`
   const current = entries.find((entry) => entry.id === id)
   const kept = current?.offer ? { offer: current.offer, fromVersion: current.fromVersion, toVersion: current.toVersion } : {}

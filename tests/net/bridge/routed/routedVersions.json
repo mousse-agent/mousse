@@ -510,8 +510,8 @@
     "security": "6f4539c345ae2836"
   },
   "providers.instances.update": {
-    "version": 1,
-    "digest": "f0782cac7656bdc6",
+    "version": 2,
+    "digest": "d0958f14ecb183be",
     "security": "6f4539c345ae2836"
   },
   "providers.local.checkTools": {

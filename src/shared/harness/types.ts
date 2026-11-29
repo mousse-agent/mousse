@@ -616,7 +616,7 @@ export interface ProviderAddOption {
 }
 
 /** Long provider operations; each returns an operation id at once and reports through events. */
-export type ProviderOperationKind = 'install' | 'update' | 'sign_in'
+export type ProviderOperationKind = 'install' | 'update' | 'sign_in' | 'rollback'
 
 export interface ProviderOperationStarted {
   operationId: string
