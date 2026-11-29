@@ -61,7 +61,7 @@ import { LoginSession as LoginSessionImpl } from '../providers/LoginSession'
 import { fail } from '../run/db/RunStoreError'
 import { hidesModel, modelsWithPrefs, ModelNamesService, ModelPrefsService, visibleProviderOption, type ModelNamesStore, type ModelPrefsStore } from './catalog'
 import { compareVersions, isPackageOwner, methodLabelOf, privateHomeRule, type AuthReading, type DriverRuntime, type DriverSettingsFile, type GeneratedImage, type HarnessDriver, type ImageModelFacts, type ImageRequestSpec, type RetiredPrompt, type InstallProgress, type InstanceConfig, type LiveProcessHost, type NativeCompactRequest, type NamingOrigin, type OneShotTask } from './driver'
-import { DEFAULT_HOME_ID, findOnPath, instanceEnv, ownedLaunchEnv, reservedEnvName, reservedLaunchKeys, type InstanceEnv } from './env'
+import { DEFAULT_HOME_ID, findOnPath, instanceEnv, ownedLaunchEnv, reservedEnvName, reservedLaunchKeys, windowsCliFolders, type InstanceEnv } from './env'
 import { SettingsFileError } from './settingsFileIo'
 import type { SetVendorSettingInput, VendorSettingsView } from '../../shared/harness/vendorSettings'
 import type { CodexModelRoute, ModelRouteView, SetModelRouteInput } from '../../shared/harness/modelRoute'
@@ -86,7 +86,7 @@ import {
 import type { BotAuthority } from '../../shared/bots/personal/authority'
 import type { BotRuntimeHold } from '../../shared/bots/personal/subagentHold'
 import { HarnessScopeStore, instanceEnabled } from './scope'
-import { sharedShellPath, type ShellPathResult } from './shellPath'
+import { captureShellPath, sharedShellPath, type ShellPathResult } from './shellPath'
 import { packageFolder, releaseInstallFolder } from './installHolders'
 import { runOwnerUpdate } from './ownerUpdate'
 import { fingerprintOf, PROBE_TIMEOUTS, probeInstance, rollbackOffer, sameBinary, updateAffordance, type ProbeResult } from './status'
@@ -665,6 +665,8 @@ export const PROBE_TTL_MS = 10 * 60_000
 const RETIRED_BOT_RUNNER = { id: 'claude:bots', name: 'Claude for bots' } as const
 /** How long a probe waits for the login-shell PATH before searching the inherited PATH only. */
 const SHELL_PATH_WAIT_MS = 3_000
+/** A forced check on Windows reads the stored PATH again when the last reading is older than this. */
+const SEARCH_PATH_REFRESH_MS = 30_000
 /** How often the newest published versions are asked for; `LATEST_TTL_MS` limits real lookups. */
 const LATEST_CHECK_INTERVAL_MS = 60 * 60_000
 /** How often an owner's update looks again whether the chats it waits for have finished. */
@@ -732,6 +734,13 @@ export interface HarnessGatewayOptions {
   /** Display names of pi providers (`ProviderAuthService.getProviderDisplayName`). */
   piDisplayName?: (providerId: string) => string
   shellPath?: () => Promise<ShellPathResult>
+  /**
+   * Reads the PATH again for a forced check (Recheck, after an install, before an update), so a CLI
+   * installed or moved since Mousse started is found without a restart. Default: on Windows, the PATH and
+   * version-manager folders stored in the registry, when `shellPath` is the default; elsewhere none (the
+   * login shell is read once).
+   */
+  recaptureShellPath?: () => Promise<ShellPathResult>
   probeTimeouts?: Partial<typeof PROBE_TIMEOUTS>
   now?: () => number
   /** Newest published CLI versions; looked up in the npm registry at most daily by default. */
@@ -991,6 +1000,9 @@ export class Harness implements HarnessGateway {
   private readonly names: ModelNamesService
   private searchPath: string[] = []
   private readonly shellPath: Promise<void>
+  /** When `searchPath` was last read (`now()`), and a reading underway (`refreshSearchPath`). */
+  private searchPathAt = -Infinity
+  private searchPathReading?: Promise<void>
   private stopped = false
   /**
    * Model refreshes queued or running, one per instance: a second ask for the same instance (the
@@ -1020,12 +1032,7 @@ export class Harness implements HarnessGateway {
     this.names = new ModelNamesService(options.names ?? memoryNames())
     // Captured once at boot; probes that ran before it arrived and found nothing run again.
     this.shellPath = (options.shellPath ?? sharedShellPath)()
-      .then((result) => {
-        if (!result.entries.length) return
-        this.searchPath = result.entries
-        for (const state of this.probes.values())
-          if (state.result?.install === 'not_installed') state.checkedAtMs = undefined
-      })
+      .then((result) => this.useShellPath(result))
       .catch(() => {})
     this.instances = {
       snapshots: (scope) => this.snapshots(scope),
@@ -2750,6 +2757,34 @@ export class Harness implements HarnessGateway {
   }
 
   /**
+   * Takes a PATH reading: its entries, then the folders npm and the Node version managers install into
+   * as the stored environment names them (Windows). Checks that found nothing run again.
+   */
+  private useShellPath(result: ShellPathResult): void {
+    if (!result.entries.length) return
+    this.searchPathAt = this.now()
+    const folders = result.variables ? windowsCliFolders({ ...process.env, ...result.variables }) : []
+    this.searchPath = [...new Set([...result.entries, ...folders])]
+    for (const state of this.probes.values())
+      if (state.result?.install === 'not_installed') state.checkedAtMs = undefined
+  }
+
+  /** Reads the PATH again (`recaptureShellPath`) unless the last reading is recent; one reading at a time. */
+  private refreshSearchPath(): Promise<void> {
+    // Only a gateway on the real PATH reading reads it again by default (a fixed one, as in tests, stays fixed).
+    const recapture = this.options.recaptureShellPath ?? (!this.options.shellPath && process.platform === 'win32' ? () => captureShellPath() : undefined)
+    if (!recapture || this.searchPathReading) return this.searchPathReading ?? Promise.resolve()
+    if (this.now() - this.searchPathAt < SEARCH_PATH_REFRESH_MS) return Promise.resolve()
+    // Counted from the start, so a reading that fails is not tried again on every check.
+    this.searchPathAt = this.now()
+    this.searchPathReading = recapture()
+      .then((result) => this.useShellPath(result))
+      .catch(() => {})
+      .finally(() => { this.searchPathReading = undefined })
+    return this.searchPathReading
+  }
+
+  /**
    * Single-flight probe of one instance; a timeout keeps the last good values (stale). `handshake`
    * (Add, Recheck, after install) also runs the runtime's start-up check, which records its facts.
    */
@@ -2764,6 +2799,9 @@ export class Harness implements HarnessGateway {
     let listedModels = false
     const run = async () => {
       await Promise.race([this.shellPath, new Promise((resolve) => setTimeout(resolve, SHELL_PATH_WAIT_MS).unref?.())])
+      // A forced check (Recheck, after an install, before an update) reads the stored PATH again, so a CLI
+      // installed, moved or removed since Mousse started is seen as it is now.
+      if (force) await Promise.race([this.refreshSearchPath(), new Promise((resolve) => setTimeout(resolve, SHELL_PATH_WAIT_MS).unref?.())])
       if (this.stopped) return
       const record = this.record(instanceId, { allowDisabled: true })
       const override = record.config.binaryPath
@@ -4454,7 +4492,24 @@ export class Harness implements HarnessGateway {
   }
 
   private async update(instanceId: string): Promise<ProviderOperationStarted> {
-    const update = this.updateFor(this.record(instanceId, { allowDisabled: true }))
+    const record = this.record(instanceId, { allowDisabled: true })
+    // Where the CLI is and how it was installed are checked again first: the last check can be from
+    // before it was removed or replaced by another copy, and an install tool's command for a copy that
+    // is gone fails (WinGet: "No installed package found matching input criteria").
+    const before = this.probes.get(instanceId)?.lastGood?.binary
+    await this.probe(instanceId, true)
+    const checked = this.probes.get(instanceId)?.result
+    if (before?.path && checked && !checked.timedOut) {
+      const label = this.displayName(record)
+      const after = checked.install === 'not_installed' ? undefined : checked.binary
+      if (!after?.path)
+        return harnessFail('unsupported', `${label} is no longer at ${before.path}. Install it again, or choose its executable in Settings, then check again.`, instanceId)
+      if (pathKey(after.path) !== pathKey(before.path) || after.owner !== before.owner) {
+        const how = after.owner && INSTALL_OWNER_LABELS[after.owner] ? `, installed with ${INSTALL_OWNER_LABELS[after.owner]}` : ''
+        return harnessFail('unsupported', `${label} is now at ${after.path}${how}. Its card shows that copy now: update again if it still needs it.`, instanceId)
+      }
+    }
+    const update = this.updateFor(record)
     if (update?.kind === 'one_click') return this.install(instanceId, 'update')
     if (update?.kind === 'notice')
       return harnessFail(
