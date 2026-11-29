@@ -279,23 +279,6 @@
       "expiresAt": "2026-11-30T00:20:45.756Z"
     },
     {
-      "task": "issue-565-voice-session",
-      "session": "Aeonix-ce4797",
-      "machine": "Aeonix",
-      "branch": "issue-565-voice-session",
-      "paths": [
-        "src/renderer/voice",
-        "src/renderer/dictation/useDictation.ts",
-        "src/main/ipc/registerGuiIpc.ts",
-        "src/preload/index.ts",
-        "src/renderer/readAloud/localEngine.ts",
-        "src/main/readAloud/NativeTtsSlots.ts",
-        "docs/plans/pill.md"
-      ],
-      "claimedAt": "2026-11-29T21:14:04.260Z",
-      "expiresAt": "2026-11-29T23:14:04.260Z"
-    },
-    {
       "task": "mac-self-update",
       "session": "Animatrix-72cfe2",
       "machine": "Animatrix",
