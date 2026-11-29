@@ -111,6 +111,16 @@ it('refuses another microphone use, ignores foreign or stale releases, and frees
   await expect(invoke(claim, pill, 'meeting')).resolves.toHaveProperty('token')
 })
 
+it('starts a meeting through the calling pill window only when it owns the meeting microphone', async () => {
+  await expect(invoke('meetings:start', pill, 'profile', 1, ['microphone'])).rejects.toThrow('must hold the microphone')
+  const { token } = await invoke('speech:claimMicrophone', pill, 'meeting') as { token: number }
+  await expect(invoke('meetings:start', main, 'profile', token, ['microphone'])).rejects.toThrow('must hold the microphone')
+  await expect(invoke('meetings:start', pill, 'profile', token, ['microphone'])).resolves.toEqual({ connection: 2 })
+  expect(request).toHaveBeenCalledWith('meetings.start', {
+    expectedProfileId: 'profile', sources: ['microphone'], recorder: true
+  })
+})
+
 it.each([
   ['main', 'render-process-gone'],
   ['main', 'did-navigate'],
