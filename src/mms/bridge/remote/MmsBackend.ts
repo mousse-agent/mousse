@@ -253,14 +253,13 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         throw error
       }
     }
-    return mmsJson(await this.dispatch(method, params, caller))
+    return mmsJson(await this.dispatch(method, params))
   }
-  private dispatch(method: BridgeOrdinaryMethod, params: Record<string, unknown>, caller?: { node: NodeId }): Promise<unknown> {
+  private dispatch(method: BridgeOrdinaryMethod, params: Record<string, unknown>): Promise<unknown> {
     return dispatchMethod(
       {
         mms: this.services,
         globalSequence: this.revision,
-        phoneCaller: caller,
         emitEvent: (type, data) => {
           if (type === 'threads.updated') this.services.events.broadcast('threads:updated', data)
         }

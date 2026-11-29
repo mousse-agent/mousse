@@ -204,7 +204,7 @@ export class RemoteApi {
       }
       let result: unknown
       try {
-        result = await this.backend.execute(method, { ...rest, attachments }, { node: context.caller.node })
+        result = await this.backend.execute(method, { ...rest, attachments })
       } catch (error) {
         this.release(resolved.keys)
         throw error

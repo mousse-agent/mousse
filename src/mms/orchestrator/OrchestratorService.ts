@@ -17356,8 +17356,10 @@ export class OrchestratorService extends EventEmitter {
       const reader = opts?.sentFrom?.node
       const source = opts?.source
       const automatic = source === GOAL_SOURCE || source === 'schedule' || source === 'wake'
+      // A legacy phone approval carries no device identity when it starts a continuation.
+      const needsReader = source === 'remote' || source === 'internal'
       const botPack = answeredAs && displayUserMessage && !reuseLastUser && !turnInput.continuation &&
-        !automatic && (source !== 'remote' || reader)
+        !automatic && (!needsReader || reader)
         ? this.answeredAsPreamble?.(answeredAs.botId, reader)
         : undefined
       // Native runtimes may have kept the earlier preamble. Rebuild from the ordinary thread history
