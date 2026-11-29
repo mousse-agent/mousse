@@ -26,7 +26,7 @@ import {
 } from '../../../shared/bridge/routed'
 import type { RemoteBackendPort, RemoteChatExtras } from './RemoteApi'
 import { mmsJson } from './jsonOutput'
-import type { BridgeOrdinaryMethod } from './capabilities'
+import { BRIDGE_REMOTE_METHODS, type BridgeOrdinaryMethod } from './capabilities'
 import { COMPOSER_COMMANDS } from '../../../shared/composerCommands'
 import { withHiddenBots } from './botReach'
 import { withLegacySettledAt, withLegacySettledAtIn } from '../../../shared/archivedAt'
@@ -175,7 +175,9 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     // A thread a bot started names that bot only to a device that reaches it ("Started by a bot" otherwise).
     // A device that runs an older Mousse reads a thread's archive time only as `settledAt`.
     const reach = this.services.botReach
-    const shown = withLegacySettledAtIn(withHiddenBots(result, reach?.hiddenFor(caller?.node), !reach || !caller))
+    // A mutation's result can be replayed from the ledger after a bot's Reach changes.
+    const omitAnsweredAs = !reach || !caller || BRIDGE_REMOTE_METHODS[method].mutating
+    const shown = withLegacySettledAtIn(withHiddenBots(result, reach?.hiddenFor(caller?.node), omitAnsweredAs))
     return method === 'storage.usage' ? this.withoutBotThreadNames(shown) : shown
   }
   /**
