@@ -27,12 +27,14 @@ import { BOT_RUN_REPORT_LINE } from '../../src/mms/bots/memory/contextPack'
 import { botInstructions } from '../../src/mms/bots/instructions'
 import { BotFacePictures } from '../../src/mms/bots/facePicture'
 import { faceLookKey } from '../../src/shared/bots/personal/look'
+import { canCreateSymlinks } from '../support/symlinks'
 import { BOT_ITEM_TOOLS } from '../../src/shared/bots/personal/items'
 import { BOT_MEMORY_TOOLS } from '../../src/shared/bots/personal/memory'
 import { BOT_AUTOMATION_APP_TOOLS, BOT_PROFILER_TOOLS, BOT_QUICK_ACTION_TOOLS, BOT_SCHEDULE_ACT_TOOLS, BOT_SCHEDULE_READ_TOOLS, BOT_SUBAGENT_TOOLS, BOT_TASK_TOOLS, BOT_THEME_TOOLS } from '../../src/shared/bots/personal/manifest'
 
 /** What every bot's work has with no grant: the automation tools, its owner's skills, the profiler, Mousse's look, scheduled jobs, secrets and quick actions. */
 const EVERY_BOT_WORK = [...BOT_AUTOMATION_APP_TOOLS, 'skill_list', 'skill_load', ...BOT_PROFILER_TOOLS, ...BOT_THEME_TOOLS, ...BOT_SCHEDULE_READ_TOOLS, ...BOT_SCHEDULE_ACT_TOOLS, 'secret_fetch', 'secret_request', ...BOT_QUICK_ACTION_TOOLS]
+const SYMLINKS = canCreateSymlinks()
 
 let base: string
 let profile: string
@@ -571,9 +573,10 @@ describe('its look and face picture (self-profile)', () => {
 
   /**
    * The bot writes in its files folder, and the service that saves the picture is not sandboxed: a link it plants at
-   * the temporary path or at face.png must never be written (or read) through.
+   * the temporary path or at face.png must never be written (or read) through. A file symlink needs Developer Mode on
+   * Windows, and no other link there can point at a file, so without it the test is skipped and its name says why.
    */
-  it('a link planted at the temporary file or at face.png is never followed', () => {
+  it.skipIf(!SYMLINKS)(`a link planted at the temporary file or at face.png is never followed${SYMLINKS ? '' : ' (skipped: this computer cannot create symlinks without a privilege)'}`, () => {
     publish()
     const outside = join(base, 'authorized_keys')
     writeFileSync(outside, 'ssh-ed25519 KEEP')

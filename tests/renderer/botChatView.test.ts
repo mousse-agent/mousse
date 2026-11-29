@@ -3242,21 +3242,149 @@ it.each(['local', 'device'])('keeps the changed-schedule sentence and closes but
   expect(button('Send', transcript())).toBeUndefined()
 })
 
-describe('a message from another of the owner\'s bots', () => {
-  const alpha = summary('bot-alpha', { name: 'Alpha', look: { colour: 'green', accessory: 'beret' } })
-  const text = '**Message from your bot Alpha**\n\n> The Mac nightly passed.\n>\n> The DMG is in `nightly/`.'
-  async function openWith(row: { id: string; text: string }, sender = alpha) {
-    fake.bots = [inbox, sender]
-    fake.chats[inbox.id] = [
-      message(1, { author: 'owner', text: 'Ask Alpha about the nightly.' }),
-      message(2, { id: row.id, kind: 'notice', text: row.text }),
-      message(3, { text: 'Alpha says the nightly passed.' })
-    ]
+describe('tagging another of the owner\'s bots with @', () => {
+  const coxy = summary('coxy', { name: 'Coxy', description: 'Reviews pull requests.', look: { colour: 'teal', accessory: 'cap' } })
+  const cobalt = summary('cobalt', { name: 'Cobalt', look: { colour: 'blue', accessory: 'beret' } })
+  // A bot of another computer: this bot can't message it, so it is not offered.
+  const far = summary('far', { name: 'Comet', lives: { node: 'node-b', name: 'Laptop' } })
+  const list = () => host.querySelector('#composer-command-suggestions')
+  /** The words a person reads: the faces' drawings (and their titles) left out. */
+  const words = (element: Element | null | undefined) => {
+    const copy = element?.cloneNode(true) as Element | undefined
+    copy?.querySelectorAll('svg, canvas').forEach((drawing) => drawing.remove())
+    return copy?.textContent
+  }
+  const rows = () => [...(list()?.querySelectorAll('[role="option"]') ?? [])].map(words)
+  // A chip's words without the invisible marks and slots its token is made of.
+  const chips = () => [...composer().querySelectorAll('.composer-bot-chip')].map((chip) => words(chip)?.replace(/[^\w]/g, ''))
+
+  async function openWithBots() {
+    fake.bots = [inbox, coxy, cobalt, far]
     await act(async () => useChatsStore.getState().activate('p1'))
     await act(async () => root.render(createElement(ChatWorkspace)))
     await act(async () => useChatsStore.getState().openBot(inbox.id))
   }
+
+  it('@ lists the owner\'s other bots here, typing narrows them, and a pick leaves the bot\'s chip among the words', async () => {
+    await openWithBots()
+    await type(box(), 'ask @')
+    expect(list()?.getAttribute('aria-label')).toBe('Bots to tag')
+    // Not the bot this chat is with, nor one on another computer.
+    expect(rows()).toEqual(['CoxyReviews pull requests.', 'CobaltWhat cobalt does.'])
+    await type(box(), 'ask @cox')
+    expect(rows()).toEqual(['CoxyReviews pull requests.'])
+    await press('Enter')
+    expect(list()).toBeNull()
+    expect(chips()).toEqual(['Coxy'])
+    expect(box().value.startsWith('ask ')).toBe(true)
+    expect(box().value.endsWith(' ')).toBe(true)
+  })
+
+  it('sends the tag, which names the bot exactly; the sent message shows its face and name, which open its chat', async () => {
+    await openWithBots()
+    await type(box(), 'ask @Co')
+    await press('Enter')
+    await type(box(), `${box().value}for a second opinion`)
+    await press('Enter')
+    await settle()
+    expect(fake.client.send).toHaveBeenCalledWith('inbox', 'ask [@Coxy](mousse://bot/coxy) for a second opinion', expect.any(String), [], undefined)
+    const tag = transcript().querySelector<HTMLButtonElement>('.bot-you .bot-tag')
+    expect(words(tag)).toBe('Coxy')
+    expect(tag?.title).toBe("Open Coxy's chat")
+    await click(tag)
+    await settle()
+    expect(useChatsStore.getState().activeBotId).toBe('coxy')
+  })
+
+  it('brings a sent tag back as its chip with Up; a tag of a bot that is gone reads as its name', async () => {
+    fake.chats.inbox = [
+      message(1, { author: 'owner', text: 'and [@Old](mousse://bot/gone) too' }),
+      message(2, { author: 'owner', text: 'ask [@Coxy](mousse://bot/coxy) about it' })
+    ]
+    await openWithBots()
+    await settle()
+    expect(transcript().querySelector('.bot-you .bot-tag.is-gone')?.textContent).toBe('@Old')
+    await press('ArrowUp')
+    await settle()
+    expect(chips()).toEqual(['Coxy'])
+    expect(box().value).not.toContain('mousse://bot/')
+  })
+
+  it('edits as one character: Copy takes the tag, and Backspace right after the chip takes it out whole', async () => {
+    await openWithBots()
+    await type(box(), 'ask @cox')
+    await press('Enter')
+    const value = box().value
+    box().setSelectionRange(0, value.length)
+    const setData = vi.fn()
+    await fire(box(), 'copy', 'clipboardData', { setData, getData: () => '' })
+    expect(setData).toHaveBeenCalledWith('text/plain', 'ask [@Coxy](mousse://bot/coxy) ')
+    // The caret right after the chip, before the space the pick left.
+    box().setSelectionRange(value.length - 1, value.length - 1)
+    await press('Backspace')
+    expect(chips()).toEqual([])
+    expect(box().value.trim()).toBe('ask')
+  })
+
+  it('a tag in the bot\'s own reply is the same face and name', async () => {
+    fake.chats.inbox = [message(1, { text: 'Sent it to [@Coxy](mousse://bot/coxy).' })]
+    await openWithBots()
+    await settle()
+    expect(words(transcript().querySelector('.bot-message .bot-tag'))).toBe('Coxy')
+  })
+})
+
+describe('a message from another of the owner\'s bots', () => {
+  const alpha = summary('bot-alpha', { name: 'Alpha', look: { colour: 'green', accessory: 'beret' } })
+  const text = '**Message from your bot Alpha**\n\n> The Mac nightly passed.\n>\n> The DMG is in `nightly/`.'
+  /** Opens the inbox's chat with these rows between the owner's ask and the bot's answer, the fold opened unless `folded`. */
+  async function openWith(row: { id: string; text: string } | Array<{ id: string; text: string }>, sender = alpha, folded = false) {
+    fake.bots = [inbox, sender, beta]
+    const between = Array.isArray(row) ? row : [row]
+    fake.chats[inbox.id] = [
+      message(1, { author: 'owner', text: 'Ask Alpha about the nightly.' }),
+      ...between.map((entry, index) => message(2 + index, { id: entry.id, kind: 'notice', text: entry.text })),
+      message(2 + between.length, { id: 'answer', text: 'Alpha says the nightly passed.' })
+    ]
+    await act(async () => useChatsStore.getState().activate('p1'))
+    await act(async () => root.render(createElement(ChatWorkspace)))
+    await act(async () => useChatsStore.getState().openBot(inbox.id))
+    if (!folded) await click(fold())
+  }
+  const beta = summary('bot-beta', { name: 'Beta', look: { colour: 'blue', accessory: 'cap' } })
   const sent = (id: string) => host.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!
+  const fold = () => host.querySelector<HTMLButtonElement>('.bot-exchange-line button')
+  const ID = 'bm_botmsg_bot-alpha_6f1c2a3b-0d4e-4f5a-9b6c-7d8e9f0a1b2c'
+  const SECOND = 'bm_botmsg_bot-beta_7a2d3b4c-1e5f-4a6b-8c7d-9e0f1a2b3c4d'
+  const fromBeta = '**Message from your bot Beta**\n\n> Verdict: tighten, don\'t revert.'
+
+  it('folds behind one line that says who sent how many, which opens the run and folds it again; the chat around it stays', async () => {
+    await openWith([{ id: ID, text }, { id: SECOND, text: fromBeta }], alpha, true)
+    expect(fold()!.textContent).toContain('Alpha and Beta sent 2 messages')
+    expect(fold()!.getAttribute('aria-expanded')).toBe('false')
+    expect(host.querySelector(`[data-message-id="${ID}"]`)).toBeNull()
+    expect(host.querySelector(`[data-message-id="${SECOND}"]`)).toBeNull()
+    expect(transcript().textContent).toContain('Ask Alpha about the nightly.')
+    expect(transcript().textContent).toContain('Alpha says the nightly passed.')
+    const line = fold()
+    await click(line)
+    // The same button, so the focus a keyboard opened it with stays on it.
+    expect(fold()).toBe(line)
+    expect(fold()!.getAttribute('aria-expanded')).toBe('true')
+    expect(sent(ID).textContent).toContain('The Mac nightly passed.')
+    expect(sent(SECOND).textContent).toContain('Verdict: tighten')
+    await click(fold())
+    expect(host.querySelector(`[data-message-id="${ID}"]`)).toBeNull()
+    expect(fold()!.textContent).toContain('Alpha and Beta sent 2 messages')
+  })
+
+  it('opens its run when find or a quote lands on a folded message', async () => {
+    await openWith({ id: ID, text }, alpha, true)
+    expect(host.querySelector(`[data-message-id="${ID}"]`)).toBeNull()
+    expect(await botMessageScroller(inbox.id)(ID, { isCurrent: () => true })).toBe(true)
+    expect(sent(ID).textContent).toContain('The Mac nightly passed.')
+    expect(fold()!.getAttribute('aria-expanded')).toBe('true')
+  })
 
   it('reads as that bot\'s own message: its name on top and its words, with no header or quote, and Copy takes the words alone', async () => {
     const id = 'bm_botmsg_bot-alpha_6f1c2a3b-0d4e-4f5a-9b6c-7d8e9f0a1b2c'
