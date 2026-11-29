@@ -19,14 +19,10 @@
       "machine": "Animatrix",
       "branch": "archive-blockers",
       "paths": [
-        "src/mms/orchestrator/OrchestratorService.ts",
-        "src/mms/run/mcp/appTools/thread.ts",
-        "src/renderer/components/ui/Toast.tsx",
-        "src/renderer/components/ThreadsSidebar.tsx",
-        "src/shared/threadAttention.ts"
+        "src/shared/archiveBlockers.ts"
       ],
       "claimedAt": "2026-11-28T11:01:53.347Z",
-      "expiresAt": "2026-11-28T13:01:53.347Z"
+      "expiresAt": "2026-11-29T12:24:44.492Z"
     },
     {
       "task": "bot-chat-tags-bots",
