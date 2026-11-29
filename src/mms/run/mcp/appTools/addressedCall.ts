@@ -1,4 +1,4 @@
-import { ADDRESSED_TOOLS, addressReceiptKey, type AddressResolution, type AddressTarget, type BotReach, type FamilyMember, type ResolvedAddress, type ResolveOptions } from '../../addressing'
+import { ADDRESSED_TOOLS, addressReceiptKey, botReachSends, type AddressResolution, type AddressTarget, type BotReach, type FamilyMember, type ResolvedAddress, type ResolveOptions } from '../../addressing'
 import { fitPage, makeCursor, pageEnd, readCursor } from './paging'
 import { refused } from './refusal'
 import type { JsonSchema, ToolOutcome } from './types'
@@ -104,6 +104,10 @@ export function addressedArgs(call: AddressedCall): AddressedArgs {
   const { addresses, tool, args, callerThreadId, toolCallId, record } = call
   const spec = ADDRESSED_TOOLS[tool]
   if (!spec) return { args }
+  // A bot is named only by address (`bot:<name>`), so what the call names is resolved and recorded under its key; `bot`
+  // is what that resolving gives the call, never an argument.
+  if (tool === 'thread_send' && args.bot !== undefined)
+    return { refused: refused('invalid_arguments', 'Name the bot as thread "bot:<name>", not with bot.') }
   const key = addresses && toolCallId ? addressReceiptKey(callerThreadId, tool, toolCallId) : undefined
   const earlier = key ? addresses!.recorded(key) : undefined
   if (args.thread === undefined) {
@@ -133,8 +137,13 @@ export function addressedArgs(call: AddressedCall): AddressedArgs {
   }
   if (resolved.many) return { args: rest, resolved }
   const [target] = resolved.targets
-  if (target?.kind === 'bot')
+  if (target?.kind === 'bot') {
+    // A message to a bot the caller may send to (`botReachSends`) is `bot_send` (`variantOf`), with the bot's id the
+    // address recorded, so a retry reaches the same bot after a rename.
+    if (tool === 'thread_send' && botReachSends(call.bots)) return { args: { ...rest, bot: target.botId }, resolved }
+    if (botReachSends(call.bots)) return { refused: refused('unavailable', `${resolved.address} names a bot, and ${tool} does not reach bots: send it a message with thread_send.`) }
     return { refused: refused('unavailable', `${resolved.address} names a bot, and ${tool} does not reach bots yet: use bot_send to message another bot.`) }
+  }
   return { args: { ...rest, threadId: target.threadId }, resolved }
 }
 
@@ -193,6 +202,11 @@ export function fanOutRows(resolved: ResolvedAddress, rows: ReadonlyMap<string, 
   })
 }
 
+/** A subagent's details without the ones it doesn't know (`role`, `provider` and `model` it took from its parent): left out, never null. */
+function known(row: Record<string, unknown> | undefined): Record<string, unknown> {
+  return row ? Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null && value !== undefined)) : {}
+}
+
 /** The most rows of a family page (`thread_list scope: family`), and how many when the call names no limit. */
 const FAMILY_PAGE_MAX = 500
 const FAMILY_PAGE_DEFAULT = 100
@@ -225,7 +239,15 @@ export function familyPage(
   }
   const rows = family.members
     .filter((member) => member.relation === 'self' || visible(member.threadId))
-    .map((member) => ({ ...detail.get(member.threadId), thread: member.threadId, title: member.title, relation: member.relation, ...(member.parentThreadId ? { parentThread: member.parentThreadId } : {}) }))
+    .map((member) => ({
+      ...known(detail.get(member.threadId)),
+      thread: member.threadId,
+      title: member.title,
+      relation: member.relation,
+      // The caller is mid-turn: it is the one calling.
+      ...(member.relation === 'self' ? { state: 'working' } : {}),
+      ...(member.parentThreadId ? { parentThread: member.parentThreadId } : {})
+    }))
   const at = cursor.position
   const after = typeof at?.t === 'string' ? rows.findIndex((row) => row.thread === at.t) : -1
   const from = after >= 0 ? after + 1 : typeof at?.o === 'number' && Number.isInteger(at.o) && at.o >= 0 ? at.o : 0

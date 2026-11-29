@@ -4,6 +4,7 @@ import type { BotSummary } from '../../../shared/bots/personal/chat'
 import type { BotMemoryEntry } from '../../../shared/bots/personal/memory'
 import { useBotsStore } from '../../stores/botsStore'
 import { BotDialogFrame } from './BotDialogs'
+import { botSetupBlock } from './botSetup'
 
 const NO_ENTRIES: BotMemoryEntry[] = []
 
@@ -36,6 +37,8 @@ function matches(entry: BotMemoryEntry, focus: string): boolean {
 }
 
 function MemoryEntry({ bot, entry, focused, canEdit }: { bot: BotSummary; entry: BotMemoryEntry; focused: boolean; canEdit: boolean }) {
+  // A bot of another computer is read from here at Use; editing or forgetting an entry needs Full bot access there.
+  const blocked = botSetupBlock(bot)
   const [mode, setMode] = useState<'view' | 'edit' | 'forget'>('view')
   const [words, setWords] = useState(entry.text ?? '')
   const [busy, setBusy] = useState(false)
@@ -75,8 +78,8 @@ function MemoryEntry({ bot, entry, focused, canEdit }: { bot: BotSummary; entry:
     <div className="bot-memory-foot">
       {date && <time className="bot-memory-date" dateTime={entry.learnedAt} title={new Date(entry.learnedAt).toLocaleString()}>{date}</time>}
       {mode === 'view' && <span className="bot-memory-actions">
-        {canEdit && <button type="button" onClick={() => { setMode('edit'); setError(null) }}>Edit</button>}
-        <button type="button" onClick={() => { setMode('forget'); setError(null) }}>Forget</button>
+        {canEdit && <button type="button" disabled={Boolean(blocked)} title={blocked} onClick={() => { setMode('edit'); setError(null) }}>Edit</button>}
+        <button type="button" disabled={Boolean(blocked)} title={blocked} onClick={() => { setMode('forget'); setError(null) }}>Forget</button>
         <button type="button" title={`Quote it in ${bot.name}'s chat`} onClick={() => store().askAboutMemory(bot.id, entry.text ?? '')}>{`Ask ${bot.name} about this`}</button>
       </span>}
       {mode === 'edit' && <span className="bot-memory-actions is-shown">
@@ -103,7 +106,8 @@ function MemoryGroup({ bot, title, entries, focus, canEdit }: { bot: BotSummary;
 
 /**
  * A bot's memory in full: what the owner asked it to keep, then its own notes, newest first, each with its date.
- * Search narrows both. Each entry offers Edit, Forget (after a confirm) and Ask, which quotes it in the composer.
+ * Search narrows both. Each entry offers Edit, Forget (after a confirm) and Ask, which quotes it in the composer. On a
+ * bot of another computer at Use, Edit and Forget are greyed with the reason (`botSetupBlock`); reading and Ask work.
  */
 export function BotMemoryDialog({ bot, focus }: { bot: BotSummary; focus?: string }) {
   const entries = useBotsStore((s) => s.memory[bot.id])

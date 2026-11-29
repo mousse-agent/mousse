@@ -10,6 +10,11 @@ const cleanup: Array<() => void | Promise<void>> = []
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()
 })
+/**
+ * What one computer shows reaches the other over the link between two real profiles. Just after they link, both are
+ * still syncing, and the first view of a thread takes a few seconds on a busy machine.
+ */
+const HOP = { timeout: 10_000 }
 async function profile() {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'bridge-profile-')))
   const mms = await MousseMainService.create({
@@ -98,17 +103,17 @@ it('serves signed real thread snapshots and actual profile metadata events witho
       events.some((update) => (update as { kind?: string }).kind === 'snapshot'),
       JSON.stringify({ events, errors })
     ).toBe(true)
-  )
+  , HOP)
   await dispatchMethod({ mms: target, globalSequence: () => 0 }, 'threads.rename', {
     threadId: thread.id,
     name: 'updated at target'
   })
-  await vi.waitFor(() => expect(JSON.stringify(events)).toContain('updated at target'))
+  await vi.waitFor(() => expect(JSON.stringify(events)).toContain('updated at target'), HOP)
   await caller.bridge.hub.call(node, 'threads.rename', {
     threadId: thread.id,
     name: 'one remote metadata event'
   })
-  await vi.waitFor(() => expect(JSON.stringify(events)).toContain('one remote metadata event'))
+  await vi.waitFor(() => expect(JSON.stringify(events)).toContain('one remote metadata event'), HOP)
   expect(
     events.filter((update) => {
       const value = update as {
@@ -156,7 +161,7 @@ it('closes only the failed authoritative display when its real snapshot exceeds 
     await vi.waitFor(() => {
       expect(views.length).toBeGreaterThan(0)
       expect(healthyViews.length).toBeGreaterThan(0)
-    })
+    }, HOP)
     const message = {
       id: 'oversized-authoritative-source',
       role: 'assistant' as const,
@@ -169,7 +174,7 @@ it('closes only the failed authoritative display when its real snapshot exceeds 
       threadId: broken.id,
       messages: [{ ...message, content: 'x'.repeat(49 * 1024) }]
     })
-    await vi.waitFor(() => expect(errors).toEqual(['too_large']))
+    await vi.waitFor(() => expect(errors).toEqual(['too_large']), HOP)
     expect(caller.net.session(node).state()).toBe('open')
     await target.net.failStream(newId('stream'), 'internal')
     await dispatchMethod({ mms: target, globalSequence: () => 0 }, 'threads.rename', {
@@ -178,7 +183,7 @@ it('closes only the failed authoritative display when its real snapshot exceeds 
     })
     await vi.waitFor(() =>
       expect(JSON.stringify(healthyViews)).toContain('healthy display still live')
-    )
+    , HOP)
     caller.bridge.hub.detachOwner('broken-source-owner')
     caller.bridge.hub.detachOwner('healthy-source-owner')
 }, 20000)
@@ -198,7 +203,7 @@ it('replaces an event too large to send with a fresh snapshot of the thread, and
       errors.push(code)
     }
   )
-  await vi.waitFor(() => expect(views.some((view) => view.kind === 'snapshot')).toBe(true))
+  await vi.waitFor(() => expect(views.some((view) => view.kind === 'snapshot')).toBe(true), HOP)
   const snapshots = () => views.filter((view) => view.kind === 'snapshot').length
   const before = snapshots()
   // An event larger than a record may carry (26 MiB): the thread itself is small, so its snapshot carries it.
@@ -208,7 +213,7 @@ it('replaces an event too large to send with a fresh snapshot of the thread, and
   })
   await vi.waitFor(() => expect(snapshots()).toBeGreaterThan(before), { timeout: 15_000 })
   await dispatchMethod({ mms: target, globalSequence: () => 0 }, 'threads.rename', { threadId: thread.id, name: 'still live after the large event' })
-  await vi.waitFor(() => expect(JSON.stringify(views)).toContain('still live after the large event'))
+  await vi.waitFor(() => expect(JSON.stringify(views)).toContain('still live after the large event'), HOP)
   expect(errors).toEqual([])
   expect(caller.net.session(node).state()).toBe('open')
   caller.bridge.hub.detachOwner('event-owner')

@@ -545,6 +545,9 @@ describe('Bridge over an engine session, v1 off', () => {
     // id for the owner never crosses.
     expect(list).toEqual([
       'caller mousse.blob get stream = stream',
+      // The bots feed and a bot's chat, on streams of their own beside thread sharing: the same stream fields as `mousse.sub`.
+      'caller mousse.botsub subscribe after.stream = stream',
+      'caller mousse.botsub subscribe stream = stream',
       // The staged record's envelope names the caller's own author; the owner ignores it (§3.3).
       'caller mousse.put append <part> = callerSelf',
       'caller mousse.put append stream = stream',
@@ -552,6 +555,9 @@ describe('Bridge over an engine session, v1 off', () => {
       'caller mousse.rpc call routed.stage params.input.stream = stream',
       'caller mousse.sub subscribe after.stream = stream',
       'caller mousse.sub subscribe stream = stream',
+      'owner mousse.botrpc result result.descriptor.authority = ownerSelf',
+      'owner mousse.botrpc result result.descriptor.id = stream',
+      'owner mousse.botsub records <part> = ownerSelf',
       'owner mousse.rpc result result.artifact.caller = callerOnOwner',
       'owner mousse.rpc result result.artifact.stream = stream',
       'owner mousse.rpc result result.authority = ownerSelf',

@@ -1,3 +1,4 @@
+import { runWithToast } from '../lib/actionToast'
 import { useEffect, useState } from 'react'
 import { Edit, FolderPlus, Info, PanelLeft, PanelRightClose, PanelRightOpen } from '../lib/icons'
 import { useShortcutTitle } from '../commands/commandRegistry'
@@ -125,7 +126,7 @@ export function TitleBar() {
               onClick={() => {
                 if (chatsMode) useChatsStore.setState({ newChatOpen: true, newChatKind: 'direct' })
                 else if (hasProjects && pickerOn) setProjectPickerOpen(true)
-                else void createAndSelectThread()
+                else void runWithToast('start a thread', createAndSelectThread, { retry: true })
               }}
             />
           </div>

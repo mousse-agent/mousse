@@ -177,6 +177,7 @@ export class RemoteThreadLaunches {
         instanceId: record.instanceId,
         model: record.model,
         permissionMode: record.permissionMode,
+        ...(record.inheritDefault ? { inheritDefault: { createdMode: record.remoteMode } } : {}),
         remoteThreadId,
         modelPending: !setUp,
         mark,
@@ -187,9 +188,9 @@ export class RemoteThreadLaunches {
           step = method
           return port.call(record.node, method, params, { ...(idem ? { idem } : {}), signal: AbortSignal.timeout(CALL_TIMEOUT_MS) })
         },
-        created: (id) => {
+        created: (id, mode) => {
           remoteThreadId = id
-          this.deps.records.update(key, { remoteThreadId: id, state: 'created', lastError: null })
+          this.deps.records.update(key, { remoteThreadId: id, remoteMode: mode, state: 'created', lastError: null })
         }
       })
       const runId = sentRunId(started.sent)

@@ -120,32 +120,40 @@ export function settleWarmMessages(messages: readonly ChatMessage[]): ChatMessag
  * waits for its view (`transcriptPending`) unless the thread never started. Remembers the transcript left behind.
  * `carry` moves messages shown here to `id`: they leave the transcript left behind and join the one shown.
  */
-function switchPatch(s: Pick<AppState, 'activeThreadId' | 'messages' | 'threads' | 'openingCueThreadId'>, id: string, carry: readonly ChatMessage[] = []): Partial<AppState> {
+function switchPatch(s: Pick<AppState, 'activeThreadId' | 'messages' | 'threads' | 'openingCueThreadId'>, id: string | null, carry: readonly ChatMessage[] = []): Partial<AppState> {
   const carried = new Set(carry.map((message) => message.id))
   const left = carried.size ? s.messages.filter((message) => !carried.has(message.id)) : s.messages
   // The warm start's transcript is its newest part only: it is not kept as the thread's transcript.
   const leftWarm = warmTranscript?.threadId === s.activeThreadId
   if (leftWarm) warmTranscript = null
   if (s.activeThreadId && !leftWarm && (left.length > 0 || carried.size > 0)) rememberMessages(s.activeThreadId, left)
-  const cached = takeCachedMessages(id)
+  const cached = id === null ? undefined : takeCachedMessages(id)
   const early = openingEarly?.threadId === id ? openingEarly.messages : []
   openingEarly = null
   // Nothing cached: a thread that never started is known to be empty; any other one waits for its view.
   const target = s.threads.find((thread) => thread.id === id)
   return {
     activeThreadId: id,
+    promotedComposerDraft: null,
     openingThreadId: null,
     // The cue stays with the thread it was shown for (a held one shown while its view is still coming).
     ...(s.openingCueThreadId !== null && s.openingCueThreadId !== id ? { openingCueThreadId: null } : {}),
     transcriptFailed: null,
     messages: carry.reduce(upsertMessage, early.reduce(upsertMessage, withoutLandedCopies(cached ?? [], early))),
     // A carried message is the thread's newest: the view that comes joins what it holds.
-    transcriptPending: !cached && !carried.size && !(target && !isThreadStarted(target)),
+    transcriptPending: id !== null && !cached && !carried.size && !(target && !isThreadStarted(target)),
     // Agents/tasks are always re-fetched with the snapshot (small, thread-scoped).
     agents: [],
     tasks: [],
     loading: false
   }
+}
+
+function moveComposerDraftEntry<T>(entries: Record<string, T>, from: string, to: string): Record<string, T> {
+  if (!(from in entries)) return entries
+  const next = { ...entries, [to]: entries[from] }
+  delete next[from]
+  return next
 }
 
 /**
@@ -590,6 +598,10 @@ interface AppState {
   setAppInfo: (info: AppState['appInfo']) => void
   setThreadsSidebarOpen: (open: boolean) => void
   setMainAreaOpen: (open: boolean) => void
+  openingComposerDraft: { token: symbol; previous: readonly (string | null)[] } | null
+  promotedComposerDraft: string | null
+  showComposerDraft: (token: symbol, workspace: ComposerWorkspace) => void
+  adoptComposerDraft: (token: symbol, id: string) => boolean
   setActiveThreadId: (id: string | null) => void
   /**
    * Optimistic thread switch in one store update: highlight immediately and restore a
@@ -1372,10 +1384,46 @@ export const useAppStore = create<AppState>()(persist(tabAgreement(threadPanels(
     delete stopRequests[threadId]
     return { stopRequests, turnStates: { ...s.turnStates, [threadId]: request.daemon } }
   }),
+  openingComposerDraft: null,
+  promotedComposerDraft: null,
+  showComposerDraft: (token, workspace) => set((s) => ({
+    ...switchPatch(s, null),
+    sidebarMode: 'projects',
+    scheduledOpen: false,
+    usageOpen: false,
+    openingComposerDraft: {
+      token,
+      previous: s.activeThreadId === null && s.openingThreadId === null && s.openingComposerDraft
+        ? s.openingComposerDraft.previous
+        : [s.activeThreadId, s.openingThreadId]
+    },
+    composerWorkspaceDrafts: { ...s.composerWorkspaceDrafts, __blank__: workspace }
+  })),
+  adoptComposerDraft: (token, id) => {
+    const s = get()
+    if (s.openingComposerDraft?.token !== token) return false
+    if (!s.composerWorkspaceDrafts.__blank__) {
+      set({ openingComposerDraft: null })
+      return false
+    }
+    const show = s.activeThreadId === null && s.openingThreadId === null
+    set({
+      ...(show ? switchPatch(s, id) : {}),
+      openingComposerDraft: null,
+      promotedComposerDraft: id,
+      composerDrafts: moveComposerDraftEntry(s.composerDrafts, '__blank__', id),
+      composerReferences: moveComposerDraftEntry(s.composerReferences, '__blank__', id),
+      composerWorkspaceDrafts: moveComposerDraftEntry(s.composerWorkspaceDrafts, '__blank__', id),
+      browserElementAttachmentsByThread: moveComposerDraftEntry(s.browserElementAttachmentsByThread, '__standalone__', id)
+    })
+    return show
+  },
   setActiveThreadId: (activeThreadId) => set({ activeThreadId }),
   switchToThread: (id, options) =>
     set((s) => {
       const workspace = options?.keepWorkspace ? {} : { sidebarMode: 'projects' as const }
+      // An echo of the previous selection can arrive while a new blank composer is on screen.
+      if (options?.keepWorkspace && s.activeThreadId === null && s.openingThreadId === null && s.openingComposerDraft?.previous.includes(id)) return s
       // The main process's echo of the thread being opened: it is still held for its view.
       if (options?.keepWorkspace && s.openingThreadId === id) return s
       const opening = s.openingThreadId ? { openingThreadId: null } : {}
@@ -1617,6 +1665,8 @@ export const useAppStore = create<AppState>()(persist(tabAgreement(threadPanels(
       agents: [],
       tasks: [],
       activeThreadId: null,
+      openingComposerDraft: null,
+      promotedComposerDraft: null,
       projects: [],
       threads: [],
       threadActivity: {},

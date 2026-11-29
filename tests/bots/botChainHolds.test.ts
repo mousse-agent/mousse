@@ -73,9 +73,10 @@ describe('a message past the limit waits for the owner', () => {
     const turn = await plusyPastItsLimit()
     const held = JSON.parse((await tool('bot_send', turn.prepared, turn.payload.threadId, { bot: 'Alpha', message: 'First: the login page returns a 500.' })).text)
     expect(held).toMatchObject({ status: 'held', to: 'Alpha', holdId: expect.stringMatching(/^bhold_/), note: expect.stringContaining('Continue and Stop') })
-    // What it sends next waits behind it; the same words again are a loop.
-    expect(await send(plusy, turn.activation.id, 'Alpha', 'Second: signup fails too.')).toMatchObject({ to: 'Alpha', held: { holdId: expect.any(String) } })
-    await expect(send(plusy, turn.activation.id, 'Alpha', 'Second: signup fails too.')).rejects.toThrow('already waits for your owner')
+    // What it sends next waits behind it; the same words again join it (issue #2044).
+    const second = await send(plusy, turn.activation.id, 'Alpha', 'Second: signup fails too.')
+    expect(second).toMatchObject({ to: 'Alpha', held: { holdId: expect.any(String) } })
+    expect(await send(plusy, turn.activation.id, 'Alpha', 'Second: signup fails too.')).toEqual({ to: 'Alpha', held: second.held, replayed: true, joined: true })
     expect(received(alpha)).toEqual([])
     expect(card(plusy)).toEqual({ holdId: held.holdId, held: 2, to: ['Alpha'], wakes: 0 })
     expect(f.bots.service.list().bots.find((bot) => bot.id === plusy)!.needsOwner).toBe(true)
@@ -100,6 +101,48 @@ describe('a message past the limit waits for the owner', () => {
     expect(card(plusy)).toBeUndefined()
     await expect(answer(plusy, held!.holdId, 'continue')).rejects.toMatchObject({ code: 'hold_settled' })
     expect(received(alpha)).toEqual([])
+  })
+
+  it('the same message again while it waits joins it: the repeat\'s key replays that one message after Continue', async () => {
+    const turn = await plusyPastItsLimit()
+    const keyed = (requestKey: string, message = 'Signup fails.') => f.bots.tools.bots!.send(plusy, turn.activation.id, { to: 'Alpha', message, requestKey })
+    const first = (await keyed('k1')).held!
+    const repeat = JSON.parse((await tool('bot_send', turn.prepared, turn.payload.threadId, { bot: 'Alpha', message: 'Signup fails.' })).text)
+    expect(repeat).toMatchObject({ status: 'held', holdId: first.holdId, joined: true, note: expect.stringContaining('joined it') })
+    expect(await keyed('k2')).toEqual({ to: 'Alpha', held: first, replayed: true, joined: true })
+    // The repeat's key names that message: other words under it are a conflict, not the held one's answer.
+    await expect(keyed('k2', 'Login fails.')).rejects.toMatchObject({ code: 'client_request_id_conflict' })
+    expect(card(plusy)).toMatchObject({ held: 1 })
+    expect(await answer(plusy, first.holdId, 'continue')).toEqual({ sent: 1, stopped: 0, failed: 0 })
+    expect(await keyed('k2')).toEqual({ to: 'Alpha', replayed: true, joined: true })
+    expect(received(alpha)).toEqual([expect.stringContaining('Signup fails.')])
+  })
+
+  it('one held before the owner wrote again is another chain\'s: the same words after are a message of their own', async () => {
+    const turn = await plusyPastItsLimit()
+    const first = (await send(plusy, turn.activation.id, 'Alpha', 'Signup fails.')).held!
+    await finish(f, turn.payload, 'completed', { text: 'Held.' })
+    await f.bots.service.chatSend({ botId: plusy, text: 'Tell Alpha again.', clientRequestId: 'o1' })
+    const next = f.store.laneActivations(plusy, 'chat', ['running'])[0]!
+    await start(f, next.id)
+    const again = await send(plusy, next.id, 'Alpha', 'Signup fails.')
+    expect(again.held?.holdId).toEqual(expect.any(String))
+    expect(again.held?.holdId).not.toBe(first.holdId)
+    expect(again.joined).toBeUndefined()
+    expect(card(plusy)).toMatchObject({ held: 2 })
+  })
+
+  it('one held before holds knew their chain is never joined: the same words are still refused, so Continue sends one', async () => {
+    const turn = await plusyPastItsLimit()
+    const first = (await send(plusy, turn.activation.id, 'Alpha', 'Signup fails.')).held!
+    // As an older version kept it, without `budgetFrom`.
+    const hold = f.store.chainHold(first.holdId)!
+    const { budgetFrom: _dropped, ...legacy } = hold.payload as { budgetFrom?: number }
+    f.store.updateHeldChainStep(first.holdId, legacy)
+    await expect(send(plusy, turn.activation.id, 'Alpha', 'Signup fails.')).rejects.toMatchObject({ code: 'bot_message_loop' })
+    expect(card(plusy)).toMatchObject({ held: 1 })
+    expect(await answer(plusy, first.holdId, 'continue')).toEqual({ sent: 1, stopped: 0, failed: 0 })
+    expect(received(alpha)).toEqual([expect.stringContaining('Signup fails.')])
   })
 
   it('a bot it was for that is gone by Continue: nothing is sent, and the bot reads why', async () => {
@@ -152,6 +195,23 @@ describe('what an answer covers', () => {
     await expect(wake(turn.activation.id)).rejects.toThrow('already waits for your owner')
     expect(await answer(plusy, held.held.holdId, 'continue')).toEqual({ sent: 1, stopped: 0, failed: 0 })
     expect(f.store.wakesSetSince(plusy, '').length).toBe(count + 1)
+  })
+
+  it('a wake held in a turn held to another device keeps that device through Continue: the turn it starts is held to it', async () => {
+    await f.bots.service.chatSend({ botId: plusy, text: 'From my phone: keep checking the deploy', clientRequestId: 'p1', from: { limit: 'ask', node: 'n_phone' } })
+    const activation = f.store.laneActivations(plusy, 'chat', ['running'])[0]!
+    const turn = await start(f, activation.id)
+    const due = new Date(f.clock.now + 5 * 60_000).toISOString()
+    const wake = () => f.bots.tools.wakes!.add(plusy, activation.id, { brief: 'Check the deploy.', dueAt: due })
+    for (let n = 0; n < MAX_SAME_WAKES; n += 1) await wake()
+    const held = await wake() as { held: { holdId: string } }
+    await finish(f, turn.payload, 'completed', { text: 'Watching.' })
+    const wakeIds = () => f.store.all('SELECT id FROM bot_reminders WHERE bot_id = ? AND wake = 1', plusy).map((row) => String(row.id))
+    const before = new Set(wakeIds())
+    expect(await answer(plusy, held.held.holdId, 'continue')).toEqual({ sent: 1, stopped: 0, failed: 0 })
+    const set = wakeIds().filter((id) => !before.has(id))
+    expect(set).toHaveLength(1)
+    expect(f.store.reminder(set[0]!)!.device).toEqual({ limit: 'ask', node: 'n_phone' })
   })
 })
 

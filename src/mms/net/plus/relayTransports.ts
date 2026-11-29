@@ -87,6 +87,7 @@ export function createPlusRelayAddon(
         provision: () => mapped(() => inner.provision()),
         listen: (accept) => mapped(() => inner.listen(accept)),
         dial: (route, signal) => mapped(() => inner.dial(route, signal)),
+        refresh: () => inner.refresh(),
         teardown: () => inner.teardown()
       } satisfies Transport
     }

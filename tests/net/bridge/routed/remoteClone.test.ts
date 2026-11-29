@@ -47,12 +47,13 @@ describe('Clone on another computer', () => {
   it("refuses a folder in the owner's data folder or one that is not empty, and makes nothing", async () => {
     const cloned = cloneMakesFolder()
     const full = join(folder, 'full')
-    mkdirSync(full)
+    mkdirSync(full, { recursive: true })
     writeFileSync(join(full, 'notes.txt'), 'mine')
     const refusals = [
       join(homeOf.get(t.owner)!, 'web-app'),
       full,
-      join(folder, 'missing-parent', 'web-app'),
+      // A folder that is not there yet is made by the clone; a file in the way is not replaced.
+      join(full, 'notes.txt', 'web-app'),
       'relative/web-app',
       // Hidden folders: the clone itself, or the folder it goes in.
       join(folder, '.web-app'),

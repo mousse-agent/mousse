@@ -295,6 +295,11 @@ export interface InstanceSnapshot {
    * whether the user's terminal reads it too, and its modification time (a change reads as new).
    */
   settingsFile?: { path: string; shared: boolean; revision?: number }
+  /**
+   * The entry can run on a model provider its own config selects (Codex's `config.toml`), so its editor reads and
+   * offers one (`providers.instances.modelRoute`). Absent for every other entry.
+   */
+  canRouteModels?: true
 }
 
 /**

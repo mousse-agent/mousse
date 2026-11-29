@@ -214,7 +214,7 @@ export function mousseToolLabels(tool: string): MousseToolLabels {
 const SUBJECTS: Record<string, readonly string[]> = {
   web_fetch: ["url"],
   browser_open: ["url"],
-  thread_create: ["title", "firstMessage"],
+  thread_create: ["title", "message", "firstMessage"],
   thread_send: ["content"],
   thread_steer: ["content"],
   queue_enqueue: ["content"],
