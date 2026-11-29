@@ -67,6 +67,36 @@ describe('profile drain and durable scheduler ownership', () => {
     }
   }, 20_000)
 
+  it('keeps the network database open until the network engine, whose rows are in it, has stopped', async () => {
+    vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
+    const root = ownedRoot(), home = join(root, 'home')
+    const main = await MousseMainService.create({ homeDir: home, repoRoot: root, requireOwnership: false })
+    const host = main.getInstallationHost()!, profile = host.manager.create({ displayName: 'Engine order', slug: 'engine-order' })
+    const services = await host.getProfileServices(profile.id)
+    const db = services.net.runtime().db.database
+    const engineStopping = deferred(), release = deferred()
+    const stopEngine = services.netEngine.stop.bind(services.netEngine)
+    vi.spyOn(services.netEngine, 'stop').mockImplementation(async () => {
+      engineStopping.resolve()
+      await release.promise
+      await stopEngine()
+    })
+    const shutdown = vi.spyOn(services.net, 'shutdown')
+    try {
+      const stopping = services.stop()
+      // Every cleanup of the profile has started by now; the engine is still stopping.
+      await engineStopping.promise
+      expect(shutdown).not.toHaveBeenCalled()
+      expect(db.prepare('SELECT 1 AS one').get()).toEqual({ one: 1 })
+      release.resolve()
+      await stopping
+      expect(() => db.prepare('SELECT 1').get()).toThrow(/not open/)
+    } finally {
+      release.resolve()
+      await main.stop()
+    }
+  }, 20_000)
+
   it('retries a failed provider runtime stop before closing the profile watcher and database', async () => {
     vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
     const failure = new Error('Provider stop failed once')

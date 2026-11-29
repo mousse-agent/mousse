@@ -5,7 +5,7 @@
  */
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, posix, win32 } from 'node:path'
 import { methods, PROTOCOL_VERSION, type AgentApp, type RequestPermissionRequest } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { GROK_CAPS, GROK_PRESET, grokAllowsUnasked, grokCaps } from '../../src/mms/harness/acp/presets/grok'
@@ -13,7 +13,8 @@ import { AcpSessions } from '../../src/mms/harness/acp/session'
 import { confinedRead, confinedSearch, linkFreeTree } from '../../src/mms/harness/acp/confinedRead'
 import { GROK_HELD_CONFIG, GROK_HELD_SWITCHES, ensureGrokHeldHome, grokHeldEnv, grokHeldPolicyProblem } from '../../src/mms/harness/grok/held'
 import { grokOneShotResult } from '../../src/mms/harness/grok/oneShot'
-import { runGrokHeldCheck } from '../../src/mms/harness/grok/heldCheck'
+import { makeWorktree, runGrokHeldCheck } from '../../src/mms/harness/grok/heldCheck'
+import { isOwnedPath } from '../../src/mms/git/gitPolicy'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { MODEL_REFRESH_STARTUP_DELAY_MS, type Harness, type TurnSpec } from '../../src/mms/harness/gateway'
 import type { ProviderAdapter, TurnInput } from '../../src/mms/harness/adapter'
@@ -36,11 +37,11 @@ const tempDir = (prefix: string) => {
 }
 
 describe('the held environment', () => {
-  // Rows: where the sign-in lives, and what the entry's own environment sets.
+  // Rows: where the sign-in lives, and what the entry's own environment sets. Paths follow the row's platform, wherever the test runs.
   const rows: Array<{ name: string; env: NodeJS.ProcessEnv; platform: NodeJS.Platform; auth: string }> = [
-    { name: 'a private home: its own auth.json', env: { GROK_HOME: '/state/home', XAI_API_KEY: 'k' }, platform: 'linux', auth: join('/state/home', 'auth.json') },
+    { name: 'a private home: its own auth.json', env: { GROK_HOME: '/state/home', XAI_API_KEY: 'k' }, platform: 'linux', auth: posix.join('/state/home', 'auth.json') },
     { name: 'an auth file the entry names itself', env: { GROK_HOME: '/state/home', GROK_AUTH_PATH: '/elsewhere/auth.json' }, platform: 'linux', auth: '/elsewhere/auth.json' },
-    { name: 'Windows: variable names in any case', env: { grok_home: 'C:\\state\\home', Grok_Config: '{"features":{}}', grok_config_path: 'C:\\x.toml' }, platform: 'win32', auth: join('C:\\state\\home', 'auth.json') }
+    { name: 'Windows: variable names in any case', env: { grok_home: 'C:\\state\\home', Grok_Config: '{"features":{}}', grok_config_path: 'C:\\x.toml' }, platform: 'win32', auth: win32.join('C:\\state\\home', 'auth.json') }
   ]
   for (const row of rows) {
     it(`runs on the held home and signs in from the entry's own: ${row.name}`, () => {
@@ -155,6 +156,7 @@ describe('reads Mousse allows unasked on the held launch', () => {
       ['an unknown tool', ask({ tool_name: 'srv__x' }, 'other'), false],
       ...(linked ? [
         ['a read through a link that leaves the folder', ask({ variant: 'ReadFile', target_file: join(cwd, 'link', 'secret.txt') }), false],
+        ['a case variant of the folder through the link', ask({ variant: 'ReadFile', target_file: join(cwd.slice(0, -4) + 'REPO', 'link', 'secret.txt') }), false],
         ['a listing of the link', ask({ variant: 'ListDir', target_directory: 'link' }, 'other'), false],
         ['a search of the link', ask({ variant: 'Grep', pattern: 'x', path: 'link' }, 'search'), false],
         ['a search of a folder with no link under it', ask({ variant: 'Grep', pattern: 'x', path: 'src' }, 'search'), true]
@@ -262,6 +264,17 @@ describe('reads Mousse allows unasked on the held launch', () => {
     expect(answers).toHaveLength(1)
     expect(answers[0]).not.toEqual({ outcome: { outcome: 'selected', optionId: 'allow-once' } })
     expect(choose).not.toHaveBeenCalled()
+  })
+})
+
+describe("the held check's worktree", () => {
+  it("builds a repository and its worktree through Mousse's checked Git, and leaves the folder not Mousse's after", async () => {
+    const root = join(tempDir('mousse-grok-worktree-'), 'worktree')
+    const made = await makeWorktree(root)
+    // The central check allows it: a refusal would end the check inconclusive, and a skipped phase would prove less.
+    expect(made).toEqual({ main: join(root, 'main'), worktree: join(root, 'wt') })
+    expect(readFileSync(join(made!.worktree, '.git'), 'utf8')).toMatch(/^gitdir: /)
+    expect(isOwnedPath(join(root, 'main'))).toBe(false)
   })
 })
 

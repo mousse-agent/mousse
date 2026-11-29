@@ -425,6 +425,7 @@ export class NetService {
   private botsUnsharedPending = false
   private disabling?: Promise<NetStatus>
   private lastError?: keyof typeof NET_ERRORS
+  private readyTransportIds = new Set<string>()
   private renewal?: { cancel(): void }
   private rosterListener?: () => void
   private policyListener?: () => void
@@ -1638,6 +1639,12 @@ export class NetService {
       },
       hostedListening: () => this.transport?.hasPlusRelayListener() === true,
       directPathChanged: () => this.syncPhoneWebRtc(),
+      hostedRecovered: () => {
+        if (signal.aborted || this.stopped || this.disabled || !this.config.enabled) return
+        void this.refreshAddon(HOSTED_RELAY_TRANSPORT)
+        for (const supervisor of this.supervisors.values()) supervisor.retryIfWaiting()
+        this.emit()
+      },
       relayIdentity: () => this.relayIdentity(),
       issueRendezvousInvite: (input) => this.issueRendezvousInvite(input),
       revokeUnsentInvite: (invite, error) => this.revokeUnsentInvite(invite, error),
@@ -1897,6 +1904,7 @@ export class NetService {
     this.supervisors.clear()
     this.gateways.clear()
     this.routes = undefined
+    this.readyTransportIds.clear()
     this.localSignedRoutes = undefined
     try {
       await Promise.all([
@@ -2142,9 +2150,20 @@ export class NetService {
       onChanged: () => {
         if (this.stopped || this.disabled || !this.config.enabled || !this.routes) return
         try {
+          const readyIds = new Set(
+            (this.transport?.statuses() ?? [])
+              .filter((row) => row.state === 'ready' && row.routes.length > 0)
+              .map((row) => row.id)
+          )
+          const recovered = [...readyIds].some((id) => !this.readyTransportIds.has(id))
+          this.readyTransportIds = readyIds
           this.localSignedRoutes = undefined
           this.signedRoutes()
           this.syncPhoneWebRtc()
+          if (recovered) {
+            this.refreshPeers()
+            for (const supervisor of this.supervisors.values()) supervisor.retryIfWaiting()
+          }
           this.emit()
         } catch (error) {
           this.lastError = error instanceof NetError ? error.code : 'internal'
@@ -2198,6 +2217,12 @@ export class NetService {
         )
     }
     this.localSignedRoutes = undefined
+    this.readyTransportIds = new Set(
+      transport
+        .statuses()
+        .filter((row) => row.state === 'ready' && row.routes.length > 0)
+        .map((row) => row.id)
+    )
     this.signedRoutes()
     this.syncPhoneWebRtc()
     this.lastError = undefined
@@ -4506,6 +4531,7 @@ export class NetService {
     for (const session of this.sessions) session.close()
     this.supervisors.clear()
     this.routes = undefined
+    this.readyTransportIds.clear()
     this.localSignedRoutes = undefined
     const teardown = this.track(Promise.resolve().then(() => this.transport?.teardown()))
     const domainDrain = this.closeDomain()

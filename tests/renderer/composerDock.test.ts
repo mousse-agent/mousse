@@ -75,3 +75,32 @@ describe('the dock above the composer', () => {
     expect(notices()).toEqual([paused.title])
   })
 })
+
+describe('an error notice with a reference', () => {
+  const generic = 'Something went wrong. Please try again or report this error. Reference: 15320157-dffc-435b-8e5c-fdee019ab6ac'
+  const show = (notice: ComposerNoticeProps) => act(() => root.render(
+    createElement(ComposerNoticeProvider, null, createElement(Fragment, null,
+      createElement(ComposerNoticeSource, { notice }),
+      createElement(ComposerNoticeSlot)
+    ))
+  ))
+
+  it('keeps the reference off the line, on hover, and copies it with the message', async () => {
+    const writeText = vi.fn(async () => undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    show({ tone: 'error', title: generic, onDismiss: () => undefined })
+    const line = host.querySelector('.composer-notice-text')!
+    expect(line.textContent).toBe('Something went wrong. Please try again or report this error.')
+    expect(line.getAttribute('title')).toContain('Reference 15320157-dffc-435b-8e5c-fdee019ab6ac')
+    const copy = host.querySelector<HTMLButtonElement>('button[aria-label="Copy error"]')!
+    await act(async () => { copy.click() })
+    expect(writeText).toHaveBeenCalledWith(generic)
+    expect(copy.textContent).toBe('Copied')
+  })
+
+  it('leaves an error without a reference as it is, with no Copy', () => {
+    show({ tone: 'error', title: 'Paused until 05:01 (usage limit reached)' })
+    expect(host.querySelector('.composer-notice-text')!.textContent).toBe('Paused until 05:01 (usage limit reached)')
+    expect(host.querySelector('button[aria-label="Copy error"]')).toBeNull()
+  })
+})

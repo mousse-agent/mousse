@@ -12,7 +12,7 @@
  * request's, another session's, this session's naming another folder, one that cannot be removed. Leftovers: a live
  * request's, a recorded running process's, an ended one's.
  */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { methods, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk'
@@ -428,9 +428,15 @@ describe('gateway one-shot on Antigravity', () => {
       return { stopReason: 'end_turn' }
     })
     vi.spyOn(s.service, 'signedIn').mockReturnValue(true)
+    // The entry's check finds an `agy` on any computer and reads its version: a route that launches a program runs
+    // only once that check has read it. Windows starts only a program there (no `.cmd` that is not npm's shim).
+    const bin = join(s.home, 'bin')
+    mkdirSync(bin, { recursive: true })
+    if (process.platform === 'win32') copyFileSync(process.execPath, join(bin, 'agy.exe'))
+    else writeFileSync(join(bin, 'agy'), '#!/bin/sh\necho 1.5.0\n', { mode: 0o755 })
     let stored: unknown = { antigravity: { driver: 'antigravity', enabled: true } }
     const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
-    const harness = testHarness({ drivers: [antigravityDriver({ builtIn: () => s.service })], instances, profileHome: homes[0] })
+    const harness = testHarness({ drivers: [antigravityDriver({ builtIn: () => s.service })], instances, profileHome: homes[0], shellPath: async () => ({ entries: [bin], source: 'login_shell' }) })
     harnesses.push(harness)
     const listed = (await harness.llmProviders({ kind: 'device' })).find((provider) => provider.instanceId === 'antigravity')
     expect(listed?.oneShot).toBe(true)

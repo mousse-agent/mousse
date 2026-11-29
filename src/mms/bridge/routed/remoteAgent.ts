@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { NetError, type NodeId } from '../../../shared/net'
-import { isPermissionMode, isStricter, narrowPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
+import { isPermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 import {
   ROUTED_AGENT_BODY_MAX,
   ROUTED_AGENT_BOT_KEY,
@@ -92,7 +92,7 @@ export function parseRoutedAgentBot(value: unknown): { id: string; name: string;
 
 /** The keys a marked call may carry besides the target and the mark; anything else a person's call takes is refused. */
 const MARKED_KEYS: Readonly<Record<string, readonly string[]>> = {
-  'threads.create': ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', 'hidden', 'subagent'],
+  'threads.create': ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', 'hidden', 'subagent', 'inheritDefault'],
   'threads.setModel': ['threadId', 'model', 'ifRevision'],
   'threads.setPermissionMode': ['threadId', 'mode', 'ifRevision'],
   'orchestrator.send': ['threadId', 'content', 'mode', 'clientRequestId', 'requestId', 'refuseWhilePaused', 'forceQueue', ROUTED_DEADLINE_KEY, ROUTED_AGENT_BOT_KEY],
@@ -246,9 +246,16 @@ export class RemoteAgentCalls {
     if (reach === 'none')
       throw new DomainRpcError('agent_reach', 'This computer does not let agents on that computer work here.', { reach })
     if (params.subagent !== undefined && typeof params.subagent !== 'boolean') throw new DomainRpcError('invalid_params', 'subagent must be true or false.')
+    if (params.inheritDefault !== undefined && typeof params.inheritDefault !== 'boolean') throw new DomainRpcError('invalid_params', 'inheritDefault must be true or false.')
     const title = cleanRemoteSenderTitle(call.mark.title)
-    const { subagent, ...create } = params
-    return call.createThread(create, { agent: { thread: call.mark.thread, title, mode, ...(subagent === true ? { subagent: true as const } : {}) }, permissionMode: mode })
+    const { subagent, inheritDefault, ...create } = params
+    const threadMode = inheritDefault
+      ? narrowPermissionMode(mode, normalizePermissionMode(this.deps.services.settings.get().permissions.defaultMode))
+      : mode
+    return call.createThread(create, {
+      agent: { thread: call.mark.thread, title, mode: threadMode, ...(subagent === true ? { subagent: true as const } : {}) },
+      permissionMode: threadMode
+    })
   }
 
   private assertReach(thread: Thread, node: NodeId, reach: AgentReach): void {

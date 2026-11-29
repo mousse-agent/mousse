@@ -148,6 +148,8 @@ export interface ComposerCommandSuggestion {
   fill: string
   /** Enter (or a click) on it sends the box when it already reads `fill`, so a finished command runs in one press. */
   complete: boolean
+  /** Why it can't run here: greyed, saying so, and picking it does nothing. */
+  disabled?: string
 }
 
 const NO_COMMAND_SUGGESTIONS: ComposerCommandSuggestion[] = []
@@ -973,7 +975,7 @@ export function ChatComposer({
   // A row of the parent's own list: a finished command the box already reads is sent; otherwise the box takes the row's
   // text and the list follows it (after `/model ` it offers the slots).
   const pickOwnSuggestion = (row: ComposerCommandSuggestion | undefined, run = true) => {
-    if (!row) return
+    if (!row || row.disabled) return
     if (run && row.complete && input.trim().toLowerCase() === row.fill.trim().toLowerCase()) {
       submitRef.current()
       return
@@ -1794,7 +1796,8 @@ export function ChatComposer({
           rows={ownSuggestions.map(
             (row): SuggestionRow => ({
               key: row.key,
-              content: <CommandRowContent label={row.label} description={row.description} />
+              content: <CommandRowContent label={row.label} description={row.description} />,
+              ...(row.disabled ? { disabled: row.disabled } : {})
             })
           )}
           selected={selectedSuggestion}

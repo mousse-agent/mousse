@@ -3,6 +3,7 @@ import { isNativeHelperThread, ownBotOf } from '../../../../shared/threadLineage
 import type { RunEngine } from '../../RunEngine'
 import { familyOf, recordAddress, recordedAddress, resolveAddress, type AddressSources } from '../../addressing'
 import { resolveSubagent, visibleSubagents } from '../../delegation/subagentAddress'
+import { isLifecycleIdentity } from '../../../lifecycle/ResourceLifecycleStore'
 import type { ThreadAddresses } from './addressedCall'
 import { appearanceTools } from './appearance'
 import { appletTools } from './applets'
@@ -113,7 +114,8 @@ function threadAddresses(host: AppToolHost, engine: RunEngine, bots: (() => BotA
     childrenOf: (threadId) => visibleSubagents({ delegations: engine.delegations, titleOf }, threadId),
     helpersOf: (threadId) => (host.listThreads?.() ?? []).filter((thread) => isNativeHelperThread(thread) && thread.lineage?.parentThreadId === threadId).map((thread) => ({ threadId: thread.id, title: thread.name ?? '' })),
     titleOf,
-    exists: (threadId) => host.threadMeta?.(threadId) !== undefined,
+    // An address may be any text ("code reviewer"); the thread store refuses to look up one that can't be an id.
+    exists: (threadId) => isLifecycleIdentity(threadId) && host.threadMeta?.(threadId) !== undefined,
     // `others` (a bot turn that holds bot_send, `botReachOf`): its owner's other bots, through the bot port. `own` (any
     // other thread): the bot that started it, from the thread record alone.
     botsFor: (callerThreadId, reach) => {

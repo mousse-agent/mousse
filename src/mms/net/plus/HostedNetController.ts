@@ -444,9 +444,11 @@ export class HostedNetController implements HostedNet {
     )
       return
     try {
+      const wasConnected = this.service().status().connected
       await this.fenceUnauthorizedSpaceRoutes()
       await this.service().renew()
       await this.reconcileSpaceRoutes()
+      if (!wasConnected && this.service().status().connected) this.host.hostedRecovered?.()
     } catch (error) {
       this.failed(error)
     }
@@ -643,10 +645,12 @@ export class HostedNetController implements HostedNet {
       void this.host
         .serial(async () => {
           try {
+            const wasConnected = this.service().status().connected
             await this.fenceUnauthorizedSpaceRoutes()
             await this.service().renew()
             await this.reconcileSpaceRoutes()
             await this.refreshDirectPath()
+            if (!wasConnected && this.service().status().connected) this.host.hostedRecovered?.()
           } finally {
             this.armRenewal()
           }

@@ -49,7 +49,7 @@ import { botThreadReferenceRefusal } from '../../lib/threadReference'
 import { ComposerNoticeProvider, ComposerNoticeSlot, ComposerNoticeSource } from '../ComposerNotice'
 import { BotChainHoldNotice } from './BotChainHoldNotice'
 import { botGroupTime, placeMessages } from './messageGroups'
-import { botDoingLine, chatRows, resumedWork, resumedWorkLine, withNotes, type BotChatRow, type OwnerMarks } from './botChatShape'
+import { botDoingLine, botExchanges, chatRows, resumedWork, resumedWorkLine, withNotes, type BotChatRow, type BotExchange, type OwnerMarks } from './botChatShape'
 import { BOT_CHAT_WINDOW_STEP, rowIndex, rowKey, windowStart } from './botChatWindow'
 import { botCommandSuggestions } from './botCommands'
 import { slotModels, submitBotChat } from './runBotCommand'
@@ -69,7 +69,9 @@ import { ComputerBadgeView } from '../ComputerBadge'
 
 const EMPTY: BotChatMessage[] = []
 const NO_FILES: AttachedFile[] = []
-const REMOTE_SIDE_VIEWS: readonly BotSideView[] = ['settings']
+/** A bot of another computer: its browser, watched from here, and Agent settings with Full bot access there. */
+const REMOTE_SIDE_VIEWS: readonly BotSideView[] = ['browser', 'settings']
+const REMOTE_WATCH_VIEWS: readonly BotSideView[] = ['browser']
 const NO_VOICE: VoiceMessage[] = []
 const NO_REFERENCES: ChatReference[] = []
 
@@ -513,6 +515,42 @@ function SystemLine({ row }: { row: Extract<BotChatRow, { kind: 'system' }> }) {
   return <p className={className} role={row.note === 'error' ? 'alert' : 'note'} {...(row.title ? { title: row.title } : {})} {...(row.of ? { 'data-message-id': row.of } : {})}><span>{row.text}</span></p>
 }
 
+/** "Coxy", "Coxy and Dotty", "Coxy, Dotty and Max". */
+const namesLine = (names: readonly string[]) => (names.length > 2 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names.join(' and '))
+
+/**
+ * The quiet line a run of messages from the owner's other bots folds behind (`botExchanges`): their faces and "Coxy
+ * sent 2 messages". It opens the run under it and folds it again; folding a run read past brings the line back into
+ * view.
+ */
+function BotExchangeLine({ exchange, open, onToggle }: { exchange: BotExchange; open: boolean; onToggle(id: string): void }) {
+  const bots = useBotsStore((s) => s.bots)
+  const line = useRef<HTMLParagraphElement>(null)
+  const senders = exchange.senders.map((from) => {
+    const sender = bots.find((other) => (from.botId ? other.id === from.botId : other.name === from.name))
+    return { key: from.botId ?? from.name, name: senderName(from, sender), look: sender?.look ?? DEFAULT_BOT_LOOK }
+  })
+  const count = exchange.end - exchange.start
+  const toggle = () => {
+    onToggle(exchange.id)
+    if (!open) return
+    requestAnimationFrame(() => {
+      const element = line.current
+      const lane = element?.closest<HTMLElement>('.chat-transcript')
+      if (!element || !lane) return
+      const above = lane.getBoundingClientRect().top - element.getBoundingClientRect().top
+      if (above > 0) lane.scrollTop -= above + LANDING_MARGIN
+    })
+  }
+  return <p ref={line} className="bot-system-line bot-exchange-line">
+    <button type="button" aria-expanded={open} onClick={toggle}>
+      <span className="bot-exchange-faces" aria-hidden>{senders.slice(0, 3).map((sender) => <BotFace key={sender.key} look={sender.look} state="idle" size={18} view="head" still />)}</span>
+      <span>{namesLine(senders.map((sender) => sender.name))} sent {count === 1 ? 'a message' : `${count} messages`}</span>
+      <ChevronRight size={12} className="bot-exchange-chevron" aria-hidden />
+    </button>
+  </p>
+}
+
 /** What a bubble shows while it is the chat's live turn: whether it waits for the internet, and what it is doing now. */
 interface BotLive { offline: boolean; doing: string }
 
@@ -938,17 +976,31 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   shownRef.current = shown
   const fromRef = useRef(from)
   fromRef.current = from
+  // Runs of messages from the owner's other bots, each folded behind one quiet line until the owner opens it
+  // (`botExchanges`); the open ones by their first message's id.
+  const exchanges = useMemo(() => botExchanges(shown, places), [shown, places])
+  const exchangeAt = useMemo(() => new Map(exchanges.flatMap((exchange) => Array.from({ length: exchange.end - exchange.start }, (_, offset) => [exchange.start + offset, exchange] as const))), [exchanges])
+  const exchangeAtRef = useRef(exchangeAt)
+  exchangeAtRef.current = exchangeAt
+  const [openExchanges, setOpenExchanges] = useState<ReadonlySet<string>>(() => new Set())
+  const toggleExchange = useCallback((id: string) => setOpenExchanges((open) => {
+    const next = new Set(open)
+    if (!next.delete(id)) next.add(id)
+    return next
+  }), [])
   useLayoutEffect(() => {
     if (!revealOlder.current || !firstId) return
     revealOlder.current = false
     if (shown[0]) setFrom(rowKey(shown[0]))
   }, [firstId, shown])
-  // A quote's message above the window is drawn, with every row after it.
+  // A quote's message above the window is drawn, with every row after it; one in a folded run opens its run.
   useEffect(() => {
     revealers.set(bot.id, (id) => {
       const rows = shownRef.current
       const index = rowIndex(rows, id)
       if (index >= 0 && index < windowStart(rows, fromRef.current)) setFrom(rowKey(rows[index]!))
+      const folded = exchangeAtRef.current.get(index)
+      if (folded) setOpenExchanges((open) => (open.has(folded.id) ? open : new Set(open).add(folded.id)))
     })
     return () => { revealers.delete(bot.id) }
   }, [bot.id])
@@ -956,7 +1008,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const byId = useMemo(() => new Map(messages.map((message) => [message.id, message])), [messages])
   // The bot's own browser: the reply of the run whose tab it shows has a live preview, and Expand opens it in the side
   // panel. Each watches the browser's pictures only while it is on screen.
-  const browser = useBotBrowser(remote ? '' : bot.id)
+  // A bot of another computer's too: watched from here at Use, taken over at Full (`botSetupBlock`).
+  const browser = useBotBrowser(bot.id)
   // The side panel docked beside the chat pane: the browser, the bot's files, Agent settings (BotSidePanel.tsx).
   const side = useBotSidePanel(bot.id)
   // A bot of another computer has no files folder here.
@@ -980,7 +1033,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   }, fileFailed), [fileFailed, showSide])
   const browserRun = browser?.activationId ?? browser?.activations.at(-1)
   const previewOn = browserRun ? messages.filter((message) => message.author === 'bot' && message.activationId === browserRun).at(-1)?.id : undefined
-  const preview = !remote && browser && browserRun ? <BotBrowserPreview bot={bot} view={browser} /> : null
+  const preview = browser && browserRun ? <BotBrowserPreview bot={bot} view={browser} /> : null
   // Work the owner's answer set going again: it starts no chat turn, so the chat says the work carries on until it posts.
   const resumed = useMemo(() => resumedWork(messages, bot.work), [messages, bot.work])
 
@@ -990,13 +1043,14 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     store().focusRemote(bot.id, true)
     return () => store().focusRemote(bot.id, false)
   }, [bot.id, remote, store])
-  // Its computer went offline, or lowered this one to Use: About and Memory close rather than show what can't be changed.
+  // Its computer went offline, or lowered this one to Use: About closes rather than show what can't be changed. Memory
+  // is read at Use (its Edit and Forget grey), so it closes only when its computer is offline and can't be read.
   useEffect(() => {
     if (canSetup) return
     const state = store()
     if (state.aboutOpen) useBotsStore.setState({ aboutOpen: false })
-    if (state.memoryOpen?.botId === bot.id) useBotsStore.setState({ memoryOpen: null })
-  }, [canSetup, store, bot.id])
+    if (unreachable && state.memoryOpen?.botId === bot.id) useBotsStore.setState({ memoryOpen: null })
+  }, [canSetup, unreachable, store, bot.id])
   // This window shows the bot's chat: its replies only sound while it is on screen.
   useEffect(() => {
     void window.mousse.app.setViewedBot?.(bot.id)?.catch(() => undefined)
@@ -1046,6 +1100,18 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     setUnseen(false)
     setAway(false)
   }, [bot.id])
+  // A run of other bots' messages opened or folded moves the end without a scroll: whether the reader is still at it
+  // is read again, so the chat does not pull them to the end while they read a run they opened there.
+  const exchangesSeen = useRef(openExchanges)
+  useLayoutEffect(() => {
+    const element = transcript.current
+    if (!element || exchangesSeen.current === openExchanges) return
+    exchangesSeen.current = openExchanges
+    const held = anchor.current
+    held.atEnd = !held.landing && element.scrollHeight - element.scrollTop - element.clientHeight < 40
+    held.height = element.scrollHeight
+    if (!held.heading) setAway(!held.atEnd)
+  }, [openExchanges])
   const toEnd = () => {
     const element = transcript.current
     if (element?.scrollTo) element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
@@ -1147,13 +1213,16 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // `/` commands: the list follows what is typed; after `/model` it offers the bot's slots and models, read once.
   const modelInfo = useBotsStore((s) => s.modelInfo[bot.id])
   const wantsModels = /^\/model\s/i.test(draft)
-  useEffect(() => { if (wantsModels && !modelInfo && !remote) void store().loadModelInfo(bot.id) }, [wantsModels, modelInfo, bot.id, store, remote])
+  useEffect(() => { if (wantsModels && !modelInfo && canSetup) void store().loadModelInfo(bot.id) }, [wantsModels, modelInfo, bot.id, store, canSetup])
+  // A bot of another computer at Use there, or that computer offline: the commands that set it up show greyed, saying why.
+  const setupBlocked = botSetupBlock(bot)
   const commandSuggestions = useCallback((input: string) => botCommandSuggestions(input, {
     ...(modelInfo?.custom ? { custom: modelInfo.custom } : {}),
     slotModels: slotModels(modelInfo),
     ...(modelInfo?.providers ? { providers: modelInfo.providers } : {}),
-    ...(modelInfo?.imageProviders ? { imageProviders: modelInfo.imageProviders } : {})
-  }), [modelInfo])
+    ...(modelInfo?.imageProviders ? { imageProviders: modelInfo.imageProviders } : {}),
+    ...(setupBlocked ? { setupBlocked } : {})
+  }), [modelInfo, setupBlocked])
   // `@` tags the owner's other bots on this computer, the ones this bot can message (`bot_list`): the message carries
   // each tag, so the bot reads exactly which one the owner means.
   const ownBots = useBotsStore((s) => s.bots)
@@ -1184,10 +1253,10 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         </div>
         <BotTasksButton botId={bot.id} tasks={bot.tasks} />
         {/* The provider it talks on, ringed by the usage left, and its model rows. */}
-        {!remote && <BotModelButton bot={bot} />}
-        {!remote && <button type="button" className={`bot-header-panel${side.open ? ' is-open' : ''}`} aria-label={side.open ? 'Hide side panel' : 'Show side panel'} title={side.open ? 'Hide side panel' : 'Show side panel'} aria-expanded={side.open} onClick={side.toggle}>
+        <BotModelButton bot={bot} />
+        <button type="button" className={`bot-header-panel${side.open ? ' is-open' : ''}`} aria-label={side.open ? 'Hide side panel' : 'Show side panel'} title={side.open ? 'Hide side panel' : 'Show side panel'} aria-expanded={side.open} onClick={side.toggle}>
           {side.open ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
-        </button>}
+        </button>
         {/* From the menu, whose item goes as it closes: Escape then gives the focus to the composer. */}
         <BotMenu bot={bot} {...(find.openFind ? { onFind: () => { composerField()?.focus({ preventScroll: true }); find.openFind!() } } : {})} />
       </header>
@@ -1233,12 +1302,23 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             </details>
             : row.cut ? <BotCutReply text={row.text} starts={place.starts} /> : <SystemLine row={row} />}</Fragment>
           const message = row.message
+          const key = replyKeys.keys.get(message.id) ?? message.id
+          // Another bot's message, in its run's fold: the line sits on the first row of the run that is drawn, the
+          // messages under it only while it is open.
+          const exchange = exchangeAt.get(index)
+          const exchangeOpen = Boolean(exchange && openExchanges.has(exchange.id))
+          // Each row is two children, what goes above its message and the message, as the live turn's row is: the
+          // message keeps its place (and the live bubble that becomes it), and the line stays mounted as it opens.
+          const lead = exchange && (index === exchange.start || index === start)
+            ? <Fragment>{day}<BotExchangeLine exchange={exchange} open={exchangeOpen} onToggle={toggleExchange} /></Fragment>
+            : day
+          if (exchange && !exchangeOpen) return lead && <Fragment key={key}>{lead}{null}</Fragment>
           const sending = index >= rows.length
           // A reply shows what it answers unless that is the message right above it.
           const above = shown[index - 1]
           const quote = Boolean(message.replyTo) && (sending || !((above?.kind === 'message' && above.message.id === message.replyTo!.id) || (above?.kind === 'system' && above.of === message.replyTo!.id)))
-          return <Fragment key={replyKeys.keys.get(message.id) ?? message.id}>
-            {day}
+          return <Fragment key={key}>
+            {lead}
             {message.author === 'owner'
               ? <OwnerMessage botId={bot.id} message={message} pending={sending} botName={bot.name} quote={quote} starts={place.starts} time={place.time} marks={(marks ?? NO_MARKS).get(message.id)} onReply={sending || unreachable ? undefined : reply} />
               : <BotMessage bot={bot} message={message} onAction={act} settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn} browser={message.id === previewOn ? preview : undefined} quote={quote} starts={place.starts} time={place.time} onReply={reply} onApplet={openApplet}
@@ -1277,9 +1357,9 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             onInputChange={pasted.change}
             attachedFiles={files}
             onAttachedFilesChange={(next) => store().setAttachments(bot.id, next)}
-            // A bot of another computer takes words and files: none of this computer's threads, no `/` commands (they
-            // set it up), and a pasted secret goes as typed (keeping one is its own computer's).
-            {...(remote ? {} : {
+            // A bot of another computer takes words, files and the `/` commands (run there): none of this computer's
+            // threads, and a pasted secret goes as typed (keeping one is its own computer's).
+            {...(remote ? { commandSuggestions } : {
               references,
               onAddReference: (reference: ChatReference) => addBotReference(bot.id, reference),
               onRemoveReference: (id: string) => store().removeReference(bot.id, id),
@@ -1307,7 +1387,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     {appletOpen && <BotAppletPane botId={bot.id} applet={appletOpen} onClose={() => setAppletOpen(null)} {...(appletsRemote ? { remote: appletsRemote } : {})} />}
     </div>
     {/* A bot of another computer: its Agent settings alone; its browser and files folder stay on its computer. */}
-    {canSetup && <BotSidePanel bot={bot} state={side} browser={browser} folder={filesFolder} file={file} onFile={setFile} {...(remote ? { views: REMOTE_SIDE_VIEWS } : {})} />}
+    <BotSidePanel bot={bot} state={side} browser={browser} folder={filesFolder} file={file} onFile={setFile} {...(remote ? { views: canSetup ? REMOTE_SIDE_VIEWS : REMOTE_WATCH_VIEWS } : {})} />
     {memoryOpen && <BotMemoryDialog bot={bot} {...(memoryOpen.focus ? { focus: memoryOpen.focus } : {})} />}
   </ImageGalleryProvider></BotFilesProvider>
 }

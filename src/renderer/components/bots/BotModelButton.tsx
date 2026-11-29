@@ -13,6 +13,7 @@ import { usageLevel } from '../../lib/subscriptionUsage'
 import { botsClient, useBotsStore } from '../../stores/botsStore'
 import { errorText } from '../../services/personalBotsClient'
 import { SettingsModelPicker } from '../settings/SettingsModelPicker'
+import { botSetupBlock } from './botSetup'
 import { borrowedRow, borrowedRowTitle, botRowTitle, offeredListing, PICK_A_MODEL, sameAsLabel, severalEntries } from './BotRunsOn'
 import { nextReading, usageReading, type BotUsageReading } from './botUsageRing'
 import '../../styles/usage.css'
@@ -109,8 +110,21 @@ function UsageRing({ left }: { left: number }) {
   </svg>
 }
 
+/**
+ * A bot of another computer has its rows there, set from here with Full bot access while that computer is reached;
+ * otherwise the button shows greyed, saying why. Its ring reads this computer's providers, so a bot there has none.
+ */
 export function BotModelButton({ bot }: { bot: BotSummary }) {
+  const blocked = botSetupBlock(bot)
+  if (blocked) return <div className="bot-model-root">
+    <button type="button" className="bot-header-model" aria-disabled="true" aria-label={`${bot.name}'s models: ${blocked}`} title={blocked}><Brain size={15} aria-hidden="true" /></button>
+  </div>
+  return <BotModelMenu bot={bot} />
+}
+
+function BotModelMenu({ bot }: { bot: BotSummary }) {
   const botId = bot.id
+  const remote = Boolean(bot.lives)
   const info = useBotsStore((state) => state.modelInfo[botId])
   const [error, setError] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
@@ -148,7 +162,7 @@ export function BotModelButton({ bot }: { bot: BotSummary }) {
   const slots = info?.slots
   const talk = slots ? talkPick(slots) : null
   const listing = offeredListing(providers, talk)
-  const { left, tooltip } = useTalkUsage(listing ? talk?.instanceId : undefined, talk?.model ?? '')
+  const { left, tooltip } = useTalkUsage(listing && !remote ? talk?.instanceId : undefined, talk?.model ?? '')
   // An older service without rows has nothing to show here.
   if (!info || !slots || !info.providers) return null
 

@@ -85,7 +85,8 @@ describe('thread_create (SPEC §15.1)', () => {
       [{ projectId: 'p1', model: ' ' }, /model must be/],
       [{ projectId: 'p1', title: 5 }, /title must be a string/],
       [{ projectId: 'p1', title: 'x'.repeat(201) }, /title must be at most/],
-      [{ projectId: 'p1', firstMessage: '   ' }, /firstMessage must be/]
+      [{ projectId: 'p1', firstMessage: '   ' }, /message must be/],
+      [{ projectId: 'p1', message: '   ' }, /message must be/]
     ])('%o is an error result', async (args, message) => {
       const { call, host } = await world()
       const result = await call(args as Record<string, unknown>)

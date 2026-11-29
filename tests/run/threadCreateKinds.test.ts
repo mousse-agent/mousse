@@ -26,7 +26,7 @@ describe('thread_create kinds', () => {
     turns.register(appTurn({ threadId: 'parent', runId: run.runId }))
     const call = (name: string, args: Record<string, unknown>, toolCallId = `mcp:${Math.random()}`): Promise<ToolOutcome> =>
       registry.call(name, args, request({ threadId: 'parent', runId: run.runId, toolCallId }))
-    return { call, createThread, delegateTask: fake.delegation.delegateTask, engine: fx.engine }
+    return { call, createThread, delegateTask: fake.delegation.delegateTask, engine: fx.engine, registry }
   }
   const subagent = { prompt: 'Read the logs', title: 'Log reader', workspace: 'shared' }
   const lacks = (outcome: ToolOutcome) => (JSON.parse(outcome.text) as { refused: { lacks?: string } }).refused.lacks
@@ -68,6 +68,45 @@ describe('thread_create kinds', () => {
     await call('create_subagent', { name: 'Auditor', task: 'Audit the config' })
     expect(delegateTask).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Auditor', prompt: 'Audit the config', workspace: 'shared', readOnly: true, role: 'research', wake: 'always' }), expect.anything())
     expect(createThread).not.toHaveBeenCalled()
+  })
+
+  it('both kinds take message, as the plan names it, and their older names still work', async () => {
+    const { call, createThread, delegateTask, registry } = await setup()
+    const properties = (registry.get('thread_create')!.inputSchema as { properties: Record<string, { description?: string }> }).properties
+    expect(Object.keys(properties)).toContain('message')
+    expect(Object.keys(properties)).not.toContain('prompt')
+    expect(Object.keys(properties)).not.toContain('firstMessage')
+    expect(properties.message!.description).toMatch(/kind subagent: Its task/)
+    expect(properties.message!.description).toMatch(/kind thread: Sent to the new thread/)
+    await call('thread_create', { kind: 'subagent', title: 'Log reader', message: 'Read the logs', workspace: 'shared' })
+    expect(delegateTask).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Read the logs', title: 'Log reader' }), expect.anything())
+    await call('thread_create', { kind: 'subagent', ...subagent, title: 'Older reader' })
+    expect(delegateTask).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Read the logs', title: 'Older reader' }), expect.anything())
+    await call('thread_create', { kind: 'thread', projectId: 'other', message: 'Write the release notes' })
+    expect(createThread).toHaveBeenLastCalledWith(expect.objectContaining({ firstMessage: 'Write the release notes' }), expect.anything())
+    await call('thread_create', { kind: 'thread', projectId: 'other', firstMessage: 'Older first message' })
+    expect(createThread).toHaveBeenLastCalledWith(expect.objectContaining({ firstMessage: 'Older first message' }), expect.anything())
+    // One task, under one name.
+    expect((await denied(call('thread_create', { kind: 'subagent', ...subagent, message: 'Read the logs' })))?.message).toMatch(/once, as message/)
+    expect((await denied(call('thread_create', { kind: 'thread', projectId: 'other', message: 'a', firstMessage: 'b' })))?.message).toMatch(/once, as message/)
+    // An older name of the other kind is still a mistake about the kind.
+    expect((await denied(call('thread_create', { kind: 'thread', projectId: 'other', prompt: 'a' })))?.message).toMatch(/prompt is for kind "subagent"/)
+    expect(delegateTask).toHaveBeenCalledTimes(2)
+    expect(createThread).toHaveBeenCalledTimes(2)
+  })
+
+  it('a subagent works in a worktree of its own unless the call says shared, and a refusal names thread_create and its arguments', async () => {
+    const { call, delegateTask } = await setup()
+    await call('thread_create', { kind: 'subagent', title: 'Builder', message: 'Build it' })
+    expect(delegateTask).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'Builder', workspace: 'isolated' }), expect.anything())
+    const noMessage = await denied(call('thread_create', { kind: 'subagent', title: 'Empty' }))
+    expect(noMessage?.message).toBe('thread_create kind "subagent" needs message: its task, standing on its own.')
+    const noTitle = await denied(call('thread_create', { kind: 'subagent', message: 'Build it' }))
+    expect(noTitle?.message).toMatch(/^thread_create kind "subagent" needs title/)
+    const badPlace = await denied(call('thread_create', { kind: 'subagent', title: 'Elsewhere', message: 'Build it', workspace: 'project' }))
+    expect(badPlace?.message).toMatch(/"isolated" \(the default: a worktree of its own\) or "shared"/)
+    for (const refusal of [noMessage, noTitle, badPlace]) expect(refusal?.message).not.toMatch(/delegate_task|prompt/)
+    expect(delegateTask).toHaveBeenCalledTimes(1)
   })
 
   it('an older call with no kind starts the thread it always did, its hidden one shown, under the same request key', async () => {

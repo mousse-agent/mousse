@@ -272,21 +272,28 @@ export function afterNextPaint(fallbackMs = 50): Promise<void> {
  * before anything renders or awaits, so a second preparation of the same chat (a double Send, or a quick action in the
  * frame before the composer locks) is refused at once. Each holder releases only its own hold.
  */
-const newChatHolds = new Map<string, symbol>()
+const newChatHolds = new Map<string, Promise<void>>()
 
 /** A draft with a first send in progress cannot be reopened by New Thread. */
-export function newChatHeld(profileId: string, threadId: string): boolean {
+export function newChatHeld(profileId: string, threadId: string | null): boolean {
   return newChatHolds.has(workspacePendingKey(profileId, threadId))
+}
+
+export function newChatReleased(profileId: string, threadId: string | null): Promise<void> | undefined {
+  return newChatHolds.get(workspacePendingKey(profileId, threadId))
 }
 
 /** Holds the new chat shown as `threadId` for a first send; null while it is held already. The returned release is idempotent. */
 export function holdNewChat(profileId: string, threadId: string | null): (() => void) | null {
   const key = workspacePendingKey(profileId, threadId)
   if (newChatHolds.has(key)) return null
-  const hold = Symbol(key)
+  let released!: () => void
+  const hold = new Promise<void>((resolve) => { released = resolve })
   newChatHolds.set(key, hold)
   return () => {
-    if (newChatHolds.get(key) === hold) newChatHolds.delete(key)
+    if (newChatHolds.get(key) !== hold) return
+    newChatHolds.delete(key)
+    released()
   }
 }
 

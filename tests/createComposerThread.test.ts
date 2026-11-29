@@ -92,6 +92,16 @@ describe('blank composer workspace selection', () => {
     expect(made.modelOverride ?? (made as unknown as { model: unknown }).model).toEqual(shown.model)
   })
 
+  it('applies settings picked before the draft had a thread id', async () => {
+    const existing = setup({ id: 'draft', projectId: 'project-a', worktreeEnabled: true, permissionMode: 'ask' } as Thread)
+    const shown = { permissionMode: 'accept_edits' as const }
+    const workspace = { ...existing.workspace, ...shown }
+    expect(await prepareComposerThread({ ...existing, workspace, shown, picked: ['permissionMode'], started: true })).toBe('created')
+    expect(existing.create).toHaveBeenCalledExactlyOnceWith('project-a', {
+      worktreeEnabled: true, started: true, permissionMode: 'accept_edits', picked: ['permissionMode']
+    })
+  })
+
   it('creates the thread started only when a message is being sent with it', async () => {
     const sending = { ...setup(), started: true }
     await prepareComposerThread(sending)

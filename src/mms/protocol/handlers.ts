@@ -132,7 +132,7 @@ import { clearStaleLeftMerges, liveCheckpointTest, recoveryErrorText, threadReco
 import { resolveEditorFolder } from '../workspace/editorFolder'
 import type { NodeId } from '../../shared/net/ids'
 import { scheduledJobOptionsDepsFrom, validateScheduledJobOptions, type ScheduledJobOptionsDeps } from '../scheduled/validateJobOptions'
-import { isExecutableJobEdit, jobPermissionRequest, JobPermissionRefused, permissionAboveCeiling, permissionsAfterEdit } from '../scheduled/jobPermission'
+import { isExecutableJobEdit, JobPermissionRefused, permissionAboveCeiling, permissionsAfterEdit } from '../scheduled/jobPermission'
 import { ScheduledWebhookError } from '../scheduled/ScheduledJobService'
 import { runNowRefusal } from '../scheduled/runNowRefusal'
 import { computeNextRun } from '../scheduled/computeNextRun'
@@ -2085,7 +2085,8 @@ function checkJobOptions(ctx: HandlerContext, job: Parameters<typeof validateSch
 function refuseAboveDeviceLimit(ctx: HandlerContext, job: ScheduledJob | undefined): void {
   const limit = deviceLimit(ctx)
   if (!limit || !job) return
-  const runs = jobPermissionRequest(job) ?? ctx.mms.orchestrator.scheduledCreatorCeiling(job.threadId)
+  // A job a bot made for another device is held to that device now too (`ScheduledJobService.permissionRequestNow`).
+  const runs = ctx.mms.scheduled.permissionRequestNow(job) ?? ctx.mms.orchestrator.scheduledCreatorCeiling(job.threadId)
   if (!isStricter(limit, runs)) return
   throw new DomainRpcError('permission_mode_above_ceiling', `It runs in ${describePermissionMode(runs)}; this computer lets your device run ${describePermissionMode(limit)} at most. Lower its mode there, or raise the limit for this device on that computer, in Settings, Devices.`, { id: job.id, limit, reason: 'device_limit' })
 }
@@ -4623,6 +4624,21 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           ...(p.confirmShared === true ? { confirmShared: true } : {})
         })
       }
+    }
+    // A Codex entry's model provider (docs/plans/codex-own-provider.md): read from and agreed to on
+    // its own computer only, like the settings file it comes from. The key is only ever masked.
+    case 'providers.instances.modelRoute': {
+      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', "A provider's model provider is read on its own computer")
+      const p = isObject(params) ? params : {}
+      return { route: harnessGateway(ctx).instances.modelRoute(asInstanceId(p.instanceId)) ?? null }
+    }
+    case 'providers.instances.setModelRoute': {
+      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', "A provider's model provider is chosen on its own computer")
+      const p = isObject(params) ? params : {}
+      const raw = p.route
+      if (raw !== null && !isObject(raw)) throw new DomainRpcError('invalid_params', 'route must be an object or null')
+      const route = raw === null ? null : { table: asString(raw.table, 'route.table', 256), baseUrl: asString(raw.baseUrl, 'route.baseUrl', 2048) }
+      return { route: await harnessGateway(ctx).instances.setModelRoute({ instanceId: asInstanceId(p.instanceId), route }) }
     }
     case 'providers.instances.refreshModels': {
       const p = isObject(params) ? params : {}
