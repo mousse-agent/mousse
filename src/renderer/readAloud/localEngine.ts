@@ -467,6 +467,8 @@ export async function speakWithLocalStream(
   let openedPool: typeof pool = null
   let fail!: (error: Error) => void
   const failed = new Promise<never>((_, reject) => { fail = reject })
+  cancelIdleDispose()
+  activeSessions++
   try {
     await playClipStream(options, async (queueClip, signal) => {
       for await (const sentence of sentences) {
@@ -490,8 +492,12 @@ export async function speakWithLocalStream(
     }, failed)
   } finally {
     sessionStops.delete(fail)
+    activeSessions--
     // Leave Read aloud's warm pool alone and keep workers leased by another job.
-    if (openedPool && pool === openedPool && activeSessions === 0) disposeLocalEngine()
+    if (activeSessions === 0 && pool) {
+      if (pool === openedPool) disposeLocalEngine()
+      else scheduleIdleDispose()
+    }
   }
 }
 
