@@ -83,7 +83,7 @@ function ensurePool(model: LocalTtsModel, segments: number, lease: object): TtsW
   if (pool && pool.model.id !== model.id) disposeLocalEngine('Reading stopped because another voice model started')
   pool ??= { model, workers: [], leases: new Map() }
   const size = Math.min(runsNatively(model) ? NATIVE_POOL_SIZE : (model.maxWorkers ?? POOL_SIZE), segments)
-  while (pool.workers.length < size) pool.workers.push(createWorker(model))
+  while (pool.workers.length < size) pool.workers.push(createPoolWorker(model))
   const workers = pool.workers.slice(0, size)
   for (const worker of workers) {
     const holders = pool.leases.get(worker) ?? new Set<object>()
@@ -91,6 +91,15 @@ function ensurePool(model: LocalTtsModel, segments: number, lease: object): TtsW
     pool.leases.set(worker, holders)
   }
   return workers
+}
+
+/** Watch a slot for its whole lifetime, including while a stream is waiting for the next sentence. */
+function createPoolWorker(model: LocalTtsModel): TtsWorker {
+  const worker = createWorker(model)
+  worker.addEventListener('error', (event) => {
+    if (pool?.workers.includes(worker)) disposeLocalEngine(event.message || 'The local voice engine stopped unexpectedly')
+  })
+  return worker
 }
 
 /**
@@ -108,7 +117,7 @@ function releaseWorkers(lease: object, workers: readonly TtsWorker[], inFlight: 
     if (current && index >= 0 && !worker.cancelsInPlace && !current.leases.get(worker)?.size) {
       current.leases.delete(worker)
       worker.terminate()
-      current.workers[index] = createWorker(current.model)
+      current.workers[index] = createPoolWorker(current.model)
     } else {
       send(worker, { type: 'cancel', id })
     }
@@ -215,7 +224,6 @@ export function speakWithLocalModel(
       unsubscribePause()
       for (const worker of workers) {
         worker.removeEventListener('message', onMessage)
-        worker.removeEventListener('error', onWorkerError)
       }
       releaseWorkers(lease, workers, inFlight)
       inFlight.clear()
@@ -318,13 +326,10 @@ export function speakWithLocalModel(
       dispatch()
       drain()
     }
-    // Ends every job on the pool, this one included, without replacing the failed worker first.
-    const onWorkerError = (event: ErrorEvent): void => disposeLocalEngine(event.message || 'The local voice engine stopped unexpectedly')
     const onAbort = (): void => settle()
 
     for (const worker of workers) {
       worker.addEventListener('message', onMessage)
-      worker.addEventListener('error', onWorkerError)
     }
     signal.addEventListener('abort', onAbort)
     sessionStops.add(settle)
@@ -385,7 +390,6 @@ export function synthesizeWithLocalModel(
       if (activeSessions === 0) scheduleIdleDispose()
       for (const worker of workers) {
         worker.removeEventListener('message', onMessage)
-        worker.removeEventListener('error', onWorkerError)
       }
       releaseWorkers(lease, workers, inFlight)
       inFlight.clear()
@@ -441,13 +445,10 @@ export function synthesizeWithLocalModel(
         emitting = false
       }
     }
-    // Ends every job on the pool, this one included, without replacing the failed worker first.
-    const onWorkerError = (event: ErrorEvent): void => disposeLocalEngine(event.message || 'The local voice engine stopped unexpectedly')
     const onAbort = (): void => settle()
 
     for (const worker of workers) {
       worker.addEventListener('message', onMessage)
-      worker.addEventListener('error', onWorkerError)
     }
     signal.addEventListener('abort', onAbort)
     sessionStops.add(settle)
@@ -464,6 +465,8 @@ export async function speakWithLocalStream(
   const { voice, speed, pause } = options
   let gap = 0
   let openedPool: typeof pool = null
+  let fail!: (error: Error) => void
+  const failed = new Promise<never>((_, reject) => { fail = reject })
   try {
     await playClipStream(options, async (queueClip, signal) => {
       for await (const sentence of sentences) {
@@ -481,10 +484,12 @@ export async function speakWithLocalStream(
           })
         })
         if (pool !== previousPool) openedPool = pool
+        if (pool?.model.id === modelId) sessionStops.add(fail)
         await synthesis
       }
-    })
+    }, failed)
   } finally {
+    sessionStops.delete(fail)
     // Leave Read aloud's warm pool alone and keep workers leased by another job.
     if (openedPool && pool === openedPool && activeSessions === 0) disposeLocalEngine()
   }
