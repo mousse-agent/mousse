@@ -289,6 +289,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'thread.messageImage': read('thread', ['threadId', 'messageId', 'queueItemId', 'index'], {
     required: ['index']
   }),
+  // A picture file a reply shows by its path (`![…](C:\…\shot.png)`), in pieces: only one the named reply's own text
+  // shows, of a picture type, and only bytes that read as that picture (`handlers.ts`, `thread.replyImage`).
+  'thread.replyImage': read('thread', ['threadId', 'messageId', 'src', 'offset', 'length'], {
+    required: ['messageId', 'src']
+  }),
   'orchestrator.isTurnActive': read('thread', ['threadId']),
   'orchestrator.contextUsage': read('thread', ['threadId', 'draftInput', 'mode']),
   'orchestrator.pendingQuestions': read('thread', ['threadId']),
@@ -336,6 +341,10 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'review.file': read('folder', [...FOLDER, 'scope', 'path', 'oldPath'], {
     required: ['scope', 'path']
   }),
+  // A file the thread's agent wrote, wherever it is on the owner (the changed-files summary under a turn opens it), so
+  // `path` may be absolute: only a path the thread's own Edit and Write calls name, never one on a network share, in a
+  // folder of sign-ins and keys, or in Mousse's data folders outside the thread's own folder (`handlers.ts`).
+  'review.turnFile': read('thread', ['threadId', 'path'], { required: ['path'], absolutePath: true }),
   'git.status': read('folder', [...FOLDER, ...GIT_READ], gitReadV2),
   // How far the branch and its upstream are apart on the remote now, read on the computer that has the folder.
   'git.checkUpstream': read('folder', [...FOLDER]),
@@ -648,6 +657,12 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     required: ['path', 'content'],
     ...staging(['content'])
   }),
+  // The Files panel's save from another computer, the counterpart of a window's `files.writeDirect` there: the file as
+  // typed, into the folder `files.read` reads the thread's files from. It records no action and waits for no turn.
+  'files.save': write('thread', ['threadId', 'path', 'content', ROUTED_STAGED_KEY], {
+    required: ['path', 'content'],
+    ...staging(['content'])
+  }),
   'publish.start': write(
     'thread',
     ['threadId', 'targetBranch', 'expectedSourceSha', 'expectedTargetSha', GEN, 'operationId'],
@@ -904,12 +919,14 @@ export const ROUTED_LARGE_READS: readonly string[] = [
   'thread.snapshot',
   'thread.messages',
   'thread.messageImage',
+  'thread.replyImage',
   'thread.changesSince',
   'files.read',
   'files.readAsset',
   'git.diff',
   'git.changes',
   'review.file',
+  'review.turnFile',
   'runs.events'
 ]
 export const ROUTED_LARGE_READS_PER_CALLER = 2
@@ -1192,12 +1209,7 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   {
     methods: ['files.root', 'files.writeDirect'],
     reason:
-      'They are the Files panel of a window on the computer itself: a routed call names the thread and gets the daemon search, listing and Undo-able save instead.'
-  },
-  {
-    methods: ['review.turnFile'],
-    reason:
-      'A file a thread’s agent wrote outside its folder is read from a window on that computer only; another computer reviews the thread’s own changes.'
+      'They are the Files panel of a window on the computer itself: a routed call names the thread and gets the daemon search, listing and the save held inside the thread’s folder (files.save) instead.'
   },
   {
     methods: ['files.drives'],

@@ -97,7 +97,7 @@ export async function retryOpenThread(threadId: string): Promise<void> {
 }
 
 /**
- * Opens the newest empty draft thread, or creates one, and selects it, in the project last picked for a new thread
+ * Opens the newest empty thread with nothing typed in it, or creates one, and selects it, in the project last picked for a new thread
  * (`lastNewThreadProjectId`) while it is still listed. The sidebar stays on its tab. A private draft is never reused for it.
  */
 export async function createAndSelectThread(): Promise<void> {
@@ -253,12 +253,14 @@ function usableRemembered(remembered: NewThreadChoice | undefined, projectId: st
 /**
  * The threads New thread may open as an empty draft. Never one a send is starting or has started: a Send holding it
  * (`holdNewChat`), preparing it (`workspacePending`), listed as its pending row, or with a turn admitted. Each of those
- * is a thread of its own already, even before the service lists it started.
+ * is a thread of its own already, even before the service lists it started. Nor one whose composer holds unsent text:
+ * that is a draft of its own, listed in the sidebar, and New thread gives a fresh chat beside it.
  */
 function draftCandidates(store: ReturnType<typeof useAppStore.getState>): Thread[] {
-  const { profileId, threads, workspacePending, turnStates } = store
+  const { profileId, threads, workspacePending, turnStates, composerDrafts } = store
   const starting = startingThreadIds(profileId)
   return visibleThreads(threads).filter((entry) =>
+    !composerDrafts[entry.id]?.trim() &&
     !starting.has(entry.id) &&
     !newChatHeld(profileId, entry.id) &&
     !workspacePending[workspacePendingKey(profileId, entry.id)] &&

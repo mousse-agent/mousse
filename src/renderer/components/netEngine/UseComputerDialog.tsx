@@ -12,12 +12,13 @@ import { useDaemonCall } from '../devices/useDaemonCall'
 import { readPairingLink } from './engineRows'
 import { Segmented } from '../settings/SettingsRow'
 import { AlsoLet, BackButton, CheckIcon, defaultCamera, LinkForm, Scanner } from './pairingParts'
+import { DirectJoinPanel } from './PairWithIpParts'
 import { EnterLinkPanel, JoinRoutes } from './SendLinkParts'
 import { SshAddSteps } from './SshAddSteps'
 import { cannotUse, hasFeatures, linkWays, waysText } from './ways'
 
-/** How the other computer is reached: its link pasted, its QR code scanned, or SSH. */
-type Tab = 'link' | 'scan' | 'ssh'
+/** How the other computer is reached: its link pasted, its QR code scanned, its address and code typed, or SSH. */
+type Tab = 'link' | 'scan' | 'ip' | 'ssh'
 
 type Step =
   | { kind: 'choose' }
@@ -48,7 +49,10 @@ export function UseComputerDialog({
   camera?: () => Promise<MediaStream | undefined>
 }) {
   const [step, setStep] = useState<Step>({ kind: 'choose' })
-  const [tab, setTab] = useState<Tab>('link')
+  // A Pair with IP join still running (this window was closed and opened again) opens on its tab.
+  const [tab, setTab] = useState<Tab>(() =>
+    hasFeatures(status, 'pair-with-ip') && status?.directJoins?.some((item) => !item.done && !item.error) ? 'ip' : 'link'
+  )
   const [notRead, setNotRead] = useState('')
 
   // One reader for pasted and scanned links: a sent link (kind 2) goes on to its code, a shown one to the check.
@@ -78,10 +82,15 @@ export function UseComputerDialog({
 
   // SSH needs a helper that speaks protocol 1.1, which reports Reach.
   const ssh = !!(status?.on && status.reach)
+  // Pair with IP, only from a helper that lists it; SSH sits next to it as Pair with SSH.
+  const ip = hasFeatures(status, 'pair-with-ip')
   const tabs: Array<{ value: Tab; label: string; title: string }> = [
     { value: 'link', label: 'Link', title: 'Paste the link the other computer shows or sent' },
     { value: 'scan', label: 'Scan', title: 'Scan its QR code with this computer’s camera' },
-    ...(ssh ? [{ value: 'ssh' as const, label: 'SSH', title: 'No code needed. Uses your SSH keys or agent.' }] : [])
+    ...(ip ? [{ value: 'ip' as const, label: 'Pair with IP', title: 'Type the address and code the other computer shows' }] : []),
+    ...(ssh
+      ? [{ value: 'ssh' as const, label: ip ? 'Pair with SSH' : 'SSH', title: 'No code needed. Uses your SSH keys or agent.' }]
+      : [])
   ]
   const choosing = step.kind === 'choose'
   return (
@@ -111,6 +120,7 @@ export function UseComputerDialog({
                 <p className="engine-hint">{OTHER_SIDE}</p>
               </>
             )}
+            {tab === 'ip' && ip && <DirectJoinPanel status={status} onJoined={onClose} />}
             {tab === 'ssh' && <SshAddSteps onDone={onClose} />}
           </>
         )}

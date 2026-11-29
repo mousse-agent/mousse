@@ -510,7 +510,10 @@ describe('P3 real MMS remote Bridge', () => {
     await expect(
       session.rpc('threads.create', params, { id, idem: 'crash-create', deadlineMs: 3000 })
     ).rejects.toBeDefined()
-    expect((await exited)[1]).toBe('SIGKILL')
+    const [code, signal] = await exited
+    // Windows has no signals: a killed process ends with exit code 1 and none. A thrown error ends with 1 too, but prints.
+    if (process.platform === 'win32') expect({ code, signal, diagnostic }).toEqual({ code: 1, signal: null, diagnostic: '' })
+    else expect(signal).toBe('SIGKILL')
     const reopened = await MousseMainService.create({
       homeDir: p.home,
       headless: true,

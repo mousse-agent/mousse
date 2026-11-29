@@ -477,7 +477,7 @@ describe('unsent drafts', () => {
     expect(rowOf('n')).toBeNull()
   })
 
-  it('gives a new chat nothing to rename, pin, archive, drag or open a menu on', () => {
+  it('gives a new chat nothing to rename, pin, archive or drag; its menu only discards the draft', () => {
     show([thread('a', 'Fix tests'), chat], { active: 'a' })
     draft({ n: 'a question' })
     const item = rowOf('n')!
@@ -487,14 +487,35 @@ describe('unsent drafts', () => {
     act(() => { item.querySelector('.threads-sidebar-thread-name')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
     expect(host.querySelector('input:not(.thread-filter-field)')).toBeNull()
     act(() => { item.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })) })
+    const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    expect(items.map((entry) => entry.textContent)).toEqual(['Discard draft'])
+    click(items[0])
+    expect(rowOf('n')).toBeNull()
     expect(document.querySelector('[role="menuitem"]')).toBeNull()
+    expect(useAppStore.getState().composerDrafts.n).toBeUndefined()
   })
 
-  it('keeps new chats out of the Threads tab', () => {
-    show([thread('a', 'Fix tests'), chat], { view: 'threads' })
+  it('opens the draft menu from the keyboard too', () => {
+    show([thread('a', 'Fix tests'), chat], { active: 'a' })
     draft({ n: 'a question' })
+    key(rowOf('n')!, { key: 'ContextMenu' })
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((entry) => entry.textContent)).toEqual(['Discard draft'])
+  })
+
+  it('lists a new chat in the Threads tab too, below pinned threads and titled by the draft; Discard draft removes it', () => {
+    show([thread('a', 'Fix tests', { pinnedAt: at }), thread('b', 'Release notes'), chat], { view: 'threads' })
     expect(host.querySelector('[data-thread-id="n"]')).toBeNull()
-    expect(host.querySelector('[data-thread-id="a"]')).not.toBeNull()
+    draft({ n: 'Why does the\nrefund   fail?' })
+    const cards = [...host.querySelectorAll<HTMLElement>('button[data-thread-id]')]
+    expect(cards.map((item) => item.dataset.threadId)).toEqual(['a', 'n', 'b'])
+    const card = host.querySelector<HTMLElement>('button[data-thread-id="n"]')!
+    expect(card.textContent).toContain('Why does the refund fail?')
+    expect(card.querySelector('[role="img"][aria-label="Unsent draft"]')).not.toBeNull()
+    click(card)
+    expect(actions.selectThread).toHaveBeenCalledWith('n')
+    act(() => { card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })) })
+    click(document.querySelector<HTMLElement>('[role="menuitem"]')!)
+    expect(host.querySelector('[data-thread-id="n"]')).toBeNull()
   })
 })
 

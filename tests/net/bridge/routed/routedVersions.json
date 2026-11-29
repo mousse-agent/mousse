@@ -139,6 +139,11 @@
     "digest": "1b098c3cb6018928",
     "security": "23c8269058d1b9db"
   },
+  "files.save": {
+    "version": 2,
+    "digest": "deeb1b534049ea69",
+    "security": "4ad9001de2441ed0"
+  },
   "files.stat": {
     "version": 1,
     "digest": "1ccca53cbbe58375",
@@ -709,6 +714,11 @@
     "digest": "dd946eaa04f957e3",
     "security": "23c8269058d1b9db"
   },
+  "review.turnFile": {
+    "version": 1,
+    "digest": "6d5b99310362d524",
+    "security": "f1257d2ae9d126db"
+  },
   "routed.page": {
     "version": 1,
     "digest": "1efc227a3067936f",
@@ -872,6 +882,11 @@
   "thread.messages": {
     "version": 3,
     "digest": "e3300eb7696bc9fd",
+    "security": "04f7c680ffd36337"
+  },
+  "thread.replyImage": {
+    "version": 1,
+    "digest": "7027d27fed6e34dd",
     "security": "04f7c680ffd36337"
   },
   "thread.snapshot": {

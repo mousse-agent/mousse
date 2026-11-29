@@ -168,12 +168,13 @@ describe('the routed method table', () => {
     for (const [method, row] of Object.entries(ROUTED_METHODS))
       for (const key of ROUTED_FORBIDDEN_KEYS)
         expect(row.keys, `${method} takes ${key}`).not.toContain(key)
-    // Only projects.open names a path of the owner's disk; file and Git rows name a thread or a project.
+    // Only these name a path of the owner's disk; file and Git rows name a thread or a project. `review.turnFile`
+    // names a file the thread's own Edit and Write calls wrote, and the owner reads no other (`turnFiles.test.ts`).
     expect(
       Object.entries(ROUTED_METHODS)
         .filter(([, row]) => row.absolutePath)
         .map(([method]) => method)
-    ).toEqual(['projects.open', 'sourceControl.clone', 'folders.browse'])
+    ).toEqual(['review.turnFile', 'projects.open', 'sourceControl.clone', 'folders.browse'])
     for (const [method, row] of Object.entries(ROUTED_METHODS))
       if (method.startsWith('files.') || method.startsWith('git.'))
         expect(row.target, method).toMatch(/^(thread|folder|project)$/)
@@ -260,6 +261,7 @@ describe('the routed method table', () => {
   it('lets only the rows that carry large values stage them, and never a key the row lacks', () => {
     const staging = Object.entries(ROUTED_METHODS).filter(([, row]) => row.stageable)
     expect(staging.map(([method]) => method).sort()).toEqual([
+      'files.save',
       'files.write',
       'orchestrator.answerQuestions',
       'orchestrator.send',

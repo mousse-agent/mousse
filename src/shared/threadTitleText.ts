@@ -9,13 +9,23 @@ import type { ChatMessage } from './types'
  *
  * A title says what the person asked for in a short phrase ("Support pasting videos into composer"), not a
  * bare topic ("Video paste"). The sidebar shows about 22 characters at its default width (260px); the rest
- * ends in an ellipsis, with the full name in a tooltip, so a title may run past that, up to
- * {@link TITLE_MAX_CHARS}, cut at a word. The model sees a small cleaned summary of the thread, never code,
+ * ends in an ellipsis, with the full name in a tooltip. The model is asked for at most {@link TITLE_MAX_CHARS}
+ * and its answer is kept whole up to {@link MODEL_TITLE_MAX_CHARS}; a title taken from the person's message is
+ * cut at a word at {@link TITLE_MAX_CHARS}. The model sees a small cleaned summary of the thread, never code,
  * pasted logs, diffs, file trees, browser HTML or tool output: those are dropped here, in plain code.
  */
 
-/** Longest title kept, in characters as a person counts them (grapheme clusters). */
+/**
+ * The length the title model is asked to stay under, and the longest title taken from the person's own message
+ * (`heuristicTitle`), in characters as a person counts them (grapheme clusters).
+ */
 export const TITLE_MAX_CHARS = 40
+/**
+ * Longest title model answer kept. An answer a little over {@link TITLE_MAX_CHARS} stays whole: the sidebar ends a
+ * long name in an ellipsis and shows all of it in a tooltip, while cutting it leaves half a phrase ("Update all
+ * providers once, not per"). This cap only stops an answer that runs on into a sentence.
+ */
+export const MODEL_TITLE_MAX_CHARS = 80
 /** Longest prompt the title model is sent, system and user prompt together. */
 export const TITLE_PROMPT_BUDGET = 2200
 /** The answer the model gives when nothing names a topic. */
@@ -315,8 +325,9 @@ export function heuristicTitle(content: string): string {
 
 /**
  * The title model's answer as a sidebar name: the first line, without a "Title:" label, bullets, quotes,
- * markdown, emoji or ending punctuation, without a generic opener ("Help with"), and fitted to
- * {@link TITLE_MAX_CHARS} at a word. Null when there is nothing usable or the model said {@link UNTITLED}.
+ * markdown, emoji or ending punctuation, and without a generic opener ("Help with"). Kept whole, unless it runs
+ * past {@link MODEL_TITLE_MAX_CHARS}, where it is cut at a word. Null when there is nothing usable or the model
+ * said {@link UNTITLED}.
  */
 export function normalizeTitle(raw: string): string | null {
   let text = raw.split('\n').map((line) => line.trim()).find(Boolean) ?? ''
@@ -334,7 +345,7 @@ export function normalizeTitle(raw: string): string | null {
   if (!text || text.toUpperCase() === UNTITLED) return null
   const withoutOpener = text.replace(GENERIC_OPENERS, '')
   if (withoutOpener && withoutOpener !== text) text = capitalizeFirst(withoutOpener)
-  const fitted = fitTitle(text)
+  const fitted = fitTitle(text, MODEL_TITLE_MAX_CHARS)
   return fitted || null
 }
 
@@ -398,7 +409,7 @@ export const TITLE_PROMPT_MAX = 500
 /**
  * The title model's system prompt: the rules, then the person's own title prompt when they wrote one.
  * Theirs comes last and wins where it differs, so "use emoji" or "always English" takes effect; the
- * length limit still holds because `normalizeTitle` fits every answer to the sidebar.
+ * length limit still holds because `normalizeTitle` cuts an answer that runs on.
  */
 export function titleSystemPrompt(custom?: string): string {
   const own = custom?.trim().slice(0, TITLE_PROMPT_MAX)

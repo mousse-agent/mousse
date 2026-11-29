@@ -172,8 +172,9 @@ import { devGuiBridge } from '../devgui/DevGuiBridge'
 import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs'
 import { access, realpath as realpathNative } from 'node:fs/promises'
 import { FILE_ASSET_PIECE_BYTES, SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
+import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, replyImagePath } from '../../shared/replyImages'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { clearMarker, type SelectionPlace } from '../git/gitSelection'
 import { FolderNotAnsweringError, waitForFolderAccess } from '../files/folderAccess'
 import { listFilesPlaces } from '../files/drives'
@@ -191,7 +192,7 @@ import { parseChatReference } from '../../shared/chatReferences'
 import type { ReviewFilesResult, ReviewRange, ReviewScope } from '../../shared/review'
 import { repoRelativePaths } from '../git/repoPaths'
 import { isGitRepository, listChangedFiles, readFileVersions, worktreeRange } from '../git/reviewDiff'
-import { locateTurnFile, threadWroteFile, turnFilePath } from '../git/turnFile'
+import { locateTurnFile, routedTurnFileRefusal, threadWroteFile, turnFilePath } from '../git/turnFile'
 import { writtenFilePaths } from '../../shared/turnFiles'
 import { resolveReviewScope } from '../actions/reviewRange'
 
@@ -934,6 +935,13 @@ async function wallpaperCall(ctx: HandlerContext, method: string, params: unknow
     }
   }
   throw new DomainRpcError('method_not_allowed', method)
+}
+
+/** The words a reply shows: its text, and the text between the applets of a reply that has them. */
+function replyTexts(message: ChatMessage): string[] {
+  const texts = [message.content]
+  for (const part of message.presentationParts ?? []) if (part.type === 'text') texts.push(part.text)
+  return texts
 }
 
 /**
@@ -2919,6 +2927,40 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!image) throw new DomainRpcError('image_not_found', 'There is no such image.', { threadId, ...(messageId !== undefined ? { messageId } : { queueItemId }), index })
       return image
     }
+    case 'thread.replyImage': {
+      // A picture file a reply shows by its path (`![…](C:\…\shot.png)`), in pieces. Only a source the named reply's own
+      // text shows qualifies, never a person's prompt, and the file must be a picture by its name and by its first bytes:
+      // a window of another computer reads what the transcript already shows, and nothing else of this computer's disk.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'messageId', 'src', 'offset', 'length'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const messageId = asString(p.messageId, 'messageId', 256)
+      const src = asString(p.src, 'src', 4096)
+      const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: REPLY_IMAGE_MAX_BYTES }) ?? 0
+      const length = asOptionalBoundedInt(p.length, 'length', { min: 1, max: FILE_ASSET_PIECE_BYTES }) ?? FILE_ASSET_PIECE_BYTES
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      const unloaded = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+      const reply = unloaded
+        ? await ctx.mms.threads.readMessage(threadId, messageId)
+        : ctx.mms.orchestrator.getMessages(threadId).find((message) => message.id === messageId)
+      const path = reply?.role === 'assistant'
+        ? replyTexts(reply).map((text) => replyImagePath(text, src)).find((found) => found !== null) ?? null
+        : null
+      if (!path) throw new DomainRpcError('image_not_found', 'That reply shows no such picture.', { threadId, messageId })
+      return await fileCall(ctx, async () => {
+        const root = dirname(path)
+        const name = basename(path)
+        const guard = guardFor(ctx)
+        const head = await ctx.mms.fileService.readAssetRange(root, name, 0, 16, guard)
+        if (head.size > REPLY_IMAGE_MAX_BYTES) throw new DomainRpcError('image_too_large', 'That picture is too large to show from another computer.')
+        const mimeType = imageTypeOfBytes(head.data)
+        if (!mimeType) throw new DomainRpcError('not_an_image', 'That file is not a picture.')
+        const { data, size, mtimeMs } = offset === 0 && length <= head.data.length
+          ? head
+          : await ctx.mms.fileService.readAssetRange(root, name, offset, length, guard)
+        return { mimeType, size, ...(typeof mtimeMs === 'number' ? { mtimeMs } : {}), offset, data: Buffer.from(data).toString('base64') }
+      })
+    }
     case 'threads.regenerateTitle': {
       const p = isObject(params) ? params : {}
       const threadId = asString(p.threadId, 'threadId', 256)
@@ -4877,11 +4919,14 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'review.turnFile': {
       // A file the thread's agent wrote, wherever it is on this computer: the changed-files summary under a turn opens
-      // it as a diff against its own repository, or as a file. Read-only, from a window of this computer, and only
-      // for a path the thread's own Edit and Write calls name.
+      // it as a diff against its own repository, or as a file. Read-only, and only for a path the thread's own Edit and
+      // Write calls name. A window of this computer asks for any such file; another of the user's computers (a routed
+      // call, as a person there) never for one on a network share, in a folder of sign-ins and keys, or in Mousse's data
+      // folders outside the thread's own folder (`routedTurnFileRefusal`). The CLI and agents' shells are refused.
       const p = isObject(params) ? params : {}
-      if (!isLocalWindow(ctx) || ctx.connection?.bridgeCaller)
-        throw new DomainRpcError('forbidden', 'Only a Mousse window on this computer opens the files a thread wrote')
+      const routed = ctx.connection?.clientType === 'bridge' && ctx.connection.bridgeCaller !== undefined
+      if (!routed && (!isLocalWindow(ctx) || ctx.connection?.bridgeCaller))
+        throw new DomainRpcError('forbidden', 'Only a Mousse window opens the files a thread wrote')
       const lookup = threadLookupContext(ctx, p)
       const requested = asString(p.path, 'path', 4096)
       if (requested.includes('\0')) throw new DomainRpcError('invalid_params', 'That is not a file path.')
@@ -4896,6 +4941,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const written = writtenFilePaths(ctx.mms.orchestrator.getMessagesForPersistence(lookup.threadId))
       if (!threadWroteFile(written, path, folder))
         throw new DomainRpcError('forbidden', 'Only a file this thread’s agent wrote opens here')
+      if (routed) {
+        const refusal = await routedTurnFileRefusal(path, { folder, dataFolders: [ctx.mms.getHomeDir(), ctx.mms.getProfileHomeDir()] })
+        if (refusal) throw new DomainRpcError('forbidden', refusal)
+      }
       return await locateTurnFile(path)
     }
     case 'actions.undoLatest': {
@@ -5314,6 +5363,36 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       } finally {
         if (lease) releaseExecutionLeaseHandle(lease)
       }
+    }
+    case 'files.save': {
+      // The Files panel's save from another computer, the counterpart of `files.writeDirect` for a window here: the
+      // file as typed, with no action recorded (the turn's Undo stays as it is) and no execution lease, so a running
+      // turn or an open terminal never holds it up. It saves into the folder the routed `files.read` reads the thread's
+      // files from, held there by the routed guard. Every other caller keeps `files.write`.
+      if (!ctx.connection?.bridgeCaller) throw new DomainRpcError('forbidden', 'Only another of your computers saves a file with files.save')
+      const p = isObject(params) ? params : {}
+      asString(p.threadId, 'threadId', 256)
+      // An empty file is a valid save, so this is not `asString`. A large file arrives staged, at most what staging holds.
+      if (typeof p.content !== 'string') throw new DomainRpcError('invalid_params', 'content must be a string')
+      if (p.content.length > ROUTED_STAGE_ITEM_BYTES) throw new DomainRpcError('file_too_large', 'This file is too large to save from another computer. Nothing was written.')
+      const content = p.content
+      return await fileCall(ctx, async () => {
+        const root = await filesRootContext(ctx, p)
+        const guard = guardFor(ctx)
+        const wanted = asString(p.path, 'path', 4096)
+        // What the repository says about hooks and configuration is looked up first, without blocking the daemon.
+        await guard.prepare?.(root, wanted, 'write').catch(() => undefined)
+        let guarded: GuardedPath
+        try {
+          guarded = guard.resolve(root, wanted, 'write')
+        } catch (error) {
+          throw refusedPath(error)
+        }
+        const lines = await ctx.mms.fileService.writeFile(root, guarded.relative, content, guard, guarded)
+        ctx.mms.lineEditStats.record('manual', lines)
+        getWorkspaceIndexRegistry().invalidate(root)
+        return { path: guarded.relative }
+      })
     }
     case 'files.stat': {
       const p = isObject(params) ? params : {}

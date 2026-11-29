@@ -644,6 +644,14 @@ export class ThreadDataStore extends EventEmitter {
     store.forgetAll()
   }
 
+  /**
+   * Closes the search index after `closeThreadStorage`, once the index has the final notices that call sent. Nothing
+   * in the profile's folder stays open after this.
+   */
+  async closeSearchIndex(): Promise<void> {
+    await this.threadDbStore?.client.closeIndex()
+  }
+
   private readonly importState = new Map<string, { running?: Promise<ThreadImportOutcome>; failures: number; retryAt: number }>()
 
   /** Starts an import of a JSON thread in the background, unless one ran or failed recently. */

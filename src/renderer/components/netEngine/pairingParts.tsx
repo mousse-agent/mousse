@@ -27,12 +27,17 @@ export function useNow(until: number | undefined): number {
   return now
 }
 
-/** Ends an invitation that is still open (a code or link nobody used), and forgets it. */
-export function endInvitation(ref: { current: string | undefined }): void {
+/**
+ * Ends an invitation that is still open (a code or link nobody used), and forgets it. keepAllowed: a Pair with IP
+ * invitation whose device the owner already allowed stays open (the daemon decides, so an Allow on its way counts).
+ */
+export function endInvitation(ref: { current: string | undefined }, keepAllowed = false): void {
   const open = ref.current
   ref.current = undefined
   if (open)
-    void window.mousse.platformRequest.request('netEngine.invite.cancel', { invitation: open }).catch(() => undefined)
+    void window.mousse.platformRequest
+      .request('netEngine.invite.cancel', { invitation: open, ...(keepAllowed ? { keepAllowed: true } : {}) })
+      .catch(() => undefined)
 }
 
 /** "Also let <name> use this computer": off, this computer only uses the other one. */

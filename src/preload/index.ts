@@ -1105,6 +1105,9 @@ const api = {
     /** One image of a queued message that arrived without its bytes (a queue list sends large ones by name). */
     queueImage: (threadId: string, queueItemId: string, index: number): Promise<{ name: string; mimeType: string; data: string }> =>
       ipcRenderer.invoke('threads:queueImage', threadId, queueItemId, index),
+    /** A picture a reply of another computer's thread shows by its file's path (`src`, as the reply writes it). */
+    replyImage: (threadId: string, messageId: string, src: string): Promise<FileAsset> =>
+      ipcRenderer.invoke('threads:replyImage', threadId, messageId, src),
     /** Deletes an archived thread and its subagent threads for good; a thread that is not archived is refused. */
     delete: (threadId: string): Promise<void> => storageInvoke('threads:delete', threadId),
     rename: (threadId: string, name: string): Promise<Thread> =>

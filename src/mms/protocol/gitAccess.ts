@@ -73,6 +73,7 @@ export const GIT_ACCESS = {
   'thread.snapshot': 'none',
   'thread.messages': 'none',
   'thread.messageImage': 'none',
+  'thread.replyImage': 'none',
   'thread.changesSince': 'none',
   'orchestrator.send': 'owned',
   'orchestrator.sendAccepted': 'none',
@@ -244,6 +245,8 @@ export const GIT_ACCESS = {
   'files.list': 'owned',
   'files.read': 'owned',
   'files.write': 'owned',
+  // Brings back a retired worktree before it saves into it, like `files.read`.
+  'files.save': 'owned',
   'files.stat': 'owned',
   'files.root': 'owned',
   'files.drives': 'none',
