@@ -233,6 +233,16 @@ export function bridgeProtocolEvent(
         const profileId = (event.data as { profileId?: unknown }).profileId
         broadcast('netEngine:changed', { profileId: typeof profileId === 'string' ? profileId : undefined })
       }
+      // One computer's status changed: windows take it as it is, without reading the list again.
+      if (kind === 'computer-status') {
+        const { profileId, node, status } = event.data as { profileId?: unknown; node?: unknown; status?: unknown }
+        if (typeof node === 'string')
+          broadcast('netEngine:computerStatus', {
+            profileId: typeof profileId === 'string' ? profileId : undefined,
+            node,
+            ...(status && typeof status === 'object' ? { status } : {})
+          })
+      }
       // Update everywhere of a profile changed: windows read its rollout again.
       if (kind === 'update-rollout') {
         const profileId = (event.data as { profileId?: unknown }).profileId
