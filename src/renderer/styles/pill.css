@@ -123,11 +123,18 @@ html.pill-page[data-theme='high-contrast'] .pill-root {
   border-radius: 50%;
 }
 
-/* The head reaches a little past the bead, its ears over the top edge. */
+/* The head reaches a little past the bead: its top (ears, the Mousse's swirl) rises over the edge, and below its
+   middle the face stays inside the bead's circle. */
 .pill-page .pill-bead-face {
   position: absolute;
   left: calc(var(--pill-bead) * -0.03);
   top: calc(var(--pill-bead) * -0.08);
+  -webkit-mask:
+    linear-gradient(#000, #000) 0 0 / 100% calc(var(--pill-bead) * 0.58) no-repeat,
+    radial-gradient(circle calc(var(--pill-bead) / 2) at calc(var(--pill-bead) * 0.53) calc(var(--pill-bead) * 0.58), #000 calc(100% - 0.5px), transparent 100%);
+  mask:
+    linear-gradient(#000, #000) 0 0 / 100% calc(var(--pill-bead) * 0.58) no-repeat,
+    radial-gradient(circle calc(var(--pill-bead) / 2) at calc(var(--pill-bead) * 0.53) calc(var(--pill-bead) * 0.58), #000 calc(100% - 0.5px), transparent 100%);
 }
 
 /* The top corner dot. Reply ready: the bot row's unread dot. */
