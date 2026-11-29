@@ -139,6 +139,25 @@
       "expiresAt": "2026-11-29T06:59:43.939Z"
     },
     {
+      "task": "remote-thread-composer",
+      "session": "Animatrix-40a2f6",
+      "machine": "Animatrix",
+      "branch": "remote-thread-composer",
+      "paths": [
+        "src/renderer/components/OrchestratorChat.tsx",
+        "src/renderer/lib/remoteComputers.ts",
+        "src/renderer/hooks/useRunOnDevices.ts",
+        "src/renderer/lib/executeQuickAction.ts",
+        "src/renderer/lib/settingsNavigation.ts",
+        "src/renderer/components/providers/ProvidersSettings.tsx",
+        "src/mms/bridge/remote/MmsBackend.ts",
+        "src/renderer/components/ChatComposer.tsx",
+        "src/renderer/components/ComposerSuggestionList.tsx"
+      ],
+      "claimedAt": "2026-11-29T14:53:03.932Z",
+      "expiresAt": "2026-11-29T16:53:03.932Z"
+    },
+    {
       "task": "remote-thread-web-links",
       "session": "Animatrix-0d70fe",
       "machine": "Animatrix",
