@@ -159,7 +159,7 @@ describe('the record of versions that worked', () => {
   it('is kept per executable, written only when a version changes, and read back after a restart', () => {
     const dir = home()
     const file = join(dir, 'harness', 'worked-versions.json')
-    const worked = new WorkedVersions(dir, 'linux')
+    const worked = new WorkedVersions(dir, { platform: 'linux', realpath: (path) => path })
     worked.record('/usr/local/bin/claude', '2.1.0')
     worked.record('/opt/homebrew/bin/claude', '2.0.5')
     expect(existsSync(file)).toBe(true)
@@ -168,15 +168,38 @@ describe('the record of versions that worked', () => {
     worked.record('/usr/local/bin/claude', '2.1.0')
     expect(existsSync(file)).toBe(false)
     worked.record('/usr/local/bin/claude', '2.2.0')
-    const again = new WorkedVersions(dir, 'linux')
+    const again = new WorkedVersions(dir, { platform: 'linux', realpath: (path) => path })
     expect(again.get('/usr/local/bin/claude')).toBe('2.2.0')
     expect(again.get('/opt/homebrew/bin/claude')).toBe('2.0.5')
     expect(again.get('/usr/bin/claude')).toBeUndefined()
   })
 
+  // Claude Code's native install on macOS and Linux: the link on PATH leads to the file of the version it runs.
+  const SHIM = '/Users/me/.local/bin/claude'
+  const realOf = (version: string) => `/Users/me/.local/share/claude/versions/${version}`
+  const ROWS: Array<[string, string, string]> = [
+    // Recorded under the link, checked under the link after an update moved it to the next version.
+    ['link, then link', SHIM, SHIM],
+    // Recorded under the file (an entry set to it), checked under the link that still leads there.
+    ['file, then link', realOf('2.1.330'), SHIM],
+    // Recorded under the link, checked under the file it leads to.
+    ['link, then file', SHIM, realOf('2.1.330')]
+  ]
+  it.each(ROWS)('a native install recorded under its link or its file matches either (%s)', (_name, recordedAt, checkedAt) => {
+    const dir = home()
+    const links: Record<string, string> = { [SHIM]: realOf('2.1.330') }
+    const worked = new WorkedVersions(dir, { platform: 'darwin', realpath: (path) => links[path] ?? path })
+    worked.record(recordedAt, '2.1.330')
+    // After the update, the link leads to the new version's file, as `claude update` leaves it.
+    if (checkedAt === SHIM && recordedAt === SHIM) links[SHIM] = realOf('2.1.332')
+    expect(new WorkedVersions(dir, { platform: 'darwin', realpath: (path) => links[path] ?? path }).get(checkedAt)).toBe('2.1.330')
+    // Another program is not that one.
+    expect(worked.get('/usr/local/bin/claude')).toBeUndefined()
+  })
+
   it('compares Windows paths without case, and never keeps a version a command should not name', () => {
     const dir = home()
-    const worked = new WorkedVersions(dir, 'win32')
+    const worked = new WorkedVersions(dir, { platform: 'win32', realpath: (path) => path })
     worked.record('C:\\Users\\Me\\.local\\bin\\claude.exe', '2.1.0')
     expect(worked.get('c:\\users\\me\\.local\\bin\\CLAUDE.EXE')).toBe('2.1.0')
     worked.record('C:\\x\\codex.exe', '1.0.0; rm -rf /')

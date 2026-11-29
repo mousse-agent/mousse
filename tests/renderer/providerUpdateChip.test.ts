@@ -118,9 +118,15 @@ describe('Update chip in the provider heading', () => {
     })
 
     it('its card says what it is and has the command to copy', () => {
-      mountBack({ version: '2.1.0', command: 'claude install 2.1.0' })
+      // What the service sends for a native Claude Code install on 2.1.332 whose last good version was 2.1.330.
+      mountBack(
+        { version: '2.1.330', command: 'claude install 2.1.330' },
+        { binary: { path: 'C:\\Users\\Me\\.local\\bin\\claude.exe', source: 'path', owner: 'standalone', version: '2.1.332' } }
+      )
+      expect(back()!.textContent).toBe('Go back to v2.1.330')
       act(() => { back()!.parentElement!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
       expect(card()!.textContent).toContain('The last version that finished a turn here.')
+      expect(card()!.textContent).toContain('claude install 2.1.330')
       expect(card()!.querySelector('[aria-label="Copy command"]')).not.toBeNull()
     })
 
