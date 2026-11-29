@@ -11,6 +11,7 @@ import { parseTellMe, isThreadEventKind, THREAD_EVENT_KINDS, type ChatImageAttac
 import { PROVIDER_DRIVER_KINDS, type ModelOverride } from '../../shared/providerInstances'
 import { upgradeSelection } from '../../shared/modelSelection'
 import { MAX_USAGE_LIMIT_PAUSE_CAP } from '../../shared/settings'
+import { parsePillSettings } from '../../shared/pill'
 import { MAX_GOAL_TURN_LIMIT } from '../../shared/threadGoal'
 import { isInlineImageMimeType } from '../../shared/imageLimits'
 import { isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
@@ -986,6 +987,7 @@ export function asSettingsPartial(v: unknown): Record<string, unknown> {
     'appearance',
     'notifications',
     'shortcuts',
+    'pill',
     'permissions',
     'context',
     'agentAccess',
@@ -1028,6 +1030,11 @@ export function asSettingsPartial(v: unknown): Record<string, unknown> {
     throw new Error(`${path} has unsupported type`)
   }
   const walked = walk(o, 'partial', 0) as Record<string, unknown>
+  if (walked.pill !== undefined) {
+    parsePillSettings(walked.pill, process.platform, (path, expected) => {
+      throw new Error(`partial.${path} ${expected}`)
+    })
+  }
   if (walked.agentAccess !== undefined) assertAgentAccessPatch(walked.agentAccess)
   if (walked.permissions !== undefined) assertPermissionsPatch(walked.permissions)
   if (walked.runs !== undefined) assertRunsPatch(walked.runs)

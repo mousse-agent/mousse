@@ -160,8 +160,9 @@ Read at `e067e95b9`; file and line references are from that commit.
   it to a profile and subscribes to events (`src/main/mms/GuiMmsController.ts:863-924, 980-993`). `events.subscribe`
   takes only `afterSequence`, so every window gets every event of the profile.
 - What a window does with an event is decided per window in `registerGuiIpc`'s `window-event` handler
-  (`registerGuiIpc.ts:1259-1377`): notifications, thread toasts, focus intent and the warm-start cache. Whichever
-  window's connection delivers first wins the shared trackers, and focus intent focuses every window.
+  (`registerGuiIpc.ts:1259-1377`): notifications, thread toasts, focus intent and the warm-start cache. For profile
+  events, the first connection to deliver an activity transition can consume it, and focus intent focuses each
+  recipient. Installation-wide events already have a separate handler on the base connection.
 - Selecting a thread is broadcast to every window of the profile (`thread:selected`, `registerGuiIpc.ts:2524`), and
   the main window follows it (`App.tsx:464`).
 - On Linux, closing the last window quits the GUI (`index.ts:637-643`). The daemon keeps running. On macOS,
@@ -385,7 +386,7 @@ as too much memory (then option B of 4.3).
 - **The pill never selects a thread.** `threads:select` is broadcast and would switch the main window. The pill
   creates its thread without selecting it, and opens it in the main window through one call of its own,
   `pill:openThread`, which makes or shows the main window and then sends it `app:openThread`.
-- **Global shortcuts** (`src/main/pill/globalShortcuts.ts`). `COMMANDS` gains the scope `global` and five commands:
+- **Global shortcuts** (`src/main/pill/globalShortcuts.ts`). The existing app-wide scope is named `app`, freeing `global` for five desktop commands:
   Quick chat (Ctrl+Alt+Space), Voice chat (Ctrl+Alt+V), Dictate (Ctrl+Shift+Space), Show or hide the pill
   (Ctrl+Alt+P) and Meeting notes (none). Main registers them with Electron's `globalShortcut` while `pill.enabled`
   and again when `settings:changed` says they changed. A chord another app holds is reported in Settings as "In use
@@ -471,10 +472,10 @@ as too much memory (then option B of 4.3).
 ### 6.4 Voice chat (`src/renderer/voice/`)
 
 - **`turnDetector`**: 16 kHz sound in, events out: speech started, speech ended (0.8 s without speech; 0.5 to 1.5 s
-  in Settings). The voice-activity model runs in a Worker on the runtime dictation already ships.
-- **Live words**: `startLiveTranscription` is given its `onPartial`, and a new method that flushes the sound it holds
-  when the turn ends instead of waiting for its 3 s minimum. Provider models have no live words: the turn's recording is sent
-  when it ends.
+  in Settings). The bundled voice-activity model uses dictation's runtime in a Worker that lives only during voice chat.
+- **Live words**: voice chat passes the existing `onPartial` to `startLiveTranscription` and feeds the detector from
+  the same PCM capture. `flush(endSample)` transcribes through the detector's turn boundary and keeps later samples
+  for the next turn. Provider models have no live words: the turn's recording is sent when it ends.
 - **`streamingSpeaker`**: takes text as it arrives, cuts it into sentences, turns each into what read aloud would
   say, and plays them in order with at most two voiced ahead. Code blocks, tables and tool rows are not spoken.
   `abort()` stops within one clip. It takes over the single read-aloud session, so the sidebar's speaking indicator
@@ -501,7 +502,8 @@ as too much memory (then option B of 4.3).
   button instead of the disabled Send. During voice chat the footer is the voice bar (wave, Mute, Send now, End) the
   way the recorder bar replaces it today. The dictation microphone button stays as it is.
 - **`BotFace`** gains listening, thinking and speaking, from the mockup's poses
-  (`docs/plans/mockups/pill-ui/source/pet/`).
+  (`docs/plans/mockups/pill-ui/source/pet/`). Unlike the bot states, which the face shader moves on its own ticks,
+  these hold their pose, drawn once, and move only by CSS in steps while they show (rule 11).
 - Voice chat uses this computer's speech models. If PR #2165 has merged and speech is set to run on another
   computer, voice chat says it needs a model on this computer and opens the picker.
 
@@ -539,6 +541,7 @@ as too much memory (then option B of 4.3).
 
 - `MousseSettings.pill` (daemon, optional, default off): `enabled`, `botId`, `size`, `restOpacity`, `toastSeconds`,
   `position` (by screen layout), `voice.endOfTurnMs`, `voice.interruptByVoice`, `meeting.sources`.
+  Desktop shortcuts use `pill.shortcuts` so builds that predate the pill preserve their overrides when saving other settings.
 - Settings › Pill follows the mockup's page: Show the pill; Bot; Size; Opacity at rest; Reply toast; the five
   shortcuts; Voice chat; Dictation; Meeting notes. The rows the mockup dropped stay dropped.
 - "Show the pill" is **off by default**. A floating window that appears after an update without being asked for is

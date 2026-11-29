@@ -71,6 +71,19 @@ afterEach(() => {
 })
 
 describe('the keyboard dispatcher', () => {
+  it('ignores a desktop shortcut even if a handler and override exist', () => {
+    const { win } = stubWindow()
+    const detach = attachCommandShortcuts(win as never)
+    const run = vi.fn()
+    registerCommand('pill.quickChat', { run })
+    useAppStore.setState({ shortcuts: { 'pill.quickChat': 'Ctrl+N' } })
+
+    expect(keydown(win, ctrlN).defaultPrevented).toBe(false)
+    expect(runCommand('pill.quickChat', 'menu')).toBe(false)
+    expect(run).not.toHaveBeenCalled()
+    detach()
+  })
+
   it('runs the handler of a bound chord once and consumes the key', () => {
     const { win } = stubWindow()
     const detach = attachCommandShortcuts(win as never)

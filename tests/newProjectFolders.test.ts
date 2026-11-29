@@ -15,6 +15,7 @@ vi.mock('electron', () => ({
   powerMonitor: {}, app: { getPath: () => '', getVersion: () => 'test', on() {} }, shell: {}, dialog: {}, clipboard: {}, nativeTheme: { on() {} }, screen: { on() {}, getAllDisplays: () => [] }, session: {}, webContents: {}
 }))
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import { expandFolderPath, makeProjectFolder } from '../src/main/ipc/projectFolders'
 
@@ -32,7 +33,7 @@ beforeAll(() => {
     on() {},
     getWindowBindingForSender: () => ({ profileId: 'p' })
   })
-  registerGuiIpc({ guiMms, presentation: new PresentationState(), settings: inert({ get: () => ({}) }), browserView: inert(), repoRoot: '' } as GuiIpcServices, () => window as any)
+  registerGuiIpc({ guiMms, presentation: new PresentationState(), settings: inert({ get: () => ({}) }), browserView: inert(), repoRoot: '' } as GuiIpcServices, new WindowRoles(window as any))
 })
 
 let root: string
