@@ -2,6 +2,7 @@ import { isProtocolVersionMismatch, type LocalMmsClient } from '../../mms/protoc
 import { FILE_WORKSPACE_BINDING_CAPABILITY, MMS_PROTOCOL_VERSION, type ProtocolHelloOk } from '../../mms/protocol/types'
 import { BOTS_PERSONAL_V2_METHODS } from '../../shared/bots/personal/methods'
 import { AUTOMATIONS_METHODS } from '../../shared/automations'
+import { isQualifiedId } from '../../shared/threadRef'
 
 /** APIs used by the current task shell. Add required APIs when the shell adopts them. */
 export const GUI_REQUIRED_METHODS = [
@@ -94,7 +95,18 @@ function supportsFileWorkspaceBinding(hello: ProtocolHelloOk | null): boolean {
 
 type EditorClient = Pick<LocalMmsClient, 'hello' | 'request'>
 
+/**
+ * A thread of another computer (a qualified id): that computer keeps its editor's reads and saves inside the thread's
+ * folder itself, so the call names the thread and the file only. The binding to a folder of this computer
+ * (`bindRoot`, `expectedRoot`, `files.writeDirect`) is for this computer's threads.
+ */
+function remoteThreadOf(params: Record<string, unknown>): string | undefined {
+  return typeof params.threadId === 'string' && isQualifiedId(params.threadId) ? params.threadId : undefined
+}
+
 export async function readThreadEditorFile(client: EditorClient, params: Record<string, unknown>, expectedRoot?: string): Promise<{ content: string; canonicalPath?: string; workspaceRoot?: string }> {
+  const remote = remoteThreadOf(params)
+  if (remote) return { content: (await client.request<{ content: string }>('files.read', { threadId: remote, path: params.path })).content }
   const bindRoot = supportsFileWorkspaceBinding(client.hello)
   if (expectedRoot && !bindRoot) throw new Error('The workspace for this file could not be verified.')
   const file = await client.request<{ content: string; canonicalPath?: string; workspaceRoot?: string }>('files.read', {
@@ -106,6 +118,12 @@ export async function readThreadEditorFile(client: EditorClient, params: Record<
 }
 
 export async function writeThreadEditorFile(client: EditorClient, params: Record<string, unknown>, expectedRoot?: string): Promise<void> {
+  const remote = remoteThreadOf(params)
+  if (remote) {
+    // A save there is an action that computer can Undo. This computer's service sends a large file ahead of the call.
+    await client.request('files.write', { threadId: remote, path: params.path, content: params.content })
+    return
+  }
   if (!expectedRoot || !supportsFileWorkspaceBinding(client.hello)) {
     throw new Error('This service cannot verify the workspace for this file. Reopen it after updating Mousse.')
   }

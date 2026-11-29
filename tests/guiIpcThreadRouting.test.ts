@@ -32,8 +32,8 @@ vi.mock('../src/renderer/components/chats/ChatsSidebar', () => ({ ChatsSidebar: 
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import { MmsProtocolError, type LocalMmsClient } from '../src/mms/protocol/client'
-import { GUI_REQUIRED_METHODS, connectGuiClient, daemonSupports } from '../src/main/mms/guiDaemonCompatibility'
-import { MMS_PROTOCOL_VERSION } from '../src/mms/protocol/types'
+import { GUI_REQUIRED_METHODS, connectGuiClient, daemonSupports, readThreadEditorFile, writeThreadEditorFile } from '../src/main/mms/guiDaemonCompatibility'
+import { FILE_WORKSPACE_BINDING_CAPABILITY, MMS_PROTOCOL_VERSION } from '../src/mms/protocol/types'
 import { isQualifiedId, qualifyId } from '../src/shared/threadRef'
 import type { TurnState } from '../src/shared/types'
 import { useAppStore } from '../src/renderer/stores/appStore'
@@ -65,8 +65,12 @@ const presentation = new PresentationState()
 /** Services the handlers under test do not use: every method does nothing. */
 const inert = (base: object = {}): object => new Proxy(base, { get: (target, key) => key in target ? (target as Record<PropertyKey, unknown>)[key] : () => undefined })
 let legacyClient: LocalMmsClient | undefined
+/** The editor's reads and saves as `GuiMmsController` makes them, over a service that binds this computer's files. */
+const editorClient = { hello: { capabilities: [FILE_WORKSPACE_BINDING_CAPABILITY] }, request } as unknown as Pick<LocalMmsClient, 'hello' | 'request'>
 const guiMms = {
   request,
+  readThreadEditorFile: (params: Record<string, unknown>, expectedRoot?: string) => readThreadEditorFile(editorClient, params, expectedRoot),
+  writeThreadEditorFile: (params: Record<string, unknown>, expectedRoot?: string) => writeThreadEditorFile(editorClient, params, expectedRoot),
   supports: async (method: string) => legacyClient ? daemonSupports(legacyClient, method) : true,
   snapshotThread,
   runWithSender: (_sender: unknown, run: () => unknown) => run(),
@@ -788,5 +792,67 @@ describe('steering a thread on another computer', () => {
 
     request.mockImplementationOnce(async () => { throw new Error('Connection closed') })
     await expect(invoke('orchestrator:steer', 'Check again', REMOTE)).resolves.toBe('uncertain')
+  })
+})
+
+describe('the Files tab of a thread on another computer', () => {
+  const SELF_NODE = 'nod_9876543210abcdefghjkmnpqrs'
+  /** The next request goes through this computer's router; `owner` answers for the thread's computer. */
+  function nextThroughRouter(owner: (method: string, params: Record<string, unknown>) => unknown) {
+    const peerCall = vi.fn(async (_node: string, method: string, params: Record<string, unknown>) => owner(method, params))
+    const router = new ThreadRouter({
+      services: {} as never,
+      net: { runtime: () => ({ identity: { self: () => ({ node: SELF_NODE }) } }) } as never,
+      peers: { client: () => ({} as never), computers: () => [], online: () => true, name: () => 'Mac mini' },
+      enabled: () => true,
+      hub: {} as never,
+      signal: new AbortController().signal,
+      client: { call: peerCall } as never
+    })
+    request.mockImplementationOnce(async (method, params) => {
+      calls.push({ method, params })
+      const routed = await router.dispatch({
+        mms: {} as never,
+        globalSequence: () => 0,
+        connection: { id: 'gui-1', clientType: 'gui', capabilities: new Set() }
+      } as unknown as HandlerContext, method, params)
+      return routed?.result
+    })
+    return peerCall
+  }
+
+  it('opens a file by the thread and its path only, which that computer takes', async () => {
+    const peerCall = nextThroughRouter(() => ({ content: 'remote text' }))
+    // The editor's first read, as `readFileInWorkspace` sends it before any folder is known.
+    await expect(invoke('fs:readFile', 'src/app.ts', undefined, REMOTE, undefined, { expectedRoot: undefined })).resolves.toEqual({ content: 'remote text' })
+    expect(sent('files.read').map((call) => call.params)).toEqual([{ threadId: REMOTE, path: 'src/app.ts' }])
+    expect(peerCall).toHaveBeenCalledWith(NODE, 'files.read', { threadId: 'thread-1', path: 'src/app.ts' }, expect.any(Object))
+  })
+
+  it('saves through files.write, and the text reaches that computer exactly as written', async () => {
+    const peerCall = nextThroughRouter((_method, params) => ({ path: params.path }))
+    // A file can hold what a message would carry: thread references are written as they are, not renamed for that computer.
+    const text = `notes\n[Mousse references data="${encodeURIComponent(JSON.stringify([{ id: 'r', kind: 'thread', title: 'T', threadId: 'local-1' }]))}"]\n  Thread ID: local-1\n[/Mousse references]\n`
+    await invoke('fs:writeFile', 'src/notes.md', text, undefined, REMOTE)
+    expect(sent('files.writeDirect')).toEqual([])
+    expect(sent('files.write').map((call) => call.params)).toEqual([{ threadId: REMOTE, path: 'src/notes.md', content: text }])
+    expect(peerCall).toHaveBeenCalledWith(NODE, 'files.write', { threadId: 'thread-1', path: 'src/notes.md', content: text }, expect.any(Object))
+  })
+
+  it("says a save too large for one request is not written, before sending it", async () => {
+    await expect(invoke('fs:writeFile', 'big.txt', 'a'.repeat(5 * 1024 * 1024), undefined, REMOTE)).rejects.toThrow(/too large to save.*Nothing was written/)
+    expect(calls).toEqual([])
+  })
+
+  it("leaves a thread of this computer bound to the folder it opened, saving with files.writeDirect", async () => {
+    request.mockImplementationOnce(async (method, params) => {
+      calls.push({ method, params })
+      return { content: 'local text', workspaceRoot: '/work' }
+    })
+    await expect(invoke('fs:readFile', 'notes.txt', undefined, 'local-thread', undefined, { expectedRoot: '/work' })).resolves.toMatchObject({ content: 'local text', workspaceRoot: '/work' })
+    await invoke('fs:writeFile', 'notes.txt', 'changed', undefined, 'local-thread', undefined, '/work')
+    expect(sent('files.read')[0].params).toMatchObject({ threadId: 'local-thread', path: 'notes.txt', bindRoot: true, expectedRoot: '/work' })
+    expect(sent('files.writeDirect')[0].params).toMatchObject({ threadId: 'local-thread', path: 'notes.txt', content: 'changed', expectedRoot: '/work' })
+    expect(sent('files.write')).toEqual([])
   })
 })

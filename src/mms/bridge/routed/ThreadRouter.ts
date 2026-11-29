@@ -358,9 +358,9 @@ export class ThreadRouter implements ThreadRouterPort {
       // Numbers belong to the router: a window never picks one.
       if ((ROUTED_FORBIDDEN_KEYS as readonly string[]).includes(key) || !row.keys.includes(key) || (key === 'seq' && row.sequenced))
         throw new DomainRpcError('invalid_params', `${method} does not take ${key} for a thread on another computer.`)
-      // References in the text name threads the way the owner does.
+      // References in the text name threads the way the owner does. A saved file's content is written as it is.
       params[key] =
-        typeof value === 'string' && (key === 'content' || key === 'text' || key === 'message')
+        typeof value === 'string' && (key === 'content' || key === 'text' || key === 'message') && method !== 'files.write'
           ? outgoingMessageText(value, context)
           : value
     }
