@@ -17,7 +17,7 @@ import {
   type RecorderAction,
   type ShortcutRow
 } from '../../commands/shortcutEditing'
-import { Pencil, PictureInPicture, RotateCcw } from '../../lib/icons'
+import { Pencil, RotateCcw } from '../../lib/icons'
 import { openSettingsSection } from '../../lib/settingsNavigation'
 import { useAppStore } from '../../stores/appStore'
 import { SettingsGroup, SettingsRow } from './SettingsRow'
@@ -319,7 +319,7 @@ export function ShortcutsSettings({
       })}
       {groups.length === 0 && <p className="settings-muted">No matching shortcuts</p>}
       {showsDesktopPointer(query) && (
-        <SettingsGroup title="Desktop shortcuts" icon={PictureInPicture} className="shortcuts-group">
+        <SettingsGroup title="Desktop shortcuts" className="shortcuts-group">
           <SettingsRow
             description="The pill's shortcuts work in every app. They are set on the Pill page."
             control={<button type="button" className="settings-btn" onClick={() => openSettingsSection('pill', 'pill-shortcuts')}>Open Pill</button>}
