@@ -661,7 +661,7 @@ export function registerGuiIpc(
   }
   registerHandler('pill:resize', (event, size: PillSizeRequest) => {
     const pill = requirePill(event.sender.id)
-    if (!size || !['bead', 'composer', 'toast'].includes(size.layout) ||
+    if (!size || !['bead', 'composer', 'toast', 'menu'].includes(size.layout) ||
         ![size.width, size.height, size.beadSize].every((value) => Number.isSafeInteger(value) && value > 0) ||
         size.beadSize > Math.min(size.width, size.height)) {
       throw new Error('The pill needs a valid content size.')
