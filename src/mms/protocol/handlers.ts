@@ -2263,13 +2263,13 @@ function botMarksMethod(ctx: HandlerContext, method: 'bots.marks.list' | 'bots.m
   return { marks }
 }
 
-/** An explicit id is reserved by a server-owned local operation and is never read from RPC parameters. */
-async function createThread(ctx: HandlerContext, params: unknown, reservedId?: string) {
+/** A reservation comes from a server-owned local operation and is never read from RPC parameters. */
+async function createThread(ctx: HandlerContext, params: unknown, reservation?: { id: string; check: () => void }) {
   const p = isObject(params) ? params : {}
   const name = asString(p.name, 'name', 512)
   const projectId = asOptionalString(p.projectId, 256)
   const answer = asThreadAnsweredAs(p.answeredAs)
-  if (answer && (projectId || (!reservedId && !connectionIsLocal(ctx.connection))))
+  if (answer && (projectId || (!reservation && !connectionIsLocal(ctx.connection))))
     throw new DomainRpcError('invalid_params', 'A thread answered as a bot must be in No project on this computer.')
   const worktreeEnabled = asOptionalBoolean(p.worktreeEnabled, 'worktreeEnabled')
   // A private thread is started on this computer only, from its own window or CLI.
@@ -2313,8 +2313,9 @@ async function createThread(ctx: HandlerContext, params: unknown, reservedId?: s
   const askedForRemembered = asOptionalBoolean(p.rememberedChoices, 'rememberedChoices') === true
   const remembered = rememberedChoiceFor(ctx.connection, projectId ? ctx.mms.projects.getProject(projectId) : undefined, askedForRemembered, (model) => usableProjectModel(ctx, model, projectId!))
   const botAnswer = answer ? await threadAnswerBot(ctx, answer) : undefined
+  reservation?.check()
   let thread = ctx.mms.threads.createThread(name, projectId, projectPath, {
-    id: reservedId,
+    id: reservation?.id,
     worktreeEnabled: worktreeEnabled ?? remembered.worktreeEnabled, localOnly, expiresAt, expiryStopsRun,
     ...(started ? { started, firstSendPending: true } : {}),
     ...(worktreeStart ? { worktreeStart } : {}),
@@ -2380,6 +2381,11 @@ function nextMeetingNotesSendKey(ctx: HandlerContext, meetingId: string, threadI
 
 function finishMeeting(ctx: HandlerContext, id: string) {
   const { meetings, personalBots, threads, orchestrator } = ctx.mms
+  const checkPill = () => {
+    if (!ctx.mms.settings.get().pill?.enabled)
+      throw new DomainRpcError('pill_disabled', 'Turn on the pill in Settings to finish this meeting. The transcript is kept.')
+  }
+  checkPill()
   return meetings.finishWithNotes(id, async (meeting) => {
     // The record and thread have separate stores. Keep the same id even if the thread was saved
     // and the daemon stopped before it could link the thread from the meeting record.
@@ -2391,7 +2397,7 @@ function finishMeeting(ctx: HandlerContext, id: string) {
     const thread = threads.getThread(threadId)
     if (!thread) {
       const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(meeting.startedAt))
-      await createThread(ctx, { name: `Meeting notes · ${when}`, started: true, answeredAs: { botId, kind: 'meeting_notes' } }, threadId)
+      await createThread(ctx, { name: `Meeting notes · ${when}`, started: true, answeredAs: { botId, kind: 'meeting_notes' } }, { id: threadId, check: checkPill })
     } else if (thread.answeredAs?.kind !== 'meeting_notes' || thread.answeredAs.botId !== botId) {
       throw new DomainRpcError('invalid_state', 'The meeting notes thread could not be recovered.')
     }

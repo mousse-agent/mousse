@@ -537,6 +537,7 @@ as too much memory (then option B of 4.3).
 - **The notes**: `meetings.finish` makes a No project thread with `answeredAs` the Meeting notes bot and kind
   `meeting_notes`, titled "Meeting notes · <date, time>", attaches the transcript as a file and sends one fixed first
   message asking for the notes. The reply is the notes. The owner can go on asking in that thread.
+  While the pill is off, Finish asks the owner to turn it back on and keeps the transcript for a later Finish.
 - An interrupted meeting keeps its transcript, and `meetings.finish` works on it.
 
 ### 6.7 Settings

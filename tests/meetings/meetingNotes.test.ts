@@ -38,6 +38,7 @@ describe('finishing a meeting with notes', () => {
     vi.stubEnv('MOUSSE_HOME', temp.path)
     vendor = new VendorAdapter(() => notes)
     await open()
+    mms.settings.set({ pill: { enabled: true } })
   })
 
   afterEach(async () => {
@@ -63,7 +64,6 @@ describe('finishing a meeting with notes', () => {
   }
 
   it('provisions the local bot at Finish and sends the notes request once across simultaneous and later retries', async () => {
-    mms.settings.set({ pill: { enabled: true } })
     const engine = mms.personalBots!
     expect(engine.service.list().bots.map(bot => bot.builtIn)).toEqual(['mousse'])
     const naming = vi.spyOn(BotEngine.prototype, 'oneShotFor')
@@ -105,6 +105,23 @@ describe('finishing a meeting with notes', () => {
     expect(bytes).toBe(transcript.map(segment => JSON.stringify(segment) + '\n').join(''))
     expect(vendor.inputs).toHaveLength(1)
     expect(vendor.bridges[0].turnPreamble).toContain(engine.definitionOf(bot.id).role)
+  }, 60_000)
+
+  it('keeps the transcript finishable when the pill is off', async () => {
+    const id = await recordMeeting()
+    const recorded = await call('meetings.get', { id })
+    mms.settings.set({ pill: { enabled: false } })
+
+    await expect(finish(id)).rejects.toMatchObject({ code: 'pill_disabled', message: expect.stringContaining('Turn on the pill') })
+    expect(await call('meetings.get', { id })).toEqual(recorded)
+    expect(notesThreads()).toEqual([])
+    expect(mms.personalBots!.service.list().bots.some(bot => bot.builtIn === 'meeting_notes')).toBe(false)
+    expect(vendor.inputs).toEqual([])
+
+    mms.settings.set({ pill: { enabled: true } })
+    const result = await finish(id)
+    expect(result).toMatchObject({ state: 'done', notesThreadId: expect.any(String) })
+    await waitForNotes(result.notesThreadId!)
   }, 60_000)
 
   it.each(['before send admission', 'between send admission and scheduling', 'after the notes reply'])('reuses the same thread after a restart %s', async (phase) => {
