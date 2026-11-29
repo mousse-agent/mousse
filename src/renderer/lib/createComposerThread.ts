@@ -22,9 +22,12 @@ export async function createComposerThread(deps: {
   return deps.stillVisible() ? thread.id : null
 }
 
-/** The branch a new worktree starts from when it is not the project folder's own: made on this computer, in a project. */
-export function composerBaseBranch(workspace: { projectId?: string; worktreeEnabled?: boolean; node?: string; baseBranch?: string }): string | undefined {
-  return workspace.projectId && workspace.worktreeEnabled && !workspace.node && workspace.baseBranch ? workspace.baseBranch : undefined
+/**
+ * The branch a new worktree starts from when it is not the project folder's own, in a project of the computer the chat
+ * runs on. Another computer too old to take it refuses the create in words ("Update Mousse on …").
+ */
+export function composerBaseBranch(workspace: { projectId?: string; worktreeEnabled?: boolean; baseBranch?: string }): string | undefined {
+  return workspace.projectId && workspace.worktreeEnabled && workspace.baseBranch ? workspace.baseBranch : undefined
 }
 
 /**
@@ -82,16 +85,26 @@ export async function prepareComposerThread(deps: {
   if (!deps.stillVisible()) return null
   const { thread, workspace } = deps
   const enabled = Boolean(workspace.projectId && workspace.worktreeEnabled)
-  // The expiry counts from now, when the chat is created; a chat on another computer has none (it is set there).
-  const expiresAt = workspace.expiryMs !== undefined && !workspace.node ? new Date((deps.now?.() ?? Date.now()) + workspace.expiryMs).toISOString() : undefined
-  const expiry = expiresAt ? { expiresAt, ...(workspace.expiryStopsRun ? { expiryStopsRun: true } : {}) } : {}
+  // The expiry counts from now, when the chat is created.
+  const expiresAt = workspace.expiryMs !== undefined ? new Date((deps.now?.() ?? Date.now()) + workspace.expiryMs).toISOString() : undefined
+  const expiry = expiresAt && !workspace.node ? { expiresAt, ...(workspace.expiryStopsRun ? { expiryStopsRun: true } : {}) } : {}
+  // Another computer’s `threads.create` takes no expiry: it is set there right after (`threads.setExpiry`). The chat is
+  // kept if that fails, so its message is still sent; the bar above it then offers the expiry again.
+  const expireThere = async (created: Thread): Promise<Thread> => {
+    if (!expiresAt || !workspace.node || !deps.setExpiry) return created
+    try {
+      return await deps.setExpiry(created.id, expiresAt, workspace.expiryStopsRun === true)
+    } catch (error) {
+      console.warn("The new chat’s expiry could not be set on its computer", error)
+      return created
+    }
+  }
   const baseBranch = composerBaseBranch(workspace)
   const pickedOnCreate: Array<'model' | 'permissionMode' | 'worktreeEnabled'> = [...(deps.picked ?? []), ...(workspace.worktreePicked ? ['worktreeEnabled' as const] : [])]
   const createThread = () =>
     createComposerThread({
       ...deps,
-      create: () =>
-        deps.create(workspace.projectId, {
+      create: async () => expireThere(await deps.create(workspace.projectId, {
           worktreeEnabled: enabled,
           ...(deps.started ? { started: true } : {}),
           ...(workspace.localOnly ? { localOnly: true } : workspace.node ? { node: workspace.node } : {}),
@@ -101,7 +114,7 @@ export async function prepareComposerThread(deps: {
           ...(!workspace.node && deps.shown?.permissionMode ? { permissionMode: deps.shown.permissionMode } : {}),
           ...(pickedOnCreate.length && !workspace.node ? { picked: pickedOnCreate } : {}),
           ...(deps.rememberedChoices && !workspace.node ? { rememberedChoices: true } : {})
-        })
+        }))
     })
   if (!thread || composerCreatesThread(thread, workspace)) return createThread()
   // An unset choice is recorded too, so the thread keeps the one it was sent with. A pick is sent even when the composer
@@ -120,9 +133,10 @@ export async function prepareComposerThread(deps: {
     deps.update(updated)
   }
   if (expiresAt && deps.setExpiry) {
-    const updated = await deps.setExpiry(thread.id, expiresAt, workspace.expiryStopsRun === true)
+    // An empty chat of another computer, used again (a send that failed, tried again), is kept as a new one is.
+    const updated = workspace.node ? await expireThere(thread) : await deps.setExpiry(thread.id, expiresAt, workspace.expiryStopsRun === true)
     if (!deps.stillVisible()) return null
-    deps.update(updated)
+    if (updated !== thread) deps.update(updated)
   }
   return deps.stillVisible() ? thread.id : null
 }

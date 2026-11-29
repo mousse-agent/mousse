@@ -27,6 +27,7 @@ import { listedThreadsFor, projectEventFor } from '../../../../src/mms/protocol/
 import { NetError, newId, type NodeId } from '../../../../src/shared/net'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import type { Project, Thread } from '../../../../src/shared/types'
+import { newGoal } from '../../../../src/shared/threadGoal'
 import { MmsListsSource } from '../../../../src/mms/bridge/remote/MmsListsSource'
 import { HIDDEN_BOT_NAME } from '../../../../src/shared/bots/personal/deviceAccess'
 import { visibleThreads } from '../../../../src/shared/threadLineage'
@@ -1689,6 +1690,22 @@ describe('threads A started, read on another computer C', () => {
       { id: 'not-from-a', updatedAt: iso(1), startedFrom: { node: newId('node'), agent: { thread: 'launcher', title: 'x', mode: 'auto' } } }
     ]), b)
     expect(launchedThreadsOf(h.lists.threads(), h.q('launcher', a)).map((entry) => entry.id)).toEqual([h.q('here', a), h.q('there', b)])
+  })
+
+  it('carries a thread\'s goal to C from its lists and from its stream, and leaves out one in a state C does not know', async () => {
+    const goal = newGoal('Ship it', 20, iso(1), 'epoch-1')
+    const h = harness()
+    await h.feed(listsOfA([thread('with-goal', { goal }), thread('plain')], { private: true, reader: h.self }))
+    const row = (id: string) => h.lists.threads().find((entry) => entry.id === h.q(id))
+    expect(row('with-goal')!.goal).toEqual(goal)
+    expect(row('plain')).not.toHaveProperty('goal')
+    // The thread in view says its goal moved on before the lists do.
+    const stuck = { ...goal, state: 'stuck' as const, turns: 2, updatedAt: iso(2) }
+    h.lists.applyMetadata(h.node, { ...thread('with-goal'), goal: stuck })
+    expect(row('with-goal')!.goal).toEqual(stuck)
+    // A state a newer computer added is not shown as one this computer knows.
+    h.lists.applyMetadata(h.node, { ...thread('with-goal'), goal: { ...goal, state: 'resting' } })
+    expect(row('with-goal')).not.toHaveProperty('goal')
   })
 
   it('keeps what a stand-in, a helper\'s mirror and the Automation manager are, and opens a stand-in\'s thread on the computer that runs it', async () => {

@@ -38,7 +38,7 @@ import type { ShortcutOverrides } from '../../shared/commands'
 import { parseCursor } from '../../shared/pageCursor'
 import { isThreadStarted } from '../../shared/threadTitle'
 import { withHeldModelPicks } from '../lib/modelPicks'
-import { tabAgreement, type SidebarTab, type ThreadListTab, type WorkspaceMode } from './sidebarTabAgreement'
+import { tabFollowing, type SidebarTab, type ThreadListTab, type WorkspaceMode } from './sidebarTabFollow'
 import { threadPanels, type SavedThreadPanel } from './threadPanels'
 
 /** What the command palette leads with when it opens. */
@@ -330,6 +330,8 @@ export function sameThreadSnapshot(a: Thread[], b: Thread[]): boolean {
       left.firstSendPending !== right.firstSendPending ||
       // Why its last message did not start: saved without touching `updatedAt`; each failure has its own time.
       left.setupFailure?.at !== right.setupFailure?.at ||
+      // Why the archive its agent asked for was kept: saved without touching `updatedAt`; each has its own time.
+      left.archiveKept?.at !== right.archiveKept?.at ||
       // A thread of another computer going offline (or coming back) changes its row.
       left.node !== right.node ||
       left.offline !== right.offline ||
@@ -423,10 +425,13 @@ interface AppState {
   /** Where New project puts new and cloned projects, once chosen; unset: the folder most projects here are in. */
   newProjectParent: string | null
   setNewProjectParent: (path: string | null) => void
-  /** The sidebar's tab. It and `sidebarMode` always agree (`agreeWithTab`): setting either moves the other. */
+  /**
+   * The sidebar's tab: only the list the sidebar shows. Setting it never changes `sidebarMode`; the tab follows
+   * `sidebarMode` when that changes (`tabFollowsWorkspace`).
+   */
   threadsSidebarView: SidebarTab
   setThreadsSidebarView: (view: SidebarTab) => void
-  /** Projects or Threads, whichever the sidebar showed last: where it goes when something opens a thread from Chats. */
+  /** Projects or Threads, whichever the sidebar showed last: where it goes when a thread opens from the Chats workspace. */
   lastThreadListView: ThreadListTab
   /** The order the Threads tab's rows were last dragged into (thread ids, top first); see `sortThreadFeed`. */
   threadFeedOrder: string[]
@@ -436,7 +441,7 @@ interface AppState {
   newChatAnimations: boolean
   shimmerAnimations: boolean
   hidePermissionsWhileRunning: boolean
-  /** The workspace beside the sidebar: the thread workspace, or `ChatWorkspace` under the Chats tab. */
+  /** The workspace beside the sidebar: the thread workspace, or `ChatWorkspace` once a bot or chat is opened. */
   sidebarMode: WorkspaceMode
   setSidebarMode: (sidebarMode: WorkspaceMode) => void
   threadsSidebarOpen: boolean
@@ -607,7 +612,7 @@ interface AppState {
    * Optimistic thread switch in one store update: highlight immediately and restore a
    * cached transcript when available so the chat does not flash empty on re-visits.
    * Without one, `transcriptPending` holds back the empty page until the thread's view arrives.
-   * It shows the thread workspace, which moves the sidebar off Chats (`agreeWithTab`), unless `keepWorkspace`:
+   * It shows the thread workspace, which moves the sidebar off Chats (`tabFollowsWorkspace`), unless `keepWorkspace`:
    * the main process's echo of a selection (and the thread it restores at launch) is not a request to open it.
    * That echo also leaves a held thread (`openingThreadId`) waiting for its view.
    */
@@ -915,7 +920,7 @@ function personalWorkspaceOf(profileId: string) {
     browserTabs: [],
     browserActiveTabByThread: {},
     browserElementAttachmentsByThread: {},
-    // A saved tab and workspace that disagree are repaired as this update is applied: the workspace follows the tab.
+    // The saved tab and workspace are restored as they were: the tab may show a list other than the open workspace's.
     threadsSidebarView: 'projects' as SidebarTab,
     lastThreadListView: 'projects' as ThreadListTab,
     threadFeedOrder: [] as string[],
@@ -962,7 +967,7 @@ function personalWorkspaceOf(profileId: string) {
  */
 export const browserTabsOpenedThisSession = new Set<string>()
 
-export const useAppStore = create<AppState>()(persist(tabAgreement(threadPanels((set, get) => ({
+export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels((set, get) => ({
   profileId: 'default',
   profileReady: false,
   workspaceReady: false,

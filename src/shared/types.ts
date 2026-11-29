@@ -547,6 +547,8 @@ export interface ChatImageAttachment {
 }
 
 export interface OrchestratorSendRequest {
+  /** Ask for a reply suitable for reading aloud on the turn this message starts. */
+  spoken?: true
   content: string
   /**
    * SPEC §16.4: the run a restart cut off that this message continues. The send's `clientRequestId` is
@@ -647,11 +649,6 @@ export interface PendingApprovalInfo {
   /** `continue` requests of one run: how many are answered of how many the run left. */
   answered?: number
   total?: number
-  /**
-   * A correction from the person reached the thread after this was asked (docs/plans/tool-api.md §2.5): approving it
-   * no longer runs the action. The agent reads the correction and asks again if the action still applies.
-   */
-  correctionArrived?: true
 }
 
 /** One "Always for this thread" rule, as a client lists it (SPEC §17.8): the exact request it answers, and whether it applies now. */
@@ -1247,6 +1244,8 @@ export interface QueuedMessageClaim {
  * Claimed normal items stay at their original order until acknowledged or released.
  */
 export interface QueuedMessage {
+  /** Kept with the pending send until it can start a turn. */
+  spoken?: true
   id: string
   threadId: string
   content: string
@@ -1320,6 +1319,8 @@ export interface QueuedMessage {
   permissionMode?: PermissionMode
   /** The other computer of the user this message was sent or last edited from (a routed call); absent for this computer's own. */
   sentFrom?: ThreadSentFrom
+  /** The daemon received this message from its own GUI or CLI. */
+  localSender?: true
   /**
    * The run a promoted item (`steering`) was promoted into. Only that run's steer drain takes the text, and
    * only when the run's mode is no stricter than the item's own; any other run that meets the item reverts it
@@ -1400,9 +1401,10 @@ export interface AgentOrigin {
   /** The sending thread's title when it sent, shown for a sender that was deleted since. */
   title?: string
   /**
-   * The owner's bot that sent it ("use your threads"), whose chat thread is `threadId`: its id, and its name when it sent,
-   * shown for a bot this window does not list (deleted, or on another computer). Absent on an agent's message, and on a
-   * bot's stored before it was kept.
+   * The owner's bot that sent it ("use your threads"), whose chat thread is `threadId`: its id on the computer it lives
+   * on (that of `threadId`, or `from.node`), and its name when it sent, shown for a bot this window does not list
+   * (deleted, or on a computer this one does not reach). Absent on an agent's message, and on a bot's stored before it
+   * was kept.
    */
   bot?: AgentOriginBot
 }
@@ -1412,8 +1414,9 @@ export interface AgentOriginBot {
   id: string
   name: string
   /**
-   * Its face, for a bot of another computer: a window there has no record of it (`ROUTED_AGENT_BOT_KEY`). Absent on a
-   * bot of this computer, whose window reads its face from the bots it lists.
+   * Its face when it sent, of known values only (`normalizeBotLook`): shown where no record of the bot is listed (a bot
+   * of another computer, `ROUTED_AGENT_BOT_KEY`, or one this window cannot reach or that was deleted). A window that
+   * lists the bot shows its face now instead. Absent on a message stored before it was kept.
    */
   look?: BotLook
 }
@@ -1710,6 +1713,11 @@ export function threadRowAction(row: ThreadListVersion, held: ThreadListVersion 
   return row.seq <= held.seq ? 'drop' : 'apply'
 }
 
+export interface ThreadAnsweredAsInput {
+  botId: string
+  kind: 'quick_chat' | 'meeting_notes'
+}
+
 export interface Thread {
   id: string
   name: string
@@ -1743,6 +1751,10 @@ export interface Thread {
    * nothing that decides what a thread may do reads such a bot (`ownBotOf`).
    */
   startedByBot?: { botId: string; name: string; node?: string }
+  /** The bot's name when this No project thread was created. */
+  answeredAs?: ThreadAnsweredAsInput & { name: string }
+  /** Local record of the first provider turn, independent of the bot's journal retention. */
+  answeredAsJournaled?: true
   /**
    * Set on a thread kept out of the owner's sidebar: an agent started it (`thread_create`, here or from another computer)
    * and did not start it as independent, or a personal bot started it hidden or hid it later (a short background job).
@@ -1841,6 +1853,12 @@ export interface Thread {
    * say why; Retry sends that message again on this thread, once. Cleared when a turn sets the worktree up, or on Retry.
    */
   setupFailure?: ThreadSetupFailure
+  /**
+   * Its agent asked to archive it when its turn ended, and it stayed open: archiving would have stopped what it still
+   * runs (`OrchestratorService.archiveBlockers`). The composer and the sidebar row say what; Stop and archive archives it
+   * anyway. Cleared when the thread is archived, when a new turn starts in it, or when the person dismisses the notice.
+   */
+  archiveKept?: import('./archiveBlockers').ThreadArchiveKept
   /** The pull request this thread created, started from, or watches; set by the daemon, never inferred from a branch name. */
   pullRequest?: ThreadPullRequestLink
   /**
@@ -1926,6 +1944,11 @@ export interface TurnState {
   pause?: TurnPause
   /** What an active turn is doing that its phase does not say, for the live line under Working. Any phase change drops it. */
   step?: TurnStep
+  /**
+   * This run's user message opens a new turn in the transcript (not a subagent wake, continuation or restart re-run),
+   * so while its prompt is still being set up and saved the previous turn stays finished instead of reopening.
+   */
+  opensTurn?: true
   /**
    * Set only while `phase` is `stopped` after a restart cut off an `uncertain` run (SPEC §12.5, §16.4): the tools
    * that may have run without a recorded result. Continue then asks first, and continues the run acknowledged.

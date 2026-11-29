@@ -3,6 +3,7 @@ import type { Project, Thread, ThreadActivityState } from '../../../shared/types
 import { archivedAtOf } from '../../../shared/archivedAt'
 import type { ListsStatus } from '../remote/MmsListsSource'
 import { parseQualifiedId } from '../../../shared/threadRef'
+import type { ThreadGoal, ThreadGoalState } from '../../../shared/threadGoal'
 
 /**
  * Pure parts of the merged lists: how another computer's snapshot becomes rows, where a new row sits
@@ -145,6 +146,15 @@ function runsOnRow(raw: unknown, self: string | undefined): Thread['runsOn'] | u
   }
 }
 
+const GOAL_STATES: ReadonlySet<unknown> = new Set<ThreadGoalState>(['working', 'met', 'stuck', 'stopped'])
+
+/** The thread's goal as the other computer keeps it; one in a state this computer does not know is left out. */
+function goalRow(raw: unknown): ThreadGoal | undefined {
+  if (!isRecord(raw) || typeof raw.text !== 'string' || !GOAL_STATES.has(raw.state)) return undefined
+  if (typeof raw.turns !== 'number' || typeof raw.turnLimit !== 'number') return undefined
+  return raw as unknown as ThreadGoal
+}
+
 export { isListedComputer } from '../../../shared/net/listedComputer'
 
 /** One thread row of a (qualified) lists snapshot as a row of the merged lists, with its place. */
@@ -190,11 +200,17 @@ export function threadRow(
   // launcher arrives qualified with its computer, as every thread id of the lists does.
   if (isRecord(raw.startedByBot) && typeof raw.startedByBot.botId === 'string' && typeof raw.startedByBot.name === 'string')
     row.startedByBot = { botId: raw.startedByBot.botId, name: raw.startedByBot.name }
+  if (isRecord(raw.answeredAs) && typeof raw.answeredAs.botId === 'string' && typeof raw.answeredAs.name === 'string' &&
+    (raw.answeredAs.kind === 'quick_chat' || raw.answeredAs.kind === 'meeting_notes'))
+    row.answeredAs = { botId: raw.answeredAs.botId, name: raw.answeredAs.name, kind: raw.answeredAs.kind }
   if (typeof raw.createdByThreadId === 'string') row.createdByThreadId = raw.createdByThreadId
   if (isRecord(raw.native)) row.native = raw.native as unknown as Thread['native']
   if (raw.automationManager === true) row.automationManager = true
   const runsOn = runsOnRow(raw.runsOn, context.self)
   if (runsOn) row.runsOn = runsOn
+  // Its goal: the composer here shows it and its Stop or Continue as on that computer.
+  const goal = goalRow(raw.goal)
+  if (goal) row.goal = goal
   if (context.notShared) row.notShared = true
   else if (context.offline) row.offline = true
   return row

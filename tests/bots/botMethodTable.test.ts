@@ -61,12 +61,16 @@ describe('the bot method table', () => {
       'bots.applets.state.save': 'use',
       'bots.memory.list': 'use',
       'bots.chat.send': 'use',
+      // A message from a bot of the owner's on the calling computer: a message to the bot, as chat is.
+      'bots.botMessage.send': 'use',
       'bots.chat.stop': 'use',
       'bots.work.stop': 'use',
       'bots.chat.markRead': 'use',
       'bots.questions.answer': 'use',
       'bots.reminders.snooze': 'use',
       'bots.actions.answer': 'use',
+      // Continue sends only what the bot already sent: it grants nothing.
+      'bots.chainHold.answer': 'use',
       'bots.asks.answer': 'full',
       'bots.personal.pause': 'full',
       'bots.personal.resume': 'full',
@@ -92,11 +96,12 @@ describe('the bot method table', () => {
       'bots.permissions.revoke': 'full',
       'bots.memory.forget': 'full',
       'bots.memory.edit': 'full',
-      // A bot's browser: watched (and its state read) at Use; taken over, used and opened at Full.
+      // A bot's browser: watched (and its state read) at Use; taken over, used, opened and its tabs moved at Full.
       'bots.browser.get': 'use',
       'bots.browser.open': 'full',
       'bots.browser.hold': 'full',
-      'bots.browser.send': 'full'
+      'bots.browser.send': 'full',
+      'bots.browser.tab': 'full'
     })
   })
 

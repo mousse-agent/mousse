@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto'
 import { isLocalOnlyThread } from '../../../shared/threadLineage'
 import { threadFolderIsLocalOnly } from '../../data/localOnlyThreads'
 import { isAbsolute, win32 } from 'node:path'
-import { NetError, isBlobId, isId, type NodeId, type RpcArtifactRef } from '../../../shared/net'
+import { NetError, isBlobId, isId, type BlobId, type NodeId, type RpcArtifactRef } from '../../../shared/net'
 import type { NodeCapability } from '../../../shared/net'
 import {
   ROUTED_AGENT_BOT_KEY,
+  ROUTED_AGENT_CHAIN_KEY,
   ROUTED_AGENT_KEY,
   ROUTED_FORBIDDEN_KEYS,
   ROUTED_JOB_METHODS,
@@ -22,6 +23,8 @@ import {
   ROUTED_SNAPSHOT_MESSAGE_BYTES,
   ROUTED_STAGED_KEY,
   ROUTED_STAGED_MAX_PER_CALL,
+  ROUTED_STAGE_ITEM_BYTES,
+  ROUTED_STAGE_PART_BYTES,
   ROUTED_STREAM_KINDS,
   ROUTED_TRANSPORT_METHODS,
   isStageId,
@@ -174,6 +177,39 @@ function exactKeys(
   return value
 }
 
+/** A part as base64: `ROUTED_STAGE_PART_BYTES` of bytes, rounded up to whole groups of four. */
+const STAGE_PART_B64 = Math.ceil(ROUTED_STAGE_PART_BYTES / 3) * 4
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
+
+/**
+ * One part of `routed.stage.part`: an offset and bytes, never more than one part's worth. The first part names the
+ * value's size and digest and no id; each later one names the id the first was given, and no size or digest.
+ */
+function validateStagePart(params: unknown): { offset: number; dataB64: string; size?: number; blob?: BlobId; stage?: string } {
+  const value = exactKeys('stage.part', ROUTED_TRANSPORT_METHODS['stage.part'].keys, params)
+  const { offset, dataB64, size, blob, stage } = value
+  const whole = (n: unknown, min: number, max: number): n is number => Number.isSafeInteger(n) && (n as number) >= min && (n as number) <= max
+  const ok = (test: boolean): void => {
+    if (!test) throw new NetError('bad_request')
+  }
+  ok(whole(offset, 0, ROUTED_STAGE_ITEM_BYTES))
+  ok(typeof dataB64 === 'string' && dataB64.length > 0 && dataB64.length <= STAGE_PART_B64 && dataB64.length % 4 === 0 && BASE64.test(dataB64))
+  if (stage === undefined) {
+    ok(offset === 0 && whole(size, 1, ROUTED_STAGE_ITEM_BYTES) && isBlobId(blob))
+    return { offset: offset as number, dataB64: dataB64 as string, size: size as number, blob: blob as BlobId }
+  }
+  ok(isStageId(stage) && size === undefined && blob === undefined)
+  return { offset: offset as number, dataB64: dataB64 as string, stage: stage as string }
+}
+
+/** `routed.stage.open`: the size and digest of a value about to be sent a part at a time. */
+function validateStageOpen(params: unknown): { size: number; blob: BlobId } {
+  const { size, blob } = exactKeys('stage.open', ROUTED_TRANSPORT_METHODS['stage.open'].keys, params)
+  if (!Number.isSafeInteger(size) || (size as number) < 1 || (size as number) > ROUTED_STAGE_ITEM_BYTES || !isBlobId(blob))
+    throw new NetError('bad_request')
+  return { size: size as number, blob }
+}
+
 /** A path given as a path of the caller's own disk, which a routed call never takes (only `projects.open` names one). */
 function looksAbsolute(path: string): boolean {
   return (
@@ -229,6 +265,9 @@ export function validateRoutedParams(
     if (value[ROUTED_AGENT_KEY] === undefined) throw new NetError('bad_request', `${ROUTED_AGENT_BOT_KEY} comes only with ${ROUTED_AGENT_KEY}.`)
     parseRoutedAgentBot(value[ROUTED_AGENT_BOT_KEY])
   }
+  // So does the sender's chain, which only lets an agent's message be held there instead of refused.
+  if (value[ROUTED_AGENT_CHAIN_KEY] !== undefined && value[ROUTED_AGENT_KEY] === undefined)
+    throw new NetError('bad_request', `${ROUTED_AGENT_CHAIN_KEY} comes only with ${ROUTED_AGENT_KEY}.`)
   const threadKey = row.threadIds?.[0] ?? 'threadId'
   switch (row.target) {
     case 'thread':
@@ -331,6 +370,8 @@ export class OwnerRoutes {
       sweepMs: options.terminalSweepMs
     })
     options.services.routedTerminals = this.terminals
+    // A held message from an agent of a device runs at Continue in what the device may do then (issue #2045).
+    options.services.orchestrator.remoteSenderPolicy = (node) => options.policy.get(node as NodeId)
     this.remoteAgent = new RemoteAgentCalls({
       services: options.services,
       policy: options.policy,
@@ -485,6 +526,36 @@ export class OwnerRoutes {
             )
           )
       })
+    if (this.options.staging)
+      rpc.register({
+        ...common,
+        method: routedNetMethod('stage.open'),
+        capability: ROUTED_TRANSPORT_METHODS['stage.open'].capability,
+        mutating: true,
+        validate: validateStageOpen,
+        handle: (params, context) =>
+          track(
+            Promise.resolve().then(() =>
+              this.options.staging!.openParts(params as ReturnType<typeof validateStageOpen>, context.caller.node)
+            )
+          )
+      })
+    if (this.options.staging)
+      rpc.register({
+        ...common,
+        method: routedNetMethod('stage.part'),
+        capability: ROUTED_TRANSPORT_METHODS['stage.part'].capability,
+        mutating: true,
+        validate: validateStagePart,
+        handle: (params, context) => {
+          const part = params as ReturnType<typeof validateStagePart>
+          return track(
+            Promise.resolve().then(() =>
+              this.options.staging!.stagePart({ ...part, data: Buffer.from(part.dataB64, 'base64') }, context.caller.node)
+            )
+          )
+        }
+      })
   }
 
   private async openStream(
@@ -607,7 +678,7 @@ export class OwnerRoutes {
       // A save sent staged is a large one (up to 25 MiB): its text, its bytes and the file it replaces are all in memory
       // together, so a computer saves one at a time. A refusal, not a wait: the caller tries again when the first is done.
       if (
-        method === 'files.write' &&
+        (method === 'files.write' || method === 'files.save') &&
         isPlainObject(params[ROUTED_STAGED_KEY]) &&
         Object.hasOwn(params[ROUTED_STAGED_KEY] as object, 'content')
       ) {
@@ -652,6 +723,10 @@ export class OwnerRoutes {
       // terminal, so the same switch.
       if (method === 'sourceControl.connect' && !this.options.policy.get(node).terminal)
         throw new DomainRpcError('forbidden', 'Connecting GitHub on that computer needs terminal access to it.')
+      // Trusting a repository's Git settings lets Mousse run the programs its filters name (git-crypt, a local Git LFS)
+      // whenever it uses Git there: as much as a terminal, so the same switch.
+      if (method === 'projects.trustGitSettings' && !this.options.policy.get(node).terminal)
+        throw new DomainRpcError('forbidden', "Trusting a repository's Git settings on that computer needs terminal access to it.")
       // Terminals: a device types into, resizes and stops only the ones it opened, takes a slot before it starts one,
       // and each numbered input is applied once.
       if (method === 'pty.create') slot = this.terminals.claim(node, thread!, String(params.agentId))
@@ -684,7 +759,9 @@ export class OwnerRoutes {
         if (row.durable || !this.options.policy.get(node).terminal) result = withHiddenLaunchSettings(result)
       }
       // A thread a bot started names that bot only to a computer that reaches it ("Started by a bot" otherwise).
-      if (!row.sequenced) result = withHiddenBots(result, this.options.services.botReach?.hiddenFor(node))
+      // A durable reply can be replayed from the ledger after a bot's Reach changes.
+      const reach = this.options.services.botReach
+      if (!row.sequenced) result = withHiddenBots(result, reach?.hiddenFor(node), !reach || row.durable)
       // A caller that runs an older Mousse reads a thread's archive time only as `settledAt`.
       if (!row.sequenced) result = withLegacySettledAtIn(result)
       if (method === 'projects.open')
@@ -969,7 +1046,7 @@ export class OwnerRoutes {
     // A folder call on a thread without a folder has nothing to read or change; say so instead of failing inside Git.
     // A save names its thread only, but it needs the thread's folder just the same.
     if (
-      (row.target === 'folder' || method === 'files.write') &&
+      (row.target === 'folder' || method === 'files.write' || method === 'files.save') &&
       typeof threadId === 'string' &&
       !resolveThreadProjectPath(services.projects, services.threads, threadId)
     )

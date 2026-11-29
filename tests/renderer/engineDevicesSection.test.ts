@@ -1156,15 +1156,13 @@ describe('routes (1b §1.3, §1.5)', () => {
     expect(d.called('netEngine.cloudflare.connect')).toEqual([])
   })
 
-  it('asks before forgetting a Cloudflare connection', async () => {
+  it('forgets a Cloudflare connection in one click', async () => {
     const d = daemon({
       reach: { lan: false, tailnet: false, public: [], tunnels: [], wsPort: 47101 },
       cloudflare: { state: 'failed', canForget: true }
     })
     await mount()
     await click(button('Set up'))
-    await click(button('Forget connection…'))
-    expect(d.called('netEngine.cloudflare.forget')).toEqual([])
     await click(button('Forget connection'))
     expect(d.called('netEngine.cloudflare.forget')).toEqual([{}])
   })

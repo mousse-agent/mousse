@@ -581,6 +581,7 @@ describe('remote composer methods on a real profile', () => {
   it('lists composer options without paths', async () => {
     const { mms, api } = await profile()
     const thread = mms.threads.createThread('Options')
+    mms.settings.set({ context: { compactionEnabled: true, compactionTokens: 300_000, idleCompaction: 'suggest' } } as Parameters<typeof mms.settings.set>[0])
     const options = (await call(api, 'composer.options', { threadId: thread.id })) as Record<
       string,
       unknown
@@ -588,6 +589,8 @@ describe('remote composer methods on a real profile', () => {
     expect(Array.isArray(options.providers)).toBe(true)
     expect(options.modes).toEqual(['agent', 'build'])
     expect(Array.isArray(options.skills)).toBe(true)
+    // Where its threads compact, for the context popover of a window on another computer.
+    expect(options.context).toEqual({ compactionEnabled: true, compactionTokens: 300_000, idleCompaction: 'suggest' })
     const commands = options.commands as Array<{ name: string }>
     expect(commands.map((command) => command.name)).toEqual(
       expect.arrayContaining(['new', 'stop', 'steer', 'skills'])
@@ -627,8 +630,9 @@ describe('remote composer methods on a real profile', () => {
     enable([])
     expect(await skillsOf()).toEqual([])
     enable(['mousse-profile:one'])
+    // With where it comes from, for the picker's icon.
     expect(await skillsOf()).toEqual([
-      { id: 'mousse-profile:one', name: 'one', description: 'About mousse-profile:one' }
+      { id: 'mousse-profile:one', name: 'one', description: 'About mousse-profile:one', scope: 'global', source: 'mousse-profile' }
     ])
 
     const enqueue = (skillId: string) =>

@@ -122,6 +122,20 @@ describe('starting from a pull request while GitHub CLI is signed out', () => {
     expect(document.body.querySelector('.start-from-pr-list .start-from-pr-error')?.textContent).toBe('HTTP 502: Bad gateway')
     expect(document.body.querySelector('.start-from-pr-input')?.getAttribute('placeholder')).toContain('search below')
   })
+
+  it('says a failure once when the list and the typed pull request fail the same way', async () => {
+    const offline = { code: 'computer_offline', message: 'ANIMATRIX is offline.' }
+    vi.stubGlobal('mousse', { pullRequests: { list: vi.fn(async () => { throw offline }), resolve: vi.fn(async () => { throw offline }) } })
+    await render(createElement(StartFromPullRequestDialog, { projectId: 'p1', projectName: 'app', onClose: () => undefined }))
+    const input = document.body.querySelector<HTMLInputElement>('.start-from-pr-input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '353')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => { await new Promise((done) => setTimeout(done, 350)) })
+    const errors = [...document.body.querySelectorAll('.start-from-pr-error')].map((item) => item.textContent)
+    expect(errors).toEqual(['ANIMATRIX is offline.'])
+  })
 })
 
 describe('starting from a pull request that another thread took meanwhile', () => {

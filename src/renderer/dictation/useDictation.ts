@@ -3,6 +3,7 @@ import type { AppErrorShape } from '../../shared/errors'
 import { useAppStore } from '../stores/appStore'
 import { normalizeTranscriptionError, normalizeVoiceError } from '../utils/voiceErrors'
 import { currentSpeechPreferences } from '../speech/speechPreferences'
+import { claimMicrophone } from '../speech/microphoneClaim'
 import { useDictationStore } from './dictationStore'
 import { openMicrophone, type Microphone } from './microphone'
 import type { AudioLevels } from '../speech/audioLevels'
@@ -124,8 +125,8 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
     setNotice(null)
     // Load the model while the user speaks rather than after they stop.
     const selection = useDictationStore.getState().selection
-    if (selection?.source === 'local') warmLocalEngine(selection.modelId)
     let microphone: Microphone | undefined
+    let release: (() => void) | undefined
     const fail = (failure: unknown) => {
       stopRecordingTimer()
       const recorder = mediaRecorderRef.current
@@ -138,6 +139,7 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
       liveRef.current?.cancel()
       liveRef.current = null
       microphone?.stop()
+      release?.()
       captureMicrophone.current = null
       mediaRecorderRef.current = null
       recordingChunksRef.current = []
@@ -149,7 +151,21 @@ export function useDictation({ disabled, onTranscript }: UseDictationOptions) {
     }
     try {
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') throw new DOMException('Unavailable', 'NotSupportedError')
-      microphone = await openMicrophone({ reduceNoise: currentSpeechPreferences().reduceNoise })
+      release = await claimMicrophone('dictation')
+      if (!captureMounted.current || ticket !== captureTicket.current) {
+        release()
+        return
+      }
+      if (selection?.source === 'local') warmLocalEngine(selection.modelId)
+      const device = await openMicrophone({ reduceNoise: currentSpeechPreferences().reduceNoise })
+      const releaseClaim = release
+      release = undefined
+      let stopped = false
+      microphone = { ...device, stop: () => {
+        if (stopped) return
+        stopped = true
+        try { device.stop() } finally { releaseClaim() }
+      } }
       if (!captureMounted.current || ticket !== captureTicket.current) {
         microphone.stop()
         return

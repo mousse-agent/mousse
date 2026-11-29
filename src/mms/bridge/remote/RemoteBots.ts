@@ -1,4 +1,5 @@
 import { botActionRefusalText, isBotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
+import { MAX_BOT_MESSAGE_CHARS } from '../../../shared/bots/personal/botMessages'
 import { NetError, type NodeCapability, type NodeId } from '../../../shared/net'
 import { launchedActive, type BotChatCard, type BotChatMessage, type BotDetail, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
 import { isQualifiedId } from '../../../shared/threadRef'
@@ -7,7 +8,7 @@ import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MOD
 import { MAX_CHOICE_LABEL_CHARS } from '../../../shared/bots/personal/questions'
 import type { BotLook } from '../../../shared/bots/personal/look'
 import { MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, type BotRunsOnChoices, type BotsPersonalV2Api } from '../../../shared/bots/personal/methods'
-import { REMOTE_BOT_METHOD_NAMES, remoteBotLevel, remoteBotMethod, type RemoteBotMethod } from '../../../shared/bots/personal/methodTable'
+import { BOT_PERSON_KEY, REMOTE_BOT_METHOD_NAMES, remoteBotLevel, remoteBotMethod, type RemoteBotMethod } from '../../../shared/bots/personal/methodTable'
 import { botLevelReaches, type BotLevel } from '../../../shared/net/local'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifest'
 import type { BotChatService } from '../../bots/chat/BotChatService'
@@ -35,9 +36,9 @@ import {
   type RemoteAppletStatePage
 } from '../../../shared/bots/personal/remoteApplets'
 import { createHash } from 'node:crypto'
-import { holdRequest, isHoldId, isWatchId, sentInputs, viewPlatform } from '../../browser/viewer/watchedParams'
+import { holdRequest, isHoldId, isWatchId, sentInputs, tabRequest, viewPlatform } from '../../browser/viewer/watchedParams'
 import { browserNavigationUrl } from '../../../shared/browser/validation'
-import type { BotBrowserHoldRequest, BotBrowserSent } from '../../../shared/bots/personal/browser'
+import type { BotBrowserHoldRequest, BotBrowserSent, BotBrowserTabRequest } from '../../../shared/bots/personal/browser'
 import type { RemoteBotBrowsers } from './RemoteBotBrowsers'
 
 /**
@@ -119,6 +120,9 @@ export const REMOTE_BOT_IMAGE_PART_BYTES = 40 * 1024
 /** A staged part as base64: `BOT_STAGE_PART_BYTES` of bytes, rounded up to whole groups of four. */
 const STAGE_PART_B64 = Math.ceil(BOT_STAGE_PART_BYTES / 3) * 4
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/** A time as `Date.toISOString` writes it, as `bots.db` keeps times. */
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 
 const text = (value: unknown, max: number): boolean =>
   typeof value === 'string' && value.trim().length > 0 && value.length <= max
@@ -222,6 +226,16 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       else ok(isBotStageId(p.stage) && p.name === undefined && p.size === undefined)
       break
     }
+    case 'bots.botMessage.send': {
+      // The sending bot, its id there and its name; which turn in a row without the owner this one is.
+      const from = p.from as Record<string, unknown> | null
+      ok(!!from && typeof from === 'object' && !Array.isArray(from) && Object.keys(from).length === 3 && isBotId(from.botId) && text(from.name, MAX_BOT_NAME_CHARS) && whole(from.chain, 1, 1_000_000))
+      ok(text(p.message, MAX_BOT_MESSAGE_CHARS))
+      // Its id names the message's row there, as a message between bots of one computer does.
+      ok(UUID.test(p.clientRequestId as string))
+      if (p.since !== undefined) ok(typeof p.since === 'string' && ISO_TIME.test(p.since))
+      break
+    }
     case 'bots.chat.send': {
       const staged = p.staged
       if (staged !== undefined)
@@ -245,6 +259,12 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       break
     case 'bots.actions.answer':
       ok(text(p.actionId, 100) && text(p.digest, 64) && (p.answer === 'send' || p.answer === 'not_now'))
+      break
+    // A person's answer only: the device's router marks a window's call (`BOT_PERSON_KEY`), and nothing else is one.
+    case 'bots.chainHold.answer':
+      ok(text(p.holdId, 100) && (p.answer === 'continue' || p.answer === 'stop'))
+      if (p[BOT_PERSON_KEY] !== 'person')
+        throw new NetError('forbidden', 'Only a person at a Mousse window answers this.', { details: { reason: 'person_only' } })
       break
     case 'bots.questions.answer':
       ok(typeof p.questionId === 'string' && QUESTION_ID.test(p.questionId))
@@ -336,6 +356,10 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       checked(() => { p.inputs = sentInputs(p.inputs) })
       // Files come from this computer's own file dialog alone.
       ok((p.inputs as Array<{ input?: { kind?: unknown } }>).every((sent) => sent.input?.kind !== 'files'))
+      break
+    case 'bots.browser.tab':
+      ok(isWatchId(p.viewId))
+      checked(() => { p.request = tabRequest(p.request) })
       break
     default:
       break
@@ -556,8 +580,12 @@ function refusal(error: unknown): never {
   if (isBotActionRefusalCode(code))
     throw new NetError('conflict', undefined, { details: { reason: code } })
   if (code === 'bot_not_found') throw new NetError('stream_unknown', 'This bot is gone.')
+  // A message between bots the bot here does not take now: the sending bot is told why, in these words.
+  if (code === 'bot_paused' || code === 'bot_message_loop') throw new NetError('conflict', message, { details: { reason: code } })
   // A browser hold that ended (taken back, run out): the window says it no longer holds it.
   if (code === 'hold_ended') throw new NetError('conflict', message, { details: { reason: 'hold_ended' } })
+  // Held bot messages already answered (here or on another device): the window shows what waits now.
+  if (code === 'hold_settled') throw new NetError('conflict', message, { details: { reason: 'hold_settled' } })
   if (code.endsWith('_not_found') || code === 'not_found') throw new NetError('stream_unknown', message)
   throw new NetError(code === 'invalid_params' ? 'bad_request' : 'conflict', message)
 }
@@ -601,8 +629,9 @@ export function remoteBotMethods(options: {
   /**
    * Opens a bot stream for the calling device alone (`bridge.bots.open`, `bridge.bot.open`), after this gate: the
    * device's bot level (any but Off) and, for one bot's chat, that bot in its reach. Absent: neither is offered.
+   * `caller`: who opened it, as the gate checked it (what the bots feed's `grant` is checked for).
    */
-  openStream?(reader: NodeId, stream: { kind: 'bots' } | { kind: 'bot'; botId: string }): Promise<RemoteBotStreamOpened>
+  openStream?(reader: NodeId, stream: { kind: 'bots' } | { kind: 'bot'; botId: string }, caller: RpcContext['caller']): Promise<RemoteBotStreamOpened>
   /**
    * Files another device sends ahead of a message (`bots.stage`), each bound to the bot and the device that sent it.
    * Absent: `bots.stage` refuses, and a message names no staged file.
@@ -623,7 +652,7 @@ export function remoteBotMethods(options: {
    * The bots' browsers as another device reads, takes over and opens them (`RemoteBotBrowsers`), after this gate: Use
    * to read, Full for the rest. Absent: those rows answer that the browser is unavailable.
    */
-  browsers?: Pick<RemoteBotBrowsers, 'view' | 'hold' | 'send' | 'open'>
+  browsers?: Pick<RemoteBotBrowsers, 'view' | 'hold' | 'send' | 'open' | 'tab'>
 }): RpcMethod[] {
   const limitOf = (context: RpcContext): PermissionMode => {
     try {
@@ -901,7 +930,7 @@ export function remoteBotMethods(options: {
       handle: async (value, context) => {
         check(value, context)
         const id = botOf(value)
-        return open(context.caller.node, id === undefined ? { kind: 'bots' } : { kind: 'bot', botId: id })
+        return open(context.caller.node, id === undefined ? { kind: 'bots' } : { kind: 'bot', botId: id }, context.caller)
       }
     }
   }
@@ -923,6 +952,7 @@ export function remoteBotMethods(options: {
       })
     ),
     method('bots.browser.hold', async (p, _port, context) => browsers().hold(context.caller.node, botId(p), p.viewId as string, p.request as BotBrowserHoldRequest)),
+    method('bots.browser.tab', async (p, _port, context) => browsers().tab(context.caller.node, botId(p), p.viewId as string, p.request as BotBrowserTabRequest)),
     method('bots.browser.send', async (p, _port, context) =>
       browsers().send(context.caller.node, botId(p), p.viewId as string, p.holdId as string, p.inputs as BotBrowserSent[])
     ),
@@ -991,7 +1021,7 @@ export function remoteBotMethods(options: {
       let message: BotChatMessage
       try {
         // A retry with the same `clientRequestId` returns the first message and adds no second one.
-        ;({ message } = await port.chatSend({
+        ;({ message } = await port.chatAccept({
           botId: botId(p),
           text: p.text as string,
           ...(files.length ? { attachments: files } : {}),
@@ -1009,6 +1039,25 @@ export function remoteBotMethods(options: {
       const staged = p.staged as string[] | undefined
       if (staged?.length) stagingOf().check(context.caller.node, botId(p), staged)
     })),
+    method('bots.botMessage.send', async (p, port, context) => {
+      const from = p.from as { botId: string; name: string; chain: number }
+      try {
+        // A retry with the same `clientRequestId` is the same message: it is kept once, and answers `replayed`.
+        return await port.botMessageAccept({
+          botId: botId(p),
+          sender: { node: context.caller.node, botId: from.botId, name: from.name, chain: from.chain },
+          message: p.message as string,
+          messageId: p.clientRequestId as string,
+          ...(typeof p.since === 'string' ? { since: p.since } : {}),
+          // The computer it came from: the turn it starts is held to that computer's limit here, and a message still
+          // queued when that computer loses the bot is not delivered.
+          from: { limit: limitOf(context), node: context.caller.node }
+        })
+      } catch (error) {
+        // Refused before anything was kept: said plainly, never an outcome to wonder about.
+        refusal(error)
+      }
+    }),
     method('bots.chat.stop', async (p, port) => port.chatStop(botId(p))),
     method('bots.work.stop', async (p, port) => {
       try {
@@ -1060,6 +1109,22 @@ export function remoteBotMethods(options: {
       port.actionCheck({ botId: botId(p), actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now' })
       actionSize(p, port)
     })),
+    // The owner's Continue or Stop on what the bot holds past the limit between bots (#2045), as their Mousse window here
+    // answers it. A batch already answered, here or on another device, is `hold_settled`, before anything is taken; so
+    // is an answer that meets another one still sending (`chainHoldCheck`), never an uncertain outcome. Continue sends each held step once:
+    // a second answer, or a retry of this one, finds the batch settled.
+    method(
+      'bots.chainHold.answer',
+      async (p, port) => {
+        try {
+          return await port.answerChainHold(botId(p), p.holdId as string, p.answer as 'continue' | 'stop')
+        } catch (error) {
+          // Both refusals come before anything is sent or dropped.
+          refusal(error)
+        }
+      },
+      first((p, port) => port.chainHoldCheck(botId(p), p.holdId as string))
+    ),
     method('bots.reminders.snooze', async (p, port) => fitted(remoteBotMessage(port.reminderSnooze(botId(p), p.messageId as string, p.choice as import('../../../shared/bots/personal/chat').BotSnoozeChoice), botId(p)))),
     method('bots.personal.pause', async (p, port) => ({ bot: remoteBotSummary(port.pause(botId(p)).bot) })),
     method('bots.personal.resume', async (p, port) => ({ bot: remoteBotSummary((await port.resume(botId(p))).bot) })),

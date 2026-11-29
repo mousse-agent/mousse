@@ -14,7 +14,8 @@ import { TERMINAL_RUN_STATUSES, type AgentActor, type AgentNotePayload, type Del
 import { familyRelation, threadFamily } from './family'
 import { heldResult, JOINED_NOTE, noteDelivery, noteFrom, noteInboxId, postNote, runtimeOwnedResult, type SendDelivery } from './threadNotes'
 import { isAgentMessageHeld } from '../../AgentChains'
-import type { AgentCreatedThread, AgentQueueCommand, AgentQueueResult, AgentRunCommandResult, AgentThreadRequest, AppToolHost, ApprovalRequestInfo } from './host'
+import type { AgentArchiveResult, AgentCreatedThread, AgentQueueCommand, AgentQueueResult, AgentRunCommandResult, AgentThreadRequest, AppToolHost, ApprovalRequestInfo } from './host'
+import { archiveBlockersForAgent } from '../../../../shared/archiveBlockers'
 import { BOT_HELD_NOTE, type BotAppToolDeps } from './bots'
 import { threadLink } from '../../../../shared/threadLink'
 import { PARENT_MESSAGE_MAX_CHARS } from '../../../../shared/bots/personal/jobs'
@@ -73,6 +74,18 @@ const REMOVED_TEXT_ROW_CHARS = 600
 export const ACCESS_LIFTED_CONTINUE = 'Your parent lifted your read-only access: you may now edit files and run commands in its folder, with its tools. Your last turn was stopped to apply it. Continue your task from where you stopped.'
 const THREAD_LIST_DEFAULT_LIMIT = 100
 const THREAD_LIST_MAX_LIMIT = 500
+/** `thread_list`'s arguments, for every caller; a personal bot's add `includeModels`. */
+const THREAD_LIST_PROPERTIES = {
+  scope: { type: 'string', enum: ['all', 'family'], description: 'all (default): the profile\'s threads. family: you, your parent, your siblings, your subagents at any depth and their helpers; only limit and cursor apply.' },
+  computer: { type: 'string', description: 'List another of the user\'s computers: a name or id from computer_list.' },
+  projectId: { type: 'string', description: 'Only this project (with computer: a project id from that computer\'s list).' },
+  status: { type: 'string', enum: ['active', 'idle', 'awaiting_input'], description: 'active: a run of it or of a subagent below it is going; awaiting_input: a question in it or below it waits for an answer; idle: neither. A row whose own turn ended while its subagents still work or ask says waitingOnSubagents.' },
+  includeUnstarted: { type: 'boolean', description: 'Include empty drafts (default false).' },
+  includeArchived: { type: 'boolean', description: 'Include archived threads (default false).' },
+  includeSubagents: { type: 'boolean', description: 'Include subagent threads (default false).' },
+  limit: { type: 'integer', minimum: 1, maximum: THREAD_LIST_MAX_LIMIT, description: `Most recently updated first; default ${THREAD_LIST_DEFAULT_LIMIT}.` },
+  cursor: { type: 'string', description: 'nextCursor of the page before, to read the next page: from the same thread, with the same arguments.' }
+}
 const THREAD_SEARCH_DEFAULT_LIMIT = 50
 const THREAD_SEARCH_MAX_LIMIT = 200
 const THREAD_SEARCH_MAX_QUERY_CHARS = 512
@@ -108,6 +121,17 @@ const AGENT_HIDDEN_NOTE = 'It is out of the person\'s sidebar: the side panel of
  * work keeps the chores that need no project.
  */
 export const BOT_WORK_IN_THREADS = 'A job in one of your owner\'s projects (fix, build, change or review code there) goes to a thread in that project: on a Git project its edits happen in a worktree of its own. It starts out of your owner\'s sidebar (your chat lists it); start it with hidden: false when your owner will want to follow, answer or continue it there. Your own work (work_start) keeps the chores that need no project.'
+
+/**
+ * `thread_archive` of another thread refused (`AgentArchiveResult`): what the archive would stop there, line by line,
+ * and how to go on; `who` is the person the agent works for ("the user", a bot's "your owner").
+ */
+function archiveRefusal(threadId: string, result: Extract<AgentArchiveResult, { status: 'rejected' }>, who: string): McpToolError {
+  const details = { conflict: result.reason, threadId }
+  if (!result.blockers?.length)
+    return new McpToolError('mousse_conflict', `Thread ${threadId} is still working, so it was not archived. If ${who} wants it archived anyway, stop it first with thread_stop, then archive it.`, details)
+  return new McpToolError('mousse_conflict', `Not archived. Archiving thread ${threadId} would stop:\n${archiveBlockersForAgent(result.blockers)}\nIf ${who} wants it archived anyway, stop it first with thread_stop, then archive it; or tell ${who} what is still going.`, details)
+}
 
 /** `notify` read from a call's arguments. A personal bot's is a wake on the thread (`botNotify`), unless its ledger follows the thread (`botJob`). */
 function notifyArg(args: Record<string, unknown>): boolean {
@@ -1459,11 +1483,19 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const requestKey = `thread_send:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`
     let sent: Awaited<ReturnType<NonNullable<AppToolHost['remoteThreads']>['send']>>
     try {
-      sent = await host.remoteThreads!.send(target, { content: args.content }, { clientRequestId: requestKey, actor })
+      sent = await host.remoteThreads!.send(target, { content: args.content }, { clientRequestId: requestKey, actor, ...(notify ? { notify: true } : {}) })
     } catch (error) {
       throw sendConflict(error) ?? error
     }
     if (sent.status === 'uncertain') return json({ ok: false, status: 'uncertain', threadId: target.threadId, computer: target.computer, message: sent.message })
+    // Held there at its chain's limit (issue #2045), as on one computer: the person there decides, and this agent ends its turn.
+    // Mousse follows it there: a Stop or a failed Continue comes as a note, and a notify watches the run Continue starts.
+    if (sent.status === 'held')
+      return json({
+        threadId: target.threadId, computer: target.computer, intent: 'work', status: 'held', delivery: 'held_for_person', holdId: sent.holdId, replayed: sent.replayed,
+        ...(sent.joined ? { joined: true } : {}),
+        note: `${sent.note} The person decides on ${target.computer}; Mousse tells this thread if they choose Stop or Continue fails${notify ? ', and notify tells it when the work Continue starts settles' : ''}.`
+      })
     const bot = botThreadCall(bots, ctx)
     if (bot && !sent.replayed) botChip(bot, 'thread_send', target.threadId, undefined, args.content)
     const { status: _status, ...rest } = sent
@@ -1949,18 +1981,14 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     {
       name: 'thread_list',
       description: `List the profile's threads with their project, activity and what is waiting on them. Subagent threads are folded under their parents unless includeSubagents. Threads you launched are listed even before they start; archived threads, launched by you or not, only with includeArchived. A row says archived: true (with archivedAt) when the thread is archived, and hidden: true when it is out of the sidebar; an open, shown thread has neither. ${REMOTE_LISTS} It is read there at this call; a response holds at most ${THREAD_READ_MAX_BYTES / 1024} KB (capped: true says rows were left out). Here, a page ends with nextCursor (pass it as cursor for the next page; null on the last) and complete. scope "family" lists your family instead, as items, yourself first: one row per thread with thread, title, relation (self, parent, sibling, child, descendant, native) and parentThread; a row of one of your subagents adds its state, latest delegationId, whether a result is unread, workspace, provider and model, and for one on another computer, that computer and remoteThreadId, its thread there (the id thread_read and the other thread tools take). Only threads you can read are listed.`,
-      inputSchema: {
+      inputSchema: { type: 'object', properties: THREAD_LIST_PROPERTIES },
+      // A personal bot may also ask for the models a new thread can run on. They are about a hundred rows on a profile
+      // with many entries, so they come only when asked, not with every list.
+      botInputSchema: {
         type: 'object',
         properties: {
-          scope: { type: 'string', enum: ['all', 'family'], description: 'all (default): the profile\'s threads. family: you, your parent, your siblings, your subagents at any depth and their helpers; only limit and cursor apply.' },
-          computer: { type: 'string', description: 'List another of the user\'s computers: a name or id from computer_list.' },
-          projectId: { type: 'string', description: 'Only this project (with computer: a project id from that computer\'s list).' },
-          status: { type: 'string', enum: ['active', 'idle', 'awaiting_input'], description: 'active: a run of it or of a subagent below it is going; awaiting_input: a question in it or below it waits for an answer; idle: neither. A row whose own turn ended while its subagents still work or ask says waitingOnSubagents.' },
-          includeUnstarted: { type: 'boolean', description: 'Include empty drafts (default false).' },
-          includeArchived: { type: 'boolean', description: 'Include archived threads (default false).' },
-          includeSubagents: { type: 'boolean', description: 'Include subagent threads (default false).' },
-          limit: { type: 'integer', minimum: 1, maximum: THREAD_LIST_MAX_LIMIT, description: `Most recently updated first; default ${THREAD_LIST_DEFAULT_LIMIT}.` },
-          cursor: { type: 'string', description: 'nextCursor of the page before, to read the next page: from the same thread, with the same arguments.' }
+          ...THREAD_LIST_PROPERTIES,
+          includeModels: { type: 'boolean', description: 'Also list the models a thread can run on (instanceId, model), for thread_create. Default false.' }
         }
       },
       access: 'readsOthers',
@@ -1976,7 +2004,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         if (args.projectId !== undefined && (typeof args.projectId !== 'string' || !args.projectId)) throw new Error('projectId must be a non-empty string')
         if (args.status !== undefined && args.status !== 'active' && args.status !== 'idle' && args.status !== 'awaiting_input')
           throw new Error('status must be active, idle or awaiting_input')
-        for (const key of ['includeUnstarted', 'includeArchived', 'includeSettled', 'includeSubagents'] as const)
+        for (const key of ['includeUnstarted', 'includeArchived', 'includeSettled', 'includeSubagents', 'includeModels'] as const)
           if (args[key] !== undefined && typeof args[key] !== 'boolean') throw new Error(`${key} must be a boolean`)
         const bot = ctx.turn.bot
         const limit = boundedInt(args.limit, 'limit', 1, THREAD_LIST_MAX_LIMIT, THREAD_LIST_DEFAULT_LIMIT)
@@ -2022,10 +2050,10 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
             ...pageEnd(more || capped, () => makeCursor(ctx.caller.threadId, 'thread_list', args, { u: last!.updatedAt, i: last!.id }))
           }
         }
-        // A personal bot: a handle and one line each, the projects it may start threads in and, when this turn may start
-        // one, the models a thread can run on. Framed as data from the owner's threads.
+        // A personal bot: a handle and one line each, the projects it may start threads in and, when it asks and this turn
+        // may start one, the models a thread can run on. Framed as data from the owner's threads.
         if (bot) {
-          const models = bot.appTools.has('thread_create') ? host.threadModels?.() ?? [] : undefined
+          const models = args.includeModels === true && bot.appTools.has('thread_create') ? host.threadModels?.() ?? [] : undefined
           const projects = [...projectNames].map(([id, name]) => ({ id, name }))
           const listed = page((thread) => {
             const { status, waitingOnSubagents } = standingOf(thread.id, below(thread.id))
@@ -2499,8 +2527,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     },
     {
       name: 'thread_archive',
-      description: 'Archive a thread, as Archive in the app does: it leaves the sidebar for Archived and nothing is deleted. Only when the user asks you to archive a thread once its work is done (merged, or dropped), never on your own. Without threadId it archives this thread when your turn ends: call it last, in the turn that finishes the work, and only when nothing is outstanding (no subagent, launched thread, background command, pending check or question to the user); a failed or stopped turn leaves the thread open. With threadId it archives that thread now, or unarchives it with archived: false; a thread that is still working is refused. A subagent that runs on another computer is archived or unarchived on that computer first, and here only once it said so; status uncertain means that computer did not confirm it (call again with the same clientRequestId to get its first answer; it never acts twice). A qualified id (<computer id>:<thread id>) archives a thread on another computer, within the reach that computer gives this one\'s agents (by default only the threads this computer\'s agents started there; outside_agent_reach otherwise). Needs a turn the user started, in a thread that is not a subagent.',
-      botDescription: 'Archive one of your owner\'s threads when its work is merged or dropped and your owner asks you to tidy it away, as Archive in the app does: it leaves the sidebar for Archived and nothing is deleted. archived: false unarchives it again. A thread that is still working is refused: stop it first with thread_stop.',
+      description: 'Archive a thread, as Archive in the app does: it leaves the sidebar for Archived and nothing is deleted. Only when the user asks you to archive a thread once its work is done (merged, or dropped), never on your own. Archiving stops everything the thread still runs, so it is refused while anything would be stopped (a turn, a subagent, a queued message, a background command or monitor, a wake-up, a question to the user), and the refusal names each one. Without threadId it archives this thread when your turn ends: call it last, in the turn that finishes the work, once nothing is outstanding; a failed or stopped turn leaves the thread open, and so does anything that still runs by then, which the user is shown. With threadId it archives that thread now, or unarchives it with archived: false. A subagent that runs on another computer is archived or unarchived on that computer first, and here only once it said so; status uncertain means that computer did not confirm it (call again with the same clientRequestId to get its first answer; it never acts twice). A qualified id (<computer id>:<thread id>) archives a thread on another computer, within the reach that computer gives this one\'s agents (by default only the threads this computer\'s agents started there; outside_agent_reach otherwise). Needs a turn the user started, in a thread that is not a subagent.',
+      botDescription: 'Archive one of your owner\'s threads when its work is merged or dropped and your owner asks you to tidy it away, as Archive in the app does: it leaves the sidebar for Archived and nothing is deleted. archived: false unarchives it again. Archiving stops everything the thread still runs, so a thread with anything still going (a turn, a background command, a wake-up, a question to your owner) is refused, and the refusal names each one: stop it first with thread_stop, or tell your owner.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -2542,8 +2570,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           // A subagent that runs on another computer is changed there first; that computer's refusal comes back with its code.
           return onComputer(async () => {
             const result = await host.setThreadArchived!(threadId, archived, { actor, clientRequestId: toolRequestId(args, ctx) })
-            if (result.status === 'rejected')
-              throw new McpToolError('mousse_conflict', `Thread ${threadId} is still working, so it was not archived. If the user wants it archived anyway, stop it first with thread_stop, then archive it.`, { conflict: result.reason, threadId })
+            if (result.status === 'rejected') throw archiveRefusal(threadId, result, 'the user')
             if (result.status === 'uncertain') return json({ ok: false, status: 'uncertain', threadId, computer: result.computer, message: result.message })
             if (result.changed) showAction(host, threadId, actor, archived ? 'archived this thread' : 'unarchived this thread')
             const there = result.there
@@ -2564,6 +2591,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           if (args.archived === false) throw new Error('archived: false unarchives another thread (threadId); this thread is not archived.')
           if (!host.archiveOwnThreadAfterTurn) return notAvailable('thread_archive')
           const result = host.archiveOwnThreadAfterTurn({ actor: actorOf(ctx) })
+          if (result.status === 'rejected' && result.reason === 'busy')
+            throw new McpToolError('mousse_conflict', `Not archived. Archiving would stop:\n${archiveBlockersForAgent(result.blockers)}\nStop them first (background_stop, reminder_cancel), or tell the user what is still going.`, { conflict: 'thread_busy' })
           if (result.status === 'rejected') {
             const why = result.reason === 'subagent'
               ? 'A subagent cannot archive its thread.'
@@ -2579,7 +2608,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
             archived: result.status === 'accepted' ? true : 'after_this_turn',
             note: result.status === 'accepted'
               ? 'This thread is already archived.'
-              : 'This thread is archived once this turn ends, unless the turn fails or is stopped. Call it last, in the turn that finishes the work, and only when nothing is outstanding: no subagent, launched thread, background command, pending check or question to the user. Finish your reply as usual.'
+              : 'This thread is archived once this turn ends, unless the turn fails or is stopped, or something still runs by then (the user is then shown what). Start nothing more in this turn. Finish your reply as usual.'
           })
         }
         const threadId = requiredId(args, 'threadId')
@@ -2592,8 +2621,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         assertNotBotThread(host, threadId, 'thread_archive')
         const actor = actorOf(ctx)
         const result = await host.setThreadArchived(threadId, archived, { actor, clientRequestId: toolRequestId(args, ctx) })
-        if (result.status === 'rejected')
-          throw new McpToolError('mousse_conflict', `Thread ${threadId} is still working, so it was not archived. If your owner wants it archived anyway, stop it first with thread_stop, then archive it.`, { conflict: result.reason, threadId })
+        if (result.status === 'rejected') throw archiveRefusal(threadId, result, 'your owner')
         if (result.status === 'uncertain') return json({ ok: false, status: 'uncertain', threadId, computer: result.computer, message: result.message })
         const title = titleOf(threadId)
         if (result.changed) {
@@ -2713,9 +2741,6 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           return json({ ok: true, answered: 'question', threadId, requestId, ...(result.replayed ? { replayed: true } : {}) })
         }
         if (result.ok && bot && !result.replayed) botChip(bot, 'approval_respond', threadId, titleOf(threadId), undefined, { decision: result.decision })
-        // `fenced`: a correction reached the thread after the request was asked, so the allow released nothing.
-        if (result.ok && 'fenced' in result && result.fenced)
-          return json({ ok: true, outcome: 'fenced', threadId, requestId, decision: 'reject', ...(result.replayed ? { replayed: true } : {}), message: 'Not run: a correction from the person reached that thread after it asked. It reads the correction and asks again if the action still applies.' })
         if (result.ok) return json({ ok: true, threadId, requestId, decision: result.decision, ...(result.replayed ? { replayed: true } : {}) })
         switch (result.reason) {
           case 'question_for_user':
@@ -2749,8 +2774,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     },
     {
       name: 'thread_create',
-      description: `Start a new thread in a project. Where the thread works is decided by the project, not by workspace: on a Git project a turn that edits gets a worktree of its own, and on any other project the thread works in the project folder (the result's runsIn says which). workspace "new_worktree" records the thread as a worktree thread and is refused on a project that is not Git-backed; "project" (default) records it as an ordinary project thread; "existing_worktree" is not supported. instanceId and model name the thread's model together, and effort its reasoning level (take them from model_list; the person sees your choice); without them the thread uses your own model, or the profile's default when you have none. A model that is not offered in the project, or an agent that is signed out, is refused with the reason and no thread is made: tell the user, never pick another yourself. The thread runs in a permission mode no wider than yours, which a later change of the profile's default does not widen. It is recorded as launched by your thread: you can read it, wait on it and interrupt it afterwards, a person's Stop of your thread also stops it while it runs work you started, and it is not nested under yours. It is a handoff you don't follow (another project, or work the person will take over): it shows in the person's sidebar, and your thread's side panel lists it. For work you still follow, even when the person calls it a thread, or out of their sight, start a subagent instead (kind "subagent"): an agent's hidden is refused. message is sent to it as a message from you, so it starts at once; it counts toward the limit on agent messages that follow one person\'s message, and past it the thread is still made and its first message waits for the person (the result's firstMessage.held). Pass a clientRequestId and reuse it to retry: the same thread comes back, never a second one, and a first message that was not sent is sent. Returns the thread's id, the model, mode and place it got, and what became of the first message; set notify with a message when you need the result: Mousse then tells you when the work settles (and once before that if it waits for a person), and you end your turn instead of waiting. computer starts the thread on another of the user's computers instead (a name from computer_list; the user must allow agents to work there). With projectId, a project of that computer as thread_list with computer lists it, the thread starts in that project: it needs no project here and no matching Git remote. Without projectId it starts in that computer's checkout of this thread's repository, or of fromProjectId's (a project here) when given; projectId null, or no projectId and no fromProjectId from a thread with no project, starts it in no project there (that computer needs no project for it; not with workspace "new_worktree"); with both, projectId chooses among those checkouts; a refusal lists the candidates, and nothing is cloned. It runs there in your permission mode narrowed to the limit that computer set for this one, on that computer's default model unless you pass instanceId and model from model_list with computer. It is recorded as started by you there, shows in that computer's sidebar, can work back on this computer, starts work on a third computer only when that computer's person allows it, and its questions and approvals wait on that computer. The result's threadId is qualified (<computer id>:<thread id>); the result's firstMessage is sent, failed (the thread is still returned) or uncertain (that computer did not confirm it: call again with the same clientRequestId, which continues the same launch and never sends twice). A refusal names its reason: computer_offline, computer_not_shared, computer_outdated, computer_not_allowed, no_matching_project, several_matching_projects or invalid_project. A personal bot gives a title and a message, names the model with instanceId and model from thread_list's models (else the profile's default, never its own model), and its thread uses the target computer's default permission mode, subject to device limits.`,
-      botDescription: `Start a new thread in one of your owner's projects, with a title and a message that starts its work at once, as a message from you. ${BOT_WORK_IN_THREADS} Each thread you start is a job in your ledger: you are told here in your chat when it finishes or waits for a person, with its report and link, and you know later which thread did what. On a Git project a turn that edits gets a worktree of its own, and on any other project the thread works in the project folder (the result's runsIn says which); workspace "new_worktree" records it as a worktree thread and needs a Git project. Name its model with instanceId and model (and maybe effort) from thread_list's models; without them it uses the profile's default, never your own model. A model that is not offered, or an agent that is signed out, is refused with the reason and no thread is made: tell your owner, never pick another yourself. The thread uses this computer's default permission mode, capped by the limit of the device your owner wrote from. Its questions and approvals come to you (approval_respond). hidden keeps it out of your owner's sidebar; your chat lists it. Start as many threads as the work needs: there is no count per turn, per run or per day, no limit on how many work at once, and its first message is never refused as one agent message too many. Pass a clientRequestId and reuse it to retry: the same thread comes back, never a second one. End your turn after starting it instead of waiting. computer starts it on another of your owner's computers that lets agents work there (a name from computer_list) instead, with a message: in projectId, one of that computer's projects as thread_list with computer lists it (no project here and no matching Git remote needed), or else in that computer's checkout of the repository of fromProjectId (a project here), or in no project there when you give neither (that computer needs no project for it); it uses that computer's default permission mode, capped by the owner's device limit and the limit that computer set for this one, shows in that computer's sidebar unless you pass hidden: true (your chat lists it either way), its questions and approvals wait on that computer, and you follow it with thread_read and thread_wait (no notify). Its threadId is qualified (<computer id>:<thread id>).`,
+      description: `Start a new thread in a project. Where the thread works is decided by the project, not by workspace: on a Git project a turn that edits gets a worktree of its own, and on any other project the thread works in the project folder (the result's runsIn says which). workspace "new_worktree" records the thread as a worktree thread and is refused on a project that is not Git-backed; "project" (default) records it as an ordinary project thread; "existing_worktree" is not supported. instanceId and model name the thread's model together, and effort its reasoning level (take them from model_list; the person sees your choice); without them the thread uses your own model, or the profile's default when you have none. A model that is not offered in the project, or an agent that is signed out, is refused with the reason and no thread is made: tell the user, never pick another yourself. The thread runs in a permission mode no wider than yours, which a later change of the profile's default does not widen. It is recorded as launched by your thread: you can read it, wait on it and interrupt it afterwards, a person's Stop of your thread also stops it while it runs work you started, and it is not nested under yours. It is a handoff you don't follow (another project, or work the person will take over): it shows in the person's sidebar, and your thread's side panel lists it. For work you still follow, even when the person calls it a thread, or out of their sight, start a subagent instead (kind "subagent"): an agent's hidden is refused. message is sent to it as a message from you, so it starts at once; it counts toward the limit on agent messages that follow one person\'s message, and past it the thread is still made and its first message waits for the person (the result's firstMessage.held). Pass a clientRequestId and reuse it to retry: the same thread comes back, never a second one, and a first message that was not sent is sent. Returns the thread's id, the model, mode and place it got, and what became of the first message; set notify with a message when you need the result: Mousse then tells you when the work settles (and once before that if it waits for a person), and you end your turn instead of waiting. computer starts the thread on another of the user's computers instead (a name from computer_list; the user must allow agents to work there). With projectId, a project of that computer as thread_list with computer lists it, the thread starts in that project: it needs no project here and no matching Git remote. Without projectId it starts in that computer's checkout of this thread's repository, or of fromProjectId's (a project here) when given; projectId null, or no projectId and no fromProjectId from a thread with no project, starts it in no project there (that computer needs no project for it; not with workspace "new_worktree"); with both, projectId chooses among those checkouts; a refusal lists the candidates, and nothing is cloned. It runs there in your permission mode narrowed to the limit that computer set for this one, on that computer's default model unless you pass instanceId and model from model_list with computer. It is recorded as started by you there, shows in that computer's sidebar, can work back on this computer, starts work on a third computer only when that computer's person allows it, and its questions and approvals wait on that computer. The result's threadId is qualified (<computer id>:<thread id>); the result's firstMessage is sent, failed (the thread is still returned) or uncertain (that computer did not confirm it: call again with the same clientRequestId, which continues the same launch and never sends twice). A refusal names its reason: computer_offline, computer_not_shared, computer_outdated, computer_not_allowed, no_matching_project, several_matching_projects or invalid_project. A personal bot gives a title and a message, names the model with instanceId and model from thread_list with includeModels (else the profile's default, never its own model), and its thread uses the target computer's default permission mode, subject to device limits.`,
+      botDescription: `Start a new thread in one of your owner's projects, with a title and a message that starts its work at once, as a message from you. ${BOT_WORK_IN_THREADS} Each thread you start is a job in your ledger: you are told here in your chat when it finishes or waits for a person, with its report and link, and you know later which thread did what. On a Git project a turn that edits gets a worktree of its own, and on any other project the thread works in the project folder (the result's runsIn says which); workspace "new_worktree" records it as a worktree thread and needs a Git project. Name its model with instanceId and model (and maybe effort) from thread_list with includeModels; without them it uses the profile's default, never your own model. A model that is not offered, or an agent that is signed out, is refused with the reason and no thread is made: tell your owner, never pick another yourself. The thread uses this computer's default permission mode, capped by the limit of the device your owner wrote from. Its questions and approvals come to you (approval_respond). hidden keeps it out of your owner's sidebar; your chat lists it. Start as many threads as the work needs: there is no count per turn, per run or per day, no limit on how many work at once, and its first message is never refused as one agent message too many. Pass a clientRequestId and reuse it to retry: the same thread comes back, never a second one. End your turn after starting it instead of waiting. computer starts it on another of your owner's computers that lets agents work there (a name from computer_list) instead, with a message: in projectId, one of that computer's projects as thread_list with computer lists it (no project here and no matching Git remote needed), or else in that computer's checkout of the repository of fromProjectId (a project here), or in no project there when you give neither (that computer needs no project for it); it uses that computer's default permission mode, capped by the owner's device limit and the limit that computer set for this one, shows in that computer's sidebar unless you pass hidden: true (your chat lists it either way), its questions and approvals wait on that computer, and you follow it with thread_read and thread_wait (no notify). Its threadId is qualified (<computer id>:<thread id>).`,
       inputSchema: {
         type: 'object',
         properties: {

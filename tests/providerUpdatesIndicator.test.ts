@@ -38,7 +38,7 @@ function snapshot(instanceId: string, patch: { driver?: InstanceSnapshot['driver
 
 const claudeUpdate = snapshot('claude', { update: { kind: 'advisory', command: 'claude update', latestVersion: '2.1.320' } })
 const codexUpdate = snapshot('codex', {
-  driver: 'codex', displayName: 'Codex', version: '0.160.0', update: { kind: 'advisory', command: 'npm install -g @openai/codex@latest', latestVersion: '0.170.0', untested: true }
+  driver: 'codex', displayName: 'Codex', version: '0.160.0', update: { kind: 'advisory', command: 'npm install -g @openai/codex@latest', latestVersion: '0.170.0' }
 })
 
 // Server rendering reads a store's initial state, so the seed goes there too.
@@ -61,7 +61,7 @@ afterEach(() => {
 })
 
 describe('agent updates offered from the snapshots', () => {
-  it('offers one row per CLI on this computer, with the versions, the tested note and manual updates', () => {
+  it('offers one row per CLI on this computer, with the versions and manual updates', () => {
     const offers = providerUpdateOffers([
       claudeUpdate,
       // Another entry on the same executable shares its row.
@@ -72,9 +72,9 @@ describe('agent updates offered from the snapshots', () => {
       snapshot('gemini', { driver: 'acp', displayName: 'Gemini', update: { kind: 'advisory', command: 'npm install -g gemini@latest', latestVersion: '1.2.0', manual: true } })
     ])
     expect(offers).toEqual([
-      { instanceId: 'claude', driver: 'claude', label: 'Claude Code', fromVersion: '2.1.300', toVersion: '2.1.320', untested: false, manual: false },
-      { instanceId: 'codex', driver: 'codex', label: 'Codex', fromVersion: '0.160.0', toVersion: '0.170.0', untested: true, manual: false },
-      { instanceId: 'gemini', driver: 'acp', label: 'Gemini', fromVersion: '2.1.300', toVersion: '1.2.0', untested: false, manual: true, command: 'npm install -g gemini@latest' }
+      { instanceId: 'claude', driver: 'claude', label: 'Claude Code', fromVersion: '2.1.300', toVersion: '2.1.320', manual: false },
+      { instanceId: 'codex', driver: 'codex', label: 'Codex', fromVersion: '0.160.0', toVersion: '0.170.0', manual: false },
+      { instanceId: 'gemini', driver: 'acp', label: 'Gemini', fromVersion: '2.1.300', toVersion: '1.2.0', manual: true, command: 'npm install -g gemini@latest' }
     ])
   })
 
@@ -87,7 +87,7 @@ describe('agent updates offered from the snapshots', () => {
     expect(summarizeDownloads(applyProviderOffers([], providerUpdateOffers([claudeUpdate, codexUpdate]))).label).toBe('2 updates available')
   })
 
-  it('lists the app and each agent with current → new, the untested note and Update all', () => {
+  it('lists the app and each agent with current → new, and Update all', () => {
     let entries = applyUpdateState([], appState({ phase: 'available', availableVersion: '1.1.0' }))
     entries = applyProviderOffers(entries, providerUpdateOffers([claudeUpdate, codexUpdate]))
     expect(entries.map((entry) => entry.id)).toEqual(['update', 'agent:claude', 'agent:codex'])
@@ -95,7 +95,8 @@ describe('agent updates offered from the snapshots', () => {
     const plain = text(html)
     expect(plain).toContain('|Mousse||v1.0.0 → v1.1.0|')
     expect(plain).toContain('|Claude Code||v2.1.300 → v2.1.320|')
-    expect(plain).toContain('|Codex||v0.160.0 → v0.170.0||Not yet tested with Mousse|')
+    expect(plain).toContain('|Codex||v0.160.0 → v0.170.0|')
+    expect(plain).not.toContain('tested')
     expect(html).toContain('aria-label="Update Claude Code · applies to new runs"')
     expect(html).toMatch(/<button[^>]*class="downloads-btn"[^>]*>Update all</)
   })
@@ -136,6 +137,9 @@ describe('an agent update in its row', () => {
     expect(html).toContain('title="claude update failed (exit 1): network unreachable"')
     expect(shortUpdateError('npm install -g @openai/codex@latest failed (exit 1): npm ERR! code ECONNRESET\nnpm ERR! network request to https://registry.npmjs.org/x failed'))
       .toBe('network request to https://registry.npmjs.org/x failed')
+    // WinGet's output kept from its end starts mid-word and leads with progress: the failure shows instead.
+    expect(shortUpdateError('winget upgrade --id OpenAI.Codex failed (exit 2316632146): …ages\n  BurntSushi.ripgrep.MSVC\nDownloading https://github.com/openai/codex/releases/x.zip\nSuccessfully verified installer hash\nAn unexpected error occurred while executing the command:\nInstaller failed with exit code: 0x8a150003'))
+      .toBe('Installer failed with exit code: 0x8a150003')
     expect(html).toContain('aria-label="Try again"')
 
     const update = vi.fn(async () => ({ operationId: 'op-2', instanceId: 'claude', kind: 'update' }))

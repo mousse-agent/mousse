@@ -27,7 +27,7 @@ import {
   claudeSandboxFact,
   type ClaudeLockedTurn
 } from '../../src/mms/harness/claude/locked'
-import { CONTAINMENT_EVIDENCE, hasContainmentEvidence, type ContainmentEvidence } from '../../src/mms/harness/compatibility'
+import { CONTAINMENT_EVIDENCE, hasContainmentEvidence, type ContainmentEvidence } from '../../src/mms/harness/containmentEvidence'
 import { isProviderTurnCap, PROVIDER_TURN_CAP, providerFailureText } from '../../src/shared/harness/types'
 import { normalizeAppError, serializeAppError } from '../../src/shared/errors'
 import { botFixture, createBot, finish as botFinish, runDispatch, start as botStart } from '../bots/botFixture'
@@ -317,6 +317,47 @@ describe('a bot on the owner\'s own Claude Code entry', () => {
     await turn('')
     const turns = captured.filter((entry) => entry.hooks)
     expect(turns.map((entry) => entry.resume)).toEqual([undefined, 'owner-session', undefined])
+  })
+
+  // A bot's turn reads none of the owner's Claude settings files and starts from an allowlist, so the cache lifetime
+  // they chose there (or in their environment) is carried as Claude Code's variable. Without it the bot wrote 5-minute
+  // caches while their threads, which read the same file, kept an hour. The route is a proxy Mousse cannot list (no
+  // subscription confirmed), as on the machine this was seen on: Mousse's own rule alone sets nothing there.
+  it.each([
+    { choice: 'promptCacheTtl 1h in their settings', settings: { promptCacheTtl: '1h' }, expected: '1h' },
+    { choice: 'promptCacheTtl 5m in their settings', settings: { promptCacheTtl: '5m' }, expected: '5m' },
+    { choice: 'the variable in their settings\' env', settings: { promptCacheTtl: '5m', env: { CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' } }, expected: '1h' },
+    { choice: 'ENABLE_PROMPT_CACHING_1H in their settings\' env', settings: { env: { ENABLE_PROMPT_CACHING_1H: '1' } }, expected: '1h' },
+    { choice: 'the variable in their environment', environment: { CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' }, settings: { promptCacheTtl: '5m' }, expected: '1h' },
+    { choice: 'a lifetime Claude Code does not take', settings: { promptCacheTtl: '2h' }, expected: undefined },
+    { choice: 'none', settings: {}, expected: undefined }
+  ])('the owner\'s cache lifetime reaches a bot\'s turn: $choice', async ({ settings, environment, expected }) => {
+    for (const name of ['ANTHROPIC_API_KEY', 'CLAUDE_CODE_PROMPT_CACHE_TTL', 'ENABLE_PROMPT_CACHING_1H', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY']) vi.stubEnv(name, undefined)
+    vi.stubEnv('ANTHROPIC_BASE_URL', 'https://gateway.example/anthropic')
+    vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'signin-token')
+    for (const [name, value] of Object.entries(environment ?? {})) vi.stubEnv(name, value)
+    writeFileSync(join(process.env.CLAUDE_CONFIG_DIR!, 'settings.json'), JSON.stringify(settings))
+    const root = temp('claude-owner-root-')
+    const scratch = temp('claude-owner-scratch-')
+    const { service, captured } = ownerService(async () => {})
+    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), ownerEntry: true, cwd: root, shellContained: false, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
+    await service.chat({ threadId: 'bot-thread', cwd: root, model: 'sonnet', prompt: 'go', locked, onText: vi.fn() })
+    expect(captured.find((entry) => entry.hooks)!.env!.CLAUDE_CODE_PROMPT_CACHE_TTL).toBe(expected)
+    // A thread's turn reads the same settings itself: Mousse still sets nothing there.
+    await service.chat({ threadId: 'thread', cwd: root, model: 'sonnet', prompt: 'go', onText: vi.fn() })
+    expect(captured.at(-1)!.env!.CLAUDE_CODE_PROMPT_CACHE_TTL).toBe(environment?.CLAUDE_CODE_PROMPT_CACHE_TTL)
+  })
+
+  it('a bot on a confirmed subscription keeps the cache for an hour when the owner\'s choice is not one Claude Code takes', async () => {
+    for (const name of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_PROMPT_CACHE_TTL', 'ENABLE_PROMPT_CACHING_1H']) vi.stubEnv(name, undefined)
+    writeFileSync(join(process.env.CLAUDE_CONFIG_DIR!, 'settings.json'), JSON.stringify({ promptCacheTtl: '2h' }))
+    const root = temp('claude-owner-root-')
+    const scratch = temp('claude-owner-scratch-')
+    const { service, captured } = ownerService(async () => {})
+    await service.status()
+    const locked: ClaudeLockedTurn = { authority: authorityFor(['read'], { root, scratch }), ownerEntry: true, cwd: root, shellContained: false, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
+    await service.chat({ threadId: 'bot-thread', cwd: root, model: 'sonnet', prompt: 'go', locked, onText: vi.fn() })
+    expect(captured.find((entry) => entry.hooks)!.env!.CLAUDE_CODE_PROMPT_CACHE_TTL).toBe('1h')
   })
 
   it('every approval is answered by the bot\'s authority, never the person: allowed, a wall, and a refusal', async () => {

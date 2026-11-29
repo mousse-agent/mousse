@@ -41,7 +41,7 @@ function deviceProps(devices: Device[]): ComposerDeviceProps {
   }
 }
 
-function renderSettings(workspace: ComposerWorkspace, device?: ComposerDeviceProps, extra: { onPrivateChange?: (localOnly: boolean) => void } = {}) {
+function renderSettings(workspace: ComposerWorkspace, device?: ComposerDeviceProps, extra: { onPrivateChange?: (localOnly: boolean) => void; onExpiryChange?: (ms: number | null, stopsRun: boolean) => void } = {}) {
   const onChange = vi.fn()
   act(() => root.render(createElement(ComposerThreadSettings, { workspace, disabled: false, device, onChange, ...extra })))
   return { onChange }
@@ -298,6 +298,18 @@ describe('new thread settings row', () => {
     expect(onPrivateChange).toHaveBeenCalledWith(true)
     renderSettings({ worktreeEnabled: false, localOnly: true }, undefined, { onPrivateChange })
     expect(host.querySelector('button[aria-label="Make private"]')!.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('offers Archive after for a chat on another computer, as for one on this computer', () => {
+    const devices = deviceProps([computer('n-self', 'Studio Mac', true), computer('n-mini', 'Mac mini')])
+    for (const node of [undefined, 'n-mini' as NodeId]) {
+      const onExpiryChange = vi.fn()
+      renderSettings({ worktreeEnabled: false, ...(node ? { node } : {}) }, devices, { onExpiryChange })
+      act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Archive this thread after a while"]')!.click())
+      const hour = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitemradio"]')].find((item) => item.textContent === 'After 1 hour')!
+      act(() => hour.click())
+      expect(onExpiryChange).toHaveBeenCalledWith(60 * 60 * 1000, false)
+    }
   })
 
   it('reads "This computer", not a menu, when there is no other one to pick', () => {

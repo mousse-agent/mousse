@@ -276,13 +276,11 @@ describe('Agent editor layout', () => {
   })
 
   it('offers the update once: on its chip, not again on the status', () => {
-    for (const compatibility of [{ state: 'tested' as const }, { state: 'known_broken' as const, knownProblem: { reason: 'Breaks sign-in.', fixedIn: '2.2.0' } }]) {
-      const entry = snapshot({ compatibility, update: { kind: 'advisory', command: 'npm i -g @anthropic-ai/claude-code', latestVersion: '2.2.0' } })
-      const status = describeStatus(entry)
-      expect(status.nextStep?.action).toBe('update')
-      const html = renderToStaticMarkup(createElement(AgentEditor, { snapshot: entry, status, actions, onSaveModelPrefs: noop, onRefreshModels: noop }))
-      expect(buttons(html).filter((label) => /^Update/.test(label))).toEqual(['Update now'])
-    }
+    const entry = snapshot({ update: { kind: 'advisory', command: 'npm i -g @anthropic-ai/claude-code', latestVersion: '2.2.0' } })
+    const status = describeStatus(entry)
+    expect(status.nextStep?.action).toBe('update')
+    const html = renderToStaticMarkup(createElement(AgentEditor, { snapshot: entry, status, actions, onSaveModelPrefs: noop, onRefreshModels: noop }))
+    expect(buttons(html).filter((label) => /^Update/.test(label))).toEqual(['Update now'])
   })
 })
 
@@ -374,19 +372,14 @@ describe('Add provider choices', () => {
     expect(label(named('Work'))).toBe('Antigravity 2')
   })
 
-  it('offers Codex managed or on the user’s Codex CLI, and the CLI again as another account once theirs is added', () => {
+  it('offers Codex managed or on the user’s own Codex setup, the same two once an entry is added', () => {
     const managed = snapshot({ instanceId: 'codex:work', driver: 'codex', displayName: 'Work', config: { home: 'private', args: [], env: {}, setup: 'managed' } })
-    const another = snapshot({ instanceId: 'codex:work', driver: 'codex', displayName: 'Work', config: { home: 'private', args: [], env: {}, setup: 'existing' } })
     const pick = (snapshots: Parameters<typeof addChoices>[0]) => addChoices(snapshots, []).find((choice) => choice.key === 'new:codex')
-    // The first entry on the CLI is the user's own setup; any further one is another account.
+    // Whether the user's own setup is already added is the computer's answer (`AddPreview.addedAs`), not the list's.
     expect(pick([claude])).toMatchObject({ label: 'Codex', setups: ['managed', 'existing'] })
-    expect(pick([claude])).not.toHaveProperty('ownSetup')
     expect(pick([claude])).not.toHaveProperty('another')
-    expect(pick([claude, codex])).toMatchObject({ label: 'Codex 2', setups: ['managed', 'existing'], ownSetup: true, another: true })
+    expect(pick([claude, codex])).toMatchObject({ label: 'Codex 2', setups: ['managed', 'existing'], another: true })
     expect(pick([claude, managed])).toMatchObject({ label: 'Codex 2', setups: ['managed', 'existing'], another: true })
-    expect(pick([claude, managed])).not.toHaveProperty('ownSetup')
-    expect(pick([claude, codex, managed])).toMatchObject({ label: 'Codex 2', setups: ['managed', 'existing'], ownSetup: true })
-    expect(pick([claude, codex, another])).toMatchObject({ setups: ['managed', 'existing'], ownSetup: true })
   })
 
   it('always offers a Custom command, never as another account', () => {
@@ -648,15 +641,16 @@ describe('Cursor in the agent editor', () => {
 })
 
 describe('Agent editor for a managed ChatGPT entry', () => {
-  it('shows no executable, launch arguments or variables: the daemon refuses them', () => {
+  it('shows no executable or launch arguments, which the daemon refuses, and keeps the variables it takes', () => {
     const render = (setup: 'managed' | 'existing') => {
       const entry = snapshot({ instanceId: 'codex:work', driver: 'codex', config: { home: setup === 'managed' ? 'private' : 'default', args: [], env: {}, setup } })
       return renderToStaticMarkup(createElement(AgentEditor, { snapshot: entry, status: describeStatus(entry), actions, onSaveModelPrefs: noop, onRefreshModels: noop }))
     }
     const managed = render('managed')
     expect(managed).not.toContain('Launch arguments')
-    expect(managed).not.toContain('Variables')
     expect(managed).not.toContain('executable path')
+    // The entry's own variables reach a managed Codex too, except the ones that hold or move its sign-in.
+    expect(managed).toContain('Variables')
     const own = render('existing')
     expect(own).toContain('Launch arguments')
     expect(own).toContain('Variables')

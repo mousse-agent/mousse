@@ -69,6 +69,11 @@ export interface BrowserTab {
   active?: boolean
   /** The person is using this tab now: an agent leaves it alone (in-app tabs). */
   userActive?: boolean
+  /**
+   * Not this run's yet, and no other run's (a bot's browser): a tab its owner opened, or one an earlier run left open.
+   * Switching to it, or naming it, makes it this run's.
+   */
+  free?: true
 }
 export interface BrowserObservation {
   sessionId: string

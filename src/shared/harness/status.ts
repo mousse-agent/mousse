@@ -11,7 +11,6 @@ import type { HarnessCaps, HarnessDriverKind, InstanceModel, ProviderScope } fro
 export type InstallState = 'not_installed' | 'installing' | 'installed' | 'broken' | 'unknown'
 export type RunsState = 'yes' | 'no' | 'unknown'
 export type AuthState = 'signed_in' | 'signed_out' | 'expired' | 'refreshing' | 'unknown' | 'not_required'
-export type CompatibilityState = 'tested' | 'newer_than_tested' | 'too_old' | 'known_broken' | 'unknown'
 export type BinarySource = 'path' | 'managed' | 'override' | 'bundled'
 /** Who installed the binary; one-click update needs a proven owner. */
 export type InstallOwner =
@@ -35,7 +34,7 @@ export const INSTALL_OWNER_LABELS: Partial<Record<InstallOwner, string>> = {
 }
 
 /** Why the binary does not run. `override_not_found` never falls back to PATH. */
-export type RunsFailure = 'override_not_found' | 'not_on_path' | 'spawn_failed' | 'exited' | 'bad_version' | 'timeout' | 'files_changed' | 'known_broken'
+export type RunsFailure = 'override_not_found' | 'not_on_path' | 'spawn_failed' | 'exited' | 'bad_version' | 'timeout' | 'files_changed'
 
 export interface InstanceBinary {
   /** Resolved executable; absent when nothing was found. */
@@ -52,19 +51,35 @@ export interface InstanceBinary {
   needsElevation?: boolean
 }
 
-/** `untested`: `latestVersion` is newer than the versions Mousse was tested with. */
 export type UpdateAffordance =
-  | { kind: 'one_click'; owner: InstallOwner; latestVersion?: string; untested?: boolean }
+  | { kind: 'one_click'; owner: InstallOwner; latestVersion?: string }
   /**
    * Installed by its owner (npm, brew, the CLI's own installer): Update runs `command`, which can
    * also be copied. `manual`: the command needs rights Mousse does not have, so it is only shown.
    */
-  | { kind: 'advisory'; command: string; owner?: InstallOwner; latestVersion?: string; untested?: boolean; manual?: boolean }
+  | { kind: 'advisory'; command: string; owner?: InstallOwner; latestVersion?: string; manual?: boolean }
   /**
    * A newer version is known, but Mousse has no command for it: `owner` says who installed it when
    * known (Nix, mise), absent when Mousse cannot tell how this copy was installed. No action.
    */
-  | { kind: 'notice'; latestVersion: string; owner?: InstallOwner; untested?: boolean }
+  | { kind: 'notice'; latestVersion: string; owner?: InstallOwner }
+
+/**
+ * "Go back to <version>": the version the entry's executable last finished a turn on, offered while the installed
+ * one differs from it. `command` installs that version the way this copy was installed; absent when Mousse has none
+ * for its owner (Homebrew, WinGet, its own install). `manual`: the command needs rights Mousse does not have, so it
+ * is only shown.
+ */
+export interface RollbackOffer {
+  version: string
+  command?: string
+  manual?: boolean
+}
+
+/** Mousse can run the offer's command itself. */
+export function rollbackRunnable(offer: RollbackOffer | undefined): boolean {
+  return Boolean(offer?.command && !offer.manual)
+}
 
 /** The status detail for a known newer version; the provider editor shows its own update chip instead. */
 export function updateAvailableDetail(latestVersion: string): string {
@@ -124,17 +139,6 @@ export interface InstanceConfigView {
   setup?: 'managed' | 'existing'
   /** `locked`: the entry runs personal bots only (the locked Claude Code profile); no thread picker offers it. */
   profile?: 'locked'
-}
-
-/**
- * A version known not to work with Mousse (`compatibility.state: 'known_broken'`): what goes wrong,
- * the version that fixes it when there is one, and whether the user allowed this version for this
- * program anyway (`providers.instances.allowKnownProblem`).
- */
-export interface KnownProblem {
-  reason: string
-  fixedIn?: string
-  allowed?: boolean
 }
 
 /**
@@ -236,8 +240,14 @@ export interface InstanceSnapshot {
     /** What the instance runs on once signed in; absent when the driver cannot tell without another check. */
     credential?: CredentialKind
   }
-  compatibility: { state: CompatibilityState; testedRange?: string; knownProblem?: KnownProblem }
+  /**
+   * Always `{ state: 'tested' }`: sent only for apps from before Mousse stopped checking agent versions, whose status
+   * line reads it. Nothing in this app reads it.
+   */
+  compatibility?: { state: 'tested' }
   update?: UpdateAffordance
+  /** The last version that worked on this executable, while the installed one differs; absent otherwise. */
+  rollback?: RollbackOffer
   binary?: InstanceBinary
   caps: HarnessCaps
   /** Why the entry controls fewer tools than its agent can, when it does (Grok: its held launch is not proven yet). */
@@ -367,21 +377,15 @@ function withLabel(headline: string, label: string | undefined): string {
   return label ? `${headline} · ${label}` : headline
 }
 
-/** A reason as a sentence: ends with a full stop. */
-function sentence(text: string): string {
-  const trimmed = text.trim()
-  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`
-}
-
 const STALE_DETAIL = 'The last check did not finish. Showing the last good status.'
 
 /**
  * Status copy for one instance. Order matters: off, installing, the binary, then
- * sign-in, then version advice. Signed out is neutral (a step, not a fault); a stale check keeps
+ * sign-in, then a newer version. Signed out is neutral (a step, not a fault); a stale check keeps
  * the last good status and only adds a note.
  */
 export function describeStatus(snapshot: InstanceSnapshot): StatusDescription {
-  const { enabled, install, runs, auth, compatibility } = snapshot
+  const { enabled, install, runs, auth } = snapshot
 
   // Retired by a Mousse update: nothing runs on it, on or off, and Move is the one step.
   if (runs.state === 'no' && snapshot.nextStep?.action === 'move') {
@@ -454,19 +458,6 @@ export function describeStatus(snapshot: InstanceSnapshot): StatusDescription {
     }
   }
 
-  // A known problem with this version, not allowed: nothing runs until it is updated or allowed.
-  const problem = compatibility.state === 'known_broken' ? compatibility.knownProblem : undefined
-  if (compatibility.state === 'known_broken' && !problem?.allowed) {
-    const version = snapshot.binary?.version
-    const fix = problem?.fixedIn ? `Version ${problem.fixedIn} fixes it.` : null
-    return {
-      headline: version ? `Known problem with ${version}` : 'Known problem with this version',
-      detail: [problem?.reason ? sentence(problem.reason) : null, fix, 'Update it, or run this version anyway.'].filter(Boolean).join(' '),
-      tone: 'error',
-      nextStep: updateStep(snapshot)
-    }
-  }
-
   if (runs.state === 'no') {
     return {
       headline: 'Unavailable',
@@ -491,15 +482,6 @@ export function describeStatus(snapshot: InstanceSnapshot): StatusDescription {
       detail: auth.message ?? staleDetail,
       tone: 'warning',
       nextStep: signInStep(snapshot, 'Sign in again')
-    }
-  }
-
-  if (compatibility.state === 'too_old') {
-    return {
-      headline: 'Version too old',
-      detail: compatibility.testedRange ? `Use ${compatibility.testedRange} for full support.` : 'Update to a tested version.',
-      tone: 'warning',
-      nextStep: updateStep(snapshot)
     }
   }
 
@@ -530,19 +512,11 @@ export function describeStatus(snapshot: InstanceSnapshot): StatusDescription {
     // An email is never in the headline: the Status row shows it hidden beside it.
     ? withLabel('Signed in', (accountEmail(auth.account?.label) ? undefined : auth.account?.label) ?? auth.methodLabel)
     : 'Available'
-  // Allowed anyway: it runs, and the card keeps saying why it may not work.
-  const allowed = problem?.allowed
-    ? `Known problem with ${snapshot.binary?.version ?? 'this version'}: ${sentence(problem.reason)} Running it anyway, as you allowed.`
-    : null
-  const detail = allowed ?? (compatibility.state === 'newer_than_tested'
-    ? `Newer than the versions Mousse was tested with${compatibility.testedRange ? ` (${compatibility.testedRange})` : ''}.`
-    : snapshot.update?.latestVersion
-      ? updateAvailableDetail(snapshot.update.latestVersion)
-      : null)
+  const detail = snapshot.update?.latestVersion ? updateAvailableDetail(snapshot.update.latestVersion) : null
   return {
     headline,
     detail: staleDetail ?? detail,
-    tone: allowed ? 'warning' : 'ready',
+    tone: 'ready',
     nextStep: updateStep(snapshot) ?? (snapshot.stale ? step(snapshot, 'recheck') : null)
   }
 }

@@ -68,12 +68,15 @@ export class ProjectManager {
     return project
   }
 
-  /** Records the project's repository's own Git filters as the user's again, after they changed one. */
+  /**
+   * Records the project's repository's own Git filters as the user's again, after they changed one. Each refusal is a
+   * `DomainRpcError`, so a window of another computer gets its words rather than "may have happened".
+   */
   trustGitSettings(id: string): { filters: string[] } {
     const project = this.getProject(id)
-    if (!project) throw new Error(`Project not found: ${id}`)
+    if (!project) throw new DomainRpcError('project_not_found', 'Project not found', { projectId: id })
     const record = trustRepositoryPrograms(project.path)
-    if (!record) throw new Error('This project is not in a Git repository.')
+    if (!record) throw new DomainRpcError('not_a_repository', 'This project is not in a Git repository.')
     return { filters: [...new Set(Object.keys(record.filters).map((key) => key.split('.').slice(1, -1).join('.')))] }
   }
 

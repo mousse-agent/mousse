@@ -76,12 +76,10 @@ export function surfaceTabItems(input: {
       })
     } else if (kind === 'browser') {
       input.browsers.forEach((tab, index) => {
-        // The page's title; a page without one (its title is then its address) shows its host.
-        const named = tab.title && tab.title !== 'New tab' && tab.title !== 'about:blank' && tab.title !== tab.url ? tab.title : browserHost(tab.url)
         items.push({
           key: `browser:${tab.id}`,
           view: 'browser',
-          label: named || (input.browsers.length > 1 ? `Browser ${index + 1}` : 'Browser'),
+          label: browserTabLabel(tab, index, input.browsers.length),
           resourceId: tab.id,
           closable: true,
           ...(tab.ownerThreadId === null ? { everyThread: true } : {})
@@ -132,6 +130,15 @@ export function openSurface(kind: MainView, another = false): void {
     if (another || visible.length === 0) store.addBrowserTab(threadId)
   }
   store.openSurfaceKind(kind)
+}
+
+/**
+ * A browser tab's name in a tab strip (a thread's panel, a bot's side panel): the page's title; a page without one (its
+ * title is then its address) shows its host; a blank one is "Browser", numbered by place when there are several.
+ */
+export function browserTabLabel(tab: { title: string; url: string }, index: number, count: number): string {
+  const named = tab.title && tab.title !== 'New tab' && tab.title !== 'about:blank' && tab.title !== tab.url ? tab.title : browserHost(tab.url)
+  return named || (count > 1 ? `Browser ${index + 1}` : 'Browser')
 }
 
 /** A web page's host without www., for a browser tab with no title; nothing for a blank tab or an address that is not one. */

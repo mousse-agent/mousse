@@ -31,7 +31,7 @@ import { isSvgName } from '../../../../src/shared/bots/personal/remoteFiles'
 import type { BotChatMessage, BotLaunchedThread, BotSummary } from '../../../../src/shared/bots/personal/chat'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
-import { botFixture, chatOf, createBot, finish, start, type BotFixture } from '../../../bots/botFixture'
+import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from '../../../bots/botFixture'
 import { actionDigest } from '../../../../src/mms/bots/actions/BotActions'
 import { aloneKey, argumentContract } from '../../../../src/mms/bots/actions/BotAlone'
 import { botManifestDigest } from '../../../../src/mms/bots/grants/compile'
@@ -203,13 +203,14 @@ describe('bot method params', () => {
       'bots.chat.send': { capability: 'chat', mutating: true },
       'bots.asks.answer': { capability: 'chat', mutating: true },
       'bots.questions.answer': { capability: 'chat', mutating: true },
+      'bots.chainHold.answer': { capability: 'chat', mutating: true },
       'bots.personal.pause': { capability: 'write', mutating: true },
       'bots.create': { capability: 'write', mutating: true }
     })
     const methods = remoteBotMethods({ bots: () => undefined })
     expect(methods.map((entry) => entry.method).sort()).toEqual(Object.keys(REMOTE_BOT_METHODS).sort())
     // A read's result (the chat, the model rows, the devices) is never kept in the request ledger.
-    expect(methods.filter((entry) => entry.ephemeral).map((entry) => entry.method).sort()).toEqual(['bots.applets.get', 'bots.applets.state.get', 'bots.browser.get', 'bots.browser.hold', 'bots.browser.open', 'bots.browser.send', 'bots.chat.attachment', 'bots.chat.file', 'bots.chat.list', 'bots.devices.get', 'bots.get', 'bots.memory.list', 'bots.model.choices', 'bots.model.get'])
+    expect(methods.filter((entry) => entry.ephemeral).map((entry) => entry.method).sort()).toEqual(['bots.applets.get', 'bots.applets.state.get', 'bots.browser.get', 'bots.browser.hold', 'bots.browser.open', 'bots.browser.send', 'bots.browser.tab', 'bots.chat.attachment', 'bots.chat.file', 'bots.chat.list', 'bots.devices.get', 'bots.get', 'bots.memory.list', 'bots.model.choices', 'bots.model.get'])
     expect(REMOTE_BOT_METHODS).toMatchObject({
       'bots.chat.attachment': { capability: 'read', mutating: false },
       'bots.chat.file': { capability: 'read', mutating: false },
@@ -218,6 +219,7 @@ describe('bot method params', () => {
       'bots.applets.get': { capability: 'read', mutating: false },
       'bots.applets.state.get': { capability: 'read', mutating: false },
       'bots.applets.state.save': { capability: 'chat', mutating: true },
+      'bots.botMessage.send': { capability: 'chat', mutating: true },
       'bots.memory.list': { capability: 'read', mutating: false },
       'bots.update': { capability: 'write', mutating: true },
       'bots.reminders.cancel': { capability: 'write', mutating: true },
@@ -247,7 +249,8 @@ describe('bot method params', () => {
       'bots.browser.get': { capability: 'read', mutating: false },
       'bots.browser.open': { capability: 'write', mutating: false },
       'bots.browser.hold': { capability: 'write', mutating: false },
-      'bots.browser.send': { capability: 'write', mutating: false }
+      'bots.browser.send': { capability: 'write', mutating: false },
+      'bots.browser.tab': { capability: 'write', mutating: false }
     })
     // What stays on the bot's own computer: the old single model, memory export, and its own list.
     for (const name of ['bots.model.set', 'bots.memory.export', 'bots.personal.list'])
@@ -450,6 +453,8 @@ describe('bot methods on a real bot', () => {
     let limit: PermissionMode = 'ask'
     methods = remoteBotMethods({ bots: () => f.bots.service, deviceLimit: (node) => (node === 'n' ? limit : 'full') })
     await call(methods, 'bots.chat.send', { botId, text: 'Start a thread to fix the login page', clientRequestId: 'phone-t1' })
+    // The send answers once the message is saved; its turn starts behind it.
+    await flush()
     const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
     expect(f.bots.ownerTurn(activation.id)).toEqual({ limit: 'ask' })
     const { payload, prepared } = await start(f, activation.id)
@@ -488,6 +493,7 @@ describe('bot methods on a real bot', () => {
   it('"use your threads": Not now works from any device, and with no device settings wired at all a device is held to Ask', async () => {
     methods = remoteBotMethods({ bots: () => f.bots.service })
     await call(methods, 'bots.chat.send', { botId, text: 'Start a thread', clientRequestId: 'phone-t2' })
+    await flush()
     const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
     expect(f.bots.ownerTurn(activation.id)).toEqual({ limit: 'ask' })
     const { payload, prepared } = await start(f, activation.id)
@@ -581,11 +587,13 @@ describe('the bot level of the calling device', () => {
       'bots.applets.state.save': { botId: BOT, messageId: 'm1', appletId: 'a1', revisionId: 'r1', state: { n: 1 } },
       'bots.memory.list': { botId: BOT },
       'bots.chat.send': { botId: BOT, text: 'Hi', clientRequestId: 'r1' },
+      'bots.botMessage.send': { botId: BOT, from: { botId: 'bot-0123456789ac', name: 'Loki', chain: 1 }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000000' },
       'bots.chat.stop': { botId: BOT },
       'bots.work.stop': { botId: BOT, workId: 'act_00000000-0000-0000-0000-000000000000' },
       'bots.chat.markRead': { botId: BOT, seq: 1 },
       'bots.asks.answer': { botId: BOT, askId: ASK, answer: 'allow' },
       'bots.actions.answer': { botId: BOT, actionId: 'action_1', digest: 'digest', answer: 'send' },
+      'bots.chainHold.answer': { botId: BOT, holdId: 'bhold_1', answer: 'stop', window: 'person' },
       'bots.questions.answer': { botId: BOT, questionId: 'q_00000000-0000-0000-0000-000000000000', choice: 'Yes', clientRequestId: 'r-q' },
       'bots.personal.pause': { botId: BOT },
       'bots.personal.resume': { botId: BOT },
@@ -613,11 +621,12 @@ describe('the bot level of the calling device', () => {
     'bots.browser.get': { botId: BOT },
     'bots.browser.open': { botId: BOT },
     'bots.browser.hold': { botId: BOT, viewId: 'v1', request: { op: 'take' } },
-    'bots.browser.send': { botId: BOT, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'back' } }] }
+    'bots.browser.send': { botId: BOT, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'back' } }] },
+    'bots.browser.tab': { botId: BOT, viewId: 'v1', request: { op: 'new' } }
   }
   const names = Object.keys(REMOTE_BOT_METHODS) as RemoteBotMethod[]
   /** The rows another device may call at Use; every other remote row needs Full. */
-  const USE_ROWS = ['bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.stage', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.actions.answer', 'bots.browser.get']
+  const USE_ROWS = ['bots.botMessage.send', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.stage', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.browser.get']
   /** Methods over a port that counts every read, for a device at `level`. */
   const counted = (level: BotLevel) => {
     const seen = { reads: 0 }

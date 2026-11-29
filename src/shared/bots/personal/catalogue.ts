@@ -58,14 +58,15 @@ export interface BotCatalogueGroup {
 
 const THREADS_GUIDANCE = [
   "These reach your owner's Mousse threads, here and on their other computers that let agents work there (computer_list): search them (thread_search), wait on one (thread_wait), read the terminals open in them (terminal_read), look at their queues and Git status and diffs, stop one's turn or add a note to it (thread_send with intent note), add a message to its queue (thread_send with the expectedRevision queue_list gave) or change what waits there, fork one or hand a fork's work back, hide or show a thread you started, and archive one whose work is merged or dropped (and unarchive it again).",
-  'thread_list names their projects and the models a thread can run on. Each thread comes with a link: put it in your reply when you name a thread, and your owner can click it to open it.',
+  'thread_list names their projects, and with includeModels the models a thread can run on. Each thread comes with a link: put it in your reply when you name a thread, and your owner can click it to open it.',
   "A thread you start stays out of your owner's sidebar, your chat lists it, until your owner writes in it. Start it with hidden: false when they asked to follow, answer or continue that work in their sidebar. thread_update with hidden hides or shows a thread you started later.",
   "In a thread you didn't start, answer an approval (request_answer) only when your owner asks and lets agents answer approvals, never a question."
 ].join('\n')
 
 const BROWSER_GUIDANCE = [
   "Your own browser, apart from the owner's tabs: open pages, click, type and read them. Use it when reading a page with web_fetch is not enough. The owner can watch it and take it over from your message.",
-  "Your owner sees it once a browser call of yours has opened it: under your message in your chat, and in Browser in your side panel, where the browser of a thread you started has its own tab. Until then, say you will use it, not that you are.",
+  "Your owner sees it once a browser call of yours has opened it: under your message in your chat, and in Browser in your side panel, where each of its tabs, and the browser of a thread you started, has a tab of its own. Until then, say you will use it, not that you are.",
+  'It has tabs: browser_tabs opens (new), lists, switches to and closes them. Your owner can open tabs in it too; the list marks those free, and you use one once you switch to it (when they say "use the tab I opened"). A tab of your owner\'s stays open for them when your work ends; the tabs you opened close.',
   'A page that is still loading is no failure: carry on with what is there, or wait for it. A cookie banner you may dismiss.',
   'You have no sign-ins of your own: when a page needs one, ask your owner to sign in (they can take over your browser), and it stays signed in for you. When a page shows a human check or a consent wall a person can get past, ask your owner to take over your browser and do it; don\'t retry it or work around it yourself. When a site refused your browser, don\'t retry it: say so in your report, and carry on with the rest.',
   'browser_screenshot saves the picture in your files folder and shows it to your owner by itself, under your next message or with the question you ask them; its result says where, or that it was not kept. Save another copy only when your owner asks for one by name.',

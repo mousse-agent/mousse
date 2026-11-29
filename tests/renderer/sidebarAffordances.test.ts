@@ -16,6 +16,7 @@ import type { GitHeadsRequest, GitHeadsResult, Project, Thread } from '../../src
 const actions = vi.hoisted(() => ({
   selectThread: vi.fn(async () => undefined),
   createAndSelectThread: vi.fn(async () => undefined),
+  createAndSelectNoProjectThread: vi.fn(async () => undefined),
   createAndSelectProjectThread: vi.fn(async () => undefined),
 }))
 vi.mock('../../src/renderer/lib/threadActions', () => actions)
@@ -145,7 +146,8 @@ describe('starting work', () => {
     const group = host.querySelector('.threads-sidebar-other-threads')!
     expect(group.querySelector('[aria-haspopup="menu"]')).toBeNull()
     click(group.querySelector('.threads-sidebar-project-row button[aria-label="New thread"]')!)
-    expect(actions.createAndSelectThread).toHaveBeenCalledTimes(1)
+    expect(actions.createAndSelectNoProjectThread).toHaveBeenCalledTimes(1)
+    expect(actions.createAndSelectThread).not.toHaveBeenCalled()
     expect(actions.createAndSelectProjectThread).not.toHaveBeenCalled()
   })
 
@@ -592,11 +594,11 @@ describe('the Projects tree', () => {
     expect(document.querySelector('.ui-toast [data-action="undo"]')).toBeNull()
   })
 
-  it('asks before removing a project on Delete', () => {
+  it('removes a project on Delete, with no dialog', () => {
     show([thread('a', 'Fix tests')])
     projectRow().focus()
     key(projectRow(), { key: 'Delete' })
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Mousse leaves the sidebar.')
-    expect(projectsApi.remove).not.toHaveBeenCalled()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(projectsApi.remove).toHaveBeenCalledWith('p1')
   })
 })

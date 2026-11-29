@@ -42,28 +42,28 @@ function refused(error: unknown): boolean {
 }
 
 /**
- * The models another computer offers a chat that runs there (a new one, or a thread of it): its
- * last answer at once, then a fresh one. While it does not answer, it is asked again, sooner at
- * first; until it has answered once, `loaded` is false. A computer that refuses this device is
- * asked again only when the window comes back into focus or a send there was refused.
+ * The models another computer offers a chat that runs there (a new one, or a thread of it, `threadId` being its id
+ * there, whose skills are then its project's too): its last answer at once, then a fresh one. While it does not
+ * answer, it is asked again, sooner at first; until it has answered once, `loaded` is false. A computer that refuses
+ * this device is asked again only when the window comes back into focus or a send there was refused.
  */
-export function useRemoteComposerOptions(node: NodeId | undefined): RemoteComposerOptions & { loaded: boolean } {
-  const [state, setState] = useState<{ node: NodeId; options: RemoteComposerOptions } | undefined>()
+export function useRemoteComposerOptions(node: NodeId | undefined, threadId?: string): RemoteComposerOptions & { loaded: boolean } {
+  const [state, setState] = useState<{ node: NodeId; threadId?: string; options: RemoteComposerOptions } | undefined>()
   useEffect(() => {
     if (!node) return
     let cancelled = false
     let delay = 1000
     let timer: ReturnType<typeof setTimeout> | undefined
-    const cached = cachedRemoteComposerOptions(node)
-    if (cached) setState({ node, options: cached })
+    const cached = cachedRemoteComposerOptions(node, threadId)
+    if (cached) setState({ node, threadId, options: cached })
     const read = () => {
       clearTimeout(timer)
       if (cancelled) return
-      void readRemoteComposerOptions(node).then(
+      void readRemoteComposerOptions(node, threadId).then(
         (options) => {
           if (cancelled) return
           delay = 1000
-          setState({ node, options })
+          setState({ node, threadId, options })
         },
         (error: unknown) => {
           if (cancelled) return
@@ -78,10 +78,11 @@ export function useRemoteComposerOptions(node: NodeId | undefined): RemoteCompos
     // What that computer lets this device do can change while the chat is open; coming back to the window asks again,
     // and so does a send there refused because it changed.
     window.addEventListener('focus', read)
-    const offRead = onRemoteComposerOptionsRead((readNode, options) => { if (!cancelled && readNode === node) setState({ node, options }) })
+    // A read for the computer alone keeps this thread's skills.
+    const offRead = onRemoteComposerOptionsRead((readNode, options) => { if (!cancelled && readNode === node) setState({ node, threadId, options: cachedRemoteComposerOptions(node, threadId) ?? options }) })
     return () => { cancelled = true; clearTimeout(timer); window.removeEventListener('focus', read); offRead() }
-  }, [node])
-  const options = state && state.node === node ? state.options : node ? cachedRemoteComposerOptions(node) : undefined
+  }, [node, threadId])
+  const options = state && state.node === node && state.threadId === threadId ? state.options : node ? cachedRemoteComposerOptions(node, threadId) : undefined
   return node && options
     ? { ...options, loaded: true }
     : { providers: [], defaultModel: null, loaded: false }

@@ -241,19 +241,23 @@ with it, see [Claude's client name](claude-native-proxy.md).
 
 ## Codex, a second account
 
-- Add provider → Codex → Use my Codex CLI, once the user's own Codex is added, adds
-  another account on the same `codex` with a home of its own. (A managed entry, which downloads its
-  own Codex and signs in with ChatGPT inside Mousse, is a separate setup and is unchanged.) An
-  added entry may also be put on the user's own home; it then runs as the built-in does, with the
-  terminal sign-in.
+- Add provider → Codex → Configure manually offers one Codex setup with two choices: **Use my
+  existing Codex setup** and **Set up a separate Codex in Mousse** (a managed entry, which downloads
+  its own Codex and signs in with ChatGPT inside Mousse). Each names the `config.toml` it would read
+  on the computer the page shows, as that computer answers `providers.instances.addPreview`.
+- Use my existing Codex setup always reads the user's own `config.toml`, never a folder of its own.
+  Once an entry on the computer reads that file, the computer says so (`addedAs`) and the choice
+  shows as added, greyed and naming that entry; another account is a separate Codex in Mousse.
 - An added entry with its own home runs every process (status, chats, sign-in, sign-out) with
   `CODEX_HOME` and `CODEX_SQLITE_HOME` set to that home. `HOME` is not changed. Nothing in the
   `CODEX_*` (except `CODEX_CA_CERTIFICATE`), `OPENAI_*`, `CHATGPT_*`, `AZURE_*` or `AWS_*` families,
   and no bare `ACCESS_TOKEN`, is inherited from Mousse's environment (no key, token, route, login
-  server or cloud credential of the user's). Variables set on the entry apply on top, except those
-  families: Settings refuses them, a stored one is dropped at launch, and the entry says which ones
-  are not used. The variable names were checked against the text of Codex 0.162's program file,
-  which was not run.
+  server or cloud credential of the user's). Variables set on the entry apply on top, Codex's own
+  included (logging, MCP, sandbox and patch behaviour), except the ones that hold or move the
+  sign-in: the `OPENAI_*`, `CHATGPT_*`, `AZURE_*` and `AWS_*` families, Codex's keys, tokens and login,
+  identity and exec servers, and any `CODEX_*` name holding TOKEN, KEY, SECRET, AUTH, URL or a
+  similar word. Settings refuses those, a stored one is dropped at launch, and the entry says which
+  ones are not used. The variable names were read from Codex 0.162.1's program file, which was not run.
 - Launch arguments are applied as given, except `-c` / `--config` overrides of `openai_base_url`,
   `chatgpt_base_url`, `sqlite_home`, `log_dir`, `cli_auth_credentials_store`, `model_provider` and
   `model_providers`: they win over the home's `config.toml` and would move the sign-in or the state,
@@ -298,6 +302,14 @@ with it, see [Claude's client name](claude-native-proxy.md).
 - Two entries signed in with the same email show "Same account as …" even when they are different
   workspaces of that email: Codex reports the email and plan, not the workspace.
 - Two entries signed in to the same account say so ("Same account as …").
+
+- The app-server of an entry on a terminal sign-in stays open between turns. A turn's setup (its workspace and
+  snapshots) starts it and checks the sign-in alongside, so the turn finds it ready. Mousse replaces it when the
+  sign-in it started with changes: in `auth.json` the sign-in mode, the API key or the account and user its tokens
+  name, in `config.toml` the credential store, forced login, ChatGPT address or model provider. A token refresh and
+  other settings (trusted projects, appearance, skills, MCP servers) are not a change. A turn already running, or
+  admitted and starting, keeps the process until it ends; the next turn gets a new one. A turn that fails because
+  Mousse closed its process names the reason ("Codex app-server was closed (sign-in changed)").
 
 ## Notes
 

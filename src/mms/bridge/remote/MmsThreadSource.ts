@@ -140,7 +140,9 @@ export class MmsThreadSource implements ThreadSourcePort {
       if (thread.id !== threadId) return
       // A shared stream (any device may read it) names a bot that started the thread only if every device reaches it.
       // An older computer or phone reads the archive time only as `settledAt`.
-      const data = { thread: withLegacySettledAt(withHiddenBots(thread, this.services.botReach?.hiddenFor(this.options.private?.reader))) },
+      const reach = this.services.botReach
+      const reader = this.options.private?.reader
+      const data = { thread: withLegacySettledAt(withHiddenBots(thread, reach?.hiddenFor(reader), !reach || !reader)) },
         fingerprint = JSON.stringify(data)
       if (fingerprint === lastMetadata) return
       lastMetadata = fingerprint
@@ -156,6 +158,11 @@ export class MmsThreadSource implements ThreadSourcePort {
     }
     this.services.events.on('threads:updated', lists)
     disposers.push(() => this.services.events.off('threads:updated', lists))
+    const reach = this.services.botReach
+    if (reach && this.options.private?.reader) disposers.push(reach.onChange(() => {
+      const thread = this.services.threads.getThread(threadId)
+      if (thread?.answeredAs) metadata(thread)
+    }))
     if (this.options.private) disposers.push(...this.privateNotes(threadId, deliver))
     return () => {
       for (const dispose of disposers) dispose()
@@ -206,6 +213,16 @@ export class MmsThreadSource implements ThreadSourcePort {
     })
     on(s.orchestrator, 'thread-title-generation-failed', (payload: { threadId?: string }) => {
       if (payload?.threadId === threadId) deliver('thread.title-generation-failed', payload, true)
+    })
+    // What the thread runs in the background changed (a monitor started or printed, a command ended): the whole picture,
+    // as a window on this computer is sent it (`thread.backgroundWork`), so the status row there keeps up.
+    on(s.orchestrator, 'background-work', (payload: { threadId?: string }) => {
+      if (payload?.threadId !== threadId) return
+      try {
+        deliver('thread.backgroundWork', s.orchestrator.backgroundWork(threadId), true)
+      } catch {
+        // A picture that cannot be read now is not worth failing the stream for; the reader reads it when it opens the thread.
+      }
     })
     // A Send now click's outcome, for the window on another computer that clicked it (`orchestrator.steerNow`).
     on(s.orchestrator, 'steer-now', (payload: { threadId?: string; requestId?: string; outcome?: string }) => {

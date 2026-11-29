@@ -57,7 +57,7 @@ import {
   type StoredCliConfig
 } from '../../cliConfig'
 import { resolveWindowsShim } from '../../resolveWindowsShim'
-import { claudeAccountSubject, claudeAutoModeDisabled, claudeBypassDisabled, claudeChoosesCacheTtl, claudeEffectiveVariable, claudeSignInEnvironment, claudeTurnCredentialKey, claudeTurnVariable } from './accountSubject'
+import { claudeAccountSubject, claudeAutoModeDisabled, claudeBypassDisabled, claudeCacheTtlChoice, claudeChoosesCacheTtl, claudeEffectiveVariable, claudeSignInEnvironment, claudeTurnCredentialKey, claudeTurnVariable } from './accountSubject'
 import {
   ClaudeMetricsCollector,
   ClaudeNativeEditCounter,
@@ -1848,9 +1848,20 @@ export class ClaudeSubscriptionProviderService {
     const name = this.entrypointEnv(this.environment()).CLAUDE_CODE_ENTRYPOINT
     return name !== MOUSSE_CLAUDE_ENTRYPOINT || saved.entrypoint === MOUSSE_CLAUDE_ENTRYPOINT ? { CLAUDE_CODE_ENTRYPOINT: name! } : {}
   }
-  /** The variable that keeps a turn's prompt cache for an hour, when `promptCacheHourOn` says so. */
-  private promptCacheEnv(choice: boolean | undefined, cwd: string | undefined): Record<string, string> {
-    return this.promptCacheHour(cwd, undefined, choice).on ? { CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' } : {}
+  /**
+   * The variable that sets a turn's prompt cache lifetime: an hour when `promptCacheHourOn` says so. A locked turn loads
+   * none of the user's settings files and starts from an allowlist, so a lifetime the user chose there or in their
+   * environment never reaches it (a bot would write five-minute caches while their threads keep an hour): it carries
+   * that choice as the variable instead, or Mousse's own rule when the choice is not a lifetime Claude Code takes.
+   */
+  private promptCacheEnv(choice: boolean | undefined, cwd: string | undefined, locked = false): Record<string, string> {
+    const state = this.promptCacheHour(cwd, undefined, choice)
+    if (locked && state.userSetting) {
+      const chosen = claudeCacheTtlChoice(this.environment())
+      if (chosen) return { CLAUDE_CODE_PROMPT_CACHE_TTL: chosen }
+      return promptCacheHourOn({ basis: state.basis }, choice) ? { CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' } : {}
+    }
+    return state.on ? { CLAUDE_CODE_PROMPT_CACHE_TTL: '1h' } : {}
   }
   /** When each proxy origin's seats were last asked for here, so a proxy that does not list them is not asked every turn. */
   private readonly seatsAsked = new Map<string, number>()
@@ -3400,7 +3411,7 @@ export class ClaudeSubscriptionProviderService {
     // A locked turn's environment is built from nothing (`lockedEnv`), with the instance's key last.
     // The compaction threshold is set over both: Claude Code's own session holds the tool calls and
     // results that fill its context, so only its auto-compact can keep it under the threshold.
-    const compaction = { ...claudeAutoCompactEnv(input.autoCompactTokens), ...this.promptCacheEnv(input.promptCacheHour, locked ? undefined : input.cwd) }
+    const compaction = { ...claudeAutoCompactEnv(input.autoCompactTokens), ...this.promptCacheEnv(input.promptCacheHour, locked ? undefined : input.cwd, Boolean(locked)) }
     // Bot turns start with the platform allowlist. The owner's entry keeps only its sign-in,
     // including one stored in Claude settings, since the turn loads none of those settings.
     const ownerEnv = this.environment()

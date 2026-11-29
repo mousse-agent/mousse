@@ -17,6 +17,7 @@ import type { EditorInfo, Project, Thread } from '../../src/shared/types'
 const actions = vi.hoisted(() => ({
   selectThread: vi.fn(async () => undefined),
   createAndSelectThread: vi.fn(async () => undefined),
+  createAndSelectNoProjectThread: vi.fn(async () => undefined),
   createAndSelectProjectThread: vi.fn(async () => undefined)
 }))
 vi.mock('../../src/renderer/lib/threadActions', () => actions)
@@ -187,8 +188,12 @@ describe('No project', () => {
     expect(host.querySelector('button[data-thread-id="c"]')).not.toBeNull()
     const group = host.querySelector('.threads-sidebar-other-threads')!
     expect(group.querySelector('.threads-sidebar-project-more')).toBeNull()
-    // Its one action is the global new thread, with no project.
-    expect(group.querySelector('.threads-sidebar-project-new-chat')?.getAttribute('aria-label')).toBe('New thread')
+    // Its one action is a new thread with no project, even when the last new thread was in a project.
+    const newThread = group.querySelector('.threads-sidebar-project-new-chat')!
+    expect(newThread.getAttribute('aria-label')).toBe('New thread')
+    click(newThread)
+    expect(actions.createAndSelectNoProjectThread).toHaveBeenCalled()
+    expect(actions.createAndSelectThread).not.toHaveBeenCalled()
     act(() => { projectRow('No project').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })) })
     expect(menu()).toBeNull()
   })
@@ -254,7 +259,7 @@ describe('the project menu', () => {
       'New thread', 'New thread from a pull request', '—',
       'Open in Cursor', 'Show in Finder', 'Copy path', '—',
       'Pin', 'Rename', 'Change folder…', 'Change icon…', 'Git', '—',
-      'Remove project…'
+      'Remove project'
     ])
   })
 
@@ -284,13 +289,27 @@ describe('the project menu', () => {
     expect(menu()).not.toBeNull()
     // The parent's arrows skip the closed submenu.
     key(menuItem('Git'), { key: 'ArrowDown' })
-    expect(document.activeElement?.textContent).toBe('Remove project…')
+    expect(document.activeElement?.textContent).toBe('Remove project')
 
     act(() => { menuItem('Git').parentElement!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body })) })
     click(menuItem('Trust this repository\'s Git settings'))
     await flush()
     expect(trustGitSettings).toHaveBeenCalledWith('p1')
     expect(menu()).toBeNull()
+  })
+
+  it('offers Trust this repository\'s Git settings on a project of another computer, and asks that computer', async () => {
+    const trustGitSettings = vi.fn(async () => ({ filters: [] }))
+    ;(window as unknown as { mousse: Record<string, unknown> }).mousse = new Proxy({ projects: { trustGitSettings } } as Record<string, unknown>, {
+      get: (target, name: string) => target[name] ?? (preload() as Record<string, unknown>)[name]
+    })
+    const node = 'nod_0123456789abcdefghjkmnpqrs'
+    show([], { projects: [project(`${node}:p2`, 'Mousse', { node })] })
+    openMenu()
+    act(() => { menuItem('Git').parentElement!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body })) })
+    click(menuItem('Trust this repository\'s Git settings'))
+    await flush()
+    expect(trustGitSettings).toHaveBeenCalledWith(`${node}:p2`)
   })
 
   it('opens the folder in the editor and the file manager, and copies its path', async () => {

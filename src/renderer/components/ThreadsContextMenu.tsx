@@ -51,7 +51,7 @@ export interface ThreadsContextMenuTarget {
   path?: string
   /** Threads only: when it archives itself (`Thread.expiresAt`). */
   expiresAt?: string
-  /** Threads only: its expiry can be set here (a thread of this computer that is not a subagent). */
+  /** Threads only: its expiry can be set here (any thread that is not a subagent, wherever it runs). */
   canExpire?: boolean
   /** Threads only: at expiry a running turn is stopped (`Thread.expiryStopsRun`); kept when the time changes. */
   expiryStopsRun?: boolean
@@ -334,7 +334,7 @@ export function ThreadsContextMenu({
           )}
         </Submenu>
       )}
-      {target.type === 'project' && onTrustGitSettings && !target.node && (
+      {target.type === 'project' && onTrustGitSettings && (
         <Submenu icon={<GitBranch />} label="Git">
           <button
             type="button"
@@ -363,7 +363,7 @@ export function ThreadsContextMenu({
           onClick={onRemove}
         >
           <DeleteRegular />
-          <span>Remove project…</span>
+          <span>Remove project</span>
         </button>
       )}
       {/* A thread is archived before it can be deleted; deleting is permanent and stays on the thread's computer. */}
@@ -434,9 +434,10 @@ export interface BotRowMenuTarget {
   offlineComputer?: string
   /**
    * What is set up on the bot itself. `off`: why it can't be from here (a bot of another computer that is offline, or
-   * where this computer has only Use bot access); the items show greyed with it as their tooltip.
+   * where this computer has only Use bot access); the items show greyed with it as their tooltip. `builtIn`: a built-in
+   * bot (Mousse), which has no Delete.
    */
-  setup?: { paused: boolean; canWall: boolean; off?: string; wallTitle?: string }
+  setup?: { paused: boolean; canWall: boolean; off?: string; wallTitle?: string; builtIn?: boolean }
 }
 
 /**
@@ -477,8 +478,10 @@ export function BotRowMenu({ x, y, target, onClose, onAction }: { x: number; y: 
           {item('look', <Image />, 'Change look', { off: setup.off })}
           {item('pause', setup.paused ? <Play /> : <Pause />, setup.paused ? 'Resume' : 'Pause', { off: setup.off })}
           {setup.canWall && item('private', <Lock />, 'Make private', { title: setup.wallTitle ?? 'Only this computer reaches it. Change it in About.', off: setup.off })}
-          <Separator />
-          {item('delete', <DeleteRegular />, 'Delete bot', { danger: true, off: setup.off })}
+          {!setup.builtIn && <>
+            <Separator />
+            {item('delete', <DeleteRegular />, 'Delete bot', { danger: true, off: setup.off })}
+          </>}
         </>
       )}
     </MenuFrame>

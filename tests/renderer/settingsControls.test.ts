@@ -376,4 +376,32 @@ describe('the settings model picker', () => {
     expect(onSelect).toHaveBeenCalledWith('claude-subscription', { model: 'opus', effort: 'low' }, undefined)
     expect(document.querySelector('.model-picker-run-settings')).toBeNull()
   })
+
+  it('shows the instance badge on the button when two accounts share a logo', () => {
+    const neon: LlmModelOption = { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['low', 'high'], defaultEffort: 'high' }
+    const providers = [
+      { id: 'antigravity', instanceId: 'antigravity', label: 'Antigravity', models: [neon] },
+      { id: 'antigravity:work', instanceId: 'antigravity:work', label: 'Antigravity Work', models: [neon] }
+    ] as unknown as LlmProviderOption[]
+
+    act(() => root.render(createElement(SettingsModelPicker, {
+      providers,
+      providerId: 'antigravity:work',
+      instanceId: 'antigravity:work',
+      modelId: 'gemini-4-neon',
+      ariaLabel: 'Default model',
+      onSelect: vi.fn()
+    })))
+    expect(host.querySelector('.settings-model-btn .provider-icon-badge')?.textContent).toBe('W')
+
+    act(() => root.render(createElement(SettingsModelPicker, {
+      providers,
+      providerId: 'antigravity',
+      instanceId: 'antigravity',
+      modelId: 'gemini-4-neon',
+      ariaLabel: 'Default model',
+      onSelect: vi.fn()
+    })))
+    expect(host.querySelector('.settings-model-btn .provider-icon-badge')).toBeNull()
+  })
 })

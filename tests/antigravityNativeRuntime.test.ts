@@ -496,3 +496,31 @@ describe('launching each runtime', () => {
     expect(call.env.ANTIGRAVITY_HARNESS_PATH).toBe(join(dir, process.platform === 'win32' ? 'localharness_external.exe' : 'localharness_external'))
   })
 })
+
+describe('while agy update replaces the user\'s agy', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('keeps the agy it found until the update ends, then looks it up again', async () => {
+    const first = setup()
+    await first.service.install()
+    // Mousse's own agy is installed too: the copy a missing user agy falls back to.
+    const { service, driver, paths } = setup({ home: first.home, gatewayLookup: true })
+    let found: string | undefined = paths.userAgy
+    const runtime = runtimeOf(driver, () => found)
+    const runs = async () => (await service.cliConfig()).resolvedBinaryPath
+    expect(await runs()).toBe(paths.userAgy)
+
+    vi.useFakeTimers({ toFake: ['Date'] })
+    runtime.holdExecutable?.(true)
+    // The update moved the file aside, for longer than a lookup is kept.
+    found = undefined
+    vi.setSystemTime(Date.now() + 60_000)
+    expect(await runs()).toBe(paths.userAgy)
+    expect(service.managedRuntime()).toBeUndefined()
+
+    // Once it ends, the next read looks again: here the update left no agy, so Mousse's own runs.
+    runtime.holdExecutable?.(false)
+    expect(await runs()).toBe(service.managedRuntime()?.path)
+    expect(service.managedRuntime()).toBeDefined()
+  })
+})

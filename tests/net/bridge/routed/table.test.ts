@@ -8,6 +8,7 @@ import {
   ROUTED_AGENT_METHODS,
   ROUTED_DROPPABLE_KEYS,
   ROUTED_FORBIDDEN_KEYS,
+  ROUTED_HELD_SEND_METHOD,
   ROUTED_LOCAL_METHODS,
   ROUTED_METHODS,
   ROUTED_STAGED_KEY,
@@ -102,7 +103,7 @@ const transportRows = (): Record<string, RoutedRow> =>
       `routed.${name}`,
       {
         capability: row.capability,
-        durable: name === 'stage',
+        durable: name === 'stage' || name === 'stage.open' || name === 'stage.part',
         version: row.version,
         target: 'computer',
         keys: row.keys,
@@ -150,7 +151,8 @@ describe('the routed method table', () => {
       }
     }
     for (const [method, row] of Object.entries(ROUTED_METHODS)) {
-      if (row.via === 'protocol')
+      // The read of a held message is an agent's only: the owner answers it from the mark (`RemoteAgentCalls`), never a window.
+      if (row.via === 'protocol' && method !== ROUTED_HELD_SEND_METHOD)
         expect(protocol.has(method), `${method} is not a protocol method`).toBe(true)
       if (row.via === 'domain')
         expect(domain.has(method), `${method} is not a domain method`).toBe(true)
@@ -168,12 +170,13 @@ describe('the routed method table', () => {
     for (const [method, row] of Object.entries(ROUTED_METHODS))
       for (const key of ROUTED_FORBIDDEN_KEYS)
         expect(row.keys, `${method} takes ${key}`).not.toContain(key)
-    // Only projects.open names a path of the owner's disk; file and Git rows name a thread or a project.
+    // Only these name a path of the owner's disk; file and Git rows name a thread or a project. `review.turnFile`
+    // names a file the thread's own Edit and Write calls wrote, and the owner reads no other (`turnFiles.test.ts`).
     expect(
       Object.entries(ROUTED_METHODS)
         .filter(([, row]) => row.absolutePath)
         .map(([method]) => method)
-    ).toEqual(['projects.open', 'sourceControl.clone', 'folders.browse'])
+    ).toEqual(['review.turnFile', 'projects.open', 'sourceControl.clone', 'folders.browse'])
     for (const [method, row] of Object.entries(ROUTED_METHODS))
       if (method.startsWith('files.') || method.startsWith('git.'))
         expect(row.target, method).toMatch(/^(thread|folder|project)$/)
@@ -260,6 +263,7 @@ describe('the routed method table', () => {
   it('lets only the rows that carry large values stage them, and never a key the row lacks', () => {
     const staging = Object.entries(ROUTED_METHODS).filter(([, row]) => row.stageable)
     expect(staging.map(([method]) => method).sort()).toEqual([
+      'files.save',
       'files.write',
       'orchestrator.answerQuestions',
       'orchestrator.send',
@@ -282,7 +286,9 @@ describe('the routed method table', () => {
   })
 
   it('marks an agent\'s call on the seven rows of a remote subagent\'s calls and on threads.archive, from a version an older owner refuses, never dropped', () => {
-    const marked = Object.entries(ROUTED_METHODS).filter(([, row]) => row.keys.includes(ROUTED_AGENT_KEY)).map(([method]) => method)
+    // The read of a held message (#2045) takes the mark always, on a row of its own: an owner without it has no such row.
+    const marked = Object.entries(ROUTED_METHODS).filter(([method, row]) => row.keys.includes(ROUTED_AGENT_KEY) && method !== ROUTED_HELD_SEND_METHOD).map(([method]) => method)
+    expect(ROUTED_METHODS[ROUTED_HELD_SEND_METHOD]?.required).toContain(ROUTED_AGENT_KEY)
     // `threads.archive` takes the mark apart from the seven: an owner without it still takes a subagent's marked calls.
     expect(marked.filter((method) => method !== 'threads.archive').sort()).toEqual(Object.keys(ROUTED_AGENT_METHODS).sort())
     expect(marked.sort()).toEqual([

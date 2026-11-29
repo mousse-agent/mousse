@@ -38,6 +38,7 @@ import type {
   ThreadSentFrom,
   ThreadStartedFrom
 } from '../../shared/types'
+import type { ThreadArchiveKept } from '../../shared/archiveBlockers'
 import { isDefaultThreadName } from '../../shared/threadTitle'
 import { visibleThreads } from '../../shared/threadLineage'
 import { normalizeQueuedMessages } from '../queue/ThreadMessageQueue'
@@ -99,6 +100,8 @@ interface ThreadMeta {
   createdByThreadId?: string
   /** See `Thread.startedByBot`. */
   startedByBot?: { botId: string; name: string; node?: string }
+  answeredAs?: Thread['answeredAs']
+  answeredAsJournaled?: true
   /** See `Thread.hidden`. */
   hidden?: true
   startedFrom?: ThreadStartedFrom
@@ -1362,6 +1365,7 @@ export class ThreadDataStore extends EventEmitter {
       createdByThreadId?: string
       /** See `Thread.startedByBot`. */
       startedByBot?: { botId: string; name: string }
+      answeredAs?: Thread['answeredAs']
       /** See `Thread.hidden`. */
       hidden?: boolean
       scheduledJobId?: string
@@ -1397,6 +1401,7 @@ export class ThreadDataStore extends EventEmitter {
     if (opts?.lineage) meta.lineage = structuredClone(opts.lineage)
     if (opts?.createdByThreadId) meta.createdByThreadId = opts.createdByThreadId
     if (opts?.startedByBot) meta.startedByBot = { botId: opts.startedByBot.botId, name: opts.startedByBot.name }
+    if (opts?.answeredAs) meta.answeredAs = structuredClone(opts.answeredAs)
     if (opts?.hidden === true) meta.hidden = true
     if (opts?.modelOverride) meta.modelOverride = structuredClone(opts.modelOverride)
     if (opts?.permissionMode) meta.permissionMode = opts.permissionMode
@@ -1873,7 +1878,7 @@ export class ThreadDataStore extends EventEmitter {
   /** `touch: false` keeps `updatedAt`, for repairs that must not reorder the sidebar. */
   updateThreadMeta(
     id: string,
-    partial: Partial<Pick<Thread, 'name' | 'titleSource' | 'modelOverride' | 'permissionMode' | 'worktreeEnabled' | 'lineage' | 'createdByThreadId' | 'startedFrom' | 'sentFrom' | 'runsOn' | 'native' | 'workspaceBinding' | 'pullRequest' | 'goal' | 'expiresAt' | 'expiryStopsRun'>>,
+    partial: Partial<Pick<Thread, 'name' | 'titleSource' | 'modelOverride' | 'permissionMode' | 'worktreeEnabled' | 'lineage' | 'createdByThreadId' | 'startedFrom' | 'sentFrom' | 'runsOn' | 'native' | 'workspaceBinding' | 'pullRequest' | 'goal' | 'expiresAt' | 'expiryStopsRun' | 'answeredAsJournaled'>>,
     opts: { touch?: boolean; ifRevision?: number; pullRequestInfo?: PullRequestInfo } = {}
   ): Thread {
     const thread = this.getThread(id)
@@ -1936,6 +1941,26 @@ export class ThreadDataStore extends EventEmitter {
       const next: Thread = { ...base }
       if (failure) next.setupFailure = failure
       else delete next.setupFailure
+      return next
+    })
+    if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
+    this.patchListCache(updated)
+    this.emit('updated', updated)
+    this.emit('list-changed', { id })
+    return true
+  }
+
+  /**
+   * Keeps or clears why the thread its agent asked to archive stayed open (`Thread.archiveKept`). Not activity:
+   * `updatedAt` stays. Writes and announces the list only when it changed; a missing thread is left alone.
+   */
+  setThreadArchiveKept(id: string, kept: ThreadArchiveKept | undefined): boolean {
+    const thread = this.getThread(id)
+    if (!thread || (!thread.archiveKept && !kept) || JSON.stringify(thread.archiveKept) === JSON.stringify(kept)) return false
+    const updated = this.writeThreadMeta(thread, (base) => {
+      const next: Thread = { ...base }
+      if (kept) next.archiveKept = kept
+      else delete next.archiveKept
       return next
     })
     if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
@@ -2031,7 +2056,10 @@ export class ThreadDataStore extends EventEmitter {
     return updated
   }
 
-  /** Archives (`archived`) or unarchives a thread; an archived thread is unpinned. */
+  /**
+   * Archives (`archived`) or unarchives a thread; an archived thread is unpinned, and an archive its agent asked for that
+   * was kept no longer stands (`Thread.archiveKept`).
+   */
   setThreadArchived(id: string, archived: boolean): Thread {
     const thread = this.getThread(id)
     if (!thread) {
@@ -2044,6 +2072,7 @@ export class ThreadDataStore extends EventEmitter {
       if (archived) {
         next.archivedAt = now
         delete next.pinnedAt
+        delete next.archiveKept
       } else {
         delete next.archivedAt
       }

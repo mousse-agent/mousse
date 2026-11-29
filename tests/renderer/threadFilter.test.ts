@@ -9,6 +9,8 @@ import { filterNarrows, filterSuggestions, LOCAL_COMPUTER_ID, orderOptions, thre
 const at = '2026-11-18T10:00:00.000Z'
 const thread = (over: Partial<Thread> = {}): Thread => ({ id: 't', name: 'Fix steer after the answer', createdAt: at, updatedAt: at, projectId: 'p1', ...over } as Thread)
 const alpha = { startedByBot: { botId: 'b1', name: 'Alpha (old name)' } }
+// The owner's own No project thread, answered as bot b1 (`Thread.answeredAs`), named as the bot was then.
+const quickChat: Partial<Thread> = { projectId: undefined, answeredAs: { botId: 'b1', name: 'Old name', kind: 'quick_chat' } }
 const filter = (over: Partial<ThreadFilter> = {}): ThreadFilter => ({ query: '', show: 'mine', projectId: null, botId: null, computerIds: [], archived: false, ...over })
 const context = {
   // p1 and p1-mac are one project on two computers.
@@ -46,6 +48,13 @@ describe('which threads the filter keeps', () => {
     ['typed: the project\'s name', {}, { query: 'mous' }, true],
     ['typed: the bot\'s name now', alpha, { query: 'alpha' }, true],
     ['typed: the bot\'s name when it started the thread, when the bot is gone', { startedByBot: { botId: 'gone', name: 'Monty' } }, { query: 'monty', show: 'all' }, true],
+    ['a bot: a Quick chat answered as it', quickChat, { botId: 'b1' }, true],
+    ['a bot: a Quick chat answered as another bot', { answeredAs: { botId: 'b2', name: 'Beta', kind: 'quick_chat' } }, { botId: 'b1', show: 'all' }, false],
+    ['My threads: a Quick chat', quickChat, {}, true],
+    ['Bot threads: a Quick chat, which is the owner\'s own', quickChat, { show: 'bots' }, false],
+    ['typed: the name of the bot a Quick chat is answered as, now', quickChat, { query: 'alpha' }, true],
+    ['typed: the name of the bot Meeting notes were written by, once the bot is gone', { answeredAs: { botId: 'gone', name: 'Scribe', kind: 'meeting_notes' } }, { query: 'scribe' }, true],
+    ['typed: a Quick chat whose label this device never got is found by its title only', {}, { query: 'alpha' }, false],
     ['typed: the computer\'s name', { node: 'mac' }, { query: 'mac mini' }, true],
     ['typed: a word found nowhere', {}, { query: 'steer zebra' }, false],
     ['typed: only spaces', {}, { query: '   ' }, true]

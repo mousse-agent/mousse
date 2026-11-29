@@ -53,7 +53,8 @@ describe('remote subagents over Bridge (issue #469)', () => {
         title: 'Remote tester',
         remote: {
           node: t.node,
-          prompt: 'Run the tests there',
+          // It links the parent, a thread of this computer: there it is named with this computer.
+          prompt: `Run the tests there, as mousse://thread/${parentThread.id} asks`,
           // Wider than the limit the owner set for this computer (Auto-accept edits by default).
           permissionMode: 'auto',
           worktree: false,
@@ -84,6 +85,7 @@ describe('remote subagents over Bridge (issue #469)', () => {
         agent: { threadId: parentThread.id, runId: parent.runId, remote: { node: t.callerNode, title: 'Parent', mode: 'accept_edits' } }
       })
       expect(t.caller.threads.getThread(accepted.childThreadId)!.runsOn).toMatchObject({ node: t.node, ref: t.qualified(far.id) })
+      expect(JSON.stringify(ownerSend.mock.calls[0][0])).toContain(`mousse://thread/${t.callerNode}:${parentThread.id}`)
 
       // Still running there: the task stays open and its row says it is working.
       t.owner.runEngine.markStarting(launched.remoteRunId)
@@ -95,7 +97,7 @@ describe('remote subagents over Bridge (issue #469)', () => {
       // The run there ends with a reply: the parent's task publishes it.
       vi.spyOn(t.owner.orchestrator, 'getMessages').mockImplementation((threadId) =>
         threadId === far.id
-          ? [{ id: 'm1', role: 'assistant', content: 'Everything passes there.', timestamp: new Date().toISOString() }] as never
+          ? [{ id: 'm1', role: 'assistant', content: 'Everything passes there: mousse://thread/t-notes.', timestamp: new Date().toISOString() }] as never
           : []
       )
       // The reply is read from the thread's session (a real turn has one; the stand-in made none).
@@ -104,7 +106,8 @@ describe('remote subagents over Bridge (issue #469)', () => {
       await service.pass()
       expect(t.caller.runEngine.delegations.get(accepted.delegationId)).toMatchObject({
         status: 'result_available',
-        result: { runStatus: 'completed', text: 'Everything passes there.' }
+        // Its link to a thread there opens that thread here, as in the window's transcript.
+        result: { runStatus: 'completed', text: `Everything passes there: mousse://thread/${t.qualified('t-notes')}.` }
       })
       expect(t.caller.runEngine.remoteSubagents.get(accepted.delegationId)!.state).toBe('done')
       // The notice the parent reads says where the subagent really worked: on the other computer, never in the parent's

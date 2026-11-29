@@ -388,6 +388,23 @@ describe('a steer made while a prompt is on its way', () => {
 const clickNewThread = () => act(async () => { host.querySelector<HTMLButtonElement>('button[aria-label="New thread"]')!.click() })
 const newDraft = { id: 'draft', name: 'New Chat', createdAt: '', updatedAt: '', order: 0, worktreeEnabled: false, settingsRevision: 1 }
 
+// The chat holding unsent text is a draft of its own: New thread opens a fresh chat beside it, and the text is there
+// again when the person goes back to that chat.
+async function expectDraftKeptBesideFreshChat(text: string) {
+  const { useAppStore } = await import('../../src/renderer/stores/appStore')
+  const { selectThread } = await import('../../src/renderer/lib/threadActions')
+  const fresh = { ...newDraft, id: 'fresh' }
+  window.mousse.threads.create = vi.fn(async () => fresh)
+  await clickNewThread()
+  await act(async () => { await vi.waitFor(() => expect(useAppStore.getState().activeThreadId).toBe(fresh.id)) })
+  expect(window.mousse.threads.create).toHaveBeenCalledOnce()
+  expect(composerInput().value).toBe('')
+  expect(useAppStore.getState().composerDrafts[newDraft.id]).toBe(text)
+  await act(async () => { await selectThread(newDraft.id) })
+  expect(useAppStore.getState().activeThreadId).toBe(newDraft.id)
+  expect(composerInput().value).toBe(text)
+}
+
 it('lets the person type in New Thread while the service is still making its draft', async () => {
   await mount(undefined, true)
   let finish!: (thread: typeof newDraft) => void
@@ -421,9 +438,8 @@ it('keeps a late selection echo out of a new draft and leaves a later thread sel
   await act(async () => { finish(newDraft) })
   expect(useAppStore.getState().activeThreadId).toBe(later.id)
   expect(window.mousse.threads.select).toHaveBeenCalledExactlyOnceWith(later.id)
-  await clickNewThread()
-  expect(composerInput().value).toBe('Keep this draft for when I return')
   expect(window.mousse.threads.create).toHaveBeenCalledOnce()
+  await expectDraftKeptBesideFreshChat('Keep this draft for when I return')
 })
 
 it('shows a first Send immediately and uses the draft already being created', async () => {
@@ -478,8 +494,7 @@ it('saves the draft when a first Send is waiting for creation and the person lea
   })
   expect(useAppStore.getState().activeThreadId).toBe(later.id)
   expect(orchestrator.sendToThread).not.toHaveBeenCalled()
-  await clickNewThread()
-  expect(composerInput().value).toBe('Keep this after leaving during Send')
+  await expectDraftKeptBesideFreshChat('Keep this after leaving during Send')
 })
 
 it('keeps the text available when creating the draft fails and Retry succeeds', async () => {

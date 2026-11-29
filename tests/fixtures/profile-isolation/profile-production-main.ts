@@ -6,6 +6,7 @@ import { MousseMainService } from '../../../src/mms/MousseMainService'
 import { MmsProtocolServer } from '../../../src/mms/protocol/server'
 import { GuiMmsController } from '../../../src/main/mms/GuiMmsController'
 import { registerGuiIpc } from '../../../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../../../src/main/windows/windowRoles'
 import { PresentationState } from '../../../src/main/mms/PresentationState'
 import { MousseConfigStore } from '../../../src/mms/config/MousseConfigStore'
 import { SettingsStore } from '../../../src/mms/settings/SettingsStore'
@@ -62,9 +63,8 @@ async function main(): Promise<void> {
   const bobServices = await mms.getProfileServices(bob.id)
   await bobServices.start()
 
-  let activeWindow: BrowserWindow | null = null
+  const windows = new WindowRoles()
   const browserView = new BrowserViewManager()
-  browserView.init(() => activeWindow, () => {})
   const chromeSettings = new SettingsStore(MousseConfigStore.load(home, { persist: false }))
   const presentation = new PresentationState()
   presentation.setActiveThreadId('same-thread')
@@ -75,7 +75,7 @@ async function main(): Promise<void> {
     lineEditStats: new LineEditStatsStore(home),
     browserView,
     repoRoot: runtimeRoot
-  }, () => activeWindow)
+  }, windows)
 
   const makeWindow = (): BrowserWindow => new BrowserWindow({
     width: 640,
@@ -92,6 +92,8 @@ async function main(): Promise<void> {
   })
   const alice = makeWindow()
   const bobWindow = makeWindow()
+  windows.register(alice, 'main')
+  windows.register(bobWindow, 'pill')
   const errors: string[] = []
   for (const win of [alice, bobWindow]) {
     win.webContents.on('console-message', (event) => {
@@ -109,21 +111,17 @@ async function main(): Promise<void> {
   const checks: string[] = []
   const pass = (name: string): void => { checks.push(name); console.log(`PASS ${name}`) }
 
-  activeWindow = alice
   const unboundBrowserRejected = await execute<boolean>(alice, 'window.mousse.browser.getState().then(()=>false,()=>true)')
   if (!unboundBrowserRejected) throw new Error('Unbound renderer accessed browser storage')
   pass('unbound browser storage rejected')
 
   const aliceBind = await execute<{ profile: { id: string }; epoch: number; home?: string }>(alice, `window.mousse.profiles.bind(${JSON.stringify(defaultId)})`)
-  activeWindow = bobWindow
   const bobBind = await execute<{ profile: { id: string }; epoch: number; home?: string }>(bobWindow, `window.mousse.profiles.bind(${JSON.stringify(bob.id)})`)
   if (aliceBind.profile.id !== defaultId || bobBind.profile.id !== bob.id || 'home' in aliceBind || 'home' in bobBind) {
     throw new Error('Trusted binding result was incorrect or exposed a profile path')
   }
   pass('two production preload windows bound without path disclosure')
-  activeWindow = alice
   const aliceThread = await execute<{ id: string }>(alice, `window.mousse.threads.createAndSelect('Alice fixture')`)
-  activeWindow = bobWindow
   const bobThread = await execute<{ id: string }>(bobWindow, `window.mousse.threads.createAndSelect('Bob fixture')`)
 
   // Exercise startup through the real Electron preload/IPC after subscription.
@@ -166,9 +164,7 @@ async function main(): Promise<void> {
   if (stale.code !== 'REVISION_CONFLICT' || !stale.details) throw new Error(`Structured revision conflict lost: ${JSON.stringify(stale)}`)
   pass('production platform preload preserves revision conflict details')
 
-  activeWindow = alice
   await execute(alice, `window.mousse.settings.set({appearance:{theme:'light'}})`)
-  activeWindow = bobWindow
   await execute(bobWindow, `window.mousse.settings.set({appearance:{theme:'dark'}})`)
   const [aliceSettings, bobSettings] = await Promise.all([
     execute<{ appearance: { theme: string } }>(alice, 'window.mousse.settings.get()'),
@@ -189,9 +185,7 @@ async function main(): Promise<void> {
   bobServices.ptyManager.emit('data', { ptyId: 'bob-pty', data: 'bob-pty-private', sequence: 1, threadId: bobThread.id, agentId: 'b' })
   mms.orchestrator.emit('turn-state', { threadId: aliceThread.id, turnId: 'alice-turn', phase: 'thinking', updatedAt: new Date().toISOString() })
   bobServices.orchestrator.emit('turn-state', { threadId: bobThread.id, turnId: 'bob-turn', phase: 'thinking', updatedAt: new Date().toISOString() })
-  activeWindow = alice
   await execute(alice, `window.mousse.settings.set({appearance:{theme:'dark'}})`)
-  activeWindow = bobWindow
   await execute(bobWindow, `window.mousse.settings.set({appearance:{theme:'light'}})`)
   const aliceEvents = await waitFor(() => execute<unknown[]>(alice, 'window.__profileEvents'), (events) => events.length >= 5, 'Alice events')
   const bobEvents = await waitFor(() => execute<unknown[]>(bobWindow, 'window.__profileEvents'), (events) => events.length >= 5, 'Bob events')
@@ -218,7 +212,6 @@ async function main(): Promise<void> {
     partitionB.cookies.get({ url: 'https://profile-fixture.invalid', name: 'private' })
   ])
   if (cookieA[0]?.value !== 'alice' || cookieB[0]?.value !== 'bob') throw new Error('Browser partition cookies crossed')
-  activeWindow = alice
   await execute(alice, 'window.mousse.browser.clearCookies()')
   const [clearedA, retainedB] = await Promise.all([
     partitionA.cookies.get({ url: 'https://profile-fixture.invalid', name: 'private' }),

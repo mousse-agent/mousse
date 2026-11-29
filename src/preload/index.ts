@@ -12,7 +12,7 @@ import type { FontRole, LoadedGoogleFont } from '../shared/fontSettings'
 import type { NetStatus } from '../shared/net/local'
 import type { ThreadToastPayload } from '../shared/threadToast'
 import type { RemoteAskResult, RemoteOpenResult, RemoteRoute } from '../shared/remoteEditor'
-import type { CommandId } from '../shared/commands'
+import type { CommandId, CommandRun } from '../shared/commands'
 import type { ProjectIconChoice, ProjectIconImage } from '../shared/projectIcon'
 import type { StoredWallpaperInfo, WallpaperPieceResult } from '../shared/themes/wallpaperImage'
 import type { LocalTtsModelId, LocalTtsModelStatus, NativeSpeechResult, ProviderSpeechRequest, ProviderSpeechResult } from '../shared/readAloud'
@@ -22,6 +22,7 @@ import { UPDATE_IPC, type UpdateChannel, type UpdateState } from '../shared/upda
 import { REMOTE_UPDATE_IPC, type RemoteUpdateToast } from '../shared/remoteUpdates'
 import type { SubagentSummary, SubagentsUpdatedEvent } from '../shared/subagents'
 import type { ThreadBackgroundWork } from '../shared/backgroundWork'
+import type { ThreadArchiveRefusal } from '../shared/archiveBlockers'
 import type {
   Agent,
   BrowserBounds,
@@ -95,6 +96,7 @@ import type {
   Task,
   TaskStatus,
   Thread,
+  ThreadAnsweredAsInput,
   ThreadListVersion,
   ThreadRowPayload,
   ThreadActivitySnapshot,
@@ -126,6 +128,7 @@ import type {
 import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '../shared/profiles/types'
 import type { WarmStartView } from '../shared/warmStart'
 import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent, TitleOptions } from '../shared/settings'
+import type { PillAction, PillContentBounds, PillShortcutStatus, PillSizeRequest } from '../shared/pill'
 import type { LineEditStatsSnapshot, UsageStatsSnapshot } from '../shared/lineEditStats'
 import type {
   McpConfigSourceDescriptor,
@@ -144,6 +147,7 @@ import type { MoveResult } from '../shared/harness/move'
 import type { LocalCheckToolsInput, LocalCheckToolsResult, LocalConnectInput, LocalConnectResult, LocalServerRow, LocalSetModelInput } from '../shared/localServers'
 import type {
   AddInstanceInput,
+  AddPreview,
   InstanceConfigPatch,
   ModelPrefsPatch,
   ProviderAddOption,
@@ -222,6 +226,15 @@ async function attachmentPath(file: File, target: { kind: 'bot' } | { kind: 'thr
 
 /** The warm start is read once per page load (`app.warmStartView`). */
 let warmStartTaken = false
+
+// Open in Mousse can create this page. Hold the latest request until the
+// main renderer has bound its profile and installed its listener.
+let pendingOpenThread: string | undefined
+const openThreadListeners = new Set<(threadId: string) => void>()
+ipcRenderer.on('app:openThread', (_event, threadId: string) => {
+  if (openThreadListeners.size === 0) pendingOpenThread = threadId
+  else for (const listener of openThreadListeners) listener(threadId)
+})
 
 const api = {
   platform: process.platform,
@@ -371,9 +384,6 @@ const api = {
      */
     steerNow: (request: { threadId: string; runId: string; holdGeneration: number; itemIds: string[]; clientRequestId: string }): Promise<{ ok: boolean; reason?: string }> =>
       ipcRenderer.invoke('orchestrator:steerNow', request),
-    /** "Also tell subagents": what the person just told the thread reaches its subagents still working, with where it went for each. */
-    correctSubagents: (threadId: string, text: string, clientRequestId: string): Promise<{ deliveries: Array<{ threadId: string; title: string | null; state: 'delivered' | 'pending' | 'not_sent' }> }> =>
-      ipcRenderer.invoke('orchestrator:correctSubagents', threadId, text, clientRequestId),
     /** `threadId` names the thread that asked; a thread on another computer needs it. */
     answerQuestions: (requestId: string, answers: UserQuestionAnswers, threadId?: string): Promise<boolean> =>
       ipcRenderer.invoke('orchestrator:answerQuestions', requestId, answers, threadId),
@@ -388,9 +398,12 @@ const api = {
     /** The thread's saved approval requests, oldest first, with the answers they got. */
     approvalRequests: (threadId: string): Promise<ThreadApprovalRequest[]> =>
       ipcRenderer.invoke('orchestrator:approvalRequests', threadId),
-    /** Every thread's waiting questions and approval requests. */
-    pendingQuestions: (): Promise<PendingUserQuestions[]> =>
-      ipcRenderer.invoke('orchestrator:pendingQuestions'),
+    /**
+     * Every thread's waiting questions and approval requests on this computer, or, given a thread, that thread's own:
+     * a thread of another computer is read there.
+     */
+    pendingQuestions: (threadId?: string): Promise<PendingUserQuestions[]> =>
+      ipcRenderer.invoke('orchestrator:pendingQuestions', threadId),
     abort: (threadId?: string): Promise<boolean> =>
       ipcRenderer.invoke('orchestrator:abort', threadId),
     /** `true`: the running turn takes it. `'queued'`: queued at the end. `'uncertain'`: reply lost. `{ refused: true }`: refused before running. */
@@ -1090,9 +1103,9 @@ const api = {
      * `opts.model` and `opts.permissionMode`: what the composer shows, so the thread is made with them.
      * `opts.started` lists it in the sidebar at once, for a chat created to send a message (ignored with `node`).
      */
-    create: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
+    create: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
       ipcRenderer.invoke('threads:create', name, projectId, opts),
-    createAndSelect: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
+    createAndSelect: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
       ipcRenderer.invoke('threads:createAndSelect', name, projectId, opts),
     select: (threadId: string): Promise<void> => ipcRenderer.invoke('threads:select', threadId),
     /** A page of the messages before `before` of a long thread of another computer. */
@@ -1104,6 +1117,9 @@ const api = {
     /** One image of a queued message that arrived without its bytes (a queue list sends large ones by name). */
     queueImage: (threadId: string, queueItemId: string, index: number): Promise<{ name: string; mimeType: string; data: string }> =>
       ipcRenderer.invoke('threads:queueImage', threadId, queueItemId, index),
+    /** A picture a reply of another computer's thread shows by its file's path (`src`, as the reply writes it). */
+    replyImage: (threadId: string, messageId: string, src: string): Promise<FileAsset> =>
+      ipcRenderer.invoke('threads:replyImage', threadId, messageId, src),
     /** Deletes an archived thread and its subagent threads for good; a thread that is not archived is refused. */
     delete: (threadId: string): Promise<void> => storageInvoke('threads:delete', threadId),
     rename: (threadId: string, name: string): Promise<Thread> =>
@@ -1121,6 +1137,8 @@ const api = {
     fork: (threadId: string, options?: { atRunId?: string }): Promise<{ threadId: string }> => ipcRenderer.invoke('threads:fork', threadId, options),
     /** A side chat of the thread: a fork of it as it is now, not selected (`Thread.lineage.relationship: 'side'`). */
     newSideChat: (threadId: string): Promise<{ threadId: string }> => ipcRenderer.invoke('threads:newSideChat', threadId),
+    /** Holds a thread of another computer in view while this window shows it unselected (an open side chat), or lets go. */
+    focus: (threadId: string, focused: boolean): Promise<void> => ipcRenderer.invoke('threads:focus', threadId, focused),
     setModel: (
       threadId: string,
       model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }
@@ -1150,9 +1168,12 @@ const api = {
       ipcRenderer.invoke('threads:applySettings', threadId, settings, ifRevision),
     setPermissionMode: (threadId: string, mode: PermissionMode): Promise<Thread> =>
       ipcRenderer.invoke('threads:setPermissionMode', threadId, mode),
-    /** Archives (`archived`) or unarchives the thread. */
-    archive: (threadId: string, archived: boolean): Promise<Thread> =>
-      ipcRenderer.invoke('threads:archive', threadId, archived),
+    /**
+     * Archives (`archived`) or unarchives the thread. An archive that would stop what the thread still runs is refused
+     * with what that is (`thread_busy`), unless `force` (Stop and archive).
+     */
+    archive: (threadId: string, archived: boolean, options?: { force?: boolean }): Promise<Thread | ThreadArchiveRefusal> =>
+      ipcRenderer.invoke('threads:archive', threadId, archived, options),
     /** When the thread archives itself (`Thread.expiresAt`); null: never. */
     setExpiry: (threadId: string, expiresAt: string | null, stopsRun?: boolean): Promise<Thread> =>
       ipcRenderer.invoke('threads:setExpiry', threadId, expiresAt, stopsRun),
@@ -1377,8 +1398,9 @@ const api = {
       /** Cancels a running install or update; false when it is not running. */
       cancelInstall: (operationId: string): Promise<boolean> =>
         ipcRenderer.invoke('providers:instances:cancelInstall', operationId),
-      update: (instanceId: string): Promise<ProviderOperationStarted> =>
-        ipcRenderer.invoke('providers:instances:update', instanceId),
+      /** With `version`, goes back to that earlier version (the snapshot's `rollback`) instead. */
+      update: (instanceId: string, version?: string): Promise<ProviderOperationStarted> =>
+        ipcRenderer.invoke('providers:instances:update', instanceId, version),
       signIn: (instanceId: string, method?: string): Promise<ProviderOperationStarted> =>
         ipcRenderer.invoke('providers:instances:signIn', instanceId, method),
       /** Answers a sign-in prompt, or cancels the sign-in with `{ kind: 'cancel' }`. */
@@ -1386,16 +1408,13 @@ const api = {
         ipcRenderer.invoke('providers:instances:respondSignIn', operationId, response),
       signOut: (instanceId: string): Promise<InstanceSnapshot> =>
         ipcRenderer.invoke('providers:instances:signOut', instanceId),
-      /** "Run anyway with <version>": allows a version with a known problem for the program checked now. */
-      allowKnownProblem: (instanceId: string, version: string): Promise<InstanceSnapshot> =>
-        ipcRenderer.invoke('providers:instances:allowKnownProblem', instanceId, version),
       /** Checks again, bypassing the cached status. */
       recheck: (instanceId: string): Promise<InstanceSnapshot> =>
         ipcRenderer.invoke('providers:instances:recheck', instanceId),
       /** The provider's own settings file (Claude's settings.json), secrets masked; null when Mousse does not edit it. */
       vendorSettings: (instanceId: string): Promise<VendorSettingsView | null> =>
         ipcRenderer.invoke('providers:instances:vendorSettings', instanceId),
-      /** Sets or removes (`value: null`) one setting there; a file shared with the terminal needs `confirmShared`. */
+      /** Sets or removes (`value: null`) one setting there. */
       setVendorSetting: (input: SetVendorSettingInput): Promise<VendorSettingsView> =>
         ipcRenderer.invoke('providers:instances:setVendorSetting', input),
       /** A Codex entry's model provider, or the one its config.toml offers (key masked); null for other agents. */
@@ -1404,6 +1423,9 @@ const api = {
       /** Agrees to the offered provider (as shown), or `route: null` for ChatGPT again. */
       setModelRoute: (input: SetModelRouteInput): Promise<ModelRouteView> =>
         ipcRenderer.invoke('providers:instances:setModelRoute', input),
+      /** The settings file an entry added with `input` would read, before it is added (Codex's setup choice). */
+      addPreview: (input: Pick<AddInstanceInput, 'driver' | 'config'>): Promise<AddPreview> =>
+        ipcRenderer.invoke('providers:instances:addPreview', input),
       /**
        * Moves a model API entry to the agent that now serves it; lists the defaults rewritten.
        * `copyKey` gives the agent the entry's saved API key.
@@ -1465,6 +1487,13 @@ const api = {
       return () => ipcRenderer.removeListener('readAloud:localModelStatus', handler)
     }
   },
+  speech: {
+    claimMicrophone: (kind: import('../shared/microphone').MicrophoneKind): Promise<import('../shared/microphone').MicrophoneClaim> =>
+      ipcRenderer.invoke('speech:claimMicrophone', kind),
+    releaseMicrophone: (token: number): Promise<void> =>
+      ipcRenderer.invoke('speech:releaseMicrophone', token)
+  },
+
   dictation: {
     /** Download state of every local speech-to-text model. */
     localModels: (): Promise<LocalSttModelStatus[]> => ipcRenderer.invoke('dictation:localModels'),
@@ -1508,7 +1537,7 @@ const api = {
       ipcRenderer.on('diagnostics:memoryNotice', handler)
       return () => ipcRenderer.removeListener('diagnostics:memoryNotice', handler)
     },
-    /** Writes a service heap snapshot to `diagnostics/heap-snapshots/`, after the person confirmed the warning. */
+    /** Writes a service heap snapshot to `diagnostics/heap-snapshots/`, on a click of Write in Settings. */
     heapSnapshot: (): Promise<{ file: string; mb: number }> => ipcRenderer.invoke('diagnostics:heapSnapshot'),
     /**
      * The window's own counters (mounted turns and rows, its caches), read only when the profiler asks for this
@@ -1564,9 +1593,11 @@ const api = {
       ipcRenderer.invoke('app:attentionCount', count),
     /** A thread the person asked to open from outside the window, such as by clicking its notification. */
     onOpenThread: (cb: (threadId: string) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, threadId: string) => cb(threadId)
-      ipcRenderer.on('app:openThread', handler)
-      return () => ipcRenderer.removeListener('app:openThread', handler)
+      openThreadListeners.add(cb)
+      const threadId = pendingOpenThread
+      pendingOpenThread = undefined
+      if (threadId) cb(threadId)
+      return () => { openThreadListeners.delete(cb) }
     },
     /** A bot whose notification was clicked: open its chat. */
     onOpenBot: (cb: (botId: string) => void): (() => void) => {
@@ -1587,10 +1618,10 @@ const api = {
       return () => ipcRenderer.removeListener('notifications:threadToast', handler)
     }
   },
-  /** Registry commands started outside the renderer: the application menu and keys typed in the browser surface. */
+  /** Registry commands and keys captured outside the renderer. */
   commands: {
-    onRun: (cb: (run: { id: CommandId; source: 'menu' | 'guest' }) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, run: { id: CommandId; source: 'menu' | 'guest' }) => cb(run)
+    onRun: (cb: (run: CommandRun) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, run: CommandRun) => cb(run)
       ipcRenderer.on('commands:run', handler)
       return () => ipcRenderer.removeListener('commands:run', handler)
     },
@@ -1703,6 +1734,26 @@ const api = {
     /** Native folder picker; resolves to the chosen absolute path, or null when cancelled. */
     pickFolder: (options?: { title?: string; buttonLabel?: string }): Promise<string | null> =>
       ipcRenderer.invoke('dialog:pickFolder', options ?? {})
+  },
+  pill: {
+    shortcutStatus: (): Promise<PillShortcutStatus> => ipcRenderer.invoke('pill:shortcutStatus'),
+    onShortcutStatusChanged: (cb: (status: PillShortcutStatus) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, status: PillShortcutStatus) => cb(status)
+      ipcRenderer.on('pill:shortcutStatusChanged', handler)
+      return () => ipcRenderer.removeListener('pill:shortcutStatusChanged', handler)
+    },
+    onAction: (cb: (action: PillAction) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, action: PillAction) => cb(action)
+      ipcRenderer.on('pill:action', handler)
+      return () => ipcRenderer.removeListener('pill:action', handler)
+    },
+    resize: (size: PillSizeRequest): Promise<PillContentBounds> => ipcRenderer.invoke('pill:resize', size),
+    focusForTyping: (typing: boolean): Promise<boolean> => ipcRenderer.invoke('pill:focusForTyping', typing),
+    openThread: (threadId: string): Promise<void> => ipcRenderer.invoke('pill:openThread', threadId),
+    setCurrentThread: (threadId: string | null): Promise<void> => ipcRenderer.invoke('pill:setCurrentThread', threadId),
+    hide: (): Promise<void> => ipcRenderer.invoke('pill:hide'),
+    openMousse: (): Promise<void> => ipcRenderer.invoke('pill:openMousse'),
+    quit: (): Promise<void> => ipcRenderer.invoke('pill:quit')
   },
   window: {
     resizeStart: (edge: WindowResizeEdge, pointerId: number): Promise<boolean> => ipcRenderer.invoke('window:resizeStart', edge, pointerId),

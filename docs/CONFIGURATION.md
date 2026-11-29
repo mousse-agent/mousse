@@ -129,7 +129,7 @@ The providers this profile can pick, and its default selection. **Secrets (API k
 | `providers.removedInstances` | `string[]` | `[]` | Instance ids removed from this profile (below) |
 | `providers.modelPrefs` | `Record<string, object>` | `{}` | Per instance: hidden and favourite models, their order, and custom models |
 
-**Instances.** A provider instance is one provider a profile can pick, with a stable id: `claude`, `codex`, `pi:openai`, or `claude:work` for a second account. Each entry is `{ driver, enabled, config }`: `driver` is the kind of agent (`claude`, `codex`, `antigravity`, `grok`, `cursor`, `acp`, `pi`), `enabled` turns it on or off on this device, and `config` holds its settings: `displayName`, `home` (`default` for your own setup, `private` for a home of its own), the launch settings `binaryPath`, `args` and `env`, `signedOutInMousse`, and `telemetry` (`off` or `agent_setting`; absent means the default, see [Privacy and agent telemetry](#privacy-and-agent-telemetry)). Mousse also keeps `vendorMirror` (the launch settings it last copied to the agent's own settings file) and `knownProblemConsent` (a version you allowed to run despite a known problem) there; leave them as they are.
+**Instances.** A provider instance is one provider a profile can pick, with a stable id: `claude`, `codex`, `pi:openai`, or `claude:work` for a second account. Each entry is `{ driver, enabled, config }`: `driver` is the kind of agent (`claude`, `codex`, `antigravity`, `grok`, `cursor`, `acp`, `pi`), `enabled` turns it on or off on this device, and `config` holds its settings: `displayName`, `home` (`default` for your own setup, `private` for a home of its own), the launch settings `binaryPath`, `args` and `env`, `signedOutInMousse`, and `telemetry` (`off` or `agent_setting`; absent means the default, see [Privacy and agent telemetry](#privacy-and-agent-telemetry)). Mousse also keeps `vendorMirror` (the launch settings it last copied to the agent's own settings file) there; leave it as it is. A `knownProblemConsent` left by an older Mousse is ignored.
 
 **On or off, per computer.** `enabled` turns an instance on or off for the whole computer, in every project. A project can still pick its own default, kept in `<profile>/harness/scopes.json`; per-project on/off switches an older version stored there are ignored.
 
@@ -180,15 +180,9 @@ Claude Code keeps its prompt cache for 5 minutes unless it knows it runs on a su
 
 On per-token billing, 1-hour cache writes can cost more than 5-minute ones. Bedrock, Vertex and Foundry accept the 1-hour lifetime through Claude Code.
 
-Your choice is kept per provider (`promptCacheHour` in its `config`). A confirmed subscription ignores it, including a `false` saved before the switch was removed there. When your own environment or Claude settings already set `CLAUDE_CODE_PROMPT_CACHE_TTL`, `ENABLE_PROMPT_CACHING_1H` or `promptCacheTtl`, Mousse sets nothing and the switch says so. The proxy listing is the one the Usage page reads; Mousse reads it again at most every half hour, and a turn waits at most 2 seconds for it.
+Your choice is kept per provider (`promptCacheHour` in its `config`). A confirmed subscription ignores it, including a `false` saved before the switch was removed there. When your own environment or Claude settings already set `CLAUDE_CODE_PROMPT_CACHE_TTL`, `ENABLE_PROMPT_CACHING_1H` or `promptCacheTtl`, Mousse sets nothing and the switch says so. A bot's turn reads none of your Claude settings files, so Mousse passes the lifetime you chose there to it as `CLAUDE_CODE_PROMPT_CACHE_TTL`; your bots then keep the same cache lifetime as your threads. The proxy listing is the one the Usage page reads; Mousse reads it again at most every half hour, and a turn waits at most 2 seconds for it.
 
-----------------------|---------|
-| Claude Code's own subscription sign-in, with no base URL, `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY` | On |
-| A local CLIProxyAPI whose credential listing shows only Claude subscription (OAuth) seats | On |
-| Any other base URL, a proxy Mousse cannot list (no management key), or a listing with mixed seats | Off, with "couldn't confirm a subscription"; you can turn it on |
-| An API key: a Claude Code (API key) provider, an API-key sign-in, `ANTHROPIC_API_KEY`, a proxy listing only API keys, Bedrock, Vertex or Foundry | Never, and the switch is not shown: hour-long cache writes cost more per token |
-
-Your choice is kept per provider (`promptCacheHour` in its `config`) and wins over the default. When your own environment or Claude settings already set `CLAUDE_CODE_PROMPT_CACHE_TTL`, `ENABLE_PROMPT_CACHING_1H` or `promptCacheTtl`, Mousse sets nothing and the switch says so. The proxy listing is the one the Usage page reads; Mousse reads it again at most every half hour, and a turn waits at most 2 seconds for it.
+The **Prompt cache** row of a bot and the composer's cache countdown use the lifetime the provider reports for the last request (Claude Code and Pi report one), so they count down from 1 hour when the cache was written for an hour. Pi's providers (API keys) keep its 5-minute default.
 
 ---
 

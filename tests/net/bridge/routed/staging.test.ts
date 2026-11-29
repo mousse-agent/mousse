@@ -2,12 +2,16 @@
  * Large values are sent ahead of the call that uses them: uploaded as a request artifact of
  * `routed.stage`, held in the blob store within limits, and named in `stagedValues`.
  */
-import { readFileSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { readFileSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { validateRoutedParams } from '../../../../src/mms/bridge/routed/OwnerRoutes'
+import { RoutedStaging, partedTransition, type PartedState } from '../../../../src/mms/bridge/routed/staging'
+import { uploadInParts, uploadTransition, type StageCall, type UploadState } from '../../../../src/mms/bridge/routed/stager'
+import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import { ThreadWorkspaceManager } from '../../../../src/mms/workspace/ThreadWorkspaceManager'
-import { ROUTED_METHODS, ROUTED_STAGE_TTL_MS } from '../../../../src/shared/bridge/routed'
+import { ROUTED_METHODS, ROUTED_STAGE_PART_BYTES, ROUTED_STAGE_TTL_MS, ROUTED_STAGE_WINDOW_PARTS } from '../../../../src/shared/bridge/routed'
 import { newId } from '../../../../src/shared/net'
 import { cleanup } from '../hub/fixture'
 import { repo, routedOwner, testClock } from './routedFixture'
@@ -321,6 +325,296 @@ describe('routed.stage', () => {
     expect(staging!.count(f.callerNode)).toBe(0)
     expect(staging!.count(other)).toBe(1)
   }, 120_000)
+})
+
+describe('routed.stage.part', () => {
+  type Owner = Awaited<ReturnType<typeof routedOwner>>
+  const part = async (f: Owner['f'], params: Record<string, unknown>) => {
+    const id = newId('rpc')
+    return (await f.caller().rpc('routed.stage.part', params, { id, idem: `part-${id}`, deadlineMs: 20_000 })) as {
+      ok: boolean
+      result?: { stage: string; received: number }
+      error?: { code: string }
+    }
+  }
+  const digest = (bytes: Buffer) => `blb_${createHash('sha256').update(bytes).digest('hex')}`
+
+  it('puts a value together from its parts, which a send then uses like a value staged whole', async () => {
+    const { f, ok, thread, staging } = await routedOwner({ staging: {} })
+    const t = thread()
+    const send = vi
+      .spyOn(f.mms.orchestrator, 'send')
+      .mockResolvedValue({ message: '', actions: [], runId: 'run-1', accepted: true } as never)
+    const images = [{ name: 'shot.png', mimeType: 'image/png', data: 'QUJD'.repeat(20_000) }]
+    const bytes = Buffer.from(JSON.stringify(images))
+    let stage: string | undefined
+    for (let offset = 0; offset < bytes.length; ) {
+      const data = bytes.subarray(offset, offset + ROUTED_STAGE_PART_BYTES)
+      const reply = await part(f, {
+        offset,
+        dataB64: data.toString('base64'),
+        ...(stage ? { stage } : { size: bytes.length, blob: digest(bytes) })
+      })
+      expect(reply).toMatchObject({ ok: true, result: { received: offset + data.length } })
+      stage = reply.result!.stage
+      offset += data.length
+      // A value still arriving can't be used yet.
+      if (offset < bytes.length)
+        expect(() => staging!.resolve(f.callerNode, [stage!])).toThrow(expect.objectContaining({ code: 'stage_not_found' }))
+    }
+    expect(stage).toMatch(/^stg_[0-9a-f]{32}$/)
+
+    await ok('orchestrator.send', { threadId: t.id, content: 'look', clientRequestId: 'req-parts', stagedValues: { images: stage } })
+    expect((send.mock.calls[0][0] as { images: unknown[] }).images).toEqual(images)
+    // Used up by the call that named it.
+    expect(staging!.count()).toBe(0)
+  }, 120_000)
+
+  it('refuses a part that does not fit its value and keeps what it holds; drops bytes that do not match; refuses a value past its limits', async () => {
+    const { f, staging } = await routedOwner({ staging: { item: 400 * KIB } })
+    const P = ROUTED_STAGE_PART_BYTES
+    const bytes = Buffer.alloc(10 * P + 100, 5)
+    const opened = await f.caller().rpc('routed.stage.open', { size: bytes.length, blob: digest(bytes) }, { id: newId('rpc'), idem: 'open-fit', deadlineMs: 20_000 })
+    expect(opened).toMatchObject({ ok: true, result: { received: 0 } })
+    const stage = (opened as { result: { stage: string } }).result.stage
+    // Counted at its whole size from when it is opened.
+    expect(staging!.used(f.callerNode)).toBe(bytes.length)
+    const at = (offset: number, end = offset + P) => ({ stage, offset, dataB64: bytes.subarray(offset, end).toString('base64') })
+    const rows: Array<[string, Record<string, unknown>]> = [
+      ['not on a part boundary', at(P + 1)],
+      ['a short part that is not the last', at(P, P + 100)],
+      ['past the parts taken ahead', at(8 * P)],
+      ['past the end of the value', { stage, offset: 10 * P, dataB64: Buffer.alloc(200).toString('base64') }]
+    ]
+    for (const [name, params] of rows)
+      expect({ name, reply: await part(f, params) }).toMatchObject({ name, reply: { ok: false, error: { code: 'stage_bad_part' } } })
+    expect(await part(f, at(0))).toMatchObject({ ok: true, result: { received: P } })
+    expect(staging!.count(f.callerNode)).toBe(1)
+
+    const small = Buffer.from('not what the digest says')
+    const damaged = await part(f, { offset: 0, dataB64: small.toString('base64'), size: small.length, blob: digest(Buffer.from('other')) })
+    expect(damaged).toMatchObject({ ok: false, error: { code: 'stage_corrupt' } })
+    expect(staging!.count(f.callerNode)).toBe(1)
+    expect(await part(f, { offset: 0, dataB64: small.toString('base64'), size: 401 * KIB, blob: digest(small) })).toMatchObject({
+      ok: false,
+      error: { code: 'stage_too_large' }
+    })
+  }, 120_000)
+
+  it('keeps what it received across a restart, and the same value opened again goes on from there', async () => {
+    const { f, staging, stagingFolder } = await routedOwner({ staging: {} })
+    const P = ROUTED_STAGE_PART_BYTES
+    const bytes = Buffer.from(Array.from({ length: 6 * P + 500 }, (_, i) => i % 251))
+    const value = { size: bytes.length, blob: digest(bytes) as never }
+    const at = (stage: string, offset: number) => ({ stage, offset, data: bytes.subarray(offset, offset + P) })
+    const opened = staging!.openParts(value, f.callerNode) as { ok: true; result: { stage: string; received: number } }
+    const { stage } = opened.result
+    // Parts 0, 2 and 1 arrive (out of order), then 4 ahead of the gap at 3.
+    for (const offset of [0, 2 * P, P, 4 * P]) expect(staging!.stagePart(at(stage, offset), f.callerNode).ok).toBe(true)
+    expect(staging!.stagePart(at(stage, 4 * P), f.callerNode)).toMatchObject({ ok: true, result: { received: 3 * P } })
+    expect(statSync(join(stagingFolder!, stage)).size).toBe(5 * P)
+
+    // The owner restarts: what it held in order is kept, the part that came ahead is not.
+    const restarted = new RoutedStaging({
+      db: f.targetDb,
+      blobs: f.targetBlobs,
+      store: f.targetStore,
+      clock: { now: () => Date.now() },
+      readInput: () => new Uint8Array(),
+      folder: stagingFolder!
+    })
+    // The caller restarted too: it has only the value, and opens it again.
+    expect(restarted.openParts(value, f.callerNode)).toMatchObject({ ok: true, result: { stage, received: 3 * P } })
+    expect(statSync(join(stagingFolder!, stage)).size).toBe(3 * P)
+    for (const offset of [3 * P, 4 * P, 5 * P, 6 * P])
+      expect(restarted.stagePart(at(stage, offset), f.callerNode).ok).toBe(true)
+    expect(restarted.stagePart(at(stage, 6 * P), f.callerNode)).toMatchObject({ ok: true, result: { received: bytes.length, bytes: bytes.length } })
+    expect(restarted.resolve(f.callerNode, [stage]).get(stage)!.equals(bytes)).toBe(true)
+
+    // A file gone with its record still there is not held, and the same value starts again from nothing.
+    const other = Buffer.alloc(P + 10, 7)
+    const lost = (restarted.openParts({ size: other.length, blob: digest(other) as never }, f.callerNode) as { result: { stage: string } }).result.stage
+    restarted.stagePart({ stage: lost, offset: 0, data: other.subarray(0, P) }, f.callerNode)
+    rmSync(join(stagingFolder!, lost))
+    const again = new RoutedStaging({ ...{ db: f.targetDb, blobs: f.targetBlobs, store: f.targetStore }, clock: { now: () => Date.now() }, readInput: () => new Uint8Array(), folder: stagingFolder! })
+    expect(again.openParts({ size: other.length, blob: digest(other) as never }, f.callerNode)).toMatchObject({ ok: true, result: { received: 0 } })
+  }, 120_000)
+
+  it('lets two sends of the same value share it: each may use it once, and it goes after the last', async () => {
+    const { f, staging } = await routedOwner({ staging: {} })
+    const bytes = Buffer.from('"the same picture, sent to two threads"')
+    const value = { size: bytes.length, blob: digest(bytes) as never }
+    const first = (staging!.openParts(value, f.callerNode) as { result: { stage: string } }).result.stage
+    expect(staging!.stagePart({ stage: first, offset: 0, data: bytes }, f.callerNode)).toMatchObject({ result: { received: bytes.length } })
+    // The second send finds it complete.
+    expect(staging!.openParts(value, f.callerNode)).toMatchObject({ result: { stage: first, received: bytes.length } })
+    expect(staging!.used(f.callerNode)).toBe(bytes.length)
+    staging!.resolve(f.callerNode, [first])
+    staging!.resolve(f.callerNode, [first])
+    expect(() => staging!.resolve(f.callerNode, [first])).toThrow(expect.objectContaining({ code: 'stage_in_use' }))
+    staging!.consume([first])
+    expect(staging!.count(f.callerNode)).toBe(1)
+    staging!.consume([first])
+    expect(staging!.count(f.callerNode)).toBe(0)
+    // Once used up, the same value starts again from nothing.
+    expect(staging!.openParts(value, f.callerNode)).toMatchObject({ result: { received: 0 } })
+  }, 120_000)
+})
+
+describe('a value sent a part at a time by the caller', () => {
+  const P = ROUTED_STAGE_PART_BYTES
+  const sleep = (ms: number, signal: AbortSignal) =>
+    new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, ms)
+      signal.addEventListener('abort', () => (clearTimeout(timer), reject(signal.reason)), { once: true })
+    })
+  /** The caller's side, talking to a real owner's staging, with each part's answer held back `delayMs`. */
+  const link = (staging: RoutedStaging, node: Parameters<RoutedStaging['openParts']>[1], delayMs = 0) => {
+    const seen = { inFlight: 0, most: 0, offsets: [] as number[] }
+    const call: StageCall = async (method, params, { signal }) => {
+      if (method === 'stage.open') return staging.openParts(params as never, node)
+      const { stage, offset, dataB64 } = params as { stage: string; offset: number; dataB64: string }
+      seen.offsets.push(offset)
+      seen.inFlight += 1
+      seen.most = Math.max(seen.most, seen.inFlight)
+      try {
+        await sleep(delayMs, signal)
+        return staging.stagePart({ stage, offset, data: Buffer.from(dataB64, 'base64') }, node)
+      } finally {
+        seen.inFlight -= 1
+      }
+    }
+    return { call, seen }
+  }
+  const stalled = () => new Error('stalled')
+
+  it('keeps several parts in flight, and a slow link that keeps moving gets there however long it takes in all', async () => {
+    const { f, staging } = await routedOwner({ staging: {} })
+    const value = 'x'.repeat(40 * P)
+    const { call, seen } = link(staging!, f.callerNode, 60)
+    const started = Date.now()
+    const stage = await uploadInParts(call, value, { signal: new AbortController().signal, stallMs: 250, stalled })
+    // Five rounds of eight parts, each answered after 60 ms: longer in all than the upload may go without progress.
+    expect(Date.now() - started).toBeGreaterThan(250)
+    expect(seen.most).toBe(ROUTED_STAGE_WINDOW_PARTS)
+    expect(staging!.resolve(f.callerNode, [stage]).get(stage)!.toString()).toBe(JSON.stringify(value))
+  }, 120_000)
+
+  it('ends when the owner stops taking parts for the stall time, not before', async () => {
+    const { f, staging } = await routedOwner({ staging: {} })
+    const { call } = link(staging!, f.callerNode, 60_000)
+    const started = Date.now()
+    await expect(uploadInParts(call, 'y'.repeat(3 * P), { signal: new AbortController().signal, stallMs: 300, stalled })).rejects.toThrow('stalled')
+    expect(Date.now() - started).toBeGreaterThanOrEqual(290)
+  }, 120_000)
+
+  it('goes on from what the owner holds after the caller lost its own progress', async () => {
+    const { f, staging } = await routedOwner({ staging: {} })
+    const value = 'z'.repeat(20 * P)
+    const cut = new AbortController()
+    const first = link(staging!, f.callerNode, 5)
+    const once: StageCall = async (method, params, options) => {
+      const reply = await first.call(method, params, options)
+      // The caller goes away once the owner holds eight parts in order.
+      if (reply.ok && ((reply.result as { received: number }).received ?? 0) >= 8 * P) cut.abort()
+      return reply
+    }
+    await expect(uploadInParts(once, value, { signal: cut.signal, stallMs: 5_000, stalled })).rejects.toBeTruthy()
+    const held = (staging!.openParts({ size: Buffer.byteLength(JSON.stringify(value)), blob: `blb_${createHash('sha256').update(JSON.stringify(value)).digest('hex')}` as never }, f.callerNode) as { result: { received: number } }).result.received
+    expect(held).toBeGreaterThanOrEqual(8 * P)
+
+    // A new run of the caller sends the same value: nothing the owner holds goes again.
+    const second = link(staging!, f.callerNode)
+    const stage = await uploadInParts(second.call, value, { signal: new AbortController().signal, stallMs: 5_000, stalled })
+    expect(Math.min(...second.seen.offsets)).toBeGreaterThanOrEqual(held)
+    expect(staging!.resolve(f.callerNode, [stage]).get(stage)!.toString()).toBe(JSON.stringify(value))
+  }, 120_000)
+})
+
+describe('the state of a value sent a part at a time', () => {
+  const P = ROUTED_STAGE_PART_BYTES
+  const size = 3 * P + 10
+  const receiving = (received: number): PartedState => ({ kind: 'receiving', received })
+  // Every state, against every kind of event, and where it goes.
+  const rows: Array<[string, PartedState, Parameters<typeof partedTransition>[1], PartedState]> = [
+    ['receiving: more bytes held in order', receiving(P), { kind: 'held', received: 2 * P }, receiving(2 * P)],
+    ['receiving: no more held than before (a part sent again)', receiving(2 * P), { kind: 'held', received: P }, receiving(2 * P)],
+    ['receiving: the last byte in, matching', receiving(3 * P), { kind: 'held', received: size, matches: true }, { kind: 'complete' }],
+    ['receiving: the last byte in, not matching', receiving(3 * P), { kind: 'held', received: size, matches: false }, { kind: 'failed', reason: 'damaged' }],
+    ['receiving: file as long as what is held', receiving(2 * P), { kind: 'found', size: 2 * P }, receiving(2 * P)],
+    ['receiving: file longer (parts that came ahead)', receiving(P), { kind: 'found', size: 3 * P }, receiving(P)],
+    ['receiving: file shorter, mid-part', receiving(2 * P), { kind: 'found', size: P + 7 }, receiving(P)],
+    ['receiving: file gone', receiving(P), { kind: 'found', size: undefined }, { kind: 'failed', reason: 'lost' }],
+    ['complete: a part sent again', { kind: 'complete' }, { kind: 'held', received: P }, { kind: 'complete' }],
+    ['complete: file whole', { kind: 'complete' }, { kind: 'found', size }, { kind: 'complete' }],
+    ['complete: file shorter', { kind: 'complete' }, { kind: 'found', size: 2 * P + 1 }, receiving(2 * P)],
+    ['complete: file gone', { kind: 'complete' }, { kind: 'found', size: undefined }, { kind: 'failed', reason: 'lost' }],
+    ['failed: more bytes', { kind: 'failed', reason: 'damaged' }, { kind: 'held', received: size, matches: true }, { kind: 'failed', reason: 'damaged' }],
+    ['failed: file found', { kind: 'failed', reason: 'lost' }, { kind: 'found', size }, { kind: 'failed', reason: 'lost' }]
+  ]
+  it.each(rows)('%s', (_name, from, event, to) => {
+    expect(partedTransition(from, event, size)).toEqual(to)
+  })
+
+  it('is saved with the value, so a restart reads the same state back', async () => {
+    const { f, staging, stagingFolder } = await routedOwner({ staging: {} })
+    const bytes = Buffer.alloc(P + 5, 3)
+    const blob = `blb_${createHash('sha256').update(bytes).digest('hex')}` as never
+    const stage = (staging!.openParts({ size: bytes.length, blob }, f.callerNode) as { result: { stage: string } }).result.stage
+    staging!.stagePart({ stage, offset: P, data: bytes.subarray(P) }, f.callerNode)
+    staging!.stagePart({ stage, offset: 0, data: bytes.subarray(0, P) }, f.callerNode)
+    const restarted = new RoutedStaging({
+      db: f.targetDb,
+      blobs: f.targetBlobs,
+      store: f.targetStore,
+      clock: { now: () => Date.now() },
+      readInput: () => new Uint8Array(),
+      folder: stagingFolder!
+    })
+    expect(restarted.openParts({ size: bytes.length, blob }, f.callerNode)).toMatchObject({
+      result: { stage, received: bytes.length, bytes: bytes.length }
+    })
+    expect(f.targetDb.database.prepare('SELECT state, received, reason FROM routed_stage_part WHERE id=?').get(stage)).toMatchObject({
+      state: 'complete',
+      received: bytes.length,
+      reason: null
+    })
+  }, 120_000)
+})
+
+describe('the state of an upload on the caller', () => {
+  const size = 100
+  const sending = (held: number, more: Partial<Extract<UploadState, { kind: 'sending' }>> = {}): UploadState => ({
+    kind: 'sending',
+    attempt: 0,
+    stage: 'stg_1',
+    held,
+    round: 0,
+    roundFrom: 0,
+    ...more
+  })
+  const notHeld = new DomainRpcError('stage_not_found', 'gone')
+  const full = new DomainRpcError('stage_full', 'full')
+  const rows: Array<[string, UploadState, Parameters<typeof uploadTransition>[1], UploadState | 'failed']> = [
+    ['opening: the owner holds part of it', { kind: 'opening', attempt: 0 }, { kind: 'opened', stage: 'stg_1', received: 40 }, sending(40, { roundFrom: 40 })],
+    ['opening: the owner holds all of it', { kind: 'opening', attempt: 0 }, { kind: 'opened', stage: 'stg_1', received: 100 }, { kind: 'complete', stage: 'stg_1' }],
+    ['opening: refused', { kind: 'opening', attempt: 0 }, { kind: 'refused', error: full }, 'failed'],
+    ['opening: a part answer belongs to no opening', { kind: 'opening', attempt: 1 }, { kind: 'held', received: 50 }, { kind: 'opening', attempt: 1 }],
+    ['sending: more held', sending(10), { kind: 'held', received: 30 }, sending(30)],
+    ['sending: a late answer saying less', sending(30), { kind: 'held', received: 10 }, sending(30)],
+    ['sending: all held', sending(90), { kind: 'held', received: 100 }, { kind: 'complete', stage: 'stg_1' }],
+    ['sending: a pass that got further', sending(60, { roundFrom: 20 }), { kind: 'passed' }, sending(60, { round: 1, roundFrom: 60 })],
+    ['sending: a pass that got nowhere', sending(60, { roundFrom: 60 }), { kind: 'passed' }, 'failed'],
+    ['sending: the owner no longer holds it', sending(60), { kind: 'refused', error: notHeld }, { kind: 'opening', attempt: 1 }],
+    ['sending: no longer held after opening once more', sending(60, { attempt: 1 }), { kind: 'refused', error: notHeld }, 'failed'],
+    ['sending: refused otherwise (link, stall, cancel)', sending(60), { kind: 'refused', error: new Error('stalled') }, 'failed'],
+    ['complete: anything', { kind: 'complete', stage: 'stg_1' }, { kind: 'refused', error: full }, { kind: 'complete', stage: 'stg_1' }]
+  ]
+  it.each(rows)('%s', (_name, from, event, to) => {
+    const next = uploadTransition(from, event, size)
+    if (to === 'failed') expect(next.kind).toBe('failed')
+    else expect(next).toEqual(to)
+  })
 })
 
 describe('the staged key of a call', () => {

@@ -4,7 +4,7 @@
  * lives on, its chat through `bots.focus` with only what works from here, its reply as it is written, and a computer
  * that is offline (a faded row, a dozing face, a chat read from the copy).
  */
-import { act, createElement } from 'react'
+import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotChatMessage, BotSummary } from '../../src/shared/bots/personal/chat'
@@ -25,7 +25,9 @@ vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ Composer
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
 const { ChatsSidebar } = await import('../../src/renderer/components/chats/ChatsSidebar')
-const { ChatWorkspace } = await import('../../src/renderer/components/chats/ChatWorkspace')
+const { ChatDialogsHost, ChatWorkspace: ChatPane } = await import('../../src/renderer/components/chats/ChatWorkspace')
+// The chat pane with the dialogs App keeps beside it.
+const ChatWorkspace = () => createElement(Fragment, null, createElement(ChatPane), createElement(ChatDialogsHost))
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { clearBotLiveReplies } = await import('../../src/renderer/stores/botLiveReplies')
@@ -179,6 +181,12 @@ describe('one Bots list', () => {
     expect(fake.calls.some(([name]) => name === 'pause')).toBe(false)
   })
 
+  it('when its bot access there could not be read, its setup shows greyed, saying why', async () => {
+    await show([local, remote({ lives: { ...LAPTOP, levelProblem: 'no_answer' } })])
+    const items = await rowMenu()
+    expect(greyed(items)).toEqual(SETUP.map((label) => [label, "Can't check bot access on Laptop: it didn't answer"]))
+  })
+
   it('while its computer is offline, its setup shows greyed, saying so, even with Full bot access there', async () => {
     await show([local, away({ lives: { ...LAPTOP, level: 'full', offline: true } })])
     const items = await rowMenu()
@@ -282,11 +290,11 @@ describe('the chat of a bot of another computer', () => {
     expect(useBotsStore.getState().dialog).toBeNull()
     expect(useBotsStore.getState().memoryOpen).toEqual({ botId: 'n_laptop:b_inbox' })
     expect(document.querySelector('.bot-memory-text')?.textContent).toBe('Call the owner Sam.')
-    const actions = [...document.querySelectorAll<HTMLButtonElement>('.bot-memory-actions button')]
+    const actions = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] li button')]
     const greyed = actions.filter((item) => item.disabled)
-    expect(greyed.map((item) => [item.textContent, item.title])).toEqual([['Edit', 'Needs Full bot access on Laptop'], ['Forget', 'Needs Full bot access on Laptop']])
+    expect(greyed.map((item) => [item.getAttribute('aria-label'), item.title])).toEqual([['Edit', 'Needs Full bot access on Laptop'], ['Forget', 'Needs Full bot access on Laptop']])
     // Ask only quotes the entry in the composer here: it still works.
-    expect(actions.find((item) => item.textContent?.startsWith('Ask'))?.disabled).toBe(false)
+    expect(actions.find((item) => item.getAttribute('aria-label')?.startsWith('Ask'))?.disabled).toBe(false)
   })
 
   it('sends words and files to it by its qualified id, and none of this computer\'s threads', async () => {
@@ -426,6 +434,16 @@ describe('its reply as it is written', () => {
     await act(async () => fake.emit.message('n_laptop:b_inbox', message(2, { id: 'b2', text: 'Three invoices are overdue.', activationId: 'act1' })))
     await frame()
     expect(live()).toBeNull()
+    expect(transcript().textContent!.split('Three invoices are overdue.').length - 1).toBe(1)
+  })
+
+  it('the next turn types, never showing the reply before it again when that reply\'s words come late', async () => {
+    const posted = message(2, { id: 'b2', text: 'Three invoices are overdue.', activationId: 'act1', at: '2026-11-07T09:00:05.000Z' })
+    await open(remote({ state: 'working', chat: { activationId: 'act2' } }), [message(1, { id: 'o1', author: 'owner', text: 'Sort the inbox.' }), posted, message(3, { id: 'o3', author: 'owner', text: 'And the spam?' })])
+    await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r1', role: 'assistant', text: 'Three invoices are overdue.\n\n', added: false, timestamp: '2026-11-07T09:00:00.000Z' }))
+    await frame()
+    expect(live()).toBeNull()
+    expect(transcript().querySelector('.bot-typing .bot-typing-dots')).not.toBeNull()
     expect(transcript().textContent!.split('Three invoices are overdue.').length - 1).toBe(1)
   })
 

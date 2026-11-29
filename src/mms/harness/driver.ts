@@ -9,7 +9,6 @@ import type { CliProviderConfigPatch, ConfiguredProvider, ProviderLoginResult, P
 import type { LlmModelOption, LlmProviderOption } from '../../shared/settings'
 import type { UserQuestionService } from '../orchestrator/UserQuestionService'
 import type { AcpSource } from './acp/preset'
-import type { KnownBrokenVersions } from './compatibility'
 import type { LoginSession } from '../providers/LoginSession'
 import type { ProviderAdapter } from './adapter'
 import type { McpTurnBinding } from '../run/mcp/appTools/registry'
@@ -20,6 +19,20 @@ import type { LatestVersionSource } from './latest'
 import type { SpendModelFacts } from './policy'
 import type { VendorMirror } from './vendorMirror'
 import type { OneShotRouteDecision, OneShotTransport } from './oneShot/route'
+import type { VendorSettingsView } from '../../shared/harness/vendorSettings'
+
+/** A CLI's own settings file (`HarnessDriver.settingsFile`). Every method throws `SettingsFileError` for a refusal it words. */
+export interface DriverSettingsFile {
+  /** The file an entry's processes read, from their launch environment; undefined when there is no one file. */
+  path(env: NodeJS.ProcessEnv, config: InstanceConfig): string | undefined
+  read(path: string, options: { shared: boolean }): VendorSettingsView
+  write(path: string, key: string, value: string | null, expectedRevision: string): void
+  /**
+   * Whether this change, once written, ends a model route an entry reading the file agreed to
+   * (removing the provider or its key): the gateway then clears that agreement.
+   */
+  endsRoute?(key: string, value: string | null): boolean
+}
 
 /**
  * A driver is a kind of runtime (Claude Code, Codex, Antigravity, the pi loop). The gateway asks
@@ -447,6 +460,11 @@ export interface DriverRuntime {
    * starts them again.
    */
   releaseExecutable?(): Promise<void>
+  /**
+   * Its owner's update is replacing the CLI's executable (`true`), or has ended (`false`). The file
+   * can be missing for a moment in between: the runtime keeps the executable it found until then.
+   */
+  holdExecutable?(held: boolean): void
   /** Codex: the model provider the entry runs on, or the one its config offers (`providers.instances.modelRoute`). */
   modelRoute?(): ModelRouteView
   /** Codex: the entry's model route was changed; every process and token on the old one ends. */
@@ -461,6 +479,11 @@ export interface DriverRuntime {
   validateOverride?(path: string): void
   /** Forget the native session of a thread so its next turn hands history over instead. */
   forgetConversation?(threadId: string): void
+  /**
+   * A turn on this instance is being set up: start what its turn will need (a process, a sign-in check) now, while
+   * the workspace is prepared. Never waits and never fails; a runtime with nothing to start leaves it out.
+   */
+  warm?(): void
   /**
    * `/compact`: the runtime's own compaction of the thread's native session, outside a turn. False when no
    * native session holds `history` or the runtime compacted nothing; Mousse then compacts its own copy.
@@ -517,10 +540,6 @@ export interface HarnessDriver {
   readonly label: string
   /** Executable names searched on PATH; empty for runtimes Mousse hosts itself. */
   readonly binaryNames: readonly string[]
-  /** Versions Mousse was tested with (`COMPATIBILITY`); a newer one is reported, never blocked. */
-  readonly testedVersions?: { min: string; max: string }
-  /** Versions known not to work (`COMPATIBILITY`): turns on them are refused until the user allows the version. */
-  readonly knownBroken?: readonly KnownBrokenVersions[]
   /** Where the newest published version is known from; none for an agent whose releases Mousse cannot see. */
   readonly latestVersion?: LatestVersionSource
   /**
@@ -567,11 +586,17 @@ export interface HarnessDriver {
   toolControlReason?(config: InstanceConfig, installedVersion: string | undefined, instanceId: string): string | undefined
   /**
    * Its caps are proven for one executable (Grok's held check): every admission stats the executable again, and one that
-   * changed since its last check is refused until it is checked again, as a known-broken version's is.
+   * changed since its last check is refused until it is checked again.
    */
   readonly binaryBoundCaps?: boolean
   /** How the driver's instances sign in, for display; per entry when it depends on the entry's config (`methodLabelOf`). */
   readonly methodLabel?: string | ((config: InstanceConfig) => string)
+  /**
+   * The CLI's own settings file, which Settings → Providers shows and edits (Claude Code's
+   * `settings.json`, Codex's `config.toml`). The gateway finds the entry's launch environment and
+   * keeps the "also changes your terminal" consent; the driver knows the file and its format.
+   */
+  readonly settingsFile?: DriverSettingsFile
   /**
    * How the runtime's Mousse MCP calls are tied to the turn that made them (PR 2 §2): `per_call`
    * (every call carries the turn's token), `drained_turn` (the bearer is reused only after a turn
@@ -699,12 +724,6 @@ export interface HarnessDriver {
    */
   botWithheldTools?(config: InstanceConfig, installedVersion?: string, instanceId?: string): readonly NeutralTool[]
   /**
-   * Why a bot's work won't run on the entry, as Runs on says it once (a Codex whose installed version hasn't been checked
-   * for bots), read with the installed version; the tooltip says more. Absent or undefined: nothing to say. The turn
-   * itself is refused where it starts, whatever this says.
-   */
-  botRunsOnNote?(config: InstanceConfig, installedVersion?: string): { text: string; title: string } | undefined
-  /**
    * How the runtime holds a bot's turn on this computer now (its sandbox for commands, its hosted web search), for the
    * hold rule of a bot's subagents (`subagentHold`): a subagent is never held less tightly than its work. `env`: the
    * entry's environment, whose PATH decides whether Claude Code's sandbox can run. Absent: the runtime is taken to hold
@@ -725,10 +744,44 @@ export interface HarnessDriver {
    */
   updateCommand?(owner: InstallOwner, pkg?: string, path?: string): string | undefined
   /**
+   * The command that installs `version` (an earlier one that worked: "Go back to") for a binary installed by
+   * `owner`, when there is one; arguments as for `updateCommand`. Mousse runs it the way it runs an update.
+   * `version` is always a plain version number (`installableVersion`).
+   */
+  installVersionCommand?(owner: InstallOwner, version: string, pkg?: string, path?: string): string | undefined
+  /**
    * Variables the owner's update command needs over the entry's own environment: `codex update`
    * updates the install under the CODEX_HOME it reads, which is not a private home's.
    */
   updateEnv?(owner: InstallOwner, path: string): Record<string, string> | undefined
+}
+
+/** A version a command may name: digits and dots, with an optional pre-release or build part (`2.1.3`, `0.5.0-beta.1`). */
+export function installableVersion(version: string): boolean {
+  return /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)
+}
+
+/**
+ * The JavaScript package managers' command that installs `pkg` at exactly `version` globally, for
+ * `HarnessDriver.installVersionCommand`; undefined for any other owner or a version no command should name.
+ */
+export function packageVersionCommand(owner: InstallOwner, pkg: string | undefined, version: string): string | undefined {
+  if (!pkg || !installableVersion(version)) return undefined
+  const spec = `${pkg}@${version}`
+  switch (owner) {
+    case 'npm':
+      return `npm install -g ${spec}`
+    case 'pnpm':
+      return `pnpm add -g ${spec}`
+    case 'yarn':
+      return `yarn global add ${spec}`
+    case 'bun':
+      return `bun add -g ${spec}`
+    case 'volta':
+      return `volta install ${spec}`
+    default:
+      return undefined
+  }
 }
 
 /** The owners whose copies come from a package or formula (`HarnessDriver.packageOf`). */

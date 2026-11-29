@@ -1,7 +1,7 @@
 import { BOT_ACCESSORIES, BOT_ACCESSORY_HEX, BOT_COLOUR_HEX, BOT_COLOURS, BOT_EYES, BOT_KINDS, botEyeColourOf, type KnownBotLook } from '../../../../shared/bots/personal/look'
 import type { BotFaceState } from './BotFace'
 import { browserFrameCodec, hashText, indexedDbFrameBackend, SavedFaceFrames, type FaceFrameStore } from './faceFrameStore'
-import { FaceMotion, faceUniforms, stillPose, WHISKER_MIN_SIZE, type FaceUniforms } from './facePoses'
+import { FaceMotion, faceUniforms, holdsPose, stillPose, VOICE_FACE_STATES, WHISKER_MIN_SIZE, type FaceUniforms } from './facePoses'
 import { MICE_FRAGMENT_SHADER, MICE_UNIFORMS, MICE_VERTEX_SHADER, type MiceUniform } from './miceShader'
 import { noteWebGlContext } from '../../../lib/webglCount'
 
@@ -33,7 +33,7 @@ import { noteWebGlContext } from '../../../lib/webglCount'
  *   then the most overdue; the rest wait for the next shared tick. Many faces then lower the
  *   frame rate, not the frame time. A blank face never waits: past the budget it is drawn anyway,
  *   a still one as a one-sample draft that a later tick draws clean.
- * - Still faces (reduced motion, `still`, settled faces) draw once, with 2×2 samples for clean
+ * - Still faces (reduced motion, `still`, settled faces, voice chat's held poses) draw once, with 2×2 samples for clean
  *   edges (counted four times against the budget). Their frame is cached per look, state, view
  *   and pixel size, so a long list of the same still face costs one draw. Live faces take one
  *   sample; the shader softens their edges by how near each ray passes to the surface.
@@ -212,7 +212,11 @@ const FRAME_TICKS: Record<BotFaceState, number> = {
   stuck: 1,
   happy: 1,
   idle: 2,
-  paused: 2
+  paused: 2,
+  // Voice chat's states hold their pose (`holdsPose`): drawn once, never on a tick.
+  listening: 2,
+  thinking: 2,
+  speaking: 2
 }
 /**
  * Faces smaller than this (the sidebar's, the chat header's) draw at most 15 frames a second in every state. At that size
@@ -256,7 +260,7 @@ export function stillFrameKey(spec: Pick<FaceSpec, 'look' | 'state' | 'view' | '
   return `${look.colour}|${look.accessory}|${look.kind ?? 'mouse'}|${look.eyes ?? 'pill'}|${botEyeColourOf(look)}|${spec.state}|${spec.view}|${spec.size}|${px}`
 }
 
-const ART_STATES: readonly BotFaceState[] = ['idle', 'working', 'needs_you', 'stuck', 'paused', 'happy']
+const ART_STATES: readonly BotFaceState[] = ['idle', 'working', 'needs_you', 'stuck', 'paused', 'happy', ...VOICE_FACE_STATES]
 
 /**
  * Names the art a saved frame was drawn with: the shader source, the still-pose uniforms of every
@@ -460,7 +464,7 @@ export class FaceRenderer {
       px: 0,
       drawPx: 0,
       changedAt: t,
-      drawnStill: spec.still,
+      drawnStill: spec.still || holdsPose(spec.state),
       picture: null,
       drawn: false,
       load: 0,
@@ -609,7 +613,7 @@ export class FaceRenderer {
   /** Whether the face draws its still pose at `t`: asked to, or settled (see the cost notes above). */
   private still(slot: Slot, t: number): boolean {
     const { spec } = slot
-    if (spec.still) return true
+    if (spec.still || holdsPose(spec.state)) return true
     if ((spec.state === 'idle' || spec.state === 'paused') && t - slot.changedAt >= IDLE_LIVE_SECONDS) return true
     return !this.focused && t - Math.max(slot.changedAt, this.blurredAt) >= UNFOCUSED_LIVE_SECONDS
   }

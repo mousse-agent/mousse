@@ -4,16 +4,19 @@ import { isPermissionMode, isStricter, narrowPermissionMode, normalizePermission
 import {
   ROUTED_AGENT_BODY_MAX,
   ROUTED_AGENT_BOT_KEY,
+  ROUTED_AGENT_CHAIN_KEY,
   ROUTED_AGENT_KEY,
   ROUTED_AGENT_METHODS,
   ROUTED_AGENT_TITLE_MAX,
   ROUTED_DEADLINE_KEY,
+  ROUTED_HELD_SEND_METHOD,
   type RoutedAgentMark
 } from '../../../shared/bridge/routed'
 import { normalizeBotLook, type KnownBotLook } from '../../../shared/bots/personal/look'
 import type { Thread } from '../../../shared/types'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { AGENT_MESSAGE_MAX_HOPS } from '../../orchestrator/OrchestratorService'
+import { isAgentMessageHeld } from '../../run/AgentChains'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import { cleanRemoteSenderTitle } from '../../run/mcp/appTools/agentMessage'
 import type { AgentActor } from '../../run/types'
@@ -95,15 +98,19 @@ const MARKED_KEYS: Readonly<Record<string, readonly string[]>> = {
   'threads.create': ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', 'hidden', 'subagent', 'inheritDefault'],
   'threads.setModel': ['threadId', 'model', 'ifRevision'],
   'threads.setPermissionMode': ['threadId', 'mode', 'ifRevision'],
-  'orchestrator.send': ['threadId', 'content', 'mode', 'clientRequestId', 'requestId', 'refuseWhilePaused', 'forceQueue', ROUTED_DEADLINE_KEY, ROUTED_AGENT_BOT_KEY],
+  'orchestrator.send': ['threadId', 'content', 'mode', 'clientRequestId', 'requestId', 'refuseWhilePaused', 'forceQueue', ROUTED_DEADLINE_KEY, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_CHAIN_KEY],
   'queue.enqueue': ['threadId', 'content', 'mode', 'requestId'],
   'orchestrator.steer': ['threadId', 'text', 'runId', 'clientRequestId'],
   'orchestrator.abort': ['threadId', 'runId', 'clientRequestId'],
-  'threads.archive': ['threadId', 'archived']
+  'threads.archive': ['threadId', 'archived'],
+  [ROUTED_HELD_SEND_METHOD]: ['threadId', 'clientRequestId']
 }
 
-/** Whether `method` takes the mark here: the rows of `ROUTED_AGENT_METHODS`, and `threads.archive` (`ROUTED_AGENT_ARCHIVE_SINCE`). */
-const takesMark = (method: string): boolean => ROUTED_AGENT_METHODS[method] !== undefined || method === 'threads.archive'
+/**
+ * Whether `method` takes the mark here: the rows of `ROUTED_AGENT_METHODS`, `threads.archive` (`ROUTED_AGENT_ARCHIVE_SINCE`)
+ * and the read of a held message (`ROUTED_HELD_SEND_METHOD`), which a remote subagent never needs.
+ */
+const takesMark = (method: string): boolean => ROUTED_AGENT_METHODS[method] !== undefined || method === 'threads.archive' || method === ROUTED_HELD_SEND_METHOD
 
 export interface RemoteAgentDeps {
   services: MmsProfileServices
@@ -142,8 +149,9 @@ export class RemoteAgentCalls {
     const thread = services.threads.getThread(threadId)
     if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
     const launchedBySender = launchedBy(thread, call.node, call.mark.thread)
-    // A Stop reaches only runs this device's agents started, whatever the reach: an agent may always stop its own work.
-    if (method !== 'orchestrator.abort') this.assertReach(thread, call.node, policy.agentReach)
+    // A Stop reaches only runs this device's agents started, whatever the reach: an agent may always stop its own work,
+    // and learn what became of its own message.
+    if (method !== 'orchestrator.abort' && method !== ROUTED_HELD_SEND_METHOD) this.assertReach(thread, call.node, policy.agentReach)
     switch (method) {
       case 'threads.setModel':
         return call.asPerson(method, params)
@@ -171,6 +179,12 @@ export class RemoteAgentCalls {
         const key = this.requestKey(call, params, method === 'queue.enqueue' ? 'requestId' : 'clientRequestId')
         // A personal bot's message shows its name and face here; anything else it carries is not taken from it.
         const bot = params[ROUTED_AGENT_BOT_KEY] !== undefined ? parseRoutedAgentBot(params[ROUTED_AGENT_BOT_KEY]) : undefined
+        // A sender that takes a held answer names its chain: past the limit its message waits here for a person. One that
+        // names none (an older retry) and matches a message this computer holds or held for it, by its request or by its
+        // target and words, takes that message's chain: it goes only as that hold does, never past Continue or Stop.
+        const chain = params[ROUTED_AGENT_CHAIN_KEY] !== undefined
+          ? remoteChainId(call.node, threadId, params[ROUTED_AGENT_CHAIN_KEY])
+          : this.heldChainOf(call.node, threadId, key, content)
         // A bot there that started this thread (not as its subagent) makes it that bot's here too, for display: the Bot
         // threads filter, its Started-by bar and, while hidden, quiet. Hidden only now, when its create asked: an agent's
         // thread is a handoff and shows (#2004). Before the send, so its first turn is quiet already.
@@ -178,19 +192,29 @@ export class RemoteAgentCalls {
           services.threads.setRemoteStartedByBot(threadId, { botId: bot.id, name: bot.name, node: call.node })
           if (thread.startedFrom?.agent?.hidden) services.threads.setThreadHidden(threadId, true)
         }
-        const actor = this.actor(call, mode, this.hops(threadId, call, launchedBySender), bot)
+        const actor = this.actor(call, mode, this.hops(threadId, call, launchedBySender, chain !== undefined), bot, chain)
         if (!this.replay(key)) this.assertLimits(call, threadId, true)
-        const sent = await services.orchestrator.sendForRemoteAgent(threadId, { content }, {
-          clientRequestId: key,
-          actor,
-          // The agent that started the thread sends its tasks: the guidance before a subagent's task stays out of the chat.
-          ...(launchedBySender ? { fromLauncher: true } : {}),
-          ...(method === 'queue.enqueue' || params.forceQueue === true ? { forceQueue: true } : {}),
-          ...(params.refuseWhilePaused === true ? { refuseWhilePaused: true } : {}),
-          // The running time the run may use here: this computer counts it and stops the run (`RunTimeLimits`).
-          ...(deadline !== undefined ? { runningMinutes: deadline as number } : {})
-        })
-        return sent
+        try {
+          return await services.orchestrator.sendForRemoteAgent(threadId, { content }, {
+            clientRequestId: key,
+            actor,
+            // The agent that started the thread sends its tasks: the guidance before a subagent's task stays out of the chat.
+            ...(launchedBySender ? { fromLauncher: true } : {}),
+            ...(method === 'queue.enqueue' || params.forceQueue === true ? { forceQueue: true } : {}),
+            ...(params.refuseWhilePaused === true ? { refuseWhilePaused: true } : {}),
+            // The running time the run may use here: this computer counts it and stops the run (`RunTimeLimits`).
+            ...(deadline !== undefined ? { runningMinutes: deadline as number } : {})
+          })
+        } catch (error) {
+          // Held for a person here (issue #2045): an answer, not a refusal, so the sender ends its turn as on one computer.
+          if (!chain || !isAgentMessageHeld(error)) throw error
+          // A retry that gets this far after the person answered (past the routed ledger, which answers a call's own retry
+          // as it first did) learns what became of it: the sender's computer is told no other way.
+          const settled = services.runEngine.chains.getHold(error.held.holdId)?.status
+          if (settled === 'stopped') throw new DomainRpcError('message_not_sent', 'The person chose Stop for this message, so it was not sent. Do not send it again unless the person asks.')
+          if (settled === 'failed') throw new DomainRpcError('message_not_sent', 'The person chose Continue for this message, but it could not be sent. Nothing more was sent.')
+          return { status: 'held', holdId: error.held.holdId, replayed: error.held.replayed, ...(error.held.joined ? { joined: true } : {}), note: error.message }
+        }
       }
       case 'orchestrator.steer': {
         const text = String(params.text)
@@ -220,11 +244,17 @@ export class RemoteAgentCalls {
         const archived = params.archived !== false
         const result = await services.orchestrator.archiveForRemoteAgent(threadId, archived, {
           actor: this.actor(call, mode, 1),
-          // The app's own Archive, as a person's call from the device runs it, so every window hears of it.
-          archive: () => call.asPerson(method, { threadId, archived })
+          // The app's own Archive, as a person's call from the device runs it, so every window hears of it. Its own check
+          // above decides: it may follow the app's Archive of that subagent's stand-in there, which stops its work.
+          archive: () => call.asPerson(method, { threadId, archived, force: true })
         })
         if (result.status === 'rejected') throw new DomainRpcError('thread_running', `Thread ${threadId} is still working, so it was not archived.`, { threadId })
         return { ok: true, threadId, archived, changed: result.changed }
+      }
+      case ROUTED_HELD_SEND_METHOD: {
+        // Looked up under the calling computer's key (`requestKey`): it never finds another computer's message.
+        if (typeof params.clientRequestId !== 'string' || !params.clientRequestId) throw new DomainRpcError('invalid_params', 'clientRequestId names the message.')
+        return services.orchestrator.remoteSendState(threadId, this.requestKey(call, params, 'clientRequestId'))
       }
       case 'orchestrator.abort': {
         const key = this.requestKey(call, params, 'clientRequestId')
@@ -279,21 +309,23 @@ export class RemoteAgentCalls {
    * The count of agent messages in a row this one is. The caller's number only adds: this computer takes the larger of
    * it and its own count, one more than the agent messages in a row the thread's latest run ended. A follow-up from the
    * agent that started the thread is its own work there, as a follow-up to a subagent is on one computer: the owner adds
-   * none of its own count, so a remote subagent's tasks do not run into the limit one after another.
+   * none of its own count, so a remote subagent's tasks do not run into the limit one after another. Past the limit it
+   * is refused, unless the sender takes a held answer (`holds`): then its message is held here instead.
    */
-  private hops(threadId: string, call: RemoteAgentCall, launchedBySender: boolean): number {
+  private hops(threadId: string, call: RemoteAgentCall, launchedBySender: boolean, holds = false): number {
     let own = 0
     if (!launchedBySender) {
       const latest = this.deps.services.runEngine.listRuns(threadId, { limit: 1 })[0]
       own = (latest?.outcome?.agentHops ?? 0) + 1
     }
     const hops = Math.max(call.mark.hops, own, 1)
-    if (hops > AGENT_MESSAGE_MAX_HOPS)
+    // A sender that takes a held answer is not refused: its chain decides here whether the message waits (`AgentChains`).
+    if (hops > AGENT_MESSAGE_MAX_HOPS && !holds)
       throw new DomainRpcError('agent_hops_exceeded', `This message would be agent message number ${hops} in a row without a person in between; the limit is ${AGENT_MESSAGE_MAX_HOPS}. Wait for a person to reply before going on.`, { hops, max: AGENT_MESSAGE_MAX_HOPS })
     return hops
   }
 
-  private actor(call: RemoteAgentCall, mode: PermissionMode, hops: number, bot?: { id: string; name: string; look: KnownBotLook }): AgentActor {
+  private actor(call: RemoteAgentCall, mode: PermissionMode, hops: number, bot?: { id: string; name: string; look: KnownBotLook }, chain?: string): AgentActor {
     return {
       kind: 'agent',
       threadId: call.mark.thread,
@@ -305,7 +337,8 @@ export class RemoteAgentCalls {
         computer: cleanRemoteSenderTitle(this.deps.deviceName(call.node)) || 'another computer',
         title: cleanRemoteSenderTitle(call.mark.title),
         mode,
-        ...(bot ? { bot } : {})
+        ...(bot ? { bot } : {}),
+        ...(chain ? { chain } : {})
       }
     }
   }
@@ -321,10 +354,19 @@ export class RemoteAgentCalls {
     return `routed-agent:${call.node}:${digest}`
   }
 
-  /** A retry of a call this computer already took: it answers with the first result, past every limit. */
+  /** The chain of a message from `node` this computer holds or held for a person, by its request or its target and words. */
+  private heldChainOf(node: NodeId, threadId: string, key: string, content: string): string | undefined {
+    const chains = this.deps.services.runEngine.chains
+    const same = chains.holdByRequestKey(key) ?? chains.holdsTo(threadId, remoteChainPrefix(node)).find((hold) =>
+      hold.kind === 'work' && (hold.payload as { input?: { content?: unknown } } | null)?.input?.content === content)
+    return same?.chainId
+  }
+
+  /** A retry of a call this computer already took, or held for a person: it answers with the first result, past every limit. */
   private replay(key: string): boolean {
     try {
-      return Boolean(this.deps.services.runEngine.store.getReceipt(key))
+      const engine = this.deps.services.runEngine
+      return Boolean(engine.store.getReceipt(key) ?? engine.chains.holdByRequestKey(key))
     } catch {
       return false
     }
@@ -344,6 +386,22 @@ export class RemoteAgentCalls {
     if (startsRun && this.deps.audit.countAgentCalls(call.node, ['orchestrator.send', 'queue.enqueue'], now - DAY_MS) >= REMOTE_AGENT_DAILY_RUNS)
       throw new DomainRpcError('agent_daily_budget', `Agents on that computer started ${REMOTE_AGENT_DAILY_RUNS} runs here in the last day, the most this computer allows; try again tomorrow.`, { limit: REMOTE_AGENT_DAILY_RUNS })
   }
+}
+
+/** The start of every chain id this computer gives a sender on computer `node` (`remoteChainId`). */
+export const remoteChainPrefix = (node: NodeId): string => `remote:${node}:`
+
+/**
+ * The chain of a sender on computer `node` as this computer names it (`ROUTED_AGENT_CHAIN_KEY`), for its messages to
+ * thread `threadId`: always under that computer's authenticated name, so a sender can never name, count in or hold a
+ * chain of this computer or of another one. The thread is part of it, so a budget a person renewed with Continue on one
+ * thread is never spent by the same sender's messages to another. Its id there is hashed in, so every id this computer
+ * gives has one short length, which the answer (`threads.chainHold`) takes.
+ */
+export function remoteChainId(node: NodeId, threadId: string, value: unknown): string {
+  if (typeof value !== 'string' || !value || value.length > MARK_ID_MAX || value.includes('\0'))
+    throw new NetError('bad_request', `${ROUTED_AGENT_CHAIN_KEY} is not valid.`)
+  return `${remoteChainPrefix(node)}${createHash('sha256').update(`${threadId}\0${value}`).digest('hex').slice(0, 32)}`
 }
 
 /** Whether an agent of `node` started the thread here, and (with `sender`) that agent's own thread did. */

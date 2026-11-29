@@ -121,10 +121,16 @@ export class UpdateRollouts {
   /** The rollout, and with none under way (or a finished one), the rows a rollout to `target` would have. */
   async view(target?: string): Promise<RolloutView> {
     const rollout = this.load()
-    if (rollout) this.resume(rollout)
+    if (rollout && rollout.step === 'done' && this.isStaleDone(rollout, target)) {
+      this.owned = null
+      this.save(null)
+    } else if (rollout) {
+      this.resume(rollout)
+    }
     const kept = this.load()
     if (kept && kept.step !== 'done') return { rollout: kept }
-    return { rollout: kept, ...(target ? { plan: await this.plan(target) } : {}) }
+    const plan = target ? await this.plan(target) : undefined
+    return { rollout: this.load(), ...(plan ? { plan } : {}) }
   }
 
   /** Starts a rollout to `target`: every computer downloads; nothing installs before `confirm`. */
@@ -215,7 +221,7 @@ export class UpdateRollouts {
   dismiss(): void {
     const rollout = this.load()
     if (!rollout) return
-    if (rollout.step !== 'done') throw new NetError('conflict')
+    if (rollout.rows.some(isRowActive)) throw new NetError('conflict')
     this.owned = null
     this.save(null)
   }
@@ -475,16 +481,54 @@ export class UpdateRollouts {
       Object.assign(row, { phase: 'unverified', error: 'No answer since its install' })
   }
 
-  /** "Couldn't verify" rows, asked again when a window reads the results, at most once per `rolloutRecheckMs`. */
+  /** A finished rollout is stale once a newer version is running or offered, or its TTL passed. */
+  private isStaleDone(rollout: Rollout, target?: string): boolean {
+    const newer = (version: string | undefined): boolean =>
+      Boolean(version && !isDevBuild(version) && compareVersions(rollout.version, version) === -1)
+    if (newer(this.deps.version()) || newer(target)) return true
+    return this.now() >= (rollout.confirmedAt ?? rollout.startedAt) + this.limits.rolloutDoneTtlMs
+  }
+
+  /**
+   * Unfinished rows of a done rollout (`unverified`, `manual`, `offline`, `failed`), checked again when a window
+   * reads the results, at most once per `rolloutRecheckMs`. A computer updated by hand flips to `updated`.
+   */
   private reverify(rollout: Rollout): void {
-    if (!rollout.rows.some((row) => row.phase === 'unverified')) return
+    if (!rollout.rows.some((row) => row.phase !== 'updated')) return
     if (this.now() - this.lastReverify < this.limits.rolloutRecheckMs) return
     this.lastReverify = this.now()
-    this.running = this.verify(rollout)
+    this.running = this.recheckDone(rollout)
       .catch(() => undefined)
       .finally(() => {
         this.running = null
       })
+  }
+
+  private async recheckDone(rollout: Rollout): Promise<void> {
+    await this.verify(rollout)
+    const rest = rollout.rows.filter((row) => row.phase === 'manual' || row.phase === 'offline' || row.phase === 'failed')
+    if (rest.length === 0) return
+    const before = JSON.stringify(rollout)
+    const peers = await this.deps.peers().catch(() => [] as RolloutPeer[])
+    const byNode = new Map(peers.map((peer) => [peer.node, peer]))
+    await Promise.all(
+      rest.map(async (row) => {
+        if (row.node === SELF_NODE) {
+          if (atLeast(this.deps.version(), rollout.version)) Object.assign(row, { phase: 'updated', error: undefined })
+          return
+        }
+        const peer = byNode.get(row.node)
+        if (atLeast(peer?.version, rollout.version)) {
+          Object.assign(row, { phase: 'updated', error: undefined })
+          return
+        }
+        if (peer?.state === 'open') {
+          const answer = await this.freshInfo(row.node)
+          if (answer !== UNREACHABLE && atLeast(answer.version, rollout.version)) Object.assign(row, { phase: 'updated', error: undefined })
+        }
+      })
+    )
+    if (JSON.stringify(rollout) !== before) this.save(rollout)
   }
 
   private async retryRow(rollout: Rollout, row: RolloutRow): Promise<void> {

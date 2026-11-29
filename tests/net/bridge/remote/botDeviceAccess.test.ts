@@ -53,12 +53,14 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.applets.state.save': { botId, messageId: 'm1', appletId: 'a1', revisionId: 'r1', state: { n: 1 } },
     'bots.memory.list': { botId },
     'bots.chat.send': { botId, text: 'Hi', clientRequestId: `send-${botId}` },
+    'bots.botMessage.send': { botId, from: { botId: 'bot-0123456789ac', name: 'Loki', chain: 1 }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000000' },
     'bots.chat.stop': { botId },
     'bots.work.stop': { botId, workId: WORK },
     'bots.chat.markRead': { botId, seq: 1 },
     'bots.asks.answer': { botId, askId: ASK, answer: 'allow' },
     'bots.actions.answer': { botId, actionId: 'action-1', digest: 'digest-1', answer: 'not_now' },
     'bots.questions.answer': { botId, questionId: 'q_00000000-0000-0000-0000-000000000000', choice: 'Yes', clientRequestId: 'r-q' },
+    'bots.chainHold.answer': { botId, holdId: 'bhold_1', answer: 'stop', window: 'person' },
     'bots.personal.pause': { botId },
     'bots.personal.resume': { botId },
     'bots.update': { botId, name: 'Pip' },
@@ -83,7 +85,8 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.browser.get': { botId },
     'bots.browser.open': { botId },
     'bots.browser.hold': { botId, viewId: 'v1', request: { op: 'take' } },
-    'bots.browser.send': { botId, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'back' } }] }
+    'bots.browser.send': { botId, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'back' } }] },
+    'bots.browser.tab': { botId, viewId: 'v1', request: { op: 'new' } }
   }
 }
 const NAMED = Object.keys(REMOTE_BOT_METHODS).filter((name) => name !== 'bots.create' && name !== 'bots.model.choices') as Named[]

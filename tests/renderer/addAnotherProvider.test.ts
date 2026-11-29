@@ -12,6 +12,7 @@ import { AddProviderDialog, type AddProviderHandlers } from '../../src/renderer/
 import type { InstanceSnapshot } from '../../src/shared/harness/status'
 import type { ProviderAddOption, ProviderOperationEvent } from '../../src/shared/harness/types'
 import { applyOperationEvent } from '../../src/renderer/lib/providerSnapshots'
+import { ProvidersComputerContext } from '../../src/renderer/lib/providersComputer'
 import { snapshot } from '../providerSnapshotFixture'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -96,7 +97,7 @@ describe('the sign-in path of a picked provider', () => {
     await click(button('Configure manually'))
     expect(handlers.add).not.toHaveBeenCalled()
     expect(document.body.textContent).toContain('Provider: Codex')
-    expect(document.querySelector('[aria-label="Setup"]')).not.toBeNull()
+    expect(document.querySelector('[aria-label="Codex setup"]')).not.toBeNull()
   })
 
   it('offers no sign-in path for an agent Mousse found missing with nothing to install', async () => {
@@ -116,6 +117,89 @@ describe('the sign-in path of a picked provider', () => {
     expect(document.body.textContent).toContain('Provider: GitHub Copilot')
     expect(document.body.textContent).toContain('Sign-in was cancelled.')
     expect(button('Sign in')).toBeDefined()
+  })
+})
+
+describe('the Codex setup', () => {
+  const OWN = 'C:/Users/me/.codex/config.toml'
+  const SEPARATE = 'C:/Users/me/.mousse/harness/codex_codex-2/home/config.toml'
+  /** The computer answers which file an entry added with each config would read. */
+  const preview = (config: { setup?: string }) => ({ settingsFile: { path: config.setup === 'managed' ? SEPARATE : OWN, shared: config.setup !== 'managed' } })
+
+  const setupStep = async () => {
+    await click(choice('Codex'))
+    await click(button('Configure manually'))
+  }
+  const row = () => document.querySelector('[aria-label="Codex setup"]')!.closest('.settings-item')!
+  const description = () => row().textContent
+  /** The full path, in the reads line's tooltip. */
+  const path = () => row().querySelector('[title]:not([role="radio"])')?.getAttribute('title')
+
+  it('is one choice between the existing setup and a separate Codex, each naming the config.toml it reads', async () => {
+    const addPreview = vi.fn(async (input: { config: { setup?: string } }) => preview(input.config))
+    ;(window as unknown as { mousse: unknown }).mousse = { providers: { instances: { install, addPreview } } }
+    const { handlers } = open([snapshot()])
+    await setupStep()
+    await act(async () => {})
+    expect([...document.querySelectorAll('[aria-label="Codex setup"] [role="radio"]')].map((item) => item.textContent)).toEqual(['Use my existing Codex setup', 'Set up a separate Codex in Mousse'])
+    // A separate Codex is picked first, as before, and names its own file.
+    expect(description()).toContain('Reads its own config.toml')
+    expect(path()).toBe(SEPARATE)
+    await click(choice('Use my existing Codex setup'))
+    expect(description()).toContain('Reads your config.toml')
+    expect(path()).toBe(OWN)
+    // Each was asked with what Add then stores.
+    await click(button('Add'))
+    expect(addPreview).toHaveBeenCalledWith({ driver: 'codex', config: { displayName: 'Codex', setup: 'existing', home: 'default' } })
+    expect(handlers.add).toHaveBeenCalledExactlyOnceWith('codex', { displayName: 'Codex', setup: 'existing', home: 'default' })
+  })
+
+  it('offers the existing setup as added once an entry reads it, never as a folder of its own, and adds only a separate Codex', async () => {
+    // The computer answers that the user's own config.toml is already read by its entry "Codex".
+    const addPreview = vi.fn(async (input: { config: { setup?: string } }) =>
+      input.config.setup === 'managed' ? preview(input.config) : { ...preview(input.config), addedAs: { instanceId: 'codex', displayName: 'Codex' } })
+    ;(window as unknown as { mousse: unknown }).mousse = { providers: { instances: { install, addPreview } } }
+    const codex = snapshot({ instanceId: 'codex', driver: 'codex', displayName: 'Codex' })
+    const { handlers } = open([snapshot(), codex])
+    await click(choice('Codex 2'))
+    await click(button('Configure manually'))
+    await act(async () => {})
+    // The existing setup is asked of on the user's own home, never a folder of its own.
+    expect(addPreview).toHaveBeenCalledWith({ driver: 'codex', config: { displayName: 'Codex 2', setup: 'existing', home: 'default' } })
+    expect(addPreview.mock.calls.every(([input]) => (input.config as { home?: string }).home !== 'private')).toBe(true)
+    // It shows as added, greyed, naming the entry, with the file in the tooltip.
+    expect(choice('Use my existing Codex setup')!.disabled).toBe(true)
+    expect(description()).toContain('Your Codex setup is added as Codex')
+    expect(row().querySelector(`[title="${OWN}"]`)).not.toBeNull()
+    expect(description()).toContain('Reads its own config.toml')
+    // Only a separate Codex is added.
+    await click(button('Add'))
+    expect(handlers.add).toHaveBeenCalledExactlyOnceWith('codex', { displayName: 'Codex 2', setup: 'managed' })
+  })
+
+  it("asks the other computer the page shows, and names it", async () => {
+    const remote = vi.fn(async (_node: string, _method: string, params: { config: { setup?: string } }) => preview(params.config))
+    ;(window as unknown as { mousse: unknown }).mousse = { providers: { instances: { install }, remote } }
+    const handlers = { add: vi.fn(async () => 'codex:added'), connectApi: vi.fn(), connectLocal: vi.fn(), signIn: vi.fn() } satisfies AddProviderHandlers
+    act(() => root.render(createElement(ProvidersComputerContext.Provider, { value: { node: 'node-laptop', name: 'Laptop' } },
+      createElement(AddProviderDialog, { open: true, snapshots: [snapshot()], addOptions: [], handlers, onClose: vi.fn(), onFinished: vi.fn() }))))
+    await setupStep()
+    await act(async () => {})
+    expect(remote).toHaveBeenCalledWith('node-laptop', 'providers.instances.addPreview', { driver: 'codex', config: { displayName: 'Codex', setup: 'managed' } })
+    expect(description()).toContain('Reads its own config.toml on Laptop')
+    expect(path()).toBe(SEPARATE)
+  })
+
+  it('says to update Mousse on a computer too old to say, and still adds', async () => {
+    const remote = vi.fn(async () => { throw new Error('Update Mousse on Laptop to do this.') })
+    ;(window as unknown as { mousse: unknown }).mousse = { providers: { instances: { install }, remote } }
+    const handlers = { add: vi.fn(async () => 'codex:added'), connectApi: vi.fn(), connectLocal: vi.fn(), signIn: vi.fn() } satisfies AddProviderHandlers
+    act(() => root.render(createElement(ProvidersComputerContext.Provider, { value: { node: 'node-laptop', name: 'Laptop' } },
+      createElement(AddProviderDialog, { open: true, snapshots: [snapshot()], addOptions: [], handlers, onClose: vi.fn(), onFinished: vi.fn() }))))
+    await setupStep()
+    await act(async () => {})
+    expect(description()).toContain('Update Mousse on Laptop')
+    expect(button('Add')!.disabled).toBe(false)
   })
 })
 

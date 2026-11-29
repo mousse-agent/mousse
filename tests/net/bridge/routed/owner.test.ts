@@ -16,6 +16,7 @@ import { systemClock } from '../../../../src/mms/net/clock'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import { CommandRejection } from '../../../../src/mms/run/db/RunStoreError'
 import {
+  ROUTED_AGENT_KEY,
   ROUTED_METHODS,
   isRoutedReply,
   routedNetMethod,
@@ -45,7 +46,9 @@ function baseParams(row: RoutedRow): Record<string, unknown> {
           ? 1
           : key === 'agentId'
             ? '__project-shell__:tab'
-            : 'x'
+            : key === ROUTED_AGENT_KEY
+              ? { thread: 'sender-thread', run: 'sender-run', title: 'Planner', hops: 1, mode: 'accept_edits' }
+              : 'x'
   // A resize names its size; the terminal rows that are numbered carry numbers.
   if (row.keys.includes('cols')) Object.assign(params, { cols: 80, rows: 24 })
   return params

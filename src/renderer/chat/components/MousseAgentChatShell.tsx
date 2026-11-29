@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { UIMessage, ChatStatus } from 'ai'
+import { isTurnActivePhase } from '../../../shared/types'
 import { useAppStore } from '../../stores/appStore'
 import { X } from '../../lib/icons'
 import { PromptUndoProvider } from '../../components/PromptUndoControls'
@@ -55,7 +56,7 @@ function MousseInputBarSlot() {
 
 /**
  * The last turn of a stopped run; Continue picks the work up again. A run a restart left `uncertain` (SPEC §16.4) may
- * have run tools without a recorded result: Continue names them first, and only a confirm continues the run.
+ * have run tools without a recorded result: the row names them ("May have run: …") beside one Continue anyway.
  * `failed`: why the last Continue did not go out; the notice says so in place of "Run interrupted" and offers Continue
  * again. `disabled`: another run is starting, so Continue waits.
  */
@@ -66,34 +67,16 @@ export function RunInterruptedNotice({ onContinue, uncertain, onContinueUncertai
   failed?: string
   disabled?: boolean
 }) {
-  const [confirming, setConfirming] = useState(false)
-  // Focus follows the row: Continue anyway when it opens, Continue… again when it is cancelled.
-  const confirmRef = useRef<HTMLButtonElement>(null)
-  const askRef = useRef<HTMLButtonElement>(null)
-  const opened = useRef(false)
-  useEffect(() => {
-    if (confirming) {
-      opened.current = true
-      confirmRef.current?.focus()
-    } else if (opened.current) askRef.current?.focus()
-  }, [confirming])
   const tools = uncertain?.tools.length ? uncertain.tools.join(', ') : 'unknown tools'
   const detail = `May have run without a result: ${tools}. Check before continuing.`
   return <div className="chat-run-interrupted" role="status">
     <span className="chat-run-interrupted-label">
       <X size={12} strokeWidth={1.8} aria-hidden="true" />
-      {uncertain && confirming
-        ? <>
-            <span title={detail}>May have run: {tools}</span>
-            {onContinueUncertain && <button ref={confirmRef} type="button" className="chat-run-interrupted-action" disabled={disabled} onClick={() => { opened.current = false; setConfirming(false); onContinueUncertain(uncertain.runId) }}>Continue anyway</button>}
-            <button type="button" className="chat-run-interrupted-action" onClick={() => setConfirming(false)}>Cancel</button>
-          </>
-        : <>
-            {failed ? <span className="chat-run-interrupted-failed">Couldn't continue: {failed}</span> : <span>Run interrupted</span>}
-            {uncertain
-              ? onContinueUncertain && <button ref={askRef} type="button" className="chat-run-interrupted-action" title={detail} disabled={disabled} onClick={() => setConfirming(true)}>Continue…</button>
-              : onContinue && <button type="button" className="chat-run-interrupted-action" disabled={disabled} onClick={onContinue}>Continue</button>}
-          </>}
+      {failed ? <span className="chat-run-interrupted-failed">Couldn't continue: {failed}</span> : <span>Run interrupted</span>}
+      {uncertain && <span title={detail}>May have run: {tools}</span>}
+      {uncertain
+        ? onContinueUncertain && <button type="button" className="chat-run-interrupted-action" title={detail} disabled={disabled} onClick={() => onContinueUncertain(uncertain.runId)}>Continue anyway</button>
+        : onContinue && <button type="button" className="chat-run-interrupted-action" disabled={disabled} onClick={onContinue}>Continue</button>}
     </span>
   </div>
 }
@@ -181,6 +164,19 @@ export function MousseAgentChatShell({
   enableFind = true,
 }: MousseAgentChatShellProps) {
   const profileId = useAppStore(state => state.profileId)
+  // Primitive selectors so step / updatedAt churn during streaming never re-renders the shell or list.
+  const openingRunId = useAppStore(state => {
+    const turn = threadId ? state.turnStates[threadId] : undefined
+    return turn && isTurnActivePhase(turn.phase) && turn.opensTurn && turn.turnId ? turn.turnId : null
+  })
+  const openingStartedAt = useAppStore(state => {
+    const turn = threadId ? state.turnStates[threadId] : undefined
+    return turn && isTurnActivePhase(turn.phase) && turn.opensTurn && turn.turnId ? turn.startedAt : undefined
+  })
+  const openingTurn = useMemo(
+    () => (openingRunId ? { runId: openingRunId, ...(openingStartedAt ? { startedAt: openingStartedAt } : {}) } : null),
+    [openingRunId, openingStartedAt]
+  )
   // The stopped turn this thread shows, as one key: a Continue belongs to that interruption only.
   const stoppedTurn = useAppStore(state => {
     const turn = threadId ? state.turnStates[threadId] : undefined
@@ -245,6 +241,8 @@ export function MousseAgentChatShell({
           className="mousse-chat-shell"
           messages={messages}
           status={status}
+          openingTurn={openingTurn}
+          startingSince={startingSince}
           onSend={stableOnSend}
           onStop={stableOnStop}
           error={error}

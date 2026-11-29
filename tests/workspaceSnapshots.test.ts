@@ -19,7 +19,7 @@ import { discardPendingChangesAsync } from '../src/mms/actions/git'
 import { keepCopy } from '../src/mms/actions/keptCopies'
 import { acquireWorkspaceMutationLease, provisionOwnedAgentWorkspace, resolveOwnedThreadWorkspace } from '../src/mms/workspace/WorkflowWorkspace'
 import type { ThreadAction } from '../src/shared/threadActions'
-import { actionOptions, git, gitFoundationFixture } from './fixtures/gitFoundation'
+import { actionOptions, git, gitFoundationFixture, SETTLE_MS } from './fixtures/gitFoundation'
 import { pressed } from './support/userRequest'
 
 let f: ReturnType<typeof gitFoundationFixture>
@@ -33,7 +33,7 @@ beforeEach(async () => {
   cwd = made.worktreePath; own = made.branch
   actions = new ThreadActionService(f.thread)
 })
-afterEach(() => f.dispose())
+afterEach(() => f.settle(), SETTLE_MS)
 
 const write = (path: string, value: string) => writeFileSync(join(cwd, path), value)
 const turn = (id: string, mutate: () => void, start = 0) =>

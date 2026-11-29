@@ -11,6 +11,15 @@ function listen(): void {
   if (unsubscribe || !window.mousse?.threads?.onBackgroundWork) return
   unsubscribe = window.mousse.threads.onBackgroundWork((work) => {
     pushes.set(work.threadId, (pushes.get(work.threadId) ?? 0) + 1)
+    // A thread of another computer sends a picture too large for its stream as only a note that it changed: read it.
+    if (!Array.isArray(work.items)) {
+      const pushed = pushes.get(work.threadId)
+      void window.mousse.threads.backgroundWork(work.threadId).then(
+        (latest) => { if (pushes.get(work.threadId) === pushed) useAppStore.getState().setBackgroundWork(latest) },
+        () => undefined
+      )
+      return
+    }
     useAppStore.getState().setBackgroundWork(work)
   })
 }

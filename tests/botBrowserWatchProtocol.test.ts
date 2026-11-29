@@ -26,7 +26,8 @@ function setup() {
   const hold = vi.fn(async () => ({ browser: { open: true, control: 'owner' as const, activations: [] }, hold: { id: 'hold_1', lastSeq: 0, computer: 'Desk' } }))
   const send = vi.fn(async () => ({ acks: [], lastSeq: 0 }))
   const chooseFiles = vi.fn(async () => ({ token: 'files_0123456789ab', count: 1 }))
-  const browsers = { watch, unwatch, view, close, hold, send, chooseFiles } as unknown as BotBrowsers
+  const tab = vi.fn(async () => ({ browser: { open: true, control: 'owner' as const, activations: [] } }))
+  const browsers = { watch, unwatch, view, close, hold, send, chooseFiles, tab } as unknown as BotBrowsers
   const domains = new DomainHandlerRegistry()
   registerBotBrowserMethods(domains, () => browsers)
   domains.seal()
@@ -42,7 +43,7 @@ function setup() {
   })
   const call = (method: string, params: unknown, conn = connection()) =>
     domains.dispatch({ connection: conn } as unknown as HandlerContext, method, params)
-  return { domains, watch, unwatch, view, close, hold, send, chooseFiles, emitted, connection, call }
+  return { domains, watch, unwatch, view, close, hold, send, chooseFiles, tab, emitted, connection, call }
 }
 
 /** Callers that are not the desktop app on this computer: a CLI, a bridged call from another computer. */
@@ -88,6 +89,25 @@ describe('watching a bot\'s browser over the daemon protocol', () => {
     expect(hold).toHaveBeenCalledWith(BOT, 'view-1', { op: 'take', platform: 'mac' }, 'conn-1')
     await call('bots.browser.send', { botId: BOT, viewId: 'view-1', holdId: 'hold_1', inputs: [{ seq: 1, skip: true }, { seq: 2, picture: 4, input: { kind: 'files', token: 'files_0123456789ab' } }] })
     expect(send).toHaveBeenCalledWith(BOT, 'view-1', 'hold_1', [{ seq: 1, skip: true }, { seq: 2, picture: 4, input: { kind: 'files', token: 'files_0123456789ab' } }], 'conn-1')
+  })
+
+  it('shows, opens and closes the owner\'s tabs for the desktop app alone, on the calling connection; refuses a bad request', async () => {
+    const { tab, call, connection } = setup()
+    for (const stranger of strangers(connection)) {
+      await expect(call('bots.browser.tab', { botId: BOT, viewId: 'view-1', request: { op: 'new' } }, stranger)).rejects.toMatchObject({ code: 'unsupported' })
+    }
+    expect(tab).not.toHaveBeenCalled()
+    await call('bots.browser.tab', { botId: BOT, viewId: 'view-1', request: { op: 'new', url: 'https://example.com/', platform: 'mac' } })
+    expect(tab).toHaveBeenLastCalledWith(BOT, 'view-1', { op: 'new', url: 'https://example.com/', platform: 'mac' }, 'conn-1')
+    await call('bots.browser.tab', { botId: BOT, viewId: 'view-1', request: { op: 'show', tabId: 'tab_1' } })
+    expect(tab).toHaveBeenLastCalledWith(BOT, 'view-1', { op: 'show', tabId: 'tab_1' }, 'conn-1')
+    await call('bots.browser.tab', { botId: BOT, viewId: 'view-1', request: { op: 'close', tabId: 'tab_1' } })
+    expect(tab).toHaveBeenLastCalledWith(BOT, 'view-1', { op: 'close', tabId: 'tab_1' }, 'conn-1')
+    for (const request of [{ op: 'close' }, { op: 'show', tabId: 'bad id' }, { op: 'new', url: 'javascript:alert(1)' }, { op: 'new', tabId: 'tab_1' }, { op: 'move', tabId: 'tab_1' }]) {
+      await expect(call('bots.browser.tab', { botId: BOT, viewId: 'view-1', request })).rejects.toBeInstanceOf(DomainRpcError)
+    }
+    await expect(call('bots.browser.tab', { botId: BOT, request: { op: 'new' } })).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(tab).toHaveBeenCalledTimes(3)
   })
 
   it('never takes paths on the input channel, nor an input the page never takes', async () => {

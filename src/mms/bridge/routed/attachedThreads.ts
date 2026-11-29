@@ -507,6 +507,10 @@ export class AttachedThreads {
       case 'thread.title-generation-failed':
       case 'steer.now':
         return [{ type, data: qualified(type, isRecord(data) ? { threadId: owner, ...data } : data) }]
+      // The whole picture, with the thread's id qualified; one too large to send says only that it changed
+      // (`omitted`), and the window reads it again.
+      case 'thread.backgroundWork':
+        return isRecord(data) ? [{ type, data: qualified(type, { ...data, threadId: owner }) }] : []
       // The thread's row is a row of the merged lists: it is updated there, and windows hear it as `threads.updated`.
       case 'thread.metadata':
         if (isRecord(data) && isRecord(data.thread)) this.options.onMetadata?.(attachment.node, data.thread)
@@ -587,6 +591,8 @@ export class AttachedThreads {
     this.touch(attachment)
     let online = true
     let streamed = true
+    // Why the computer could not be reached, in its own words (offline, not sharing, needs an update, did not answer).
+    let unreached: DomainRpcError | undefined
     try {
       await this.attach(attachment)
       await this.waitReady(attachment)
@@ -600,14 +606,14 @@ export class AttachedThreads {
       } else {
         if (error instanceof DomainRpcError && error.code !== 'computer_offline' && error.code !== 'attach_timeout')
           throw error
+        if (error instanceof DomainRpcError && error.code === 'computer_offline') unreached = error
         online =
-          !(error instanceof DomainRpcError && error.code === 'computer_offline') &&
-          !(error instanceof NetError && ['peer_offline', 'route_unreachable'].includes(error.code))
+          !unreached && !(error instanceof NetError && ['peer_offline', 'route_unreachable'].includes(error.code))
         if (!attachment.view.ready) await this.fromReplica(attachment)
       }
     }
     if (!attachment.view.ready || !streamed) {
-      if (!online) throw computerOffline(this.options.computer(node))
+      if (!online) throw unreached ?? computerOffline(this.options.computer(node))
       return this.wholeRead(attachment, node, threadId)
     }
     let extras: Json = {}

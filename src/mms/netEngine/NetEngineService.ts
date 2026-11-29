@@ -2582,6 +2582,11 @@ export class NetEngineService implements EngineDirectoryPort {
     const started = this.started
     return !!started && !!started.peers.serving(node) && started.sessions.online(node) && !this.cutOff(node)
   }
+  /** A pairing whose client is not ready yet but is coming (`EngineSessions.connecting`): a call may wait a moment for it. */
+  connecting(node: NodeId): boolean {
+    const started = this.started
+    return !!started && !!started.peers.serving(node) && !this.cutOff(node) && started.sessions.connecting(node)
+  }
   /** Binds a stream this computer reads to the pairing it reads it from (in the caller's transaction). */
   bind(stream: StreamId, node: NodeId): void {
     this.require().peers.bind(stream, node)

@@ -166,6 +166,7 @@ export class RemoteThreadLaunches {
       const port = this.deps.port()
       if (!port) throw new DomainRpcError('bridge_off', 'Connecting to your other computers is turned off on this computer.')
       const mark = { [ROUTED_AGENT_KEY]: record.mark }
+      const self = port.self?.()
       const hidden = await hiddenOnTheWire(port, record.node, record.hidden, remoteThreadId !== null,
         () => this.deps.records.update(key, { hidden: null }), AbortSignal.timeout(CALL_TIMEOUT_MS))
       const started = await runRemoteThreadStart({
@@ -184,6 +185,7 @@ export class RemoteThreadLaunches {
         ...(sending && record.firstMessage ? { message: { ...record.firstMessage, clientRequestId: key, ...(record.senderBot ? { bot: record.senderBot } : {}) } } : {})
       }, {
         computerName: name,
+        context: { node: record.node, ...(self ? { self } : {}) },
         call: (method, params, idem) => {
           step = method
           return port.call(record.node, method, params, { ...(idem ? { idem } : {}), signal: AbortSignal.timeout(CALL_TIMEOUT_MS) })
@@ -233,7 +235,7 @@ export class RemoteThreadLaunches {
     const updated = this.deps.records.update(record.creationKey, { state: 'abandoned', lastError: message })!
     if (remoteThreadId) {
       const port = this.deps.port()
-      await port?.call(record.node, 'threads.archive', { threadId: remoteThreadId, archived: true }, { idem: `${record.creationKey}:archive`, signal: AbortSignal.timeout(CALL_TIMEOUT_MS) }).catch(() => undefined)
+      await port?.call(record.node, 'threads.archive', { threadId: remoteThreadId, archived: true, force: true }, { idem: `${record.creationKey}:archive`, signal: AbortSignal.timeout(CALL_TIMEOUT_MS) }).catch(() => undefined)
     }
     return { ok: false, code, message, record: updated }
   }

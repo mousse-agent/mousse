@@ -1,3 +1,4 @@
+import { outgoingMessageText, type QualifyContext } from '../../shared/bridge/routedIds'
 import { ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_KEY, ROUTED_DEADLINE_KEY, ROUTED_METHODS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import { isPermissionMode, narrowPermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import { DomainRpcError } from '../protocol/domainRegistry'
@@ -96,6 +97,8 @@ export interface RemoteThreadStartIo {
   created(remoteThreadId: string, mode?: PermissionMode): void
   /** That computer's name, for messages. */
   computerName: string
+  /** That computer and this one: the message's references and thread links are named the way that computer names threads. */
+  context: QualifyContext
 }
 
 export interface RemoteThreadStarted {
@@ -212,7 +215,7 @@ export async function runRemoteThreadStart(start: RemoteThreadStart, io: RemoteT
     : start.mark
   const sent = await io.call('orchestrator.send', {
     threadId: remoteThreadId,
-    content: start.message.content,
+    content: outgoingMessageText(start.message.content, io.context),
     clientRequestId: start.message.clientRequestId,
     ...(start.message.refuseWhilePaused ? { refuseWhilePaused: true } : {}),
     ...(start.message.deadlineMinutes ? { [ROUTED_DEADLINE_KEY]: start.message.deadlineMinutes } : {}),

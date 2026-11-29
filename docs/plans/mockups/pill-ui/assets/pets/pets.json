@@ -1,0 +1,213 @@
+{
+ "pet-idle": {
+  "frames": 60,
+  "secs": 6,
+  "look": {
+   "colour": "purple",
+   "accessory": "headphones"
+  },
+  "state": "idle",
+  "view": "head"
+ },
+ "pet-working": {
+  "frames": 46,
+  "secs": 3.8,
+  "look": {
+   "colour": "purple",
+   "accessory": "headphones"
+  },
+  "state": "working",
+  "view": "head"
+ },
+ "pet-needs_you": {
+  "frames": 36,
+  "secs": 3,
+  "look": {
+   "colour": "purple",
+   "accessory": "headphones"
+  },
+  "state": "needs_you",
+  "view": "head"
+ },
+ "pet-stuck": {
+  "frames": 54,
+  "secs": 4.5,
+  "look": {
+   "colour": "purple",
+   "accessory": "headphones"
+  },
+  "state": "stuck",
+  "view": "head"
+ },
+ "pet-paused": {
+  "frames": 31,
+  "secs": 3.93,
+  "look": {
+   "colour": "purple",
+   "accessory": "headphones"
+  },
+  "state": "paused",
+  "view": "head"
+ },
+ "pet-happy": {
+  "frames": 36,
+  "secs": 3,
+  "look": {
+   "colour": "purple",
+   "accessory": "headphones"
+  },
+  "state": "happy",
+  "view": "head"
+ },
+ "pet-listening": {
+  "frames": 38,
+  "secs": 3.2,
+  "look": {
+   "colour": "purple",
+   "accessory": "headphones"
+  },
+  "state": "listening",
+  "view": "head"
+ },
+ "pet-hearing": {
+  "frames": 43,
+  "secs": 3.6,
+  "look": {
+   "colour": "purple",
+   "accessory": "headphones"
+  },
+  "state": "hearing",
+  "view": "head"
+ },
+ "pet-thinking": {
+  "frames": 48,
+  "secs": 4,
+  "look": {
+   "colour": "purple",
+   "accessory": "headphones"
+  },
+  "state": "thinking",
+  "view": "head"
+ },
+ "pet-speaking": {
+  "frames": 67,
+  "secs": 5.6,
+  "look": {
+   "colour": "purple",
+   "accessory": "headphones"
+  },
+  "state": "speaking",
+  "view": "head"
+ },
+ "petfull-idle": {
+  "frames": 60,
+  "secs": 6,
+  "look": {
+   "colour": "purple",
+   "accessory": "headphones"
+  },
+  "state": "idle",
+  "view": "full"
+ },
+ "petfull-listening": {
+  "frames": 38,
+  "secs": 3.2,
+  "look": {
+   "colour": "purple",
+   "accessory": "headphones"
+  },
+  "state": "listening",
+  "view": "full"
+ },
+ "petfull-speaking": {
+  "frames": 67,
+  "secs": 5.6,
+  "look": {
+   "colour": "purple",
+   "accessory": "headphones"
+  },
+  "state": "speaking",
+  "view": "full"
+ },
+ "petfull-paused": {
+  "frames": 31,
+  "secs": 3.93,
+  "look": {
+   "colour": "purple",
+   "accessory": "headphones"
+  },
+  "state": "paused",
+  "view": "full"
+ },
+ "alt-coral": {
+  "frames": 60,
+  "secs": 6,
+  "look": {
+   "colour": "coral",
+   "accessory": "none"
+  },
+  "state": "idle",
+  "view": "head"
+ },
+ "alt-teal": {
+  "frames": 60,
+  "secs": 6,
+  "look": {
+   "colour": "teal",
+   "accessory": "glasses"
+  },
+  "state": "idle",
+  "view": "head"
+ },
+ "alt-yellow": {
+  "frames": 60,
+  "secs": 6,
+  "look": {
+   "colour": "yellow",
+   "accessory": "beanie"
+  },
+  "state": "idle",
+  "view": "head"
+ },
+ "alt-blue": {
+  "frames": 60,
+  "secs": 6,
+  "look": {
+   "colour": "blue",
+   "accessory": "cap"
+  },
+  "state": "idle",
+  "view": "head"
+ },
+ "alt-pink": {
+  "frames": 60,
+  "secs": 6,
+  "look": {
+   "colour": "pink",
+   "accessory": "bow_tie"
+  },
+  "state": "idle",
+  "view": "head"
+ },
+ "alt-green": {
+  "frames": 60,
+  "secs": 6,
+  "look": {
+   "colour": "green",
+   "accessory": "scarf"
+  },
+  "state": "idle",
+  "view": "head"
+ },
+ "alt-mousse": {
+  "frames": 60,
+  "secs": 6,
+  "look": {
+   "colour": "purple",
+   "accessory": "none",
+   "kind": "mousse"
+  },
+  "state": "idle",
+  "view": "head"
+ }
+}

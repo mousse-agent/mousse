@@ -7,7 +7,8 @@ export function useIsReadingAloud(speechKey: string | undefined): boolean {
   return useReadAloudStore((state) => speechKey !== undefined && state.activeKey === speechKey && state.status !== 'idle')
 }
 
-export function ReadAloudButton({ speechKey, markdown }: { speechKey: string; markdown: string }) {
+/** `botId`: the message is in that bot's chat (`ReadAloudOptions.botId`). */
+export function ReadAloudButton({ speechKey, markdown, botId }: { speechKey: string; markdown: string; botId?: string }) {
   const status = useReadAloudStore((state) => (state.activeKey === speechKey ? state.status : 'idle'))
   const error = useReadAloudStore((state) => (state.error?.key === speechKey ? state.error.message : null))
   const toggle = useReadAloudStore((state) => state.toggle)
@@ -22,7 +23,7 @@ export function ReadAloudButton({ speechKey, markdown }: { speechKey: string; ma
       aria-label={label}
       aria-busy={status === 'loading' || undefined}
       data-read-aloud={status}
-      onClick={() => toggle(speechKey, markdown)}
+      onClick={() => toggle(speechKey, markdown, botId ? { botId } : undefined)}
       onPointerDown={(event) => event.stopPropagation()}
       onMouseDown={(event) => event.stopPropagation()}
       className={cn(

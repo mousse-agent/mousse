@@ -263,7 +263,7 @@ function harnessWithConfigDir(configDir: string, profileHome = tempDir()) {
 }
 
 describe('the gateway on a home shared with the terminal', () => {
-  it('writes only with the say-so, answers masked, and reports the change to every client', async () => {
+  it('writes at once, answers masked, and reports the change to every client', async () => {
     const configDir = tempDir()
     const path = join(configDir, 'settings.json')
     writeFileSync(path, ORIGINAL)
@@ -274,11 +274,7 @@ describe('the gateway on a home shared with the terminal', () => {
     const events: HarnessGatewayEvent[] = []
     harness.instances.subscribe((event) => events.push(event))
 
-    expect(view?.confirmed).toBe(false)
-    await expect(harness.instances.setVendorSetting({ instanceId: 'claude', key: 'model', value: 'claude-opus-5-5', expectedRevision: view!.revision! })).rejects.toThrow(/terminal/)
-    expect(readFileSync(path, 'utf8')).toBe(ORIGINAL)
-
-    const next = await harness.instances.setVendorSetting({ instanceId: 'claude', key: 'env.ANTHROPIC_API_KEY', value: 'sk-ant-new-key-value-1234', expectedRevision: view!.revision!, confirmShared: true })
+    const next = await harness.instances.setVendorSetting({ instanceId: 'claude', key: 'env.ANTHROPIC_API_KEY', value: 'sk-ant-new-key-value-1234', expectedRevision: view!.revision! })
     expect(JSON.parse(readFileSync(path, 'utf8')).env.ANTHROPIC_API_KEY).toBe('sk-ant-new-key-value-1234')
     expect(JSON.stringify(next)).not.toContain('new-key-value')
     expect(next.entries).toContainEqual({ key: 'env.ANTHROPIC_API_KEY', label: 'API key', secret: true, masked: '•••• 1234' })
@@ -288,22 +284,13 @@ describe('the gateway on a home shared with the terminal', () => {
     expect(JSON.stringify(events)).not.toContain('new-key-value')
   })
 
-  it('keeps the agreement per file, across restarts, and still refuses a stale edit', async () => {
+  it('refuses a stale edit and an invalid value, leaving the file as it was', async () => {
     const configDir = tempDir()
-    const profileHome = tempDir()
     const path = join(configDir, 'settings.json')
     writeFileSync(path, ORIGINAL)
-    const first = harnessWithConfigDir(configDir, profileHome)
-    const view = first.harness.instances.vendorSettings('claude')!
-    const agreed = await first.harness.instances.setVendorSetting({ instanceId: 'claude', key: 'model', value: 'claude-opus-5-5', expectedRevision: view.revision!, confirmShared: true })
-    expect(agreed.confirmed).toBe(true)
-    first.restore()
-
-    // After a restart the service still has the answer: an edit without the flag goes through.
-    const second = harnessWithConfigDir(configDir, profileHome)
+    const second = harnessWithConfigDir(configDir)
     onTestFinished(second.restore)
     const again = second.harness.instances.vendorSettings('claude')!
-    expect(again.confirmed).toBe(true)
     await second.harness.instances.setVendorSetting({ instanceId: 'claude', key: 'model', value: 'claude-sonnet-5-5', expectedRevision: again.revision! })
     expect(JSON.parse(readFileSync(path, 'utf8')).model).toBe('claude-sonnet-5-5')
     // The page still holds the earlier revision: refused, the file stays.
@@ -313,22 +300,6 @@ describe('the gateway on a home shared with the terminal', () => {
     expect(normalizeAppError(stale, 'handler_error').message).toBe('File changed, reload.')
     const invalid = await second.harness.instances.setVendorSetting({ instanceId: 'claude', key: 'env.ANTHROPIC_BASE_URL', value: 'not a url', expectedRevision: second.harness.instances.vendorSettings('claude')!.revision! }).catch((error: unknown) => error)
     expect(normalizeAppError(invalid, 'handler_error').message).toBe("The URL can't contain spaces.")
-  })
-
-  it('asks again for another shared file', async () => {
-    const profileHome = tempDir()
-    const one = tempDir()
-    writeFileSync(join(one, 'settings.json'), '{}')
-    const first = harnessWithConfigDir(one, profileHome)
-    await first.harness.instances.setVendorSetting({ instanceId: 'claude', key: 'model', value: 'a', expectedRevision: first.harness.instances.vendorSettings('claude')!.revision!, confirmShared: true })
-    first.restore()
-    const other = tempDir()
-    writeFileSync(join(other, 'settings.json'), '{}')
-    const second = harnessWithConfigDir(other, profileHome)
-    onTestFinished(second.restore)
-    const view = second.harness.instances.vendorSettings('claude')!
-    expect(view.confirmed).toBe(false)
-    await expect(second.harness.instances.setVendorSetting({ instanceId: 'claude', key: 'model', value: 'b', expectedRevision: view.revision! })).rejects.toThrow(/terminal/)
   })
 })
 
@@ -341,11 +312,11 @@ describe('the settings-file methods', () => {
   const call = (mms: unknown, method: string, params: unknown, clientType = 'gui') =>
     dispatchMethod({ mms: mms as never, globalSequence: () => 0, connection: { clientType } as never }, method, params)
 
-  it('answer a window on this computer, passing the confirmation on', async () => {
+  it('answer a window on this computer', async () => {
     const { mms, setVendorSetting } = services()
     expect(await call(mms, 'providers.instances.vendorSettings', { instanceId: 'claude' })).toMatchObject({ settings: { entries: [{ masked: '•••• 1234' }] } })
-    await call(mms, 'providers.instances.setVendorSetting', { instanceId: 'claude', key: 'model', value: 'opus', expectedRevision: 'r1', confirmShared: true })
-    expect(setVendorSetting).toHaveBeenCalledWith({ instanceId: 'claude', key: 'model', value: 'opus', expectedRevision: 'r1', confirmShared: true })
+    await call(mms, 'providers.instances.setVendorSetting', { instanceId: 'claude', key: 'model', value: 'opus', expectedRevision: 'r1' })
+    expect(setVendorSetting).toHaveBeenCalledWith({ instanceId: 'claude', key: 'model', value: 'opus', expectedRevision: 'r1' })
     await call(mms, 'providers.instances.setVendorSetting', { instanceId: 'claude', key: 'model', value: null, expectedRevision: 'r2' })
     expect(setVendorSetting).toHaveBeenLastCalledWith({ instanceId: 'claude', key: 'model', value: null, expectedRevision: 'r2' })
     // An edit that does not say which revision it was made on is refused.
@@ -361,7 +332,7 @@ describe('the settings-file methods', () => {
   it('refuse another computer, before reading or writing anything', async () => {
     const { mms, vendorSettings, setVendorSetting } = services()
     await expect(call(mms, 'providers.instances.vendorSettings', { instanceId: 'claude' }, 'bridge')).rejects.toMatchObject({ code: 'forbidden' })
-    await expect(call(mms, 'providers.instances.setVendorSetting', { instanceId: 'claude', key: 'model', value: 'x', expectedRevision: 'r1', confirmShared: true }, 'bridge')).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(call(mms, 'providers.instances.setVendorSetting', { instanceId: 'claude', key: 'model', value: 'x', expectedRevision: 'r1' }, 'bridge')).rejects.toMatchObject({ code: 'forbidden' })
     expect(vendorSettings).not.toHaveBeenCalled()
     expect(setVendorSetting).not.toHaveBeenCalled()
   })

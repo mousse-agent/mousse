@@ -113,6 +113,15 @@ export type ModelOption = {
   version?: string;
 };
 
+/**
+ * A run whose prompt opens a new turn in the transcript (`TurnState.opensTurn`), while its user message
+ * is still being set up and saved.
+ */
+export type OpeningTurn = {
+  runId: string;
+  startedAt?: string;
+};
+
 /** Props for the <AgentChat> drop-in component */
 export type AgentChatProps = {
   messages: UIMessage[];
@@ -120,6 +129,10 @@ export type AgentChatProps = {
   status: ChatStatus;
   onStop: () => void;
   error?: Error;
+  /** Active run opening a new transcript turn whose prompt may not be saved yet. */
+  openingTurn?: OpeningTurn | null;
+  /** When an optimistically starting empty thread began, before the daemon reports a turn state. */
+  startingSince?: string;
 
   classNames?: Partial<ChatClassNames>;
   /** The composer comes from the host: `InputBar` is required. */

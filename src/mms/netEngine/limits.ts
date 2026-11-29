@@ -19,6 +19,11 @@ export interface EngineLimits {
   maxBlobBytes: number
   /** Longest deadline a caller may give a call. */
   maxCallDeadlineMs: number
+  /**
+   * How long a call or a stream open to another computer waits for its connection when none is ready yet but one is
+   * coming up (the other computer is connected here, or this computer's connection is saying hello).
+   */
+  connectWaitMs: number
   /** How long a pairing's client waits for `mousse.hello` to be answered. */
   helloDeadlineMs: number
   /** How long this computer waits for a pairing that just connected to say its version (`net.info`). */
@@ -54,6 +59,13 @@ export interface EngineLimits {
   appInteractiveReserveBytes: number
   /** Streams one connection may have open, both directions counted; this computer queues its own opens past it. */
   appStreamsPerConnection: number
+  /**
+   * The first wait before a stream the other computer refused unread (no room there yet) opens again; each further
+   * refusal doubles it, up to `refusedStreamRetryMaxMs`, within the exchange's own deadline.
+   */
+  refusedStreamRetryFirstMs: number
+  /** The longest wait between two opens of a stream the other computer keeps refusing. */
+  refusedStreamRetryMaxMs: number
   /**
    * Bot streams (`mousse.botsub`, `mousse.botrpc`, `mousse.botview`) one connection may have open, counted apart from
    * `appStreamsPerConnection`: a bot open never queues behind thread opens. At most the helper's own bot places (16).
@@ -220,6 +232,7 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   blobChunkBytes: BLOB_CHUNK_BYTES,
   maxBlobBytes: DEFAULT_MAX_BLOB_BYTES,
   maxCallDeadlineMs: 24 * 60 * 60_000,
+  connectWaitMs: 5_000,
   helloDeadlineMs: 15_000,
   peerInfoDeadlineMs: 10_000,
   cancelDeadlineMs: 15_000,
@@ -236,6 +249,8 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   appStreamCreditBytes: 256 * 1024,
   appInteractiveReserveBytes: 1024 * 1024,
   appStreamsPerConnection: 32,
+  refusedStreamRetryFirstMs: 50,
+  refusedStreamRetryMaxMs: 1_000,
   botStreamsPerConnection: 16,
   appStreamQueueBytes: 1024 * 1024,
   appStreamQueueMaxBytes: 16 * 1024 * 1024,
@@ -295,6 +310,7 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   blobChunkBytes: 'MOUSSE_NET_ENGINE_BLOB_CHUNK_BYTES',
   maxBlobBytes: 'MOUSSE_NET_ENGINE_MAX_BLOB_BYTES',
   maxCallDeadlineMs: 'MOUSSE_NET_ENGINE_MAX_CALL_DEADLINE_MS',
+  connectWaitMs: 'MOUSSE_NET_ENGINE_CONNECT_WAIT_MS',
   helloDeadlineMs: 'MOUSSE_NET_ENGINE_HELLO_DEADLINE_MS',
   peerInfoDeadlineMs: 'MOUSSE_NET_ENGINE_PEER_INFO_DEADLINE_MS',
   cancelDeadlineMs: 'MOUSSE_NET_ENGINE_CANCEL_DEADLINE_MS',
@@ -311,6 +327,8 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   appStreamCreditBytes: 'MOUSSE_NET_ENGINE_APP_STREAM_CREDIT_BYTES',
   appInteractiveReserveBytes: 'MOUSSE_NET_ENGINE_APP_INTERACTIVE_RESERVE_BYTES',
   appStreamsPerConnection: 'MOUSSE_NET_ENGINE_APP_STREAMS_PER_CONNECTION',
+  refusedStreamRetryFirstMs: 'MOUSSE_NET_ENGINE_REFUSED_STREAM_RETRY_FIRST_MS',
+  refusedStreamRetryMaxMs: 'MOUSSE_NET_ENGINE_REFUSED_STREAM_RETRY_MAX_MS',
   botStreamsPerConnection: 'MOUSSE_NET_ENGINE_BOT_STREAMS_PER_CONNECTION',
   appStreamQueueBytes: 'MOUSSE_NET_ENGINE_APP_STREAM_QUEUE_BYTES',
   appStreamQueueMaxBytes: 'MOUSSE_NET_ENGINE_APP_STREAM_QUEUE_MAX_BYTES',
@@ -426,6 +444,9 @@ export function readEngineLimits(env: NodeJS.ProcessEnv): {
   if (limits.helperRestartFirstMs > limits.helperRestartMaxMs)
     for (const key of ['helperRestartFirstMs', 'helperRestartMaxMs'] as const)
       keep(key, 'makes the first restart wait longer than the longest')
+  if (limits.refusedStreamRetryFirstMs > limits.refusedStreamRetryMaxMs)
+    for (const key of ['refusedStreamRetryFirstMs', 'refusedStreamRetryMaxMs'] as const)
+      keep(key, 'makes the first wait for a refused stream longer than the longest')
   // 1b §13.3 bounds: the request deadline within 1 s to 10 min; the maximum age only tightens; records are kept
   // at least twice the maximum age, so a request id is never seen as new a second time.
   if (limits.sshRequestDeadlineMs < 1000 || limits.sshRequestDeadlineMs > 600_000)

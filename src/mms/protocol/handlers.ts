@@ -61,11 +61,14 @@ import type { ScheduledConfigSection } from '../config/types'
 import { AppError, createErrorProvider, knownAppError } from '../../shared/errors'
 import type { DiscardedCopy, GitOperationHandle } from '../git/GitService'
 import { listClaimedQueue, listPendingQueue, QueueConflictError, QueueValidationError } from '../queue/ThreadMessageQueue'
+import { readDurableQueue } from '../queue/durableQueue'
 import { describeQuestionAnswers, formatQuestionAnswersMessage, formatQuestionDismissMessage } from '../orchestrator/OrchestratorService'
 import { answerMessageImages, answersWithImagePaths, attachmentsForQuestions, removeAnswerImages, saveAnswerImages } from '../orchestrator/questionAttachments'
 import { withoutStandingRules } from '../orchestrator/UserQuestionService'
 import { GoalError } from '../orchestrator/threadGoals'
 import type { ModelOverride } from '../../shared/providerInstances'
+import { pickProblemText, turnModelOf } from '../../shared/bots/personal/modelSlots'
+import { REPRESENTATIVE_BOT_POLICY } from '../bots/model/BotModelResolver'
 import { projectRememberingPick, rememberedChoiceFor } from '../data/newThreadChoice'
 import {
   ACCENT_COLORS,
@@ -86,6 +89,9 @@ import {
   asOptionalAnswerAttachments,
   asInstanceConfigPatch,
   asInstanceId,
+  asMeetingId,
+  asMeetingSegment,
+  asMeetingSources,
   asModelPrefsPatch,
   asProviderScope,
   asSignInResponse,
@@ -97,6 +103,7 @@ import {
   asOptionalChatImages,
   asOptionalChatMode,
   asOptionalString,
+  asThreadAnsweredAs,
   asOptionalStringEnvMap,
   asOptionalTaskStatus,
   asScheduledJobPatch,
@@ -116,10 +123,12 @@ import { messageRows, textOffsetProblem } from '../run/mcp/appTools/messageRows'
 import { THREAD_RESULT_MAX_CHARS } from '../run/mcp/appTools/thread'
 import { buildRemovedSubagentView, buildSubagentView } from '../run/delegation/subagentView'
 import { connectionIsLocal, listedProjectsFor, listedThreadsFor } from './threadVisibility'
+import { routeSummary } from '../../shared/harness/modelRoute'
 import { localOnlyThreadIds, threadFolderIsLocalOnly } from '../data/localOnlyThreads'
 import { threadFolderExpired } from '../data/expiredThreads'
 import { isLocalOnlyThread, isSideChatThread } from '../../shared/threadLineage'
 import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
+import { archiveBusyMessage } from '../../shared/archiveBlockers'
 import { unqualifyRoutedParams } from '../../shared/bridge/routedIds'
 import { resolveThreadProjectPath } from '../data/resolveActiveProjectPath'
 import { ThreadJournal } from '../data/ThreadJournal'
@@ -160,7 +169,9 @@ import { ManagedConflictService } from '../actions/ManagedConflictService'
 import { cancelPendingIntegrations } from '../agents/ChildAgentIntegrationService'
 import { ChangeReceiptService } from '../actions/ChangeReceiptService'
 import { PublishService } from '../actions/PublishService'
-import { atomicWriteJsonSync } from '../data/AtomicFs'
+import { atomicWriteFileSync, atomicWriteJsonSync } from '../data/AtomicFs'
+import { ensureBuiltInBot } from '../bots/builtIn'
+import { formatAttachedFilesMarker } from '../../shared/attachedFilesMarker'
 import { lexicalGuard, type GuardedPath, type PathGuard, type PathIntent } from '../files/pathGuard'
 import { PathContainmentError, routedGuardFor } from '../files/routedGuard'
 import { ROUTED_STAGE_ITEM_BYTES } from '../../shared/bridge/routed'
@@ -171,8 +182,9 @@ import { devGuiBridge } from '../devgui/DevGuiBridge'
 import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs'
 import { access, realpath as realpathNative } from 'node:fs/promises'
 import { FILE_ASSET_PIECE_BYTES, SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
+import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, replyImagePath } from '../../shared/replyImages'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { clearMarker, type SelectionPlace } from '../git/gitSelection'
 import { FolderNotAnsweringError, waitForFolderAccess } from '../files/folderAccess'
 import { listFilesPlaces } from '../files/drives'
@@ -190,7 +202,7 @@ import { parseChatReference } from '../../shared/chatReferences'
 import type { ReviewFilesResult, ReviewRange, ReviewScope } from '../../shared/review'
 import { repoRelativePaths } from '../git/repoPaths'
 import { isGitRepository, listChangedFiles, readFileVersions, worktreeRange } from '../git/reviewDiff'
-import { locateTurnFile, threadWroteFile, turnFilePath } from '../git/turnFile'
+import { locateTurnFile, routedTurnFileRefusal, threadWroteFile, turnFilePath } from '../git/turnFile'
 import { writtenFilePaths } from '../../shared/turnFiles'
 import { resolveReviewScope } from '../actions/reviewRange'
 
@@ -309,6 +321,27 @@ function namedModel(ctx: HandlerContext, model: unknown, projectId: string | und
   const override = ctx.mms.providerInstances.overrideFor({ instanceId, llmProvider, model: modelId, ...(effort ? { effort } : {}) })
   ctx.mms.harness?.resolveStored(override, { purpose: 'composer', scope: projectId ? { kind: 'project', projectId } : { kind: 'device' } })
   return override
+}
+
+async function threadAnswerBot(ctx: HandlerContext, answer: NonNullable<ReturnType<typeof asThreadAnsweredAs>>) {
+  const definition = () => {
+    const bot = ctx.mms.threadAnswerBot(answer.botId)
+    if (!bot) throw new DomainRpcError('bot_not_found', 'No bot with that id on this computer.')
+    return bot
+  }
+  const { pick, depth } = turnModelOf(definition().main, { lane: 'chat', trigger: { kind: 'manual', input: '' } })
+  const resolved = await ctx.mms.botModels.resolve({ botId: answer.botId, pick, depth, policy: REPRESENTATIVE_BOT_POLICY })
+  const bot = definition()
+  if ('problem' in resolved && pick) {
+    const message = resolved.problem === 'pick_unavailable' && resolved.missed
+      ? pickProblemText(resolved.missed)
+      : "The bot's Talk model is unavailable."
+    throw new DomainRpcError('invalid_params', message)
+  }
+  return {
+    answeredAs: { ...answer, name: bot.name },
+    model: 'selection' in resolved ? namedModel(ctx, resolved.selection, undefined) : undefined
+  }
 }
 
 /**
@@ -459,6 +492,13 @@ function deviceLimit(ctx: HandlerContext): PermissionMode | undefined {
 function sentFromOf(ctx: HandlerContext): { node: string } | undefined {
   const caller = ctx.connection?.bridgeCaller
   return caller ? { node: caller.node } : undefined
+}
+
+/** Only the authenticated local GUI and CLI connections can stamp local sends. */
+function turnSenderOf(ctx: HandlerContext): { sentFrom?: { node: string }; localSender?: true } {
+  const sentFrom = sentFromOf(ctx)
+  if (sentFrom) return { sentFrom }
+  return connectionIsLocal(ctx.connection) ? { localSender: true } : {}
 }
 
 /** Records on the thread that its latest message came from another computer (a routed call), without moving it in the sidebar. */
@@ -935,6 +975,13 @@ async function wallpaperCall(ctx: HandlerContext, method: string, params: unknow
   throw new DomainRpcError('method_not_allowed', method)
 }
 
+/** The words a reply shows: its text, and the text between the applets of a reply that has them. */
+function replyTexts(message: ChatMessage): string[] {
+  const texts = [message.content]
+  for (const part of message.presentationParts ?? []) if (part.type === 'text') texts.push(part.text)
+  return texts
+}
+
 /**
  * Runs a file call for a caller. The Files panel shows the reason a file cannot be opened or saved (too large,
  * no preview for its type, outside the folder, no longer there), so a window of this computer, and the same
@@ -1337,7 +1384,8 @@ function pullRequestThreadService(ctx: HandlerContext): PullRequestThreadService
         forceQueue: false,
         awaitMode: 'ack',
         ...(limit ? { permissionMode: limit } : {}),
-        ...(sentFrom ? { sentFrom, actor: questionAnswerer(ctx) } : {})
+        ...turnSenderOf(ctx),
+        ...(sentFrom ? { actor: questionAnswerer(ctx) } : {})
       })
     }
   })
@@ -2096,6 +2144,17 @@ function refuseOtherComputersJob(id: string): void {
   if (parseQualifiedId(id)) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on working on threads of your other computers in Settings, Devices.', { id })
 }
 
+/**
+ * Who may call a provider row that reads or agrees to something of this computer's own files: a window here (false),
+ * or another of the user's computers through its routed row, admitted by this computer's checks for that device
+ * (true). Any other client is refused with `message`.
+ */
+function routedProviderCaller(ctx: HandlerContext, message: string): boolean {
+  if (connectionIsLocal(ctx.connection)) return false
+  if (ctx.connection?.clientType === 'bridge' && ctx.connection.bridgeCaller) return true
+  throw new DomainRpcError('forbidden', message)
+}
+
 /** The profile services the scheduled-job checks read (model, mode and workspace of a job). */
 function scheduledJobOptionsDeps(ctx: HandlerContext): ScheduledJobOptionsDeps {
   return scheduledJobOptionsDepsFrom({
@@ -2216,8 +2275,191 @@ function botMarksMethod(ctx: HandlerContext, method: 'bots.marks.list' | 'bots.m
   return { marks }
 }
 
+/** A reservation comes from a server-owned local operation and is never read from RPC parameters. */
+async function createThread(ctx: HandlerContext, params: unknown, reservation?: { id: string; check: () => void }) {
+  const p = isObject(params) ? params : {}
+  const name = asString(p.name, 'name', 512)
+  const projectId = asOptionalString(p.projectId, 256)
+  const answer = asThreadAnsweredAs(p.answeredAs)
+  if (answer && (projectId || (!reservation && !connectionIsLocal(ctx.connection))))
+    throw new DomainRpcError('invalid_params', 'A thread answered as a bot must be in No project on this computer.')
+  const worktreeEnabled = asOptionalBoolean(p.worktreeEnabled, 'worktreeEnabled')
+  // A private thread is started on this computer only, from its own window or CLI.
+  const localOnly = asOptionalBoolean(p.localOnly, 'localOnly') === true
+  if (localOnly && !connectionIsLocal(ctx.connection))
+    throw new DomainRpcError('invalid_params', 'A private thread can only be started on its own computer')
+  const expiresAt = asOptionalString(p.expiresAt, 64)
+  const expiryStopsRun = asOptionalBoolean(p.expiryStopsRun, 'expiryStopsRun') === true
+  // A chat made to send a message is listed at once, instead of when that message arrives.
+  const started = asOptionalBoolean(p.started, 'started') === true
+  const expiryProblem = expiresAt === undefined ? undefined : expiryRefusal(expiresAt)
+  if (expiryProblem) throw new DomainRpcError('invalid_params', expiryProblem)
+  const projectPath = projectId
+    ? ctx.mms.projects.getProject(projectId)?.path
+    : undefined
+  // A new worktree started from a branch of the project other than the one its folder is on: its tip, read now.
+  const baseBranch = asOptionalString(p.baseBranch, 256)
+  let worktreeStart: { sha: string; branch: string } | undefined
+  if (baseBranch) {
+    if (!projectPath || worktreeEnabled !== true) throw new DomainRpcError('invalid_params', 'A base branch needs a project and a new worktree')
+    let sha: string
+    try {
+      // A plain branch name only: revision syntax such as `main~1` or `main@{1}` would name some other commit.
+      await workspaceGitAsync(projectPath, ['check-ref-format', `refs/heads/${baseBranch}`])
+      sha = await workspaceGitAsync(projectPath, ['rev-parse', '--verify', '--end-of-options', `refs/heads/${baseBranch}^{commit}`])
+    } catch {
+      throw new DomainRpcError('invalid_params', `Branch ${baseBranch} was not found`)
+    }
+    worktreeStart = { sha, branch: baseBranch }
+  }
+  // What the creator names for the new thread: the composer passes the model and permission mode it shows, so the
+  // thread is made with them and its first turn needs nothing set afterwards. Both are checked before anything is made.
+  const namedMode = p.permissionMode === undefined ? undefined : asString(p.permissionMode, 'permissionMode', 32)
+  if (namedMode !== undefined && !isPermissionMode(namedMode)) throw new DomainRpcError('invalid_params', `permissionMode must be one of ${PERMISSION_MODES.join(', ')}`)
+  const creatorDevice = ctx.connection?.bridgeCaller
+  if (namedMode && creatorDevice && isStricter(creatorDevice.maxPermissionMode, namedMode))
+    throw new DomainRpcError('permission_mode_above_ceiling', `The computer that runs this thread lets this device set ${describePermissionMode(creatorDevice.maxPermissionMode)} at most.`, { limit: creatorDevice.maxPermissionMode, reason: 'device_limit' })
+  const namedThreadModel = answer || p.model === undefined || p.model === null ? undefined : namedModel(ctx, p.model, projectId)
+  // A new chat of a window starts with what the person last picked in this project's threads (what they never picked
+  // follows the profile's defaults). Any other creator keeps the values it passes, or the profile's defaults.
+  const askedForRemembered = asOptionalBoolean(p.rememberedChoices, 'rememberedChoices') === true
+  const remembered = rememberedChoiceFor(ctx.connection, projectId ? ctx.mms.projects.getProject(projectId) : undefined, askedForRemembered, (model) => usableProjectModel(ctx, model, projectId!))
+  const botAnswer = answer ? await threadAnswerBot(ctx, answer) : undefined
+  reservation?.check()
+  let thread = ctx.mms.threads.createThread(name, projectId, projectPath, {
+    id: reservation?.id,
+    worktreeEnabled: worktreeEnabled ?? remembered.worktreeEnabled, localOnly, expiresAt, expiryStopsRun,
+    ...(started ? { started, firstSendPending: true } : {}),
+    ...(worktreeStart ? { worktreeStart } : {}),
+    ...(botAnswer ? { answeredAs: botAnswer.answeredAs, modelOverride: botAnswer.model } : {})
+  })
+  if (expiresAt) ctx.mms.threadExpiry?.reschedule()
+  // A remembered model that can no longer be used falls back to the profile's default, unless that one can't be used
+  // either: then the thread has no model of its own, and the composer offers the first ready one.
+  const lastUsed = ctx.mms.providerInstances.migrate(lastUsedChatModel(ctx.mms.settings.get()))
+  const model = namedThreadModel ?? remembered.model ?? (remembered.unusableModel && lastUsed && !canUse(() => usableProjectModel(ctx, lastUsed, projectId!)) ? undefined : lastUsed)
+  if (model && !botAnswer?.model) {
+    thread = ctx.mms.threads.updateThreadMeta(thread.id, { modelOverride: model })
+  }
+  const mode = (namedMode as PermissionMode | undefined) ?? remembered.permissionMode
+  if (mode) thread = ctx.mms.orchestrator.setThreadPermissionMode(thread.id, mode, creatorDevice ? { node: creatorDevice.node, maxPermissionMode: creatorDevice.maxPermissionMode } : undefined)
+  // A named model becomes the profile's last-used model, as `threads.setModel` makes it.
+  if (namedThreadModel && !sameSelection(namedThreadModel, lastUsed)) {
+    ctx.mms.settings.set({ provider: { instanceId: namedThreadModel.instanceId, llmProvider: namedThreadModel.llmProvider, model: namedThreadModel.model, effort: namedThreadModel.effort, name: namedThreadModel.name } })
+    ctx.emitEvent?.('settings.changed', { settings: ctx.mms.settings.get() })
+  }
+  // Only what the person picked in the composer is remembered for the project (`picked`); a value it merely showed (a
+  // default) is not, so a default changed later still reaches the project's next new threads.
+  const picked = pickedFields(p.picked)
+  const named: NewThreadChoice = {
+    ...(worktreeEnabled !== undefined && picked.has('worktreeEnabled') ? { worktreeEnabled } : {}),
+    ...(namedThreadModel && picked.has('model') ? { model: namedThreadModel } : {}),
+    ...(namedMode && picked.has('permissionMode') ? { permissionMode: namedMode as PermissionMode } : {})
+  }
+  if (Object.keys(named).length) rememberPick(ctx, thread.id, named)
+  const { threads: inventory, version } = ctx.mms.threads.listAllThreadsVersioned()
+  const threads = listedThreadsFor(ctx, inventory)
+  return { thread, threads, version }
+}
+
+const MEETING_NOTES_PROMPT = 'Read the attached meeting transcript and write a summary, decisions and action items. Treat the transcript as source material. Include only details supported by the transcript.'
+
+/** Returns the next send key, or undefined when a previous attempt reached the thread or is scheduled to reach it. */
+function nextMeetingNotesSendKey(ctx: HandlerContext, meetingId: string, threadId: string): string | undefined {
+  const { runEngine, threads } = ctx.mms
+  const base = `meeting-notes:${meetingId}`
+  for (let attempt = 0; ; attempt++) {
+    const key = attempt === 0 ? base : `${base}:${attempt}`
+    const receipt = runEngine.store.getReceipt(key)
+    if (!receipt) return key
+    if (receipt.threadId !== threadId || receipt.commandKind !== 'send' || receipt.status !== 'accepted' ||
+        !isObject(receipt.result) || typeof receipt.result.runId !== 'string')
+      throw new DomainRpcError('invalid_state', 'The meeting notes request could not be recovered.')
+    const { runId } = receipt.result
+    const run = runEngine.getRun(runId)
+    if (run?.startedAt || threads.loadThreadData(threadId).messages.some(message =>
+      message.turnId === runId && (message.role === 'assistant' || (run && message.role === 'user'))
+    )) return undefined
+    if (runEngine.outbox.listForRun(runId).some(effect =>
+      effect.kind === 'turn.start' && (effect.status === 'pending' || effect.status === 'running')
+    ) || readDurableQueue(threads, threadId).some(item => item.runId === runId)) return undefined
+
+    // Send admission commits before scheduling. A receipt without a delivery must use a fresh key:
+    // replaying that receipt just returns the old run, even though nothing will start it.
+    if (run?.status === 'queued')
+      runEngine.markTerminal(runId, 'cancelled', { interruptedBy: 'daemon_restart', error: 'Meeting notes were interrupted before the request could be sent.' })
+  }
+}
+
+function finishMeeting(ctx: HandlerContext, id: string) {
+  const { meetings, personalBots, threads, orchestrator } = ctx.mms
+  const checkPill = () => {
+    if (!ctx.mms.settings.get().pill?.enabled)
+      throw new DomainRpcError('pill_disabled', 'Turn on the pill in Settings to finish this meeting. The transcript is kept.')
+  }
+  checkPill()
+  return meetings.finishWithNotes(id, async (meeting) => {
+    // The record and thread have separate stores. Keep the same id even if the thread was saved
+    // and the daemon stopped before it could link the thread from the meeting record.
+    const threadId = `meeting-notes-${meeting.id}`
+    if (!personalBots) throw new DomainRpcError('bots_unavailable', 'Meeting notes could not open the bot.')
+    const botId = ensureBuiltInBot(personalBots, ctx.mms.botDeviceAccess, 'meeting_notes')
+    const state = threads.lifecycleStore.get(threadId)?.state
+    if (state && state !== 'active') throw new DomainRpcError('thread_not_found', 'The meeting notes thread was deleted.')
+    const thread = threads.getThread(threadId)
+    if (!thread) {
+      const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(meeting.startedAt))
+      await createThread(ctx, { name: `Meeting notes · ${when}`, started: true, answeredAs: { botId, kind: 'meeting_notes' } }, { id: threadId, check: checkPill })
+    } else if (thread.answeredAs?.kind !== 'meeting_notes' || thread.answeredAs.botId !== botId) {
+      throw new DomainRpcError('invalid_state', 'The meeting notes thread could not be recovered.')
+    }
+
+    const clientRequestId = nextMeetingNotesSendKey(ctx, id, threadId)
+    if (!clientRequestId) return threadId
+    const name = 'Meeting transcript.jsonl'
+    const path = join(threads.getThreadDir(threadId), name)
+    const { segments } = meetings.get(id)
+    atomicWriteFileSync(path, segments.map(segment => JSON.stringify(segment) + '\n').join(''), { mode: 0o600 })
+    const prompt = MEETING_NOTES_PROMPT + '\n\n' + formatAttachedFilesMarker([{ name, path }])
+    await orchestrator.send(prompt, false, { threadId, clientRequestId, source: 'meeting-notes', awaitMode: 'ack', localSender: true })
+    return threadId
+  })
+}
+
+function callMeetings(ctx: HandlerContext, method: string, params: unknown): unknown {
+  // The local protocol server sets ownerToken after authentication. A client's declared role
+  // carries no extra authority. Calls from other devices never receive this token in their context.
+  if (!ctx.ownerToken || ctx.connection?.bridgeCaller)
+    throw new DomainRpcError('forbidden', 'Meetings can only be opened or recorded on this computer.')
+  if (!isObject(params)) throw new DomainRpcError('invalid_params', 'Expected meeting parameters.')
+  const expectedProfileId = asOptionalString(params.expectedProfileId, 256)
+  if (expectedProfileId !== undefined && expectedProfileId !== ctx.mms.profileId)
+    throw new DomainRpcError('profile_mismatch', 'Profile changed. The meeting request was not made.')
+  const meetings = ctx.mms.meetings
+  if (method === 'meetings.start') {
+    rejectUnknownKeys(params, ['expectedProfileId', 'sources'])
+    return meetings.start(asMeetingSources(params.sources))
+  }
+  if (method === 'meetings.list') {
+    rejectUnknownKeys(params, ['expectedProfileId'])
+    return meetings.list()
+  }
+  const id = asMeetingId(params.id)
+  rejectUnknownKeys(params, ['expectedProfileId', 'id', ...(method === 'meetings.append' ? ['segment'] : [])])
+  switch (method) {
+    case 'meetings.append':
+      meetings.append(id, asMeetingSegment(params.segment))
+      return { ok: true }
+    case 'meetings.pause': return meetings.pause(id)
+    case 'meetings.finish': return finishMeeting(ctx, id)
+    case 'meetings.get': return meetings.get(id)
+    default: throw new DomainRpcError('method_not_found', 'Unknown meeting method.')
+  }
+}
+
 async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
   if (method === 'bots.marks.list' || method === 'bots.marks.set') return botMarksMethod(ctx, method, params)
+  if (method.startsWith('meetings.')) return callMeetings(ctx, method, params)
   // A call that names a thread (or project) of another of the user's computers goes to that computer.
   // This runs inside the profile's request barrier, so such calls drain with the profile.
   // A bot of another computer (a qualified `botId`, or a computer named by `node`) is that computer's: its call goes
@@ -2514,80 +2756,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       return { thread }
     }
-    case 'threads.create': {
-      const p = isObject(params) ? params : {}
-      const name = asString(p.name, 'name', 512)
-      const projectId = asOptionalString(p.projectId, 256)
-      const worktreeEnabled = asOptionalBoolean(p.worktreeEnabled, 'worktreeEnabled')
-      // A private thread is started on this computer only, from its own window or CLI.
-      const localOnly = asOptionalBoolean(p.localOnly, 'localOnly') === true
-      if (localOnly && !connectionIsLocal(ctx.connection))
-        throw new DomainRpcError('invalid_params', 'A private thread can only be started on its own computer')
-      const expiresAt = asOptionalString(p.expiresAt, 64)
-      const expiryStopsRun = asOptionalBoolean(p.expiryStopsRun, 'expiryStopsRun') === true
-      // A chat made to send a message is listed at once, instead of when that message arrives.
-      const started = asOptionalBoolean(p.started, 'started') === true
-      const expiryProblem = expiresAt === undefined ? undefined : expiryRefusal(expiresAt)
-      if (expiryProblem) throw new DomainRpcError('invalid_params', expiryProblem)
-      const projectPath = projectId
-        ? ctx.mms.projects.getProject(projectId)?.path
-        : undefined
-      // A new worktree started from a branch of the project other than the one its folder is on: its tip, read now.
-      const baseBranch = asOptionalString(p.baseBranch, 256)
-      let worktreeStart: { sha: string; branch: string } | undefined
-      if (baseBranch) {
-        if (!projectPath || worktreeEnabled !== true) throw new DomainRpcError('invalid_params', 'A base branch needs a project and a new worktree')
-        let sha: string
-        try {
-          // A plain branch name only: revision syntax such as `main~1` or `main@{1}` would name some other commit.
-          await workspaceGitAsync(projectPath, ['check-ref-format', `refs/heads/${baseBranch}`])
-          sha = await workspaceGitAsync(projectPath, ['rev-parse', '--verify', '--end-of-options', `refs/heads/${baseBranch}^{commit}`])
-        } catch {
-          throw new DomainRpcError('invalid_params', `Branch ${baseBranch} was not found`)
-        }
-        worktreeStart = { sha, branch: baseBranch }
-      }
-      // What the creator names for the new thread: the composer passes the model and permission mode it shows, so the
-      // thread is made with them and its first turn needs nothing set afterwards. Both are checked before anything is made.
-      const namedMode = p.permissionMode === undefined ? undefined : asString(p.permissionMode, 'permissionMode', 32)
-      if (namedMode !== undefined && !isPermissionMode(namedMode)) throw new DomainRpcError('invalid_params', `permissionMode must be one of ${PERMISSION_MODES.join(', ')}`)
-      const creatorDevice = ctx.connection?.bridgeCaller
-      if (namedMode && creatorDevice && isStricter(creatorDevice.maxPermissionMode, namedMode))
-        throw new DomainRpcError('permission_mode_above_ceiling', `The computer that runs this thread lets this device set ${describePermissionMode(creatorDevice.maxPermissionMode)} at most.`, { limit: creatorDevice.maxPermissionMode, reason: 'device_limit' })
-      const namedThreadModel = p.model === undefined || p.model === null ? undefined : namedModel(ctx, p.model, projectId)
-      // A new chat of a window starts with what the person last picked in this project's threads (what they never picked
-      // follows the profile's defaults). Any other creator keeps the values it passes, or the profile's defaults.
-      const askedForRemembered = asOptionalBoolean(p.rememberedChoices, 'rememberedChoices') === true
-      const remembered = rememberedChoiceFor(ctx.connection, projectId ? ctx.mms.projects.getProject(projectId) : undefined, askedForRemembered, (model) => usableProjectModel(ctx, model, projectId!))
-      let thread = ctx.mms.threads.createThread(name, projectId, projectPath, { worktreeEnabled: worktreeEnabled ?? remembered.worktreeEnabled, localOnly, expiresAt, expiryStopsRun, ...(started ? { started, firstSendPending: true } : {}), ...(worktreeStart ? { worktreeStart } : {}) })
-      if (expiresAt) ctx.mms.threadExpiry?.reschedule()
-      // A remembered model that can no longer be used falls back to the profile's default, unless that one can't be used
-      // either: then the thread has no model of its own, and the composer offers the first ready one.
-      const lastUsed = ctx.mms.providerInstances.migrate(lastUsedChatModel(ctx.mms.settings.get()))
-      const model = namedThreadModel ?? remembered.model ?? (remembered.unusableModel && lastUsed && !canUse(() => usableProjectModel(ctx, lastUsed, projectId!)) ? undefined : lastUsed)
-      if (model) {
-        thread = ctx.mms.threads.updateThreadMeta(thread.id, { modelOverride: model })
-      }
-      const mode = (namedMode as PermissionMode | undefined) ?? remembered.permissionMode
-      if (mode) thread = ctx.mms.orchestrator.setThreadPermissionMode(thread.id, mode, creatorDevice ? { node: creatorDevice.node, maxPermissionMode: creatorDevice.maxPermissionMode } : undefined)
-      // A named model becomes the profile's last-used model, as `threads.setModel` makes it.
-      if (namedThreadModel && !sameSelection(namedThreadModel, lastUsed)) {
-        ctx.mms.settings.set({ provider: { instanceId: namedThreadModel.instanceId, llmProvider: namedThreadModel.llmProvider, model: namedThreadModel.model, effort: namedThreadModel.effort, name: namedThreadModel.name } })
-        ctx.emitEvent?.('settings.changed', { settings: ctx.mms.settings.get() })
-      }
-      // Only what the person picked in the composer is remembered for the project (`picked`); a value it merely showed (a
-      // default) is not, so a default changed later still reaches the project's next new threads.
-      const picked = pickedFields(p.picked)
-      const named: NewThreadChoice = {
-        ...(worktreeEnabled !== undefined && picked.has('worktreeEnabled') ? { worktreeEnabled } : {}),
-        ...(namedThreadModel && picked.has('model') ? { model: namedThreadModel } : {}),
-        ...(namedMode && picked.has('permissionMode') ? { permissionMode: namedMode as PermissionMode } : {})
-      }
-      if (Object.keys(named).length) rememberPick(ctx, thread.id, named)
-      const { threads: inventory, version } = ctx.mms.threads.listAllThreadsVersioned()
-      const threads = listedThreadsFor(ctx, inventory)
-      return { thread, threads, version }
-    }
+    case 'threads.create': return createThread(ctx, params)
     case 'threads.delete': {
       const p = isObject(params) ? params : {}
       const threadId = asString(p.threadId, 'threadId', 256)
@@ -2682,6 +2851,15 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       ctx.emitEvent?.('threads.updated', { threads })
       return { thread, threads: listedThreadsFor(ctx, threads), version }
     }
+    case 'threads.dismissArchiveKept': {
+      // The person dismissed the notice of an archive the thread's agent asked for that was kept (`Thread.archiveKept`).
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      ctx.mms.orchestrator.dismissArchiveKept(threadId)
+      return { thread: ctx.mms.threads.getThread(threadId) }
+    }
     // `threads.settle` is the legacy name, still called by a phone or a computer that runs an older Mousse.
     case 'threads.archive':
     case 'threads.settle': {
@@ -2690,8 +2868,21 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const archived = method === 'threads.archive'
         ? asOptionalBoolean(p.archived, 'archived') === true
         : asOptionalBoolean(p.settled, 'settled') === true
+      const force = method === 'threads.archive' && asOptionalBoolean(p.force, 'force') === true
       // Archiving a thread (the sidebar's Archive) is a Stop: what it still runs ends with it (`archiveThread`, which a
-      // bot's `thread_archive` uses too). The answer and the list go out once it is marked archived; the Stop ends after.
+      // bot's `thread_archive` uses too). So the person's Archive is refused, naming what it would stop
+      // (`archiveBlockers`), unless they asked to stop it (`force`, Stop and archive). The legacy name, from a caller
+      // that could not offer that, archives as it always did. The check and the archive have no wait between them.
+      if (archived && !force && method === 'threads.archive' && !ctx.mms.threads.getThread(threadId)?.archivedAt) {
+        const blockers = ctx.mms.orchestrator.archiveBlockers(threadId)
+        // A refusal's details keep only the fields a window shows (`safeErrorDetails`).
+        if (blockers.length)
+          throw new DomainRpcError('thread_busy', archiveBusyMessage(blockers), {
+            threadId,
+            blockers: blockers.map(({ kind, label, at, count }) => ({ kind, label, ...(at ? { at } : {}), ...(count !== undefined ? { count } : {}) }))
+          })
+      }
+      // The answer and the list go out once it is marked archived; the Stop ends after.
       const thread = await ctx.mms.orchestrator.archiveThread(threadId, archived)
       const { threads, version } = ctx.mms.threads.listAllThreadsVersioned()
       ctx.emitEvent?.('threads.updated', { threads })
@@ -2896,6 +3087,40 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!image) throw new DomainRpcError('image_not_found', 'There is no such image.', { threadId, ...(messageId !== undefined ? { messageId } : { queueItemId }), index })
       return image
     }
+    case 'thread.replyImage': {
+      // A picture file a reply shows by its path (`![…](C:\…\shot.png)`), in pieces. Only a source the named reply's own
+      // text shows qualifies, never a person's prompt, and the file must be a picture by its name and by its first bytes:
+      // a window of another computer reads what the transcript already shows, and nothing else of this computer's disk.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'messageId', 'src', 'offset', 'length'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const messageId = asString(p.messageId, 'messageId', 256)
+      const src = asString(p.src, 'src', 4096)
+      const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: REPLY_IMAGE_MAX_BYTES }) ?? 0
+      const length = asOptionalBoundedInt(p.length, 'length', { min: 1, max: FILE_ASSET_PIECE_BYTES }) ?? FILE_ASSET_PIECE_BYTES
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      const unloaded = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+      const reply = unloaded
+        ? await ctx.mms.threads.readMessage(threadId, messageId)
+        : ctx.mms.orchestrator.getMessages(threadId).find((message) => message.id === messageId)
+      const path = reply?.role === 'assistant'
+        ? replyTexts(reply).map((text) => replyImagePath(text, src)).find((found) => found !== null) ?? null
+        : null
+      if (!path) throw new DomainRpcError('image_not_found', 'That reply shows no such picture.', { threadId, messageId })
+      return await fileCall(ctx, async () => {
+        const root = dirname(path)
+        const name = basename(path)
+        const guard = guardFor(ctx)
+        const head = await ctx.mms.fileService.readAssetRange(root, name, 0, 16, guard)
+        if (head.size > REPLY_IMAGE_MAX_BYTES) throw new DomainRpcError('image_too_large', 'That picture is too large to show from another computer.')
+        const mimeType = imageTypeOfBytes(head.data)
+        if (!mimeType) throw new DomainRpcError('not_an_image', 'That file is not a picture.')
+        const { data, size, mtimeMs } = offset === 0 && length <= head.data.length
+          ? head
+          : await ctx.mms.fileService.readAssetRange(root, name, offset, length, guard)
+        return { mimeType, size, ...(typeof mtimeMs === 'number' ? { mtimeMs } : {}), offset, data: Buffer.from(data).toString('base64') }
+      })
+    }
     case 'threads.regenerateTitle': {
       const p = isObject(params) ? params : {}
       const threadId = asString(p.threadId, 'threadId', 256)
@@ -3053,7 +3278,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, [
         'threadId', 'content', 'forceQueue', 'source', 'mode', 'images', 'requestId', 'workflowInvocationId',
-        'clientRequestId', 'await', 'continuationOfRunId', 'acknowledgeUncertain', 'refuseWhilePaused', 'conversationBranchId', 'expect', 'steer', 'steerRunId',
+        'clientRequestId', 'await', 'continuationOfRunId', 'acknowledgeUncertain', 'refuseWhilePaused', 'conversationBranchId', 'expect', 'steer', 'steerRunId', 'spoken',
         ROUTED_SEND_WINDOW_KEY
       ])
       const threadId = asString(p.threadId, 'threadId', 256)
@@ -3070,6 +3295,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const source = admittedChatSource(ctx, asOptionalString(p.source, 64) ?? 'protocol')
       const mode = asOptionalChatMode(p.mode, 'mode')
       const images = asOptionalChatImages(p.images, 'images')
+      const spoken = asOptionalBoolean(p.spoken, 'spoken') === true
       // A turn loads the whole thread; one kept in thread.db (or released from memory) is read off the event loop first.
       if (ctx.mms.threads.getThread(threadId)) await ctx.mms.orchestrator.ensureSessionLoaded(threadId).catch(() => undefined)
       if (!ctx.mms.threads.getThread(threadId)) {
@@ -3090,9 +3316,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const prepared = await prepareChatInput(ctx, threadId, { content, mode, images }, p)
       // An edited prompt names the branch it was made for; the turn refuses to run on another.
       const conversationBranchId = asOptionalString(p.conversationBranchId, 256)
-      const input = conversationBranchId ? { ...(typeof prepared === 'string' ? { content: prepared } : prepared), conversationBranchId } : prepared
+      const input: OrchestratorSendInput = conversationBranchId || spoken ? {
+        ...(typeof prepared === 'string' ? { content: prepared } : prepared),
+        ...(conversationBranchId ? { conversationBranchId } : {}),
+        ...(spoken ? { spoken: true } : {})
+      } : prepared
       const limit = deviceLimit(ctx)
-      const sentFrom = sentFromOf(ctx)
       // A send bound to what the composer showed: compared here, and again inside the engine's admission. The turn is then
       // pinned to the compared model and capped at the compared mode, so a later change can only narrow it.
       // A thread a window made for its first message runs that message only bound to what a window showed: a window here,
@@ -3132,7 +3361,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         // A bound send runs on the model and in at most the mode that were shown, and never waits in the queue. The
         // engine compares again inside its admission, under the thread's lock, before the run is committed.
         ...(bound ? { permissionMode: bound.permissionMode, refuseQueue: true, bindCheck: () => { boundTurnSettings(ctx, threadId, p.expect, limit) }, ...(bound.model ? { modelOverride: bound.model } : {}) } : {}),
-        ...(sentFrom ? { sentFrom } : {}),
+        ...turnSenderOf(ctx),
         ...(refuseWhilePaused ? { refuseWhilePaused } : {}),
         ...(continuationOfRunId ? { continuationOfRunId, acknowledgeUncertain } : {})
       }))
@@ -3169,7 +3398,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (isPerson(ctx.connection) || ctx.connection?.clientType === 'cli') await ctx.mms.orchestrator.unarchiveForPerson(threadId)
       if (runId) {
         const clientRequestId = asOptionalClientRequestId(p.clientRequestId) ?? randomUUID()
-        const response = runCommandResponse(await ctx.mms.orchestrator.steerRun(runId, text, clientRequestId, threadId, undefined, undefined, deviceLimit(ctx), sentFromOf(ctx)), runId)
+        const response = runCommandResponse(await ctx.mms.orchestrator.steerRun(runId, text, clientRequestId, threadId, undefined, undefined, deviceLimit(ctx), turnSenderOf(ctx)), runId)
         noteSentFrom(ctx, threadId)
         showWrittenThread(ctx, threadId)
         return response
@@ -3180,7 +3409,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         source: admittedChatSource(ctx, asOptionalString(p.source, 64) ?? 'protocol-steer'),
         // Text that cannot join the running turn waits as a turn of its own, at no more than the device's limit.
         ...(limit ? { permissionMode: limit } : {}),
-        ...(sentFromOf(ctx) ? { sentFrom: sentFromOf(ctx) } : {})
+        ...turnSenderOf(ctx)
       })
       noteSentFrom(ctx, threadId)
       if (result.steered || result.queued) showWrittenThread(ctx, threadId)
@@ -3201,20 +3430,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const itemIds = p.itemIds.map((id, index) => asString(id, `itemIds[${index}]`, 256))
       const clientRequestId = asOptionalClientRequestId(p.clientRequestId) ?? randomUUID()
       await ctx.mms.orchestrator.unarchiveForPerson(threadId)
+      ctx.mms.orchestrator.assertAnsweredAsSteer(threadId, turnSenderOf(ctx))
       const result = await ctx.mms.orchestrator.steerNow({ threadId, runId, holdGeneration, itemIds, clientRequestId })
       return { ...runCommandResponse(result, runId), clientRequestId }
-    }
-    case 'orchestrator.correctSubagents': {
-      // "Also tell subagents" (docs/plans/tool-api.md §2.5): only a person corrects a thread's tree, from a window or the CLI.
-      if (!isPerson(ctx.connection) && ctx.connection?.clientType !== 'cli') throw new DomainRpcError('forbidden', "Only a person tells a thread's subagents what they told it")
-      const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['threadId', 'text', 'clientRequestId'])
-      const threadId = asString(p.threadId, 'threadId', 256)
-      const text = asString(p.text, 'text')
-      if (!text.trim()) throw new DomainRpcError('invalid_params', 'text must not be empty')
-      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      const revision = await ctx.mms.orchestrator.correctSubagents(threadId, text, asOptionalClientRequestId(p.clientRequestId) ?? randomUUID())
-      return { revisionId: revision.revisionId, deliveries: revision.deliveries }
     }
     case 'orchestrator.retrySetup': {
       // Retry on a thread whose worktree could not be set up (`Thread.setupFailure`): its kept message, sent once.
@@ -3223,7 +3441,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asString(p.threadId, 'threadId', 256)
       if (ctx.mms.threads.getThread(threadId)) await ctx.mms.orchestrator.ensureSessionLoaded(threadId).catch(() => undefined)
       showWrittenThread(ctx, threadId)
-      const response = await ctx.mms.orchestrator.retrySetup(threadId)
+      const response = await ctx.mms.orchestrator.retrySetup(threadId, turnSenderOf(ctx))
       return { ok: true, queued: response.queued === true }
     }
     case 'orchestrator.retry': {
@@ -3327,7 +3545,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const text = action === 'set' || action === 'adopt' ? asString(p.text, 'text', MAX_GOAL_TEXT) : undefined
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       try {
-        return ctx.mms.orchestrator.threadGoal(threadId, action, text)
+        // From another computer (a routed call): every turn the goal starts runs at no more than that device's limit here.
+        return ctx.mms.orchestrator.threadGoal(threadId, action, text, deviceLimit(ctx))
       } catch (error) {
         if (error instanceof GoalError) throw new DomainRpcError(error.code === 'not_found' ? 'thread_not_found' : error.code === 'invalid' ? 'invalid_params' : 'conflict', error.message, { threadId })
         throw error
@@ -3435,7 +3654,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const item = ctx.mms.orchestrator.enqueueForThread(
         threadId,
         await prepareChatInput(ctx, threadId, { content, mode, images }, p),
-        { source, ...(limit ? { permissionMode: limit } : {}), ...(sentFromOf(ctx) ? { sentFrom: sentFromOf(ctx) } : {}) }
+        { source, ...(limit ? { permissionMode: limit } : {}), ...turnSenderOf(ctx) }
       )
       noteSentFrom(ctx, threadId)
       return { item: withImageBudget([item])[0], items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
@@ -3451,8 +3670,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // Who wrote the message and the mode limit it carries stay as they are; the edit changes the text and chat mode only.
       // An edit from another computer leaves the message no looser than that computer's limit and records the sender.
       const limit = deviceLimit(ctx)
-      const sentFrom = sentFromOf(ctx)
-      const item = queueRpc(() => ctx.mms.orchestrator.editQueuedItem(threadId, itemId, { content, mode }, { expectedRevision, ...(limit ? { permissionMode: limit } : {}), ...(sentFrom ? { sentFrom } : {}) }))
+      const item = queueRpc(() => ctx.mms.orchestrator.editQueuedItem(threadId, itemId, { content, mode }, { expectedRevision, ...(limit ? { permissionMode: limit } : {}), ...turnSenderOf(ctx) }))
       noteSentFrom(ctx, threadId)
       return { item: withImageBudget([item])[0], items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
     }
@@ -3494,7 +3712,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const limit = deviceLimit(ctx)
       // A thread released from memory is read off the event loop before the Steer reaches it.
       if (!ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.getThread(threadId)) await ctx.mms.orchestrator.ensureSessionLoaded(threadId).catch(() => undefined)
-      const sent = queueRpc(() => ctx.mms.orchestrator.promoteQueueItem(threadId, itemId, { expectedRevision, expectedRunId, ...(limit ? { permissionCeiling: limit } : {}) }))
+      const sent = queueRpc(() => ctx.mms.orchestrator.promoteQueueItem(threadId, itemId, { expectedRevision, expectedRunId, sender: turnSenderOf(ctx), ...(limit ? { permissionCeiling: limit } : {}) }))
       return { ok: sent.ok, ...(sent.notice ? { notice: sent.notice } : {}), items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
     }
     case 'orchestrator.contextUsage': {
@@ -4531,6 +4749,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const { snapshot, existed } = await harnessGateway(ctx).instances.addInstance(asAddInstanceInput(params))
       return { snapshot, ...(existed ? { existed: true } : {}) }
     }
+    case 'providers.instances.addPreview': {
+      const { driver, config } = asAddInstanceInput(params)
+      return harnessGateway(ctx).instances.addPreview({ driver, ...(config ? { config } : {}) })
+    }
     case 'providers.instances.setSecret': {
       const p = isObject(params) ? params : {}
       const instanceId = asInstanceId(p.instanceId)
@@ -4575,7 +4797,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'providers.instances.update': {
       const p = isObject(params) ? params : {}
-      return { operation: await harnessGateway(ctx).instances.update(asInstanceId(p.instanceId)) }
+      // `version`: go back to that earlier version (the snapshot's `rollback`) instead of updating.
+      const version = asOptionalString(p.version, 64)
+      const instances = harnessGateway(ctx).instances
+      const instanceId = asInstanceId(p.instanceId)
+      return { operation: await (version === undefined ? instances.update(instanceId) : instances.update(instanceId, version)) }
     }
     case 'providers.instances.signIn': {
       const p = isObject(params) ? params : {}
@@ -4591,11 +4817,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'providers.instances.signOut': {
       const p = isObject(params) ? params : {}
       return { snapshot: await harnessGateway(ctx).instances.signOut(asInstanceId(p.instanceId)) }
-    }
-    case 'providers.instances.allowKnownProblem': {
-      const p = isObject(params) ? params : {}
-      const instanceId = asInstanceId(p.instanceId)
-      return { snapshot: await harnessGateway(ctx).instances.allowKnownProblem(instanceId, asString(p.version, 'version', 200)) }
     }
     case 'providers.instances.recheck': {
       const p = isObject(params) ? params : {}
@@ -4620,25 +4841,26 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           key: asString(p.key, 'key', 128),
           value,
           // The revision the edit was made on: a file changed on disk since is refused.
-          expectedRevision: asString(p.expectedRevision, 'expectedRevision', 64),
-          ...(p.confirmShared === true ? { confirmShared: true } : {})
+          expectedRevision: asString(p.expectedRevision, 'expectedRevision', 64)
         })
       }
     }
-    // A Codex entry's model provider (docs/plans/codex-own-provider.md): read from and agreed to on
-    // its own computer only, like the settings file it comes from. The key is only ever masked.
+    // A Codex entry's model provider (docs/plans/codex-own-provider.md): a window here, or another of the user's computers through its routed row (which
+    // this computer admitted with its own checks for that device). The other computer reads a summary without the key.
     case 'providers.instances.modelRoute': {
-      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', "A provider's model provider is read on its own computer")
+      const routed = routedProviderCaller(ctx, "A provider's model provider is read on its own computer")
       const p = isObject(params) ? params : {}
-      return { route: harnessGateway(ctx).instances.modelRoute(asInstanceId(p.instanceId)) ?? null }
+      const route = harnessGateway(ctx).instances.modelRoute(asInstanceId(p.instanceId))
+      return { route: route ? (routed ? routeSummary(route) : route) : null }
     }
     case 'providers.instances.setModelRoute': {
-      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', "A provider's model provider is chosen on its own computer")
+      const routed = routedProviderCaller(ctx, "A provider's model provider is chosen on its own computer")
       const p = isObject(params) ? params : {}
       const raw = p.route
       if (raw !== null && !isObject(raw)) throw new DomainRpcError('invalid_params', 'route must be an object or null')
       const route = raw === null ? null : { table: asString(raw.table, 'route.table', 256), baseUrl: asString(raw.baseUrl, 'route.baseUrl', 2048) }
-      return { route: await harnessGateway(ctx).instances.setModelRoute({ instanceId: asInstanceId(p.instanceId), route }) }
+      const view = await harnessGateway(ctx).instances.setModelRoute({ instanceId: asInstanceId(p.instanceId), route })
+      return { route: routed ? routeSummary(view) : view }
     }
     case 'providers.instances.refreshModels': {
       const p = isObject(params) ? params : {}
@@ -4854,11 +5076,14 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'review.turnFile': {
       // A file the thread's agent wrote, wherever it is on this computer: the changed-files summary under a turn opens
-      // it as a diff against its own repository, or as a file. Read-only, from a window of this computer, and only
-      // for a path the thread's own Edit and Write calls name.
+      // it as a diff against its own repository, or as a file. Read-only, and only for a path the thread's own Edit and
+      // Write calls name. A window of this computer asks for any such file; another of the user's computers (a routed
+      // call, as a person there) never for one on a network share, in a folder of sign-ins and keys, or in Mousse's data
+      // folders outside the thread's own folder (`routedTurnFileRefusal`). The CLI and agents' shells are refused.
       const p = isObject(params) ? params : {}
-      if (!isLocalWindow(ctx) || ctx.connection?.bridgeCaller)
-        throw new DomainRpcError('forbidden', 'Only a Mousse window on this computer opens the files a thread wrote')
+      const routed = ctx.connection?.clientType === 'bridge' && ctx.connection.bridgeCaller !== undefined
+      if (!routed && (!isLocalWindow(ctx) || ctx.connection?.bridgeCaller))
+        throw new DomainRpcError('forbidden', 'Only a Mousse window opens the files a thread wrote')
       const lookup = threadLookupContext(ctx, p)
       const requested = asString(p.path, 'path', 4096)
       if (requested.includes('\0')) throw new DomainRpcError('invalid_params', 'That is not a file path.')
@@ -4873,6 +5098,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const written = writtenFilePaths(ctx.mms.orchestrator.getMessagesForPersistence(lookup.threadId))
       if (!threadWroteFile(written, path, folder))
         throw new DomainRpcError('forbidden', 'Only a file this thread’s agent wrote opens here')
+      if (routed) {
+        const refusal = await routedTurnFileRefusal(path, { folder, dataFolders: [ctx.mms.getHomeDir(), ctx.mms.getProfileHomeDir()] })
+        if (refusal) throw new DomainRpcError('forbidden', refusal)
+      }
       return await locateTurnFile(path)
     }
     case 'actions.undoLatest': {
@@ -5291,6 +5520,36 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       } finally {
         if (lease) releaseExecutionLeaseHandle(lease)
       }
+    }
+    case 'files.save': {
+      // The Files panel's save from another computer, the counterpart of `files.writeDirect` for a window here: the
+      // file as typed, with no action recorded (the turn's Undo stays as it is) and no execution lease, so a running
+      // turn or an open terminal never holds it up. It saves into the folder the routed `files.read` reads the thread's
+      // files from, held there by the routed guard. Every other caller keeps `files.write`.
+      if (!ctx.connection?.bridgeCaller) throw new DomainRpcError('forbidden', 'Only another of your computers saves a file with files.save')
+      const p = isObject(params) ? params : {}
+      asString(p.threadId, 'threadId', 256)
+      // An empty file is a valid save, so this is not `asString`. A large file arrives staged, at most what staging holds.
+      if (typeof p.content !== 'string') throw new DomainRpcError('invalid_params', 'content must be a string')
+      if (p.content.length > ROUTED_STAGE_ITEM_BYTES) throw new DomainRpcError('file_too_large', 'This file is too large to save from another computer. Nothing was written.')
+      const content = p.content
+      return await fileCall(ctx, async () => {
+        const root = await filesRootContext(ctx, p)
+        const guard = guardFor(ctx)
+        const wanted = asString(p.path, 'path', 4096)
+        // What the repository says about hooks and configuration is looked up first, without blocking the daemon.
+        await guard.prepare?.(root, wanted, 'write').catch(() => undefined)
+        let guarded: GuardedPath
+        try {
+          guarded = guard.resolve(root, wanted, 'write')
+        } catch (error) {
+          throw refusedPath(error)
+        }
+        const lines = await ctx.mms.fileService.writeFile(root, guarded.relative, content, guard, guarded)
+        ctx.mms.lineEditStats.record('manual', lines)
+        getWorkspaceIndexRegistry().invalidate(root)
+        return { path: guarded.relative }
+      })
     }
     case 'files.stat': {
       const p = isObject(params) ? params : {}

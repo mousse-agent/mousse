@@ -240,7 +240,8 @@ describe('deleting a thread while its turn runs', () => {
     try {
       const target = await p.thread('long turn')
       await p.run(target.id)
-      await p.f.rpc.request('threads.archive', { threadId: target.id, archived: true })
+      // Stop and archive: its turn still runs, which a plain Archive would refuse to stop.
+      await p.f.rpc.request('threads.archive', { threadId: target.id, archived: true, force: true })
       const peer = await p.f.connect(p.f.alice.id, ['browser.viewer.v1'])
       const browser = p.f.services.platform.browser, status = browser.accessStatus()
       const hold = new Promise<void>((resolve) => { release = resolve })

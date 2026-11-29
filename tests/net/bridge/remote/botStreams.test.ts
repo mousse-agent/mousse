@@ -194,7 +194,8 @@ it('with thread sharing off, a Use phone and a Full phone each read the feed of 
     kind: 'mousse.bots',
     version: 1,
     bots: [{ id: KEEPER, name: 'Server keeper', stateText: 'Idle', homeThreadId: KEEPER_HOME, readSeq: 0, telling: { attention: [] } }],
-    level: 'use'
+    level: 'use',
+    grant: 'use'
   })
   // Full: both bots.
   const tabletFeed = await tablet.open('bridge.bots.open', {})
@@ -214,9 +215,9 @@ it('with thread sharing off, a Use phone and a Full phone each read the feed of 
   const chip = { kind: 'tool', label: 'Reading the logs' }
   o.bots.events.emit('activity', { botId: KEEPER, activationId: 'act_1', chip })
   await vi.waitFor(() => expect(chat.deltas).toContainEqual({ type: 'bots.activity', data: { botId: KEEPER, activationId: 'act_1', chip } }))
-  o.services.orchestrator.emit('thread-message-updated', { threadId: KEEPER_HOME, message: { id: 'msg_reply', role: 'assistant', content: 'The servers' } })
+  o.services.orchestrator.emit('thread-message-updated', { threadId: KEEPER_HOME, message: { id: 'msg_reply', role: 'assistant', content: 'The servers', timestamp: '2026-11-07T09:00:00.000Z' } })
   await vi.waitFor(() =>
-    expect(chat.deltas).toContainEqual({ type: 'bots.reply', data: { botId: KEEPER, messageId: 'msg_reply', role: 'assistant', text: 'The servers', added: false } })
+    expect(chat.deltas).toContainEqual({ type: 'bots.reply', data: { botId: KEEPER, messageId: 'msg_reply', role: 'assistant', text: 'The servers', added: false, timestamp: '2026-11-07T09:00:00.000Z' } })
   )
   // A reply whose text grows with escaping (20 000 quotes, 40 000 bytes encoded) is cut to fit, not dropped.
   const quotes = '"'.repeat(20_000)
@@ -239,6 +240,25 @@ it('with thread sharing off, a Use phone and a Full phone each read the feed of 
   expect(chat.seen.error).toBeUndefined()
   expect(pocketFeed.seen.error).toBeUndefined()
 }, 180_000)
+
+it('the feed carries the bot level the gate lets the device through, as `bridge.access.mine` answers it, and sends it again as it changes', async () => {
+  const o = await owner()
+  const tablet = await o.phone('tablet')
+  await o.net.request('bridge.policy', { node: tablet.node, bots: 'full' })
+  o.choose(KEEPER, [tablet.node])
+  const feed = await tablet.open('bridge.bots.open', {})
+  const mine = async () => ((await tablet.answer('bridge.access.mine', {})) as { ok: { bots: string } }).ok.bots
+  expect(feed.read().snapshot.grant).toBe(await mine())
+  expect(feed.read().snapshot.grant).toBe('full')
+  // Lowered there: the feed says so without being opened again or asked.
+  await o.net.request('bridge.policy', { node: tablet.node, bots: 'use' })
+  await vi.waitFor(() => expect(feed.read().snapshot).toMatchObject({ level: 'use', grant: 'use' }), { timeout: 15_000 })
+  expect(await mine()).toBe('use')
+  // Raised again.
+  await o.net.request('bridge.policy', { node: tablet.node, bots: 'full' })
+  await vi.waitFor(() => expect(feed.read().snapshot).toMatchObject({ level: 'full', grant: 'full' }), { timeout: 15_000 })
+  expect(feed.seen.error).toBeUndefined()
+}, 120_000)
 
 /** Each way a phone stops reaching the bot, what its chat ends with, and whether its whole feed goes with it. */
 const causes: Array<{ name: string; code: string; feedEnds: boolean; lose(o: Awaited<ReturnType<typeof owner>>, phone: NodeId): Promise<void> | void }> = [

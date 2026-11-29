@@ -217,6 +217,16 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     id: 40,
     date: '2026-11-28',
     text: 'Message another of your owner\'s bots with thread_send, thread "bot:<name>" (the name bot_list gives) and the message as content (it was bot_send). It works as before: it shows in that bot\'s chat, and the same guards hold. A retry with the same clientRequestId sends it once. The old name still works too.'
+  },
+  {
+    id: 41,
+    date: '2026-11-29',
+    text: 'Each memory entry shows the day you saved it, so leave that day out of what you save; write other dates in full. Entries you already saved can stay as they are.'
+  },
+  {
+    id: 42,
+    date: '2026-11-30',
+    text: 'bot_list now also names your owner\'s bots on their other computers, with the computer each lives on, and you message them like any other bot (thread "bot:<name>", or "bot:<name> on <computer>" when two share a name). A computer whose bots you can\'t message is listed under computers, with why. If you noted that a bot on another computer can\'t be reached, look at bot_list again.'
   }
 ]
 

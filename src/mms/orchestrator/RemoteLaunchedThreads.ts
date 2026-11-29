@@ -1,4 +1,4 @@
-import { ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_KEY, ROUTED_AGENT_READ, ROUTED_RUN_WAIT_DEADLINE_MS, ROUTED_RUN_WAIT_MAX_MS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
+import { ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_CHAIN_KEY, ROUTED_AGENT_KEY, ROUTED_HELD_SEND_METHOD, ROUTED_AGENT_READ, ROUTED_RUN_WAIT_DEADLINE_MS, ROUTED_RUN_WAIT_MAX_MS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import { outgoingMessageText, qualifyRoutedResult, ROUTED_THREAD_ID_KEYS } from '../../shared/bridge/routedIds'
 import { parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { DomainRpcError } from '../protocol/domainRegistry'
@@ -191,6 +191,18 @@ export function remoteReachRefusal(error: unknown, computer: string, what: strin
       return new RemoteThreadRefusal(code, message || `${computer} refused ${what}.`, computer)
   }
 }
+
+/** A message that computer took. */
+export type RemoteSent = { status: 'sent'; runId?: string; queued: boolean; replayed: boolean; mode?: string }
+/** A message that computer keeps at its chain's limit for a person there to Continue or Stop (issue #2045). */
+export type RemoteHeld = { status: 'held'; holdId: string; replayed: boolean; joined?: true; note: string }
+/** What became of a held message there (`ROUTED_HELD_SEND_METHOD`): sent by Continue, still held, stopped, failed, or unknown. */
+export type RemoteHeldState =
+  | { status: 'sent'; runId?: string; queued: boolean }
+  | { status: 'held'; holdId: string }
+  | { status: 'stopped' }
+  | { status: 'failed'; reason: string }
+  | { status: 'unknown' }
 
 export class RemoteLaunchedThreads {
   private timer: ReturnType<typeof setTimeout> | undefined
@@ -525,9 +537,10 @@ export class RemoteLaunchedThreads {
 
   /**
    * `thread_send`: a marked `orchestrator.send` there, keyed by the caller's request key, so a retry reaches the first
-   * send and never makes a second run. A send that computer may or may not have taken is `uncertain`.
+   * send and never makes a second run. A send that computer may or may not have taken is `uncertain`. With the sender's
+   * `chain`, a message past the limit is held there for a person (`held`, issue #2045); without it, it is refused.
    */
-  async send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; mark: RoutedAgentMark; bot?: RoutedAgentBot }): Promise<{ status: 'sent'; runId?: string; queued: boolean; replayed: boolean; mode?: string } | RemoteUncertain> {
+  async send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; mark: RoutedAgentMark; bot?: RoutedAgentBot; chain?: string }): Promise<RemoteSent | RemoteHeld | RemoteUncertain> {
     this.assertAllowed(target)
     const self = this.deps.port()?.self?.()
     // A later message from here is new work: a Stop still on its way there from before must not end it.
@@ -540,6 +553,8 @@ export class RemoteLaunchedThreads {
         clientRequestId: options.clientRequestId,
         // A personal bot's message: that computer shows its name and face (one from before it, the agent label).
         ...(options.bot ? { [ROUTED_AGENT_BOT_KEY]: options.bot } : {}),
+        // A computer from before it drops it (`ROUTED_DROPPABLE_KEYS`), and refuses past the limit as it always did.
+        ...(options.chain ? { [ROUTED_AGENT_CHAIN_KEY]: options.chain } : {}),
         [ROUTED_AGENT_KEY]: options.mark
       }, { idem: options.clientRequestId, what: 'the message' })).result
     } catch (error) {
@@ -548,6 +563,8 @@ export class RemoteLaunchedThreads {
       throw remoteReachRefusal(error, target.computer, 'the message')
     }
     const sent = isRecord(result) ? result : {}
+    if (sent.status === 'held' && typeof sent.holdId === 'string')
+      return { status: 'held', holdId: sent.holdId, replayed: sent.replayed === true, ...(sent.joined === true ? { joined: true as const } : {}), note: typeof sent.note === 'string' ? sent.note : '' }
     return {
       status: 'sent',
       ...(typeof sent.runId === 'string' ? { runId: sent.runId } : {}),
@@ -557,14 +574,42 @@ export class RemoteLaunchedThreads {
     }
   }
 
+  /**
+   * What became of a message from here that computer held for a person (issue #2045), sent with `clientRequestId`: a read
+   * marked as the agent's, so that computer looks it up under this computer's own name. A failure is the refusal that
+   * says why (an older computer: `computer_outdated`).
+   */
+  async heldSend(target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId'>, clientRequestId: string, mark: RoutedAgentMark, signal?: AbortSignal): Promise<RemoteHeldState> {
+    let result: unknown
+    try {
+      result = (await this.call(target, ROUTED_HELD_SEND_METHOD, { threadId: target.remoteThreadId, clientRequestId, [ROUTED_AGENT_KEY]: mark }, { what: 'reading what became of the message', ...(signal ? { signal } : {}) })).result
+    } catch (error) {
+      throw remoteReachRefusal(error, target.computer, 'reading what became of the message')
+    }
+    const state = isRecord(result) ? result : {}
+    switch (state.status) {
+      case 'sent':
+        return { status: 'sent', ...(typeof state.runId === 'string' ? { runId: state.runId } : {}), queued: state.queued === true }
+      case 'held':
+        return { status: 'held', holdId: typeof state.holdId === 'string' ? state.holdId : '' }
+      case 'stopped':
+        return { status: 'stopped' }
+      case 'failed':
+        return { status: 'failed', reason: typeof state.reason === 'string' ? state.reason : 'it could not be sent' }
+      default:
+        return { status: 'unknown' }
+    }
+  }
+
   /** A note (`thread_send` intent note): a marked `orchestrator.steer` there. What the owner refuses is thrown with its code. */
   async steer(target: RemoteTarget, runId: string, text: string, options: { clientRequestId: string; mark: RoutedAgentMark }): Promise<{ status: 'accepted'; runId: string } | { status: 'ignored'; reason: string; runId?: string } | RemoteUncertain> {
     this.assertAllowed(target)
+    const self = this.deps.port()?.self?.()
     let result: unknown
     try {
       result = (await this.call(target, 'orchestrator.steer', {
         threadId: target.remoteThreadId,
-        text,
+        text: outgoingMessageText(text, { node: target.node, ...(self ? { self } : {}) }),
         runId,
         clientRequestId: options.clientRequestId,
         [ROUTED_AGENT_KEY]: options.mark

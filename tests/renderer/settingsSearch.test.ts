@@ -77,6 +77,7 @@ describe('the settings search', () => {
     expect(searchSettings('favorites', PAGES)[0]).toEqual({ title: 'Models', section: 'providers', anchor: 'providers-models' })
     expect(searchSettings('custom model', PAGES)[0]).toMatchObject({ anchor: 'providers-models' })
     expect(searchSettings('settings.json', PAGES)[0]).toEqual({ title: 'Claude settings', section: 'providers', anchor: 'providers-claude-settings' })
+    expect(searchSettings('config.toml', PAGES)[0]).toEqual({ title: 'Codex settings', section: 'providers', anchor: 'providers-codex-settings' })
     expect(searchSettings('sign in', PAGES)[0]).toMatchObject({ title: 'Sign in', section: 'providers', anchor: 'providers-status' })
     expect(searchSettings('prompt cache', PAGES).map((result) => result.title)).toContain('Keep prompt cache 1 hour')
   })
