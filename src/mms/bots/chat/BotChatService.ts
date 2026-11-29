@@ -514,7 +514,7 @@ export class BotChatService {
     void started.catch((error: unknown) => {
       const said = error instanceof Error ? error.message : String(error)
       console.warn('a bot chat turn could not start', { botId: input.botId, error: said })
-      this.engine.chatError(input.botId, said)
+      this.engine.chatError(input.botId, said, message.activationId)
     })
     return { message }
   }
@@ -817,7 +817,7 @@ export class BotChatService {
     } catch (error) {
       // The message is kept; the chat says why nothing answered it.
       if (!(error instanceof BotEngineError)) throw error
-      this.engine.chatError(botId, error.code)
+      this.engine.chatError(botId, error.code, turn.activationId)
     }
   }
 

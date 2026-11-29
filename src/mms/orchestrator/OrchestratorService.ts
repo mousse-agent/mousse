@@ -169,7 +169,7 @@ import { RemoteThreadLaunches, type RemoteLaunchOutcome } from './RemoteThreadLa
 import { RemoteLaunchedThreads, RemoteThreadRefusal, chainRefusal } from './RemoteLaunchedThreads'
 import { RemoteHeldSends } from './remoteHeldSends'
 import { ROUTED_AGENT_BOT_SINCE, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
-import { lookFields, type BotLook } from '../../shared/bots/personal/look'
+import { lookFields, normalizeBotLook, type BotLook } from '../../shared/bots/personal/look'
 import { REMOTE_THREAD_COMMAND, remoteThreadFingerprint, remoteThreadRefusal } from './remoteThreadRequest'
 import type { RemoteLaunchRecord } from '../run/delegation/remoteLaunches'
 import { RemoteSubagents } from './RemoteSubagents'
@@ -6113,11 +6113,17 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * A message the owner's bot sends, labelled as the bot's (`botMessage`), with its sender: the bot's chat thread and run,
-   * where the bot's words sit in the text, and the bot (`AgentOrigin.bot`), so the thread shows its name and face.
+   * where the bot's words sit in the text, and the bot (`AgentOrigin.bot`) with its look then, so the thread shows its
+   * name and face on every computer, also where no record of the bot is listed. A bot named without its look (the first
+   * message of a thread it started, from the launch's stored intent) is looked up by its thread.
    */
-  private botLetter(sender: AgentActor, bot: { botId: string; name: string }, content: string): { content: string; sender: AgentSender } {
+  private botLetter(sender: AgentActor, bot: { botId: string; name: string; look?: BotLook }, content: string): { content: string; sender: AgentSender } {
     const envelope = botMessage(bot.name, content)
-    return { content: envelope.text, sender: { ...sender, body: { head: envelope.head, tail: envelope.tail }, bot: { id: bot.botId, name: bot.name.trim().slice(0, AGENT_TITLE_MAX_CHARS) } } }
+    const look = bot.look ?? this.botThreads?.botOf?.(sender.threadId)?.look
+    return {
+      content: envelope.text,
+      sender: { ...sender, body: { head: envelope.head, tail: envelope.tail }, bot: { id: bot.botId, name: bot.name.trim().slice(0, AGENT_TITLE_MAX_CHARS), ...(look ? { look: normalizeBotLook(look) } : {}) } }
+    }
   }
 
   /**
@@ -8657,6 +8663,26 @@ export class OrchestratorService extends EventEmitter {
       return effective.refused ? requested : effective.mode
     } catch {
       return requested
+    }
+  }
+
+  /**
+   * Tells the instance this turn will run on that its setup has begun (`HarnessGateway.warm`): the binding its run
+   * recorded (a retry or restart), else the thread's selection now, resolved as the turn resolves it later. A selection
+   * that does not resolve warms nothing; the turn reports it.
+   */
+  private warmTurnProvider(session: ThreadSession, input: OrchestratorSendInput, opts?: { runId?: string; modelOverride?: ModelOverride }): void {
+    try {
+      const recorded = opts?.runId ? this.runEngine?.bindingForRun(opts.runId) : undefined
+      const instanceId = recorded && !onRetiredBareRoute(recorded.instanceId)
+        ? recorded.instanceId
+        : this.harness.resolveStored(this.turnSelection(session, normalizeSendRequest(input).mode, opts?.modelOverride), {
+          purpose: 'turn',
+          scope: this.threadScope(session.threadId)
+        }).instanceId
+      this.harness.warm(instanceId)
+    } catch {
+      // Nothing to warm: the turn resolves its selection again and says what is wrong.
     }
   }
 
@@ -16165,6 +16191,9 @@ export class OrchestratorService extends EventEmitter {
       const item = this.enqueueForThread(session.threadId, input, { source, sentFrom: opts?.sentFrom, localSender: opts?.localSender, runId: opts?.runId, permissionMode: opts?.permissionMode, origin, ...(behindLease ? { waitsForLease: true } : {}) })
       return { message: '', actions: [], queued: true, queueItem: item }
     }
+    // The provider starts what the turn will need (a Codex app-server, its sign-in check) while the folders, the
+    // workspace and its snapshots are prepared below, instead of after them.
+    this.warmTurnProvider(session, input, opts)
     // Before recovery and provisioning read the folder synchronously: a pending macOS permission prompt
     // then holds only this turn, not the daemon. Turns from schedules, channels and restarts start here too.
     if (session.threadId !== '__unbound__') {

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { v4 as uuidv4 } from 'uuid'
 import type {
   AgentOrigin,
+  AgentOriginBot,
   ChatImageAttachment,
   ChatMode,
   QueuedMessage,
@@ -10,6 +11,7 @@ import type {
   QueuedMessageState
 } from '../../shared/types'
 import { normalizeChatMode } from '../../shared/chatMode'
+import { normalizeBotLook } from '../../shared/bots/personal/look'
 import { isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import { WORKFLOW_UUID_PATTERN } from '../../shared/workflows'
 import { readSettleNotice, type SettleNoticeItem } from '../../shared/settleNotice'
@@ -164,6 +166,17 @@ function normalizeClaim(raw: unknown): QueuedMessageClaim | undefined {
   }
 }
 
+/**
+ * The bot an agent's message names (`AgentOrigin.bot`), kept so the message shows the bot's name and face once it runs:
+ * its id, its name, and its look of known values only (`normalizeBotLook`). Undefined when absent or malformed.
+ */
+function originBot(raw: unknown): AgentOriginBot | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const bot = raw as Partial<AgentOriginBot>
+  if (typeof bot.id !== 'string' || !bot.id || typeof bot.name !== 'string') return undefined
+  return { id: bot.id, name: bot.name, ...(bot.look && typeof bot.look === 'object' ? { look: normalizeBotLook(bot.look) } : {}) }
+}
+
 /** The scheduled-job or agent origin of an item, or undefined when it is absent or malformed (dropped like any unknown field). */
 function normalizeOrigin(raw: unknown): QueuedMessage['origin'] {
   if (!raw || typeof raw !== 'object') return undefined
@@ -176,10 +189,11 @@ function normalizeOrigin(raw: unknown): QueuedMessage['origin'] {
     const words = validBody ? { body: { head: body.head, tail: body.tail } } : {}
     // A sender on another computer: its computer, its ids there and its title, kept as they were written.
     const from = agent.from as Partial<NonNullable<AgentOrigin['from']>> | undefined
+    const bot = originBot(agent.bot)
     if (from && typeof from === 'object') {
       const fields = [from.node, from.thread, from.run] as unknown[]
       if (!fields.every((value) => typeof value === 'string' && value) || typeof from.title !== 'string') return undefined
-      return { kind: 'agent', from: { node: from.node!, thread: from.thread!, run: from.run!, title: from.title }, ...hops, ...words }
+      return { kind: 'agent', from: { node: from.node!, thread: from.thread!, run: from.run!, title: from.title }, ...hops, ...words, ...(bot ? { bot } : {}) }
     }
     if (typeof agent.threadId !== 'string' || !agent.threadId || typeof agent.runId !== 'string' || !agent.runId) return undefined
     return {
@@ -190,9 +204,7 @@ function normalizeOrigin(raw: unknown): QueuedMessage['origin'] {
       ...(typeof agent.chain === 'string' && agent.chain ? { chain: agent.chain } : {}),
       ...words,
       ...(typeof agent.title === 'string' && agent.title ? { title: agent.title } : {}),
-      ...(agent.bot && typeof agent.bot === 'object' && typeof agent.bot.id === 'string' && agent.bot.id && typeof agent.bot.name === 'string'
-        ? { bot: { id: agent.bot.id, name: agent.bot.name } }
-        : {})
+      ...(bot ? { bot } : {})
     }
   }
   const origin = raw as Partial<Extract<NonNullable<QueuedMessage['origin']>, { kind: 'schedule' }>>

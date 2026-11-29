@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Bot, Sparkles } from '../lib/icons'
 import { answeredAsLead } from '../lib/answeredAs'
 import { openThread } from '../lib/openThread'
-import { threadIdHere, useComputer, useSelfNode } from '../lib/computers'
+import { botIdHere, threadIdHere, useComputer, useSelfNode } from '../lib/computers'
 import { showBotThreadInSidebar, useShownBotThread } from '../lib/botThread'
 import { setThreadHidden } from '../lib/threadActions'
 import { useAppStore } from '../stores/appStore'
@@ -88,7 +88,13 @@ export function ThreadStartedByBar() {
   const loaded = useBotsStore((state) => state.loaded)
   // A bot's chat thread is not listed, so a launcher that is listed is a thread like any other.
   const launcherTitle = useAppStore((state) => (launcher === undefined ? undefined : state.threads.find((entry) => entry.id === launcher)?.name))
-  const bot = useBotsStore((state) => state.bots.find((entry) => (launcher !== undefined && entry.homeThreadId === launcher) || (started !== undefined && entry.id === started.botId)))
+  // The agent that started this thread on another computer (`startedFrom.agent`).
+  const agentFrom = thread?.startedFrom?.agent ? thread.startedFrom : undefined
+  const self = useSelfNode(Boolean(agentFrom || started?.node))
+  // The bot that started it, named by its id on its computer: the one it says (`startedByBot.node`), else the computer
+  // that runs the thread, as this computer's Bots list names it.
+  const startedBotId = started?.botId ? botIdHere(started.node ?? thread?.node, started.botId, self) : undefined
+  const bot = useBotsStore((state) => state.bots.find((entry) => (launcher !== undefined && entry.homeThreadId === launcher) || (startedBotId !== undefined && entry.id === startedBotId)))
   // A launcher that is not listed may be a bot's chat thread: the bots are read (once) to tell it from a deleted thread.
   const unlisted = launcher !== undefined && launcherTitle === undefined && !started
   // A thread answered as one of this computer's bots (a Quick chat, Meeting notes): the bot, while it is in the list.
@@ -102,10 +108,8 @@ export function ThreadStartedByBar() {
   // as a subagent of this computer is: no bar, while that thread is listed here.
   const belowParent = useAppStore((state) =>
     Boolean(thread && remoteSubagentParentId(thread, (id) => state.threads.some((entry) => entry.id === id)) !== undefined))
-  // The agent that started this thread on another computer (`startedFrom.agent`): its thread as this computer names it,
-  // which may be listed here (this computer's own, or one of a third computer's rows).
-  const agentFrom = thread?.startedFrom?.agent ? thread.startedFrom : undefined
-  const self = useSelfNode(Boolean(agentFrom))
+  // That agent's thread as this computer names it, which may be listed here (this computer's own, or one of a third
+  // computer's rows).
   const agentLauncher = agentFrom ? threadIdHere(agentFrom.node, agentFrom.agent!.thread, self) : undefined
   const agentLauncherTitle = useAppStore((state) => (agentLauncher === undefined ? undefined : state.threads.find((entry) => entry.id === agentLauncher)?.name))
   // The computer that agent runs on, when it is another one.
@@ -126,8 +130,9 @@ export function ThreadStartedByBar() {
   }
   // A thread of another computer whose bot this device does not reach names no bot (`botId` empty): "Started by a bot".
   if (started && !started.botId) return <ThreadStartedByBarView name={started.name || HIDDEN_BOT_NAME} />
-  // A bot of another computer started this thread there (`startedByBot.node`): named with that computer. Its chat is there.
-  if (started?.node) return <ThreadStartedByBarView name={started.name} computer={launcherComputer?.name ?? 'another computer'} onShow={onShow} />
+  // A bot of another computer started this thread (`startedByBot.node`): named with that computer. Its chat is there, and
+  // opens from here when this device lists that bot.
+  if (started?.node) return <ThreadStartedByBarView name={started.name} computer={launcherComputer?.name ?? 'another computer'} onOpenBot={bot ? () => void useChatsStore.getState().openBot(bot.id) : undefined} onShow={onShow} />
   if (bot) return <ThreadStartedByBarView name={bot.name} onOpenBot={() => void useChatsStore.getState().openBot(bot.id)} onShow={onShow} />
   if (!started) {
     // An agent on another computer started this thread, or an agent here started this thread of another computer

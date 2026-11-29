@@ -28,6 +28,9 @@ import { PI, phase6Daemon, piAdapter, waitFor, type Phase6Daemon } from './phase
 
 vi.setConfig({ testTimeout: 60_000 })
 
+/** The bot's look, which its messages carry. */
+const ALPHA_LOOK = { colour: 'teal', accessory: 'crown', eyes: 'heart' }
+
 describe('a bot\'s threads in the service ("use your threads")', () => {
   let previousHome: string | undefined
   const homes: string[] = []
@@ -71,7 +74,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     turnRun('act-1')
     d.orch.setBotThreads({
       roleOf: (threadId) => (threadId === chat.id ? options.role ?? 'activation' : undefined),
-      botOf: (threadId) => (threadId === chat.id ? { botId: 'b1', name: 'alpha' } : undefined),
+      botOf: (threadId) => (threadId === chat.id ? { botId: 'b1', name: 'alpha', look: ALPHA_LOOK } : undefined),
       ownerTurn: () => (options.owner === null ? undefined : options.owner ?? {}),
       ownerDevice: () => (options.device ? { botId: 'b1', ...options.device } : undefined)
     })
@@ -112,6 +115,8 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     const message = w.d.orch.getMessages(made.threadId).find((entry) => entry.role === 'user')!
     expect(message.content.startsWith(`${BOT_MESSAGE_PREFIX} "alpha".`)).toBe(true)
     expect(message.content).toContain('Look at the login page.')
+    // Its first message, sent from the launch's stored intent, carries the bot's face as any of its messages does.
+    expect(message.origin).toMatchObject({ kind: 'agent', bot: { id: 'b1', name: 'alpha', look: ALPHA_LOOK } })
     // The transcript row names the bot, never "an agent in" its chat thread.
     w.orch.showAgentAction(made.threadId, w.actor, 'started this thread')
     expect(w.d.orch.getMessages(made.threadId).filter((entry) => entry.role === 'system').map((entry) => entry.content)).toContain('By alpha, your bot: started this thread')
@@ -269,7 +274,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     const queued = await w.send(target.id, 'w2')
     // Waiting in the queue, as read back from it.
     const item = w.d.orch.listQueue(target.id).find((entry) => entry.origin?.kind === 'agent')!
-    expect(item.origin).toMatchObject({ kind: 'agent', threadId: w.chat.id, bot: { id: 'b1', name: 'alpha' } })
+    expect(item.origin).toMatchObject({ kind: 'agent', threadId: w.chat.id, bot: { id: 'b1', name: 'alpha', look: ALPHA_LOOK } })
     expect(agentMessageWords(item.content, item.origin)).toBe('Please also check the signup page.')
     release()
     await w.settled(atOnce.runId)
@@ -279,7 +284,8 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
       const message = w.d.orch.getMessages(threadId).find((entry) => entry.role === 'user' && entry.origin)!
       // The model still reads whose words they are; the chat shows the words alone, under the bot.
       expect(message.content.startsWith(`${BOT_MESSAGE_PREFIX} "alpha".`)).toBe(true)
-      expect(message.origin).toMatchObject({ kind: 'agent', threadId: w.chat.id, bot: { id: 'b1', name: 'alpha' } })
+      // With its face, so a computer that does not list the bot shows it too.
+      expect(message.origin).toMatchObject({ kind: 'agent', threadId: w.chat.id, bot: { id: 'b1', name: 'alpha', look: ALPHA_LOOK } })
       expect(agentMessageWords(message.content, message.origin)).toBe('Please also check the signup page.')
     }
   })

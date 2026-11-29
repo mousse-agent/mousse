@@ -295,9 +295,8 @@ chat the bot's memory tool is a later step, not in this plan.
 | B. Loudness, as `LiveChunker` does | Already there. | Triggers on noise; cannot be trusted to stop the voice. |
 | C. Press to finish each turn | Smallest. Always right. | Not a conversation. |
 
-**A**, with C always there as well: the voice bar's Send-now button and the shortcut end a turn at once. If spike S3
-shows voice activity cannot be told from the bot's own voice on laptop speakers, interrupting by voice is on only
-with headphones and a tap interrupts otherwise.
+**A**, with C always there as well: the voice bar's Send-now button and the shortcut end a turn at once. S3 could not
+verify echo cancellation on laptop speakers, so voice interruption requires the opt-in setting, and a tap interrupts otherwise.
 
 ### 4.5 How dictated text reaches another app
 
@@ -315,7 +314,7 @@ with headphones and a tap interrupts otherwise.
 | | Mark | Why |
 |---|---|---|
 | 1. One owner | Yes | Threads, bots, `settings.pill` and meetings: the daemon. Window place, focus and the microphone lock: main. The pill's mode: `pillStore`. A voice chat: its `VoiceSession`. |
-| 2. Kept by structure | Mostly | Rule 6 by the target calling the Send path. Rule 7 by one lock in main. Rules 3 and 4 by Quick chat being an ordinary thread. Rule 10 by the window being unfocusable at rest. Rule 11 is kept by a test, not by structure. |
+| 2. Kept by structure | Mostly | Rule 6 by the target calling the Send path. Rule 7 by one lock in main. Rules 3 and 4 by Quick chat being an ordinary thread. Rule 10 by showing the pill without activating it and requesting focus only for typing. Rule 11 is kept by a test, not by structure. |
 | 3. Next two features | Yes | Hold-to-talk replaces only how a shortcut starts and stops (6.1, 6.5). Remote speech models replace the engines under `turnDetector` and `streamingSpeaker`, not the loop. |
 | 4. Replaceable parts | Yes | The pill uses voice chat, Quick chat threads and built-in bots; none of them needs the pill. Meeting notes needs only the recorder and the notes thread. |
 | 5. No compatibility layer | Yes | Every stored field is new and optional. Nothing old is kept alive beside a replacement. |
@@ -369,8 +368,9 @@ as too much memory (then option B of 4.3).
   nearest screen edge. The window is always exactly as large as what is drawn, so nothing outside the pill is
   covered (click-through with forwarding does not exist on Linux). The place is stored per screen layout in
   `settings.pill`, clamped to a visible screen on start.
-- **Focus** (rule 10). The window is not focusable at rest. Opening Quick chat makes it focusable and focuses it;
-  closing makes it unfocusable again, which gives focus back to the app behind.
+- **Focus** (rule 10). Mousse shows the pill without activating it and requests focus only when typing opens.
+  On Windows and macOS the pill is unfocusable at rest. On Linux the pill is created focusable, so a click on the
+  bead can focus it, and closing typing hides and re-shows the pill without activating it.
 - **Lifetime.** While the pill window exists, closing the main window does not quit the GUI. `mainWindow` is cleared
   when the main window closes, and "is there a main window" replaces "is there any window" where main decides to
   make or show one (`activate` on macOS, `second-instance`, Open Mousse), so the main window comes back from the dock
@@ -575,7 +575,7 @@ Each is a short spike with a rule for its result. A spike's code is thrown away.
 |---|---|---|---|
 | S1 | Does one window that changes size around a fixed bead stay smooth, stay above full-screen apps, keep transparent corners and not take focus, on Windows, macOS, X11 and Xwayland (KDE, GNOME)? | B1 | Two windows: the bead and a second for the composer and toast. |
 | S2 | Do Electron global shortcuts fire in a Wayland session while a Wayland app has focus? Can the GlobalShortcuts portal be used from main? | B4 | `mousse --pill=<action>` bound in system settings; Settings says so. |
-| S3 | With the voice playing through the same page, does echo cancellation leave the voice-activity model quiet on laptop speakers? | C3 | Interrupting by voice only with headphones; tap to interrupt otherwise. |
+| S3 | With the voice playing through the same page, does echo cancellation leave the voice-activity model quiet on laptop speakers? | C3 | Interrupting by voice requires the opt-in setting. Tap to interrupt otherwise. |
 | S4 | Cost of the voice-activity model while listening. | C1 | Loudness gate in front of it; if still above 5% of a core, loudness alone and no interrupting by voice. |
 | S5 | Time from a sentence to its first sound with Kokoro and with a Worker voice. | C2 | Above 1 s: speak the first clause alone to start sooner. |
 | S6 | Pressing Paste in another app per system: a Rust helper or the computer-use driver. | D1 | Clipboard only on that system. |
