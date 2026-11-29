@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, posix, win32 } from 'node:path'
 import { withUserEnv } from '../cliConfig'
 import { grokHome, grokSystemDir } from './credential'
 
@@ -100,7 +100,7 @@ export function grokHeldPolicyProblem(heldHome: string, options: { systemDir?: s
  * the environment the entry's native launch would have: its `GROK_HOME`, when set, names the home the sign-in is in.
  */
 export function grokHeldEnv(env: NodeJS.ProcessEnv, heldHome: string, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
-  const authPath = grokAuthPath(env)
+  const authPath = grokAuthPath(env, platform)
   const held: NodeJS.ProcessEnv = { ...env }
   for (const name of Object.keys(held)) if (HELD_REPLACED.includes(platform === 'win32' ? name.toUpperCase() : name)) delete held[name]
   return withUserEnv(held, { ...GROK_HELD_SWITCHES, GROK_HOME: heldHome, GROK_AUTH_PATH: authPath, GROK_WORKTREE_INHERITS_MAIN_APPROVALS: 'false' }, platform)
@@ -108,11 +108,13 @@ export function grokHeldEnv(env: NodeJS.ProcessEnv, heldHome: string, platform: 
 
 /**
  * The entry's own `auth.json`, as its native launch would read it (`env`: that launch's environment): `GROK_AUTH_PATH`,
- * else the one in its `GROK_HOME`, else in `~/.grok`. Read in place by every launch on a home of Mousse's: never copied.
+ * else the one in its `GROK_HOME` (a path on `platform`), else in `~/.grok`. Read in place by every launch on a home of Mousse's: never copied.
  */
-export function grokAuthPath(env: NodeJS.ProcessEnv): string {
+export function grokAuthPath(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string {
   const home = variable(env, 'GROK_HOME')
-  return variable(env, 'GROK_AUTH_PATH') ?? join(grokHome(home ? { GROK_HOME: home } : {}), 'auth.json')
+  // The home is a path on `platform`, which names where Grok runs: a Windows home is read as one wherever this runs.
+  const paths = platform === 'win32' ? win32 : posix
+  return variable(env, 'GROK_AUTH_PATH') ?? (home && paths.isAbsolute(home) ? paths.join(home, 'auth.json') : join(grokHome({}), 'auth.json'))
 }
 
 function variable(env: NodeJS.ProcessEnv, name: string): string | undefined {

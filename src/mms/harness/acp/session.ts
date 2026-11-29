@@ -1338,7 +1338,7 @@ export class AcpSessions {
         // The agent wants a sign-in outside a sign-in: the saved sign-in is gone or was never valid.
         if (!active) return
         if (active.signInGeneration === this.options.signInGeneration()) this.options.markSignedOut()
-        active.connection.close(new Error(this.options.signInRequiredMessage))
+        active.connection.close(harnessAppError({ code: 'signed_out', message: this.options.signInRequiredMessage }))
       }),
       onExit: () => {
         // Nothing more is read from a process that has gone (a replay's connection may still be open).
@@ -1404,7 +1404,8 @@ export class AcpSessions {
   authRequiredError(process: AcpProcess, error: unknown): Error | undefined {
     if (!isAuthRequired(error)) return undefined
     if (process.signInGeneration === this.options.signInGeneration()) this.options.markSignedOut()
-    return new Error(this.options.signInRequiredMessage)
+    // A known condition in its own words, never the generic "Something went wrong" a plain Error becomes.
+    return harnessAppError({ code: 'signed_out', message: this.options.signInRequiredMessage })
   }
 
   /**

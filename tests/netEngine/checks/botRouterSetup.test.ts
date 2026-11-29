@@ -8,6 +8,10 @@
  *   (the viewer always among them), a new bot made there and deleted.
  * - Full bot access never widens thread access: with a thread ceiling below Full access, Allow everything is refused.
  * - Rows kept to the bot's own computer are refused at once, and nothing is sent.
+ * - At Full, clearing the chat, `/forget`, `/reset`, a custom model slot and a new schedule (#2030, slice 10b) run there;
+ *   at Use each is refused and nothing runs. A custom slot or a schedule the bot's computer can't keep is a plain bad
+ *   request in its words, never "it may have run". Allow everything above the thread ceiling is refused in the owner's
+ *   words.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../../src/shared/net'
@@ -36,7 +40,7 @@ describe('setting up a bot of another computer from a window', () => {
   const sent = (from: number): string[] =>
     fabric.crossed
       .slice(from)
-      .filter((row) => row.from === viewer.endpoint && row.label === 'mousse.rpc' && row.header.t === 'call' && String(row.header.method).startsWith('bots.'))
+      .filter((row) => row.from === viewer.endpoint && row.label === 'mousse.botrpc' && row.header.t === 'call' && String(row.header.method).startsWith('bots.'))
       .map((row) => String(row.header.method))
   const service = () => owner.mms.personalBots!.service
   const LOOK = { colour: 'teal', accessory: 'cap' }
@@ -54,6 +58,11 @@ describe('setting up a bot of another computer from a window', () => {
     ['bots.devices.set', { botId, access: { mode: 'this_computer' } }],
     ['bots.create', { node: ownerOnViewer, look: LOOK, description: 'Made from the viewer', clientRequestId: 'setup-use-create' }],
     ['bots.delete', { botId }],
+    ['bots.chat.clear', { botId }],
+    ['bots.memory.wipe', { botId, keep: 'saved' }],
+    ['bots.reset', { botId }],
+    ['bots.model.setCustom', { botId, name: 'research', pick: null }],
+    ['bots.schedules.add', { botId, when: { kind: 'interval', minutes: 60 }, prompt: 'Check the servers.' }],
     ...fullRows(botId)
   ]
   /** Full rows that change what the bot keeps or may do, for ids the bot does not have: at Full, its computer answers each. */
@@ -101,7 +110,8 @@ describe('setting up a bot of another computer from a window', () => {
   afterAll(() => fabric.close(), 60_000)
 
   it('at Use, every setup row is the owner’s refusal and nothing changes there; Lives on lists no computer', async () => {
-    const before = { summary: service().get(keeper).summary, access: owner.mms.botDeviceAccess.get(keeper).access, bots: service().list().bots.length }
+    const before = { summary: service().get(keeper).summary, access: owner.mms.botDeviceAccess.get(keeper).access, bots: service().list().bots.length, runs: service().get(keeper).runs.length }
+    const ran = [vi.spyOn(service(), 'chatClear'), vi.spyOn(service(), 'memoryWipe'), vi.spyOn(service(), 'reset'), vi.spyOn(service(), 'modelCustomSet')]
     for (const [method, params] of setupCalls(q)) {
       const no = await refused(viewer.dispatch(method, params))
       expect(no, method).toMatchObject({ code: 'computer_forbidden', details: { reason: 'bots_full_needed', node: ownerOnViewer } })
@@ -110,6 +120,8 @@ describe('setting up a bot of another computer from a window', () => {
     expect(service().get(keeper).summary.paused).toBeFalsy()
     expect(owner.mms.botDeviceAccess.get(keeper).access).toEqual(before.access)
     expect(service().list().bots).toHaveLength(before.bots)
+    expect(service().get(keeper).runs).toHaveLength(before.runs)
+    for (const spy of ran) { expect(spy).not.toHaveBeenCalled(); spy.mockRestore() }
     // Allow everything is a setup row too.
     expect(await refused(viewer.dispatch('bots.permissions.set', { botId: q, permissionId: BOT_FULL_TRUST_PERMISSION, enabled: true })))
       .toMatchObject({ details: { reason: 'bots_full_needed' } })
@@ -169,8 +181,9 @@ describe('setting up a bot of another computer from a window', () => {
     expect((await viewer.dispatch('bots.update', { botId: q, name: 'Ceiling' })).bot.name).toBe('Ceiling')
     const no = await refused(viewer.dispatch('bots.permissions.set', { botId: q, permissionId: BOT_FULL_TRUST_PERMISSION, enabled: true }))
     // Refused by the owner's gate, not for the bot level (which is Full).
-    expect(no).toMatchObject({ code: 'computer_forbidden' })
-    expect(no.details?.reason).not.toMatch(/^bots_/)
+    // In the owner's own words, naming the computer, not a generic refusal.
+    expect(no).toMatchObject({ code: 'computer_forbidden', details: { reason: 'full_access_needed' } })
+    expect(no.message).toMatch(/^Allow this on .+\.$/)
     expect(service().get(keeper).fullTrust).not.toBe(true)
     // With Full access it may.
     await level({ ...accessPreset('full').fields })
@@ -187,8 +200,7 @@ describe('setting up a bot of another computer from a window', () => {
       ['bots.facePicture.save', { botId: q, key: 'k', png: 'aGk=' }],
       ['bots.browser.window', { botId: q, viewId: 'v', holdId: 'h', op: 'open' }],
       ['bots.browser.files', { botId: q, viewId: 'v', holdId: 'h', paths: [] }],
-      ['bots.model.set', { botId: q, model: null }],
-      ['bots.schedules.add', { botId: q, schedule: {} }]
+      ['bots.model.set', { botId: q, model: null }]
     ] as const) {
       const no = await refused(viewer.dispatch(method, params))
       expect(no.code, method).toBe('not_available_remotely')
@@ -207,6 +219,51 @@ describe('setting up a bot of another computer from a window', () => {
       expect(sent(from), method).toEqual([method])
     }
   }, 60_000)
+
+  it('at Full, clearing the chat, forgetting, a fresh start, a custom model slot and a new schedule run on the bot’s computer', async () => {
+    await atFull()
+    const ran = { clear: vi.spyOn(service(), 'chatClear'), wipe: vi.spyOn(service(), 'memoryWipe'), reset: vi.spyOn(service(), 'reset') }
+    try {
+      expect(await viewer.dispatch('bots.chat.clear', { botId: q })).toEqual({})
+      expect(ran.clear).toHaveBeenCalledWith(keeper)
+      expect(await viewer.dispatch('bots.memory.wipe', { botId: q, keep: 'saved' })).toMatchObject({ forgotten: expect.any(Number) })
+      expect(ran.wipe).toHaveBeenCalledWith(keeper, 'saved')
+      expect((await viewer.dispatch('bots.reset', { botId: q })).bot).toMatchObject({ id: q })
+      expect(ran.reset).toHaveBeenCalledWith(keeper)
+    } finally {
+      for (const spy of Object.values(ran)) spy.mockRestore()
+    }
+    // A custom slot is the bot's computer's to check: a base slot's name, or removing a slot the bot doesn't have, is its
+    // own refusal, sent and answered there before the call is taken: a plain bad request in its words, never "it may
+    // have run".
+    const from = fabric.crossed.length
+    for (const [name, says] of [['talk', 'talk is a base slot.'], ['research', 'No slot named research.']] as const) {
+      const slot = await refused(viewer.dispatch('bots.model.setCustom', { botId: q, name, pick: null }))
+      expect(slot, name).toMatchObject({ code: 'invalid_params', message: says })
+    }
+    expect(sent(from)).toEqual(['bots.model.setCustom', 'bots.model.setCustom'])
+    // So is a schedule it can't keep: an interval past a year, or a model it no longer offers. Nothing is added.
+    const kept = service().get(keeper).runs.length
+    for (const [what, params, says] of [
+      ['interval', { when: { kind: 'interval', minutes: 400 * 24 * 60 }, prompt: 'Check the servers.' }, 'An interval is a whole number of minutes, at least 1.'],
+      ['model', { when: { kind: 'interval', minutes: 90 }, prompt: 'Check the servers.', model: 'no-such-model' }, 'The model you picked is not available now. Pick another one.']
+    ] as const) {
+      const no = await refused(viewer.dispatch('bots.schedules.add', { botId: q, ...params }))
+      expect(no, what).toMatchObject({ code: 'invalid_params', message: says })
+    }
+    expect(service().get(keeper).runs).toHaveLength(kept)
+    // A schedule added from here is the owner's, listed there and in the detail the window gets back.
+    const before = service().get(keeper).runs.length
+    const detail = await viewer.dispatch('bots.schedules.add', { botId: q, when: { kind: 'interval', minutes: 90 }, prompt: 'Check the servers.' })
+    expect(service().get(keeper).runs).toHaveLength(before + 1)
+    expect(detail.runs).toHaveLength(before + 1)
+    expect(detail.summary.id).toBe(q)
+    const known = new Set(detail.runs.map((run: { id: string }) => run.id))
+    const added = service().get(keeper).runs.find((run) => known.has(run.id) && run.does?.includes('Check the servers'))
+    expect(added).toBeDefined()
+    await viewer.dispatch('bots.schedules.remove', { botId: q, scheduleId: added!.id })
+    expect(service().get(keeper).runs).toHaveLength(before)
+  }, 120_000)
 
   it('a device that is not the owner’s, or one more than a bot takes, is refused before anything runs there', async () => {
     await atFull()

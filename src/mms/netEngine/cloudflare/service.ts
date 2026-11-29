@@ -294,14 +294,21 @@ export class ManagedCloudflare {
   private async verify(attempt: Attempt, route: string, signal: AbortSignal): Promise<void> {
     for (let wait = 500; ; wait = Math.min(wait * 2, 5_000)) {
       signal.throwIfAborted()
-      if (await attempt.origin.test(route)) {
+      try {
+        if (await attempt.origin.test(route)) {
+          signal.throwIfAborted()
+          attempt.advertised = true
+          await attempt.origin.advertise(route)
+          signal.throwIfAborted()
+          this.clearConnectionHint(attempt)
+          this.set('connected')
+          return
+        }
+      } catch {
+        // advertised stays set: a withdrawal of a route that never went out is harmless, and an
+        // aborted probe must not clear the flag its replacement set on the same attempt.
         signal.throwIfAborted()
-        attempt.advertised = true
-        await attempt.origin.advertise(route)
-        signal.throwIfAborted()
-        this.clearConnectionHint(attempt)
-        this.set('connected')
-        return
+        if (this.origin !== attempt.origin || this.attempt !== attempt) return
       }
       await delay(wait, undefined, { signal, ref: false })
     }

@@ -1,9 +1,11 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { grokArgs } from '../acp/presets/grok'
+import { gitAsync } from '../../actions/git'
+import { registerOwnedGitRoot } from '../../git/gitPolicy'
 import { withUserEnv } from '../cliConfig'
 import { killTree } from '../spawn'
 import { ensureGrokHeldHome, grokHeldEnv } from './held'
@@ -517,7 +519,7 @@ async function checkTurns(launch: GrokCheckLaunch, root: string, signal: AbortSi
       if (result.failed.length) reasons.push(`With a project's own config, Grok ran ${result.failed.join(', ')} without asking Mousse first.`)
     }
     // A worktree whose main checkout has a saved answer.
-    const worktree = makeWorktree(join(root, 'worktree'))
+    const worktree = await makeWorktree(join(root, 'worktree'))
     if (worktree) {
       const home = join(root, 'worktree', 'held-home')
       const user = join(root, 'worktree', 'user')
@@ -535,20 +537,37 @@ async function checkTurns(launch: GrokCheckLaunch, root: string, signal: AbortSi
 }
 
 /** A git repository at `root/main` with a worktree at `root/wt`; undefined when git does not run. */
-function makeWorktree(root: string): { main: string; worktree: string } | undefined {
+export async function makeWorktree(root: string): Promise<{ main: string; worktree: string } | undefined> {
   const main = join(root, 'main')
   const worktree = join(root, 'wt')
   mkdirSync(main, { recursive: true })
-  const git = (args: string[], cwd: string) => execFileSync('git', args, { cwd, stdio: 'ignore', windowsHide: true, timeout: 30_000, env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' } })
+  // Through Mousse's checked runner, as all its Git: no program the person's config names (a hook) runs. The folder is
+  // one this check made and deletes, so the check counts it as Mousse's while it builds the repository there, on
+  // `mousse/` branches. The
+  // identity travels in the environment, since the central check refuses `-c user.*`.
+  const env = { GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0', ...CHECK_IDENTITY }
+  const disown = registerOwnedGitRoot(root)
   try {
-    git(['init', '-q'], main)
-    git(['-c', 'user.email=check@mousse.invalid', '-c', 'user.name=Mousse', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'check'], main)
-    git(['worktree', 'add', '-q', worktree], main)
+    await gitAsync(main, ['init', '-q', '--initial-branch=mousse/check'], env)
+    await gitAsync(main, ['commit', '-q', '--no-gpg-sign', '--allow-empty', '-m', 'check'], env)
+    await gitAsync(main, ['worktree', 'add', '-q', '-b', 'mousse/check-worktree', worktree], env)
     return { main, worktree }
-  } catch {
-    return undefined
+  } catch (error) {
+    // Only Git that cannot start skips the phase; any other failure (a refusal) ends the check inconclusive, never
+    // proving less than it says.
+    if (startFailed(error)) return undefined
+    throw error
+  } finally {
+    disown()
   }
 }
+
+function startFailed(error: unknown): boolean {
+  const code = (value: unknown) => (value as { code?: unknown } | undefined)?.code
+  return code(error) === 'ENOENT' || code((error as { cause?: unknown } | undefined)?.cause) === 'ENOENT'
+}
+
+const CHECK_IDENTITY = { GIT_AUTHOR_NAME: 'Mousse', GIT_AUTHOR_EMAIL: 'check@mousse.invalid', GIT_COMMITTER_NAME: 'Mousse', GIT_COMMITTER_EMAIL: 'check@mousse.invalid' }
 
 function inconclusive(launch: GrokCheckLaunch, why: string): undefined {
   launch.log?.(`Grok held check inconclusive: ${why}`)

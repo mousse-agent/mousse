@@ -128,8 +128,6 @@ export function RolloutConfirm({ open, version, onClose }: { open: boolean; vers
     }
   }, [open, version])
   const service: readonly RolloutRow[] = rollout?.rows ?? plan ?? []
-  const rows = useComputerUpdateRows(version, rollout?.rows ?? plan).filter((row) => !row.current)
-  const byNode = new Map(service.map((row) => [row.node, row]))
   const count = rolloutTargets(service).length
   const turns = rolloutTargets(service).reduce((sum, row) => sum + (row.runningTurns ?? 0), 0)
   const cancel = (): void => {
@@ -149,24 +147,35 @@ export function RolloutConfirm({ open, version, onClose }: { open: boolean; vers
       <button type="button" className="btn btn-ghost" onClick={cancel}>Cancel</button>
       <button type="button" className="btn btn-primary" disabled={!rollout || count === 0} onClick={install}>Update {computersCount(count)}</button>
     </>}>
-      <ul className="rollout-rows" aria-label="Computers">
-        {rows.map((row) => {
-          const live = byNode.get(row.node)
-          const failed = row.updates && live?.phase === 'failed'
-          return (
-            <li key={row.node} className="rollout-row" data-tone={failed ? 'bad' : row.updates ? undefined : 'muted'} title={(failed ? live?.error : row.detail) || undefined}>
-              <span className="rollout-row-name">{row.name}</span>
-              <span className="rollout-row-version">{row.updates ? `${formatVersion(row.from) ?? 'Older version'} → ${to}` : (formatVersion(row.from) ?? '')}</span>
-              <span className="rollout-row-status">{failed && live ? rowStatus(live) : row.plan}</span>
-            </li>
-          )
-        })}
-      </ul>
+      {/* Read only while open: the dialog stays mounted closed, from before the window's profile is bound. */}
+      {open && <RolloutComputerRows version={version} service={rollout?.rows ?? plan} />}
       {error && <p className="rollout-error" role="alert">{error}</p>}
       <p className="update-prompt-line" title={OTHER_PROCESSES_DETAIL}>{turns > 0
         ? `${turns} running agent turn${turns === 1 ? '' : 's'} on these computers ${turns === 1 ? 'is' : 'are'} stopped and marked interrupted.`
         : 'Running agent turns on these computers are stopped and marked interrupted.'}</p>
     </Modal>
+  )
+}
+
+/** Update everywhere's row for each computer: its version change and how it updates, or why not. */
+function RolloutComputerRows({ version, service }: { version: string; service?: readonly RolloutRow[] }) {
+  const rows = useComputerUpdateRows(version, service).filter((row) => !row.current)
+  const byNode = new Map((service ?? []).map((row) => [row.node, row]))
+  const to = formatVersion(version) ?? version
+  return (
+    <ul className="rollout-rows" aria-label="Computers">
+      {rows.map((row) => {
+        const live = byNode.get(row.node)
+        const failed = row.updates && live?.phase === 'failed'
+        return (
+          <li key={row.node} className="rollout-row" data-tone={failed ? 'bad' : row.updates ? undefined : 'muted'} title={(failed ? live?.error : row.detail) || undefined}>
+            <span className="rollout-row-name">{row.name}</span>
+            <span className="rollout-row-version">{row.updates ? `${formatVersion(row.from) ?? 'Older version'} → ${to}` : (formatVersion(row.from) ?? '')}</span>
+            <span className="rollout-row-status">{failed && live ? rowStatus(live) : row.plan}</span>
+          </li>
+        )
+      })}
+    </ul>
   )
 }
 

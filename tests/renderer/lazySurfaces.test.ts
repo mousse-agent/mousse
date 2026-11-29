@@ -316,6 +316,21 @@ describe('a chunk that fails to load', () => {
     expect(loaded).toEqual(['next'])
   })
 
+  it('the warm-up stops once its window is gone, and throws nothing', async () => {
+    const loaded: string[] = []
+    const saved = Object.getOwnPropertyDescriptor(globalThis, 'window')!
+    const done = preloadWhenIdle([
+      async () => { loaded.push('first'); Reflect.deleteProperty(globalThis, 'window') },
+      async () => { loaded.push('second') }
+    ])
+    try {
+      await expect(done).resolves.toBeUndefined()
+    } finally {
+      Object.defineProperty(globalThis, 'window', saved)
+    }
+    expect(loaded).toEqual(['first'])
+  })
+
   it('a chunk that keeps failing is imported once per Retry, not in a loop', async () => {
     let attempts = 0
     const Page = lazyNamed(async (): Promise<{ Page: () => null }> => {

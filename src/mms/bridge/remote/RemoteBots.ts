@@ -3,7 +3,7 @@ import { NetError, type NodeCapability, type NodeId } from '../../../shared/net'
 import { launchedActive, type BotChatCard, type BotChatMessage, type BotDetail, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
 import { isQualifiedId } from '../../../shared/threadRef'
 import { managingLine } from '../../bots/chat/projection'
-import { MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_NAME_CHARS } from '../../../shared/bots/personal/definition'
+import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, type BotSchedule } from '../../../shared/bots/personal/definition'
 import { MAX_CHOICE_LABEL_CHARS } from '../../../shared/bots/personal/questions'
 import type { BotLook } from '../../../shared/bots/personal/look'
 import { MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, type BotRunsOnChoices, type BotsPersonalV2Api } from '../../../shared/bots/personal/methods'
@@ -20,9 +20,10 @@ import { BOT_DEVICES_REFUSALS, MAX_BOT_DEVICES, REMOTE_BOT_REACH, botDeviceAcces
 import { modelPickProblem, modelRowsProblem } from '../../../shared/bots/personal/modelSlots'
 import type { BotModelPick, BotModelSlots } from '../../../shared/bots/personal/definition'
 import { botDevicesView, type BotDevicesSource } from '../../bots/deviceMethods'
-import { BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, isBotFileRef, isBotStageId, isSvgName } from '../../../shared/bots/personal/remoteFiles'
-import { botFileRef, looksLikeSvg, openInside, readBotFilePage, remoteFileType, sniffImage } from './botFiles'
+import { BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, isBotFileRef, isBotStageId } from '../../../shared/bots/personal/remoteFiles'
+import { botFileRef, openInside, readBotFilePage, remoteFileType, sniffImage } from './botFiles'
 import type { BotStaging } from './botStaging'
+import { isBotSetupRefusal } from '../../bots/setupRefusals'
 import { appletJsonBytes, type AppletBundle, type AppletReference } from '../../../shared/applets'
 import {
   REMOTE_APPLET_PAGE_BYTES,
@@ -34,6 +35,10 @@ import {
   type RemoteAppletStatePage
 } from '../../../shared/bots/personal/remoteApplets'
 import { createHash } from 'node:crypto'
+import { holdRequest, isHoldId, isWatchId, sentInputs, viewPlatform } from '../../browser/viewer/watchedParams'
+import { browserNavigationUrl } from '../../../shared/browser/validation'
+import type { BotBrowserHoldRequest, BotBrowserSent } from '../../../shared/bots/personal/browser'
+import type { RemoteBotBrowsers } from './RemoteBotBrowsers'
 
 /**
  * The personal-bot methods of the user's other devices (phones and other computers): a bot's chat and its files both
@@ -137,7 +142,24 @@ function lookOf(value: unknown): boolean {
 const imagePickOf = (value: unknown): boolean =>
   modelPickProblem(value, { client: true }) === undefined && (value as { effort?: unknown }).effort === undefined
 
+/**
+ * Rule 5: a grant that would let the bot use threads with full access needs Full access here. Only the reason crosses
+ * the wire, and the device says it in its own words ("Allow this on <computer>.").
+ */
+const fullAccessNeeded = () => new NetError('forbidden', 'Allow this on the computer.', { details: { reason: 'full_access_needed' } })
+/** An ask only this computer can answer (a folder here). */
+const onComputerOnly = () => new NetError('forbidden', 'Answer this on the computer.', { details: { reason: 'answer_on_computer' } })
+
 /** Exact keys and bounded values; anything else is `bad_request`. */
+/** A check that throws its own error: any refusal is `bad_request`. */
+function checked(check: () => void): void {
+  try {
+    check()
+  } catch {
+    throw new NetError('bad_request')
+  }
+}
+
 export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown): Record<string, unknown> {
   if (
     !value ||
@@ -209,8 +231,10 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       if (p.replyTo !== undefined) ok(text(p.replyTo, 200))
       break
     }
+    // A piece of work, or a background command (a watcher, `rem_…`): `/stop` and its line's Stop name either. The bot's
+    // computer stops only one of the bot the call names (`BotEngine.stopWork`).
     case 'bots.work.stop':
-      ok(typeof p.workId === 'string' && WORK_ID.test(p.workId))
+      ok(typeof p.workId === 'string' && (WORK_ID.test(p.workId) || REMINDER_ID.test(p.workId)))
       break
     case 'bots.chat.markRead':
       ok(whole(p.seq, 0))
@@ -272,6 +296,46 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       break
     case 'bots.memory.edit':
       ok(typeof p.id === 'string' && MEMORY_REF.test(p.id) && text(p.text, MAX_MEMORY_EDIT))
+      break
+    case 'bots.memory.wipe':
+      if (p.keep !== undefined) ok(p.keep === 'saved')
+      break
+    // The bot's computer says in plain words what is wrong with a name or a description; this keeps the shape.
+    case 'bots.model.setCustom':
+      ok(text(p.name, 64))
+      ok(p.pick === null || modelPickProblem(p.pick, { client: true }) === undefined)
+      if (p.description !== undefined) ok(typeof p.description === 'string' && p.description.length <= MAX_BOT_CUSTOM_SLOT_DESCRIPTION * 4)
+      break
+    case 'bots.schedules.add': {
+      const when = p.when as { kind?: unknown; minutes?: unknown; expr?: unknown } | null
+      ok(Boolean(when) && typeof when === 'object' && !Array.isArray(when) && (
+        (when!.kind === 'interval' && Object.keys(when!).every((key) => key === 'kind' || key === 'minutes') && whole(when!.minutes, 1)) ||
+        (when!.kind === 'cron' && Object.keys(when!).every((key) => key === 'kind' || key === 'expr') && text(when!.expr, 128))))
+      ok(text(p.prompt, REMOTE_BOT_MESSAGE_BYTES) && Buffer.byteLength(p.prompt as string) <= REMOTE_BOT_MESSAGE_BYTES)
+      if (p.model !== undefined) ok(text(p.model, MAX_BOT_MODEL_CHARS))
+      break
+    }
+    // The bot's browser: the same checks as this computer's own window's (`registerBotBrowserMethods`).
+    case 'bots.browser.get':
+      ok(p.viewId === undefined || isWatchId(p.viewId))
+      break
+    case 'bots.browser.open':
+      ok(p.viewId === undefined || isWatchId(p.viewId))
+      checked(() => {
+        if (p.url !== undefined) p.url = browserNavigationUrl(p.url)
+        p.platform = viewPlatform(p.platform)
+        if (p.platform === undefined) delete p.platform
+      })
+      break
+    case 'bots.browser.hold':
+      ok(isWatchId(p.viewId))
+      checked(() => { p.request = holdRequest(p.request) })
+      break
+    case 'bots.browser.send':
+      ok(isWatchId(p.viewId) && isHoldId(p.holdId))
+      checked(() => { p.inputs = sentInputs(p.inputs) })
+      // Files come from this computer's own file dialog alone.
+      ok((p.inputs as Array<{ input?: { kind?: unknown } }>).every((sent) => sent.input?.kind !== 'files'))
       break
     default:
       break
@@ -492,6 +556,8 @@ function refusal(error: unknown): never {
   if (isBotActionRefusalCode(code))
     throw new NetError('conflict', undefined, { details: { reason: code } })
   if (code === 'bot_not_found') throw new NetError('stream_unknown', 'This bot is gone.')
+  // A browser hold that ended (taken back, run out): the window says it no longer holds it.
+  if (code === 'hold_ended') throw new NetError('conflict', message, { details: { reason: 'hold_ended' } })
   if (code.endsWith('_not_found') || code === 'not_found') throw new NetError('stream_unknown', message)
   throw new NetError(code === 'invalid_params' ? 'bad_request' : 'conflict', message)
 }
@@ -553,6 +619,11 @@ export function remoteBotMethods(options: {
    * only for an applet a message of the named bot shows. Absent: those rows answer as for an applet that is not there.
    */
   applets?: RemoteBotAppletStore
+  /**
+   * The bots' browsers as another device reads, takes over and opens them (`RemoteBotBrowsers`), after this gate: Use
+   * to read, Full for the rest. Absent: those rows answer that the browser is unavailable.
+   */
+  browsers?: Pick<RemoteBotBrowsers, 'view' | 'hold' | 'send' | 'open'>
 }): RpcMethod[] {
   const limitOf = (context: RpcContext): PermissionMode => {
     try {
@@ -628,7 +699,7 @@ export function remoteBotMethods(options: {
     reachable(botId, context)
     refusing(() => port.get(botId))
   }
-  type Check = (p: Record<string, unknown>, port: RemoteBotsPort, context: RpcContext) => void
+  type Check = (p: Record<string, unknown>, port: RemoteBotsPort, context: RpcContext) => void | Promise<void>
   /**
    * One remote row. Every way in (admission, a new call's check, the run, a saved result's lookup) passes the gate with
    * this row's level; `firstCheck` (`first`) adds a check for a new call only, after the gate.
@@ -648,9 +719,11 @@ export function remoteBotMethods(options: {
     authorizeResult: (execution, caller) => savedResult(execution, caller, name),
     ...(firstCheck
       ? {
-          authorizeNew: (value: unknown, context: RpcContext) => {
+          authorizeNew: (value: unknown, context: RpcContext): void | Promise<void> => {
             const p = value as Record<string, unknown>
-            refusing(() => firstCheck.check(p, bots(context, name), context))
+            const checked = refusing(() => firstCheck.check(p, bots(context, name), context))
+            // An async check (one that reads what this computer offers now) refuses as plainly.
+            return checked instanceof Promise ? checked.catch(refusal) : undefined
           }
         }
       : {}),
@@ -675,6 +748,20 @@ export function remoteBotMethods(options: {
   })
   /** For a new call only (a retry of one that went through gets its saved result): `check` refuses plainly. */
   const first = (check: Check): { check: Check } => ({ check })
+  /**
+   * The bot computer's own check of a custom slot or a schedule, run before the call is taken: whatever it refuses is a
+   * bad request with its reason (`BOT_SETUP_REFUSALS`), which the calling device says in plain words, never an outcome
+   * to wonder about. A bot that is gone stays gone.
+   */
+  const asked = async (check: () => Promise<void>): Promise<void> => {
+    try {
+      await check()
+    } catch (error) {
+      const reason = (error as { details?: { reason?: unknown } } | undefined)?.details?.reason
+      if (error instanceof NetError || !isBotSetupRefusal(reason)) refusal(error)
+      throw new NetError('bad_request', error instanceof Error ? error.message : undefined, { details: { reason } })
+    }
+  }
   const gone = (what: string): never => {
     throw new NetError('stream_unknown', `${what} is gone.`)
   }
@@ -821,8 +908,24 @@ export function remoteBotMethods(options: {
   const streams = options.openStream
     ? [streamMethod('bridge.bots.open', options.openStream), streamMethod('bridge.bot.open', options.openStream)]
     : []
+  const browsers = (): NonNullable<typeof options.browsers> => {
+    if (!options.browsers) throw new NetError('conflict', 'The browser is unavailable on this computer.')
+    return options.browsers
+  }
   return [
     ...streams,
+    method('bots.browser.get', async (p, _port, context) => browsers().view(context.caller.node, botId(p), p.viewId as string | undefined)),
+    method('bots.browser.open', async (p, _port, context) =>
+      browsers().open(context.caller.node, botId(p), {
+        ...(p.url ? { url: p.url as string } : {}),
+        ...(p.viewId ? { viewId: p.viewId as string } : {}),
+        ...(p.platform ? { platform: p.platform as 'mac' | 'other' } : {})
+      })
+    ),
+    method('bots.browser.hold', async (p, _port, context) => browsers().hold(context.caller.node, botId(p), p.viewId as string, p.request as BotBrowserHoldRequest)),
+    method('bots.browser.send', async (p, _port, context) =>
+      browsers().send(context.caller.node, botId(p), p.viewId as string, p.holdId as string, p.inputs as BotBrowserSent[])
+    ),
     method('bots.get', async (p, port) => remoteBotDetail(port.get(botId(p)))),
     method('bots.chat.list', async (p, port) =>
       fittedPage(
@@ -877,12 +980,7 @@ export function remoteBotMethods(options: {
       return staging.append(context.caller.node, botId(p), p.stage as string, p.offset as number, part)
     }, first((p, _port, context) => {
       const staging = stagerOf()
-      const part = Buffer.from(p.dataB64 as string, 'base64')
-      if (p.stage !== undefined) return staging.checkAppend(context.caller.node, botId(p), p.stage as string, p.offset as number, part.length)
-      // An SVG is never taken from another device, by its name or its first bytes; the whole file's start is looked at
-      // again when its last part arrives (`BotStaging`).
-      if (isSvgName(p.name as string) || looksLikeSvg(part, part.length === p.size))
-        throw new NetError('conflict', 'SVG files can’t be sent to another computer.', { details: { reason: 'svg' } })
+      if (p.stage !== undefined) return staging.checkAppend(context.caller.node, botId(p), p.stage as string, p.offset as number, Buffer.from(p.dataB64 as string, 'base64').length)
       staging.checkBegin(context.caller.node, p.name as string, p.size as number)
     })),
     method('bots.memory.list', async (p, port) => port.memoryList(botId(p))),
@@ -931,11 +1029,10 @@ export function remoteBotMethods(options: {
       first((p, port, context) => {
         const kind = port.askKind(botId(p), p.askId as string)
         // A memory export asks for a folder on this computer.
-        if (kind === 'export_memory') throw new NetError('forbidden', 'Answer this on the computer.')
+        if (kind === 'export_memory') throw onComputerOnly()
         // "Use your threads" starts threads that run with full access: only a device this computer lets run Full access
         // may allow it. Not now works from any device.
-        if (kind === 'threads' && p.answer === 'allow' && limitOf(context) !== 'full')
-          throw new NetError('forbidden', 'Allow this on the computer.')
+        if (kind === 'threads' && p.answer === 'allow' && limitOf(context) !== 'full') throw fullAccessNeeded()
       })
     ),
     // A tap on a question's answer is the owner's chat message, as `bots.chat.send` is: held to the device's limit and
@@ -955,9 +1052,10 @@ export function remoteBotMethods(options: {
       },
       first((p, port) => port.questionCheck(botId(p), p.questionId as string))
     ),
-    method('bots.actions.answer', async (p, port) => {
+    method('bots.actions.answer', async (p, port, context) => {
       actionSize(p, port)
-      return port.answerAction({ botId: botId(p), actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now' })
+      // The tap is the owner's, from this device: the result turn is held to its limit, as a message from it would be.
+      return port.answerAction({ botId: botId(p), actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now', from: { limit: limitOf(context), node: context.caller.node } })
     }, first((p, port) => {
       port.actionCheck({ botId: botId(p), actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now' })
       actionSize(p, port)
@@ -1013,6 +1111,24 @@ export function remoteBotMethods(options: {
       const { bot } = await port.modelImageSet(botId(p), p.pick as BotModelPick | null)
       return { bot: remoteBotSummary(bot) }
     }),
+    // A custom slot of `/model` (added, changed or, with no pick, removed), on this computer's entries. What this
+    // computer would refuse (a base slot's name, a slot it doesn't have, a model no longer offered) is refused first.
+    method('bots.model.setCustom', async (p, port) => {
+      const { bot } = await port.modelCustomSet(botId(p), p.name as string, p.pick as BotModelPick | null, typeof p.description === 'string' ? p.description : undefined)
+      return { bot: remoteBotSummary(bot) }
+    }, first((p, port) => asked(() => port.customSlotCheck(botId(p), p.name as string, p.pick as BotModelPick | null, typeof p.description === 'string' ? p.description : undefined)))),
+    // `/clear`, `/forget`, `/forget history` and `/reset`, as the owner runs them here.
+    method('bots.chat.clear', async (p, port) => port.chatClear(botId(p))),
+    method('bots.memory.wipe', async (p, port) => port.memoryWipe(botId(p), p.keep === 'saved' ? 'saved' : undefined)),
+    method('bots.reset', async (p, port) => ({ bot: remoteBotSummary((await port.reset(botId(p))).bot) })),
+    // An automation the owner gives the bot from this device. It grants no permission: its runs use the permissions the
+    // bot holds, and act on the owner's threads no wider than this device may here, at each run (its limit saved now and
+    // its limit then, the narrower); once the device no longer reaches the bot, they only read them. Its time, its
+    // prompt, the bot's ceiling of schedules and a model no longer offered are refused first.
+    method('bots.schedules.add', async (p, port, context) =>
+      remoteBotDetail(await port.addSchedule(botId(p), p.when as BotSchedule['when'], p.prompt as string, typeof p.model === 'string' ? p.model : undefined, { limit: limitOf(context), node: context.caller.node })),
+      first((p, port) => asked(() => port.scheduleCheck(botId(p), p.when as BotSchedule['when'], p.prompt as string, typeof p.model === 'string' ? p.model : undefined)))
+    ),
     method('bots.devices.get', async (p, _port, context) => devicesView(botId(p), context.caller.node)),
     method(
       'bots.devices.set',
@@ -1049,14 +1165,13 @@ export function remoteBotMethods(options: {
         // Full bot access never widens thread access: Allow everything gives "use your threads" too, so turning it on
         // needs Full access here, as that permission does. Turning it off works from any device at Full.
         if (p.permissionId === BOT_FULL_TRUST_PERMISSION) {
-          if (p.enabled && limitOf(context) !== 'full') throw new NetError('forbidden', 'Allow this on the computer.')
+          if (p.enabled && limitOf(context) !== 'full') throw fullAccessNeeded()
           return
         }
         const permission = port.get(botId(p)).permissions.find((item) => item.id === p.permissionId)
         if (!permission) gone('This permission')
         // Same rule as Allow on its card. The fingerprint is the permission's canonical request.
-        if (p.enabled && limitOf(context) !== 'full' && permission?.needsFullAccess === true)
-          throw new NetError('forbidden', 'Allow this on the computer.')
+        if (p.enabled && limitOf(context) !== 'full' && permission?.needsFullAccess === true) throw fullAccessNeeded()
       })
     ),
     method(

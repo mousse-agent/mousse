@@ -1,6 +1,6 @@
 /**
  * "Use your threads" in the service: a real `OrchestratorService`, Run Engine and effect worker over a temporary
- * profile, with a scripted provider. What a thread a bot starts is (Full access, launched by the bot's chat thread, never
+ * profile, with a scripted provider. What a thread a bot starts is (in the profile default, launched by the bot's chat thread, never
  * on the bot's own model), how its messages read and which mode they run in, and every way the service itself refuses a
  * bot's thread that may not start, message or stop threads, whatever let the call get this far. The tools' side (lanes,
  * the listing, who the bot may reach, what it reads) is in botThreadTools.test.ts.
@@ -40,11 +40,11 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
   })
 
   /**
-   * A daemon whose profile default is Ask, a project, and a bot "alpha" whose chat thread holds a turn with `held` thread
+   * A daemon with a configurable profile default, a project, and a bot "alpha" whose chat thread holds a turn with `held` thread
    * tools (a chat turn its owner's message started holds them all). `owner`: what the bot's records say of the turn (its
    * owner's message started it, from a device held to `limit`); null, a turn no message of the owner's started.
    */
-  const world = (options: { held?: readonly string[]; role?: 'activation' | 'context'; owner?: { limit?: PermissionMode } | null; script?: (input: { threadId: string; prompt: string; signal: AbortSignal }) => string | Promise<string>; runs?: Partial<RunSettings> } = {}) => {
+  const world = (options: { held?: readonly string[]; role?: 'activation' | 'context'; owner?: { limit?: PermissionMode } | null; device?: { node?: string; limit: PermissionMode; readOnly?: true }; defaultMode?: PermissionMode; script?: (input: { threadId: string; prompt: string; signal: AbortSignal }) => string | Promise<string>; runs?: Partial<RunSettings> } = {}) => {
     const home = mkdtempSync(join(tmpdir(), 'mousse-bot-threads-'))
     previousHome ??= process.env.MOUSSE_HOME
     process.env.MOUSSE_HOME = home
@@ -52,7 +52,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     const pi = piAdapter((input) => options.script ? options.script(input) : `done: ${input.prompt.length}`)
     const d = phase6Daemon(home, [pi], options.runs ? { runs: options.runs } : {})
     daemons.push(d)
-    d.settings.permissions = { ...d.settings.permissions, defaultMode: 'ask' }
+    d.settings.permissions = { ...d.settings.permissions, defaultMode: options.defaultMode ?? 'ask' }
     mkdirSync(join(home, 'project'))
     const project = d.projects.openProject(join(home, 'project'))
     const chat = d.store.createThread('alpha', project.id)
@@ -72,7 +72,8 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     d.orch.setBotThreads({
       roleOf: (threadId) => (threadId === chat.id ? options.role ?? 'activation' : undefined),
       botOf: (threadId) => (threadId === chat.id ? { botId: 'b1', name: 'alpha' } : undefined),
-      ownerTurn: () => (options.owner === null ? undefined : options.owner ?? {})
+      ownerTurn: () => (options.owner === null ? undefined : options.owner ?? {}),
+      ownerDevice: () => (options.device ? { botId: 'b1', ...options.device } : undefined)
     })
     const orch = d.orch as unknown as {
       createThreadAsAgent(input: Record<string, unknown>, options: Record<string, unknown>): Promise<AgentCreatedThread>
@@ -95,20 +96,19 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     return { home, d, pi, project, chat, get actor() { return actor }, orch, create, send, stop, archive, hide, runMode, settled, turnRun }
   }
 
-  it('a thread it starts is an ordinary thread in Full access, launched by its chat thread, on the default model unless it names one, and its first message is the bot\'s', async () => {
-    const w = world()
+  it.each(['full', 'accept_edits', 'ask'] as const)('a thread it starts inherits %s and keeps its bot identity and default model', async (defaultMode) => {
+    const w = world({ defaultMode })
     const made = await w.create('c1')
-    expect(made).toMatchObject({ title: 'Fix login', permissionMode: 'full', model: null, replayed: false, firstMessage: { sent: true } })
-    // The profile's default is Ask: an ordinary agent's thread would run in Ask; the bot's runs in Full access.
+    expect(made).toMatchObject({ title: 'Fix login', permissionMode: defaultMode, model: null, replayed: false, firstMessage: { sent: true } })
     const stored = w.d.store.getThread(made.threadId)!
-    expect(stored).toMatchObject({ projectId: w.project.id, permissionMode: 'full', createdByThreadId: w.chat.id })
+    expect(stored).toMatchObject({ projectId: w.project.id, permissionMode: defaultMode, createdByThreadId: w.chat.id })
     // It keeps the bot's name, so it still says who started it after the bot is renamed or deleted.
     expect(stored.startedByBot).toEqual({ botId: 'b1', name: 'alpha' })
     expect(stored.modelOverride).toBeUndefined()
     expect(w.d.store.listAllThreads().map((thread) => thread.id)).toContain(made.threadId)
     const first = made.firstMessage as { runId: string }
     await w.settled(first.runId)
-    expect(w.runMode(first.runId)).toBe('full')
+    expect(w.runMode(first.runId)).toBe(defaultMode)
     const message = w.d.orch.getMessages(made.threadId).find((entry) => entry.role === 'user')!
     expect(message.content.startsWith(`${BOT_MESSAGE_PREFIX} "alpha".`)).toBe(true)
     expect(message.content).toContain('Look at the login page.')
@@ -168,7 +168,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     queueSnapshot(threadId: string): { revision: string; items: Array<{ content: string; permissionMode?: PermissionMode; origin?: { kind: string; threadId?: string } }> }
     steerRunAsAgent(threadId: string, runId: string, text: string, options: Record<string, unknown>): Promise<{ status: string; reason?: string }>
     answerApprovalAsAgent(threadId: string, requestId: string, answers: Record<string, string>, options: Record<string, unknown>): { ok: boolean; reason?: string }
-    scheduledCreatorLimits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode }
+    scheduledCreatorLimits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode; heldTo?: Record<string, unknown> }
   }
 
   it('it queues a message in a thread as the bot, in the thread\'s own mode, and steers as itself; a turn that may only read does neither', async () => {
@@ -208,6 +208,9 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
   it('the jobs it makes from a turn its owner\'s other device started run no wider than that device, and from a turn that may not act, in Ask', async () => {
     const limited = world({ owner: { limit: 'accept_edits' } })
     expect(service(limited).scheduledCreatorLimits({ threadId: limited.chat.id, runId: limited.actor.runId })).toEqual({ permissionCeiling: 'accept_edits' })
+    // The device is kept on the job, so each run is held to it then too (`ScheduledJobService`, ScheduledJobHeldTo).
+    const phone = world({ owner: { limit: 'accept_edits' }, device: { node: 'n_phone', limit: 'accept_edits' } })
+    expect(service(phone).scheduledCreatorLimits({ threadId: phone.chat.id, runId: phone.actor.runId })).toEqual({ permissionCeiling: 'accept_edits', heldTo: { botId: 'b1', node: 'n_phone', limit: 'accept_edits' } })
     const notOwner = world({ owner: null })
     expect(service(notOwner).scheduledCreatorLimits({ threadId: notOwner.chat.id, runId: notOwner.actor.runId })).toEqual({ permissionCeiling: 'ask' })
   })
@@ -220,7 +223,7 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
   })
 
   it('a turn another device\'s message started is held to that device: what it starts runs in that mode, and it messages no thread that runs wider', async () => {
-    const w = world({ owner: { limit: 'ask' } })
+    const w = world({ defaultMode: 'full', owner: { limit: 'ask' } })
     const made = await w.create('c1')
     expect(made.permissionMode).toBe('ask')
     expect(w.d.store.getThread(made.threadId)).toMatchObject({ permissionMode: 'ask' })
