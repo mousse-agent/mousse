@@ -2315,7 +2315,7 @@ async function createThread(ctx: HandlerContext, params: unknown, reservedId?: s
   let thread = ctx.mms.threads.createThread(name, projectId, projectPath, {
     id: reservedId,
     worktreeEnabled: worktreeEnabled ?? remembered.worktreeEnabled, localOnly, expiresAt, expiryStopsRun,
-    ...(started ? { started, firstSendPending: !reservedId } : {}),
+    ...(started ? { started, firstSendPending: true } : {}),
     ...(worktreeStart ? { worktreeStart } : {}),
     ...(botAnswer ? { answeredAs: botAnswer.answeredAs, modelOverride: botAnswer.model } : {})
   })
