@@ -42,7 +42,7 @@ import type { TurnSettlement } from '../run/mcp/McpCredentials'
 import type { ProviderRef } from '../run/types'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { INSTALL_OWNER_LABELS, type InstanceBinary, type InstanceConfigView, type NextStep, type PromptCacheHour, type UpdateAffordance } from '../../shared/harness/status'
 import { acceptsMove, foldedInto, foldedTarget, type MoveResult } from '../../shared/harness/move'
 import { harnessAppError, onRetiredBareRoute, type HarnessErrorCode, type ModelPrefs, type SignInPrompt } from '../../shared/harness/types'
@@ -59,9 +59,9 @@ import type { UserQuestionService } from '../orchestrator/UserQuestionService'
 import { LoginSession as LoginSessionImpl } from '../providers/LoginSession'
 import { fail } from '../run/db/RunStoreError'
 import { hidesModel, modelsWithPrefs, ModelNamesService, ModelPrefsService, visibleProviderOption, type ModelNamesStore, type ModelPrefsStore } from './catalog'
-import { compareVersions, isPackageOwner, methodLabelOf, privateHomeRule, type AuthReading, type DriverRuntime, type GeneratedImage, type HarnessDriver, type ImageModelFacts, type ImageRequestSpec, type RetiredPrompt, type InstallProgress, type InstanceConfig, type LiveProcessHost, type NativeCompactRequest, type NamingOrigin, type OneShotTask } from './driver'
+import { compareVersions, isPackageOwner, methodLabelOf, privateHomeRule, type AuthReading, type DriverRuntime, type DriverSettingsFile, type GeneratedImage, type HarnessDriver, type ImageModelFacts, type ImageRequestSpec, type RetiredPrompt, type InstallProgress, type InstanceConfig, type LiveProcessHost, type NativeCompactRequest, type NamingOrigin, type OneShotTask } from './driver'
 import { DEFAULT_HOME_ID, findOnPath, instanceEnv, ownedLaunchEnv, reservedEnvName, reservedLaunchKeys, type InstanceEnv } from './env'
-import { ClaudeSettingsError, claudeSettingsPath, readClaudeSettingsFile, writeClaudeSetting } from './vendors/claude/claudeSettingsFile'
+import { SettingsFileError } from './settingsFileIo'
 import { SharedSettingsConsentStore } from './sharedSettingsConsent'
 import type { SetVendorSettingInput, VendorSettingsView } from '../../shared/harness/vendorSettings'
 import type { CodexModelRoute, ModelRouteView, SetModelRouteInput } from '../../shared/harness/modelRoute'
@@ -670,6 +670,11 @@ const LATEST_CHECK_INTERVAL_MS = 60 * 60_000
 /** How often an owner's update looks again whether the chats it waits for have finished. */
 const OWNER_UPDATE_WAIT_POLL_MS = 1_000
 
+/** An executable's path as a key: Windows paths compare without case. */
+function pathKey(path: string): string {
+  return process.platform === 'win32' ? path.toLowerCase() : path
+}
+
 /**
  * Where the newest version of an instance's CLI is read: for a driver published under several
  * names, the package or formula the copy came from (none when that is unknown); else Homebrew's
@@ -770,6 +775,12 @@ interface InstanceRecord {
 
 type StopReason = 'removed' | 'disabled'
 
+interface VendorSettingsTarget {
+  path: string
+  shared: boolean
+  file: DriverSettingsFile
+}
+
 /** One attempt on a runtime. */
 interface TurnEntry {
   threadId: string
@@ -834,6 +845,11 @@ interface Operation {
   lastUrl?: Extract<SignInPrompt, { type: 'auth_url' }>
   prompts: number
   progress?: InstallProgress
+  /**
+   * An owner's update: the executable it replaces (`pathKey`), and the operation of every
+   * entry that asked for it. The first one runs the command; the others follow it to its end.
+   */
+  shared?: { executable: string; members: Operation[] }
   cancel(): boolean
 }
 
@@ -986,6 +1002,8 @@ export class Harness implements HarnessGateway {
   /** Bindings made for a selection that named a moved entry: their thread is told once. */
   private readonly boundMoves = new WeakMap<ExecutionBinding, { from: string; model?: { from: string; to: string } }>()
   private readonly operations = new Map<string, Operation>()
+  /** The executables an owner's update is replacing now (`pathKey`). */
+  private readonly replacing = new Set<string>()
   /** What this start's reconcile found about a vendor file an older Mousse changed, per instance. */
   private readonly settingsNotices = new Map<string, NonNullable<InstanceSnapshot['settingsNotice']>>()
   private readonly listeners = new Set<(event: HarnessGatewayEvent) => void>()
@@ -2758,6 +2776,8 @@ export class Harness implements HarnessGateway {
     const state = this.probeState(instanceId)
     if (options.refreshModels) state.refreshModelsAfterProbe = true
     if (state.probing) return state.probing
+    // Its executable is being replaced: the check after the update reads the new one.
+    if (this.beingReplaced(instanceId)) return Promise.resolve()
     let upgraded = false
     let detectedSignIn = false
     let listedModels = false
@@ -3060,20 +3080,20 @@ export class Harness implements HarnessGateway {
   }
 
   /**
-   * The settings file a Claude Code entry reads: `settings.json` in the home its processes start
-   * with (its own home, else the user's `CLAUDE_CONFIG_DIR` or `~/.claude`). Shared when the entry
-   * runs in the user's own home, where the terminal's Claude reads the same file. None for a
-   * relative `CLAUDE_CONFIG_DIR`, which names no one file.
+   * The CLI's own settings file an entry reads (`HarnessDriver.settingsFile`), found from the
+   * environment its processes start with (its own home, else the user's). Shared when the entry runs
+   * in the user's own home, where the terminal's CLI reads the same file.
    */
-  private vendorSettingsTarget(record: InstanceRecord): { path: string; shared: boolean } | undefined {
-    if (record.entry.driver !== 'claude') return undefined
-    const env = record.env.home ? ownedLaunchEnv('claude', record.env, record.config.env) : { ...record.env.env, ...(record.config.env ?? {}) }
-    const path = claudeSettingsPath(env)
-    return path ? { path, shared: !record.env.home } : undefined
+  private vendorSettingsTarget(record: InstanceRecord): VendorSettingsTarget | undefined {
+    const file = record.driver.settingsFile
+    if (!file) return undefined
+    const env = record.env.home ? ownedLaunchEnv(record.entry.driver, record.env, record.config.env) : { ...record.env.env, ...(record.config.env ?? {}) }
+    const path = file.path(env, record.config)
+    return path ? { path, shared: !record.env.home, file } : undefined
   }
 
-  private readVendorSettings(target: { path: string; shared: boolean }): VendorSettingsView {
-    return readClaudeSettingsFile(target.path, { shared: target.shared, confirmed: target.shared && this.sharedConsent.has(target.path) })
+  private readVendorSettings(target: VendorSettingsTarget): VendorSettingsView {
+    return target.file.read(target.path, { shared: target.shared, confirmed: target.shared && this.sharedConsent.has(target.path) })
   }
 
   private settingsFileView(record: InstanceRecord): InstanceSnapshot['settingsFile'] {
@@ -3085,7 +3105,7 @@ export class Harness implements HarnessGateway {
     } catch {
       revision = undefined
     }
-    return { ...target, ...(revision !== undefined ? { revision } : {}) }
+    return { path: target.path, shared: target.shared, ...(revision !== undefined ? { revision } : {}) }
   }
 
   private async setModelRoute(input: SetModelRouteInput): Promise<ModelRouteView> {
@@ -3102,18 +3122,25 @@ export class Harness implements HarnessGateway {
         return harnessFail('unsupported', "Codex's config.toml changed since it was shown. Check it again.", input.instanceId)
       route = { kind: 'custom', table: offer.table, baseUrl: offer.baseUrl }
     }
+    const next = await this.storeModelRoute(record, route)
+    return next.runtime.modelRoute?.() ?? view
+  }
+
+  /** Stores (or with undefined clears) an entry's model route and starts it over on it. */
+  private async storeModelRoute(record: InstanceRecord, route: CodexModelRoute | undefined): Promise<InstanceRecord> {
+    const instanceId = record.instanceId
     const config = this.storedConfig(record)
     if (route) config.modelRoute = route
     else delete config.modelRoute
     this.storeConfig(record, config)
     // Another account: threads, limits and the sign-in check start over on the new route.
-    this.counters.bumpConfig(input.instanceId)
-    this.counters.bumpAccount(input.instanceId)
-    const next = this.record(input.instanceId, { allowDisabled: true })
+    this.counters.bumpConfig(instanceId)
+    this.counters.bumpAccount(instanceId)
+    const next = this.record(instanceId, { allowDisabled: true })
     await next.runtime.modelRouteChanged?.()
-    void this.probe(input.instanceId, true)
-    this.changed(input.instanceId)
-    return next.runtime.modelRoute?.() ?? view
+    void this.probe(instanceId, true)
+    this.changed(instanceId)
+    return next
   }
 
   private async setVendorSetting(input: SetVendorSettingInput): Promise<VendorSettingsView> {
@@ -3125,24 +3152,34 @@ export class Harness implements HarnessGateway {
     // reaches this method (see the handler).
     if (target.shared && !this.sharedConsent.has(target.path)) {
       if (input.confirmShared !== true)
-        return harnessFail('unsupported', 'This also changes Claude in your terminal. Confirm the change first.', input.instanceId)
+        return harnessFail('unsupported', `This also changes ${this.readVendorSettings(target).vendor} in your terminal. Confirm the change first.`, input.instanceId)
       this.sharedConsent.add(target.path)
     }
     // The value is never logged or echoed: a failure names the setting, not what was typed. Mousse's
     // own refusals reach the window as they are ("File changed, reload."); a file system failure
     // only by its code.
     try {
-      writeClaudeSetting(target.path, input.key, input.value, input.expectedRevision)
+      target.file.write(target.path, input.key, input.value, input.expectedRevision)
     } catch (error) {
-      if (error instanceof ClaudeSettingsError) return harnessFail('unsupported', error.message, input.instanceId)
+      if (error instanceof SettingsFileError) return harnessFail('unsupported', error.message, input.instanceId)
       const code = (error as NodeJS.ErrnoException | undefined)?.code
-      return harnessFail('unsupported', `Mousse couldn't write this settings.json${typeof code === 'string' ? ` (${code})` : ''}.`, input.instanceId)
+      return harnessFail('unsupported', `Mousse couldn't write ${basename(target.path)}${typeof code === 'string' ? ` (${code})` : ''}.`, input.instanceId)
     }
-    // Every entry reading the same file runs differently now (another key, URL or model).
+    // Every entry reading the same file runs differently now (another key, URL or model). Removing
+    // the provider or its key in Mousse also ends the route an entry agreed to on it: it goes back to
+    // ChatGPT instead of stopping on a key that is gone.
+    const endsRoute = target.file.endsRoute?.(input.key, input.value) === true
     const entries = this.instanceMap.list()
     for (const instanceId of Object.keys(entries)) {
       const other = this.recordOrUndefined(instanceId)
-      if (other && this.vendorSettingsTarget(other)?.path === target.path) void this.probe(instanceId, true).catch(() => undefined)
+      if (!other || this.vendorSettingsTarget(other)?.path !== target.path) continue
+      if (endsRoute && other.config.modelRoute) {
+        try {
+          await this.storeModelRoute(other, undefined)
+        } catch (error) {
+          console.warn('[harness] could not end the model route', { instanceId, error: errorText(error) })
+        }
+      } else void this.probe(instanceId, true).catch(() => undefined)
     }
     this.emitSnapshots({ kind: 'device' })
     return this.readVendorSettings(target)
@@ -4290,19 +4327,36 @@ export class Harness implements HarnessGateway {
     if ([...this.operations.values()].some((entry) => entry.started.instanceId === instanceId && entry.started.kind !== 'sign_in'))
       return harnessFail('operation_busy', `${record.driver.label} is already being installed.`, instanceId)
     const started: ProviderOperationStarted = { operationId: randomUUID(), instanceId, kind }
+    // An owner's update replaces one executable for every entry that runs it. Another entry's Update
+    // joins the one underway (its row follows it) instead of running the command on the same file.
+    const executable = ownerCommand ? this.probes.get(instanceId)?.lastGood?.binary?.path : undefined
+    const underway = executable ? [...this.operations.values()].find((entry) => entry.shared?.executable === pathKey(executable)) : undefined
+    if (underway?.shared) {
+      const joined: Operation = { started, prompts: 0, urlPrompts: [], cancel: underway.cancel, shared: underway.shared, ...(underway.progress ? { progress: underway.progress } : {}) }
+      underway.shared.members.push(joined)
+      this.operations.set(started.operationId, joined)
+      if (joined.progress) this.emit({ type: 'operation', data: { ...started, phase: 'progress', ...joined.progress } })
+      this.emitSnapshots({ kind: 'device' })
+      return started
+    }
     const cancel = ownerCommand
       ? () => {
           abort.abort()
           return true
         }
       : () => runtime.cancelInstall?.() ?? false
-    const operation: Operation = { started, prompts: 0, urlPrompts: [], cancel }
+    const operation: Operation = { started, prompts: 0, urlPrompts: [], cancel, ...(executable ? { shared: { executable: pathKey(executable), members: [] } } : {}) }
+    operation.shared?.members.push(operation)
+    const members = (): Operation[] => operation.shared?.members ?? [operation]
     this.operations.set(started.operationId, operation)
     queueMicrotask(() => {
       void work((progress) => {
         const fraction = progress.fraction ?? (progress.receivedBytes !== undefined && progress.totalBytes ? Math.min(1, progress.receivedBytes / progress.totalBytes) : undefined)
-        operation.progress = { ...progress, ...(fraction !== undefined ? { fraction } : {}) }
-        this.emit({ type: 'operation', data: { ...started, phase: 'progress', ...operation.progress } })
+        const shown = { ...progress, ...(fraction !== undefined ? { fraction } : {}) }
+        for (const member of members()) {
+          member.progress = shown
+          this.emit({ type: 'operation', data: { ...member.started, phase: 'progress', ...shown } })
+        }
         this.emitSnapshots({ kind: 'device' })
       })
         .then((result) => {
@@ -4312,16 +4366,18 @@ export class Harness implements HarnessGateway {
             this.instanceMap.setEntry(instanceId, { ...entry, config: { ...(entry.config ?? {}), ...result.config } })
             this.counters.bumpConfig(instanceId)
           }
-          this.emit({ type: 'operation', data: { ...started, phase: 'completed' } })
+          for (const { started: each } of members()) this.emit({ type: 'operation', data: { ...each, phase: 'completed' } })
         })
         .catch((error) => {
           const cancelled = /cancel/i.test(errorText(error))
-          this.emit({ type: 'operation', data: cancelled ? { ...started, phase: 'cancelled' } : { ...started, phase: 'failed', error: { code: 'protocol', message: errorText(error), instanceId } } })
+          for (const { started: each } of members())
+            this.emit({ type: 'operation', data: cancelled ? { ...each, phase: 'cancelled' } : { ...each, phase: 'failed', error: { code: 'protocol', message: errorText(error), instanceId: each.instanceId } } })
         })
         .finally(() => {
-          this.operations.delete(started.operationId)
+          const ended = members()
+          for (const member of ended) this.operations.delete(member.started.operationId)
           this.deleteRemoved()
-          void this.probe(instanceId, true, { handshake: true })
+          for (const member of ended) void this.probe(member.started.instanceId, true, { handshake: true })
           this.emitSnapshots({ kind: 'device' })
         })
     })
@@ -4348,7 +4404,19 @@ export class Harness implements HarnessGateway {
     if (process.platform === 'win32') await Promise.all(sharing.map((other) => other.runtime.releaseExecutable?.()))
     if (signal.aborted) throw new Error('Update cancelled.')
     const updateEnv = binary?.path && binary.owner ? record.driver.updateEnv?.(binary.owner, binary.path) : undefined
-    await runOwnerUpdate({ command, binary, env: record.env, ...(updateEnv ? { updateEnv } : {}), signal, onProgress })
+    // The file can be missing for a moment while the command swaps it: no entry on it looks it up or
+    // checks it meanwhile, so none falls back to another copy or shows it gone.
+    const replacing = binary?.path ? pathKey(binary.path) : undefined
+    if (replacing) this.replacing.add(replacing)
+    for (const other of sharing) other.runtime.holdExecutable?.(true)
+    try {
+      await runOwnerUpdate({ command, binary, env: record.env, ...(updateEnv ? { updateEnv } : {}), signal, onProgress })
+    } finally {
+      if (replacing) this.replacing.delete(replacing)
+      for (const other of sharing) other.runtime.holdExecutable?.(false)
+    }
+    // The other entries on this executable show its new version too.
+    for (const other of sharing) if (other !== record) void this.probe(other.instanceId, true)
     if (!binary?.version) return
     // A check started before the update would read the old version: it ends first.
     await this.probeState(record.instanceId).probing
@@ -4363,11 +4431,16 @@ export class Harness implements HarnessGateway {
 
   /** The entries whose last check found the executable at `path` (one copy, several entries). */
   private recordsRunning(path: string): InstanceRecord[] {
-    const key = (value: string) => (process.platform === 'win32' ? value.toLowerCase() : value)
     return [...this.records.values()].filter((other) => {
       const found = this.probes.get(other.instanceId)?.lastGood?.binary?.path
-      return found !== undefined && key(found) === key(path)
+      return found !== undefined && pathKey(found) === pathKey(path)
     })
+  }
+
+  /** Whether an owner's update is replacing the executable the entry's last check found. */
+  private beingReplaced(instanceId: string): boolean {
+    const path = this.probes.get(instanceId)?.lastGood?.binary?.path
+    return path !== undefined && this.replacing.has(pathKey(path))
   }
 
   private async removeInstall(instanceId: string, options: { force: boolean }): Promise<RemoveInstallResult> {

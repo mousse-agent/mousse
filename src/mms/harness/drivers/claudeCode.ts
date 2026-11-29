@@ -41,6 +41,7 @@ import { ALL_MIRROR_FIELDS, SIGN_OUT_MIRROR_FIELDS } from '../vendorMirror'
 import { claudeFacts } from '../oneShot/routes'
 import type { OneShotRouteDecision } from '../oneShot/route'
 import { managedSettingsPaths } from '../vendors/claude/accountSubject'
+import { claudeSettingsFile } from '../vendors/claude/claudeSettingsFile'
 
 export const CLAUDE_CODE_CAPS: HarnessCaps = Object.freeze({
   ...CLAUDE_SUBSCRIPTION_CAPABILITIES,
@@ -298,6 +299,7 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
     // on the wire (`service.oneShotTransport`). Held, or best-effort where managed settings can enforce hooks.
     oneShotRoute: () => ((options.managedSettingsFile ?? (() => managedSettingsFound(platform)))() ? CLAUDE_MANAGED_ROUTE : CLAUDE_ROUTE),
     methodLabel: 'Claude Code sign-in',
+    settingsFile: claudeSettingsFile,
     // Mousse's own PreToolUse hook stamps each Mousse call with the turn's token (`updatedInput`).
     mcpTurnBinding: 'per_call',
     userMcp: 'native',

@@ -607,7 +607,7 @@ export class OwnerRoutes {
       // A save sent staged is a large one (up to 25 MiB): its text, its bytes and the file it replaces are all in memory
       // together, so a computer saves one at a time. A refusal, not a wait: the caller tries again when the first is done.
       if (
-        method === 'files.write' &&
+        (method === 'files.write' || method === 'files.save') &&
         isPlainObject(params[ROUTED_STAGED_KEY]) &&
         Object.hasOwn(params[ROUTED_STAGED_KEY] as object, 'content')
       ) {
@@ -969,7 +969,7 @@ export class OwnerRoutes {
     // A folder call on a thread without a folder has nothing to read or change; say so instead of failing inside Git.
     // A save names its thread only, but it needs the thread's folder just the same.
     if (
-      (row.target === 'folder' || method === 'files.write') &&
+      (row.target === 'folder' || method === 'files.write' || method === 'files.save') &&
       typeof threadId === 'string' &&
       !resolveThreadProjectPath(services.projects, services.threads, threadId)
     )

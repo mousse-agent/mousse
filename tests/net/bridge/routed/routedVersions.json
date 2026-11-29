@@ -139,6 +139,11 @@
     "digest": "1b098c3cb6018928",
     "security": "23c8269058d1b9db"
   },
+  "files.save": {
+    "version": 2,
+    "digest": "deeb1b534049ea69",
+    "security": "4ad9001de2441ed0"
+  },
   "files.stat": {
     "version": 1,
     "digest": "1ccca53cbbe58375",
@@ -709,6 +714,11 @@
     "digest": "dd946eaa04f957e3",
     "security": "23c8269058d1b9db"
   },
+  "review.turnFile": {
+    "version": 1,
+    "digest": "6d5b99310362d524",
+    "security": "f1257d2ae9d126db"
+  },
   "routed.page": {
     "version": 1,
     "digest": "1efc227a3067936f",
@@ -874,6 +884,11 @@
     "digest": "e3300eb7696bc9fd",
     "security": "04f7c680ffd36337"
   },
+  "thread.replyImage": {
+    "version": 1,
+    "digest": "7027d27fed6e34dd",
+    "security": "04f7c680ffd36337"
+  },
   "thread.snapshot": {
     "version": 2,
     "digest": "f27b6fe4a93d6472",
@@ -890,8 +905,8 @@
     "security": "04f7c680ffd36337"
   },
   "threads.archive": {
-    "version": 2,
-    "digest": "9d09de715d1c881b",
+    "version": 3,
+    "digest": "17364e750895a960",
     "security": "ceacd93869361a7a"
   },
   "threads.backgroundWork": {
@@ -927,6 +942,11 @@
   "threads.delete": {
     "version": 1,
     "digest": "d536a70a70cc7c8c",
+    "security": "ceacd93869361a7a"
+  },
+  "threads.dismissArchiveKept": {
+    "version": 1,
+    "digest": "2a27f073e7829290",
     "security": "ceacd93869361a7a"
   },
   "threads.get": {

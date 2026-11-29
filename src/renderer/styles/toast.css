@@ -359,6 +359,74 @@ html[data-theme='light'] .ui-toaster {
   gap: 2px;
 }
 
+/*
+ * A toast with a list (`items`): the title with the time in its corner, one line per item (a 12px icon, then the
+ * text in the secondary colour), then the actions on a row of their own, at the right.
+ */
+.ui-toast-listed {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding-top: 8px;
+  padding-bottom: 6px;
+}
+
+.ui-toast-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ui-toast-head .ui-toast-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.ui-toast-listed > .ui-toast-message {
+  color: var(--text-secondary);
+}
+
+.ui-toast-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ui-toast-list-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+
+.ui-toast-list-item > svg {
+  flex-shrink: 0;
+  color: var(--ui-faint, var(--text-secondary));
+}
+
+.ui-toast-list-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Lines up with the text of the lines above it, past their icon. */
+.ui-toast-list-more {
+  padding-left: 18px;
+  color: var(--ui-faint, var(--text-secondary));
+}
+
+.ui-toast-listed > .ui-toast-actions {
+  align-self: flex-end;
+  margin-top: 2px;
+}
+
 .ui-toast-action {
   height: 26px;
   padding: 0 9px;

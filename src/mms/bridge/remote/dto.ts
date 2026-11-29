@@ -179,9 +179,11 @@ export function validateRemoteParams(
       boolean('pinned')
       break
     case 'threads.archive':
-      keys(['threadId', 'archived'])
+      // `force`: Stop and archive; without it a thread that still runs something is refused (`thread_busy`).
+      keys(['threadId', 'archived'], ['force'])
       text('threadId')
       boolean('archived')
+      boolean('force', true)
       break
     // Legacy name of `threads.archive`, from a phone that runs an older Mousse.
     case 'threads.settle':

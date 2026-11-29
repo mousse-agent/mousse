@@ -2429,7 +2429,9 @@ describe('loading and labels', () => {
 describe('memory', () => {
   const entry = (id: string, kind: 'owner' | 'note' | 'run_note', text: string, learnedAt = AT) => ({ id, version: 1, ref: id, kind, text, since: learnedAt, learnedAt, by: 'you said' as const, status: 'active' as const })
   const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')
-  const group = (label: string) => [...dialog()!.querySelectorAll<HTMLElement>('section')].find((element) => element.getAttribute('aria-label') === label)
+  // One side shows at a time: the list is named after the chosen tab.
+  const group = (label: string) => dialog()!.querySelector<HTMLElement>(`ul[aria-label="${label}"]`)
+  const tab = (label: string) => [...dialog()!.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((element) => element.textContent?.startsWith(label))!
   const texts = (scope: ParentNode | null | undefined) => [...(scope?.querySelectorAll('.bot-memory-text') ?? [])].map((element) => element.textContent)
   const entryOf = (text: string) => [...dialog()!.querySelectorAll<HTMLElement>('li')].find((element) => element.querySelector('.bot-memory-text')?.textContent === text)!
   beforeEach(() => {
@@ -2441,16 +2443,41 @@ describe('memory', () => {
     ]
   })
 
-  it("About's one row opens Memory: the owner's wishes, then the bot's notes, newest first, each with its date", async () => {
+  it("About's one row opens Memory on the owner's wishes; the other tab has the bot's notes, newest first, each with its date", async () => {
     await open()
     await click(button('About Inbox helper'))
     const row = host.querySelector<HTMLButtonElement>('[data-testid="bot-about-memory"]')!
     expect(row.textContent).toBe('Memory2 wishes · 2 notes')
     await click(row)
     expect(dialog()?.querySelector('h2')?.textContent).toBe('Memory')
+    expect(tab('Your wishes').getAttribute('aria-checked')).toBe('true')
     expect(texts(group('Your wishes'))).toEqual(['Call me Sam.', 'No em dashes in my messages.'])
-    expect(texts(group("Inbox helper's notes"))).toEqual(['The Lisbon host replied twice.', 'The owner reads mail at 8.'])
     expect(entryOf('Call me Sam.').querySelector('time')?.getAttribute('dateTime')).toBe('2026-11-05T09:00:00.000Z')
+    await click(tab("Inbox helper's notes"))
+    expect(group('Your wishes')).toBeNull()
+    expect(texts(group("Inbox helper's notes"))).toEqual(['The Lisbon host replied twice.', 'The owner reads mail at 8.'])
+  })
+
+  it("opens on the bot's notes when the owner has no wishes", async () => {
+    fake.memory.inbox = fake.memory.inbox!.filter((item) => item.kind !== 'owner')
+    await open()
+    await act(async () => useBotsStore.getState().openMemory('inbox'))
+    await settle()
+    expect(tab("Inbox helper's notes").getAttribute('aria-checked')).toBe('true')
+    expect(texts(group("Inbox helper's notes"))).toEqual(['The Lisbon host replied twice.', 'The owner reads mail at 8.'])
+  })
+
+  it('shows a web address in an entry as a link without its scheme, opened in the browser outside the app', async () => {
+    fake.memory.inbox = [entry('m5', 'owner', 'The guide (https://example.com/guide/start).')]
+    const opened = vi.spyOn(window, 'open').mockReturnValue(null)
+    await open()
+    await act(async () => useBotsStore.getState().openMemory('inbox'))
+    await settle()
+    const link = dialog()!.querySelector<HTMLAnchorElement>('.bot-memory-text a')!
+    expect(link.closest('.bot-memory-text')?.textContent).toBe('The guide (example.com/guide/start).')
+    expect(link.textContent).toBe('example.com/guide/start')
+    await click(link)
+    expect(opened).toHaveBeenCalledWith('https://example.com/guide/start', '_blank', 'noopener,noreferrer')
   })
 
   it('/memory in the composer opens Memory and sends nothing', async () => {
@@ -2462,12 +2489,15 @@ describe('memory', () => {
     expect(box().value).toBe('')
   })
 
-  it('search narrows both groups', async () => {
+  it('search narrows both sides and each tab counts its matches', async () => {
     await open()
     await act(async () => useBotsStore.getState().openMemory('inbox'))
     await settle()
+    expect([tab('Your wishes').textContent, tab("Inbox helper's notes").textContent]).toEqual(['Your wishes 2', "Inbox helper's notes 2"])
     await type(dialog()!.querySelector<HTMLInputElement>('input[aria-label="Search memory"]')!, 'the')
-    expect(texts(group('Your wishes'))).toEqual([])
+    expect([tab('Your wishes').textContent, tab("Inbox helper's notes").textContent]).toEqual(['Your wishes 0', "Inbox helper's notes 2"])
+    expect(dialog()!.textContent).toContain('Nothing matches.')
+    await click(tab("Inbox helper's notes"))
     expect(texts(group("Inbox helper's notes"))).toEqual(['The Lisbon host replied twice.', 'The owner reads mail at 8.'])
     await type(dialog()!.querySelector<HTMLInputElement>('input[aria-label="Search memory"]')!, 'zebra')
     expect(dialog()!.textContent).toContain('Nothing matches.')
@@ -2507,6 +2537,7 @@ describe('memory', () => {
     await type(box(), 'Why?')
     await act(async () => useBotsStore.getState().openMemory('inbox'))
     await settle()
+    await click(tab("Inbox helper's notes"))
     await click(button('Ask Inbox helper about this', entryOf('The owner reads mail at 8.')))
     expect(dialog()).toBeNull()
     expect(box().value).toMatch(/^Why\? \u2068\u2003\u00a0“The\u00a0owner\u00a0reads\u00a0mail\u00a0at\u00a08\.”\u2069 $/)

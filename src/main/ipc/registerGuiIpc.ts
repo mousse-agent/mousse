@@ -308,7 +308,8 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'skills.importPackage', 'skills.exportPackage',
   'mcp.create', 'mcp.update', 'mcp.read', 'mcp.enable', 'mcp.delete',
   'mcp.testConnection', 'mcp.beginAuth', 'mcp.cancelAuth', 'mcp.revokeAuth',
-  'orchestrator.sendAccepted', 'runs.resumeNow', 'runs.cancelPause', 'threads.goal', 'threads.setHidden', 'threads.chainHold'
+  'orchestrator.sendAccepted', 'runs.resumeNow', 'runs.cancelPause', 'threads.goal', 'threads.setHidden', 'threads.chainHold',
+  'threads.dismissArchiveKept'
 ])
 
 class PlatformRequestError extends AppError {
@@ -2095,10 +2096,6 @@ export function registerGuiIpc(
     return { ok: res.ok === true, ...(res.reason ? { reason: res.reason } : {}) }
   })
 
-  registerHandler('orchestrator:correctSubagents', async (_e, threadId: string, text: string, clientRequestId: string) =>
-    guiMms.request('orchestrator.correctSubagents', { threadId: String(threadId ?? ''), text: String(text ?? ''), clientRequestId: String(clientRequestId ?? '') })
-  )
-
   registerHandler('orchestrator:isTurnActive', async (_e, threadId?: string) => {
     const id = threadId ?? currentPresentation().getActiveThreadId()
     if (!id) return false
@@ -2659,6 +2656,12 @@ export function registerGuiIpc(
       withThreadId({ queueItemId, index }, threadId)
     )
   )
+  // A picture a reply of another computer's thread shows by its file's path: that computer reads it, in pieces.
+  registerHandler('threads:replyImage', async (_e, threadId: string, messageId: string, src: string): Promise<FileAsset> =>
+    readAssetInPieces((offset, length) =>
+      guiMms.request<AssetPiece>('thread.replyImage', withThreadId({ messageId, src, offset, length }, threadId))
+    )
+  )
 
   // What a window has in view may be older than what happened on the other computer once a call there is
   // not confirmed ("may have happened"): read it again.
@@ -2864,10 +2867,20 @@ export function registerGuiIpc(
     broadcastIfRouted([threadId], res)
     return res.thread
   })
-  registerHandler('threads:archive', async (_e, threadId: string, archived: boolean) => {
-    const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>('threads.archive', { threadId, archived })
-    broadcastIfRouted([threadId], res)
-    return res.thread
+  registerHandler('threads:archive', async (_e, threadId: string, archived: boolean, options?: { force?: boolean }) => {
+    try {
+      // `force`: Stop and archive. A service from before it takes no such key and archives as it always did.
+      const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>('threads.archive', { threadId, archived, ...(options?.force === true ? { force: true } : {}) })
+      broadcastIfRouted([threadId], res)
+      return res.thread
+    } catch (error) {
+      // Answered, not thrown, so the window gets what still runs: it offers Stop and archive.
+      if (error instanceof MmsProtocolError && error.code === 'thread_busy') {
+        const blockers = (error.details as { blockers?: unknown } | undefined)?.blockers
+        return { ok: false, code: error.code, message: error.message, blockers: Array.isArray(blockers) ? blockers : [] }
+      }
+      throw error
+    }
   })
   registerHandler(
     'threads:reorder',

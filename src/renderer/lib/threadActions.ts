@@ -3,7 +3,7 @@ import type { NodeId } from '../../shared/net'
 import { isQualifiedId } from '../../shared/threadRef'
 import { expiryPresetMs } from '../../shared/threadExpiry'
 import { composerWorkspaceFor, newThreadWorktree, rememberedChoiceOf, workspacePendingKey, workspaceWithPrivate, type ComposerWorkspace } from './newThread'
-import { openSubagentParentRow, visibleThreads } from '../../shared/threadLineage'
+import { openSubagentParentRow, rollUpActivities, visibleThreads } from '../../shared/threadLineage'
 import { findUnstartedThread, isThreadStarted } from '../../shared/threadTitle'
 import { isTurnActivePhase, type NewThreadChoice, type Project, type Thread } from '../../shared/types'
 import { confirmNavigation } from '../services/navigationGuards'
@@ -14,6 +14,9 @@ import { afterNextPaint, newChatHeld, newChatReleased, startingThreadIds } from 
 import { runWithToast } from './actionToast'
 import { showProjectInSidebar } from './sidebarReveal'
 import { markPendingArchive } from './archiveMotion'
+import { isArchiveRefusal, type ArchiveBlocker } from '../../shared/archiveBlockers'
+import { showToast } from '../components/ui/Toast'
+import { archiveBlockerItems } from './archiveBlockers'
 import { loadProviderSnapshots, pickerListsModel, pickerProviders, projectScope, scopeKey, useProviderSnapshotsStore } from './providerSnapshots'
 
 /**
@@ -94,7 +97,7 @@ export async function retryOpenThread(threadId: string): Promise<void> {
 }
 
 /**
- * Opens the newest empty draft thread, or creates one, and selects it, in the project last picked for a new thread
+ * Opens the newest empty thread with nothing typed in it, or creates one, and selects it, in the project last picked for a new thread
  * (`lastNewThreadProjectId`) while it is still listed. The sidebar stays on its tab. A private draft is never reused for it.
  */
 export async function createAndSelectThread(): Promise<void> {
@@ -250,12 +253,14 @@ function usableRemembered(remembered: NewThreadChoice | undefined, projectId: st
 /**
  * The threads New thread may open as an empty draft. Never one a send is starting or has started: a Send holding it
  * (`holdNewChat`), preparing it (`workspacePending`), listed as its pending row, or with a turn admitted. Each of those
- * is a thread of its own already, even before the service lists it started.
+ * is a thread of its own already, even before the service lists it started. Nor one whose composer holds unsent text:
+ * that is a draft of its own, listed in the sidebar, and New thread gives a fresh chat beside it.
  */
 function draftCandidates(store: ReturnType<typeof useAppStore.getState>): Thread[] {
-  const { profileId, threads, workspacePending, turnStates } = store
+  const { profileId, threads, workspacePending, turnStates, composerDrafts } = store
   const starting = startingThreadIds(profileId)
   return visibleThreads(threads).filter((entry) =>
+    !composerDrafts[entry.id]?.trim() &&
     !starting.has(entry.id) &&
     !newChatHeld(profileId, entry.id) &&
     !workspacePending[workspacePendingKey(profileId, entry.id)] &&
@@ -365,18 +370,42 @@ export async function archiveOpenThread(): Promise<void> {
 /** How long a confirmed archive is still shown from here when the thread's update has not arrived. */
 const ARCHIVE_UPDATE_WAIT_MS = 3000
 
+/** The service refused an archive that would stop what the thread still runs (`thread_busy`): `blockers` is what. */
+export class ThreadBusyError extends Error {
+  readonly code = 'thread_busy'
+  constructor(message: string, readonly blockers: ArchiveBlocker[]) {
+    super(message)
+    this.name = 'ThreadBusyError'
+  }
+}
+
+/**
+ * Whether the thread shows something an Archive would stop (it works, waits, asks, is paused, or its agent's archive
+ * was kept), so the service may refuse to archive it (`thread_busy`).
+ */
+function mayRefuseArchive(threadId: string): boolean {
+  const { threads, threadActivity } = useAppStore.getState()
+  if (threads.find((thread) => thread.id === threadId)?.archiveKept) return true
+  const activity = rollUpActivities(threads, threadActivity)[threadId] ?? threadActivity[threadId]
+  return activity !== undefined && activity !== 'idle' && activity !== 'completed'
+}
+
 /**
  * Archives (or unarchives) a thread through the service, and shows it so in the sidebar from the call on
- * (`markPendingArchive`): its row starts to move at once. A failure throws, and the row moves back.
+ * (`markPendingArchive`): its row starts to move at once. A failure throws, and the row moves back. An archive that
+ * would stop what the thread still runs throws `ThreadBusyError`, unless `force` (Stop and archive); a thread that
+ * shows it may be refused so moves only once the service took the archive, so a refused one never moves.
  */
-export async function setThreadArchived(threadId: string, archived: boolean): Promise<void> {
-  const release = markPendingArchive(threadId, archived)
+export async function setThreadArchived(threadId: string, archived: boolean, options: { force?: boolean } = {}): Promise<void> {
+  const early = archived && !options.force && mayRefuseArchive(threadId) ? undefined : markPendingArchive(threadId, archived)
   try {
-    await window.mousse.threads.archive(threadId, archived)
+    const result = options.force ? await window.mousse.threads.archive(threadId, archived, { force: true }) : await window.mousse.threads.archive(threadId, archived)
+    if (isArchiveRefusal(result)) throw new ThreadBusyError(result.message, result.blockers)
   } catch (error) {
-    release()
+    early?.()
     throw error
   }
+  const release = early ?? markPendingArchive(threadId, archived)
   // Shown from here until the thread's update arrives, so the row does not move back and forth meanwhile.
   const arrived = () => Boolean(useAppStore.getState().threads.find((thread) => thread.id === threadId)?.archivedAt) === archived
   if (arrived()) return release()
@@ -390,17 +419,47 @@ export async function setThreadArchived(threadId: string, archived: boolean): Pr
 }
 
 /**
+ * Dismisses the notice of an archive the thread's agent asked for that was kept (`Thread.archiveKept`): the computer
+ * that runs the thread forgets it, and the row and the composer stop saying it.
+ */
+export async function dismissArchiveKept(threadId: string): Promise<void> {
+  const result = await window.mousse.platformRequest.request<{ thread?: Thread }>('threads.dismissArchiveKept', { threadId })
+  // At once, before the list's push arrives.
+  if (result?.thread) useAppStore.getState().upsertThread(result.thread)
+}
+
+/** The toast of an Archive the service refused because the thread still runs something: what, and Stop and archive. */
+export function showArchiveBusyToast(threadId: string, blockers: readonly ArchiveBlocker[]): void {
+  showToast({
+    // One per thread: pressing Archive again replaces it.
+    key: `archive-busy:${threadId}`,
+    tone: 'attention',
+    title: 'Not archived: still running',
+    items: archiveBlockerItems(blockers),
+    action: { label: 'Stop and archive', run: () => void runWithToast('archive', () => archiveThread(threadId, { force: true }), { retry: true }) }
+  })
+}
+
+/**
  * Archives a thread. When it is the thread open in the pane (or the parent of the open subagent thread), the pane then
  * opens the next thread in its project, or the one before it when it was the last; a project's only thread stays
- * open. A failed archive throws and changes nothing. The sidebar's rows start to move at the call
- * (`setThreadArchived`); an archive from anywhere else moves them when its update arrives (`useArchiveMoves`).
+ * open. A failed archive throws and changes nothing. An archive that would stop what the thread still runs changes
+ * nothing either: a toast says what, with Stop and archive, which archives with `force` (it stops all of it). The
+ * sidebar's rows start to move at the call (`setThreadArchived`); an archive from anywhere else moves them when its
+ * update arrives (`useArchiveMoves`).
  */
-export async function archiveThread(threadId: string): Promise<void> {
+export async function archiveThread(threadId: string, options: { force?: boolean } = {}): Promise<void> {
   const { projects, threads, activeThreadId } = useAppStore.getState()
   const openRow = activeThreadId ? (openSubagentParentRow(activeThreadId, threads) ?? activeThreadId) : null
   const excluded = new Set(useChatsStore.getState().snapshot.chats.flatMap((chat) => (chat.threadId ? [chat.threadId] : [])))
   const next = openRow === threadId ? threadAfterArchive({ projects, threads, threadId, excluded }) : null
-  await setThreadArchived(threadId, true)
+  try {
+    await setThreadArchived(threadId, true, options)
+  } catch (error) {
+    if (!(error instanceof ThreadBusyError)) throw error
+    showArchiveBusyToast(threadId, error.blockers)
+    return
+  }
   // Only when the person has not moved on to another thread in the meantime.
   const now = useAppStore.getState().activeThreadId
   const stillOpen = now ? (openSubagentParentRow(now, useAppStore.getState().threads) ?? now) === threadId : false

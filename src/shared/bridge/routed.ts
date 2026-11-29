@@ -141,6 +141,8 @@ export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> 
   'threads.create': ['hidden', 'subagent'],
   // An owner from before it answers with every message hit, which still names the threads that match.
   'threads.search': ['perThread'],
+  // An owner from before Stop and archive archives whatever the thread still runs, as `force` asks.
+  'threads.archive': ['force'],
   'git.status': GIT_READ,
   'git.diff': GIT_READ,
   'git.log': GIT_READ,
@@ -287,6 +289,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'thread.messageImage': read('thread', ['threadId', 'messageId', 'queueItemId', 'index'], {
     required: ['index']
   }),
+  // A picture file a reply shows by its path (`![…](C:\…\shot.png)`), in pieces: only one the named reply's own text
+  // shows, of a picture type, and only bytes that read as that picture (`handlers.ts`, `thread.replyImage`).
+  'thread.replyImage': read('thread', ['threadId', 'messageId', 'src', 'offset', 'length'], {
+    required: ['messageId', 'src']
+  }),
   'orchestrator.isTurnActive': read('thread', ['threadId']),
   'orchestrator.contextUsage': read('thread', ['threadId', 'draftInput', 'mode']),
   'orchestrator.pendingQuestions': read('thread', ['threadId']),
@@ -334,6 +341,10 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'review.file': read('folder', [...FOLDER, 'scope', 'path', 'oldPath'], {
     required: ['scope', 'path']
   }),
+  // A file the thread's agent wrote, wherever it is on the owner (the changed-files summary under a turn opens it), so
+  // `path` may be absolute: only a path the thread's own Edit and Write calls name, never one on a network share, in a
+  // folder of sign-ins and keys, or in Mousse's data folders outside the thread's own folder (`handlers.ts`).
+  'review.turnFile': read('thread', ['threadId', 'path'], { required: ['path'], absolutePath: true }),
   'git.status': read('folder', [...FOLDER, ...GIT_READ], gitReadV2),
   // How far the branch and its upstream are apart on the remote now, read on the computer that has the folder.
   'git.checkUpstream': read('folder', [...FOLDER]),
@@ -589,10 +600,14 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'threads.pin': write('thread', ['threadId', 'pinned']),
   // Version 2: `agent`, an agent's archive (`ROUTED_AGENT_ARCHIVE_SINCE`): a remote subagent's thread when its stand-in is
   // archived, and `thread_archive` of a thread there. An owner from before it is never sent one (the caller checks).
-  'threads.archive': write('thread', ['threadId', 'archived', ROUTED_AGENT_KEY], { version: 2, since: { [ROUTED_AGENT_KEY]: 2 } }),
+  // Version 3: `force`, Stop and archive: the person's Archive is refused while it would stop something (`thread_busy`),
+  // unless it says so. An owner from before it archives anyway, so it is sent the call without it (`ROUTED_DROPPABLE_KEYS`).
+  'threads.archive': write('thread', ['threadId', 'archived', ROUTED_AGENT_KEY, 'force'], { version: 3, since: { [ROUTED_AGENT_KEY]: 2, force: 3 } }),
   // Legacy: `threads.archive` under its old name. An owner keeps it for a caller that runs an older Mousse; a caller
   // sends it only to an owner that does not advertise `threads.archive` (`ROUTED_RENAMED_METHODS`).
   'threads.settle': write('thread', ['threadId', 'settled']),
+  // The person dismissed the notice of an archive the thread's agent asked for that was kept (`Thread.archiveKept`).
+  'threads.dismissArchiveKept': write('thread', ['threadId']),
   'threads.delete': write('thread', ['threadId', 'operationId', 'expectedGeneration']),
   'threads.regenerateTitle': write('thread', ['threadId']),
   'threads.setWorktreeEnabled': write('thread', ['threadId', 'enabled']),
@@ -639,6 +654,12 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'operations.recover': write('thread', ['threadId', GEN]),
   // A save from another computer is an action the owner can Undo; it names the thread, never a folder.
   'files.write': write('thread', ['threadId', 'path', 'content', ROUTED_STAGED_KEY], {
+    required: ['path', 'content'],
+    ...staging(['content'])
+  }),
+  // The Files panel's save from another computer, the counterpart of a window's `files.writeDirect` there: the file as
+  // typed, into the folder `files.read` reads the thread's files from. It records no action and waits for no turn.
+  'files.save': write('thread', ['threadId', 'path', 'content', ROUTED_STAGED_KEY], {
     required: ['path', 'content'],
     ...staging(['content'])
   }),
@@ -898,12 +919,14 @@ export const ROUTED_LARGE_READS: readonly string[] = [
   'thread.snapshot',
   'thread.messages',
   'thread.messageImage',
+  'thread.replyImage',
   'thread.changesSince',
   'files.read',
   'files.readAsset',
   'git.diff',
   'git.changes',
   'review.file',
+  'review.turnFile',
   'runs.events'
 ]
 export const ROUTED_LARGE_READS_PER_CALLER = 2
@@ -1013,10 +1036,10 @@ export const routedMethodOf = (name: string): string | undefined =>
 export const ROUTED_RENAMED_METHODS: Readonly<
   Record<string, { legacy: string; params: (params: Record<string, unknown>) => Record<string, unknown> }>
 > = Object.freeze({
-  // Archived threads were called settled.
+  // Archived threads were called settled. Such an owner archives whatever the thread still runs, so `force` goes.
   'threads.archive': {
     legacy: 'threads.settle',
-    params: ({ archived, ...rest }: Record<string, unknown>) => ({ ...rest, settled: archived })
+    params: ({ archived, force: _force, ...rest }: Record<string, unknown>) => ({ ...rest, settled: archived })
   }
 })
 
@@ -1149,11 +1172,6 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'A goal is set and changed from the desktop composer of the computer that runs the thread (issue #1207).'
   },
   {
-    methods: ['orchestrator.correctSubagents'],
-    reason:
-      'Also tell subagents is sent by a person at a window or the CLI of the computer that runs the thread; the composer of another computer does not offer it (#1959).'
-  },
-  {
     methods: ['threads.setHidden'],
     reason: "Show in sidebar is offered on the computer that runs a hidden thread: in its bot's chat, or in the top bar of a thread an agent started there (issue #1217)."
   },
@@ -1186,12 +1204,7 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   {
     methods: ['files.root', 'files.writeDirect'],
     reason:
-      'They are the Files panel of a window on the computer itself: a routed call names the thread and gets the daemon search, listing and Undo-able save instead.'
-  },
-  {
-    methods: ['review.turnFile'],
-    reason:
-      'A file a thread’s agent wrote outside its folder is read from a window on that computer only; another computer reviews the thread’s own changes.'
+      'They are the Files panel of a window on the computer itself: a routed call names the thread and gets the daemon search, listing and the save held inside the thread’s folder (files.save) instead.'
   },
   {
     methods: ['files.drives'],

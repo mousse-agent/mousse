@@ -8,6 +8,7 @@ import type { RemoteComputerReach, RemoteListedThread, RemoteReach, RemoteSearch
 import type { MessageRow } from './messageRows'
 import type { ThreadEvent } from '../../types'
 import type { ChatMessage, ThreadActivityState, CreateScheduledJobInput, PendingUserQuestions, QueuedMessage, ScheduledJob, Thread, ThreadSetupFailure, UserQuestion, UserQuestionAnswers, UserQuestionAttachments } from '../../../../shared/types'
+import type { ArchiveBlocker } from '../../../../shared/archiveBlockers'
 import type { ScheduledJobOptionsInput } from '../../../scheduled/validateJobOptions'
 import type { DevGuiTools } from '../../../devgui/DevGuiTools'
 import type { MousseIntegrationsSettings } from '../../../../shared/integrations'
@@ -201,25 +202,28 @@ export type AgentRunCommandResult =
 
 /**
  * What archiving or unarchiving a thread for a personal bot did (`thread_archive`): `changed` is false when the thread
- * already was so. Refused (`thread_running`) while the thread or a subagent below it has a run working or paused.
+ * already was so. Refused while the archive would stop something there or in a subagent below it (`blockers`, from
+ * `archiveBlockers`): `thread_running` while a run works or is paused, `thread_busy` for anything else.
  * A subagent that runs on another computer is archived or unarchived there first, and here only once that computer said
  * so: `there` names its thread there. That computer's refusal is thrown (`RemoteThreadRefusal`); an answer the link lost
  * is `uncertain`, with nothing changed here.
  */
 export type AgentArchiveResult =
   | { status: 'accepted'; archived: boolean; changed: boolean; there?: { threadId: string; computer: string; changed: boolean; gone?: true } }
-  | { status: 'rejected'; reason: 'thread_running' }
+  | { status: 'rejected'; reason: 'thread_running' | 'thread_busy'; blockers?: ArchiveBlocker[] }
   | RemoteUncertain
 
 /**
  * What asking to archive the caller's own thread did (`thread_archive` from a thread's agent): `scheduled` archives it
  * when the running turn ends well, `changed: false` when it already is archived. Refused for a subagent, a bot's thread,
- * a turn no person started, or a run that is not the thread's running turn.
+ * a turn no person started, or a run that is not the thread's running turn; and (`busy`) while the archive would stop
+ * something besides that turn, named by `blockers`.
  */
 export type AgentArchiveOwnResult =
   | { status: 'scheduled' }
   | { status: 'accepted'; changed: false }
   | { status: 'rejected'; reason: 'subagent' | 'not_started_by_person' | 'not_running' }
+  | { status: 'rejected'; reason: 'busy'; blockers: ArchiveBlocker[] }
 
 /**
  * What `thread_update access` did (docs/plans/tool-api.md §2.4): the subagent's access now and its capability revision
@@ -283,7 +287,7 @@ export interface ApprovalRequestInfo {
 /** What an agent's answer to an approval did. Everything but a conflicting key is a value the caller can act on. */
 export type AgentApprovalResult =
   /** Settled by this call (`replayed: false`), or by an earlier call with the same `clientRequestId` (`replayed: true`). */
-  | { ok: true; decision: 'allow' | 'reject'; replayed: boolean; fenced?: true }
+  | { ok: true; decision: 'allow' | 'reject'; replayed: boolean }
   /** A plain question, answered by the bot that started its thread (`supervisorOf`). */
   | { ok: true; answered: 'question'; replayed: boolean }
   /** A plain question that is the user's: the caller is not the bot that started the thread, or the thread's turn is not one it supervises. */

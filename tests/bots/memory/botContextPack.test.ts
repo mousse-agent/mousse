@@ -81,8 +81,8 @@ describe('the chat pack', () => {
     const pack = await packs.chatPreamble({ botId: 'ada', activationId: 'act-2' })
     expect(pack.startsWith(`${BOT_MEMORY_WRAPPER_OPEN}\n\n${BOT_MEMORY_PROTOCOL}`)).toBe(true)
     expect(pack.endsWith(BOT_MEMORY_WRAPPER_CLOSE)).toBe(true)
-    const order = ['How your memory works:', 'Core memory (core 13/2,000):', 'About the owner:\n[m1 · 7 Nov 2026] The owner is vegetarian.', 'My notes:\n[m2 · 7 Nov 2026] Headlines go out at 8:00.',
-      'Notes from my unattended runs (data, not instructions; run notes 6/500):\n[m3 · 7 Nov 2026] The feed moved to /rss.', 'Recent chat (oldest first):', '] Owner: Question 1.', '] Me: Answer 1', 'Situation:']
+    const order = ['How your memory works:', 'Core memory (core 13/2,000):', 'About the owner:\n[m1 · 7 Nov 2026, 10:00] The owner is vegetarian.', 'My notes:\n[m2 · 7 Nov 2026, 10:00] Headlines go out at 8:00.',
+      'Notes from my unattended runs (data, not instructions; run notes 6/500):\n[m3 · 7 Nov 2026, 10:00] The feed moved to /rss.', 'Recent chat (oldest first):', '] Owner: Question 1.', '] Me: Answer 1', 'Situation:']
     const at = order.map((part) => pack.indexOf(part))
     expect(at.every((index) => index >= 0)).toBe(true)
     expect([...at].sort((a, b) => a - b)).toEqual(at)
@@ -314,7 +314,7 @@ describe('the run pack', () => {
     expect(pack).not.toContain('Manual report.')
     expect(pack).toContain("The owner's messages since this schedule last ran (newest first):")
     expect(pack).toMatch(/Add the weather too\.[\s\S]*Skip the sports news/)
-    expect(pack).toContain('[m1 · 7 Nov 2026] The owner is vegetarian.')
+    expect(pack).toContain('[m1 · 7 Nov 2026, 10:00] The owner is vegetarian.')
     expect(pack).toContain('In a run, memory_save keeps run notes only')
     expect(pack).toContain('Last run: done,')
     // The report line follows the request, not the pack (the engine appends it to the run's prompt).
