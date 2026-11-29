@@ -43,16 +43,50 @@ export function gitFoundationFixture() {
       return path
     },
     dispose() {
-      if (previousHome === undefined) delete process.env.MOUSSE_HOME
-      else process.env.MOUSSE_HOME = previousHome
-      const rel = relative(realpathSync(tmpdir()), realpathSync(root))
-      if (isAbsolute(rel) || !rel.startsWith('mousse-foundation-test-') || rel.includes('..')) {
-        throw new Error('Unsafe fixture cleanup path')
+      restoreHome()
+      rmSync(safeRoot(), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    },
+    /**
+     * `dispose` for `afterEach`, which waits on it; give the hook `SETTLE_MS`. After a timeout Vitest stops waiting for
+     * the test, not its work, which goes on holding the repository's lease file and running Git in the folder. `rmSync`'s
+     * retries sleep on the event loop that work needs to finish, so they failed with EPERM, and the work ran on into the
+     * next test. Here the waits let it run: the folder goes once the work has let go of it, and this test's home stays
+     * set until then. A test that passed has nothing left running, and its folder goes at once.
+     */
+    async settle() {
+      const folder = safeRoot()
+      const until = Date.now() + SETTLE_MS - 1_000
+      for (;;) {
+        try {
+          rmSync(folder, { recursive: true, force: true })
+          break
+        } catch (error) {
+          if (!['EPERM', 'EBUSY', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '') || Date.now() > until) {
+            restoreHome()
+            throw new Error(`The test folder was still in use ${SETTLE_MS / 1000} s after the test: work the test started is still running in it.`, { cause: error })
+          }
+          await new Promise((done) => setTimeout(done, 100))
+        }
       }
-      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+      restoreHome()
     }
   }
+
+  function restoreHome() {
+    if (previousHome === undefined) delete process.env.MOUSSE_HOME
+    else process.env.MOUSSE_HOME = previousHome
+  }
+  function safeRoot() {
+    const rel = relative(realpathSync(tmpdir()), realpathSync(root))
+    if (isAbsolute(rel) || !rel.startsWith('mousse-foundation-test-') || rel.includes('..')) {
+      throw new Error('Unsafe fixture cleanup path')
+    }
+    return root
+  }
 }
+
+/** How long `settle` waits for a failed test's work to let go of its folder: the `afterEach` hook's own limit. */
+export const SETTLE_MS = 60_000
 
 /** The repository's packages, for a crash-child bundle written outside the repository. */
 const REPOSITORY_PACKAGES = fileURLToPath(new URL('../../node_modules', import.meta.url))

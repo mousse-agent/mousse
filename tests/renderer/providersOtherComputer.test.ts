@@ -89,6 +89,7 @@ describe('Settings → Providers of another computer', () => {
         case 'providers.instances.signIn': return { operationId: 'op-mac-1', instanceId: params.instanceId, kind: 'sign_in' }
         case 'providers.instances.respondSignIn': return true
         case 'providers.instances.recheck': return macEntries[0]
+        case 'providers.instances.update': return { operationId: 'op-mac-2', instanceId: params.instanceId, kind: params.version ? 'rollback' : 'update' }
         case 'providers.events': {
           const events = params.after === undefined ? [] : macEvents.filter((entry) => entry.seq > (params.after as number))
           macEvents = []
@@ -167,6 +168,14 @@ describe('Settings → Providers of another computer', () => {
       [MAC, 'providers.instances.respondSignIn', { operationId: 'op-mac-1', response: { promptId: 'p1', kind: 'redirect_url', value: 'http://localhost:1455/auth/callback?code=c' } }]
     ])
     expect(local.respondSignIn).not.toHaveBeenCalled()
+  })
+
+  it('goes back to the version that worked there, on that computer', async () => {
+    macEntries = [snapshot({ ...macEntries[0], rollback: { version: '2.1.0', command: 'claude install 2.1.0' } })]
+    await mount()
+    await chooseComputer('Mac mini')
+    await click(button('Go back to v2.1.0'))
+    expect(remoteCalls('providers.instances.update')).toEqual([[MAC, 'providers.instances.update', { instanceId: 'claude:work', version: '2.1.0' }]])
   })
 
   it('opens on this computer again for every link into the page, whichever computer it showed', async () => {

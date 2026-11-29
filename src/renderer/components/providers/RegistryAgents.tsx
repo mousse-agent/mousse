@@ -22,8 +22,8 @@ import {
 } from './providerView'
 
 /**
- * ACP agents Mousse installs from the registry: the Add dialog's searchable list and its confirm
- * panel, and the editor's source, update and downloaded files rows. Each agent shows its
+ * ACP agents Mousse installs from the registry: the Add dialog's searchable list, each row with its
+ * own Add, and the editor's source, update and downloaded files rows. Each agent shows its
  * own logo: the one Mousse ships for known brands, else the registry's icon as the daemon cleaned
  * and cached it (a `data:` URL). The renderer never loads an icon from the registry itself.
  */
@@ -76,21 +76,25 @@ function useRegistrySearch(query: string) {
   return { agents, error, retry }
 }
 
-/** The Add dialog's last step: search the registry, then pick an agent. */
+/** The Add dialog's last step: search the registry, then Add an agent from its row. */
 export function RegistryAgentList({
   query,
   onQuery,
-  selectedId,
+  busyId,
   disabled,
-  onSelect
+  error,
+  onAdd
 }: {
   query: string
   onQuery: (query: string) => void
-  selectedId: string | null
+  /** The agent being added, its row says so. */
+  busyId: string | null
   disabled: boolean
-  onSelect: (agent: RegistryAgentView) => void
+  /** Why adding `busyId`'s agent (or the last one tried) failed. */
+  error: { agentId: string; message: string } | null
+  onAdd: (agent: RegistryAgentView) => void
 }) {
-  const { agents, error, retry } = useRegistrySearch(query)
+  const { agents, error: loadError, retry } = useRegistrySearch(query)
   return (
     <>
       <input
@@ -102,9 +106,9 @@ export function RegistryAgentList({
         spellCheck={false}
         onChange={(event) => onQuery(event.target.value)}
       />
-      {error ? (
+      {loadError ? (
         <div className="prov-load-error">
-          <p className="prov-error">The ACP registry isn&apos;t available: {error}</p>
+          <p className="prov-error">The ACP registry isn&apos;t available: {loadError}</p>
           <button type="button" className="settings-btn" onClick={retry}>
             Try again
           </button>
@@ -114,49 +118,101 @@ export function RegistryAgentList({
       ) : agents.length === 0 ? (
         <p className="settings-muted prov-empty">{query.trim() ? 'No matches' : 'The registry lists no agents for this computer'}</p>
       ) : (
-        <RegistryAgentRows agents={agents} selectedId={selectedId} disabled={disabled} onSelect={onSelect} />
+        <RegistryAgentRows agents={agents} busyId={busyId} disabled={disabled} error={error} onAdd={onAdd} />
       )}
     </>
   )
 }
 
-/** One row per agent: its logo, name and version, then licence, how it is fetched and the checksum label. */
+/**
+ * Everything the registry says about an agent, for its row's tooltip: what it is and who made it,
+ * what Mousse downloads, and what it starts with.
+ */
+export function registryAgentDetails(agent: RegistryAgentView): string {
+  const env = Object.entries(agent.env)
+  return [
+    agent.description,
+    agent.authors.length ? `By ${agent.authors.join(', ')}` : '',
+    agent.distribution === 'binary' ? `Download: ${agent.artifactUrl ?? 'Unknown'}` : `npm package: ${agent.package ?? 'Unknown'}`,
+    `Arguments: ${agent.args.length ? formatArgs(agent.args) : 'None'}`,
+    `Variables: ${env.length ? env.map(([name, value]) => `${name}=${value}`).join(' ') : 'None'}`
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+/**
+ * One row per agent: its logo, name and version, then licence, how it is fetched and the checksum
+ * label, with the rest in its tooltip, and Add on the right. Add installs it at once; a download
+ * without a checksum first asks for its own yes in the row.
+ */
 export function RegistryAgentRows({
   agents,
-  selectedId,
+  busyId,
   disabled,
-  onSelect
+  error,
+  onAdd
 }: {
   agents: readonly RegistryAgentView[]
-  selectedId: string | null
+  busyId: string | null
   disabled: boolean
-  onSelect: (agent: RegistryAgentView) => void
+  error: { agentId: string; message: string } | null
+  onAdd: (agent: RegistryAgentView) => void
 }) {
+  const [confirming, setConfirming] = useState<string | null>(null)
+  const [accepted, setAccepted] = useState(false)
   return (
-    <div className="prov-registry-list" role="radiogroup" aria-label="ACP agents">
+    <div className="prov-registry-list" role="list" aria-label="ACP agents">
       {agents.map((agent) => {
-        const checked = agent.id === selectedId
+        const consent = needsConsent(agent)
+        const asking = consent && confirming === agent.id
+        const busy = busyId === agent.id
+        const failed = error?.agentId === agent.id ? error.message : null
+        const add = () => {
+          if (!consent) return onAdd(agent)
+          setAccepted(false)
+          setConfirming(agent.id)
+        }
         return (
-          <button
+          <div
             key={agent.id}
-            type="button"
-            role="radio"
-            aria-checked={checked}
-            className={`prov-choice prov-registry-row${checked ? ' is-checked' : ''}`}
-            title={agent.description || undefined}
-            disabled={disabled || Boolean(agent.unsupported)}
-            onClick={() => onSelect(agent)}
+            role="listitem"
+            aria-label={agent.name}
+            className={`prov-registry-row${agent.unsupported ? ' is-disabled' : ''}`}
+            title={registryAgentDetails(agent)}
           >
-            <ProviderIcon providerId={agent.id} icon={agent} size={16} />
-            <span className="prov-registry-text">
-              <span className="prov-registry-title">
-                <span className="prov-choice-label">{agent.name}</span>
-                <code className="prov-version">{formatVersion(agent.version) ?? agent.version}</code>
+            <div className="prov-registry-main">
+              <ProviderIcon providerId={agent.id} icon={agent} size={16} />
+              <span className="prov-registry-text">
+                <span className="prov-registry-title">
+                  <span className="prov-choice-label">{agent.name}</span>
+                  <code className="prov-version">{formatVersion(agent.version) ?? agent.version}</code>
+                </span>
+                <span className="prov-registry-meta">{registryAgentMeta(agent)}</span>
+                {agent.unsupported && <span className="prov-registry-meta">{agent.unsupported}</span>}
+                {failed && <span className="prov-error">{failed}</span>}
               </span>
-              <span className="prov-registry-meta">{registryAgentMeta(agent)}</span>
-              {agent.unsupported && <span className="prov-registry-meta">{agent.unsupported}</span>}
-            </span>
-          </button>
+              {!agent.unsupported && !asking && (
+                <button type="button" className="settings-btn" disabled={disabled} aria-label={`Add ${agent.name}`} onClick={add}>
+                  {busy ? 'Adding…' : 'Add'}
+                </button>
+              )}
+            </div>
+            {asking && (
+              <span className="prov-confirm">
+                <span className="prov-warning-text">{UNVERIFIED_NOTE}</span>
+                <span className="prov-confirm-actions">
+                  <ConsentCheck checked={accepted} disabled={disabled} label="Install without a checksum" onChange={setAccepted} />
+                  <button type="button" className="settings-btn" disabled={disabled} onClick={() => setConfirming(null)}>
+                    Cancel
+                  </button>
+                  <button type="button" className="settings-btn" disabled={disabled || !accepted} onClick={() => onAdd(agent)}>
+                    {busy ? 'Adding…' : 'Add and install'}
+                  </button>
+                </span>
+              </span>
+            )}
+          </div>
         )
       })}
     </div>
@@ -170,85 +226,6 @@ function ConsentCheck({ checked, disabled, label, onChange }: { checked: boolean
       <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
       <span>{label}</span>
     </label>
-  )
-}
-
-/** The checksum label, with the unverified sentence under it when the registry gives none. */
-function ChecksumText({ checksum, unverified }: { checksum: RegistryAgentView['checksum']; unverified: boolean }) {
-  return (
-    <span className="prov-source">
-      <span>{checksumLabel(checksum)}</span>
-      {unverified && <span className="prov-warning-text">{UNVERIFIED_NOTE}</span>}
-    </span>
-  )
-}
-
-/**
- * The confirm panel of a registry agent: what Mousse downloads, what it starts with, and the
- * checksum. A download without a checksum needs its own yes before "Add and install".
- */
-export function RegistryConfirmStep({
-  agent,
-  busy,
-  disabled,
-  error,
-  onConfirm
-}: {
-  agent: RegistryAgentView
-  busy: boolean
-  disabled: boolean
-  error: string | null
-  onConfirm: () => void
-}) {
-  const [accepted, setAccepted] = useState(false)
-  const consent = needsConsent(agent)
-  const canAdd = !disabled && (!consent || accepted)
-  const env = Object.entries(agent.env)
-  const about = [agent.description, agent.authors.length ? `By ${agent.authors.join(', ')}` : ''].filter(Boolean).join(' · ')
-  return (
-    <>
-      <SettingsRow title={`${agent.name} ${formatVersion(agent.version) ?? agent.version}`} description={about || undefined} />
-      {agent.distribution === 'binary' ? (
-        <SettingsRow title="Download" description={<code className="prov-registry-code">{agent.artifactUrl ?? 'Unknown'}</code>} />
-      ) : (
-        <SettingsRow title="npm package" description={<code className="prov-registry-code">{agent.package ?? 'Unknown'}</code>} />
-      )}
-      <SettingsRow title="Checksum" description={<ChecksumText checksum={agent.checksum} unverified={consent} />} />
-      <SettingsRow
-        title="Arguments"
-        description={agent.args.length ? <code className="prov-registry-code">{formatArgs(agent.args)}</code> : 'None'}
-      />
-      <SettingsRow
-        title="Variables"
-        description={
-          env.length ? (
-            <span className="prov-source">
-              {env.map(([name, value]) => (
-                <code key={name} className="prov-registry-code">
-                  {name}={value}
-                </code>
-              ))}
-            </span>
-          ) : (
-            'None'
-          )
-        }
-      />
-      <SettingsRow
-        title="Add"
-        description={
-          error ? <span className="prov-error">{error}</span> : busy ? 'Adding and installing…' : 'Mousse adds it as a provider and installs it.'
-        }
-        control={
-          <>
-            {consent && <ConsentCheck checked={accepted} disabled={disabled} label="Install without a checksum" onChange={setAccepted} />}
-            <button type="button" className="settings-btn" disabled={!canAdd} onClick={onConfirm}>
-              {busy ? 'Adding…' : 'Add and install'}
-            </button>
-          </>
-        }
-      />
-    </>
   )
 }
 

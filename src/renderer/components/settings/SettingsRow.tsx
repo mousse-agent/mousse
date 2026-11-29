@@ -154,6 +154,8 @@ export interface SegmentedOption<T extends string | number> {
   value: T
   label: ReactNode
   title?: string
+  /** Shown greyed and skipped: a choice that is not open right now (its `title` says why). */
+  disabled?: boolean
 }
 
 /**
@@ -198,7 +200,7 @@ export function Segmented<T extends string | number>({
             aria-checked={on}
             tabIndex={radioTabIndex(on, index, anyOn)}
             title={option.title}
-            disabled={disabled}
+            disabled={disabled || option.disabled}
             className={on ? 'on' : undefined}
             onClick={() => { if (!on) onChange(option.value) }}
           >

@@ -3184,14 +3184,7 @@ export class NetService {
   private accessMine(caller: RpcCaller): BridgeAccessMine {
     const rt = this.requireEnrolled(),
       policy = rt.policy.get(caller.node)
-    const passes = (method: string): boolean => {
-      try {
-        rt.rpc.authorizedMethod(method, caller)
-        return true
-      } catch {
-        return false
-      }
-    }
+    const passes = this.gatePasses(caller)
     const threads = passes('routed.threads.list')
     return {
       v: 1,
@@ -3204,11 +3197,38 @@ export class NetService {
         threads &&
         passes('routed.editor.folder') &&
         (isEngineCaller(caller) || this.deviceRefusal(caller.node) === undefined),
-      // The level the gate lets through: Off where no bot call passes (blocked, or no read in the grant), and Full only
-      // where a Full call passes too (its grant has write), else Use.
-      bots: !passes('bots.chat.list') ? 'off' : policy.bots === 'full' && !passes('bots.update') ? 'use' : policy.bots,
+      bots: this.botGrantWith(passes, policy.bots),
       maxPermissionMode: policy.maxPermissionMode,
       agentReach: policy.agentReach
+    }
+  }
+  /**
+   * The bot level the gate here lets `caller` through now: `bridge.access.mine`'s `bots`, and what the bots feed tells
+   * the device that reads it (`BotsFeedSnapshot.grant`), so its window shows what its calls would get. Every call is
+   * still checked as it arrives; this decides nothing.
+   */
+  botGrant(caller: RpcCaller): BotLevel {
+    const rt = this.requireEnrolled()
+    return this.botGrantWith(this.gatePasses(caller), rt.policy.get(caller.node).bots)
+  }
+  /**
+   * Off where no bot call passes (blocked, or no read in the grant), and Full only where a Full call passes too (its
+   * grant has write), else the device's bot level.
+   */
+  private botGrantWith(passes: (method: string) => boolean, level: BotLevel): BotLevel {
+    if (!passes('bots.chat.list')) return 'off'
+    return level === 'full' && !passes('bots.update') ? 'use' : level
+  }
+  /** Whether a call of `method` from `caller` would pass the dispatcher's authorization now, without running it. */
+  private gatePasses(caller: RpcCaller): (method: string) => boolean {
+    const rt = this.requireEnrolled()
+    return (method) => {
+      try {
+        rt.rpc.authorizedMethod(method, caller)
+        return true
+      } catch {
+        return false
+      }
     }
   }
   /** `net.update.there` for a device of the old networking: its version asked again, or one step of updating it. */
