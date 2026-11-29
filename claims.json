@@ -155,6 +155,23 @@
       "expiresAt": "2026-11-29T22:36:22.425Z"
     },
     {
+      "task": "issue-565-text-delivery",
+      "session": "Aeonix-6922aa",
+      "machine": "Aeonix",
+      "branch": "issue-565-text-delivery",
+      "paths": [
+        "src/main/pill/textDelivery",
+        "native/input-helper",
+        "package.json",
+        ".github/workflows/package.yml",
+        "scripts/build-input-helper.mjs",
+        "tests/pillTextDelivery.test.ts",
+        "docs/plans/pill.md"
+      ],
+      "claimedAt": "2026-11-29T20:39:37.345Z",
+      "expiresAt": "2026-11-29T22:39:37.345Z"
+    },
+    {
       "task": "issue-565-turn-detector",
       "session": "Aeonix-fc1ea4",
       "machine": "Aeonix",
