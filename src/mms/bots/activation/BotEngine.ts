@@ -11149,10 +11149,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * in the bot's chat, which it reads with its next turn.
    */
   async answerChainHold(botId: string, holdId: string, answer: 'continue' | 'stop'): Promise<{ sent: number; stopped: number; failed: number }> {
-    this.entry(botId)
-    const batch = this.store.chainHold(holdId)
-    if (batch?.botId !== botId || batch.status !== 'held') throw new BotEngineError('hold_settled', 'These were already answered. The chat shows what waits now.')
-    if (this.answeringHolds.has(botId)) throw new BotEngineError('conflict', 'This was already answered; what was held is being sent.')
+    this.chainHoldCheck(botId, holdId)
     const counts = { sent: 0, stopped: 0, failed: 0 }
     const settle = (hold: BotChainHold, status: 'stopped' | 'failed', line: string, reason?: string) => this.store.db.transaction(() => {
       if (!this.store.settleChainHold(hold.holdId, status, reason)) return false
@@ -11182,6 +11179,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.answeringHolds.delete(botId)
       this.changed({ botId })
     }
+  }
+
+  /**
+   * The check `answerChainHold` makes before it changes anything, without answering: the batch `holdId` is the bot's and
+   * still held, else `hold_settled`. Another device's answer is refused with it before the call is taken. So is one
+   * that comes while another answer to the bot is still sending: that answer took everything held when it came.
+   */
+  chainHoldCheck(botId: string, holdId: string): void {
+    this.entry(botId)
+    const batch = this.store.chainHold(holdId)
+    if (batch?.botId !== botId || batch.status !== 'held') throw new BotEngineError('hold_settled', 'These were already answered. The chat shows what waits now.')
+    if (this.answeringHolds.has(botId)) throw new BotEngineError('hold_settled', 'These were already answered; what was held is being sent. The chat shows what waits once it is done.')
   }
 
   /** Sends one held step, settling it in the same transaction; false when something else settled it first. */

@@ -149,8 +149,21 @@ export interface BotCallOptions extends RoutedCallOptions {
  * end, and finds the outcome of a call whose reply was lost (the same request id, never a fresh one).
  * Every failure it raises is a `DomainRpcError` a window can show.
  */
+/** What a computer's `net.info` says of the methods it takes. */
+interface PeerVersions {
+  routed: Record<string, number>
+  bots?: Record<string, number>
+}
+
+function versionsIn(value: unknown): Record<string, number> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const out: Record<string, number> = {}
+  for (const [method, version] of Object.entries(value)) if (Number.isSafeInteger(version)) out[method] = version as number
+  return out
+}
+
 export class RoutedClient {
-  private readonly versionCache = new WeakMap<BridgeClient, Promise<Record<string, number> | undefined>>()
+  private readonly infoCache = new WeakMap<BridgeClient, Promise<PeerVersions | undefined>>()
   private readonly large = new Map<NodeId, { running: number; waiting: Array<() => void> }>()
   private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>
 
@@ -160,7 +173,19 @@ export class RoutedClient {
 
   /** The versions of the routed rows `node` accepts; undefined for a computer from before the API. */
   async versions(node: NodeId, session = this.deps.session(node)): Promise<Record<string, number> | undefined> {
-    let held = this.versionCache.get(session)
+    return (await this.info(node, session))?.routed
+  }
+
+  /**
+   * The versions of the bot methods `node` offers other devices (`net.info`'s `bots`); undefined for a computer from
+   * before it said them, which has none of the methods added since.
+   */
+  async botVersions(node: NodeId, session = this.deps.session(node)): Promise<Record<string, number> | undefined> {
+    return (await this.info(node, session))?.bots
+  }
+
+  private info(node: NodeId, session: BridgeClient): Promise<PeerVersions | undefined> {
+    let held = this.infoCache.get(session)
     if (!held) {
       held = (async () => {
         try {
@@ -168,21 +193,17 @@ export class RoutedClient {
             id: newId('rpc'),
             deadlineMs: 10_000,
             signal: this.deps.signal
-          })) as { routed?: unknown } | null
-          const routed = info?.routed
-          if (!routed || typeof routed !== 'object' || Array.isArray(routed)) return undefined
-          const out: Record<string, number> = {}
-          for (const [method, version] of Object.entries(routed))
-            if (Number.isSafeInteger(version)) out[method] = version as number
-          return out
+          })) as { routed?: unknown; bots?: unknown } | null
+          const routed = versionsIn(info?.routed)
+          return routed ? { routed, bots: versionsIn(info?.bots) } : undefined
         } catch (error) {
           // A computer from before `net.info` answers `forbidden`: it has none of the API.
           if (error instanceof NetError && error.code === 'forbidden') return undefined
           throw error
         }
       })()
-      this.versionCache.set(session, held)
-      held.catch(() => this.versionCache.delete(session))
+      this.infoCache.set(session, held)
+      held.catch(() => this.infoCache.delete(session))
     }
     return held
   }

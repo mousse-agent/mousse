@@ -10,15 +10,19 @@
  * - a held wake: never set again beside it, even after the owner writes
  * - a reset, a delete and the purge: what was held goes, and nothing can send it
  * - a crash: what is held survives a restart, and Continue after a crash midway sends each message once
- * - who may answer: only a person at a window on this computer, never the CLI, an agent or another device
+ * - who may answer: only a person at a Mousse window, on this computer or on another device (#2045), never the CLI or an
+ *   agent; another device's answer only with its router's person mark, and a stale batch refused before it is taken
+ * - two devices at once: an answer that meets one still sending is `hold_settled` before it is taken, never uncertain
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotChainHold } from '../../src/mms/bots/store/BotStore'
 import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import { registerPersonalBotMethods } from '../../src/mms/bots/registerMethods'
 import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
+import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
+import type { RpcContext } from '../../src/mms/net/contracts'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import { MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER } from '../../src/shared/bots/personal/botMessages'
 import { MAX_SAME_WAKES } from '../../src/shared/bots/personal/wakes'
@@ -288,5 +292,53 @@ describe('who may answer', () => {
     const gui = { connection: { ...base.connection, clientType: 'gui' } } as unknown as HandlerContext
     await expect(domains.dispatch(gui, 'bots.chainHold.answer', { ...params, answer: 'maybe' })).rejects.toMatchObject({ code: 'invalid_params' })
     expect(await domains.dispatch(gui, 'bots.chainHold.answer', params)).toEqual({ sent: 1, stopped: 0, failed: 0 })
+  })
+
+  it('another device answers through its remote row, as a person only, and once', async () => {
+    const methods = remoteBotMethods({ bots: () => f.bots.service, reach: { level: () => 'use', canReach: () => true } })
+    const row = methods.find((method) => method.method === 'bots.chainHold.answer')!
+    const caller = { caller: { node: 'n_phone', user: 'u' } } as unknown as RpcContext
+    const call = async (params: Record<string, unknown>) => {
+      const valid = row.validate!(params)
+      row.authorize?.(valid, caller)
+      await row.authorizeNew?.(valid, caller)
+      return row.handle(valid, caller)
+    }
+    const turn = await plusyPastItsLimit()
+    const { held } = await send(plusy, turn.activation.id, 'Alpha', 'The login page returns a 500.')
+    const params = { botId: plusy, holdId: held!.holdId, answer: 'continue' }
+    // Without the mark a device's router sets only for a person's window, or with any other value: refused, nothing sent.
+    await expect(call(params)).rejects.toMatchObject({ code: 'bad_request' })
+    for (const mark of [{ window: 'agent' }, { window: true }])
+      await expect(call({ ...params, ...mark })).rejects.toMatchObject({ code: 'forbidden', details: { reason: 'person_only' } })
+    expect(received(alpha)).toEqual([])
+    expect(await call({ ...params, window: 'person' })).toEqual({ sent: 1, stopped: 0, failed: 0 })
+    expect(received(alpha)).toEqual([expect.stringContaining('The login page returns a 500.')])
+    // Again, or from another device: settled already, refused before the call is taken, and nothing is sent twice.
+    await expect(call({ ...params, window: 'person' })).rejects.toMatchObject({ code: 'conflict', details: { reason: 'hold_settled' } })
+    expect(received(alpha)).toHaveLength(1)
+  })
+
+  it('an answer from a second device while the first still sends is refused before it is taken, not left uncertain', async () => {
+    const methods = remoteBotMethods({ bots: () => f.bots.service, reach: { level: () => 'use', canReach: () => true } })
+    const row = methods.find((method) => method.method === 'bots.chainHold.answer')!
+    const caller = { caller: { node: 'n_phone', user: 'u' } } as unknown as RpcContext
+    const turn = await plusyPastItsLimit()
+    const { held } = await send(plusy, turn.activation.id, 'Alpha', 'The login page returns a 500.')
+    await send(plusy, turn.activation.id, 'Alpha', 'Signup fails too.')
+    // The first answer's Continue waits on the receiving bot (its start, say) with what it took still `held`.
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const engine = f.bots as unknown as { continueHeld: (hold: BotChainHold) => Promise<boolean> }
+    const real = engine.continueHeld.bind(engine)
+    const spy = vi.spyOn(engine, 'continueHeld').mockImplementationOnce(async (hold) => (await gate, real(hold)))
+    const first = answer(plusy, held!.holdId, 'continue')
+    await vi.waitFor(() => expect(spy).toHaveBeenCalled())
+    // The second device's check, run before the call is marked running: a plain refusal, so nothing is uncertain.
+    const valid = row.validate!({ botId: plusy, holdId: card(plusy)!.holdId, answer: 'continue', window: 'person' })
+    await expect(Promise.resolve().then(() => row.authorizeNew?.(valid, caller))).rejects.toMatchObject({ code: 'conflict', details: { reason: 'hold_settled' } })
+    release()
+    expect(await first).toEqual({ sent: 2, stopped: 0, failed: 0 })
+    expect(received(alpha)).toHaveLength(2)
   })
 })
