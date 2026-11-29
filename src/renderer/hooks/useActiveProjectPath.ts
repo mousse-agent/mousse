@@ -218,6 +218,26 @@ export function useActiveProjectPath(): string | null {
 const NO_THREAD_FOLDER = 'This thread has no folder'
 
 /**
+ * The folder the Files panel names for a thread of another computer, from that computer's workspace lookup: its ready
+ * worktree, or the project folder it reads the thread's files in until the worktree is made. `pending` while a
+ * worktree is still being made.
+ */
+function routedFilesRoot(workspace: ResolvedWorkspace): { root: string; pending?: boolean; unavailable?: string } {
+  if (workspace.path) return { root: workspace.path }
+  if (workspace.filesFolder) return { root: workspace.filesFolder }
+  if (workspace.pending) return { root: '', pending: true, unavailable: WORKTREE_NOT_READY }
+  return { root: '', unavailable: workspace.unavailable ?? NO_THREAD_FOLDER }
+}
+
+/**
+ * {@link routedFilesRoot} for `threadId`, outside a component (a file link). `files.root` answers a window of the
+ * thread's own computer only. Shares a lookup already running for the thread.
+ */
+export async function remoteFilesRoot(profileId: string | null, threadId: string): Promise<{ root: string; pending?: boolean; unavailable?: string }> {
+  return routedFilesRoot(await resolveShared(`${profileId}:${threadId}`, threadId))
+}
+
+/**
  * The folder the Files panel and the terminal name for the selected thread. Empty with `unavailable` when the
  * lookup finished without one, so a panel says why instead of loading forever.
  */
@@ -240,11 +260,11 @@ export function useFilesRoot(): { root: string; label: string; loading: boolean;
       // `files.root` answers a window of the thread's own computer only. A thread of another computer names its folder
       // through the routed workspace lookup the side card shares; listing and reading go to that computer by thread.
       void resolveShared(scope, activeThreadId, changed).then((workspace) => {
-        if (workspace.path) settle(workspace.path)
-        else if (workspace.filesFolder) settle(workspace.filesFolder)
+        const found = routedFilesRoot(workspace)
+        if (found.root) settle(found.root)
         // A worktree still being made: the next turn phase or worktree change looks again.
-        else if (workspace.pending && hasProject) return
-        else settle('', workspace.unavailable ?? NO_THREAD_FOLDER)
+        else if (found.pending && hasProject) return
+        else settle('', found.pending ? NO_THREAD_FOLDER : found.unavailable)
       }, (error: unknown) => settle('', failureText(error)))
       return () => { cancelled = true }
     }

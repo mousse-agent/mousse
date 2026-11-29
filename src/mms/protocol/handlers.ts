@@ -5334,6 +5334,36 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         if (lease) releaseExecutionLeaseHandle(lease)
       }
     }
+    case 'files.save': {
+      // The Files panel's save from another computer, the counterpart of `files.writeDirect` for a window here: the
+      // file as typed, with no action recorded (the turn's Undo stays as it is) and no execution lease, so a running
+      // turn or an open terminal never holds it up. It saves into the folder the routed `files.read` reads the thread's
+      // files from, held there by the routed guard. Every other caller keeps `files.write`.
+      if (!ctx.connection?.bridgeCaller) throw new DomainRpcError('forbidden', 'Only another of your computers saves a file with files.save')
+      const p = isObject(params) ? params : {}
+      asString(p.threadId, 'threadId', 256)
+      // An empty file is a valid save, so this is not `asString`. A large file arrives staged, at most what staging holds.
+      if (typeof p.content !== 'string') throw new DomainRpcError('invalid_params', 'content must be a string')
+      if (p.content.length > ROUTED_STAGE_ITEM_BYTES) throw new DomainRpcError('file_too_large', 'This file is too large to save from another computer. Nothing was written.')
+      const content = p.content
+      return await fileCall(ctx, async () => {
+        const root = await filesRootContext(ctx, p)
+        const guard = guardFor(ctx)
+        const wanted = asString(p.path, 'path', 4096)
+        // What the repository says about hooks and configuration is looked up first, without blocking the daemon.
+        await guard.prepare?.(root, wanted, 'write').catch(() => undefined)
+        let guarded: GuardedPath
+        try {
+          guarded = guard.resolve(root, wanted, 'write')
+        } catch (error) {
+          throw refusedPath(error)
+        }
+        const lines = await ctx.mms.fileService.writeFile(root, guarded.relative, content, guard, guarded)
+        ctx.mms.lineEditStats.record('manual', lines)
+        getWorkspaceIndexRegistry().invalidate(root)
+        return { path: guarded.relative }
+      })
+    }
     case 'files.stat': {
       const p = isObject(params) ? params : {}
       await materializeRequestedWorkspace(ctx, p)

@@ -525,6 +525,7 @@ export const PROTOCOL_METHODS = [
   'files.list',
   'files.read',
   'files.write',
+  'files.save',
   'files.stat',
   'files.root',
   'files.drives',

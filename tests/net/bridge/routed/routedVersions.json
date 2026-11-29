@@ -139,6 +139,11 @@
     "digest": "1b098c3cb6018928",
     "security": "23c8269058d1b9db"
   },
+  "files.save": {
+    "version": 2,
+    "digest": "deeb1b534049ea69",
+    "security": "4ad9001de2441ed0"
+  },
   "files.stat": {
     "version": 1,
     "digest": "1ccca53cbbe58375",
