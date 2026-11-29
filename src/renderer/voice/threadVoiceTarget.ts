@@ -22,10 +22,10 @@ export interface VoiceThreadSource {
 /** C4 passes the composer Send handler with a text override, including its admission errors. */
 export function createThreadVoiceTarget(threadId: string, send: VoiceTarget['send']): VoiceTarget {
   const { profileId } = useAppStore.getState()
-  return createQuickChatVoiceTarget(async (text) => {
+  return createQuickChatVoiceTarget(async (text, options) => {
     const state = useAppStore.getState()
     if (state.activeThreadId !== threadId || state.profileId !== profileId) throw new Error('The conversation was closed')
-    await send(text)
+    await send(text, options)
   }, {
     getSnapshot: () => {
       const state = useAppStore.getState()
