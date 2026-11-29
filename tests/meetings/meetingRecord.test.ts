@@ -52,9 +52,9 @@ describe('the local meeting record', () => {
     await call('meetings.append', { id, segment: second })
     expect(readFileSync(transcript, 'utf8').startsWith(firstBytes)).toBe(true)
     expect(await call('meetings.get', { id })).toMatchObject({ state: 'paused', segments: [first, second] })
-    const finished = await call('meetings.finish', { id })
+    const finished = store.finish(id)
     expect(finished).toMatchObject({ state: 'done', finishedAt: expect.any(String) })
-    expect(await call('meetings.finish', { id })).toEqual(finished)
+    expect(store.finish(id)).toEqual(finished)
     await expect(call('meetings.append', { id, segment: first })).rejects.toMatchObject({ code: 'invalid_state' })
     expect(await call('meetings.list', {})).toEqual([finished])
     expect(readdirSync(join(profileHome, 'meetings')).sort()).toEqual([id + '.json', id + '.jsonl'])
@@ -74,9 +74,9 @@ describe('the local meeting record', () => {
       { ...recording, state: 'interrupted' }, { ...paused, state: 'interrupted' }, done
     ]))
     await expect(call('meetings.append', { id: recording.id, segment: first })).rejects.toMatchObject({ code: 'invalid_state' })
-    const finished = await call('meetings.finish', { id: recording.id }) as MeetingRecord
+    const finished = store.finish(recording.id)
     expect(finished).toMatchObject({ state: 'done' })
-    expect(await call('meetings.finish', { id: recording.id })).toEqual(finished)
+    expect(store.finish(recording.id)).toEqual(finished)
     expect(await call('meetings.get', { id: recording.id })).toEqual({ ...finished, segments: [first] })
   })
 
