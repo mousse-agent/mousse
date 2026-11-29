@@ -256,23 +256,6 @@
       "expiresAt": "2026-11-29T23:02:59.010Z"
     },
     {
-      "task": "issue-565-text-delivery",
-      "session": "Aeonix-6922aa",
-      "machine": "Aeonix",
-      "branch": "issue-565-text-delivery",
-      "paths": [
-        "src/main/pill/textDelivery",
-        "native/input-helper",
-        "package.json",
-        ".github/workflows/package.yml",
-        "scripts/build-input-helper.mjs",
-        "tests/pillTextDelivery.test.ts",
-        "docs/plans/pill.md"
-      ],
-      "claimedAt": "2026-11-29T20:39:37.345Z",
-      "expiresAt": "2026-11-29T22:39:37.345Z"
-    },
-    {
       "task": "mac-self-update",
       "session": "Animatrix-72cfe2",
       "machine": "Animatrix",
