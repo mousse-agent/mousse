@@ -1,8 +1,8 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { InstallOwner } from '../../../shared/harness/status'
-import type { CodexModelRoute, ModelRouteView } from '../../../shared/harness/modelRoute'
-import { maskKey, readCodexConfig, routeOffer, routeTable } from '../vendors/codex/providerRoute'
+import type { CodexModelRoute } from '../../../shared/harness/modelRoute'
+export { codexModelRouteView } from '../vendors/codex/routeRuntime'
 import type { HarnessCaps } from '../../../shared/harness/types'
 import type { PermissionLimits } from '../../../shared/permissionMode'
 import type { ProviderLoginResult } from '../../../shared/providerAuth'
@@ -17,6 +17,7 @@ import { telemetryOf } from '../telemetry'
 import { reportedUsageWindows, snapshotPlan, snapshotResets, usageWindows } from '../vendors/codex/rateLimits'
 import { decodeInstanceConfig, realPathOf, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver, type InstanceConfig, type RuntimeUsage } from '../driver'
 import { createManagedCodexRuntime } from '../vendors/codex/managedRuntime'
+import { codexModelRouteView, ROUTE_METHOD_LABEL, ROUTE_USAGE, routeAuthReading } from '../vendors/codex/routeRuntime'
 import { ownedHomeProblem } from '../ownedHome'
 import { ptyAvailable, redactSignIn, runInPty, terminalText, transcriptLinks, type PtyRun, type PtySpawn } from '../pty'
 import { recordHarnessSpawn, runHarness } from '../spawn'
@@ -144,7 +145,7 @@ interface OwnedSignIn {
 }
 
 function readAuth(service: CodexProviderService, status: Awaited<ReturnType<CodexProviderService['status']>>, owned?: OwnedSignIn): AuthReading {
-  if (service.customRoute()) return routeAuth(service, status)
+  if (service.customRoute()) return routeAuthReading(service, status)
   const methodLabel = 'ChatGPT sign-in'
   switch (status.state) {
     case 'connected': {
@@ -181,24 +182,11 @@ function readAuth(service: CodexProviderService, status: Awaited<ReturnType<Code
 }
 
 /**
- * An entry on its model route: ready when the key in config.toml was accepted, with what it bills.
- * Signing in with ChatGPT changes nothing here, so no sign-in is offered; a problem says what to fix.
- */
-function routeAuth(service: CodexProviderService, status: Awaited<ReturnType<CodexProviderService['status']>>): AuthReading {
-  const methodLabel = ROUTE_METHOD_LABEL
-  if (status.state === 'connected') {
-    const account = service.account()
-    return { state: 'signed_in', methodLabel, credential: 'api_key', ...(account?.label ? { account: { label: account.label } } : {}), ...(account?.subject ? { subject: account.subject } : {}) }
-  }
-  return { state: 'unknown', methodLabel, ...(status.message ? { message: status.message } : {}) }
-}
-
-/**
  * The plan's limits as Codex reports them to the user's own sign-in (the same numbers the CLI
  * shows). When Codex cannot be asked now, the last snapshot it sent stands in and says so.
  */
 async function readUsage(service: CodexProviderService, signal: AbortSignal): Promise<RuntimeUsage> {
-  if (service.customRoute()) return { status: 'unavailable', windows: [], message: 'This entry bills an API key, which has no plan limits here.' }
+  if (service.customRoute()) return ROUTE_USAGE
   const limits = await service.rateLimits(signal)
   const windows = limits.live ? usageWindows(limits.snapshot) : reportedUsageWindows(limits.snapshot, Date.now())
   if (!windows.length) return { status: 'unavailable', windows: [], message: 'Codex reported no usage limits for this plan.' }
@@ -219,10 +207,10 @@ async function readUsage(service: CodexProviderService, signal: AbortSignal): Pr
 export function decodeCodexConfig(raw: Record<string, unknown> | undefined, instanceId?: string): InstanceConfig {
   const managed = raw?.setup === 'managed'
   const config = decodeInstanceConfig(raw, { privateHome: true })
-  // A managed entry runs on its ChatGPT plan only, until its own settings can choose a provider.
-  if (managed) return { ...config, setup: 'managed', home: 'private' }
-  if (instanceId === CODEX_INSTANCE_ID) config.home = 'default'
   const modelRoute = decodeModelRoute(raw?.modelRoute)
+  // A managed entry runs in its private home, on its ChatGPT plan or the provider its own config.toml offers.
+  if (managed) return { ...config, setup: 'managed', home: 'private', ...(modelRoute ? { modelRoute } : {}) }
+  if (instanceId === CODEX_INSTANCE_ID) config.home = 'default'
   return { ...config, ...(raw?.setup === 'existing' ? { setup: 'existing' as const } : {}), ...(modelRoute ? { modelRoute } : {}) }
 }
 
@@ -232,33 +220,6 @@ function decodeModelRoute(raw: unknown): CodexModelRoute | undefined {
   const { kind, table, baseUrl } = raw as Record<string, unknown>
   return kind === 'custom' && typeof table === 'string' && table && typeof baseUrl === 'string' && baseUrl ? { kind, table, baseUrl } : undefined
 }
-
-/**
- * The model provider an entry runs on, for the provider editor: the agreed route read now, or the
- * provider config.toml selects, offered to agree to. The key appears only masked.
- */
-export function codexModelRouteView(route: CodexModelRoute | undefined, home: string): ModelRouteView {
-  const reading = readCodexConfig(home)
-  const found = routeOffer(reading)
-  const offer = found.kind === 'offer' && (found.table !== route?.table || found.baseUrl !== route?.baseUrl)
-    ? { offer: { table: found.table, name: found.name, baseUrl: found.baseUrl, host: found.host, keyMasked: found.keyMasked } }
-    : {}
-  if (!route) return { kind: 'chatgpt', ...offer, ...(found.kind === 'problem' ? { problem: found.message } : {}) }
-  const read = routeTable(route, reading)
-  if (!read.ok) {
-    let host = route.baseUrl
-    try {
-      host = new URL(route.baseUrl).host
-    } catch {
-      // Shown as stored.
-    }
-    return { kind: 'custom', table: route.table, host, problem: read.message, ...offer }
-  }
-  return { kind: 'custom', table: route.table, name: read.table.name, host: read.table.host, keyMasked: maskKey(read.table.key), ...offer }
-}
-
-/** An entry that runs on a route says what it bills wherever the ChatGPT sign-in was named. */
-const ROUTE_METHOD_LABEL = 'API key'
 
 /**
  * The command that updates a Codex its owner installed. Homebrew has a cask and a formula both

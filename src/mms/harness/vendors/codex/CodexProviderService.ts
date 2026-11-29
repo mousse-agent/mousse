@@ -2135,7 +2135,8 @@ export class CodexProviderService {
 
   /** Lists the account's models (`model/list`, every page) and stores them for the picker. */
   async refreshModels(): Promise<LlmModelOption[]> {
-    if (this.options.models) {
+    // A route lists its provider's models through Codex, not the service's own source (a plan's list).
+    if (this.options.models && !this.customRoute()) {
       const epoch = this.modelsEpoch
       const listed = await this.options.models.list()
       if (!listed.length) throw new Error('Codex returned no models')

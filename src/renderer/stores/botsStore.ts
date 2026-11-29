@@ -24,6 +24,7 @@ import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
 import { copyRemotePictures, filesToSend, forgetFailedRemoteFiles, forgetRemoteBot, holdRemotePreview, isRemoteBot, onRemoteFileCopied, placeRemoteFiles, recheckRemoteCopies, resetRemoteBotFiles, setRemoteBotLookup, type RemoteFileRead } from './remoteBotFiles'
 import type { ChatReference } from '../../shared/chatReferences'
 import { threadLink } from '../../shared/threadLink'
+import { useBotBrowserStore } from './botBrowserStore'
 
 /**
  * The owner's bots in the Chats tab (Bot Phase 1 §5.12): the list, each bot's chat as far as it
@@ -833,6 +834,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
         set({ error: refusal, errorBotId: botId })
         return
       }
+      // The owner speaks to the bot (an answer to its question, or more work): its browser, if this window holds it, goes
+      // back to it first. Nothing waits for that.
+      useBotBrowserStore.getState().answered(botId)
       const owner = epoch
       // The same words sent again after a failure reuse their request id, so they are not sent twice. Words sent
       // again while the first are still on their way are a second message, with their own id.

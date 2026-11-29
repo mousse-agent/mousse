@@ -106,10 +106,10 @@ describe('the view the provider editor reads', () => {
     expect(JSON.stringify(changed)).not.toContain(KEY)
   })
 
-  it("keeps a stored route on an entry on the user's Codex, never on a managed one", () => {
+  it("keeps a stored route on an entry on the user's Codex and on a managed one", () => {
     const stored = { modelRoute: { kind: 'custom', table: 'mine', baseUrl: BASE } }
     expect(decodeCodexConfig(stored, 'codex').modelRoute).toEqual(stored.modelRoute)
-    expect(decodeCodexConfig({ ...stored, setup: 'managed' }, 'codex:managed').modelRoute).toBeUndefined()
+    expect(decodeCodexConfig({ ...stored, setup: 'managed' }, 'codex:managed')).toMatchObject({ setup: 'managed', home: 'private', modelRoute: stored.modelRoute })
     expect(decodeCodexConfig({ modelRoute: { kind: 'custom', table: 'mine' } }, 'codex').modelRoute).toBeUndefined()
   })
 })
@@ -169,10 +169,11 @@ describe('the gateway', () => {
     expect(shown.filter((entry) => entry.canRouteModels).map((entry) => entry.instanceId)).toEqual(['codex'])
   })
 
-  it('refuses a managed entry', async () => {
-    const { gateway, changed } = harness(home(GOOD), { setup: 'managed' })
-    await expect(gateway.instances.setModelRoute({ instanceId: 'codex', route: { table: 'mine', baseUrl: BASE } })).rejects.toThrow('runs on its ChatGPT plan')
-    expect(changed).not.toHaveBeenCalled()
+  it('records the agreement for a managed entry too, on its own config.toml', async () => {
+    const { gateway, changed, stored } = harness(home(GOOD), { setup: 'managed' })
+    await gateway.instances.setModelRoute({ instanceId: 'codex', route: { table: 'mine', baseUrl: BASE } })
+    expect(stored().modelRoute).toEqual({ kind: 'custom', table: 'mine', baseUrl: BASE })
+    expect(changed).toHaveBeenCalledTimes(1)
   })
 })
 

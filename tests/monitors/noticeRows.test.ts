@@ -84,6 +84,15 @@ describe('the transcript', () => {
     expect(html).toContain('Noted.')
   })
 
+  it('a note an older build saved from a sender no longer listed (a relayed correction) still names a sender', () => {
+    const legacy = { ...note, from: 'person', senderTitle: 'Planner' } as unknown as AgentNotePayload
+    const planned = planWakeNotice([row(legacy)])
+    expect(planned.text).toContain('Another thread "Planner"')
+    const html = render([message('wake', 'user', [{ type: 'text', text: planned.text }], { subagentNotice: planned.items })])
+    expect(html).toContain('Agent “Planner”')
+    expect(`${planned.text}${html}`).not.toContain('undefined')
+  })
+
   it('draws a due wake-up as a quiet row that opens on its brief', () => {
     const wake: ThreadWakePayload = { kind: 'thread_wake', wakeId: 'wake-1', label: 'Following up · acme/app#12 · checks passed', brief: 'Merge it if green.', text: '<mousse_notice kind="thread_wake">\nA wake-up you set is due.\n</mousse_notice>', attention: 'needed' }
     const timed: ThreadWakePayload = { ...wake, wakeId: 'wake-2', label: 'Following up', brief: 'Check the nightly.' }

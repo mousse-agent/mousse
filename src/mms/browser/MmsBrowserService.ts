@@ -69,7 +69,7 @@ export interface MmsBrowserServiceOptions {
   createManagedBackend?: () => BrowserBackendPort
   admitManagedLaunch?: () => Promise<{ release(): void }>
   /** The thread browsers' view clock and hold lease (tests). */
-  views?: Pick<ThreadBrowsersOptions, 'holdLeaseMs' | 'leaseTimer' | 'now' | 'computerName'>
+  views?: Pick<ThreadBrowsersOptions, 'holdLeaseMs' | 'leaseTimer' | 'now' | 'computerName' | 'personWaitMs'>
   /** How long a thread agent waits for its window to open an in-app tab, and how often it looks (tests). */
   tabWait?: { timeoutMs?: number; pollMs?: number; now?: () => number; sleep?: (ms: number) => Promise<void> }
 }
