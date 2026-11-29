@@ -31,16 +31,57 @@ type TurnLike = { userMsg?: UIMessage; assistantMsgs: UIMessage[] };
 
 /**
  * The React key of a turn. The optimistic id stays the key after the saved id
- * replaces it, so the bubble neither unmounts nor re-lands.
+ * replaces it, so the bubble neither unmounts nor re-lands. A first turn
+ * without its prompt takes `lead` (`holdLeadTurnKey`) when there is one.
  */
 export function resolveTurnKey(
   turn: { userMsg?: { id: string } },
   index: number,
-  alias: ReadonlyMap<string, string>,
+  alias: { get(id: string): string | undefined },
+  lead?: string | null,
 ): string {
-  return turn.userMsg
-    ? (alias.get(turn.userMsg.id) ?? turn.userMsg.id)
-    : `turn-${index}`;
+  if (turn.userMsg) return alias.get(turn.userMsg.id) ?? turn.userMsg.id;
+  return index === 0 && lead ? lead : `turn-${index}`;
+}
+
+/**
+ * The key a first turn without its prompt has (`key`), and a message of it (`memberId`) that stays in that turn as
+ * earlier messages arrive. `aliases` holds, by prompt id, the key of a turn that showed without its prompt first.
+ */
+export type LeadTurnMemory = {
+  held: { key: string; memberId: string } | null;
+  aliases: Map<string, string>;
+};
+
+const holdsMessage = (turn: TurnLike, id: string): boolean =>
+  turn.userMsg?.id === id || turn.assistantMsgs.some((message) => message.id === id);
+
+/**
+ * A long thread opens with its newest messages, so its first turn can start above them and show without its prompt.
+ * Each earlier page fills that turn in from above, and one of them brings its prompt. The turn keeps one key all the
+ * while: the first time it shows without a prompt it is keyed by its first message, and the key stays with the turn
+ * that holds that message, under its prompt's id once the prompt is there. A key that changed would mount the turn
+ * again: what was opened in it closes, and the place of a reader in it is lost, so the view jumps.
+ *
+ * Updates `memory` and returns the key of the first turn when it has no prompt, else null. Calling it again with the
+ * same turns changes nothing.
+ */
+export function holdLeadTurnKey(turns: readonly TurnLike[], memory: LeadTurnMemory): string | null {
+  const held = memory.held;
+  if (held) {
+    const turn = turns.find((candidate) => holdsMessage(candidate, held.memberId));
+    if (turn?.userMsg) {
+      if (!memory.aliases.has(turn.userMsg.id)) memory.aliases.set(turn.userMsg.id, held.key);
+      memory.held = null;
+    } else if (!turn) memory.held = null;
+  }
+  const first = turns[0];
+  if (!first || first.userMsg) return null;
+  if (memory.held && holdsMessage(first, memory.held.memberId)) return memory.held.key;
+  const memberId = first.assistantMsgs[0]?.id;
+  if (!memberId) return null;
+  memory.held = { key: `lead:${memberId}`, memberId };
+  return memory.held.key;
 }
 
 export type TurnLayout = {
