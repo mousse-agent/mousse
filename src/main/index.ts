@@ -208,9 +208,12 @@ function startGuiApp(): void {
     return
   }
 
-  const pillShortcuts = new PillGlobalShortcuts(globalShortcut, process.platform, process.env, dispatchPillShortcut, (status) => {
-    windows.getMain()?.webContents.send('pill:shortcutStatusChanged', status)
-  })
+  const pillShortcuts = new PillGlobalShortcuts(
+    globalShortcut,
+    { platform: process.platform, env: process.env, isPackaged: app.isPackaged, execPath: process.execPath },
+    dispatchPillShortcut,
+    (status) => { windows.getMain()?.webContents.send('pill:shortcutStatusChanged', status) }
+  )
   const launchPillAction = pairLinkFrom(process.argv) ? undefined : pillActionFromArgv(process.argv)
   let openMainOnStartup = !launchPillAction
   // Both launches can arrive before the first authoritative daemon settings read.

@@ -11,8 +11,10 @@ export const PILL_SHORTCUT_ACTIONS = {
 export type PillShortcutCommand = keyof typeof PILL_SHORTCUT_ACTIONS
 export type PillAction = (typeof PILL_SHORTCUT_ACTIONS)[PillShortcutCommand]
 export type PillShortcutStatus = {
-  /** Use system shortcuts that run `mousse --pill=<action>` in a Wayland session. */
+  /** Use system shortcuts in a Wayland session. */
   waylandFallback: boolean
+  /** Append ` --pill=<action>` to this quoted command. Development commands run from the checkout. */
+  launchCommand?: { command: string; isDevelopment: boolean }
   /** Entries exist for bound commands when desktop registration is in use. */
   bindings: Partial<Record<PillShortcutCommand, 'registered' | 'in-use' | 'duplicate' | 'unsupported'>>
 }

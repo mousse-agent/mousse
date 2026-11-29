@@ -4,22 +4,38 @@ import { menuAccelerator } from '../menu/menuTemplate'
 
 const commands = Object.keys(PILL_SHORTCUT_ACTIONS) as PillShortcutCommand[]
 
+type ShortcutRuntime = {
+  platform: NodeJS.Platform
+  env: NodeJS.ProcessEnv
+  isPackaged: boolean
+  execPath: string
+}
+
+function launchCommand({ platform, env, isPackaged, execPath }: ShortcutRuntime) {
+  if (!isPackaged) return { command: 'npx electron .', isDevelopment: true }
+  // The executable inside an AppImage mount disappears when the app exits.
+  const executable = (platform === 'linux' && env.APPIMAGE) || execPath
+  const command = platform === 'win32' ? `"${executable}"` : `'${executable.replace(/'/g, `'\\''`)}'`
+  return { command, isDevelopment: false }
+}
+
 export class PillGlobalShortcuts {
-  private readonly waylandFallback: boolean
+  private readonly platform: NodeJS.Platform
   private bindings: Array<string | null> = []
   private registered = false
   private status: PillShortcutStatus
 
   constructor(
     private readonly shortcuts: Pick<Electron.GlobalShortcut, 'register' | 'unregisterAll'>,
-    private readonly platform: NodeJS.Platform,
-    env: NodeJS.ProcessEnv,
+    runtime: ShortcutRuntime,
     private readonly dispatch: (action: PillAction, binding: string) => void,
     private readonly onChange: (status: PillShortcutStatus) => void
   ) {
-    this.waylandFallback = platform === 'linux' &&
+    const { platform, env } = runtime
+    this.platform = platform
+    const waylandFallback = platform === 'linux' &&
       (env.XDG_SESSION_TYPE?.toLowerCase() === 'wayland' || Boolean(env.WAYLAND_DISPLAY))
-    this.status = { waylandFallback: this.waylandFallback, bindings: {} }
+    this.status = { waylandFallback, launchCommand: launchCommand(runtime), bindings: {} }
   }
 
   getStatus(): PillShortcutStatus {
@@ -27,14 +43,14 @@ export class PillGlobalShortcuts {
   }
 
   update(settings: PillSettings): void {
-    const bindings = settings.enabled && !this.waylandFallback
+    const bindings = settings.enabled && !this.status.waylandFallback
       ? commands.map((id) => resolveOptionalBinding(bindingFor(id, settings.shortcuts ?? {}, this.platform), this.platform))
       : []
     if (bindings.length === this.bindings.length && bindings.every((binding, index) => binding === this.bindings[index])) return
 
     if (this.registered) this.shortcuts.unregisterAll()
     this.bindings = bindings
-    const status: PillShortcutStatus = { waylandFallback: this.waylandFallback, bindings: {} }
+    const status: PillShortcutStatus = { ...this.status, bindings: {} }
     const held = new Set<string>()
     bindings.forEach((binding, index) => {
       if (binding === null) return
