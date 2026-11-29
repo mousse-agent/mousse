@@ -107,6 +107,20 @@ describe('a bot\'s threads, as the owner sees them', () => {
     expect(host.textContent).toBe('Started by Keeper')
   })
 
+  it('a thread of another computer started by a bot this device lists names it by that computer\'s id, and opens its chat', () => {
+    // The other computer names its bot by its own id (`b9`); this device lists it as `nod_desk:b9` (`bots.remote.list`).
+    const shown = { id: 'nod_desk:other', name: 'other', node: 'nod_desk', createdAt: NOW, updatedAt: NOW, startedByBot: { botId: 'b9', name: 'Keeper' } } as Thread
+    const openBot = vi.fn(async () => undefined)
+    useChatsStore.setState({ openBot })
+    // This computer's own bot with the same id is not it.
+    useBotsStore.setState({ bots: [{ id: 'b9', name: 'Mine' } as BotSummary, { id: 'nod_desk:b9', name: 'Keeper', lives: { node: 'nod_desk', name: 'Desk' } } as BotSummary], loaded: true })
+    useAppStore.setState({ threads: [shown], activeThreadId: shown.id })
+    act(() => root.render(createElement(ThreadStartedByBar)))
+    expect(host.textContent).toBe('Started by Keeper')
+    act(() => host.querySelector<HTMLButtonElement>('button')!.click())
+    expect(openBot).toHaveBeenCalledWith('nod_desk:b9')
+  })
+
   it('above a thread the bot keeps out of the sidebar: "Hidden" and Show in sidebar, which brings it back; also once the bot is deleted, and on another computer\'s thread, which that computer shows', async () => {
     const started = { id: 'started', name: 'Quick check', createdAt: NOW, updatedAt: NOW, createdByThreadId: 'bot-chat', startedByBot: { botId: 'b1', name: 'Alpha' }, hidden: true } as Thread
     const { hidden: _hidden, ...shown } = started

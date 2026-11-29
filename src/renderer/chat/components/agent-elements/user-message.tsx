@@ -20,7 +20,7 @@ import { promptSegments } from "./prompt-links";
 import { WithSentQuotes } from "../../../components/QuotePill";
 import { Bot, File as FileIcon, IconPhoto } from "../../../lib/icons";
 import { useAppStore } from "../../../stores/appStore";
-import { threadIdHere, useSelfNode } from "../../../lib/computers";
+import { botIdHere, threadIdHere, useSelfNode } from "../../../lib/computers";
 import { useBotsStore } from "../../../stores/botsStore";
 import { useChatsStore } from "../../../stores/chatsStore";
 import { BotFace } from "../../../components/bots/face/BotFace";
@@ -119,8 +119,7 @@ function originBotNode(origin: AgentOrigin): string | undefined {
  */
 function botOfOrigin<T extends { id: string; homeThreadId?: string }>(origin: AgentOrigin, bots: readonly T[], self: string | undefined): T | undefined {
   if (origin.bot) {
-    const node = originBotNode(origin);
-    const id = node ? threadIdHere(node, origin.bot.id, self) : origin.bot.id;
+    const id = botIdHere(originBotNode(origin), origin.bot.id, self);
     return bots.find((bot) => bot.id === id);
   }
   return origin.threadId ? bots.find((bot) => bot.homeThreadId === origin.threadId) : undefined;

@@ -261,6 +261,15 @@ export function threadIdHere(node: string, id: string, self: string | undefined)
   return node === self ? id : qualifyId(node, id)
 }
 
+/**
+ * A bot of the computer `node` (undefined: this one), named by its id there (`AgentOrigin.bot.id`,
+ * `Thread.startedByBot.botId`), as this computer's Bots list names it: its own id for a bot of this computer, else
+ * `<node>:<botId>` (`bots.remote.list`).
+ */
+export function botIdHere(node: string | undefined, botId: string, self: string | undefined): string {
+  return node ? threadIdHere(node, botId, self) : botId
+}
+
 /** One computer by the `node` of a row; undefined for this computer's own rows and for an unknown node. */
 export function useComputer(node: string | undefined): Computer | undefined {
   const { byNode } = useComputers(Boolean(node))
