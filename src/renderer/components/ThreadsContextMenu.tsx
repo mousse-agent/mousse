@@ -405,6 +405,18 @@ export function ThreadsTabMenu({ x, y, onClose, onHideAllBotThreads }: { x: numb
   )
 }
 
+/** An unsent new chat's menu: it has nothing to rename, pin or archive yet, only its draft to throw away. */
+export function UnsentChatMenu({ x, y, onClose, onDiscard }: { x: number; y: number; onClose: () => void; onDiscard: () => void }) {
+  return (
+    <MenuFrame x={x} y={y} label="Draft" onClose={onClose}>
+      <button type="button" className="threads-context-menu-item threads-context-menu-item-danger" role="menuitem" onClick={onDiscard}>
+        <DeleteRegular />
+        <span>Discard draft</span>
+      </button>
+    </MenuFrame>
+  )
+}
+
 /** What a bot's row menu does: its marks on this computer, its checklist, and (this computer's bots) its setup. */
 export type BotRowAction = 'pin' | 'read' | 'unread' | 'mute' | 'hide' | 'checklist' | 'about' | 'rename' | 'look' | 'pause' | 'private' | 'delete'
 
