@@ -471,9 +471,9 @@ as too much memory (then option B of 4.3).
 
 - **`turnDetector`**: 16 kHz sound in, events out: speech started, speech ended (0.8 s without speech; 0.5 to 1.5 s
   in Settings). The bundled voice-activity model uses dictation's runtime in a Worker that lives only during voice chat.
-- **Live words**: voice chat passes the existing `onPartial` to `startLiveTranscription` and calls `flush()` to
-  transcribe the buffered end of each turn without waiting for 3 s or stopping capture. Provider models have no live
-  words: the turn's recording is sent when it ends.
+- **Live words**: voice chat passes the existing `onPartial` to `startLiveTranscription` and feeds the detector from
+  the same PCM capture. `flush(endSample)` transcribes through the detector's turn boundary and keeps later samples
+  for the next turn. Provider models have no live words: the turn's recording is sent when it ends.
 - **`streamingSpeaker`**: takes text as it arrives, cuts it into sentences, turns each into what read aloud would
   say, and plays them in order with at most two voiced ahead. Code blocks, tables and tool rows are not spoken.
   `abort()` stops within one clip. It takes over the single read-aloud session, so the sidebar's speaking indicator
