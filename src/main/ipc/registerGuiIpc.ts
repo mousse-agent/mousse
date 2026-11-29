@@ -2251,8 +2251,8 @@ export function registerGuiIpc(
   registerStorageHandler('storage:cleanupLastReport', async () => guiMms.request('storage.cleanup.lastReport', {}))
   // Settings → Storage → Worktree folder. The folder is picked here, with the system's folder picker, and checked by the daemon.
   registerStorageHandler('storage:worktreeFolder', async () => guiMms.request('storage.worktreeFolder', {}))
-  registerStorageHandler('storage:chooseWorktreeFolder', async () => {
-    const win = getMainWindow()
+  registerStorageHandler('storage:chooseWorktreeFolder', async (event) => {
+    const win = windowBySender(event.sender.id)
     const options: Electron.OpenDialogOptions = {
       title: 'Choose a folder for new worktrees',
       buttonLabel: 'Use this folder',
@@ -2275,14 +2275,14 @@ export function registerGuiIpc(
 
   // With no folder, asks for one. A typed folder (New project) is opened as it is; with `create`, it is made first, as a
   // new empty project, and becomes a Git repository.
-  registerHandler('projects:open', async (_e, target?: { path?: unknown; create?: unknown }) => {
+  registerHandler('projects:open', async (event, target?: { path?: unknown; create?: unknown }) => {
     let path: string
     const create = target?.create === true
     if (typeof target?.path === 'string') {
       path = expandFolderPath(target.path)
       if (create) await makeProjectFolder(path)
     } else {
-      const win = getMainWindow()
+      const win = windowBySender(event.sender.id)
       const result = win
         ? await dialog.showOpenDialog(win, { properties: ['openDirectory'] })
         : await dialog.showOpenDialog({ properties: ['openDirectory'] })
@@ -2317,8 +2317,8 @@ export function registerGuiIpc(
     return res.project
   })
   // Asks for the project's new folder, starting at its current one; null when cancelled.
-  registerHandler('projects:changeFolder', async (_e, projectId: string, defaultPath?: unknown) => {
-    const win = getMainWindow()
+  registerHandler('projects:changeFolder', async (event, projectId: string, defaultPath?: unknown) => {
+    const win = windowBySender(event.sender.id)
     const options: Electron.OpenDialogOptions = {
       title: 'Choose the project folder',
       properties: ['openDirectory'],
@@ -2364,8 +2364,8 @@ export function registerGuiIpc(
     return res.project
   })
   /** Settings → Computer use: the person picks a Cua Driver file; the page saves its path and the daemon checks it. */
-  registerHandler('computerUse:chooseDriver', async () => {
-    const win = getMainWindow()
+  registerHandler('computerUse:chooseDriver', async (event) => {
+    const win = windowBySender(event.sender.id)
     const options: Electron.OpenDialogOptions = {
       title: 'Choose Cua Driver',
       buttonLabel: 'Use this driver',
@@ -2376,8 +2376,8 @@ export function registerGuiIpc(
     return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]
   })
   /** The icon file picker, starting in the project's folder. */
-  registerHandler('projects:pickIcon', async (_e, defaultPath: unknown) => {
-    const win = getMainWindow()
+  registerHandler('projects:pickIcon', async (event, defaultPath: unknown) => {
+    const win = windowBySender(event.sender.id)
     const options: Electron.OpenDialogOptions = {
       title: 'Choose an icon',
       properties: ['openFile'],
@@ -2390,9 +2390,9 @@ export function registerGuiIpc(
   // Theme wallpapers. The file dialog and the import are one step here, so the page never names a file; the daemon keeps
   // its own copy (`WallpaperStore`). Each call carries the profile it was made for, and the daemon refuses it once the
   // window shows another one.
-  registerHandler('appearance:chooseWallpaper', async (_e, profileId: unknown) => {
+  registerHandler('appearance:chooseWallpaper', async (event, profileId: unknown) => {
     const expectedProfileId = typeof profileId === 'string' ? profileId : guiMms.getWindowBinding()?.profileId
-    const win = getMainWindow()
+    const win = windowBySender(event.sender.id)
     const options: Electron.OpenDialogOptions = {
       title: 'Choose a wallpaper',
       properties: ['openFile'],
@@ -3794,7 +3794,7 @@ export function registerGuiIpc(
   registerHandler('localFiles:open', async (_e, path: unknown) => openLocalPath(path))
   registerHandler('localFiles:showInFolder', async (_e, path: unknown) => { await showFileInFolder(path) })
   registerHandler('localFiles:saveCopy', async (event, path: unknown) =>
-    saveFileCopy(path, BrowserWindow.fromWebContents(event.sender) ?? getMainWindow(), app.getPath('downloads')))
+    saveFileCopy(path, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads')))
   // A file dragged out of the window into Finder, Explorer or another app (fileDrag.ts): the window names it, this
   // process checks that it belongs to the thread and starts the system's drag.
   registerHandler('files:startDrag', async (event, request: unknown) => startFileDrag(event.sender, request, {
@@ -3831,8 +3831,8 @@ export function registerGuiIpc(
     return response.result
   })
   // New project's Change: where new and cloned projects go.
-  registerHandler('projects:chooseFolder', async () => {
-    const win = getMainWindow()
+  registerHandler('projects:chooseFolder', async (event) => {
+    const win = windowBySender(event.sender.id)
     const options: Electron.OpenDialogOptions = {
       title: 'Choose where new projects go',
       buttonLabel: 'Use this folder',
@@ -3841,8 +3841,8 @@ export function registerGuiIpc(
     const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
     return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]
   })
-  registerHandler('github:chooseCloneDestination', async () => {
-    const win = getMainWindow()
+  registerHandler('github:chooseCloneDestination', async (event) => {
+    const win = windowBySender(event.sender.id)
     const options: Electron.OpenDialogOptions = {
       title: 'Choose an empty folder for the cloned repository',
       buttonLabel: 'Use this folder',
@@ -4184,7 +4184,7 @@ export function registerGuiIpc(
   })
   // A bot's "export your memory" ask and its chat's Attach pick here, with the system's pickers.
   registerHandler('dialog:pickFolder', async (event, request: unknown) => {
-    const win = BrowserWindow.fromWebContents(event.sender) ?? getMainWindow()
+    const win = BrowserWindow.fromWebContents(event.sender)
     const input = (request ?? {}) as { title?: unknown; buttonLabel?: unknown }
     const options: Electron.OpenDialogOptions = {
       ...(typeof input.title === 'string' ? { title: input.title } : {}),
@@ -4205,7 +4205,7 @@ export function registerGuiIpc(
   // A page in a browser without a window (a bot's, or a thread's) asks for files: this computer's own dialog
   // picks them, and the window's renderer gets a one-time token for them, never the paths.
   const browserFilesDeps = (event: Electron.IpcMainInvokeEvent): BrowserViewFilesDeps => {
-    const win = BrowserWindow.fromWebContents(event.sender) ?? getMainWindow()
+    const win = BrowserWindow.fromWebContents(event.sender)
     return {
       showOpenDialog: (options) => (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options)),
       stat: (path) => stat(path),
@@ -4219,7 +4219,7 @@ export function registerGuiIpc(
     request: ((method: string, params: unknown) => guiMms.request(method as never, params as never)) as BotBrowserWindowDeps['request']
   }))
   registerHandler('dialog:pickExecutable', async (event, request: unknown) => {
-    const win = BrowserWindow.fromWebContents(event.sender) ?? getMainWindow()
+    const win = BrowserWindow.fromWebContents(event.sender)
     return pickExecutable((options) => (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options)), request)
   })
   registerHandler('providers:openLoginUrl', async (_e, url: string) => {
@@ -4321,8 +4321,8 @@ export function registerGuiIpc(
     const win = getMainWindow()
     return win ? isWindowZoomed(win) : false
   })
-  registerHandler('clipboard:showCopyMenu', (_e, x: number, y: number, text: string) => {
-    showCopyMenu(getMainWindow, x, y, text)
+  registerHandler('clipboard:showCopyMenu', (event, x: number, y: number, text: string) => {
+    showCopyMenu(() => windowBySender(event.sender.id) ?? null, x, y, text)
   })
   registerHandler('clipboard:writeImage', (_e, png: unknown) => { writePngToClipboard(png) })
   registerHandler('zoom:pageKeyboard', (event, on: unknown) => { setPageKeyboard(event.sender.id, on === true) })
