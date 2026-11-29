@@ -3,6 +3,7 @@
  * browses the owner's folders, clones a repository there into a folder there, and the owner adds it as its project.
  * GitHub is never reached: the owner's `gh repo clone` is replaced by a local folder, and its GitHub sign-in by a stub.
  */
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -68,6 +69,20 @@ describe('Clone on another computer', () => {
     expect(cloned).not.toHaveBeenCalled()
     expect(existsSync(join(homeOf.get(t.owner)!, 'web-app'))).toBe(false)
     expect(readdirSync(full)).toEqual(['notes.txt'])
+  }, 60_000)
+
+  it("reads a project's GitHub repository and branch on the computer that has it, for Add to machine on the other", async () => {
+    const repo = join(folder, 'web-app-source')
+    mkdirSync(repo, { recursive: true })
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, stdio: 'ignore' })
+    git('init', '-q', '-b', 'feature/login')
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'first')
+    git('remote', 'add', 'origin', 'https://github.com/acme/web-app.git')
+    const project = t.owner.projects.openProject(repo)
+    expect(await t.dispatch('sourceControl.projectSource', { projectId: t.qualified(project.id) }))
+      .toEqual({ repository: 'acme/web-app', branch: 'feature/login' })
+    // The caller has no such project: a read of it here is not found, so the answer above came from the owner.
+    expect((await t.refused(t.dispatch('sourceControl.projectSource', { projectId: project.id }))).code).toBe('not_found')
   }, 60_000)
 
   it("lists the owner's folders by name to browse, without hidden ones or its data folder", async () => {

@@ -13,7 +13,7 @@ type ProjectRow = Pick<Project, 'id' | 'node' | 'sameAs' | 'similarTo' | 'path' 
  * picked from here (`localProjectId`) or the project there is the same repository as (`sameAs`). None for a draft
  * without a project, or with a project of another computer that this one does not have.
  */
-export function draftLocalProject(workspace: ComposerWorkspace, projects: readonly ProjectRow[]): ProjectRow | undefined {
+export function draftLocalProject<T extends Pick<Project, 'id' | 'node' | 'sameAs'>>(workspace: ComposerWorkspace, projects: readonly T[]): T | undefined {
   const there = workspace.node && workspace.projectId ? projects.find((project) => project.id === workspace.projectId) : undefined
   const id = there?.sameAs ?? localProjectIdOf(workspace)
   return id ? projects.find((project) => !project.node && project.id === id) : undefined
@@ -22,6 +22,30 @@ export function draftLocalProject(workspace: ComposerWorkspace, projects: readon
 /** The computers that list a project for the same repository as `localProjectId` (its `sameAs`). */
 export function computersWithProject(projects: readonly ProjectRow[], localProjectId: string): Set<string> {
   return new Set(projects.filter((project) => project.node && project.sameAs === localProjectId).map((project) => project.node!))
+}
+
+/**
+ * The draft's project and where it is: the one answer the computer menu and Add to machine read, wherever the draft
+ * runs. `source` is the project an add copies: this computer's when it has it, else the one the draft names on the
+ * computer it runs on.
+ */
+export interface DraftProjectPlaces {
+  source: ProjectRow
+  /** This computer has it. */
+  here: boolean
+  /** The other computers that have it. */
+  computers: Set<string>
+}
+
+export function draftProjectPlaces(workspace: ComposerWorkspace, projects: readonly ProjectRow[]): DraftProjectPlaces | undefined {
+  const local = draftLocalProject(workspace, projects)
+  if (local) return { source: local, here: true, computers: computersWithProject(projects, local.id) }
+  // A project of another computer that this one does not have. Computers are matched against this computer's
+  // projects only, so which others have it is not known here: only the computer that lists it.
+  const there = workspace.node && workspace.projectId
+    ? projects.find((project) => project.id === workspace.projectId && project.node === workspace.node)
+    : undefined
+  return there ? { source: there, here: false, computers: new Set([there.node!]) } : undefined
 }
 
 /**
@@ -34,16 +58,23 @@ export function runOnWithProject(options: readonly RunOnOption[], withProject: R
 
 /** A computer the project can be added to, and whether it can be picked now. */
 export interface AddTarget {
-  node: NodeId
+  /** Another computer, or `HERE` for this one. */
+  node: NodeId | typeof HERE
   name: string
   online: boolean
   /** Why it cannot be picked: it is offline, or it stopped sharing its threads with this one. */
   reason?: string
 }
 
-/** The user's other computers (not phones) that do not have the project: the connected ones first. */
-export function addTargets(devices: readonly Device[], withProject: ReadonlySet<string>, notSharing?: ReadonlySet<string>): AddTarget[] {
-  return devices
+/** This computer, as Add to machine names it (`THIS_COMPUTER` in `sourceControl`). */
+export const HERE = ''
+
+/**
+ * The computers (not phones) that do not have the project: this one first when it does not (`here` is its name),
+ * then the user's other computers, the connected ones first.
+ */
+export function addTargets(devices: readonly Device[], withProject: ReadonlySet<string>, notSharing?: ReadonlySet<string>, here?: string): AddTarget[] {
+  const others = devices
     .filter((device) => !device.self && !device.revoked && device.kind !== 'phone' && device.kind !== 'unknown' && !withProject.has(device.node))
     .map((device): AddTarget => {
       const online = device.state === 'open'
@@ -51,6 +82,7 @@ export function addTargets(devices: readonly Device[], withProject: ReadonlySet<
       return { node: device.node, name: device.name, online, ...(reason ? { reason } : {}) }
     })
     .sort((a, b) => Number(Boolean(a.reason)) - Number(Boolean(b.reason)))
+  return here === undefined ? others : [{ node: HERE, name: here, online: true }, ...others]
 }
 
 /** What adding the project to a computer would do there. */
@@ -65,12 +97,17 @@ export interface AddPlan {
 
 export function addPlan(input: {
   projects: readonly ProjectRow[]
+  /** The computer it goes to, `HERE` for this one. */
   node: string
-  localProjectId: string
+  /** The project it copies, of this computer or another. */
+  from: ProjectRow
   source: { repository?: string; branch?: string }
 }): AddPlan {
-  const there = input.projects.filter((project) => project.node === input.node)
-  const existing = there.find((project) => project.similarTo === input.localProjectId)
+  const there = input.projects.filter((project) => (input.node === HERE ? !project.node : project.node === input.node))
+  // Computers are matched against this computer's projects only, so a checkout there is known when one side is here.
+  const existing = !input.from.node
+    ? there.find((project) => project.similarTo === input.from.id)
+    : input.node === HERE ? there.find((project) => project.id === input.from.similarTo) : undefined
   const repository = input.source.repository
   return {
     ...(existing ? { existing } : {}),

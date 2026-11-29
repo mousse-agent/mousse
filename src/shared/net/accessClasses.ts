@@ -178,6 +178,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'github.status': 'view',
     'sourceControl.status': 'view',
     'sourceControl.repositories': 'view',
+    'sourceControl.projectSource': 'view',
     'folders.browse': 'work',
     'automations.list': 'view',
     // Reads of the computer's files and Git: not a view of the thread.
