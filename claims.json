@@ -82,6 +82,19 @@
       "expiresAt": "2026-11-28T07:07:14.564Z"
     },
     {
+      "task": "issue-514-continue-interrupted-runs",
+      "session": "LAPTOP-HIEROJK7-af5e25",
+      "machine": "LAPTOP-HIEROJK7",
+      "branch": "issue-514-continue-interrupted-runs",
+      "paths": [
+        "src/renderer/chat/components/MousseAgentChatShell.tsx",
+        "src/renderer/chat/components/agent-elements/turn-actions.ts",
+        "src/renderer/components/OrchestratorChat.tsx"
+      ],
+      "claimedAt": "2026-11-29T04:08:27.353Z",
+      "expiresAt": "2026-11-29T06:08:27.353Z"
+    },
+    {
       "task": "mousse/collapse-long-bot-messages-and-tagging",
       "session": "Animatrix-b71b0d",
       "machine": "Animatrix",
@@ -173,37 +186,6 @@
       ],
       "claimedAt": "2026-11-28T10:59:16.587Z",
       "expiresAt": "2026-11-28T12:59:16.587Z"
-    },
-    {
-      "task": "remote-bots-levels",
-      "session": "Avarnics-Mac-mini.local-82964d",
-      "machine": "Avarnics-Mac-mini.local",
-      "branch": "remote-bots-levels",
-      "paths": [
-        "src/mms/net/store",
-        "src/mms/bridge/remote",
-        "src/shared/net",
-        "src/shared/bots/personal/methodTable.ts",
-        "src/renderer/components/devices",
-        "src/cli/commands/net.ts"
-      ],
-      "claimedAt": "2026-11-27T20:03:26.729Z",
-      "expiresAt": "2026-11-27T22:03:26.729Z"
-    },
-    {
-      "task": "remote-bots-marks",
-      "session": "Avarnics-Mac-mini.local-87ddf3",
-      "machine": "Avarnics-Mac-mini.local",
-      "branch": "remote-bots-marks",
-      "paths": [
-        "src/renderer/components/chats/ChatsSidebar.tsx",
-        "src/renderer/stores/botsStore.ts",
-        "src/mms/bots/marks",
-        "src/mms/bridge/routed/RemoteBotRegistry.ts",
-        "src/shared/bots/personal"
-      ],
-      "claimedAt": "2026-11-28T01:23:13.677Z",
-      "expiresAt": "2026-11-28T03:23:13.677Z"
     },
     {
       "task": "remote-bots-setup",
