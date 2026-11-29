@@ -120,6 +120,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'stream.open': 'view',
     'stream.close': 'view',
     stage: 'work',
+    // Opens an upload sent a part at a time (or reads how much of it is here), then its parts.
+    'stage.open': 'work',
     'stage.part': 'work'
   }),
 
