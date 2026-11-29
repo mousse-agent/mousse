@@ -275,6 +275,20 @@
       "expiresAt": "2026-11-30T01:24:21.557Z"
     },
     {
+      "task": "issue-565-quick-chat",
+      "session": "Aeonix-22f9e1",
+      "machine": "Aeonix",
+      "branch": "issue-565-quick-chat",
+      "paths": [
+        "src/renderer/pill",
+        "src/renderer/styles/pill.css",
+        "docs/GLOSSARY.md",
+        "tests/renderer"
+      ],
+      "claimedAt": "2026-11-29T23:38:57.275Z",
+      "expiresAt": "2026-11-30T01:38:57.275Z"
+    },
+    {
       "task": "mac-self-update",
       "session": "Animatrix-72cfe2",
       "machine": "Animatrix",
