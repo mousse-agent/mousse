@@ -185,6 +185,7 @@ async function answerAll(): Promise<void> {
 
 interface FakeSource {
   onended: (() => void) | null
+  stop: ReturnType<typeof vi.fn>
   /** When the clip was scheduled to play, in seconds. */
   startedAt?: number
 }
@@ -200,14 +201,15 @@ class FakeAudioContext {
   createBuffer(_channels: number, length: number, rate: number) {
     return { duration: length / rate, copyToChannel: () => undefined }
   }
-  createBufferSource(): FakeSource & { connect: () => void; start: (at: number) => void; stop: () => void } {
-    const source: FakeSource & { connect: () => void; start: (at: number) => void; stop: () => void } = {
+  createBufferSource(): FakeSource & { connect: () => void; disconnect: () => void; start: (at: number) => void } {
+    const source: FakeSource & { connect: () => void; disconnect: () => void; start: (at: number) => void } = {
       onended: null,
       connect: () => undefined,
+      disconnect: () => undefined,
       start: (at: number) => {
         source.startedAt = at
       },
-      stop: () => undefined
+      stop: vi.fn()
     }
     FakeAudioContext.sources.push(source)
     return source
@@ -263,6 +265,46 @@ beforeEach(async () => {
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
+})
+
+it('streams no more than two local clips ahead and unloads the voice when stopped', async () => {
+  const controller = new AbortController()
+  const longSentence = 'The first part is long enough to cut, and the middle goes on with lots of words, while the final part of this long sentence carries on until well after the beginning.'
+  async function* sentences() {
+    yield longSentence
+    yield 'Later sentence.'
+  }
+  expect(splitSpeechSegments(longSentence).length).toBeGreaterThan(3)
+  const done = engine.speakWithLocalStream('kitten-tts-micro', sentences(), {
+    signal: controller.signal,
+    voice: undefined,
+    speed: () => 1,
+    pause: new PauseGate(),
+    onPlaying: vi.fn(),
+    onLevels: () => undefined
+  })
+  await answerAll()
+
+  expect(FakeAudioContext.sources).toHaveLength(1)
+  expect(workers().flatMap((worker) => worker.speakRequests())).toHaveLength(3)
+  controller.abort()
+  await done
+  expect(FakeAudioContext.sources[0].stop).toHaveBeenCalledOnce()
+  expect(FakeAudioContext.sources).toHaveLength(1)
+  expect(workers().every((worker) => worker.terminated === 1)).toBe(true)
+})
+
+it('voices the opening clause of a streamed reply on its own', async () => {
+  const { useReadAloudStore } = await import('../src/renderer/readAloud/readAloudStore')
+  const { startStreamingSpeaker } = await import('../src/renderer/voice/streamingSpeaker')
+  useReadAloudStore.getState().setSelection({ source: 'local', modelId: 'kitten-tts-micro', label: 'Kitten' })
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  speaker.append('The river keeps rising, so the rangers will close the trail until the water falls.\nNext')
+  await flush()
+
+  expect(workers().flatMap((worker) => worker.speakRequests()).map(({ text }) => text)).toEqual(['The river keeps rising,'])
+  speaker.abort()
+  await speaker.done
 })
 
 describe('local read aloud keeps the model loaded between reads', () => {
