@@ -13,10 +13,15 @@ export function registerMicrophoneIpc(register: IpcMain['handle']): void {
     const token = ++nextToken
     const release = (): void => {
       sender.removeListener('destroyed', release)
+      sender.removeListener('render-process-gone', release)
+      sender.removeListener('did-navigate', release)
       claim = undefined
     }
     claim = { owner: sender, kind, token, release }
     sender.once('destroyed', release)
+    sender.once('render-process-gone', release)
+    // A committed main-frame navigation replaces the recording page, including on reload.
+    sender.once('did-navigate', release)
     return { token }
   })
 

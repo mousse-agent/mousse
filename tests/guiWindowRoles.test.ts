@@ -108,6 +108,17 @@ it('refuses another microphone use, ignores foreign or stale releases, and frees
   await expect(invoke(claim, pill, 'meeting')).resolves.toHaveProperty('token')
 })
 
+it.each(['render-process-gone', 'did-navigate'])('frees the microphone after %s in the claiming window', async (event) => {
+  const claim = 'speech:claimMicrophone'
+  await expect(invoke(claim, main, 'dictation')).resolves.toHaveProperty('token')
+  main.webContents.emit('did-navigate-in-page')
+  main.webContents.emit('did-frame-navigate')
+  pill.webContents.emit(event)
+  await expect(invoke(claim, pill, 'meeting')).resolves.toEqual({ holder: 'dictation' })
+  main.webContents.emit(event)
+  await expect(invoke(claim, pill, 'meeting')).resolves.toHaveProperty('token')
+})
+
 const deliver = (recipients: Array<ReturnType<typeof testWindow>>, type: ProtocolEvent['type'], data: unknown): void => {
   const event = { type, profileId: 'profile', threadId: 't1', sequence: ++sequence, data }
   for (const win of recipients) bus.emit('window-event', { senderId: win.webContents.id, event })
