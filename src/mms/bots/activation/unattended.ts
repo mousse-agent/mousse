@@ -14,6 +14,18 @@ export function unattendedChatTurn(row: Pick<BotActivationRow, 'lane' | 'idempot
 }
 
 /**
+ * The two places a bot's chat turns run, side by side, each one turn at a time on a thread of its own: the owner's
+ * (`owner`, the home thread: their messages and taps, a question's default, a held call's result) and the notices'
+ * (`notices`, the notices thread: `unattendedChatTurn`). A notice turn never holds the owner's place, so the owner's
+ * message starts at once however busy the bot's threads keep it.
+ */
+export type ChatSide = 'owner' | 'notices'
+
+export function chatSideOf(row: Pick<BotActivationRow, 'lane' | 'idempotencyKey'>): ChatSide {
+  return unattendedChatTurn(row) ? 'notices' : 'owner'
+}
+
+/**
  * Which notices one turn takes in together (`BotEngine.noticeBatchInTx`): those that may act on the owner's threads (a
  * wake-up, a thread's notice or message: `acting`), or another bot's message, which only reads them (`botmsg`). A batch
  * never holds both, so it never gains a power one of its notices lacked. Undefined: not a notice.

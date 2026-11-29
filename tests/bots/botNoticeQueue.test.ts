@@ -3,15 +3,16 @@
  * notice or message, another bot's message) wait a short settle and reach the bot as one input. Each notice stays its
  * own row until its batch starts; those the batch took in end `merged` only when the turn that took them ends done,
  * and run after it as they were when it doesn't. A thread waiting on a person is fast; an owner's message sees the
- * acting notices that wait, as data; the owner writing during a notice turn tells it to wrap up. Each request's job
- * notices end with one line on whether its other jobs still go.
+ * acting notices that wait, as data. The owner's turns and the notices' run side by side, each on its own thread
+ * (`ChatSide`): the owner writing while a notice turn runs starts their turn at once, and a notice one turn took in is
+ * never taken by the other. Each request's job notices end with one line on whether its other jobs still go.
  *
  * Inputs: the notice classes (acting: wake, job, thread message; read-only: another bot's message), the owner's turn
  * on this computer or another device's (`owner.limit`), the leader ending done or failed, a burst within the settle,
  * one that keeps arriving past the max, a fast notice, a batch past the character cap.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { NOTICE_BATCH_MAX_CHARS, NOTICE_SETTLE_MAX_MS, NOTICE_SETTLE_MS, OWNER_WAITS_STEER } from '../../src/mms/bots/activation/BotEngine'
+import { NOTICE_BATCH_MAX_CHARS, NOTICE_SETTLE_MAX_MS, NOTICE_SETTLE_MS } from '../../src/mms/bots/activation/BotEngine'
 import type { JobThreadView } from '../../src/mms/bots/jobs'
 import { OWNER_TURN_NOTICES_HEADING } from '../../src/shared/bots/personal/jobs'
 import { notice } from '../../src/shared/mousseContext'
@@ -218,25 +219,62 @@ describe('the owner\'s turn', () => {
     expect(row(acting).status).toBe('queued')
   })
 
-  it('written while a notice turn runs: that turn is told to wrap up without their words, and their message goes next', async () => {
+  it('written while a notice turn runs: their turn starts at once on the home thread, beside the notice turn on the notices thread, which is not hurried', async () => {
     f.host.noticeSettleMs = 0
     const first = await queueNotice('wake:w1', wake(1))
-    const { payload, prepared } = await start(f, first)
+    const notice = await start(f, first)
     const later = await queueNotice('wake:w2', wake(2))
-    await f.bots.service.chatSend({ botId, text: 'Stop what you are doing and look at this', clientRequestId: 'o1' })
-    expect(running().map((activation) => activation.id)).toEqual([first])
-    const steer = prepared.steer!
-    expect(steer.peek()).toBe(OWNER_WAITS_STEER)
-    const taken = steer.take()!
-    steer.accepted(taken.token)
-    expect(steer.peek()).toBeUndefined()
-
-    await finish(f, payload, 'completed', { text: '[SILENT]' })
-    const [owner] = running()
-    expect(owner!.idempotencyKey).toBe('chat:o1')
-    // The notice that waited is the owner's turn's data now.
+    await f.bots.service.chatSend({ botId, text: 'Look at this', clientRequestId: 'o1' })
+    const owner = running().find((activation) => activation.idempotencyKey === 'chat:o1')
+    expect(owner).toBeDefined()
+    expect(running().map((activation) => activation.id).sort()).toEqual([first, owner!.id].sort())
+    // Each on its own thread: the owner's on the home thread, the notice's on the notices thread.
+    const home = f.store.registry(botId)!.homeThreadId!
+    const notices = f.store.noticesThread(botId)
+    expect(notices).toEqual(expect.any(String))
+    expect(notices).not.toBe(home)
+    expect([row(owner!.id).threadId, row(first).threadId]).toEqual([home, notices])
+    // A thread's tools act for the turn on that thread.
+    expect(f.bots.tools.activationOf(home)?.activationId).toBe(owner!.id)
+    expect(f.bots.tools.activationOf(notices!)?.activationId).toBe(first)
+    // The notice turn is not told to wrap up: it finishes its work.
+    expect(notice.prepared.steer?.peek()).toBeUndefined()
+    // The notice that waited is the owner's turn's data, and the notices' side never takes it too.
     expect(prompt(owner!.id)).toContain('Wake-up 2 is due.')
+    const ownerTurn = await start(f, owner!.id)
+    await finish(f, notice.payload, 'completed', { text: '[SILENT]' })
+    expect(running().map((activation) => activation.id)).toEqual([owner!.id])
     expect(row(later).status).toBe('queued')
+    await finish(f, ownerTurn.payload, 'completed', { text: 'Here it is, and the wake-up is handled.' })
+    expect([row(later).status, row(later).endReason]).toEqual(['cancelled', 'merged'])
+  })
+
+  it('shows as the reply coming while it waits to start: a message sent just after Stop, while the stopped turn lets go', async () => {
+    await f.bots.service.chatSend({ botId, text: 'Write me a poem', clientRequestId: 'o1' })
+    const first = running()[0]!
+    const turn = await start(f, first.id)
+    await f.bots.service.chatStop(botId)
+    await f.bots.service.chatSend({ botId, text: 'Actually, a joke', clientRequestId: 'o2' })
+    const next = f.store.listActivations(botId).find((activation) => activation.idempotencyKey === 'chat:o2')!
+    expect(row(next.id).status).toBe('queued')
+    expect(f.bots.service.get(botId).summary.chat).toEqual({ activationId: next.id })
+    await finish(f, turn.payload, 'interrupted')
+    expect(running().map((activation) => activation.id)).toEqual([next.id])
+    expect(f.bots.service.get(botId).summary.chat).toEqual({ activationId: next.id })
+  })
+
+  it('a notice its turn took in runs after it, on the notices thread, when that turn does not end done', async () => {
+    f.host.noticeSettleMs = 0
+    const first = await queueNotice('wake:w1', wake(1))
+    const notice = await start(f, first)
+    const later = await queueNotice('wake:w2', wake(2))
+    await f.bots.service.chatSend({ botId, text: 'Look at this', clientRequestId: 'o1' })
+    const owner = running().find((activation) => activation.idempotencyKey === 'chat:o1')!
+    await finish(f, notice.payload, 'completed', { text: '[SILENT]' })
+    const ownerTurn = await start(f, owner.id)
+    await finish(f, ownerTurn.payload, 'failed')
+    expect(running().map((activation) => activation.id)).toEqual([later])
+    expect(row(later).threadId).toBe(f.store.noticesThread(botId))
   })
 })
 

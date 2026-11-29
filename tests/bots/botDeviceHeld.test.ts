@@ -246,7 +246,10 @@ describe('what comes back from a turn held to another device is held to that dev
     await flush()
     await start(f, owners.id)
     expect(f.store.dispatch(owners.id, 1)!.prompt.merged).toEqual([f.store.activationByKey('threadmsg:tL:k2')!.id])
-    expect(f.store.activation(f.store.activationByKey('threadmsg:tP:k1')!.id)!.status).toBe('queued')
+    // The phone's notice runs as a turn of its own on the notices' side, and took nothing held to no device in.
+    const phoneNotice = f.store.activationByKey('threadmsg:tP:k1')!.id
+    expect(f.store.activation(phoneNotice)!.status).toBe('running')
+    expect(f.store.dispatch(phoneNotice, 1)!.prompt.merged ?? []).toEqual([])
   })
 
   it('a job held to the narrowest device that took part: a phone\'s turn joining a job this computer opened holds its notices to the phone', async () => {
@@ -292,6 +295,8 @@ describe('what comes back from a turn held to another device is held to that dev
     // At another limit, so it starts a turn of its own rather than joining the running one.
     await f.bots.service.chatSend({ botId, text: 'And then the mail.', clientRequestId: 'p3', from: { limit: 'accept_edits', node: PHONE } })
     const owners = f.store.activationByKey('chat:p3')!
+    // The thread's message waits its settle on the notices' side.
+    f.host.noticeSettleMs = 60_000
     await f.bots.threadMessage(botId, 't1', { message: 'Which branch?', title: 'Fix the login page', requestKey: 'k1', maxWaiting: 3 })
     const [message] = keyed('threadmsg:')
     expect(f.store.laneActivations(botId, 'chat', ['queued']).map((row) => row.id).sort()).toEqual([owners.id, message!.id].sort())
