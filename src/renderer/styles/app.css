@@ -2022,6 +2022,50 @@ html[data-chat-width='full'] .chat {
   pointer-events: none;
 }
 
+/* Same instance badge on a standalone provider logo (composer model button, sidebar rows, settings). */
+.provider-icon-badged {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-right: 4px;
+}
+
+.provider-icon-badge {
+  position: absolute;
+  right: -5px;
+  bottom: -3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 11px;
+  height: 11px;
+  padding: 0 2px;
+  border-radius: 6px;
+  background: var(--ui-raised);
+  box-shadow: 0 0 0 1px var(--ui-line-strong);
+  color: var(--text-primary);
+  font-size: 7.5px;
+  font-weight: 600;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.provider-icon-badged[data-size='sm'] {
+  margin-right: 3px;
+}
+
+.provider-icon-badged[data-size='sm'] > .provider-icon-badge {
+  right: -4px;
+  bottom: -3px;
+  min-width: 10px;
+  height: 10px;
+  padding: 0 1.5px;
+  border-radius: 5px;
+  font-size: 7px;
+}
+
 .model-picker-row-chevron {
   flex-shrink: 0;
   color: var(--ui-faint);

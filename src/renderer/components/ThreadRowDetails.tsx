@@ -1,6 +1,7 @@
 import { useRef, type ReactNode, type RefObject } from 'react'
 import { Folder, GitBranch, Monitor, Server } from '../lib/icons'
 import { ProviderIcon } from '../lib/providerIcons'
+import { computerKey, projectScope, scopeKey, snapshotInstanceInfo, useProviderSnapshotsStore } from '../lib/providerSnapshots'
 import { FloatingPortal, useFloatingPosition } from '../lib/floatingLayer'
 import { UNKNOWN_COMPUTER_NAME, offlineLabel, threadComputerState, useComputer } from '../lib/computers'
 import { ThreadComputerBadge } from './ComputerBadge'
@@ -9,34 +10,53 @@ import { useAppStore } from '../stores/appStore'
 import { ProjectIcon } from './ProjectIcon'
 import { ThreadPullRequestCount } from './ThreadRowExtras'
 import { canonicalModelName, shortModelName } from '../../shared/modelNames'
+import type { InstanceSnapshot } from '../../shared/harness/status'
 import type { ThreadPullRequestSummary } from '../../shared/pullRequests'
 import type { Project, Thread } from '../../shared/types'
 
-type ModelThread = Pick<Thread, 'modelOverride'>
+type ModelThread = Pick<Thread, 'modelOverride'> & Partial<Pick<Thread, 'node' | 'projectId'>>
 
 /**
  * The model a thread runs on, as a row shows it: the one picked for it, else the profile's default agent (whose model
- * the list does not know, so it has no name).
+ * the list does not know, so it has no name). When two instances share a logo, carries the badge and instance name.
  */
-export function threadModelOf(thread: ModelThread, defaultProvider: string | null | undefined): { providerId: string; name?: string } | null {
+export function threadModelOf(
+  thread: ModelThread,
+  defaultProvider: string | null | undefined,
+  snapshots?: readonly InstanceSnapshot[]
+): { providerId: string; name?: string; badge?: string; instanceLabel?: string } | null {
   const picked = thread.modelOverride
-  if (picked) return { providerId: picked.instanceId || picked.llmProvider, name: shortModelName(canonicalModelName(picked.name, picked.model)) }
-  return defaultProvider ? { providerId: defaultProvider } : null
+  const providerId = picked ? (picked.instanceId || picked.llmProvider) : (defaultProvider || '')
+  if (!providerId) return null
+  const info = snapshots ? snapshotInstanceInfo(snapshots).get(providerId) : undefined
+  return {
+    providerId,
+    ...(picked ? { name: shortModelName(canonicalModelName(picked.name, picked.model)) } : {}),
+    ...(info?.badge ? { badge: info.badge } : {}),
+    ...(info?.label ? { instanceLabel: info.label } : {})
+  }
 }
 
 function useThreadModel(thread: ModelThread) {
   const defaultProvider = useAppStore((s) => s.appInfo?.llmProvider)
-  return threadModelOf(thread, defaultProvider)
+  const profileId = useAppStore((s) => s.profileId)
+  const snapshots = useProviderSnapshotsStore((store) => {
+    if (store.profileId !== profileId) return undefined
+    if (thread.node) return store.scopes[computerKey(thread.node)]?.snapshots
+    return store.scopes.device?.snapshots ?? (thread.projectId ? store.scopes[scopeKey(projectScope(thread.projectId))]?.snapshots : undefined)
+  })
+  return threadModelOf(thread, defaultProvider, snapshots)
 }
 
 /** The logo of the agent a thread runs on, named in its tooltip. */
 export function ThreadModelIcon({ thread }: { thread: ModelThread }) {
   const model = useThreadModel(thread)
   if (!model) return null
-  const label = model.name ?? 'Default model'
+  const base = model.name ?? 'Default model'
+  const label = model.badge && model.instanceLabel ? `${base} · ${model.instanceLabel}` : base
   return (
     <span className="threads-sidebar-model-icon" role="img" aria-label={label} title={label}>
-      <ProviderIcon providerId={model.providerId} size={12} />
+      <ProviderIcon providerId={model.providerId} size={12} badge={model.badge} />
     </span>
   )
 }
@@ -170,8 +190,9 @@ export function ThreadHoverCard({ thread, project, anchorRef }: {
         )}
         {model && (
           <span className="threads-sidebar-hover-card-item">
-            <ProviderIcon providerId={model.providerId} size={14} />
+            <ProviderIcon providerId={model.providerId} size={14} badge={model.badge} />
             {model.name ?? 'Default model'}
+            {model.badge && model.instanceLabel && <span className="threads-sidebar-hover-card-note">{model.instanceLabel}</span>}
           </span>
         )}
       </div>

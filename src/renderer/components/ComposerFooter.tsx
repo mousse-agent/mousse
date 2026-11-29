@@ -2,7 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { ArrowTurnForward, ArrowUp, Check, Layers, Loader2, Mic, Paperclip, Square, X, Zap } from '../lib/icons'
 import type { AudioLevels } from '../speech/audioLevels'
 import { SpeechHistoryWave } from '../speech/SpeechHistoryWave'
-import { showsContextGauge, type ProviderWithStatus } from '../lib/providerSnapshots'
+import { providerInstanceBadges, showsContextGauge, type ProviderWithStatus } from '../lib/providerSnapshots'
+import { listingKey, listingServes } from '../../shared/providerInstances'
 import type { PermissionMode } from '../../shared/permissionMode'
 import type { ContextUsageSnapshot } from '../../shared/types'
 import { modelPickerRunSettings, PermissionChip, runFasterSpeed, runLevelText } from './ComposerEffortPicker'
@@ -179,7 +180,8 @@ function ComposerRunControls({ run, permission }: { run: ComposerRunProps; permi
   }, [modelMenuLeaving])
   const handleMenuScroll = useMenuScrollFade()
   const namedParts = getGroupedModelButtonParts(selectedProviderId, selectedModelId, providers, false, selectedInstanceId)
-  const selectedProvider = providers.find((entry) => entry.id === selectedProviderId)
+  const selectedProvider = providers.find((entry) => listingServes(entry, { instanceId: selectedInstanceId, llmProvider: selectedProviderId }))
+  const selectedBadge = selectedProvider ? providerInstanceBadges(providers).get(listingKey(selectedProvider)) : undefined
   const providerModels = selectedProvider?.models ?? []
   // A selected instance that needs a step (signed out, not found) says so on the model button.
   const providerAttention = selectedProvider?.status && selectedProvider.status.tone !== 'ready' ? selectedProvider.status : null
@@ -195,8 +197,9 @@ function ComposerRunControls({ run, permission }: { run: ComposerRunProps; permi
   const modelButtonParts = fasterSpeed ? [namedParts[0]!.replace(/\s*\((?:ultra)?fast\)$/i, ''), ...namedParts.slice(1)] : namedParts
   const modelButtonLabel = modelButtonParts.join(' · ')
   const buttonText = [modelButtonLabel, fasterSpeed, levelText].filter(Boolean).join(' ')
-  const buttonLabel = `${modelReadOnly ? 'Assigned model' : 'Model'}: ${buttonText}`
-  const modelButtonTitle = providerAttention ? `${buttonLabel} · ${selectedProvider?.label}: ${providerAttention.headline}` : buttonLabel
+  const buttonLabelBase = `${modelReadOnly ? 'Assigned model' : 'Model'}: ${buttonText}`
+  const buttonLabel = selectedBadge && selectedProvider?.label ? `${buttonLabelBase} · ${selectedProvider.label}` : buttonLabelBase
+  const modelButtonTitle = providerAttention ? `${buttonLabelBase} · ${selectedProvider?.label}: ${providerAttention.headline}` : buttonLabel
   // An assigned model (a subagent's) cannot change: the button only names it. Its permission mode still can, on the chip.
   const pickerDisabled = modelReadOnly
   const closePicker = () => {
@@ -312,7 +315,7 @@ function ComposerRunControls({ run, permission }: { run: ComposerRunProps; permi
           onClick={pickerDisabled ? undefined : handleModelMenuToggle}
         >
           {selectedProviderId ? (
-            <ProviderIcon providerId={selectedProviderId} size={14} />
+            <ProviderIcon providerId={selectedProviderId} size={14} badge={selectedBadge} />
           ) : null}
           <span className="composer-model-btn-label">
             <span className="composer-model-btn-name">{modelButtonParts[0]}</span>
@@ -337,12 +340,12 @@ function ComposerRunControls({ run, permission }: { run: ComposerRunProps; permi
  */
 function ComposerContextRing({ run, runActive }: { run: ComposerRunProps; runActive: boolean }) {
   const ringOn = useContextRingInComposer()
-  const { providers, selectedProviderId, contextUsage, contextCompactionSetting, contextOpen, onContextOpenChange, onCompactNow, compacting = false } = run
+  const { providers, selectedProviderId, selectedInstanceId, contextUsage, contextCompactionSetting, contextOpen, onContextOpenChange, onCompactNow, compacting = false } = run
   const cache = contextUsage.promptCache
   const now = useMinuteClock(Boolean(cache), cache?.lastRequestAt)
   const idleSetting = contextCompactionSetting?.idleCompaction ?? 'suggest'
   const contextBtnRef = useRef<HTMLButtonElement>(null)
-  const selectedProvider = providers.find((entry) => entry.id === selectedProviderId)
+  const selectedProvider = providers.find((entry) => listingServes(entry, { instanceId: selectedInstanceId, llmProvider: selectedProviderId }))
   // No ring while the context's fill is unknown: a new chat, a provider that reports none, no capacity.
   const contextShown = showsContextGauge(selectedProvider) && contextUsageKnown(contextUsage)
   const compaction = contextCompactionSetting ? contextCompaction(contextCompactionSetting, contextUsage) : undefined

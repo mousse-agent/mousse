@@ -42,7 +42,7 @@ function provider(models: LlmModelOption[], autoPermissionMode = true, label = '
   return { id, label, models, caps: { toolControl: 'exact', autoPermissionMode, contextUsage: 'none' } as ProviderWithStatus['caps'] }
 }
 
-function render(options: { models?: LlmModelOption[]; modelId?: string; providerId?: string; mode?: PermissionMode; auto?: boolean; permission?: boolean; ceiling?: PermissionMode; agent?: string; open?: boolean; readOnly?: boolean; providers?: ProviderWithStatus[]; footer?: Partial<ComposerFooterProps> } = {}) {
+function render(options: { models?: LlmModelOption[]; modelId?: string; providerId?: string; instanceId?: string; mode?: PermissionMode; auto?: boolean; permission?: boolean; ceiling?: PermissionMode; agent?: string; open?: boolean; readOnly?: boolean; providers?: ProviderWithStatus[]; footer?: Partial<ComposerFooterProps> } = {}) {
   const onModelMenuOpenChange = vi.fn()
   const onModelSelect = vi.fn()
   const onPermission = vi.fn()
@@ -51,6 +51,7 @@ function render(options: { models?: LlmModelOption[]; modelId?: string; provider
     run: {
       providers: options.providers ?? [provider(options.models ?? [opus, sonnet, plain], options.auto ?? true, options.agent)],
       selectedProviderId: options.providerId ?? 'claude-subscription',
+      ...(options.instanceId ? { selectedInstanceId: options.instanceId } : {}),
       selectedModelId: options.modelId ?? 'opus:high',
       modelMenuOpen: options.open ?? true,
       onModelMenuOpenChange,
@@ -439,6 +440,25 @@ describe('composer model picker', () => {
     const rule = css.slice(css.indexOf('.model-picker-run {'), css.indexOf('}', css.indexOf('.model-picker-run {')))
     expect(rule).toContain('contain: size;')
     expect(rule).toContain('var(--model-picker-run-rows, 0) * 28px')
+  })
+
+  it('shows the same instance badge on the model button as in the picker when two accounts share a logo', () => {
+    const neon: LlmModelOption = { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' }
+    const providers: ProviderWithStatus[] = [
+      { ...provider([neon], false, 'Antigravity', 'antigravity'), instanceId: 'antigravity' },
+      { ...provider([neon], false, 'Antigravity Work', 'antigravity:work'), instanceId: 'antigravity:work' }
+    ]
+
+    render({ providers, providerId: 'antigravity:work', instanceId: 'antigravity:work', modelId: 'gemini-4-neon:high', open: false })
+    expect(modelButton().querySelector('[data-provider-icon="antigravity"]')).not.toBeNull()
+    expect(modelButton().querySelector('.provider-icon-badge')?.textContent).toBe('W')
+    expect(modelButton().getAttribute('title')).toContain('Antigravity Work')
+    expect(modelButton().getAttribute('aria-label')).toContain('Antigravity Work')
+
+    render({ providers, providerId: 'antigravity', instanceId: 'antigravity', modelId: 'gemini-4-neon:high', open: false })
+    expect(modelButton().querySelector('[data-provider-icon="antigravity"]')).not.toBeNull()
+    expect(modelButton().querySelector('.provider-icon-badge')).toBeNull()
+    expect(modelButton().getAttribute('title')).toBe('Model: Gemini 4 Neon High')
   })
 
   it('has no footer for a model without speeds, and never a permission control inside the picker', () => {

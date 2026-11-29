@@ -40,6 +40,8 @@ interface ProviderIconProps {
   providerId: string
   size?: number
   className?: string
+  /** Initials telling apart instances that share a logo (`instanceBadges`), drawn on the icon's lower-right corner. */
+  badge?: string
   /**
    * An icon that came with what is shown (a registry search row), used when `providerId` has no
    * bundled logo. Same fields as on `RegistryAgentView` and `InstanceSnapshot`.
@@ -513,20 +515,30 @@ export function normalizeProviderId(providerId: string): string {
   return id
 }
 
-export function ProviderIcon({ providerId, size = 14, className, icon }: ProviderIconProps) {
+export function ProviderIcon({ providerId, size = 14, className, badge, icon }: ProviderIconProps) {
   // Icons registered later (a snapshot or a search arriving) redraw every logo.
   useSyncExternalStore(subscribeIcons, iconVersionNow, iconVersionNow)
   const resolved = resolveProviderIcon(providerId, icon)
+  let glyph: ReactNode
   if (resolved.kind === 'registry') {
     // A one-ink mark follows the text colour (a mask); a mark of several colours is an image.
     const asset: ProviderAsset = { src: resolved.icon.dataUrl, monochrome: resolved.icon.monochrome }
-    return <ProviderAssetIcon asset={asset} size={size} className={className} iconKey={resolved.key} />
-  }
-  if (resolved.kind === 'bundled') {
+    glyph = <ProviderAssetIcon asset={asset} size={size} className={className} iconKey={resolved.key} />
+  } else if (resolved.kind === 'bundled') {
     const asset = PROVIDER_ASSET_ICONS[resolved.key]
-    if (asset) return <ProviderAssetIcon asset={asset} size={size} className={className} iconKey={resolved.key} />
-    const Icon = PROVIDER_ICONS[resolved.key]
-    if (Icon) return <Icon size={size} className={className} />
+    if (asset) glyph = <ProviderAssetIcon asset={asset} size={size} className={className} iconKey={resolved.key} />
+    else {
+      const Icon = PROVIDER_ICONS[resolved.key]
+      glyph = Icon ? <Icon size={size} className={className} /> : <GenericProviderIcon size={size} className={className} />
+    }
+  } else {
+    glyph = <GenericProviderIcon size={size} className={className} />
   }
-  return <GenericProviderIcon size={size} className={className} />
+  if (!badge) return glyph
+  return (
+    <span className="provider-icon-badged" data-size={size <= 12 ? 'sm' : undefined}>
+      {glyph}
+      <span className="provider-icon-badge" aria-hidden="true">{badge}</span>
+    </span>
+  )
 }
