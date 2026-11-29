@@ -174,7 +174,8 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     const result = await this.executeFor(method, params, caller)
     // A thread a bot started names that bot only to a device that reaches it ("Started by a bot" otherwise).
     // A device that runs an older Mousse reads a thread's archive time only as `settledAt`.
-    const shown = withLegacySettledAtIn(withHiddenBots(result, this.services.botReach?.hiddenFor(caller?.node)))
+    const reach = this.services.botReach
+    const shown = withLegacySettledAtIn(withHiddenBots(result, reach?.hiddenFor(caller?.node), !reach || !caller))
     return method === 'storage.usage' ? this.withoutBotThreadNames(shown) : shown
   }
   /**
@@ -638,7 +639,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       found = this.remoteThread(threadId)
     // A thread a bot started names that bot to a reader that reaches it; with no reader (a stream any device may read),
     // only when every device does.
-    const thread = found && withLegacySettledAt(withHiddenBots(found, s.botReach?.hiddenFor(options.reader)))
+    const thread = found && withLegacySettledAt(withHiddenBots(found, s.botReach?.hiddenFor(options.reader), !s.botReach || !options.reader))
     if (!thread) throw new NetError('stream_unknown', 'Thread not found.')
     const pause = s.orchestrator.getTurnState(threadId).pause
     const limits = snapshotLimits(options)

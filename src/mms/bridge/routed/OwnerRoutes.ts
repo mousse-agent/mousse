@@ -737,7 +737,9 @@ export class OwnerRoutes {
         if (row.durable || !this.options.policy.get(node).terminal) result = withHiddenLaunchSettings(result)
       }
       // A thread a bot started names that bot only to a computer that reaches it ("Started by a bot" otherwise).
-      if (!row.sequenced) result = withHiddenBots(result, this.options.services.botReach?.hiddenFor(node))
+      // A durable reply can be replayed from the ledger after a bot's Reach changes.
+      const reach = this.options.services.botReach
+      if (!row.sequenced) result = withHiddenBots(result, reach?.hiddenFor(node), !reach || row.durable)
       // A caller that runs an older Mousse reads a thread's archive time only as `settledAt`.
       if (!row.sequenced) result = withLegacySettledAtIn(result)
       if (method === 'projects.open')
