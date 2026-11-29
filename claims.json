@@ -114,19 +114,6 @@
       "expiresAt": "2026-11-29T06:08:27.353Z"
     },
     {
-      "task": "mousse/collapse-long-bot-messages-and-tagging",
-      "session": "Animatrix-b71b0d",
-      "machine": "Animatrix",
-      "branch": "mousse/collapse-long-bot-messages-and-tagging",
-      "paths": [
-        "src/renderer/components/bots",
-        "src/renderer/components/ChatComposer.tsx",
-        "src/renderer/styles/bots.css"
-      ],
-      "claimedAt": "2026-11-28T10:09:27.757Z",
-      "expiresAt": "2026-11-28T12:09:27.757Z"
-    },
-    {
       "task": "mousse/remote-computer-speech-settings-and-tts-stt-routing",
       "session": "Aeonix-1497f3",
       "machine": "Aeonix",
