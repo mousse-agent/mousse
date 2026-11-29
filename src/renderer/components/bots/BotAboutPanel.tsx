@@ -476,6 +476,7 @@ export function BotAboutPanel({ bot, inPanel = false }: { bot: BotSummary; inPan
           </div>
           <p className="bot-about-doing" title={doingText(bot, now)}>{doingText(bot, now)}</p>
           <dl className="bot-about-facts">
+            {bot.builtIn ? <><dt>Type</dt><dd>Built in</dd></> : null}
             {model ? <><dt>Model</dt><dd>{model}</dd></> : null}
             {view ? <><dt>Context</dt><dd>{view.percent}% of {tokensText(view.window)} used</dd></> : null}
             {cache ? <><dt>Cache</dt><dd className={`is-${cache.tone}`}>{cache.text}</dd></> : null}
