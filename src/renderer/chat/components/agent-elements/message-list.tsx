@@ -138,6 +138,10 @@ import "../../../styles/prompt-visibility.css";
 export type MessageListProps = {
   messages: UIMessage[];
   status: ChatStatus;
+  /** Active run opening a new transcript turn whose prompt may not be saved yet (`TurnState.opensTurn`). */
+  openingTurn?: import("./types").OpeningTurn | null;
+  /** When an optimistically starting empty thread began, before the daemon reports a turn state. */
+  startingSince?: string;
   /** The thread shown: the folds, rows and groups the person opens stay open for it while the app runs. */
   threadId?: string | null;
   className?: string;
@@ -378,25 +382,23 @@ const STARTING_TURN_ID = "__starting__";
 type WorkClock = { turnId: string; startedAt: number; endedAt: number | null };
 
 /**
- * A turn already under way whose first message has not been written yet (such as a newly started
- * subagent setting up its worktree): the same Working header and Starting… progress row that a
- * turn with a prompt shows before its first output arrives. Its start goes on the list's work clock,
- * so the turn row that takes over when the prompt is saved keeps counting from it.
+ * A turn already under way whose prompt has not been saved yet (a newly started subagent setting up
+ * its worktree, or a queued / remote turn whose run was admitted before setup saved its message):
+ * the same Working header and Starting… progress row that a turn with a prompt shows before its
+ * first output arrives. The list's work clock owns the timer and hands it off when the prompt lands.
  */
-function StartingTurnRow({ clockRef }: { clockRef: React.MutableRefObject<WorkClock | null> }) {
+function StartingTurnRow({ startedAt }: { startedAt: number | null }) {
   const state = useTurnProgressState();
-  const startedAt = useMemo(() => {
+  const resolvedStart = useMemo(() => {
+    if (startedAt != null) return startedAt;
     if (!state?.startedAt) return null;
     const ms = Date.parse(state.startedAt);
     return Number.isFinite(ms) ? ms : null;
-  }, [state?.startedAt]);
-  useEffect(() => {
-    if (startedAt != null) clockRef.current = { turnId: STARTING_TURN_ID, startedAt, endedAt: null };
-  }, [clockRef, startedAt]);
+  }, [startedAt, state?.startedAt]);
   return (
     <div data-turn-key="__starting__" className="relative space-y-2">
       <div className="group/assistant-turn">
-        <TurnWorkStatus active startedAt={startedAt} durationMs={null} />
+        <TurnWorkStatus active startedAt={resolvedStart} durationMs={null} />
         <div data-mousse="assistant-message" className="turn-answer flex flex-col gap-3">
           <TurnProgressRow messages={EMPTY_UI_MESSAGES} standalone />
         </div>
@@ -1478,6 +1480,8 @@ export const PromptMarkersOverlay = memo(function PromptMarkersOverlay({
 export const MessageList = memo(function MessageList({
   messages,
   status,
+  openingTurn = null,
+  startingSince,
   className,
   showCopyToolbar = true,
   lastTurnNotice,
@@ -1910,15 +1914,33 @@ export const MessageList = memo(function MessageList({
     previousTurnsRef.current = next;
     return next;
   }, [normalizedMessages]);
+  const lastTurn = turns[turns.length - 1];
+  const trailingUser = lastTurn?.userMsg;
+  const trailingHasAssistant = (lastTurn?.assistantMsgs.length ?? 0) > 0;
+  const trailingOptimistic = Boolean(
+    trailingUser?.id.startsWith("optimistic:"),
+  );
   // The message that started the reply in progress. Subagent results that
   // join that reply do not start a new one.
-  const lastUserMessageId = turns[turns.length - 1]?.userMsg?.id ?? null;
+  const lastUserMessageId = trailingUser?.id ?? null;
+  // A run admitted to open a new transcript turn whose prompt has not been saved yet: the previous
+  // turn stays finished while a Starting row stands in for the new turn. An optimistic prompt sent
+  // from this window already represents that turn and counts from the click.
+  const hasOpeningPrompt = Boolean(
+    openingTurn &&
+      normalizedMessages.some(
+        (message) => message.role === "user" && messageTurnId(message) === openingTurn.runId,
+      ),
+  );
+  const pendingTurn =
+    isStreaming && openingTurn && !trailingOptimistic && !hasOpeningPrompt
+      ? openingTurn
+      : null;
   // The last reply launched subagents that are still working: their results
   // continue it, so it is still in progress while the thread waits for them.
   const awaitingSubagents = useMemo(() => {
-    const last = turns[turns.length - 1];
-    if (!last?.userMsg) return false;
-    return last.assistantMsgs.some((message) =>
+    if (!lastTurn?.userMsg) return false;
+    return lastTurn.assistantMsgs.some((message) =>
       (message.parts ?? []).some((part: unknown) => {
         if (!isV5ToolPart(part) || !part.toolCallId) return false;
         const card = subagentCards.get(part.toolCallId);
@@ -1926,52 +1948,88 @@ export const MessageList = memo(function MessageList({
         return card != null && !card.pending && isRunningSubagent(card);
       }),
     );
-  }, [turns, subagentCards]);
+  }, [lastTurn, subagentCards]);
   const replyActive = isStreaming || awaitingSubagents;
+  const lastTurnStreaming = isStreaming && !pendingTurn;
+  const lastTurnLive = replyActive && !pendingTurn;
+  const startingShown = Boolean(pendingTurn || (turns.length === 0 && isStreaming));
+  const startingStartedAt = useMemo(() => {
+    const raw = pendingTurn?.startedAt ?? startingSince;
+    if (!raw) return null;
+    const ms = Date.parse(raw);
+    return Number.isFinite(ms) ? ms : null;
+  }, [pendingTurn?.startedAt, startingSince]);
+  const liveClockId = startingShown
+    ? STARTING_TURN_ID
+    : lastTurnLive
+      ? lastUserMessageId
+      : null;
 
   useEffect(() => {
-    const turnId = lastUserMessageId;
-    if (!turnId) {
-      // A start that ended before its prompt was saved (stopped while setting up) times nothing later.
-      if (!replyActive && workClockRef.current?.turnId === STARTING_TURN_ID) workClockRef.current = null;
-      return;
-    }
-    if (replyActive) {
-      const clock = workClockRef.current;
-      if (clock && clock.turnId !== turnId && clock.endedAt == null) {
-        // The same reply, still running, under a new prompt id: the service's saved copy of the prompt took the place of
-        // the one shown on send (a later time, another id), or a steer joined the reply. Its time keeps its start.
-        clock.turnId = turnId;
-      } else if (clock?.turnId !== turnId) {
-        const user = normalizedMessages.find((message) => message.id === turnId);
-        workClockRef.current = {
-          turnId,
-          startedAt: sentAtOf(user, openMemory) ?? Date.now(),
-          endedAt: null,
-        };
-      } else if (clock.endedAt != null) {
-        // The same reply goes on after a pause (an answered approval or
-        // question): its time runs to where it really ends.
-        clock.endedAt = null;
-      }
-      return;
-    }
     const clock = workClockRef.current;
-    if (clock && clock.turnId === turnId && clock.endedAt == null) {
-      // A window that learns of the end late (it caught up with the service, #1042) shows when the work really ended,
-      // which the reply saved, not when the window heard of it.
-      const saved = savedWorkEndedAt(turns[turns.length - 1]?.assistantMsgs ?? []);
-      const now = Date.now();
-      const endedAt = saved != null && saved >= clock.startedAt && saved <= now ? saved : now;
-      clock.endedAt = endedAt;
-      const durationMs = Math.max(0, endedAt - clock.startedAt);
-      setSettledWork((current) =>
-        current[turnId] === durationMs
-          ? current
-          : { ...current, [turnId]: durationMs },
-      );
+
+    if (clock && clock.endedAt == null && clock.turnId !== liveClockId) {
+      const replaced = !normalizedMessages.some((message) => message.id === clock.turnId);
+      if (liveClockId && liveClockId !== STARTING_TURN_ID && replaced) {
+        // The same turn under a new prompt id: StartingTurnRow handed off to its saved prompt, or
+        // the service's saved copy replaced the optimistic prompt shown on send. Keep its start.
+        clock.turnId = liveClockId;
+      } else if (clock.turnId === STARTING_TURN_ID) {
+        // Setup ended (stopped, failed, or requeued) before its prompt was saved: times nothing later.
+        workClockRef.current = null;
+      } else {
+        // A saved turn finished (idle, or a new turn took over). On a handover (`liveClockId != null`),
+        // only record a settled duration from the turn's own saved end and never overwrite an earlier
+        // settle, so setup time for the next turn never inflates the previous turn's "Worked for".
+        const prevTurn = turns.find((turn) => turn.userMsg?.id === clock.turnId);
+        const saved = prevTurn ? savedWorkEndedAt(prevTurn.assistantMsgs) : null;
+        const now = Date.now();
+        const validSaved = saved != null && saved >= clock.startedAt && saved <= now ? saved : null;
+        if (liveClockId === null || validSaved != null) {
+          const endedAt = validSaved ?? now;
+          clock.endedAt = endedAt;
+          const durationMs = Math.max(0, endedAt - clock.startedAt);
+          const prevId = clock.turnId;
+          setSettledWork((current) =>
+            (liveClockId !== null && prevId in current) || current[prevId] === durationMs
+              ? current
+              : { ...current, [prevId]: durationMs },
+          );
+        } else {
+          clock.endedAt = now;
+        }
+      }
     }
-  }, [replyActive, lastUserMessageId, normalizedMessages, turns, openMemory]);
+
+    if (!liveClockId) {
+      if (workClockRef.current?.turnId === STARTING_TURN_ID) workClockRef.current = null;
+      return;
+    }
+
+    const current = workClockRef.current;
+    if (current?.turnId === liveClockId) {
+      if (current.endedAt != null) {
+        // The same reply goes on after a pause (an answered approval or question, or a subagent
+        // result wake): its time runs to where it really ends.
+        current.endedAt = null;
+      } else if (liveClockId === STARTING_TURN_ID && startingStartedAt != null && startingStartedAt < current.startedAt) {
+        current.startedAt = startingStartedAt;
+      }
+    } else if (liveClockId === STARTING_TURN_ID) {
+      workClockRef.current = {
+        turnId: STARTING_TURN_ID,
+        startedAt: startingStartedAt ?? Date.now(),
+        endedAt: null,
+      };
+    } else {
+      const user = normalizedMessages.find((message) => message.id === liveClockId);
+      workClockRef.current = {
+        turnId: liveClockId,
+        startedAt: sentAtOf(user, openMemory) ?? Date.now(),
+        endedAt: null,
+      };
+    }
+  }, [liveClockId, startingStartedAt, normalizedMessages, turns, openMemory]);
 
   const lastUserMessageIdRef = useRef(lastUserMessageId);
   // The last turn ended with messages still queued: the next prompt to arrive is the queue's next turn.
@@ -1997,12 +2055,6 @@ export const MessageList = memo(function MessageList({
     }
   }, [lastUserMessageId, dispatchFollow]);
 
-  const lastTurn = turns[turns.length - 1];
-  const trailingUser = lastTurn?.userMsg;
-  const trailingHasAssistant = (lastTurn?.assistantMsgs.length ?? 0) > 0;
-  const trailingOptimistic = Boolean(
-    trailingUser?.id.startsWith("optimistic:"),
-  );
   // The queue's next turn: its prompt arrives a moment before its run's status does. It is starting
   // already, so it waits for its reply from this render on, as a prompt sent here does: its header
   // renders with the row (no hop of the queue a frame later).
@@ -2015,16 +2067,16 @@ export const MessageList = memo(function MessageList({
   } else if (
     trailingOptimistic ||
     queuedTurnArrived ||
-    isStreaming ||
+    lastTurnStreaming ||
     replyHoldRef.current
   ) {
     const sawStreaming = Boolean(
-      replyHoldRef.current?.sawStreaming || isStreaming,
+      replyHoldRef.current?.sawStreaming || lastTurnStreaming,
     );
     const settledWithoutReply =
       (status === "error" || (status === "ready" && sawStreaming)) &&
       !trailingOptimistic &&
-      !isStreaming;
+      !lastTurnStreaming;
     replyHoldRef.current = settledWithoutReply ? null : { sawStreaming };
   }
   const showAwaitingReply = Boolean(
@@ -2075,12 +2127,12 @@ export const MessageList = memo(function MessageList({
   // The reply just ended and its work is about to fold: a reader up in the thread keeps their place
   // (virtual/fold-hold.ts). Measured now, while the rows on screen are still the running turn's. A windowed thread's
   // own holder stands down while the hold runs; a thread that follows the end has the follower.
-  const replyActiveSeenRef = useRef(replyActive);
+  const replyActiveSeenRef = useRef(lastTurnLive);
   const foldHoldRef = useRef<FoldHold | null>(null);
-  if (replyActiveSeenRef.current !== replyActive) {
-    replyActiveSeenRef.current = replyActive;
+  if (replyActiveSeenRef.current !== lastTurnLive) {
+    replyActiveSeenRef.current = lastTurnLive;
     foldHoldRef.current =
-      !replyActive && followModeRef.current !== "following-end"
+      !lastTurnLive && followModeRef.current !== "following-end"
         ? captureFoldHold(chatContainerRef.current, rowsRef.current)
         : null;
   }
@@ -2266,14 +2318,14 @@ export const MessageList = memo(function MessageList({
   }, [subagentRequest, turns, windowed, dispatchFollow, markProgrammaticScroll, openMemory, openWork]);
 
   const showPlanning = useMemo(() => {
-    if (!isStreaming) return false;
+    if (!lastTurnStreaming) return false;
     const lastMessage = normalizedMessages[normalizedMessages.length - 1];
     if (!lastMessage) return false;
     const lastTurn = turns[turns.length - 1];
     const hasAssistant = Boolean(lastTurn && lastTurn.assistantMsgs.length > 0);
     if (lastMessage.role === "user" && !hasAssistant) return true;
-    return isStreaming && !getLastAssistantHasContent(normalizedMessages);
-  }, [isStreaming, normalizedMessages, turns]);
+    return lastTurnStreaming && !getLastAssistantHasContent(normalizedMessages);
+  }, [lastTurnStreaming, normalizedMessages, turns]);
   // A small, fixed gap under the reply in progress (REPLY_GAP_CLASS), so the
   // newest text sits about three lines above the composer, never a share of the
   // viewport. The last turn's toolbar takes its place when the reply ends; a
@@ -2294,11 +2346,16 @@ export const MessageList = memo(function MessageList({
   }, [dispatchFollow]);
 
   const showJumpButton = !isPinned && normalizedMessages.length > 0;
-  // When the reply in progress started, as the work clock saw it (the clock is set in an effect). A clock still running
-  // is the reply's even before the effect moves it to a new prompt id (see above), so the time never jumps back.
+  // When the reply in progress started, as the work clock saw it (the clock is set in an effect). An open clock whose
+  // prompt id left the transcript (`__starting__`, or a swapped optimistic copy) carries into the new id on render,
+  // before the effect moves it, so the time never jumps back — while a previous saved turn's clock never carries over.
   const workClock = workClockRef.current;
   const liveStartedAt =
-    lastUserMessageId != null && workClock && (workClock.turnId === lastUserMessageId || (workClock.endedAt == null && replyActive))
+    lastTurnLive &&
+    lastUserMessageId != null &&
+    workClock &&
+    (workClock.turnId === lastUserMessageId ||
+      (workClock.endedAt == null && !normalizedMessages.some((message) => message.id === workClock.turnId)))
       ? workClock.startedAt
       : null;
   // Tick position and active-turn state live in PromptMarkersOverlay so
@@ -2369,8 +2426,8 @@ export const MessageList = memo(function MessageList({
                 turnKey={turnKey}
                 rowRef={windowed ? virtualization.rowRef(turnKey) : undefined}
                 isLastTurn={isLastTurn}
-                replyActive={isLastTurn && replyActive}
-                isStreaming={isLastTurn && isStreaming}
+                replyActive={isLastTurn && lastTurnLive}
+                isStreaming={isLastTurn && lastTurnStreaming}
                 showPlanning={isLastTurn && showPlanning}
                 showAwaitingReply={isLastTurn && showAwaitingReply}
                 lastTurnNotice={isLastTurn ? lastTurnNotice : undefined}
@@ -2399,7 +2456,7 @@ export const MessageList = memo(function MessageList({
               />
             );
           })}
-          {turns.length === 0 && isStreaming && <StartingTurnRow clockRef={workClockRef} />}
+          {startingShown && <StartingTurnRow startedAt={startingStartedAt} />}
         </div>
         {afterTurns != null && (
           // Clear of the last turn's toolbar, which reaches into the space below the rows.

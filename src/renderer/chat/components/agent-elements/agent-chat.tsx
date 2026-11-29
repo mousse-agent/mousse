@@ -16,6 +16,8 @@ export const AgentChat = memo(function AgentChat({
   status,
   onStop,
   error,
+  openingTurn,
+  startingSince,
   classNames,
   slots,
   toolRenderers,
@@ -165,6 +167,8 @@ export const AgentChat = memo(function AgentChat({
               : messages
           }
           status={status}
+          openingTurn={openingTurn}
+          startingSince={startingSince}
           classNames={classNames}
           slots={slots}
           toolRenderers={toolRenderers}
