@@ -11,7 +11,6 @@ import { BOT_RELAY_OWNER_ONLY_TEXT, BOT_TURN_KINDS, turnRefusals, turnRights, ty
 import { fastNotice, noticeClass, unattendedChatTurn, type NoticeClass } from './unattended'
 import { BOT_CHAT_ACTION_MS, BotActions, BotActionChanged, actionContinuation, removeHiddenArguments, botAsksFirst, maskedActionData, readableActionTitle, type ActionRow } from '../actions/BotActions'
 import { callForBot, type BotMcp } from '../mcp/BotMcp'
-import { settingCompactionPoint } from '../../../shared/settings'
 import { BotTellings } from '../chat/BotTellings'
 import type { BotAttention } from '../../../shared/bots/personal/telling'
 import type { SettingsStore } from '../../settings/SettingsStore'
@@ -2669,19 +2668,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * Whether the chat's epoch goes on for this turn, from what its turns cost (`bot_turn_usage`), the owner's settings and
-   * whether the digest of its fold is ready.
+   * Whether the chat's epoch goes on for this turn, from what its turns sent (`bot_turn_usage`), the owner's Compact
+   * context setting (the same one threads compact by) and whether the digest of its fold is ready.
    */
   private epochEnd(row: BotActivationRow, selection: { instanceId: string; model: string }, epoch: BotChatEpoch | undefined, digest: BotChatDigestState): BotChatEpochVerdict {
     const settings = this.host.settings?.get()
     return chatEpochEnd({
-      epoch, selection, now: this.now(), digest,
+      epoch, selection, digest,
       turns: epoch ? this.store.turnUsageOfContext(row.botId, 'chat', epoch.id) : [],
-      budget: (last) => contextBudget({
-        contextWindow: last?.contextWindow ?? null,
-        ...(settings && last?.contextWindow ? { compactAt: settingCompactionPoint(settings.context, last.contextWindow) } : {}),
-        cacheTtlMs: last?.cacheTtlMs ?? null
-      })
+      budget: (last) => contextBudget({ contextWindow: last?.contextWindow ?? null, ...(settings ? { context: settings.context } : {}) })
     })
   }
 

@@ -11,7 +11,7 @@ import { disposeFixtures, memoryFixture, type MemoryFixture } from './memoryFixt
  * The digest of a fold (docs/plans/bot-context.md §14), at the pack with the model call scripted: written in the
  * background, adopted only when an epoch starts and only while the chat it summarised is unchanged, never waited for,
  * kept as three tiers, searchable, and written again after a forget. When the epoch ends is `chatEpochEnd`'s table in
- * botChatEpochPack.test.ts; the engine's side (the hard mark from real sizes, the fold's line) is in
+ * botChatEpochPack.test.ts; the engine's side (the fold point from real sizes, the fold's line) is in
  * tests/bots/botChatEpochs.test.ts.
  */
 
@@ -44,13 +44,13 @@ function setup() {
       calls.push({ prompt, answer: async (text) => { resolve(text); await packs.digestRunning('ada') } })
     })
   })
-  // What the engine's `chatEpochEnd` decides, by hand: the conversation is small, past the prepare mark, past the high
-  // mark, or past the hard mark.
+  // What the engine's `chatEpochEnd` decides, by hand: the conversation is small, near the fold point (`prepare`: the
+  // digest is asked for), at it with a digest still coming (it goes on while one is written), or at it (`hard`: it folds).
   const size = { now: 'small' as 'small' | 'prepare' | 'high' | 'hard' }
   const verdict = (epoch: BotChatEpoch | undefined, digest: BotChatDigestState): BotChatEpochVerdict =>
     !epoch ? 'none' : epoch.ended ? epoch.ended : size.now === 'small' ? undefined
       : size.now === 'prepare' ? (digest === 'coming' ? 'prepare' : undefined)
-      : size.now === 'high' && digest === 'coming' ? 'due' : 'full'
+      : size.now === 'high' && digest === 'coming' ? 'prepare' : 'full'
   const turn = (activationId: string, start = true) =>
     packs.chatContext({ botId: 'ada', activationId, start, selection: SEL, keep: verdict })
   const settle = (activationId: string) =>
@@ -67,7 +67,7 @@ function exchange(fx: MemoryFixture, n: number, size = 120, words = ''): number 
 }
 
 describe('the digest of a fold', () => {
-  it('is written in the background past the high mark, and the next epoch starts from it; every digest is searchable', async () => {
+  it('is written in the background near the fold point, and the next epoch starts from it; every digest is searchable', async () => {
     const { fx, calls, size, turn, settle } = setup()
     for (let n = 1; n <= 40; n++) exchange(fx, n)
     await turn('a1')
@@ -117,7 +117,7 @@ describe('the digest of a fold', () => {
     expect(calls[1]!.prompt).not.toContain('blue door')
   })
 
-  it('is asked for from the prepare mark, so the epoch folds with it at the high mark instead of waiting', async () => {
+  it('is asked for ahead of the fold point, so the epoch folds with it there instead of without it', async () => {
     const { fx, calls, size, turn, settle } = setup()
     for (let n = 1; n <= 40; n++) exchange(fx, n)
     await turn('a1')
@@ -127,7 +127,7 @@ describe('the digest of a fold', () => {
     expect(calls).toHaveLength(1)
     await calls[0]!.answer(answer('Early digest of the move'))
     await settle('a2')
-    // Ready before the high mark: the epoch goes on, and no second call starts.
+    // Ready before the fold point: the epoch goes on, and no second call starts.
     expect(await turn('a3')).toMatchObject({ fresh: false })
     await settle('a3')
     expect(calls).toHaveLength(1)
@@ -137,7 +137,7 @@ describe('the digest of a fold', () => {
     expect(fold.text).toContain('Early digest of the move')
   })
 
-  it('never keeps the chat waiting: at the hard mark the epoch folds without it, and a late digest is used at the next fold', async () => {
+  it('never keeps the chat waiting: at the fold point the epoch folds without it, and a late digest is used at the next fold', async () => {
     const { fx, calls, size, turn, settle } = setup()
     for (let n = 1; n <= 40; n++) exchange(fx, n)
     await turn('a1')
@@ -267,7 +267,7 @@ describe('the digest of a fold', () => {
     await turn('a2')
     await calls[0]!.answer('Sorry, I cannot help with that.')
     await settle('a2')
-    // The call failed: no digest is coming for a while, so the high mark folds now, deterministically.
+    // The call failed: no digest is coming for a while, so the fold point folds now, deterministically.
     const next = await turn('a3')
     expect(next).toMatchObject({ fresh: true, folded: { digest: false } })
     expect(next.text).not.toContain('Digest of')

@@ -21,7 +21,7 @@ import {
 import { agoLabel, cut, dayLabel, renderMemoryBlocks, timeLabel } from './render'
 import { BOT_CHANGELOG, BOT_CHANGELOG_PACK_ENTRIES, changelogBlock, type BotChangelogEntry } from '../changelog'
 import { createHash } from 'node:crypto'
-import { BOT_CHAT_EPOCH_MARKS, type BotChatDigestState, type BotChatEpoch, type BotChatEpochEnd, type BotChatEpochVerdict } from './contextBudget'
+import { BOT_CHAT_FOLD_TAIL_TOKENS, type BotChatDigestState, type BotChatEpoch, type BotChatEpochEnd, type BotChatEpochVerdict } from './contextBudget'
 import { BOT_PACK_JOB_CHANGES, BOT_PACK_JOBS, LEDGER_CHANGES_HEADING, LEDGER_HEADING, capReport, ledgerLine, type BotJob } from '../../../shared/bots/personal/jobs'
 import { BOT_ITEMS_PACK_TOKENS, ITEMS_CHANGES_HEADING, itemLine, itemThreads, itemsBlock, itemsCountLine, openItems, shortItemLine, type BotItem } from '../../../shared/bots/personal/items'
 import { addUntrackedAsks, botItems, botItemsRev, linkHandoffs } from './items'
@@ -240,7 +240,7 @@ export interface BotChatContext {
   epochId: string
   /** Why the epoch before it ended, when `fresh`. */
   reason?: BotChatEpochEnd
-  /** The new epoch folded a conversation that grew too long (`full`) or went cold: the chat shows a quiet line. */
+  /** The new epoch folded a conversation that reached its fold point (`full`): the chat shows a quiet line. */
   folded?: { digest: boolean }
 }
 
@@ -760,18 +760,17 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     // when that one ended meanwhile, the whole pack, as before epochs.
     if (!input.start) return current && !current.ended ? delta(current) : freeze({ text: chatPack(botId, activationId), fresh: false, epochId: current?.id ?? activationId })
     const verdict = input.keep(current, digestState(botId))
-    if (current && (!verdict || verdict === 'due' || verdict === 'prepare')) {
-      // From the prepare mark the digest of the coming fold is written in the background, so it is ready when the epoch
-      // folds; past the high mark the epoch goes on until it is.
-      if (verdict === 'due' || verdict === 'prepare') requestDigest(botId, input.selection)
+    if (current && (!verdict || verdict === 'prepare')) {
+      // Near the fold point the digest of the coming fold is written in the background, so it is ready when the epoch folds.
+      if (verdict === 'prepare') requestDigest(botId, input.selection)
       else rebuildStale(botId, input.selection)
       return delta(current)
     }
-    const reason: BotChatEpochEnd = verdict && verdict !== 'due' && verdict !== 'prepare' ? verdict : 'none'
+    const reason: BotChatEpochEnd = verdict && verdict !== 'prepare' ? verdict : 'none'
     // A new epoch: a ready digest joins the summary, the window folds to its tail in one step, and the base carries the
     // summary and that tail. A fold without a digest asks for one when enough chat is in none yet; the next fold uses it.
     const digest = adoptPending(botId)
-    foldWindow(botId, BOT_CHAT_EPOCH_MARKS.tail, BOT_CHAT_EPOCH_MARKS.tail)
+    foldWindow(botId, BOT_CHAT_FOLD_TAIL_TOKENS, BOT_CHAT_FOLD_TAIL_TOKENS)
     if (!digest && undigested(botId) >= BOT_CHAT_DIGEST.minimum) requestDigest(botId, input.selection)
     rebuildStale(botId, input.selection)
     const through = options.jobs?.(botId, 1)[0]?.updatedAt
@@ -795,7 +794,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       situation: situationHeld
     }
     store.write(() => store.setState(botId, CHAT_EPOCH_KEY, epoch))
-    const folded = reason === 'full' || reason === 'cold' ? { folded: { digest } } : {}
+    const folded = reason === 'full' ? { folded: { digest } } : {}
     return { ...freeze({ text, fresh: true, epochId: epoch.id, reason }), ...folded }
   }
 
