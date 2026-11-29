@@ -180,6 +180,20 @@
       "expiresAt": "2026-11-29T06:59:43.939Z"
     },
     {
+      "task": "remote-thread-files-panel",
+      "session": "Animatrix-468320",
+      "machine": "Animatrix",
+      "branch": "remote-thread-files-panel",
+      "paths": [
+        "src/renderer/components/FilesPanel.tsx",
+        "src/renderer/utils/fileLinks.ts",
+        "src/main/mms/guiDaemonCompatibility.ts",
+        "src/main/ipc/registerGuiIpc.ts"
+      ],
+      "claimedAt": "2026-11-29T10:26:32.170Z",
+      "expiresAt": "2026-11-29T12:26:32.170Z"
+    },
+    {
       "task": "remote-thread-reply-images",
       "session": "Animatrix-c28574",
       "machine": "Animatrix",
