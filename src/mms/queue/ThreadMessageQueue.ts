@@ -543,6 +543,7 @@ export function editQueuedMessage(
     ...(patch.permissionMode ? { permissionMode: patch.permissionMode } : {}),
     ...(patch.sentFrom ? { sentFrom: patch.sentFrom } : {})
   }
+  if (content !== current.content) delete item.spoken
   const next = [...items]
   next[index] = item
   return { items: sortQueue(next), item }
