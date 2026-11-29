@@ -202,6 +202,17 @@
       "expiresAt": "2026-11-28T12:59:16.587Z"
     },
     {
+      "task": "remote-bots-schedule-limit",
+      "session": "Avarnics-Mac-mini.local-4e8c12",
+      "machine": "Avarnics-Mac-mini.local",
+      "branch": "remote-bots-schedule-limit",
+      "paths": [
+        "src/mms/bots"
+      ],
+      "claimedAt": "2026-11-29T04:59:43.939Z",
+      "expiresAt": "2026-11-29T06:59:43.939Z"
+    },
+    {
       "task": "remote-bots-setup",
       "session": "Avarnics-Mac-mini.local-4e8c12",
       "machine": "Avarnics-Mac-mini.local",
