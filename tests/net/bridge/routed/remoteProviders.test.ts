@@ -374,6 +374,27 @@ describe("Settings → Providers of another computer", () => {
     }
   }, 60_000)
 
+  it("says to update Mousse on a computer too old to read its own Codex provider for this one, and asks it nothing", async () => {
+    const client = t.client()
+    const realVersions = client.versions.bind(client)
+    vi.spyOn(client, 'versions').mockImplementation(async (node, session) => {
+      const { 'providers.instances.modelRoute': _read, 'providers.instances.setModelRoute': _agree, ...older } = await realVersions(node, session)
+      return older
+    })
+    const read = vi.spyOn(owner().instances, 'modelRoute')
+    const agreed = vi.spyOn(owner().instances, 'setModelRoute')
+    for (const call of [
+      t.dispatch('providers.instances.modelRoute', { node: t.node, instanceId: 'codex' }),
+      t.dispatch('providers.instances.setModelRoute', { node: t.node, instanceId: 'codex', route: null })
+    ]) {
+      const refusal = await t.refused(call)
+      expect(refusal.code).toBe('computer_outdated')
+      expect(refusal.message).toMatch(/^Update Mousse on .+ to do this\.$/)
+    }
+    expect(read).not.toHaveBeenCalled()
+    expect(agreed).not.toHaveBeenCalled()
+  }, 60_000)
+
   it('names the config.toml each Codex setup would read on the other computer, asked of that computer', async () => {
     const file = { path: '/home/owner/.mousse/harness/codex_codex-2/home/config.toml', shared: false }
     const asked = vi.spyOn(owner().instances, 'addPreview').mockReturnValue({ settingsFile: file })
