@@ -4,7 +4,7 @@ import type { ShortcutOverrides } from '../../../shared/commands'
 import { DEFAULT_BOT_LOOK, type BotLook } from '../../../shared/bots/personal/look'
 import { DEFAULT_PILL_SETTINGS, type PillSettings as PillSettingsValue, type PillSize } from '../../../shared/pill'
 import type { MousseSettings, MousseSettingsUpdate } from '../../../shared/settings'
-import { Bot, Monitor, Palette } from '../../lib/icons'
+import { Bot, Mic, Monitor, Palette } from '../../lib/icons'
 import { createPersonalBotsClient } from '../../services/personalBotsClient'
 import { useBotsStore } from '../../stores/botsStore'
 import { BotFace } from '../bots/face/BotFace'
@@ -88,6 +88,11 @@ const TOAST_SECONDS = [5, 8, 15, 30, 60]
 const toastOptions = (current: number): SelectOption[] =>
   [...new Set([...TOAST_SECONDS, current])].sort((a, b) => a - b).map((seconds) => ({ value: String(seconds), label: `${seconds} seconds` }))
 
+/** The quiet that ends a spoken turn, in milliseconds (0.5–1.5 s); a value saved elsewhere joins the list. */
+const END_OF_TURN_MS = [500, 800, 1000, 1200, 1500]
+const endOfTurnOptions = (current: number): SelectOption[] =>
+  [...new Set([...END_OF_TURN_MS, current])].sort((a, b) => a - b).map((ms) => ({ value: String(ms), label: `${ms / 1000} s` }))
+
 /** The pause before a slider's value is saved, so dragging sends one save, not one per step. */
 const SLIDER_SAVE_MS = 200
 
@@ -161,6 +166,7 @@ export function PillSettings({
   const pill = settings.pill ?? {}
   const enabled = pill.enabled ?? DEFAULT_PILL_SETTINGS.enabled
   const toastSeconds = pill.toastSeconds ?? DEFAULT_PILL_SETTINGS.toastSeconds
+  const endOfTurnMs = pill.voice?.endOfTurnMs ?? DEFAULT_PILL_SETTINGS.voice.endOfTurnMs
   const [refused, setRefused] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
 
@@ -271,6 +277,37 @@ export function PillSettings({
         />
       </SettingsGroup>
       <PillShortcuts overrides={pill.shortcuts ?? {}} onSave={saveShortcuts} />
+      <SettingsGroup title="Voice chat" icon={Mic}>
+        <SettingsRow
+          title="Pause before sending"
+          anchor="pill-voice-pause"
+          titleId="pill-voice-pause-title"
+          description="How long you stay quiet before what you said is sent."
+          control={
+            <Select
+              ariaLabelledBy="pill-voice-pause-title"
+              value={String(endOfTurnMs)}
+              options={endOfTurnOptions(endOfTurnMs)}
+              align="end"
+              onChange={(value) => save({ voice: { endOfTurnMs: Number(value) } })}
+            />
+          }
+        />
+        <SettingsRow
+          title="Interrupt by voice"
+          anchor="pill-voice-interrupt"
+          htmlFor="pill-voice-interrupt"
+          description="Talking while a reply is spoken stops it."
+          control={
+            <Switch
+              id="pill-voice-interrupt"
+              label="Interrupt by voice"
+              checked={pill.voice?.interruptByVoice ?? DEFAULT_PILL_SETTINGS.voice.interruptByVoice}
+              onChange={(interruptByVoice) => save({ voice: { interruptByVoice } })}
+            />
+          }
+        />
+      </SettingsGroup>
     </section>
   )
 }
