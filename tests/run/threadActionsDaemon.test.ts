@@ -890,6 +890,116 @@ describe('thread_send, thread_wait, thread_interrupt and thread_steer end to end
       expect(fromParent.map((turn) => String(turn.prompt).includes('Run the checks.\n'))).toEqual([true, false])
     })
 
+    describe('the same message again while its first copy waits becomes that message (issue #2044)', () => {
+      /** The keys of repeats that joined a first copy, as the Run DB keeps them. */
+      const joinedKeys = (d: Phase6Daemon) => d.engine.store.db.statement("SELECT client_request_id AS id FROM receipts WHERE command_kind = 'send_joined'").all().map((row) => String(row.id))
+
+      it('while the first copy is queued: the repeat gets its run and result, the thread runs it once, and the repeat\'s key replays that run after a restart', async () => {
+        const release = deferred()
+        const seen: Record<string, Record<string, unknown>> = {}
+        const w = world(async (input, mcp, _d, adapter) => {
+          if (input.threadId === w.other.id) {
+            await adapter.hold(input, release.promise)
+            return 'done'
+          }
+          seen.first = parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'Run the checks.', clientRequestId: 'first' }))
+          seen.repeat = parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'Run the checks.', clientRequestId: 'second' }))
+          return 'ok'
+        })
+        await w.attach()
+        await w.d.orch.send('hold', false, { threadId: w.other.id, clientRequestId: 'hold', awaitMode: 'ack' })
+        await waitFor(() => w.turnsOf(w.other.id).length === 1, 'the busy turn')
+        await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
+        const runId = String(seen.first.runId)
+        expect(seen.first).toMatchObject({ delivery: 'queued' })
+        expect(seen.repeat).toMatchObject({ runId, delivery: 'queued', replayed: true, joined: true, note: expect.stringContaining('joined it') })
+        expect(readDurableQueue(w.d.store, w.other.id).filter((item) => item.origin?.kind === 'agent').map((item) => item.runId)).toEqual([runId])
+        const [repeatKey] = joinedKeys(w.d)
+        release.resolve()
+        await waitFor(() => w.d.engine.getRun(runId)?.status === 'completed', 'the one queued run')
+        expect(w.turnsOf(w.other.id).filter((turn) => String(turn.prompt).includes('Run the checks.'))).toHaveLength(1)
+
+        // After a restart, long past the repeat window's memory, the repeat's key still names that one run.
+        await w.d.crash()
+        const d2 = phase6Daemon(home!, [w.adapter], { pid: 2, orchestratorBoot: true })
+        stops.push(async () => { await d2.stop() })
+        const actor = { threadId: w.parent.id, runId: d2.engine.listRuns(w.parent.id)[0]!.runId }
+        const replay = await (d2.orch as unknown as { sendToThreadAsAgent(threadId: string, input: { content: string }, options: { clientRequestId: string; actor: typeof actor }): Promise<Record<string, unknown>> })
+          .sendToThreadAsAgent(w.other.id, { content: 'Run the checks.' }, { clientRequestId: repeatKey!, actor })
+        expect(replay).toMatchObject({ runId, replayed: true, joined: true })
+        expect(d2.engine.listRuns(w.other.id)).toHaveLength(2)
+      })
+
+      it('while the first copy is held: the repeat joins that hold, Continue sends it once, its key then replays the sent run, and a later chain\'s same words are a message of their own', async () => {
+        const seen: Record<string, Record<string, unknown>> = {}
+        const w = world(async (input, mcp, d) => {
+          if (input.threadId !== w.parent.id) return 'ok'
+          if (input.prompt === GO) {
+            spendChain(d.engine, `chain:${input.runId}`, w.parent.id, w.other.id)
+            seen.held = parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'Held words.', clientRequestId: 'held-a' }))
+            seen.repeat = parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'Held words.', clientRequestId: 'held-b' }))
+          } else if (input.prompt === 'retry') seen.retry = parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'Held words.', clientRequestId: 'held-b' }))
+          else seen.later = parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'Held words.', clientRequestId: 'held-c' }))
+          return 'ok'
+        })
+        await w.attach()
+        await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
+        const chainId = String(seen.held.chainId)
+        expect(seen.held).toMatchObject({ status: 'held', replayed: false })
+        expect(seen.repeat).toMatchObject({ status: 'held', holdId: seen.held.holdId, chainId, replayed: true, joined: true })
+        expect(w.d.engine.chains.heldFor(chainId)).toHaveLength(1)
+        expect(w.d.orch.getTurnState(w.parent.id).chainHold).toMatchObject({ held: 1 })
+
+        // A person writes in the sender: its next run is a chain of its own, and the same words there are a new message.
+        await w.d.orch.send('Try again.', false, { threadId: w.parent.id, clientRequestId: 'person' })
+        expect(seen.later).toMatchObject({ delivery: 'started' })
+        expect(seen.later.joined).toBeUndefined()
+        expect(w.d.engine.chains.heldFor(chainId)).toHaveLength(1)
+
+        expect(await w.d.orch.answerChainHold(w.parent.id, chainId, 'continue')).toMatchObject({ sent: 1 })
+        await waitFor(() => w.d.engine.listRuns(w.other.id).length === 2 && w.d.engine.listRuns(w.other.id).every((run) => run.status === 'completed'), 'both messages to run', 30_000)
+        const continued = w.d.engine.listRuns(w.other.id).find((run) => run.outcome?.agentChain === chainId)!
+        await w.d.orch.send('retry', false, { threadId: w.parent.id, clientRequestId: 'retry' })
+        expect(seen.retry).toMatchObject({ runId: continued.runId, replayed: true, joined: true })
+        expect(w.d.engine.listRuns(w.other.id)).toHaveLength(2)
+      })
+
+      it('the same words from a run of the same chain in another mode are a message of their own, not refused as a repeat', async () => {
+        const release = deferred()
+        const seen: Array<Record<string, unknown>> = []
+        let busy = ''
+        const w = world(async (input, mcp, _d, adapter) => {
+          if (input.threadId === busy) {
+            await adapter.hold(input, release.promise)
+            return 'done'
+          }
+          if (input.threadId === w.other.id) {
+            // The sender's thread is set to Ask before the message that wakes it again in this chain.
+            w.d.orch.setThreadPermissionMode(w.parent.id, 'ask')
+            parse(await call(mcp!, 'thread_send', { threadId: w.parent.id, content: 'Back to you.' }))
+            return 'ok'
+          }
+          seen.push(parse(await call(mcp!, 'thread_send', { threadId: busy, content: 'Same words.' })))
+          if (input.prompt === GO) parse(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'Your turn.' }))
+          return 'ok'
+        })
+        busy = w.thread('Busy').id
+        stops.push(async () => release.resolve())
+        w.d.orch.setThreadPermissionMode(w.parent.id, 'full')
+        await w.attach()
+        await w.d.orch.send('hold', false, { threadId: busy, clientRequestId: 'hold', awaitMode: 'ack' })
+        await waitFor(() => w.turnsOf(busy).length === 1, 'the busy turn')
+        await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
+        await waitFor(() => seen.length === 2, 'the second send', 30_000)
+        const senders = w.d.engine.listRuns(w.parent.id).reverse()
+        expect(senders.map((run) => w.d.engine.bindingForRun(run.runId)?.policy.permissionMode)).toEqual(['full', 'ask'])
+        expect(senders[1]!.outcome?.agentChain).toBe(`chain:${senders[0]!.runId}`)
+        expect(seen.map((sent) => sent.delivery)).toEqual(['queued', 'queued'])
+        expect(seen[1]!.runId).not.toBe(seen[0]!.runId)
+        expect(seen[1]!.joined).toBeUndefined()
+      })
+    })
+
     it('an agent\'s own Stop of a run leaves the messages other agents queued on that thread', async () => {
       const release = deferred()
       const seen: Record<string, unknown> = {}

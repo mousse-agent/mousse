@@ -49,11 +49,16 @@ export interface ChainMessage {
   payload: unknown
   /** False for a message that cannot wait (a steer, a queue change on another thread): refused at the budget. */
   holdable?: boolean
+  /**
+   * The same message again (issue #2044): a held message of the chain it matches becomes this one too, and `join` records
+   * that, in the transaction that finds it, instead of a second hold.
+   */
+  sameAs?: { matches(hold: ChainHoldRecord): boolean; join(hold: ChainHoldRecord): void }
 }
 
 export type ChainAdmission =
   | { status: 'go'; chainId: string; seq: number }
-  | { status: 'held'; chainId: string; hold: ChainHoldRecord; replayed: boolean }
+  | { status: 'held'; chainId: string; hold: ChainHoldRecord; replayed: boolean; joined?: true }
 
 /** The chain a run's messages belong to: the one its run carries, or for a run nothing carried on, its own. */
 export function chainIdOf(store: RunStore, runId: string): string {
@@ -102,14 +107,21 @@ export class AgentChains {
   /**
    * One more message of the chain. Under the budget, with nothing held, it goes and is counted. Otherwise a holdable
    * message is kept (a retry of the same request finds its hold) and one that cannot wait throws `ChainBudgetReached`.
+   * The same message as one the chain holds joins that hold (`sameAs`).
    */
   admit(message: ChainMessage): ChainAdmission {
     return this.db.transaction((): ChainAdmission => {
       const earlier = this.db.statement('SELECT * FROM agent_chain_holds WHERE request_key = ?').get(message.requestKey)
       if (earlier) return { status: 'held', chainId: message.chainId, hold: toHold(earlier), replayed: true }
       const chain = this.ensure(message.chainId, message.senderThreadId)
-      if (chain.used < CHAIN_BUDGET && !this.heldFor(chain.chainId).length) return { status: 'go', chainId: chain.chainId, seq: this.count(chain.chainId) }
+      const held = this.heldFor(chain.chainId)
+      if (chain.used < CHAIN_BUDGET && !held.length) return { status: 'go', chainId: chain.chainId, seq: this.count(chain.chainId) }
       if (message.holdable === false) throw new ChainBudgetReached()
+      const same = message.sameAs && held.find((hold) => message.sameAs!.matches(hold))
+      if (same) {
+        message.sameAs!.join(same)
+        return { status: 'held', chainId: chain.chainId, hold: this.getHold(same.holdId) ?? same, replayed: true, joined: true }
+      }
       const hold: ChainHoldRecord = {
         holdId: `hold:${randomUUID()}`,
         chainId: chain.chainId,
@@ -141,6 +153,12 @@ export class AgentChains {
   count(chainId: string): number {
     this.db.statement('UPDATE agent_chains SET used = used + 1, total = total + 1, updated_at = ? WHERE chain_id = ?').run(this.now(), chainId)
     return this.get(chainId)?.used ?? 1
+  }
+
+  /** Replaces what a message still held keeps for Continue; false when it is not held any more. */
+  updateHeld(holdId: string, payload: unknown): boolean {
+    const changed = this.db.statement("UPDATE agent_chain_holds SET payload = ? WHERE hold_id = ? AND status = 'held'").run(stableStringify(payload ?? null), holdId)
+    return Number(changed.changes) === 1
   }
 
   /** Gives back a message's count when its send failed after it was admitted. */
@@ -194,6 +212,8 @@ export interface HeldMessage {
   targetThreadId: string
   /** The same request was held before: this is that hold. */
   replayed: boolean
+  /** The same message was held before under another request, and this one joined it (issue #2044). */
+  joined?: true
 }
 
 /** The send stopped at the chain's budget: the message is held, not refused. */

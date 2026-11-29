@@ -195,9 +195,10 @@ type HeldChatDraft = { n: number; text: string; replyTo?: string; chips: BotChip
 
 /**
  * A held `bot_send` (`bot_chain_holds`), with what Continue needs to send it as it was sent. `messageId`: the id it is
- * delivered under, so a retry of the send finds it (absent on a hold kept before it was kept).
+ * delivered under, so a retry of the send finds it (absent on a hold kept before it was kept). `budgetFrom`: where the
+ * sender's chain counted from when it was held (`chainBudgetFrom`); `joined`: the ids of repeats that joined it (issue #2044).
  */
-interface HeldBotMessage { to: string; toName: string; message: string; sender: BotMessageSender; messageId?: string }
+interface HeldBotMessage { to: string; toName: string; message: string; sender: BotMessageSender; messageId?: string; budgetFrom?: number; joined?: string[] }
 
 /**
  * The id of a message sent under a request key (`sendBotMessage`): a UUID derived from who sends it and the call's key,
@@ -10937,7 +10938,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * guard: a retry, under `bot_send` or `thread_send` to `bot:<name>`, sends and holds nothing more and counts against no
    * limit. One to another bot under that key is `client_request_id_conflict`.
    */
-  async sendBotMessage(botId: string, from: string, input: { to: string; message: string; requestKey?: string }): Promise<{ to: string; held?: { holdId: string }; replayed?: true }> {
+  async sendBotMessage(botId: string, from: string, input: { to: string; message: string; requestKey?: string }): Promise<{ to: string; held?: { holdId: string }; replayed?: true; joined?: true }> {
     const row = this.store.activation(from)
     if (!row || row.botId !== botId || !turnRightsOf(row).botSend) throw new BotEngineError('invalid_params', "Only your chat, your work and your scheduled runs message your owner's other bots. Say in your report what you would have told it.")
     if (row.status !== 'running') throw new BotEngineError('invalid_params', 'This turn has ended; nothing was sent.')
@@ -10967,10 +10968,21 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // from other bots since its owner last wrote or chose Continue, the message is held for the owner (issue #1443), and
     // while the bot holds a message, what it sends next waits behind it, so Continue sends them in order.
     const held = this.store.heldChainSteps(botId).filter((hold) => hold.kind === 'message')
-    if (held.some((hold) => hold.kind === 'message' && (hold.payload as HeldBotMessage).to === target.botId && (hold.payload as HeldBotMessage).message === message))
-      throw new BotEngineError('bot_message_loop', `This same message to ${target.name} already waits for your owner. Nothing more was sent.`)
-    if (held.length || this.store.botMessagesReceivedAfter(botId, this.store.chainBudgetFrom(botId).seq) >= MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER) {
-      const hold = this.store.holdChainStep(botId, 'message', { to: target.botId, toName: target.name, message, sender, messageId } satisfies HeldBotMessage, heldMessageId(messageId))
+    const budgetFrom = this.store.chainBudgetFrom(botId).seq
+    // The same message to the same bot while its first copy waits for the owner, since the same owner message or
+    // Continue, becomes that copy (issue #2044): the repeat's id replays it from now on. One held before the owner wrote
+    // again is another chain's: this one is a new message, held behind it.
+    const same = held.find((hold) => {
+      const payload = hold.payload as HeldBotMessage
+      return payload.to === target.botId && payload.message === message && payload.budgetFrom === budgetFrom
+    })
+    if (same) {
+      const payload = same.payload as HeldBotMessage
+      if (input.requestKey && !payload.joined?.includes(messageId)) this.store.updateHeldChainStep(same.holdId, { ...payload, joined: [...payload.joined ?? [], messageId] } satisfies HeldBotMessage)
+      return { to: target.name, held: { holdId: same.holdId }, replayed: true, joined: true }
+    }
+    if (held.length || this.store.botMessagesReceivedAfter(botId, budgetFrom) >= MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER) {
+      const hold = this.store.holdChainStep(botId, 'message', { to: target.botId, toName: target.name, message, sender, messageId, budgetFrom } satisfies HeldBotMessage, heldMessageId(messageId))
       this.changed({ botId })
       return { to: target.name, held: { holdId: hold.holdId } }
     }
@@ -10988,19 +11000,22 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * another bot under that key is refused as `client_request_id_conflict`: the key names one message. Undefined when
    * nothing was sent under it.
    */
-  private replayedBotMessage(botId: string, messageId: string, to: string): { to: string; held?: { holdId: string }; replayed: true } | undefined {
+  private replayedBotMessage(botId: string, messageId: string, to: string): { to: string; held?: { holdId: string }; replayed: true; joined?: true } | undefined {
     const named = to.replace(/\s+/g, ' ').trim()
     // `to` is the bot's id (an address resolved it) or its name.
     const sameBot = (recipient: string, name: string) => {
       if (recipient === named || name.trim().toLowerCase() === named.toLowerCase()) return
       throw new BotEngineError('client_request_id_conflict', `This clientRequestId was first used for a message to ${name}, so it can't send one to "${plainLabel(named, 60)}". Use a new clientRequestId for a new message.`)
     }
-    const hold = this.store.chainHold(heldMessageId(messageId))
+    // Its own hold, or the one a repeat under this key joined (issue #2044), which answers as that message.
+    const own = this.store.chainHold(heldMessageId(messageId))
+    const hold = own?.botId === botId ? own : this.store.chainHoldJoinedBy(botId, messageId)
     if (hold?.botId === botId && hold.kind === 'message') {
       const { toName, to: recipient } = hold.payload as HeldBotMessage
       sameBot(recipient, toName)
-      if (hold.status === 'held') return { to: toName, held: { holdId: hold.holdId }, replayed: true }
-      if (hold.status === 'continued') return { to: toName, replayed: true }
+      const joined = hold === own ? {} : { joined: true as const }
+      if (hold.status === 'held') return { to: toName, held: { holdId: hold.holdId }, replayed: true, ...joined }
+      if (hold.status === 'continued') return { to: toName, replayed: true, ...joined }
       throw new BotEngineError('bot_message_not_sent', hold.status === 'stopped'
         ? `Your owner chose Stop for this message to ${toName}, so it was not sent. Don't send it again.`
         : `Continue could not send this message to ${toName}. Nothing more was sent: tell your owner instead.`)
