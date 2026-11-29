@@ -139,6 +139,19 @@
       "expiresAt": "2026-11-29T06:59:43.939Z"
     },
     {
+      "task": "remote-thread-web-links",
+      "session": "Animatrix-0d70fe",
+      "machine": "Animatrix",
+      "branch": "remote-thread-web-links",
+      "paths": [
+        "src/renderer/utils/chatLinks.ts",
+        "src/renderer/components/ComputerSurfaceNote.tsx",
+        "src/renderer/components/browser/BrowserToolbarParts.tsx"
+      ],
+      "claimedAt": "2026-11-29T14:50:04.492Z",
+      "expiresAt": "2026-11-29T16:50:04.492Z"
+    },
+    {
       "task": "remove-subagent-corrections",
       "session": "Animatrix-d89b0e",
       "machine": "Animatrix",
