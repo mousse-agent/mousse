@@ -385,6 +385,25 @@ describe('Search everything', () => {
     expect(messageOnly.map((item) => item.kind)).toEqual(['thread', 'message'])
   })
 
+  it('finds a thread by the name of the bot it was answered as or started by, below threads with that name in the title, and names the bot', () => {
+    const withQuickChats = [
+      ...threads,
+      thread('q1', 'Weather for Saturday', { answeredAs: { botId: 'b2', name: 'Funbo', kind: 'quick_chat' } }),
+      thread('q2', 'Standup', { answeredAs: { botId: 'b2', name: 'Funbo', kind: 'meeting_notes' }, archivedAt: '2026-02-01T00:00:00.000Z' }),
+      thread('q3', 'Funbo ideas'),
+      // A device outside the bot's Reach gets the thread without its label: found by its title only.
+      thread('q4', 'Weather for Sunday')
+    ]
+    const groups = buildPaletteGroups({ query: 'funbo', commands: [], threads: withQuickChats, projects, bots, chats })
+    // A Quick chat is the owner's own thread, not one of the bot's.
+    expect(group(groups, 'Threads')).toMatchObject([
+      { id: 'q3' },
+      { id: 'q1', detail: 'Quick chat with Funbo' }
+    ])
+    expect(group(groups, 'Archived')).toMatchObject([{ id: 'q2', detail: 'Meeting notes by Funbo' }])
+    expect(group(buildPaletteGroups({ query: 'alpha', commands: [], threads, projects, bots, chats }), 'Bot threads')).toMatchObject([{ id: 't2' }])
+  })
+
   it('finds a bot by name, by what it does or by its latest message, and shows the line that matched', () => {
     expect(group(build('nightly'), 'Bots')).toEqual([
       { kind: 'bot', key: 'bot:b1', id: 'b1', title: 'alpha', detail: 'Runs the nightly builds.' },
