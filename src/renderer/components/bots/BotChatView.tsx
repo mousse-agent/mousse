@@ -475,7 +475,7 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
     {!live && <span ref={tools} className="bot-message-tools">
       {canReact && <BotReactionBar current={message.reaction} onReact={react} onPicked={picked} onFocus={() => setReacted(false)} />}
       <span className="bot-message-actions">
-        {(from ? from.message : message.text) && <ReadAloudButton speechKey={`bot:${message.id}`} markdown={from ? from.message : message.text} />}
+        {(from ? from.message : message.text) && <ReadAloudButton speechKey={`bot:${message.id}`} markdown={from ? from.message : message.text} botId={bot.id} />}
         {/* Copy takes its cards too, as text. */}
         {(from ? from.message : cards ? row.text : message.text) && <CopyButton text={from ? from.message : cards ? row.text : message.text} />}
         {!away && <ReplyButton onReply={() => onReply(message)} />}
@@ -908,8 +908,9 @@ function TypingDots({ status, still: hold = false }: { status: string; still?: b
  * A bot's chat (bot-ui §4.4), as a one-to-one messenger: the header with its face, its name and its presence ("typing…",
  * "busy with 2 things", which opens its work, "free"); the owner's bubbles on the right and the bot's on the left, each
  * with its time; quiet lines for work it started and asks answered; a typing bubble while its chat turn runs; the files
- * it names, opened in the Files pane; and the thread composer without a thread's run settings: text, emoji, attach
- * (also by dropping or pasting), dictation (also while it works), and send or Stop.
+ * it names, opened in the Files pane; Read aloud and Reply beside text selected in a message, as in a thread; and the
+ * thread composer without a thread's run settings: text, emoji, attach (also by dropping or pasting), dictation (also
+ * while it works), and send or Stop.
  */
 export function BotChatView({ bot }: { bot: BotSummary }) {
   const chat = useBotsStore((s) => s.chats[bot.id])
@@ -1264,7 +1265,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         <BotMenu bot={bot} {...(find.openFind ? { onFind: () => { composerField()?.focus({ preventScroll: true }); find.openFind!() } } : {})} />
       </header>
       {find.barProps && <div className="bot-find-anchor"><FindInThreadBar {...find.barProps} /></div>}
-      <div data-mousse="transcript" className="chat-transcript" data-applet-scroller ref={transcript} role="log" aria-label={`${bot.name} messages`} onScroll={(event) => {
+      <div data-mousse="transcript" className="chat-transcript" data-applet-scroller data-quote-source data-speech-bot={bot.id} ref={transcript} role="log" aria-label={`${bot.name} messages`} onScroll={(event) => {
         const element = event.currentTarget
         const down = element.scrollTop >= (anchor.current.top ?? 0)
         anchor.current.atEnd = !anchor.current.landing && element.scrollHeight - element.scrollTop - element.clientHeight < 40
