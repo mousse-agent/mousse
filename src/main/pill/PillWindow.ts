@@ -11,6 +11,7 @@ interface PillWindowOptions {
   showOnReady?: boolean
   settings(): PillSettings
   savePosition(layout: string, position: PillPosition): Promise<unknown>
+  onVisibilityChanged?(): void
   onClosed(): void
 }
 
@@ -71,6 +72,10 @@ export class PillWindow {
     screen.on('display-removed', this.onDisplaysChanged)
     screen.on('display-metrics-changed', this.onDisplaysChanged)
     win.on('move', this.onMove)
+    if (options.onVisibilityChanged) {
+      win.on('show', options.onVisibilityChanged)
+      win.on('hide', options.onVisibilityChanged)
+    }
     win.on('closed', () => {
       this.saveMove()
       screen.removeListener('display-added', this.onDisplaysChanged)
@@ -122,14 +127,16 @@ export class PillWindow {
   }
 
   private toggleVisibility(): void {
-    const win = this.window
-    const visible = this.readyToShow ? win.isVisible() : this.showOnReady
-    if (visible) this.hideForShortcut()
-    else if (this.readyToShow) win.showInactive()
+    this.setVisible(!(this.readyToShow ? this.window.isVisible() : this.showOnReady))
+  }
+
+  setVisible(visible: boolean): void {
+    if (!visible) this.hide()
+    else if (this.readyToShow) this.window.showInactive()
     else this.showOnReady = true
   }
 
-  private hideForShortcut(): void {
+  private hide(): void {
     // E5 checks for an active meeting here before hiding the recording indicator.
     this.showOnReady = false
     if (!this.readyToShow) return

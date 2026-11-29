@@ -292,13 +292,14 @@ function startGuiApp(): void {
         settings: () => pillSettings,
         savePosition: (layout: string, position: PillPosition) =>
           controller.request('settings.set', { partial: { pill: { position: { [layout]: position } } } }),
+        onVisibilityChanged: refreshPillTray,
         onClosed: () => {
           if (pillWindow === pill) pillWindow = null
-          if (serviceTray) updateServiceTrayMenu(serviceTray, trayActions, pillTrayAction())
+          refreshPillTray()
         }
       })
       pillWindow = pill
-      if (serviceTray) updateServiceTrayMenu(serviceTray, trayActions, pillTrayAction())
+      refreshPillTray()
     } else if (!pillSettings.enabled && pillWindow) {
       pillWindow.destroy()
     }
@@ -325,11 +326,20 @@ function startGuiApp(): void {
   }
 
   const trayActions = { open: openWindowFromBackground, quitAndStop: quitFromPillOrTray }
+  function refreshPillTray(): void {
+    if (serviceTray) updateServiceTrayMenu(serviceTray, trayActions, pillTrayAction())
+  }
+
   function pillTrayAction() {
     return {
-      visible: pillWindow !== null,
+      visible: pillWindow?.window.isVisible() ?? false,
       toggle: () => {
-        void setPillEnabled(!pillWindow).catch((error: unknown) => {
+        if (isQuitting || quitAndStopService.closing) return
+        if (pillWindow) {
+          pillWindow.setVisible(!pillWindow.window.isVisible())
+          return
+        }
+        void setPillEnabled(true).catch((error: unknown) => {
           const message = error instanceof Error ? error.message : String(error)
           dialog.showErrorBox('Could not change whether the pill is shown', message)
         })

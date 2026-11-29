@@ -62,7 +62,8 @@ vi.mock('electron', async () => {
       this.#webContents.emit('did-finish-load')
     })
     readonly show = vi.fn()
-    readonly showInactive = vi.fn()
+    readonly showInactive = vi.fn(() => { this.visible = true; this.emit('show') })
+    readonly hide = vi.fn(() => { this.visible = false; this.emit('hide') })
     readonly focus = vi.fn()
     // Linux window shaping reads bounds and state on attach.
     readonly getBounds = () => ({ x: 0, y: 0, width: 1200, height: 800 })
@@ -70,6 +71,11 @@ vi.mock('electron', async () => {
     setAlwaysOnTop() {}
     setVisibleOnAllWorkspaces() {}
     removeMenu() {}
+    setFocusable() {}
+    setSkipTaskbar() {}
+    private visible = false
+    isVisible() { return this.visible }
+    isFocused() { return false }
     isMaximized() { return false }
     isMinimized() { return false }
     isFullScreen() { return false }
@@ -118,6 +124,7 @@ vi.mock('../src/main/mms/GuiMmsController', () => ({ GuiMmsController: class {
   setAttachedBrowserHost = vi.fn()
   setConnectionLog = vi.fn()
   getWindowBindingForSender = vi.fn(() => null)
+  getBaseBinding = vi.fn(() => ({ profileId: 'default' }))
   constructor() { startup.controller = this; startup.controllers.push(this) }
 } }))
 // The real log would write under the home this test resolves, which is not a test folder.
@@ -286,4 +293,38 @@ it('restarts from Settings without replaying a cold pill launch', async () => {
   } finally {
     process.argv = argv
   }
+})
+
+it('keeps the tray label in sync with the pill and only writes settings when turning it on', async () => {
+  vi.resetModules()
+  startup.windows.length = 0
+  startup.tray.made.length = 0
+  startup.tray.enabled = true
+  const { app } = await import('electron') as unknown as { app: import('node:events').EventEmitter }
+  app.removeAllListeners('second-instance')
+  await import('../src/main/index')
+  startup.ready({ instanceId: 'ready' })
+  await vi.waitFor(() => expect(startup.controller.request).toHaveBeenCalledWith('settings.get'))
+  const tray = startup.tray.made[0]!
+  const toggleItem = () => tray.template.find(({ label }) => label === 'Show the pill' || label === 'Hide the pill')!
+
+  expect(toggleItem().label).toBe('Show the pill')
+  toggleItem().click!()
+  expect(startup.controller.request).toHaveBeenCalledWith('settings.set', { partial: { pill: { enabled: true } } })
+  const settingsListener = startup.controller.on.mock.calls.find(([name]: [string]) => name === 'event')[1]
+  settingsListener({ type: 'settings.changed', profileId: 'default', data: { settings: { pill: { enabled: true } } } })
+  const pill = startup.windows[1]
+  expect(toggleItem().label).toBe('Hide the pill')
+
+  app.emit('second-instance', {}, ['mousse', '--pill=toggle-pill'])
+  expect(pill.isVisible()).toBe(false)
+  expect(toggleItem().label).toBe('Show the pill')
+  toggleItem().click!()
+  expect(pill.isVisible()).toBe(true)
+  expect(toggleItem().label).toBe('Hide the pill')
+  toggleItem().click!()
+  expect(pill.isVisible()).toBe(false)
+  expect(toggleItem().label).toBe('Show the pill')
+  expect(startup.controller.request.mock.calls.filter(([method]: [string]) => method === 'settings.set')).toHaveLength(1)
+  expect(pill.isDestroyed()).toBe(false)
 })
