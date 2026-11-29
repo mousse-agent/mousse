@@ -59,20 +59,6 @@
       "expiresAt": "2026-11-29T06:08:27.353Z"
     },
     {
-      "task": "long-thread-earlier-pages",
-      "session": "Animatrix-442ec9",
-      "machine": "Animatrix",
-      "branch": "long-thread-earlier-pages",
-      "paths": [
-        "src/renderer/chat/components/agent-elements/virtual/turn-window.ts",
-        "src/renderer/chat/components/agent-elements/message-list.tsx",
-        "src/renderer/chat/components/agent-elements/thread-open-memory.ts",
-        "src/main/ipc/registerGuiIpc.ts"
-      ],
-      "claimedAt": "2026-11-29T16:33:11.226Z",
-      "expiresAt": "2026-11-29T18:33:11.226Z"
-    },
-    {
       "task": "mousse/remote-computer-speech-settings-and-tts-stt-routing",
       "session": "Aeonix-1497f3",
       "machine": "Aeonix",
