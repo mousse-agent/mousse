@@ -76,6 +76,23 @@
       "expiresAt": "2026-11-29T12:23:32.600Z"
     },
     {
+      "task": "codex-setup-any-computer",
+      "session": "Animatrix-6709a6",
+      "machine": "Animatrix",
+      "branch": "codex-setup-any-computer",
+      "paths": [
+        "src/renderer/components/providers/ModelRoute.tsx",
+        "src/renderer/components/providers/AddProviderDialog.tsx",
+        "src/renderer/lib/providersComputer.ts",
+        "src/shared/bridge/routed.ts",
+        "src/shared/net/accessClasses.ts",
+        "src/mms/protocol/handlers.ts",
+        "src/mms/harness/gateway.ts"
+      ],
+      "claimedAt": "2026-11-29T20:40:45.129Z",
+      "expiresAt": "2026-11-29T22:40:45.129Z"
+    },
+    {
       "task": "fix-remote-thread-images",
       "session": "Aeonix-d64d4d",
       "machine": "Aeonix",
