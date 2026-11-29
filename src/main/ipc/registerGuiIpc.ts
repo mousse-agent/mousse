@@ -1568,7 +1568,7 @@ export function registerGuiIpc(
     const threadWaits = computerWait.waiting(senderId, activeId) && !reasons.includes(COMPUTER_RETRY)
     const target = (channel: string, data: unknown): void => {
       if (win.isDestroyed()) return
-      warmStart?.observe(profileId, channel, data)
+      if (windows.roleOf(win) === 'main') warmStart?.observe(profileId, channel, data)
       win.webContents.send(channel, data)
     }
     const { tracker } = activityForWindow(win, profileId)
