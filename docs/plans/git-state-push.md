@@ -1,6 +1,6 @@
 # Git state: the service owns it, watches it and sends changes
 
-Status: decided (design level 2), slice 0 in progress. Tracking issue: #2282. Two independent proposals agreed on the shape; this document takes that shape with the grafts listed under "Options considered".
+Status: decided (design level 2), slice 0 merged (#2290). Tracking issue: #2282. Two independent proposals agreed on the shape; this document takes that shape with the grafts listed under "Options considered".
 
 ## Problem
 
