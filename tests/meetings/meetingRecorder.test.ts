@@ -37,9 +37,11 @@ vi.mock('electron', () => ({
 vi.mock('../../src/renderer/dictation/microphone', () => ({ openMicrophone: speech.open }))
 vi.mock('../../src/renderer/dictation/pcmCapture', () => ({ capturePcm: speech.capture }))
 vi.mock('../../src/renderer/dictation/localEngine', () => ({
-  disposeLocalEngine: speech.dispose,
-  warmLocalEngine: vi.fn(),
-  transcribeLocalSamples: speech.transcribe
+  createLocalEngine: () => ({
+    disposeLocalEngine: speech.dispose,
+    warmLocalEngine: vi.fn(),
+    transcribeLocalSamples: speech.transcribe
+  })
 }))
 vi.mock('../../src/renderer/dictation/providerEngine', () => ({ transcribeWithProvider: speech.provider }))
 
@@ -107,9 +109,35 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.useRealTimers()
   lifetime.abort()
   vi.unstubAllGlobals()
   await temp.close()
+})
+
+it('releases the microphone before a stalled transcription times out and keeps the saved text finishable', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  speech.transcribe.mockResolvedValueOnce('saved words').mockImplementation(() => new Promise(() => {}))
+  const recorder = await startMeetingRecorder({ profileId, selection: choice })
+  const { id } = recorder.snapshot.record
+  for (let piece = 0; piece < 3; piece++) {
+    receive!(new Float32Array(4 * rate).fill(0.25))
+    receive!(new Float32Array(rate / 2))
+    await tick()
+  }
+  const disk = join(home, 'meeting-audio', id)
+  expect(existsSync(disk)).toBe(true)
+  const stopped = recorder.stop().catch(error => error)
+  await tick()
+  expect(receive).toBeUndefined()
+  expect(await api.speech.claimMicrophone('voice chat')).toHaveProperty('token')
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(await stopped).toMatchObject({ message: 'Meeting transcription timed out.' })
+  expect(recorder.snapshot.record.state).toBe('interrupted')
+  expect(speech.dispose).toHaveBeenCalledOnce()
+  expect(existsSync(disk)).toBe(false)
+  expect((await api.meetings.get(profileId, id)).segments.map(s => s.text)).toEqual(['saved words'])
+  await expect(api.meetings.finish(profileId, id)).resolves.toMatchObject({ state: 'done' })
 })
 
 it('drains ten minutes of audio in order while keeping only one piece in transcription', async () => {
