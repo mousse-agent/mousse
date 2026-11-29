@@ -3108,18 +3108,25 @@ export class Harness implements HarnessGateway {
         return harnessFail('unsupported', "Codex's config.toml changed since it was shown. Check it again.", input.instanceId)
       route = { kind: 'custom', table: offer.table, baseUrl: offer.baseUrl }
     }
+    const next = await this.storeModelRoute(record, route)
+    return next.runtime.modelRoute?.() ?? view
+  }
+
+  /** Stores (or with undefined clears) an entry's model route and starts it over on it. */
+  private async storeModelRoute(record: InstanceRecord, route: CodexModelRoute | undefined): Promise<InstanceRecord> {
+    const instanceId = record.instanceId
     const config = this.storedConfig(record)
     if (route) config.modelRoute = route
     else delete config.modelRoute
     this.storeConfig(record, config)
     // Another account: threads, limits and the sign-in check start over on the new route.
-    this.counters.bumpConfig(input.instanceId)
-    this.counters.bumpAccount(input.instanceId)
-    const next = this.record(input.instanceId, { allowDisabled: true })
+    this.counters.bumpConfig(instanceId)
+    this.counters.bumpAccount(instanceId)
+    const next = this.record(instanceId, { allowDisabled: true })
     await next.runtime.modelRouteChanged?.()
-    void this.probe(input.instanceId, true)
-    this.changed(input.instanceId)
-    return next.runtime.modelRoute?.() ?? view
+    void this.probe(instanceId, true)
+    this.changed(instanceId)
+    return next
   }
 
   private async setVendorSetting(input: SetVendorSettingInput): Promise<VendorSettingsView> {
@@ -3144,11 +3151,21 @@ export class Harness implements HarnessGateway {
       const code = (error as NodeJS.ErrnoException | undefined)?.code
       return harnessFail('unsupported', `Mousse couldn't write ${basename(target.path)}${typeof code === 'string' ? ` (${code})` : ''}.`, input.instanceId)
     }
-    // Every entry reading the same file runs differently now (another key, URL or model).
+    // Every entry reading the same file runs differently now (another key, URL or model). Removing
+    // the provider or its key in Mousse also ends the route an entry agreed to on it: it goes back to
+    // ChatGPT instead of stopping on a key that is gone.
+    const endsRoute = target.file.endsRoute?.(input.key, input.value) === true
     const entries = this.instanceMap.list()
     for (const instanceId of Object.keys(entries)) {
       const other = this.recordOrUndefined(instanceId)
-      if (other && this.vendorSettingsTarget(other)?.path === target.path) void this.probe(instanceId, true).catch(() => undefined)
+      if (!other || this.vendorSettingsTarget(other)?.path !== target.path) continue
+      if (endsRoute && other.config.modelRoute) {
+        try {
+          await this.storeModelRoute(other, undefined)
+        } catch (error) {
+          console.warn('[harness] could not end the model route', { instanceId, error: errorText(error) })
+        }
+      } else void this.probe(instanceId, true).catch(() => undefined)
     }
     this.emitSnapshots({ kind: 'device' })
     return this.readVendorSettings(target)

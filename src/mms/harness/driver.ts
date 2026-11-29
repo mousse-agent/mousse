@@ -28,6 +28,11 @@ export interface DriverSettingsFile {
   path(env: NodeJS.ProcessEnv, config: InstanceConfig): string | undefined
   read(path: string, options: { shared: boolean; confirmed?: boolean }): VendorSettingsView
   write(path: string, key: string, value: string | null, expectedRevision: string): void
+  /**
+   * Whether this change, once written, ends a model route an entry reading the file agreed to
+   * (removing the provider or its key): the gateway then clears that agreement.
+   */
+  endsRoute?(key: string, value: string | null): boolean
 }
 
 /**

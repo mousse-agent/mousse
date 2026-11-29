@@ -1,7 +1,9 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { codexModelRouteView, decodeCodexConfig } from '../../src/mms/harness/drivers/codex'
+import type { DriverContext } from '../../src/mms/harness/driver'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { codexConfigPath, readCodexConfigFile, writeCodexSetting } from '../../src/mms/harness/vendors/codex/codexConfigFile'
 import { readCodexConfig, routeOffer } from '../../src/mms/harness/vendors/codex/providerRoute'
@@ -154,6 +156,31 @@ describe("writing Codex's config.toml", () => {
     expect(readFileSync(other, 'utf8')).toBe(multiline)
   })
 
+  it('edits a file holding dates and times, which parse to objects of their own', () => {
+    const dated = 'model = "gpt-5.5"\nreviewed = 1979-05-27\nat = 1979-05-27T07:32:00Z\nalarm = 07:32:00\n'
+    const path = fileWith(dated)
+    writeCodexSetting(path, 'model', 'gpt-6', rev(path))
+    expect(readFileSync(path, 'utf8')).toBe(dated.replace('gpt-5.5', 'gpt-6'))
+    // Removing a setting that is not there leaves the file alone.
+    writeCodexSetting(path, 'profile', null, rev(path))
+    expect(readFileSync(path, 'utf8')).toBe(dated.replace('gpt-5.5', 'gpt-6'))
+  })
+
+  it('keeps each line its own ending, and the comment of a removed line', () => {
+    const mixed = 'model = "gpt-5.5" # mine\r\nprofile = "work"\n\n[projects."/w"]\r\ntrust_level = "trusted"\n'
+    const path = fileWith(mixed)
+    writeCodexSetting(path, 'model', null, rev(path))
+    expect(readFileSync(path, 'utf8')).toBe('# mine\r\nprofile = "work"\n\n[projects."/w"]\r\ntrust_level = "trusted"\n')
+    writeCodexSetting(path, 'sandbox_mode', 'read-only', rev(path))
+    expect(readFileSync(path, 'utf8')).toBe('# mine\r\nprofile = "work"\nsandbox_mode = "read-only"\n\n[projects."/w"]\r\ntrust_level = "trusted"\n')
+  })
+
+  it("finds a table whose quoted name uses TOML's long escape", () => {
+    const path = fileWith('model_provider = "caf\u00e9"\n[model_providers."caf\\U000000E9"]\nbase_url = "https://a.example.com/v1"\n')
+    writeCodexSetting(path, 'provider.base_url', 'https://b.example.com/v1', rev(path))
+    expect(readFileSync(path, 'utf8')).toBe('model_provider = "caf\u00e9"\n[model_providers."caf\\U000000E9"]\nbase_url = "https://b.example.com/v1"\n')
+  })
+
   it('refuses a stale edit, a value outside a choice, and never puts a refused value in the error', () => {
     const path = fileWith(ORIGINAL)
     const before = rev(path)
@@ -179,6 +206,48 @@ const codexAdapter = (): ProviderAdapter => ({
 })
 
 describe('the gateway on a Codex home shared with the terminal', () => {
+  function codexGateway(codexHome: string, stored?: Record<string, unknown>) {
+    let value: unknown = stored ? { codex: { driver: 'codex', enabled: true, config: stored } } : undefined
+    let seedVersion: number | undefined = stored ? 1 : undefined
+    const instances = new ProviderInstanceService({
+      store: { read: () => ({ instances: value, seedVersion }), write: (next) => { value = next.instances; seedVersion = next.seedVersion } },
+      providerAuth: { credentials: { listProviderIds: () => [] } }
+    })
+    const changed = vi.fn(async () => {})
+    const base = adapterDriver(codexAdapter())
+    const driver = {
+      ...base,
+      decodeConfig: decodeCodexConfig,
+      create: (context: DriverContext) => ({ ...base.create(context), modelRoute: () => codexModelRouteView(context.config.modelRoute, codexHome), modelRouteChanged: changed })
+    }
+    const previous = process.env.CODEX_HOME
+    process.env.CODEX_HOME = codexHome
+    const harness = testHarness({ drivers: [adapterDriver(new PiStubAdapter()), driver], instances, profileHome: tempDir() })
+    onTestFinished(() => {
+      harness.stop()
+      if (previous === undefined) delete process.env.CODEX_HOME
+      else process.env.CODEX_HOME = previous
+    })
+    return { harness, changed, stored: () => ((instances.list().codex?.config ?? {}) as Record<string, unknown>) }
+  }
+
+  it.each([['provider.base_url'], ['provider.api_key']])('removing %s in Mousse also ends the route an entry agreed to on it', async (key) => {
+    const codexHome = tempDir()
+    writeFileSync(join(codexHome, 'config.toml'), ORIGINAL)
+    const route = { kind: 'custom', table: 'mine', baseUrl: 'https://llm.example.com/v1' }
+    const { harness, changed, stored } = codexGateway(codexHome, { modelRoute: route })
+    expect(harness.instances.modelRoute('codex')).toMatchObject({ kind: 'custom', table: 'mine' })
+    const view = harness.instances.vendorSettings('codex')!
+    // Another setting leaves the agreement alone.
+    await harness.instances.setVendorSetting({ instanceId: 'codex', key: 'model', value: 'gpt-6', expectedRevision: view.revision!, confirmShared: true })
+    expect(stored().modelRoute).toEqual(route)
+    expect(changed).not.toHaveBeenCalled()
+    await harness.instances.setVendorSetting({ instanceId: 'codex', key, value: null, expectedRevision: harness.instances.vendorSettings('codex')!.revision! })
+    expect(stored().modelRoute).toBeUndefined()
+    expect(changed).toHaveBeenCalledTimes(1)
+    expect(harness.instances.modelRoute('codex')).toMatchObject({ kind: 'chatgpt' })
+  })
+
   it("names Codex, writes only with the say-so, and answers with the key masked", async () => {
     const codexHome = tempDir()
     const path = join(codexHome, 'config.toml')

@@ -161,9 +161,12 @@ function editsFor(doc: Doc, key: string, value: string | null): Edit[] {
   return [{ table: [], field: key, value }]
 }
 
-/** The document as it should read after `edits`: what the patched text must parse to. */
-function applyToDoc(doc: Doc, edits: Edit[]): Doc {
-  const next = structuredClone(doc)
+/**
+ * The document as it should read after `edits`: what the patched text must parse to. It changes
+ * `next` in place, so pass a fresh parse: a copy would turn TOML's dates into plain `Date`s, which
+ * never compare equal to a parsed one.
+ */
+function applyToDoc(next: Doc, edits: Edit[]): Doc {
   for (const edit of edits) {
     let at: Doc = next
     for (const part of edit.table) {
@@ -179,6 +182,23 @@ function applyToDoc(doc: Doc, edits: Edit[]): Doc {
   return next
 }
 
+/**
+ * A TOML basic string's body, unescaped; undefined for an escape it doesn't know. TOML's `\UXXXXXXXX`
+ * has no JSON form, so it is turned into its character first.
+ */
+function basicString(body: string): string | undefined {
+  const json = body.replace(/\\(U([0-9A-Fa-f]{8})|[\s\S])/g, (escape: string, _all: string, hex?: string) => {
+    if (hex === undefined) return escape
+    const point = Number.parseInt(hex, 16)
+    return point > 0x10ffff ? '\\uFFFD' : JSON.stringify(String.fromCodePoint(point)).slice(1, -1)
+  })
+  try {
+    return JSON.parse(`"${json}"`) as string
+  } catch {
+    return undefined
+  }
+}
+
 /** A key path as TOML writes it (`model_providers."my id"`), split and unquoted. */
 function keyPath(source: string): string[] | undefined {
   const parts: string[] = []
@@ -186,7 +206,9 @@ function keyPath(source: string): string[] | undefined {
   while (rest) {
     const match = /^(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|([A-Za-z0-9_-]+))\s*/.exec(rest)
     if (!match) return undefined
-    parts.push(match[1] !== undefined ? (JSON.parse(`"${match[1]}"`) as string) : (match[2] ?? match[3]!))
+    const part = match[1] !== undefined ? basicString(match[1]) : (match[2] ?? match[3]!)
+    if (part === undefined) return undefined
+    parts.push(part)
     rest = rest.slice(match[0].length)
     if (!rest) break
     if (!rest.startsWith('.')) return undefined
@@ -225,36 +247,66 @@ function valueEnd(rest: string): number {
 
 const ASSIGNMENT = /^(\s*)((?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+)(?:\s*\.\s*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_-]+))*)(\s*=\s*)(.*)$/
 
-function patchLines(lines: string[], edit: Edit): void {
+/** A line and the line ending it had (empty for the last line of a file with no final newline, or a new line). */
+interface Line {
+  text: string
+  eol: string
+}
+
+function splitLines(body: string): Line[] {
+  if (!body) return []
+  const parts = body.split(/(\r?\n)/)
+  const lines: Line[] = []
+  for (let index = 0; index < parts.length; index += 2) lines.push({ text: parts[index]!, eol: parts[index + 1] ?? '' })
+  // A final newline leaves an empty last part, which is no line.
+  if (lines.length > 1 && !lines[lines.length - 1]!.text && !lines[lines.length - 1]!.eol) lines.pop()
+  return lines
+}
+
+/** The lines as text: each keeps its own ending, and a new line takes the file's usual one. */
+function joinLines(lines: Line[], eol: string, finalNewline: boolean): string {
+  return lines.map((line, index) => line.text + (index < lines.length - 1 ? line.eol || eol : finalNewline ? line.eol || eol : '')).join('')
+}
+
+function patchLines(lines: Line[], edit: Edit): void {
+  const line = (text: string): Line => ({ text, eol: '' })
   // The section the field lives in: from its header (or the top of the file) to the next header.
   let start = 0
   if (edit.table.length) {
-    const header = lines.findIndex((line) => samePath(headerOf(line)?.path, edit.table))
+    const header = lines.findIndex((entry) => samePath(headerOf(entry.text)?.path, edit.table))
     if (header < 0) {
       if (edit.value === null) return
-      while (lines.length && !lines[lines.length - 1]!.trim()) lines.pop()
-      if (lines.length) lines.push('')
-      lines.push(`[${edit.table.map(bareKey).join('.')}]`, `${bareKey(edit.field)} = ${JSON.stringify(edit.value)}`)
+      while (lines.length && !lines[lines.length - 1]!.text.trim()) lines.pop()
+      if (lines.length) lines.push(line(''))
+      lines.push(line(`[${edit.table.map(bareKey).join('.')}]`), line(`${bareKey(edit.field)} = ${JSON.stringify(edit.value)}`))
       return
     }
     start = header + 1
   }
-  let end = lines.findIndex((line, index) => index >= start && headerOf(line) !== undefined)
+  let end = lines.findIndex((entry, index) => index >= start && headerOf(entry.text) !== undefined)
   if (end < 0) end = lines.length
   for (let index = start; index < end; index += 1) {
-    const match = ASSIGNMENT.exec(lines[index]!)
+    const match = ASSIGNMENT.exec(lines[index]!.text)
     if (!match || !samePath(keyPath(match[2]!), [edit.field])) continue
-    if (edit.value === null) lines.splice(index, 1)
-    else lines[index] = `${match[1]}${match[2]}${match[3]}${JSON.stringify(edit.value)}${match[4]!.slice(valueEnd(match[4]!))}`
+    const after = match[4]!.slice(valueEnd(match[4]!))
+    if (edit.value === null) {
+      // A comment on the removed line stays, on a line of its own.
+      const comment = after.trim()
+      if (comment.startsWith('#')) lines[index]!.text = `${match[1]}${comment}`
+      else lines.splice(index, 1)
+    } else lines[index]!.text = `${match[1]}${match[2]}${match[3]}${JSON.stringify(edit.value)}${after}`
     return
   }
   if (edit.value === null) return
   // A new key goes after the section's last line with content, so a blank line before the next header stays.
   let at = start
-  for (let index = start; index < end; index += 1) if (lines[index]!.trim() && !lines[index]!.trim().startsWith('#')) at = index + 1
-  const line = `${bareKey(edit.field)} = ${JSON.stringify(edit.value)}`
-  if (!edit.table.length && at === 0 && lines.length && headerOf(lines[0]!)) lines.splice(0, 0, line, '')
-  else lines.splice(at, 0, line)
+  for (let index = start; index < end; index += 1) {
+    const text = lines[index]!.text.trim()
+    if (text && !text.startsWith('#')) at = index + 1
+  }
+  const added = line(`${bareKey(edit.field)} = ${JSON.stringify(edit.value)}`)
+  if (!edit.table.length && at === 0 && lines.length && headerOf(lines[0]!.text)) lines.splice(0, 0, added, line(''))
+  else lines.splice(at, 0, added)
 }
 
 /** A value in a fixed key order, so two documents compare by content alone. */
@@ -284,18 +336,19 @@ export function writeCodexSetting(path: string, key: string, value: string | nul
   }
   if (settingsRevision(text) !== expectedRevision) throw new SettingsFileError(VENDOR_SETTINGS_CHANGED)
   const edits = editsFor(doc, key, value)
-  const expected = applyToDoc(doc, edits)
+  const expected = applyToDoc(text === undefined ? {} : parseDoc(text), edits)
   // Nothing to change (removing a setting that is not there): the file is not touched.
   if (text !== undefined && sameDoc(doc, expected)) return
 
   const bom = text?.startsWith('﻿') ?? false
   const body = (text ?? '').replace(/^﻿/, '')
-  const eol = body.includes('\r\n') ? '\r\n' : '\n'
+  // Each line keeps its own ending; a new line takes the one most lines use.
+  const crlf = body.match(/\r\n/g)?.length ?? 0
+  const eol = crlf > (body.match(/\n/g)?.length ?? 0) - crlf ? '\r\n' : '\n'
   const finalNewline = text === undefined || !body || /\n$/.test(body)
-  const lines = body ? body.replace(/\r?\n$/, '').split(/\r?\n/) : []
+  const lines = splitLines(body)
   for (const edit of edits) patchLines(lines, edit)
-  let next = lines.join(eol)
-  if (finalNewline && next) next += eol
+  let next = joinLines(lines, eol, finalNewline)
   if (bom) next = `﻿${next}`
 
   let written: Doc | undefined
@@ -316,5 +369,6 @@ export function writeCodexSetting(path: string, key: string, value: string | nul
 export const codexSettingsFile: DriverSettingsFile = {
   path: (env, config) => (config.setup === 'managed' ? undefined : codexConfigPath(env)),
   read: readCodexConfigFile,
-  write: (path, key, value, revision) => writeCodexSetting(path, key, value, revision)
+  write: (path, key, value, revision) => writeCodexSetting(path, key, value, revision),
+  endsRoute: (key, value) => value === null && (key === BASE_URL.key || key === API_KEY.key)
 }
