@@ -996,7 +996,7 @@ export function remoteBotMethods(options: {
       let message: BotChatMessage
       try {
         // A retry with the same `clientRequestId` returns the first message and adds no second one.
-        ;({ message } = await port.chatSend({
+        ;({ message } = await port.chatAccept({
           botId: botId(p),
           text: p.text as string,
           ...(files.length ? { attachments: files } : {}),
