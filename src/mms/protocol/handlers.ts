@@ -171,8 +171,9 @@ import { devGuiBridge } from '../devgui/DevGuiBridge'
 import { existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs'
 import { access, realpath as realpathNative } from 'node:fs/promises'
 import { FILE_ASSET_PIECE_BYTES, SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
+import { REPLY_IMAGE_MAX_BYTES, imageTypeOfBytes, replyImagePath } from '../../shared/replyImages'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { clearMarker, type SelectionPlace } from '../git/gitSelection'
 import { FolderNotAnsweringError, waitForFolderAccess } from '../files/folderAccess'
 import { listFilesPlaces } from '../files/drives'
@@ -933,6 +934,13 @@ async function wallpaperCall(ctx: HandlerContext, method: string, params: unknow
     }
   }
   throw new DomainRpcError('method_not_allowed', method)
+}
+
+/** The words a reply shows: its text, and the text between the applets of a reply that has them. */
+function replyTexts(message: ChatMessage): string[] {
+  const texts = [message.content]
+  for (const part of message.presentationParts ?? []) if (part.type === 'text') texts.push(part.text)
+  return texts
 }
 
 /**
@@ -2895,6 +2903,40 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const image = imageAt(owner, index)
       if (!image) throw new DomainRpcError('image_not_found', 'There is no such image.', { threadId, ...(messageId !== undefined ? { messageId } : { queueItemId }), index })
       return image
+    }
+    case 'thread.replyImage': {
+      // A picture file a reply shows by its path (`![…](C:\…\shot.png)`), in pieces. Only a source the named reply's own
+      // text shows qualifies, never a person's prompt, and the file must be a picture by its name and by its first bytes:
+      // a window of another computer reads what the transcript already shows, and nothing else of this computer's disk.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['threadId', 'messageId', 'src', 'offset', 'length'])
+      const threadId = asString(p.threadId, 'threadId', 256)
+      const messageId = asString(p.messageId, 'messageId', 256)
+      const src = asString(p.src, 'src', 4096)
+      const offset = asOptionalBoundedInt(p.offset, 'offset', { min: 0, max: REPLY_IMAGE_MAX_BYTES }) ?? 0
+      const length = asOptionalBoundedInt(p.length, 'length', { min: 1, max: FILE_ASSET_PIECE_BYTES }) ?? FILE_ASSET_PIECE_BYTES
+      if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
+      const unloaded = !ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.usesThreadDb(threadId)
+      const reply = unloaded
+        ? await ctx.mms.threads.readMessage(threadId, messageId)
+        : ctx.mms.orchestrator.getMessages(threadId).find((message) => message.id === messageId)
+      const path = reply?.role === 'assistant'
+        ? replyTexts(reply).map((text) => replyImagePath(text, src)).find((found) => found !== null) ?? null
+        : null
+      if (!path) throw new DomainRpcError('image_not_found', 'That reply shows no such picture.', { threadId, messageId })
+      return await fileCall(ctx, async () => {
+        const root = dirname(path)
+        const name = basename(path)
+        const guard = guardFor(ctx)
+        const head = await ctx.mms.fileService.readAssetRange(root, name, 0, 16, guard)
+        if (head.size > REPLY_IMAGE_MAX_BYTES) throw new DomainRpcError('image_too_large', 'That picture is too large to show from another computer.')
+        const mimeType = imageTypeOfBytes(head.data)
+        if (!mimeType) throw new DomainRpcError('not_an_image', 'That file is not a picture.')
+        const { data, size, mtimeMs } = offset === 0 && length <= head.data.length
+          ? head
+          : await ctx.mms.fileService.readAssetRange(root, name, offset, length, guard)
+        return { mimeType, size, ...(typeof mtimeMs === 'number' ? { mtimeMs } : {}), offset, data: Buffer.from(data).toString('base64') }
+      })
     }
     case 'threads.regenerateTitle': {
       const p = isObject(params) ? params : {}

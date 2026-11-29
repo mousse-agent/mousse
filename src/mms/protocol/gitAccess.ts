@@ -72,6 +72,7 @@ export const GIT_ACCESS = {
   'thread.snapshot': 'none',
   'thread.messages': 'none',
   'thread.messageImage': 'none',
+  'thread.replyImage': 'none',
   'thread.changesSince': 'none',
   'orchestrator.send': 'owned',
   'orchestrator.sendAccepted': 'none',
