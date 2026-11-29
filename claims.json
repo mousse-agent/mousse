@@ -70,6 +70,20 @@
       "expiresAt": "2026-11-28T13:00:19.649Z"
     },
     {
+      "task": "issue-2044-join-repeated-messages",
+      "session": "LAPTOP-HIEROJK7-987856",
+      "machine": "LAPTOP-HIEROJK7",
+      "branch": "issue-2044-join-repeated-messages",
+      "paths": [
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/mms/run/AgentChains.ts",
+        "src/mms/bots/activation/BotEngine.ts",
+        "src/mms/run/mcp/appTools/threadNotes.ts"
+      ],
+      "claimedAt": "2026-11-29T04:10:54.074Z",
+      "expiresAt": "2026-11-29T06:10:54.074Z"
+    },
+    {
       "task": "issue-2104-offline-project-dedup",
       "session": "Animatrix-5d1857",
       "machine": "Animatrix",
