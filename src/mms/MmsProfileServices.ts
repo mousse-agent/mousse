@@ -61,7 +61,7 @@ import { OrchestratorService } from './orchestrator/OrchestratorService'
 import { ProfileDatabase } from './run/db/ProfileDatabase'
 import { McpCredentials } from './run/mcp/McpCredentials'
 import { MousseMcpServer } from './run/mcp/MousseMcpServer'
-import { isPersonMessage, personTurnRequest } from './run/mcp/appTools/agentMessage'
+import { isPersonMessage } from './run/mcp/appTools/agentMessage'
 import { EffectWorker } from './run/EffectWorker'
 import { TERMINAL_RUN_STATUSES, type RunRecord, type ThreadEvent } from './run/types'
 import { jobThreadIn, launchedHereAndThere, launchedThreadsIn, watchLaunchedThreads } from './bots/launchedThreads'
@@ -190,8 +190,6 @@ import { jobSharedWithComputers, privateThreadOf } from './automations/sharedAut
 import type { RemoteAutomationsPart, RemoteAutomationsPort } from './protocol/remoteAutomationsPort'
 import { usedWallpapers, WallpaperStore } from './appearance/WallpaperStore'
 import { ThemeRestoreStore } from './appearance/ThemeRestoreStore'
-import { AgentJobAskStore, type AgentJobAsk } from './automations/AgentJobAsks'
-import { agentJobExpiry, isActiveAgentJob } from './scheduled/agentJobLimits'
 import type { AutomationIndex, ManagerTurn } from '../shared/automations'
 import { resolveThreadProjectPath } from './data/resolveActiveProjectPath'
 import { SpeechRelay } from './speech/SpeechRelay'
@@ -1354,7 +1352,7 @@ export class MmsProfileServices {
     } catch (error) {
       console.warn('scheduled job permission ceilings could not be stamped; jobs without one follow their thread\'s mode', error instanceof Error ? error.message : String(error))
     }
-    // Agents' schedule tools: the same checks and store the protocol uses, behind `scheduled.agentJobs` (off by default).
+    // Agents' schedule tools: the same checks and store the protocol uses.
     const jobOptionDeps = scheduledJobOptionsDepsFrom({
       providerInstances: this.providerInstances,
       harness: () => {
@@ -1364,7 +1362,6 @@ export class MmsProfileServices {
       projects: this.projects,
       threads: this.threads
     })
-    this.agentJobAsks = new AgentJobAskStore(homeDir)
     this.themeRestore = new ThemeRestoreStore(homeDir)
     this.wallpapers = new WallpaperStore(homeDir, { used: () => this.usedWallpaperIds() })
     // The agents' theme tools: a change is saved like one made in Settings and reaches every window of the profile.
@@ -1380,13 +1377,6 @@ export class MmsProfileServices {
       restorePoint: this.themeRestore
     })
     this.orchestrator.setScheduledJobs({
-      // A thread whose first ask the person allowed; a profile that turned the old switch on lets every thread add them.
-      threadAllowed: (threadId) => config.agentJobsEnabled() || this.agentJobAsks.threadAllowed(threadId),
-      askFirst: (input) => {
-        const ask = this.agentJobAsks.ask(input)
-        this.events.emit({ channel: 'scheduled:updated', data: this.scheduled.listJobs() })
-        return ask
-      },
       jobLimits: () => config.agentJobLimits(),
       // A bot's schedules are the bot's: an agent's schedule tools never see or change them.
       list: () => this.scheduled.listJobs().filter((job) => !job.bot),
@@ -1398,6 +1388,7 @@ export class MmsProfileServices {
       create: (input) => this.scheduled.createJob(input),
       update: (id, patch) => this.scheduled.updateJob(id, patch),
       pause: (id, reason) => this.scheduled.pauseJob(id, reason),
+      resume: (id) => this.scheduled.resumeJob(id),
       remove: (id) => this.deleteScheduledJob(id),
       trigger: (id) => this.scheduled.triggerJob(id),
       wake: () => this.scheduled.wake()
@@ -1427,8 +1418,6 @@ export class MmsProfileServices {
     this.orchestrator.setAutomationTools({
       drafts: this.automationDrafts,
       isManagerThread: (threadId) => this.threads.getThread(threadId)?.automationManager === true,
-      // The person's own message that started the manager's current turn: none when an agent's or a bot's message did.
-      personRequest: (threadId, runId) => this.automationManagerRequest(threadId, runId),
       managerWorkspace: () => automationManagerWorkspace(this.homeDir, this.automationManagerProjectId ? this.projects.getProject(this.automationManagerProjectId)?.path : undefined),
       botOf: (threadId) => this.personalBots?.tools.activationOf(threadId)?.botId,
       activationOf: (threadId) => this.personalBots?.tools.activationOf(threadId)?.activationId,
@@ -2284,9 +2273,6 @@ export class MmsProfileServices {
     return record
   }
 
-  /** First-creation asks of agents that add automations (`AgentJobAskStore`). */
-  agentJobAsks!: AgentJobAskStore
-
   /** The profile's wallpaper images (`<profileHome>/wallpapers`); settings name them by id only. */
   wallpapers!: WallpaperStore
 
@@ -2297,21 +2283,6 @@ export class MmsProfileServices {
   private usedWallpaperIds(): Set<string> {
     const kept = Object.values(this.themeRestore?.get()?.themes ?? {}).filter((theme) => theme !== null)
     return usedWallpapers([...this.settings.get().appearance.userThemes, ...kept])
-  }
-
-  /**
-   * Answers an agent's first-creation ask. Allow makes the automation as the agent asked, ending after the lifetime
-   * limit from now and counted against the active limit, and lets that thread add more; Not now closes the ask.
-   */
-  answerAgentJobAsk(askId: string, answer: 'allow' | 'not_now'): AgentJobAsk {
-    const limits = this.config.agentJobLimits()
-    const answered = this.agentJobAsks.answer(askId, answer, (ask) => {
-      const active = this.scheduled.listJobs().filter(isActiveAgentJob).length
-      if (active >= limits.maxActive) throw new Error(`Agents already have ${active} active automations (the limit is ${limits.maxActive}). Pause or delete one, or raise the limit in Settings, Agent access.`)
-      return this.scheduled.createJob({ ...ask.input, expiresAt: agentJobExpiry(limits.lifetimeDays) })
-    })
-    this.events.emit({ channel: 'scheduled:updated', data: this.scheduled.listJobs() })
-    return answered
   }
 
   /** The Automations page's one list (`automations.list`): jobs (bots' schedules among them) and pull request watches. */
@@ -2390,13 +2361,6 @@ export class MmsProfileServices {
     }
   }
 
-  /**
-   * The person's request in the manager's turn `runId`: the person's own message that started that turn, else none. An
-   * agent's or a bot's message that started it has none, so an older message of the person's never stands in for one.
-   */
-  automationManagerRequest(threadId: string, runId: string): string | undefined {
-    return personTurnRequest(this.orchestrator.getMessagesForPersistence(threadId), runId)
-  }
 
   /** The Automations inbox (`automations/automations.db`); absent when it could not be opened. */
   automationRuns: AutomationRuns | undefined
@@ -2462,7 +2426,6 @@ export class MmsProfileServices {
         }
       },
       ...(bots ? { bot: (botId: string, scheduleId: string) => bots.service.automationFacts(botId, scheduleId) } : {}),
-      asks: () => this.agentJobAsks?.open() ?? [],
       pendingApproval: (threadId) => {
         const pending = this.questions.listPendingForThread(threadId)[0]
         const question = pending?.questions.length === 1 ? pending.questions[0] : undefined

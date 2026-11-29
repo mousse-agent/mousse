@@ -365,7 +365,6 @@ export class MousseMainService extends MmsProfileServices {
       const services = await profile(profileId)
       return {
         index: (viewer, signal) => viewer === 'window' ? services.automationIndexForWindow(signal) : viewer === 'computer' ? services.automationIndexForComputer() : services.automationIndex(),
-        answerAsk: (askId, answer) => services.answerAgentJobAsk(askId, answer),
         keep: (jobId) => services.scheduled.keepJob(jobId),
         resend: (jobId, occurrenceId) => services.scheduled.resendWebhook(jobId, occurrenceId),
         keys: services.automationKeys,

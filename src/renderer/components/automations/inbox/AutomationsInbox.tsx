@@ -7,7 +7,6 @@ import type { AutomationItem } from '../../../../shared/automations'
 import { useCommand } from '../../../commands/commandRegistry'
 import { ChevronRight, CircleAlert, LayoutGrid, Loader2, Search, Undo2, X } from '../../../lib/icons'
 import { useAppStore } from '../../../stores/appStore'
-import { answerAttention } from '../../../services/automationsClient'
 import { createPersonalBotsClient } from '../../../services/personalBotsClient'
 import { ownedWhenText, viewerTimeZone } from '../automationTime'
 import { DeleteConfirm } from '../AutomationDialogs'
@@ -97,7 +96,6 @@ export function AutomationsInbox({ active }: { active: boolean }) {
   const automations = useMemo(() => automationsById(index?.items), [index])
   const jobs = useMemo(() => (index?.items ?? []).filter((item) => item.kind === 'job' && !item.draft), [index])
   const drafts = useMemo(() => (index?.items ?? []).filter((item) => item.kind === 'job' && item.draft), [index])
-  const asks = useMemo(() => (index?.items ?? []).filter((item) => item.kind === 'ask' && item.attention?.answer), [index])
   const runs = useMemo(() => inbox?.runs ?? [], [inbox])
   const groups = useMemo(() => inboxGroups(runs, filter, automations, folds), [runs, filter, automations, folds])
   const rows = useMemo(() => groups.flatMap((group) => group.rows), [groups])
@@ -178,7 +176,6 @@ export function AutomationsInbox({ active }: { active: boolean }) {
   const editItem = editJobId ? jobs.find((item) => item.id === editJobId) ?? drafts.find((item) => item.id === editJobId) : undefined
   const empty = Boolean(inbox && index) && runs.length === 0
   const lastResolved = inbox?.undo
-  const needsCount = groups.find((group) => group.key === 'needs_you')?.count ?? 0
   // The Drafts row shows while there are drafts, or while the person's words to the manager are pending or failed.
   const requestShows = Boolean(request && !request.draftId && request.status !== 'done')
   // Writing… only until the draft lands: the manager may still be replying, but the person has what they asked for.
@@ -219,16 +216,10 @@ export function AutomationsInbox({ active }: { active: boolean }) {
                 : request?.status === 'failed' ? <span className="inbox-drafts-row-note"><CircleAlert size={12} strokeWidth={2} aria-hidden="true" />Failed</span> : null}
             </button>
           ) : null}
-          {asks.length && !filter.automationId ? (
-            <div className="inbox-group" data-group="asks" role="group" aria-label="Asks">
-              {!needsCount ? <div className="inbox-group-head"><span>Needs you</span><span className="inbox-group-count">{asks.length}</span></div> : null}
-              {asks.map((item) => <AskRow key={item.key} item={item} />)}
-            </div>
-          ) : null}
           {groups.map((group) => (
             <div key={group.key} className="inbox-group" data-group={group.key} data-testid="inbox-group" role="group" aria-label={group.label}>
               {group.key !== 'live' && group.key !== 'quiet' && (
-                <div className="inbox-group-head"><span>{group.label}</span>{group.count + (group.key === 'needs_you' ? asks.length : 0) > 0 && <span className="inbox-group-count">{group.count + (group.key === 'needs_you' ? asks.length : 0)}</span>}</div>
+                <div className="inbox-group-head"><span>{group.label}</span>{group.count > 0 && <span className="inbox-group-count">{group.count}</span>}</div>
               )}
               {group.rows.map((row) => (
                 <InboxRow key={rowKey(row)} row={row} automation={row.kind === 'run' ? automations.get(row.run.jobId) : undefined} automations={automations} cursor={cursor === rowKey(row)} open={row.kind === 'run' && row.run.id === openRunId && pane === 'run'} folds={folds} now={now} onActivate={() => activate(row)} />
@@ -335,27 +326,6 @@ function InboxRow({ row, automation, automations, cursor, open, folds, now, onAc
           {bot ? <AssigneeChip name={bot} /> : null}
         </div>
       </div>
-    </div>
-  )
-}
-
-/** An agent asks to add an automation: Allow makes it, Not now drops the ask (`automations.asks.answer`). */
-function AskRow({ item }: { item: AutomationItem }) {
-  const [busy, setBusy] = useState(false)
-  const answer = (allow: boolean) => {
-    const target = item.attention?.answer
-    if (!target) return
-    setBusy(true)
-    void answerAttention(target, allow, {
-      transport: window.mousse.platformRequest,
-      answerQuestions: (requestId, answers, threadId) => window.mousse.orchestrator.answerQuestionsDetailed(requestId, answers, threadId)
-    }).catch((cause) => useInboxStore.setState({ actionError: cause instanceof Error ? cause.message : String(cause) })).finally(() => { setBusy(false); void refreshInbox() })
-  }
-  return (
-    <div className="inbox-ask-row" data-testid="inbox-ask" data-mousse-decision="">
-      <span className="inbox-row-summary" title={item.attention?.text}>{item.attention?.text ?? item.name}</span>
-      <button type="button" className="inbox-text-btn" disabled={busy} onClick={() => answer(true)}>Allow</button>
-      <button type="button" className="inbox-text-btn muted" disabled={busy} onClick={() => answer(false)}>Not now</button>
     </div>
   )
 }

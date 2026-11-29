@@ -1295,8 +1295,8 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Cua Driver is found and installed on the computer itself; only a person at a window of that computer installs software.'
   },
   {
-    methods: ['automations.asks.answer', 'automations.keep'],
-    reason: 'An agent’s ask and Keep are answered on the computer that holds them.'
+    methods: ['automations.keep'],
+    reason: 'Keep is answered on the computer that holds the automation.'
   },
   {
     methods: ['secrets.requests.list', 'secrets.requests.answer', 'secrets.requests.useSaved', 'secrets.requests.decline', 'secrets.list', 'secrets.delete', 'secrets.keepPasted'],

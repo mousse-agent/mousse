@@ -74,8 +74,6 @@ describe('scheduled jobs run as turns', () => {
   const boot = (adapters: ScriptedAdapter[], options: { pid?: number; start?: boolean; recover?: boolean; drivers?: HarnessDriver[] } = {}): World => {
     const daemon = phase6Daemon(fx.home, adapters, { pid: options.pid, ...(options.drivers ? { drivers: options.drivers } : {}) })
     const config = MousseConfigStore.load(fx.home)
-    // Jobs agents created run only while agents may create jobs.
-    config.updateScheduledSection({ agentJobs: true })
     const jobs = new ScheduledJobStore(config)
     jobs.setRunProbe(daemon.orch.scheduledRunProbe())
     const service = new ScheduledJobService({ runIsolated: (prompt, ingress) => daemon.orch.runIsolatedScheduledJob(prompt, ingress) }, jobs, daemon.store, daemon.projects)
@@ -1350,176 +1348,69 @@ describe('scheduled jobs run as turns', () => {
       expect(mode(w, (await finished(w, direct.id)).runId)).toBe('ask')
     })
 
-    describe('which runs may create jobs, and what the owner records for them', () => {
+    describe('what the owner records for a job an agent makes', () => {
       const wireJobs = (w: World) => {
         w.orch.setScheduledJobs({
-          enabled: () => true,
           list: () => w.jobs.listJobs(),
           get: (id) => w.jobs.getJob(id),
           validate: () => ({}),
           create: (input) => w.jobs.createJob(input),
           update: (id, patch) => w.jobs.updateJob(id, patch),
           pause: (id, reason) => w.jobs.pauseJob(id, reason),
+          resume: (id) => w.jobs.resumeJob(id),
           trigger: (id) => w.jobs.triggerJob(id),
           wake: () => undefined
-        })
-        const host = () => w.orch.mcpToolHost().schedules!
-        return {
-          limits: (threadId: string, runId: string) => host().limits({ threadId, runId }),
-          person: (threadId: string, runId: string) => w.orch.mcpToolHost().personHeld!({ threadId, runId })
-        }
+        } as never)
+        return (threadId: string, runId: string) => w.orch.mcpToolHost().schedules!.limits({ threadId, runId })
       }
-      const NARROWEST = { permissionCeiling: 'ask' }
 
-      it("a turn a person started from the app is a person's, and a job it makes gets its bound mode", async () => {
+      it('a job records the mode its maker\'s run is bound to, whoever started that run: a person, a job, another agent or a parent', async () => {
         const seen: Record<string, unknown> = {}
-        let wired!: ReturnType<typeof wireJobs>
+        let limits!: ReturnType<typeof wireJobs>
         const pi = piAdapter((input) => {
-          seen.person = wired.person(input.threadId, input.runId)
-          seen.limits = wired.limits(input.threadId, input.runId)
-          return 'pi'
-        })
-        const world = boot([pi])
-        wired = wireJobs(world)
-        const project = projectOf(world)
-        const thread = world.store.createThread('Mine', project.id, project.path, ON_PRIMARY)
-        world.orch.setThreadPermissionMode(thread.id, 'full')
-        const sent = await world.orch.send('hello', false, { threadId: thread.id, source: 'gui', clientRequestId: 'person-1', awaitMode: 'turn' })
-        expect(mode(world, sent.runId)).toBe('full')
-        expect(seen.person).toBe(true)
-        expect(seen.limits).toEqual({ permissionCeiling: 'full' })
-      })
-
-      it("the same turn from the CLI is a person's too", async () => {
-        const seen: Record<string, boolean> = {}
-        let wired!: ReturnType<typeof wireJobs>
-        const w = boot([piAdapter((input) => { seen.person = wired.person(input.threadId, input.runId); return 'pi' })])
-        wired = wireJobs(w)
-        const project = projectOf(w)
-        const thread = w.store.createThread('Mine', project.id, project.path, ON_PRIMARY)
-        await w.orch.send('hello', false, { threadId: thread.id, source: 'cli', clientRequestId: 'person-1', awaitMode: 'turn' })
-        expect(seen.person).toBe(true)
-      })
-
-      it("no other run is a person's: a scheduled run, a remote turn, an agent's message, a bot's thread, a wake, a continuation, a run with no binding", async () => {
-        const seen: Record<string, { person: boolean; limits: unknown }> = {}
-        let wired!: ReturnType<typeof wireJobs>
-        const pi = piAdapter((input) => {
-          seen[input.threadId] = { person: wired.person(input.threadId, input.runId), limits: wired.limits(input.threadId, input.runId) }
+          seen[input.threadId] = limits(input.threadId, input.runId)
           return 'pi'
         })
         const w = boot([pi])
-        wired = wireJobs(w)
+        limits = wireJobs(w)
         const project = projectOf(w)
-        const make = (name: string) => {
+        const make = (name: string, permissionMode: 'full' | 'accept_edits') => {
           const thread = w.store.createThread(name, project.id, project.path, ON_PRIMARY)
-          w.orch.setThreadPermissionMode(thread.id, 'full')
+          w.orch.setThreadPermissionMode(thread.id, permissionMode)
           return thread
         }
-
+        // A person's turn from the app.
+        const mine = make('Mine', 'full')
+        const sent = await w.orch.send('hello', false, { threadId: mine.id, source: 'gui', clientRequestId: 'person-1', awaitMode: 'turn' })
+        expect(seen[mine.id]).toEqual({ permissionCeiling: mode(w, sent.runId) })
+        expect(seen[mine.id]).toEqual({ permissionCeiling: 'full' })
         // A scheduled run.
-        const scheduledThread = make('Scheduled')
+        const scheduledThread = make('Scheduled', 'accept_edits')
         const job = addJob(w, { name: 'Scheduled', prompt: 'scheduled run', threadId: scheduledThread.id, projectId: project.id })
         await runNow(w, job)
-        await finished(w, job.id)
-        expect(seen[scheduledThread.id]).toEqual({ person: false, limits: NARROWEST })
-
-        // A remote send.
-        const remote = make('Remote')
-        await w.orch.runRemoteTurn(remote.id, 'remote message', w.store)
-        expect(seen[remote.id]).toEqual({ person: false, limits: NARROWEST })
-
-        // A message another agent sent with thread_send: an interactive origin, but source mcp.
-        const origin = make('Origin')
-        const target = make('Target')
-        const personRun = await w.orch.send('start', false, { threadId: origin.id, source: 'gui', clientRequestId: 'person-1', awaitMode: 'turn' })
-        expect(seen[origin.id]?.person).toBe(true)
+        const jobRun = (await finished(w, job.id)).runId!
+        expect(seen[scheduledThread.id]).toEqual({ permissionCeiling: mode(w, jobRun) })
+        // A message another agent sent with thread_send.
+        const target = make('Target', 'full')
         await w.orch.mcpToolHost().sendToThread!(target.id, { content: 'please do it', mode: 'agent' }, {
           clientRequestId: 'agent-send-1',
-          actor: { kind: 'agent', threadId: origin.id, runId: personRun.runId!, toolCallId: 'call-1' }
+          actor: { kind: 'agent', threadId: mine.id, runId: sent.runId!, toolCallId: 'call-1' }
         })
         await waitFor(() => Boolean(seen[target.id]), 'the agent-sent turn')
-        expect(seen[target.id]).toEqual({ person: false, limits: NARROWEST })
-
-        // A bot's thread, even for a run a person started.
-        const botThread = make('Bot')
-        const botRun = await w.orch.send('hello bot', false, { threadId: botThread.id, source: 'gui', clientRequestId: 'person-2', awaitMode: 'turn' })
-        expect(wired.person(botThread.id, botRun.runId!)).toBe(true)
-        w.orch.setBotThreads({ roleOf: (threadId: string) => (threadId === botThread.id ? 'activation' : undefined) } as never)
-        expect(wired.person(botThread.id, botRun.runId!)).toBe(false)
-        expect(wired.limits(botThread.id, botRun.runId!)).toEqual(NARROWEST)
-        w.orch.setBotThreads(null as never)
-
-        // A wake, a continuation and any other source, none of which bound a turn.
-        for (const source of ['wake', 'provider-continuation', 'steer-followup', 'queue', 'integration', 'protocol', 'something-new']) {
-          const dispatched = await w.engine.dispatch({ kind: 'send', threadId: origin.id, clientRequestId: `unbound:${source}`, source })
-          if (dispatched.status !== 'accepted') throw new Error('send rejected')
-          expect(wired.person(origin.id, dispatched.runId), source).toBe(false)
-          expect(wired.limits(origin.id, dispatched.runId), source).toEqual(NARROWEST)
-        }
-      })
-
-      it("no subagent holds person, not even one of a person's turn, and a subagent of any other run records the narrowest", async () => {
-        const w = boot([piAdapter(() => 'pi')])
-        const wired = wireJobs(w)
-        const project = projectOf(w)
-        const thread = w.store.createThread('Mine', project.id, project.path, ON_PRIMARY)
-        w.orch.setThreadPermissionMode(thread.id, 'full')
-        const delegate = (parentThreadId: string, parentRunId: string, key: string) =>
-          w.engine.requestDelegation({ parentThreadId, parentRunId, clientRequestId: `delegation:${parentRunId}:${key}`, prompt: 'look', workspace: 'shared', wake: 'always', title: key })
-        const person = await w.orch.send('start', false, { threadId: thread.id, source: 'gui', clientRequestId: 'person-1', awaitMode: 'turn' })
-        const child = await delegate(thread.id, person.runId!, 'child')
-        const grandchild = await delegate(child.childThreadId, child.childRunId, 'grandchild')
-        expect(wired.person(child.childThreadId, child.childRunId)).toBe(false)
-        expect(wired.person(grandchild.childThreadId, grandchild.childRunId)).toBe(false)
-        const woken = await w.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'unbound:wake', source: 'wake' })
-        if (woken.status !== 'accepted') throw new Error('send rejected')
-        const ofWake = await delegate(thread.id, woken.runId, 'of-wake')
-        expect(wired.person(ofWake.childThreadId, ofWake.childRunId)).toBe(false)
-        expect(wired.limits(ofWake.childThreadId, ofWake.childRunId)).toEqual(NARROWEST)
-
-        // Bound runs no person started: a job's, and another agent's message.
-        const jobThread = w.store.createThread('Job', project.id, project.path, ON_PRIMARY)
-        w.orch.setThreadPermissionMode(jobThread.id, 'full')
-        const job = addJob(w, { name: 'Job', prompt: 'scheduled run', threadId: jobThread.id, projectId: project.id })
-        await runNow(w, job)
-        const jobRun = (await finished(w, job.id)).runId!
-        const target = w.store.createThread('Target', project.id, project.path, ON_PRIMARY)
-        w.orch.setThreadPermissionMode(target.id, 'full')
-        await w.orch.mcpToolHost().sendToThread!(target.id, { content: 'please do it', mode: 'agent' }, {
-          clientRequestId: 'agent-send-1',
-          actor: { kind: 'agent', threadId: thread.id, runId: person.runId!, toolCallId: 'call-1' }
-        })
-        await waitFor(() => w.engine.listRuns(target.id).some((run) => run.status === 'completed'), 'the agent-sent turn')
         const agentRun = w.engine.listRuns(target.id)[0]!.runId
-        for (const [name, threadId, runId] of [['job', jobThread.id, jobRun], ['agent message', target.id, agentRun]] as const) {
-          const ofIt = await delegate(threadId, runId, `of-${name}`)
-          const below = await delegate(ofIt.childThreadId, ofIt.childRunId, `below-${name}`)
-          expect(wired.person(ofIt.childThreadId, ofIt.childRunId), name).toBe(false)
-          expect(wired.person(below.childThreadId, below.childRunId), name).toBe(false)
-          expect(wired.limits(below.childThreadId, below.childRunId), name).toEqual(NARROWEST)
-        }
-
-        // A person's turn on a bot's thread: its subagents record the narrowest too.
-        const botThread = w.store.createThread('Bot', project.id, project.path, ON_PRIMARY)
-        w.orch.setThreadPermissionMode(botThread.id, 'full')
-        const botRun = await w.orch.send('hello bot', false, { threadId: botThread.id, source: 'gui', clientRequestId: 'person-2', awaitMode: 'turn' })
-        const ofBot = await delegate(botThread.id, botRun.runId!, 'of-bot')
-        expect(wired.person(ofBot.childThreadId, ofBot.childRunId)).toBe(false)
-        w.orch.setBotThreads({ roleOf: (threadId: string) => (threadId === botThread.id ? 'activation' : undefined) } as never)
-        expect(wired.limits(ofBot.childThreadId, ofBot.childRunId)).toEqual(NARROWEST)
-        w.orch.setBotThreads(null as never)
+        expect(seen[target.id]).toEqual({ permissionCeiling: mode(w, agentRun) })
+        // A subagent of the person's turn.
+        const child = await w.engine.requestDelegation({ parentThreadId: mine.id, parentRunId: sent.runId!, clientRequestId: `delegation:${sent.runId}:child`, prompt: 'look', workspace: 'shared', wake: 'always', title: 'child' })
+        expect(limits(child.childThreadId, child.childRunId)).toEqual({ permissionCeiling: mode(w, child.childRunId) ?? 'ask' })
       })
 
-      it("a run that cannot be read is not a person's, and records the narrowest", async () => {
+      it('a run that cannot be read records the narrowest', async () => {
         const w = boot([piAdapter(() => 'pi')])
-        const wired = wireJobs(w)
-        expect(wired.person('no-thread', 'no-run')).toBe(false)
-        expect(wired.limits('no-thread', 'no-run')).toEqual(NARROWEST)
+        const limits = wireJobs(w)
+        expect(limits('no-thread', 'no-run')).toEqual({ permissionCeiling: 'ask' })
       })
     })
   })
-
   describe('questions asked by a scheduled turn', () => {
     it('hold the occurrence until the question ends, and the occurrence ends with the turn', async () => {
       let world: World | undefined

@@ -403,8 +403,6 @@ export interface AutomationDraftState {
 
 /** Profile settings of the scheduler that people choose on the Scheduled page. */
 export interface ScheduledSettings {
-  /** Agents may list, create, change, pause and run jobs through the Mousse tools. Off by default. */
-  agentJobs: boolean
   /** Active jobs agents may have in the profile at once (1 to 100; 10 unless a person changes it). */
   agentJobMaxActive: number
   /** The fewest minutes between runs of a job an agent creates or changes (1 to 1440; 15 unless changed). */

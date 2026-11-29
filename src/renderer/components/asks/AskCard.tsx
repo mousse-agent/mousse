@@ -5,8 +5,8 @@ import { RowMenu, type RowMenuItem } from '../integrations/RowMenu'
 
 /**
  * The one Needs you ask: something asks for a right, and the person answers Allow or Not now. Every ask renders
- * through it: a bot's ask (in its chat and in Needs you), a thread's permission request, a workflow step's approval
- * and an agent's first-creation ask. `card` is the ask in a conversation (the line, its note, Not now and Allow); `row`
+ * through it: a bot's ask (in its chat and in Needs you), a thread's permission request and a workflow step's approval.
+ * `card` is the ask in a conversation (the line, its note, Not now and Allow); `row`
  * is its Needs you row (the line, Allow as the one action, Not now in "…"). Once answered it is one line.
  */
 export interface AskCardProps {

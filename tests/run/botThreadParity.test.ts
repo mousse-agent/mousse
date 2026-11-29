@@ -285,8 +285,6 @@ describe('a bot uses what a thread\'s agent can', () => {
     const scheduleHost = () => {
       const jobs: ScheduledJob[] = []
       const schedules = {
-        threadAllowed: vi.fn(() => false),
-        askFirst: vi.fn(() => ({ id: 'ask-1' })),
         jobLimits: () => ({ maxActive: 10, minIntervalMinutes: 15, lifetimeDays: 7 }),
         list: () => jobs,
         get: (id: string) => jobs.find((job) => job.id === id),
@@ -305,13 +303,12 @@ describe('a bot uses what a thread\'s agent can', () => {
       return { schedules, jobs }
     }
 
-    it('makes a job in a project for its owner without the thread\'s first ask, filed as the bot\'s', async () => {
+    it('makes a job in a project for its owner at once, filed as the bot\'s', async () => {
       const { schedules, jobs } = scheduleHost()
       const { call } = await world({ host: { schedules } })
       const job = { name: 'Nightly tests', prompt: 'Run the test suite and report failures.', schedule: { kind: 'cron', expr: '0 2 * * *' } }
       expect(await call('schedule_create', job)).toMatchObject({ error: true, text: expect.stringMatching(/threadId .* or projectId/) })
       expect(await call('schedule_create', { ...job, projectId: 'p1' })).toMatchObject({ error: false })
-      expect(schedules.askFirst).not.toHaveBeenCalled()
       // Its jobs are the bot's, whichever turn made them: its chat's thread.
       expect(jobs[0]).toMatchObject({ projectId: 'p1', createdBy: { threadId: 'home' } })
       expect(JSON.parse((await call('schedule_list')).text).jobs.map((entry: { id: string }) => entry.id)).toEqual(['job-1'])
@@ -319,7 +316,7 @@ describe('a bot uses what a thread\'s agent can', () => {
       expect(await call('schedule_create', { ...job, threadId: 'private' })).toMatchObject({ error: true, text: expect.stringMatching(/not available to you/) })
     })
 
-    it('a turn that may only read is told why, and nothing is asked or made', async () => {
+    it('a turn that may only read is told why, and nothing is made', async () => {
       const { schedules } = scheduleHost()
       const { call } = await world({ host: { schedules }, botTools: { escalate: true, consult: false, threads: 'read', owner: true } })
       expect(await call('schedule_create', { name: 'x', prompt: 'y', schedule: { kind: 'cron', expr: '0 2 * * *' }, projectId: 'p1' })).toEqual({ error: true, text: BOT_SCHEDULES_NOT_OWNER_TEXT })
