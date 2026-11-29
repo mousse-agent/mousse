@@ -70,20 +70,14 @@ function subagentProperties(properties: Record<string, JsonSchema>): Record<stri
 }
 
 /**
- * A subagent's call as `delegate_task` takes it: `message` is its `prompt`, `workspace` is `isolated` unless named, and
- * what is missing or wrong is refused in `thread_create`'s words, never `delegate_task`'s.
+ * A subagent's call as `delegate_task` takes it: `message` is its `prompt`. What is missing or wrong is refused by
+ * `delegate_task`'s handler, after the call's authority is checked, in `thread_create`'s words (`delegation.ts`).
  */
 function subagentArgs(args: Record<string, unknown>): Record<string, unknown> | { refused: ToolOutcome } {
   const { message, ...rest } = args
-  if (message !== undefined && rest.prompt !== undefined) return { refused: refused('invalid_arguments', 'Give the task once, as message (prompt is its older name).') }
-  const prompt = message ?? rest.prompt
-  if (typeof prompt !== 'string' || !prompt.trim()) return { refused: refused('invalid_arguments', 'thread_create kind "subagent" needs message: its task, standing on its own.') }
-  if (typeof rest.title !== 'string' || !rest.title.trim())
-    return { refused: refused('invalid_arguments', 'thread_create kind "subagent" needs title: a short role-like name, such as "API reviewer", that you address it by later.') }
-  const workspace = rest.workspace ?? 'isolated'
-  if (workspace !== 'isolated' && workspace !== 'shared')
-    return { refused: refused('invalid_arguments', 'workspace of kind "subagent" is "isolated" (the default: a worktree of its own) or "shared" (your own folder).') }
-  return { ...rest, prompt, workspace }
+  if (message === undefined) return args
+  if (rest.prompt !== undefined) return { refused: refused('invalid_arguments', 'Give the task once, as message (prompt is its older name).') }
+  return { ...rest, prompt: message }
 }
 
 /** Each kind's older name for `message`. */
