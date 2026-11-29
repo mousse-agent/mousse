@@ -5,7 +5,7 @@
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { newGoal } from '../../src/shared/threadGoal'
 import { qualifyId } from '../../src/shared/threadRef'
 
@@ -22,6 +22,7 @@ vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 const NODE = 'nod_0123456789abcdefghjkmnpqrs'
 const THREAD = qualifyId(NODE, 'thread-a')
 
+let OrchestratorChat: typeof import('../../src/renderer/components/OrchestratorChat').OrchestratorChat
 let root: Root
 let host: HTMLElement
 
@@ -50,6 +51,11 @@ async function settle(): Promise<void> {
   for (let i = 0; i < 10; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
 }
 
+// The chat's first import is slow on a cold run; it gets its own time, apart from the test's.
+beforeAll(async () => {
+  ;({ OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat'))
+}, 120_000)
+
 beforeEach(async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   const now = new Date().toISOString()
@@ -76,7 +82,6 @@ it("shows a thread of another computer's goal, and its Stop goes to that thread"
   // Only the goal's own call answers; every other read the chat makes stays pending.
   const request = vi.fn((method: string, _params?: unknown) => (method === 'threads.goal' ? Promise.resolve({ goal: null }) : new Promise(() => undefined)))
   stubBridge({ platformRequest: { request }, skills: { list: () => Promise.resolve({ skills: [] }) } })
-  const { OrchestratorChat } = await import('../../src/renderer/components/OrchestratorChat')
   await act(async () => root.render(createElement(OrchestratorChat)))
   await settle()
 
