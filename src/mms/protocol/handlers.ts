@@ -1958,17 +1958,22 @@ function lifecycleExpectedGeneration(params: Record<string, unknown>): number | 
 }
 
 /**
- * The rules of a delete that hold before anything moves: a listed thread must be archived (it, or the thread at the
- * top of its subagent chain), and deleting is permanent, so it stays on the computer that runs the thread; another
- * computer can archive it. A thread a delete left in the trash is not listed and goes on to be finished.
+ * The rule of a delete that holds before anything moves: a listed thread must be archived (it, or the thread at the
+ * top of its subagent chain). A thread a delete left in the trash is not listed and goes on to be finished.
  */
 function refuseDelete(ctx: HandlerContext, threadId: string): void {
   const listed = ctx.mms.threads.getThread(threadId)
   const root = listed?.lineage?.rootThreadId
   if (listed && !listed.archivedAt && !(root && root !== threadId && ctx.mms.threads.getThread(root)?.archivedAt))
     throw new DomainRpcError('thread_not_archived', ARCHIVE_BEFORE_DELETE, { threadId })
-  if (ctx.connection?.clientType === 'bridge') throw new DomainRpcError('not_available_remotely', 'Delete the thread on the computer that runs it.', { threadId })
 }
+
+/**
+ * Whether a person confirmed the delete, so files that may be the only copy can go with it (`discard`): a window here, or
+ * a person on another of the user's devices (a phone, or another computer, whose router passes `discard` from a window only).
+ */
+const deleteByPerson = (ctx: HandlerContext): boolean =>
+  ctx.connection?.clientType === 'gui' || ctx.connection?.clientType === 'bridge'
 
 export async function dispatchMethod(
   ctx: HandlerContext,
@@ -1988,11 +1993,10 @@ export async function dispatchMethod(
 async function dispatchAdmitted(ctx: HandlerContext, method: string, params: unknown): Promise<unknown> {
   if (method === 'git.heads') checkGitReadParams(method, params)
   // Deleting an archived thread stops what still runs in it first, once nothing that would refuse the delete is found:
-  // the send waiting for its turn is a request the delete's admission would otherwise wait for, and refuse. Another
-  // computer's delete is refused anyway. A thread of another computer (a qualified id) is routed to its owner, which
-  // stops it there.
-  if (method === 'threads.delete' && isObject(params) && isLifecycleIdentity(params.threadId) && ctx.connection?.clientType !== 'bridge')
-    await ctx.mms.stopThreadBeforeDelete?.(params.threadId, { human: ctx.connection?.clientType === 'gui', discard: params.discard === true })
+  // the send waiting for its turn is a request the delete's admission would otherwise wait for, and refuse. A thread of
+  // another computer (a qualified id) is routed to its owner, which stops it there.
+  if (method === 'threads.delete' && isObject(params) && isLifecycleIdentity(params.threadId))
+    await ctx.mms.stopThreadBeforeDelete?.(params.threadId, { human: deleteByPerson(ctx), discard: params.discard === true })
   // Installation lifecycle commands must not wait on themselves in a personal
   // request barrier. Every actual personal service has this ownership method;
   // the fallback preserves legacy isolated handler test doubles.
@@ -2433,7 +2437,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return { project, projects: listedProjectsFor(ctx, projects) }
     }
     case 'projects.setPath': {
-      // A folder of this computer, chosen in its own folder picker; another computer opens a folder with projects.open.
+      // A folder of this computer, chosen in its own folder picker. Another device's call is checked and run by the backend
+      // (`MmsBackend.setProjectPath`), held to the folder rules of projects.open, and never reaches this handler.
       if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', "A project's folder is changed on its own computer")
       const p = isObject(params) ? params : {}
       const projectId = asString(p.projectId, 'projectId', 256)
@@ -2460,18 +2465,17 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return ctx.mms.projects.trustGitSettings(projectId)
     }
     case 'projects.icon': {
-      // The icon of a project of this computer, as a checked image data URL; null shows the folder glyph. Only a
-      // window on this computer reads it: a chosen icon can be any image file the user can read.
+      // The icon of a project of this computer, as a checked image data URL; null shows the folder glyph. Another of the
+      // user's computers reads it too; it sets only the folder's own icon or none (`projects.setIcon` there takes no file).
       const p = isObject(params) ? params : {}
       const projectId = asString(p.projectId, 'projectId', 256)
-      const project = connectionIsLocal(ctx.connection) ? ctx.mms.projects.getProject(projectId) : undefined
+      const project = ctx.mms.projects.getProject(projectId)
       if (!project) return { icon: null }
       return { icon: await projectIconFor(project, ctx.mms.projects) }
     }
     case 'projects.setIcon': {
       const p = isObject(params) ? params : {}
       const projectId = asString(p.projectId, 'projectId', 256)
-      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'A project icon is set on its own computer')
       const mode = asString(p.mode, 'mode', 16)
       let choice: ProjectIconChoice
       if (mode === 'auto' || mode === 'off') choice = { mode }
@@ -2604,7 +2608,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       try {
         refuseDelete(ctx, threadId)
         const lifecycle = await ctx.mms.deleteThreadForGood(threadId, {
-          human: ctx.connection?.clientType === 'gui',
+          human: deleteByPerson(ctx),
           discard: asOptionalBoolean(p.discard, 'discard') === true,
           operationId: asOptionalString(p.operationId, 256),
           expectedGeneration: lifecycleExpectedGeneration(p)

@@ -93,9 +93,9 @@ export function projectIconKey(project: IconProject): string {
   return [project.iconOff ? 'off' : '', project.iconPath ?? '', project.detectedIconPath ?? '', project.iconDetectedAt ? '' : 'stale', project.path ?? ''].join('|')
 }
 
-/** Whether a project can have an image icon at all: only a project of this computer with icons on. */
+/** Whether a project can have an image icon at all: one with icons on, read from the computer it is on. */
 export function canShowProjectIcon(project: IconProject | undefined): project is IconProject {
-  return Boolean(project && !project.node && !project.iconOff)
+  return Boolean(project && !project.iconOff)
 }
 
 /** Reads the project's icon when it is missing, its key changed, or it is old. */
@@ -136,7 +136,7 @@ function isIcon(value: unknown): value is ProjectIconImage {
   return Boolean(value && typeof (value as ProjectIconImage).dataUrl === 'string' && (value as ProjectIconImage).dataUrl.startsWith('data:image/'))
 }
 
-/** The project's icon as a data URL, or null for the folder glyph: another computer's project, icons off, or none found. */
+/** The project's icon as a data URL, or null for the folder glyph: icons off, or none found. */
 export function projectIconUrl(project: IconProject | undefined): string | null {
   if (unsupported || !canShowProjectIcon(project)) return null
   return entries.get(project.id)?.icon?.dataUrl ?? null

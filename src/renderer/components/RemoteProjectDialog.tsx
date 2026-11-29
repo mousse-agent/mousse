@@ -9,8 +9,11 @@ import '../styles/composer-workspace.css'
  * That computer decides whether the folder can be a project; its refusal is shown here and the dialog stays open for
  * another try.
  */
-export function RemoteProjectDialog({ deviceName, recents, browse, onSubmit, onClose }: {
+export function RemoteProjectDialog({ deviceName, recents, browse, onSubmit, onClose, title, submitLabel = 'Add' }: {
   deviceName: string
+  /** Default: "Add project on <computer>". */
+  title?: string
+  submitLabel?: string
   /** Paths of the projects that computer already has. */
   recents: readonly string[]
   /** That computer's folders (`folders.browse`): its places without a path, else the folders in it. */
@@ -75,9 +78,9 @@ export function RemoteProjectDialog({ deviceName, recents, browse, onSubmit, onC
   return (
     <Modal
       open
-      title={`Add project on ${deviceName}`}
+      title={title ?? `Add project on ${deviceName}`}
       onClose={onClose}
-      footer={<button type="submit" form={`${id}-form`} className="settings-btn" disabled={busy || loading || !path.trim()}>Add</button>}
+      footer={<button type="submit" form={`${id}-form`} className="settings-btn" disabled={busy || loading || !path.trim()}>{submitLabel}</button>}
     >
       <form id={`${id}-form`} className="remote-project-dialog" onSubmit={(event) => void submit(event)}>
         <label className="remote-project-field">

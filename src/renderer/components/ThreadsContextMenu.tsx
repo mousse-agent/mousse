@@ -366,14 +366,12 @@ export function ThreadsContextMenu({
           <span>Remove project…</span>
         </button>
       )}
-      {/* A thread is archived before it can be deleted; deleting is permanent and stays on the thread's computer. */}
+      {/* A thread is archived before it can be deleted; deleting is permanent, on the computer that runs the thread. */}
       {target.type === 'thread' && target.archived && (
         <button
           type="button"
           className="threads-context-menu-item threads-context-menu-item-danger"
           role="menuitem"
-          disabled={Boolean(target.node)}
-          title={target.node ? `Delete on ${target.computerName ?? 'its computer'}` : undefined}
           onClick={onRemove}
         >
           <DeleteRegular />

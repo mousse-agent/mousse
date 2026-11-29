@@ -491,15 +491,15 @@ const BotMessage = memo(function BotMessage({ bot, message: row, onAction, settl
       <Brain size={12} aria-hidden />Saved to memory
     </button>}
     {applets && <BotMessageApplets botId={bot.id} applets={applets} onOpen={onApplet} message={message} onReply={onReply} {...(appletsRemote ? { remote: appletsRemote } : {})} />}
-    {/* What a bot may do is granted on its own computer. */}
-    {openAsk && !remote && <BotAskReplies ask={openAsk}
+    {/* A bot of another computer's ask is answered there; that computer holds Allow to this device's access. */}
+    {openAsk && !away && <BotAskReplies ask={openAsk}
       onAnswer={async (answer) => {
         await store().answer(bot.id, openAsk.askId, answer)
         // The service refused it ("Allow this on the computer."): Allow stays off, with why.
         const after = useBotsStore.getState()
         return after.errorBotId === bot.id && after.error ? after.error : undefined
       }}
-      onExport={() => store().exportMemory(bot.id, openAsk.askId)} />}
+      {...(remote ? {} : { onExport: () => store().exportMemory(bot.id, openAsk.askId) })} />}
     {canSnooze && message.reminder && <BotReminderReplies reminder={message.reminder}
       onSnooze={(choice) => store().snoozeReminder(bot.id, message.id, choice)} />}
     {question && <BotQuestionReplies question={question}

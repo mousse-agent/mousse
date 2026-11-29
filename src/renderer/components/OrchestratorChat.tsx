@@ -129,7 +129,7 @@ import { CommandInfoNotice, GoalNotice } from '../chat/components/GoalNotice'
 import { composerThreadActions } from '../lib/composerThreadActions'
 import { addPendingThreadRow, afterNextPaint, claimPendingThreadRow, dropPendingThreadRows, holdNewChat, isPendingRowId, pendingThreadRow, typedAfterSend, type PendingThreadRow } from '../lib/pendingThreadRows'
 import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, workspaceOnOtherComputer, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithPrivate } from '../lib/newThread'
-import { ComposerProjectPicker, ComposerThreadSettings, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
+import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
 import { addTargets, draftProjectPlaces, HERE } from '../lib/addToMachine'
 import { AddToMachineDialog } from './AddToMachineDialog'
 import { extractChatReferences, type ChatReference } from '../../shared/chatReferences'
@@ -2161,6 +2161,8 @@ export function OrchestratorChat() {
   const addHere = places && !places.here ? localName : undefined
   const canAddToMachine = Boolean(places && addTargets(runOnDevices, places.computers, undefined, addHere).length > 0)
   const [addingToMachine, setAddingToMachine] = useState<{ projectId: string; threadId: string | null } | null>(null)
+  // Add project in an empty new chat on another computer: a folder of that computer.
+  const [addingRemoteProject, setAddingRemoteProject] = useState(false)
   /** The project is on `node` now (`HERE`: this computer): the draft runs there, in it. */
   const addedToMachine = (node: string, project: Project) => {
     const request = addingToMachine
@@ -2502,8 +2504,13 @@ export function OrchestratorChat() {
           />
         )}
         </ComposerNoticeProvider>
-        {emptyThread && newChat && offersAddProject(projects.length, workspace.node) && (
-          <EmptyThreadAddProject onAdd={() => void openProjectForDraft().catch((error) => setSendError(error instanceof Error ? error.message : String(error)))} />
+        {emptyThread && newChat && offersAddProject(projects.length) && (
+          <EmptyThreadAddProject onAdd={() => workspace.node
+            ? setAddingRemoteProject(true)
+            : void openProjectForDraft().catch((error) => setSendError(error instanceof Error ? error.message : String(error)))} />
+        )}
+        {addingRemoteProject && workspace.node && (
+          <AddRemoteProjectDialog node={workspace.node} device={composerDevice} projects={toolbarProjects} onClose={() => setAddingRemoteProject(false)} />
         )}
       </div>
         )}
