@@ -3,6 +3,9 @@ import { ipcErrorMessage } from '../utils/voiceErrors'
 import type { VoiceSession, VoiceSessionSnapshot } from './VoiceSession'
 import type { VoiceTarget } from './voiceTarget'
 
+/** Where an Esc closes something of its own instead of ending voice chat. */
+const ESCAPE_OWNERS = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'
+
 /** The conversation a composer offers voice chat for. */
 export interface VoiceChatSource {
   /** The thread or bot on screen. Voice chat ends when it changes, so it never listens for one that is not shown. */
@@ -95,8 +98,12 @@ export function useVoiceChat(source: VoiceChatSource | undefined): VoiceChat {
   const active = snapshot !== null
   useEffect(() => {
     if (!active) return
+    // Esc that closes a dialog or a menu belongs to it, even when it does not say so with preventDefault.
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented) end()
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      const from = event.target instanceof Element ? event.target : null
+      if (from?.closest(ESCAPE_OWNERS) || document.querySelector('[aria-modal="true"]')) return
+      end()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
