@@ -1474,6 +1474,13 @@ const api = {
       return () => ipcRenderer.removeListener('readAloud:localModelStatus', handler)
     }
   },
+  speech: {
+    claimMicrophone: (kind: import('../shared/microphone').MicrophoneKind): Promise<import('../shared/microphone').MicrophoneClaim> =>
+      ipcRenderer.invoke('speech:claimMicrophone', kind),
+    releaseMicrophone: (token: number): Promise<void> =>
+      ipcRenderer.invoke('speech:releaseMicrophone', token)
+  },
+
   dictation: {
     /** Download state of every local speech-to-text model. */
     localModels: (): Promise<LocalSttModelStatus[]> => ipcRenderer.invoke('dictation:localModels'),
