@@ -17,6 +17,7 @@ import { WORKFLOW_UUID_PATTERN } from '../../shared/workflows'
 import { readSettleNotice, type SettleNoticeItem } from '../../shared/settleNotice'
 
 export interface EnqueueMessageInput {
+  spoken?: true
   /**
    * A fixed id for an item that must exist once however often it is written (the continue message of a
    * paused run). An item with this id already on the queue is returned unchanged.
@@ -282,6 +283,7 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       ...(item.waitsForLease === true && state === 'pending' && intent === 'normal' ? { waitsForLease: true as const } : {}),
       ...(isPermissionMode(item.permissionMode) ? { permissionMode: item.permissionMode } : {}),
       ...(item.localSender === true ? { localSender: true as const } : {}),
+      ...(item.spoken === true ? { spoken: true as const } : {}),
       ...(typeof item.sentFrom?.node === 'string' && item.sentFrom.node ? { sentFrom: { node: item.sentFrom.node } } : {}),
       // Only a steering item is bound to a run.
       ...(state === 'steering' && typeof item.steerRunId === 'string' && item.steerRunId ? { steerRunId: item.steerRunId } : {}),
@@ -404,6 +406,7 @@ export function enqueueMessage(
     ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
     ...(input.sentFrom ? { sentFrom: input.sentFrom } : {}),
     ...(input.localSender === true ? { localSender: true as const } : {}),
+    ...(input.spoken === true ? { spoken: true as const } : {}),
     ...(input.origin ? { origin: input.origin } : {}),
     ...(input.waitsForLease && (input.intent ?? 'normal') === 'normal' ? { waitsForLease: true as const } : {})
   }
