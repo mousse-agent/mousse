@@ -456,7 +456,7 @@ describe('the command table', () => {
     expect(new Set(COMMANDS.map((command) => command.id)).size).toBe(COMMANDS.length)
     const unbound = COMMANDS.filter((command) => command.defaultBinding === null).map((command) => command.id)
     // Palette-only commands and Deny (a slip of the hand must not deny) ship without a key.
-    expect(unbound).toEqual(['thread.rename', 'thread.pin', 'thread.archive', 'project.open', 'approval.deny', 'theme.builtIn', 'window.reload', 'automations.open', 'usage.open'])
+    expect(unbound).toEqual(['thread.rename', 'thread.pin', 'thread.archive', 'project.open', 'approval.deny', 'theme.builtIn', 'window.reload', 'automations.open', 'usage.open', 'pill.meetingNotes'])
     for (const command of COMMANDS) {
       for (const platform of ['win32', 'darwin']) {
         const binding = defaultBindingFor(command.id, platform)
@@ -464,6 +464,24 @@ describe('the command table', () => {
         if (command.defaultBinding === null) expect(binding).toBeNull()
         else expect(parseBinding(binding!)).not.toBeNull()
       }
+    }
+  })
+
+  it('resolves the pill defaults for Windows, Linux and macOS without reserving them in the app', () => {
+    for (const [platform, modifier] of [['win32', 'Ctrl'], ['linux', 'Ctrl'], ['darwin', 'Cmd']] as const) {
+      const bindings = resolveBindings({}, platform)
+      for (const [id, chord] of [
+        ['pill.quickChat', 'Alt+Space'],
+        ['pill.voiceChat', 'Alt+V'],
+        ['pill.dictate', 'Shift+Space'],
+        ['pill.toggle', 'Alt+P']
+      ] as const) {
+        const binding = resolveBinding(defaultBindingFor(id, platform)!, platform)
+        expect(binding).toBe(resolveBinding(`${modifier}+${chord}`, platform))
+        expect(binding).not.toBeNull()
+        expect(bindings.get(binding!) ?? []).not.toContain(id)
+      }
+      expect(findConflicts({ 'pill.quickChat': 'CommandOrControl+N' }, platform)).toEqual(findConflicts({}, platform))
     }
   })
 
