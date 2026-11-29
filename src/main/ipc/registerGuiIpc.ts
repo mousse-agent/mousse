@@ -1,7 +1,7 @@
 import type { WindowRoles } from '../windows/windowRoles'
 import type { PillWindow } from '../pill/PillWindow'
 import { forwardPillEvent } from '../pill/pillEvents'
-import type { PillSizeRequest } from '../../shared/pill'
+import type { PillShortcutStatus, PillSizeRequest } from '../../shared/pill'
 import { ROLLOUT_METHOD_LIST } from '../../shared/updateRollout'
 import type { BotTelling } from '../../shared/bots/personal/telling'
 import { registerAppletIpc } from '../applets/registerAppletIpc'
@@ -247,6 +247,7 @@ export interface GuiIpcServices {
   repoRoot: string
   requestAppRestart?: () => Promise<void>
   pill?: {
+    shortcutStatus?: () => PillShortcutStatus
     getWindow(): Pick<PillWindow, 'window' | 'resize' | 'focusForTyping'> | null
     openMousse(): Promise<BrowserWindow | null>
     hide(): Promise<void>
@@ -660,6 +661,8 @@ export function registerGuiIpc(
     if (typeof threadId !== 'string' || !threadId.trim()) throw new Error('Choose a thread first.')
     return threadId
   }
+  registerHandler('pill:shortcutStatus', (): PillShortcutStatus =>
+    services.pill?.shortcutStatus?.() ?? { waylandFallback: false, bindings: {} })
   registerHandler('pill:resize', (event, size: PillSizeRequest) => {
     const pill = requirePill(event.sender.id)
     if (!size || !['bead', 'composer', 'toast'].includes(size.layout) ||

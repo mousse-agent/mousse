@@ -128,7 +128,7 @@ import type {
 import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '../shared/profiles/types'
 import type { WarmStartView } from '../shared/warmStart'
 import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent, TitleOptions } from '../shared/settings'
-import type { PillContentBounds, PillSizeRequest } from '../shared/pill'
+import type { PillAction, PillContentBounds, PillShortcutStatus, PillSizeRequest } from '../shared/pill'
 import type { LineEditStatsSnapshot, UsageStatsSnapshot } from '../shared/lineEditStats'
 import type {
   McpConfigSourceDescriptor,
@@ -1731,6 +1731,17 @@ const api = {
       ipcRenderer.invoke('dialog:pickFolder', options ?? {})
   },
   pill: {
+    shortcutStatus: (): Promise<PillShortcutStatus> => ipcRenderer.invoke('pill:shortcutStatus'),
+    onShortcutStatusChanged: (cb: (status: PillShortcutStatus) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, status: PillShortcutStatus) => cb(status)
+      ipcRenderer.on('pill:shortcutStatusChanged', handler)
+      return () => ipcRenderer.removeListener('pill:shortcutStatusChanged', handler)
+    },
+    onAction: (cb: (action: PillAction) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, action: PillAction) => cb(action)
+      ipcRenderer.on('pill:action', handler)
+      return () => ipcRenderer.removeListener('pill:action', handler)
+    },
     resize: (size: PillSizeRequest): Promise<PillContentBounds> => ipcRenderer.invoke('pill:resize', size),
     focusForTyping: (typing: boolean): Promise<boolean> => ipcRenderer.invoke('pill:focusForTyping', typing),
     openThread: (threadId: string): Promise<void> => ipcRenderer.invoke('pill:openThread', threadId),

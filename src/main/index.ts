@@ -1,5 +1,5 @@
 import { attachLinuxWindowShape } from './linuxWindowShape'
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, session, shell, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, nativeTheme, protocol, session, shell, type WebContents } from 'electron'
 import { homedir } from 'os'
 import { dirname, join } from 'path'
 import { WarmStartCache } from './warmStartCache'
@@ -71,8 +71,9 @@ import { addToSwitchList, KEEP_GPU_PROGRAMS_FEATURE } from '../shared/chromiumSw
 import { watchKeepAwake } from './keepAwake'
 import { createServiceTray, updateServiceTrayMenu, usesServiceTray } from './serviceTray'
 import { PillWindow } from './pill/PillWindow'
+import { PillGlobalShortcuts } from './pill/globalShortcuts'
 import type { MousseSettings } from '../shared/settings'
-import type { PillPosition, PillSettings } from '../shared/pill'
+import type { PillAction, PillPosition, PillSettings } from '../shared/pill'
 import { WindowRoles } from './windows/windowRoles'
 import { attachPairLinks, PAIR_LINK_IPC } from './pairLink'
 
@@ -205,6 +206,10 @@ function startGuiApp(): void {
     return
   }
 
+  const pillShortcuts = new PillGlobalShortcuts(globalShortcut, process.platform, process.env, dispatchPillAction, (status) => {
+    windows.getMain()?.webContents.send('pill:shortcutStatusChanged', status)
+  })
+
   // `mousse://pair` links (design 1b §5.2): the launch argv, a second instance's argv, and macOS `open-url`.
   const pairLinks = attachPairLinks({
     app,
@@ -288,6 +293,12 @@ function startGuiApp(): void {
     pillSettingsRevision++
     pillSettings = next.pill ?? {}
     syncPillWindow()
+    pillShortcuts.update(pillSettings)
+  }
+
+  function dispatchPillAction(action: PillAction): void {
+    if (isQuitting || quitAndStopService.closing || !pillSettings.enabled) return
+    pillWindow?.dispatchAction(action)
   }
 
   async function setPillEnabled(enabled: boolean): Promise<void> {
@@ -562,6 +573,7 @@ function startGuiApp(): void {
             requestAppRestart: () => coordinatedRestart(),
             pill: {
               getWindow: () => pillWindow,
+              shortcutStatus: () => pillShortcuts.getStatus(),
               openMousse,
               hide: () => setPillEnabled(false),
               quit: quitFromPillOrTray
@@ -670,6 +682,7 @@ function startGuiApp(): void {
   async function coordinatedShutdown(): Promise<void> {
     if (shutdownPromise) return shutdownPromise
     isQuitting = true
+    pillShortcuts.update({})
     shutdownPromise = (async () => {
       // What the windows showed is written while the connection closes; a slow disk never holds the quit.
       const warmStartWritten = Promise.race([
