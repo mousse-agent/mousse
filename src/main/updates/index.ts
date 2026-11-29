@@ -9,7 +9,7 @@ import { RemoteUpdateAgent, type AgentService } from './remoteUpdateAgent'
 import { getAppIconPath } from '../appIcon'
 import { installAppImage, startAfterExit } from './appImageInstall'
 import { DesktopUpdater, type UpdaterBackend } from './DesktopUpdater'
-import { isDownloadCached, reportInstallerLaunch, stageMacUpdateOnDownload } from './electronUpdaterAdapters'
+import { isDownloadCached, reportInstallerLaunch, waitForSquirrelOnInstall } from './electronUpdaterAdapters'
 import { teamSignedMacApp } from '../../mms/providers/secretCodec'
 import { LAUNCHER_ICON_SIZES, launcherIconName, syncLinuxLauncher, type LauncherIcon } from './linuxLauncher'
 import { updaterRecordFile } from './updaterRecord'
@@ -51,7 +51,7 @@ async function loadElectronUpdater(): Promise<UpdaterBackend> {
     }
   }
   if (process.platform === 'linux' && process.env.APPIMAGE) replaceAppImageInstall(autoUpdater)
-  else if (process.platform === 'darwin') stageMacUpdateOnDownload(autoUpdater)
+  else if (process.platform === 'darwin') waitForSquirrelOnInstall(autoUpdater)
   else reportInstallerLaunch(autoUpdater)
   const backend = autoUpdater as unknown as UpdaterBackend
   backend.isDownloadCached = (version) => isDownloadCached(autoUpdater, version)

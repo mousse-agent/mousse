@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { isDownloadCached, reportInstallerLaunch, stageMacUpdateOnDownload } from '../../src/main/updates/electronUpdaterAdapters'
+import { isDownloadCached, reportInstallerLaunch, waitForSquirrelOnInstall } from '../../src/main/updates/electronUpdaterAdapters'
 import type { UpdaterBackend } from '../../src/main/updates/DesktopUpdater'
 
 /** electron-updater's BaseUpdater install path, as in 6.x: a second call is ignored until the first one clears. */
@@ -23,59 +23,64 @@ class FakeBaseUpdater {
 }
 
 /**
- * electron-updater's MacUpdater, as in 6.x with autoInstallOnAppQuit off: the download ends by serving the zip to
- * Squirrel.Mac, which takes it only on checkForUpdates; quitAndInstall quits at once only after Squirrel has it.
+ * electron-updater's MacUpdater, as in 6.x with autoInstallOnAppQuit off: Squirrel.Mac takes the downloaded zip only
+ * when quitAndInstall asks it to, and the app quits once Squirrel has it. Its native errors are forwarded as 'error'.
  */
-class FakeMacUpdater {
+class FakeMacUpdater extends EventEmitter {
   nativeUpdater = Object.assign(new EventEmitter(), { checks: 0, checkForUpdates: () => void this.nativeUpdater.checks++ })
   squirrelDownloadedUpdate = false
-  quitNow = 0
-  waitedForSquirrel = 0
+  quits = 0
   constructor() {
+    super()
+    this.nativeUpdater.on('error', (error) => this.emit('error', error))
     this.nativeUpdater.on('update-downloaded', () => (this.squirrelDownloadedUpdate = true))
   }
-  async downloadUpdate(): Promise<string[]> {
-    return ['/cache/Mousse-1.0.0-arm64-mac.zip']
-  }
   quitAndInstall(): void {
-    if (this.squirrelDownloadedUpdate) this.quitNow++
-    else this.waitedForSquirrel++
+    if (this.squirrelDownloadedUpdate) this.quits++
+    else {
+      this.nativeUpdater.on('update-downloaded', () => this.quits++)
+      this.nativeUpdater.checkForUpdates()
+    }
   }
 }
 
+const macInstall = (updater: FakeMacUpdater) => (updater as unknown as Pick<UpdaterBackend, 'quitAndInstall'>).quitAndInstall(true, true)
+
 describe('electron-updater adapters', () => {
-  it('on macOS, a download ends once Squirrel has the update, so the install quits at once', async () => {
-    const updater = new FakeMacUpdater()
-    stageMacUpdateOnDownload(updater)
-    let done = false
-    const download = updater.downloadUpdate().then((files) => ((done = true), files))
-    await vi.waitFor(() => expect(updater.nativeUpdater.checks).toBe(1))
-    expect(done).toBe(false)
-    updater.nativeUpdater.emit('update-downloaded')
-    await expect(download).resolves.toEqual(['/cache/Mousse-1.0.0-arm64-mac.zip'])
-    updater.quitAndInstall()
-    expect(updater).toMatchObject({ quitNow: 1, waitedForSquirrel: 0 })
-  })
-
-  it('on macOS, an update Squirrel refuses fails the download with its reason', async () => {
-    const updater = new FakeMacUpdater()
-    stageMacUpdateOnDownload(updater)
-    const download = updater.downloadUpdate()
-    await vi.waitFor(() => expect(updater.nativeUpdater.checks).toBe(1))
-    updater.nativeUpdater.emit('error', new Error('Code signature did not match'))
-    await expect(download).rejects.toThrow('Code signature did not match')
-    expect(updater.nativeUpdater.listenerCount('error')).toBe(0)
-  })
-
-  it('on macOS, a Squirrel that never answers fails the download', async () => {
-    const updater = new FakeMacUpdater()
-    stageMacUpdateOnDownload(updater, 10)
-    await expect(updater.downloadUpdate()).rejects.toThrow('macOS did not finish preparing the update')
-  })
-
   const dirs: string[] = []
   afterEach(() => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('on macOS, the install settles once Squirrel has the update, not when the call returns', async () => {
+    const updater = new FakeMacUpdater()
+    waitForSquirrelOnInstall(updater)
+    let settled = false
+    const install = Promise.resolve(macInstall(updater)).then((launched) => ((settled = true), launched))
+    expect(updater.nativeUpdater.checks).toBe(1)
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    updater.nativeUpdater.emit('update-downloaded')
+    await expect(install).resolves.toBe(true)
+    expect(updater.quits).toBe(1)
+  })
+
+  it('on macOS, an update Squirrel refuses settles as not launched, after the error reached the updater', async () => {
+    const updater = new FakeMacUpdater()
+    waitForSquirrelOnInstall(updater)
+    const seen: string[] = []
+    updater.on('error', (error: Error) => seen.push(error.message))
+    const install = macInstall(updater)
+    updater.nativeUpdater.emit('error', new Error('Code signature did not match'))
+    await expect(install).resolves.toBe(false)
+    expect(seen).toEqual(['Code signature did not match'])
+    expect(updater.quits).toBe(0)
+  })
+
+  it('on macOS, a Squirrel that never answers fails the install', async () => {
+    const updater = new FakeMacUpdater()
+    waitForSquirrelOnInstall(updater, 10)
+    await expect(macInstall(updater)).rejects.toThrow('macOS did not finish preparing the update')
   })
 
   it('reports whether quitAndInstall launched the installer', () => {
