@@ -224,6 +224,12 @@ export function followComputerChanges(): void {
  * before the window's profile is bound (a warm start can show rows of other computers before it).
  */
 export function useComputers(enabled = true): ComputersState {
+  useComputersKeptCurrent(enabled)
+  return useComputersStore()
+}
+
+/** Keeps the user's computers current while `enabled` and the window's profile is bound (`useComputers`). */
+function useComputersKeptCurrent(enabled: boolean): void {
   const bound = useAppStore((state) => state.profileReady)
   const active = enabled && bound
   useEffect(() => {
@@ -236,16 +242,15 @@ export function useComputers(enabled = true): ComputersState {
       }
     }
   }, [active])
-  return useComputersStore()
 }
 
 /**
  * This computer's node, read while `enabled` (a view that shows something of another computer); undefined until the
- * devices are read, and while threads of other computers are not routed.
+ * devices are read, and while threads of other computers are not routed. A view re-renders only when the node changes.
  */
 export function useSelfNode(enabled: boolean): string | undefined {
-  const { devices } = useComputers(enabled)
-  return devices.find((device) => device.self)?.node
+  useComputersKeptCurrent(enabled)
+  return useComputersStore((state) => state.devices.find((device) => device.self)?.node)
 }
 
 /**
