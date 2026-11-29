@@ -5,7 +5,7 @@ import { unified } from 'unified'
 import { speakWithLocalStream } from '../readAloud/localEngine'
 import { speakWithProviderStream } from '../readAloud/providerEngine'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
-import { markdownToSpeechText, openingSpeechClause, splitSentences } from '../readAloud/speechText'
+import { markdownToSpeechText, splitSentences } from '../readAloud/speechText'
 
 export interface StreamingSpeaker {
   /** Append a delta from the assistant reply. Tool rows do not enter the speech stream. */
@@ -64,9 +64,7 @@ export function startStreamingSpeaker(key: string, threadId: string | null): Str
   })
   if (!session) return null
 
-  const useOpeningClause = session.selection.source === 'local'
   const spokenByBlock = new Map<number, number>()
-  let first = true
   let markdown = ''
   let previousEnd = 0
   let finished = false
@@ -93,11 +91,7 @@ export function startStreamingSpeaker(key: string, threadId: string | null): Str
       const prepared = markdownToSpeechText(raw) + (pending && /\s/.test(text[sliceEnd] ?? raw.at(-1) ?? '') ? ' ' : '')
       const sentences = splitSentences(prepared, pending)
       const alreadySpoken = spokenByBlock.get(start) ?? 0
-      for (const sentence of sentences.slice(alreadySpoken)) {
-        const clips = first && useOpeningClause ? openingSpeechClause(sentence) : null
-        first = false
-        for (const clip of clips ?? [sentence]) output.enqueue(clip)
-      }
+      for (const sentence of sentences.slice(alreadySpoken)) output.enqueue(sentence)
       if (sentences.length > alreadySpoken) spokenByBlock.set(start, sentences.length)
     }
   }

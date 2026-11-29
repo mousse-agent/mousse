@@ -183,15 +183,6 @@ function clauseCut(sentence: string, max: number, target: number): number | null
   return null
 }
 
-/** A short opening clause to voice on its own when starting a spoken reply. */
-export function openingSpeechClause(sentence: string): [string, string] | null {
-  if (sentence.length <= FIRST_SEGMENT_CHARS) return null
-  const at = clauseCut(sentence, FIRST_SENTENCE_CHARS - 1, MIN_CLAUSE_CHARS)
-  if (at === null) return null
-  const head = sentence.slice(0, at).trim().replace(/\s*[-–—]$/, '')
-  return [keepGoing(head), sentence.slice(at).trim()]
-}
-
 /** Places before a word that usually starts a phrase. */
 const PHRASE_STARTS =
   /\s(?=(?:the|a|an|to|of|in|on|at|for|with|from|by|into|about|after|before|during|without|that|this|these|those|its|their|his|her|our|your|my|who|what|how|why)\s)/gi
