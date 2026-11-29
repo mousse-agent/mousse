@@ -545,6 +545,11 @@ export interface AgentNotePayload {
    */
   from: 'parent' | 'ancestor' | 'subagent' | 'sibling' | 'bot' | 'relay'
   text: string
+  /**
+   * For a `relay` note: words that came from elsewhere (another computer's reason a held message did not go), shown after
+   * `text` as quoted data, never as Mousse's own words.
+   */
+  quote?: { from: string; text: string }
   /** `needed` starts a notice turn on an idle thread; `none` waits for the thread's next turn. */
   attention: 'needed' | 'none'
 }

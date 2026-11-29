@@ -9,6 +9,7 @@ import {
   ROUTED_AGENT_METHODS,
   ROUTED_AGENT_TITLE_MAX,
   ROUTED_DEADLINE_KEY,
+  ROUTED_HELD_SEND_METHOD,
   type RoutedAgentMark
 } from '../../../shared/bridge/routed'
 import { normalizeBotLook, type KnownBotLook } from '../../../shared/bots/personal/look'
@@ -101,11 +102,15 @@ const MARKED_KEYS: Readonly<Record<string, readonly string[]>> = {
   'queue.enqueue': ['threadId', 'content', 'mode', 'requestId'],
   'orchestrator.steer': ['threadId', 'text', 'runId', 'clientRequestId'],
   'orchestrator.abort': ['threadId', 'runId', 'clientRequestId'],
-  'threads.archive': ['threadId', 'archived']
+  'threads.archive': ['threadId', 'archived'],
+  [ROUTED_HELD_SEND_METHOD]: ['threadId', 'clientRequestId']
 }
 
-/** Whether `method` takes the mark here: the rows of `ROUTED_AGENT_METHODS`, and `threads.archive` (`ROUTED_AGENT_ARCHIVE_SINCE`). */
-const takesMark = (method: string): boolean => ROUTED_AGENT_METHODS[method] !== undefined || method === 'threads.archive'
+/**
+ * Whether `method` takes the mark here: the rows of `ROUTED_AGENT_METHODS`, `threads.archive` (`ROUTED_AGENT_ARCHIVE_SINCE`)
+ * and the read of a held message (`ROUTED_HELD_SEND_METHOD`), which a remote subagent never needs.
+ */
+const takesMark = (method: string): boolean => ROUTED_AGENT_METHODS[method] !== undefined || method === 'threads.archive' || method === ROUTED_HELD_SEND_METHOD
 
 export interface RemoteAgentDeps {
   services: MmsProfileServices
@@ -144,8 +149,9 @@ export class RemoteAgentCalls {
     const thread = services.threads.getThread(threadId)
     if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
     const launchedBySender = launchedBy(thread, call.node, call.mark.thread)
-    // A Stop reaches only runs this device's agents started, whatever the reach: an agent may always stop its own work.
-    if (method !== 'orchestrator.abort') this.assertReach(thread, call.node, policy.agentReach)
+    // A Stop reaches only runs this device's agents started, whatever the reach: an agent may always stop its own work,
+    // and learn what became of its own message.
+    if (method !== 'orchestrator.abort' && method !== ROUTED_HELD_SEND_METHOD) this.assertReach(thread, call.node, policy.agentReach)
     switch (method) {
       case 'threads.setModel':
         return call.asPerson(method, params)
@@ -244,6 +250,11 @@ export class RemoteAgentCalls {
         })
         if (result.status === 'rejected') throw new DomainRpcError('thread_running', `Thread ${threadId} is still working, so it was not archived.`, { threadId })
         return { ok: true, threadId, archived, changed: result.changed }
+      }
+      case ROUTED_HELD_SEND_METHOD: {
+        // Looked up under the calling computer's key (`requestKey`): it never finds another computer's message.
+        if (typeof params.clientRequestId !== 'string' || !params.clientRequestId) throw new DomainRpcError('invalid_params', 'clientRequestId names the message.')
+        return services.orchestrator.remoteSendState(threadId, this.requestKey(call, params, 'clientRequestId'))
       }
       case 'orchestrator.abort': {
         const key = this.requestKey(call, params, 'clientRequestId')
