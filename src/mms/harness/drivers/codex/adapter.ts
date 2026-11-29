@@ -146,11 +146,20 @@ export class CodexAdapter implements ProviderAdapter {
   readonly driver = 'codex' as const
   readonly capabilities = CODEX_CAPABILITIES
 
-  /** `managed`: a Codex Mousse runs on a Sign in with ChatGPT connection, whose failures map to harness errors. */
+  /**
+   * `managed`: a Codex Mousse runs on a Sign in with ChatGPT connection, whose failures map to harness
+   * errors. A function is asked at each failure: a managed entry on a model route reports its
+   * provider's own error, as the user's Codex does.
+   */
   constructor(
     private readonly service: () => CodexClient | null,
-    private readonly options: { managed?: boolean } = {}
+    private readonly options: { managed?: boolean | (() => boolean) } = {}
   ) {}
+
+  private managedNow(): boolean {
+    const managed = this.options.managed
+    return typeof managed === 'function' ? managed() : managed === true
+  }
 
   /** Codex reports token usage and the model's context window. */
   describe(_model: string): ModelInfo {
@@ -317,7 +326,7 @@ export class CodexAdapter implements ProviderAdapter {
       else if (!input.signal.aborted && service.failedThreadKept?.(input.threadId)) sink.sessionKept?.()
       // A managed run still reports the failure behind a usage limit to the harness gateway, which maps it itself.
       // The typed limit stays on the mapped error as its cause: that is how the run's pause reads the reset time and window.
-      if (this.options.managed && !input.signal.aborted) {
+      if (this.managedNow() && !input.signal.aborted) {
         // Every limit the service read (`usageLimitExceeded`, `rateLimitExceeded`, a 429, or an old server's text alone)
         // is `rate_limited` here, whatever kind the failure behind it carried.
         if (limited) {

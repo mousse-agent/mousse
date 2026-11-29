@@ -363,11 +363,11 @@ export function writeCodexSetting(path: string, key: string, value: string | nul
 }
 
 /**
- * Codex's config.toml, as its driver offers it (`HarnessDriver.settingsFile`). A managed entry's
- * private home gets its own section once it can choose a provider (plan slice 3).
+ * Codex's config.toml, as its driver offers it (`HarnessDriver.settingsFile`): the user's own, or
+ * the one in an entry's private home, a managed entry's included.
  */
 export const codexSettingsFile: DriverSettingsFile = {
-  path: (env, config) => (config.setup === 'managed' ? undefined : codexConfigPath(env)),
+  path: (env) => codexConfigPath(env),
   read: readCodexConfigFile,
   write: (path, key, value, revision) => writeCodexSetting(path, key, value, revision),
   endsRoute: (key, value) => value === null && (key === BASE_URL.key || key === API_KEY.key)

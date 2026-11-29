@@ -84,9 +84,9 @@ describe("a Codex entry's model provider", () => {
     expect(setModelRoute).toHaveBeenCalledWith({ instanceId: 'codex', route: { table: 'mine', baseUrl: 'https://other.example.com/v1' } })
   })
 
-  it('is not shown for a managed entry, nor asked for', async () => {
+  it('is offered for a managed entry too, from its own config.toml', async () => {
     await mount({ ...entry, config: { home: 'private', args: [], env: {}, setup: 'managed' } } as InstanceSnapshot)
-    expect(host.textContent).not.toContain('config.toml')
-    expect(modelRoute).not.toHaveBeenCalled()
+    expect(modelRoute).toHaveBeenCalledWith('codex')
+    expect(host.textContent).toContain('Mine in config.toml')
   })
 })

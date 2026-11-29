@@ -1356,6 +1356,14 @@ describe('CodexAdapter', () => {
       expect(kept).not.toHaveBeenCalled()
     })
 
+    it('a managed Codex on a model route reports its provider\'s own refusal, not ChatGPT sign-in advice', async () => {
+      const refused = () => new CodexTurnFailure('unexpected status 401 Unauthorized', { message: 'unexpected status 401 Unauthorized', codexErrorInfo: 'unauthorized', httpStatus: 401 })
+      const onRoute = await new CodexAdapter(() => failing(refused()), { managed: () => false }).startTurn(input(), recordingSink(), control(), host()).catch((caught: unknown) => caught)
+      const onPlan = await new CodexAdapter(() => failing(refused()), { managed: () => true }).startTurn(input(), recordingSink(), control(), host()).catch((caught: unknown) => caught)
+      expect((onRoute as Error).message).not.toContain('ChatGPT')
+      expect((onPlan as Error).message).toContain('ChatGPT')
+    })
+
     it('a managed Codex failure that is not a usage limit does not pause', async () => {
       const overloaded = new CodexTurnFailure('Overloaded', { message: 'Overloaded', codexErrorInfo: 'serverOverloaded' })
       const managed = await turn(failing(overloaded), true)
