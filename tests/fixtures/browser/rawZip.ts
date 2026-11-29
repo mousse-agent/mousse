@@ -1,7 +1,6 @@
-import { mkdtempSync, rmSync, symlinkSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { deflateSync } from 'fflate'
+
+export { canCreateSymlinks } from '../../support/symlinks'
 
 /**
  * Writes ZIP archives byte by byte so tests can build shapes a normal ZIP
@@ -119,14 +118,4 @@ export function rawZip(entries: RawZipEntry[]): Uint8Array {
   let cursor = 0
   for (const part of [...locals, ...centrals, end]) { output.set(part, cursor); cursor += part.length }
   return output
-}
-
-/**
- * True when this process can create symlinks. Windows needs developer mode or
- * admin rights; tests that create links on disk skip without them, while the
- * archive checks that refuse before writing run everywhere.
- */
-export function canCreateSymlinks(): boolean {
-  const directory = mkdtempSync(join(tmpdir(), 'mousse-symlink-probe-'))
-  try { symlinkSync('target', join(directory, 'probe')); return true } catch { return false } finally { rmSync(directory, { recursive: true, force: true }) }
 }
