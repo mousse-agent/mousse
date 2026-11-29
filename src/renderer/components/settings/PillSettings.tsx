@@ -1,14 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import { DEFAULT_BOT_LOOK, type BotLook } from '../../../shared/bots/personal/look'
-import { DEFAULT_PILL_SETTINGS, type PillSettings as PillSettingsValue } from '../../../shared/pill'
+import { DEFAULT_PILL_SETTINGS, type PillSettings as PillSettingsValue, type PillSize } from '../../../shared/pill'
 import type { MousseSettings, MousseSettingsUpdate } from '../../../shared/settings'
-import { Bot, Monitor } from '../../lib/icons'
+import { Bot, Monitor, Palette } from '../../lib/icons'
 import { createPersonalBotsClient } from '../../services/personalBotsClient'
 import { useBotsStore } from '../../stores/botsStore'
 import { BotFace } from '../bots/face/BotFace'
 import { Select, type SelectOption } from '../ui/Select'
-import { SettingsGroup, SettingsRow, Switch } from './SettingsRow'
+import { Segmented, SettingsGroup, SettingsRow, Switch } from './SettingsRow'
 
 /** What "Show the pill" says when it cannot be turned off (rule 8). */
 export const STOP_RECORDING_FIRST = 'Stop the meeting recording first.'
@@ -75,6 +75,64 @@ function useBots(listBots: () => Promise<BotSummary[]>): BotSummary[] | null {
   return bots
 }
 
+const SIZES: ReadonlyArray<{ value: PillSize; label: string }> = [
+  { value: 'small', label: 'Small' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'large', label: 'Large' }
+]
+
+/** How long a reply toast stays, in seconds; a value saved elsewhere joins the list. */
+const TOAST_SECONDS = [5, 8, 15, 30, 60]
+const toastOptions = (current: number): SelectOption[] =>
+  [...new Set([...TOAST_SECONDS, current])].sort((a, b) => a - b).map((seconds) => ({ value: String(seconds), label: `${seconds} seconds` }))
+
+/** The pause before a slider's value is saved, so dragging sends one save, not one per step. */
+const SLIDER_SAVE_MS = 200
+
+/**
+ * A 10–100% slider over `restOpacity`: it shows each step at once and saves once the thumb rests. Leaving the page
+ * mid-drag still saves the last value.
+ */
+function OpacitySlider({ value, onSave }: { value: number; onSave: (next: number) => void }) {
+  const [shown, setShown] = useState(Math.round(value * 100))
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pending = useRef<(() => void) | null>(null)
+  useEffect(() => setShown(Math.round(value * 100)), [value])
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current)
+    pending.current?.()
+  }, [])
+  const fill = ((shown - 10) / 90) * 100
+  return (
+    <>
+      <input
+        id="pill-rest-opacity"
+        type="range"
+        className="acrylic-intensity-dial"
+        min={10}
+        max={100}
+        step={5}
+        value={shown}
+        style={{ '--fill': `${fill}%` } as CSSProperties}
+        onChange={(event) => {
+          const next = Number(event.currentTarget.value)
+          setShown(next)
+          if (timer.current) clearTimeout(timer.current)
+          pending.current = () => {
+            pending.current = null
+            onSave(next / 100)
+          }
+          timer.current = setTimeout(() => {
+            timer.current = null
+            pending.current?.()
+          }, SLIDER_SAVE_MS)
+        }}
+      />
+      <span className="acrylic-intensity-value">{shown}%</span>
+    </>
+  )
+}
+
 const listProfileBots = () => createPersonalBotsClient(window.mousse.platformRequest).list()
 
 /**
@@ -100,6 +158,7 @@ export function PillSettings({
   const recording = meetingRecording ?? recordingNow
   const pill = settings.pill ?? {}
   const enabled = pill.enabled ?? DEFAULT_PILL_SETTINGS.enabled
+  const toastSeconds = pill.toastSeconds ?? DEFAULT_PILL_SETTINGS.toastSeconds
   const [refused, setRefused] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
 
@@ -165,6 +224,36 @@ export function PillSettings({
             ? <span className="settings-status-warn" role="alert">{STOP_RECORDING_FIRST}</span>
             : 'A small window above your other apps for Quick chat, voice, dictation and meeting notes.'}
           control={<Switch id="pill-show" label="Show the pill" checked={enabled} onChange={setEnabled} />}
+        />
+        <SettingsRow
+          title="Reply toast"
+          anchor="pill-toast"
+          titleId="pill-toast-title"
+          description="How long a reply stays above the pill once it has finished."
+          control={
+            <Select
+              ariaLabelledBy="pill-toast-title"
+              value={String(toastSeconds)}
+              options={toastOptions(toastSeconds)}
+              align="end"
+              onChange={(value) => save({ toastSeconds: Number(value) })}
+            />
+          }
+        />
+      </SettingsGroup>
+      <SettingsGroup title="Look" icon={Palette}>
+        <SettingsRow
+          title="Size"
+          anchor="pill-size"
+          titleId="pill-size-title"
+          control={<Segmented ariaLabelledBy="pill-size-title" value={pill.size ?? DEFAULT_PILL_SETTINGS.size} options={SIZES} onChange={(size) => save({ size })} />}
+        />
+        <SettingsRow
+          title="Opacity at rest"
+          anchor="pill-rest-opacity"
+          htmlFor="pill-rest-opacity"
+          description="Solid again on hover, in use and when it needs you."
+          control={<OpacitySlider value={pill.restOpacity ?? DEFAULT_PILL_SETTINGS.restOpacity} onSave={(restOpacity) => save({ restOpacity })} />}
         />
       </SettingsGroup>
     </section>
