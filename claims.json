@@ -166,18 +166,6 @@
       "expiresAt": "2026-11-29T17:38:04.918Z"
     },
     {
-      "task": "remote-thread-thread-links",
-      "session": "Animatrix-0d70fe",
-      "machine": "Animatrix",
-      "branch": "remote-thread-thread-links",
-      "paths": [
-        "src/shared/bridge/routedIds.ts",
-        "tests/net/bridge/routed/ids.test.ts"
-      ],
-      "claimedAt": "2026-11-29T15:07:09.614Z",
-      "expiresAt": "2026-11-29T18:18:23.518Z"
-    },
-    {
       "task": "svg-phone-uploads",
       "session": "agibook-b5d10d",
       "machine": "agibook",
