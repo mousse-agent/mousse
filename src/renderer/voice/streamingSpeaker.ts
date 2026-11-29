@@ -26,12 +26,12 @@ function* prose(nodes: readonly RootContent[]): Generator<RootContent> {
   }
 }
 
-/** Keep the last line until the next line rules out a GFM table divider. */
+/** Keep pipe-delimited headers and lines followed by a possible divider until the table is known. */
 function confirmedTextEnd(markdown: string): number {
   const lineBreak = markdown.lastIndexOf('\n')
-  if (lineBreak < 0) return 0
   const tail = markdown.slice(lineBreak + 1)
-  return /^[\s>|:+-]*$/.test(tail) ? markdown.lastIndexOf('\n', lineBreak - 1) + 1 : lineBreak + 1
+  if (lineBreak >= 0 && /^[\s>|:+-]*$/.test(tail)) return markdown.lastIndexOf('\n', lineBreak - 1) + 1
+  return tail.includes('|') ? lineBreak + 1 : markdown.length
 }
 
 async function* sentencesFrom(stream: ReadableStream<string>, signal: AbortSignal): AsyncGenerator<string> {
@@ -81,12 +81,17 @@ export function startStreamingSpeaker(key: string, threadId: string | null): Str
     const safeEnd = finished ? text.length : confirmedTextEnd(text)
     if (!finished && safeEnd <= previousEnd) return
     previousEnd = safeEnd
+    const contentEnd = text.trimEnd().length
     for (const node of prose(markdownParser.parse(text).children)) {
       const start = node.position?.start.offset
       const end = node.position?.end.offset
       if (start === undefined || end === undefined || start >= safeEnd) continue
-      const prepared = markdownToSpeechText(text.slice(start, Math.min(end, safeEnd)))
-      const sentences = splitSentences(prepared, !finished && end >= safeEnd)
+      const sliceEnd = Math.min(end, safeEnd)
+      const raw = text.slice(start, sliceEnd)
+      const pending = !finished && (end >= safeEnd || end >= contentEnd)
+      // Markdown preparation trims whitespace. Keep the boundary that confirms a terminal mark.
+      const prepared = markdownToSpeechText(raw) + (pending && /\s/.test(text[sliceEnd] ?? raw.at(-1) ?? '') ? ' ' : '')
+      const sentences = splitSentences(prepared, pending)
       const alreadySpoken = spokenByBlock.get(start) ?? 0
       for (const sentence of sentences.slice(alreadySpoken)) {
         const clips = first && useOpeningClause ? openingSpeechClause(sentence) : null

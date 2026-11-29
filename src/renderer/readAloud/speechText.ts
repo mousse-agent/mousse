@@ -132,8 +132,9 @@ export function splitSentences(paragraph: string, completeOnly = false): string[
   const sentences: string[] = []
   let start = 0
   for (const match of paragraph.matchAll(SENTENCE_MARK)) {
-    if (!endsSentence(paragraph, match.index, match[0], completeOnly)) continue
     const end = match.index + match[0].length
+    if (completeOnly && end === paragraph.length) continue
+    if (!endsSentence(paragraph, match.index, match[0], completeOnly)) continue
     const sentence = paragraph.slice(start, end).trim()
     if (sentence) sentences.push(sentence)
     start = end

@@ -479,8 +479,8 @@ as too much memory (then option B of 4.3).
 - **`streamingSpeaker`**: takes text as it arrives, cuts it into sentences, turns each into what read aloud would
   say, and plays them in order with at most two voiced ahead. Code blocks, tables and tool rows are not spoken.
   `abort()` stops within one clip. It takes over the single read-aloud session, so the sidebar's speaking indicator
-  and its Stop work. It holds a possible Markdown table header until the following line or the end of the reply
-  settles how to read it.
+  and its Stop work. Complete prose sentences can play before the line ends. Pipe-delimited lines and possible
+  table dividers wait for enough Markdown to identify the table.
 - **`VoiceSession`**: the loop. States: starting, listening, hearing, thinking, speaking, muted, ended. It knows
   nothing about threads; it talks to a **target** with three calls: send a turn's text, hear the reply's text as it
   streams, hear that the turn ended. There are three targets:
