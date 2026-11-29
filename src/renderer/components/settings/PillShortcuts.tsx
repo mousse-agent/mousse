@@ -120,7 +120,7 @@ export function PillShortcuts({ overrides, onSave }: { overrides: ShortcutOverri
   }
 
   return (
-    <SettingsGroup title="Desktop shortcuts" icon={Keyboard} anchor="pill-shortcuts" description="These work in every app while Show the pill is on.">
+    <SettingsGroup title="Desktop shortcuts" icon={Keyboard} anchor="pill-shortcuts" className="shortcuts-group" description="These work in every app while Show the pill is on.">
       {COMMANDS.map((id) => {
         const name = getCommand(id).title
         const binding = bindingFor(id, overrides, platform)
@@ -182,15 +182,19 @@ export function PillShortcuts({ overrides, onSave }: { overrides: ShortcutOverri
               </>
             }
           >
-            {notice && 'refused' in notice && (
-              <div className="shortcut-notice" role="alert">
-                <p>That shortcut cannot be used. {notice.refused}.</p>
-                <div className="shortcut-notice-actions">
-                  <button type="button" className="settings-btn" onClick={() => setPending(null)}>OK</button>
+            {/* Only a notice makes the row a two-part row: an empty slot would still count as a body. */}
+            {notice ? (
+              'refused' in notice ? (
+                <div className="shortcut-notice" role="alert">
+                  <p>That shortcut cannot be used. {notice.refused}.</p>
+                  <div className="shortcut-notice-actions">
+                    <button type="button" className="settings-btn" onClick={() => setPending(null)}>OK</button>
+                  </div>
                 </div>
-              </div>
-            )}
-            {notice && 'proposal' in notice && <ConfirmNotice proposal={notice.proposal} onChoose={choose} />}
+              ) : (
+                <ConfirmNotice proposal={notice.proposal} onChoose={choose} />
+              )
+            ) : null}
           </SettingsRow>
         )
       })}
