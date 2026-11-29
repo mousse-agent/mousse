@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNod
 import { outdatedComputerName } from '../../../shared/bridge/computerErrors'
 import { FOLDED_TARGETS, foldedInto, type FoldedTarget } from '../../../shared/harness/move'
 import type { InstanceSnapshot } from '../../../shared/harness/status'
-import type { AddOptionMethod, HarnessDriverKind, InstanceConfigPatch, ProviderAddOption, RegistryAgentView } from '../../../shared/harness/types'
+import type { AddOptionMethod, AddPreview, HarnessDriverKind, InstanceConfigPatch, ProviderAddOption, RegistryAgentView } from '../../../shared/harness/types'
 import { Check } from '../../lib/icons'
 import { ProviderIcon } from '../../lib/providerIcons'
 import { llmProviderOf, operationOutcome } from '../../lib/providerSnapshots'
@@ -53,13 +53,13 @@ export function setupConfig(choice: Extract<AddChoice, { kind: 'new' }>, setup: 
  */
 export type SetupFiles =
   | { kind: 'asking' }
-  | { kind: 'named'; files: Partial<Record<CodexSetup, string>> }
+  | { kind: 'named'; files: Partial<Record<CodexSetup, SettingsFile>> }
   | { kind: 'outdated'; computer: string }
   | { kind: 'unknown' }
 
 /** The state the computer's answers to the ask of each setup lead to. */
-export function setupFilesFrom(results: readonly PromiseSettledResult<readonly [CodexSetup, string | undefined]>[]): SetupFiles {
-  const files: Partial<Record<CodexSetup, string>> = {}
+export function setupFilesFrom(results: readonly PromiseSettledResult<readonly [CodexSetup, SettingsFile | undefined]>[]): SetupFiles {
+  const files: Partial<Record<CodexSetup, SettingsFile>> = {}
   let computer: string | undefined
   for (const result of results) {
     if (result.status === 'rejected') computer ??= outdatedComputerName(result.reason)
@@ -79,7 +79,7 @@ function useSetupFiles(choice: Extract<AddChoice, { kind: 'new' }> | undefined, 
     let cancelled = false
     const api = providersApi(node)
     void Promise.allSettled(
-      choice.setups.map(async (setup) => [setup, (await api.instances.addPreview({ driver: choice.driver, config: setupConfig(choice, setup, label) })).settingsFile?.path] as const)
+      choice.setups.map(async (setup) => [setup, (await api.instances.addPreview({ driver: choice.driver, config: setupConfig(choice, setup, label) })).settingsFile] as const)
     ).then((results) => { if (!cancelled) setAnswered({ key, files: setupFilesFrom(results) }) })
     return () => { cancelled = true }
     // The key names everything the asks depend on.
@@ -88,14 +88,12 @@ function useSetupFiles(choice: Extract<AddChoice, { kind: 'new' }> | undefined, 
   return answered && answered.key === key ? answered.files : { kind: 'asking' }
 }
 
-/** "Reads ~/.codex/config.toml", and on another computer "… on Laptop". */
-function readsLine(path: string, computer?: string): ReactNode {
-  return (
-    <>
-      Reads <code className="prov-mono">{path}</code>
-      {computer ? ` on ${computer}` : ''}
-    </>
-  )
+/** The settings file a setup reads: `shared` when the user's terminal Codex reads it too. */
+type SettingsFile = NonNullable<AddPreview['settingsFile']>
+
+/** "Reads your config.toml", "Reads its own config.toml", and on another computer "… on Laptop"; the path is its tooltip. */
+function readsLine(file: SettingsFile, computer?: string): ReactNode {
+  return <span title={file.path}>{`Reads ${file.shared ? 'your' : 'its own'} config.toml${computer ? ` on ${computer}` : ''}`}</span>
 }
 
 /** How a model API connects with one of its Add option's methods. */
@@ -615,7 +613,7 @@ export function AddProviderDialog({
                       options={SETUP_ORDER.filter((value) => selected.setups!.includes(value)).map((value) => ({
                         value,
                         label: SETUP_INFO[value].label,
-                        title: [SETUP_INFO[value].description, setupFiles.kind === 'named' && setupFiles.files[value] ? `Reads ${setupFiles.files[value]}` : undefined].filter(Boolean).join('\n')
+                        title: [SETUP_INFO[value].description, setupFiles.kind === 'named' && setupFiles.files[value] ? `Reads ${setupFiles.files[value]!.path}` : undefined].filter(Boolean).join('\n')
                       }))}
                     />
                   }

@@ -47,12 +47,13 @@ describe("a Codex entry's model provider rows", () => {
 })
 
 describe('the config.toml each Codex setup would read', () => {
-  const named = (setup: 'existing' | 'managed', path: string | undefined) => ({ status: 'fulfilled' as const, value: [setup, path] as const })
+  const OWN = { path: '/home/me/.codex/config.toml', shared: true }
+  const named = (setup: 'existing' | 'managed', file: typeof OWN | undefined) => ({ status: 'fulfilled' as const, value: [setup, file] as const })
 
   it('names the file of each setup the computer named', () => {
-    expect(setupFilesFrom([named('existing', '/home/me/.codex/config.toml'), named('managed', undefined)])).toEqual({
+    expect(setupFilesFrom([named('existing', OWN), named('managed', undefined)])).toEqual({
       kind: 'named',
-      files: { existing: '/home/me/.codex/config.toml' }
+      files: { existing: OWN }
     })
   })
 

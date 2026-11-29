@@ -130,7 +130,10 @@ describe('the Codex setup', () => {
     await click(choice('Codex'))
     await click(button('Configure manually'))
   }
-  const description = () => document.querySelector('[aria-label="Codex setup"]')!.closest('.settings-item')!.textContent
+  const row = () => document.querySelector('[aria-label="Codex setup"]')!.closest('.settings-item')!
+  const description = () => row().textContent
+  /** The full path, in the reads line's tooltip. */
+  const path = () => row().querySelector('[title]:not([role="radio"])')?.getAttribute('title')
 
   it('is one choice between the existing setup and a separate Codex, each naming the config.toml it reads', async () => {
     const addPreview = vi.fn(async (input: { config: { setup?: string } }) => preview(input.config))
@@ -140,9 +143,11 @@ describe('the Codex setup', () => {
     await act(async () => {})
     expect([...document.querySelectorAll('[aria-label="Codex setup"] [role="radio"]')].map((item) => item.textContent)).toEqual(['Use my existing Codex setup', 'Set up a separate Codex in Mousse'])
     // A separate Codex is picked first, as before, and names its own file.
-    expect(description()).toContain(`Reads ${SEPARATE}`)
+    expect(description()).toContain('Reads its own config.toml')
+    expect(path()).toBe(SEPARATE)
     await click(choice('Use my existing Codex setup'))
-    expect(description()).toContain(`Reads ${OWN}`)
+    expect(description()).toContain('Reads your config.toml')
+    expect(path()).toBe(OWN)
     // Each was asked with what Add then stores.
     await click(button('Add'))
     expect(addPreview).toHaveBeenCalledWith({ driver: 'codex', config: { displayName: 'Codex', setup: 'existing', home: 'default' } })
@@ -158,7 +163,8 @@ describe('the Codex setup', () => {
     await setupStep()
     await act(async () => {})
     expect(remote).toHaveBeenCalledWith('node-laptop', 'providers.instances.addPreview', { driver: 'codex', config: { displayName: 'Codex', setup: 'managed' } })
-    expect(description()).toContain(`Reads ${SEPARATE} on Laptop`)
+    expect(description()).toContain('Reads its own config.toml on Laptop')
+    expect(path()).toBe(SEPARATE)
   })
 
   it('says to update Mousse on a computer too old to say, and still adds', async () => {
