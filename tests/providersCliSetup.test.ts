@@ -519,7 +519,7 @@ describe('Add provider choices', () => {
       install: { state: 'not_installed', canInstall: true }, runs: { state: 'no', failure: 'not_on_path' }, binary: undefined
     })
     const html = connect({ ...addChoices([claude, codex], []).find((entry) => entry.key === 'new:antigravity')!, existing: notHere } as AddChoice)
-    expect(html).toContain('Not on this computer yet. Install it after adding.')
+    expect(html).toContain('Not on this computer yet. Mousse installs it after adding.')
     expect(html).not.toContain('aria-label="Antigravity executable path"')
     expect(buttons(html)).toEqual(['Choose an executable', 'Add'])
     // What the executable may be is one hover away.
