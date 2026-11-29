@@ -120,17 +120,6 @@
       "expiresAt": "2026-11-29T06:59:43.939Z"
     },
     {
-      "task": "remote-thread-files-panel",
-      "session": "Animatrix-468320",
-      "machine": "Animatrix",
-      "branch": "remote-thread-files-panel",
-      "paths": [
-        "src/mms/protocol/handlers.ts"
-      ],
-      "claimedAt": "2026-11-29T10:26:32.170Z",
-      "expiresAt": "2026-11-29T13:19:05.408Z"
-    },
-    {
       "task": "remote-thread-queued-pictures",
       "session": "Animatrix-4dd720",
       "machine": "Animatrix",
