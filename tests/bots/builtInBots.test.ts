@@ -12,6 +12,7 @@ import { ProviderAuthService } from '../../src/mms/providers/ProviderAuthService
 import { SettingsStore } from '../../src/mms/settings/SettingsStore'
 import { botMessageKey } from '../../src/shared/bots/personal/botMessages'
 import { botKindOf } from '../../src/shared/bots/personal/look'
+import type { BotDeviceAccess } from '../../src/shared/bots/personal/deviceAccess'
 import { newId } from '../../src/shared/net'
 import { ownedTemp } from '../support/tmp'
 
@@ -106,22 +107,31 @@ it('keeps a renamed built-in bot across toggles and restart', async () => {
   }
 }, 60_000)
 
-it('keeps Mousse on this computer when the first device snapshot comes later', async () => {
+it('keeps Mousse on this computer when the first device snapshot sees the new bot', async () => {
   const f = fixture()
   try {
     // With a network database, the legacy snapshot waits for the linked device list.
     const net = join(f.home, 'net')
     mkdirSync(net)
     writeFileSync(join(net, 'net.db'), '')
-    new SettingsStore(MousseConfigStore.load(f.home)).set({ pill: { enabled: true } })
     const { profile, engine } = f.open()
-    const [bot] = engine.service.list().bots
     const access = profile.botDeviceAccess
     expect(access.needsSnapshot()).toBe(true)
-    expect(access.saved(bot.id)).toBe(true)
-    expect(access.get(bot.id).access).toEqual({ mode: 'this_computer' })
-    profile.snapshotBotDevices(() => [newId('node')])
+    const create = engine.createBot.bind(engine)
+    const phone = newId('node')
+    let reachAtSnapshot: BotDeviceAccess | undefined
+    vi.spyOn(engine, 'createBot').mockImplementation((...args) => {
+      create(...args)
+      // Run the real snapshot as soon as the registry contains the bot. A later Reach write
+      // could hide a wrong choice, so capture what the snapshot granted right here.
+      profile.snapshotBotDevices(() => [phone])
+      reachAtSnapshot = access.get(args[0].id).access
+    })
+    profile.settings.set({ pill: { enabled: true } })
+    const [bot] = engine.service.list().bots
+    expect(reachAtSnapshot).toEqual({ mode: 'this_computer' })
     expect(access.needsSnapshot()).toBe(false)
+    expect(access.saved(bot.id)).toBe(true)
     expect(access.get(bot.id).access).toEqual({ mode: 'this_computer' })
   } finally {
     await f.close()
