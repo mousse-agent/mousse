@@ -171,6 +171,12 @@ function SecretSettingRow({ entry, save, startEditing, onDiscard }: { entry: Ven
   )
 }
 
+/** Where the settings search (`lib/settingsSearch.ts`) lands on each CLI's settings section. */
+const SECTION_ANCHORS = [
+  { driver: 'claude', anchor: 'providers-claude-settings' },
+  { driver: 'codex', anchor: 'providers-codex-settings' }
+]
+
 /** The settings section for an entry whose settings file Mousse edits; nothing for the others. */
 export function VendorSettingsSection({ snapshot }: { snapshot: InstanceSnapshot }) {
   const instances = typeof window === 'undefined' ? undefined : window.mousse?.providers?.instances
@@ -223,7 +229,7 @@ export function VendorSettingsSection({ snapshot }: { snapshot: InstanceSnapshot
   return (
     <EditorSection
       title={`${vendor} settings`}
-      anchor={`providers-${snapshot.driver}-settings`}
+      anchor={SECTION_ANCHORS.find((entry) => entry.driver === snapshot.driver)?.anchor ?? `providers-${snapshot.driver}-settings`}
       action={stale ? (
         <button type="button" className="settings-btn" onClick={() => setReloads((count) => count + 1)}>Reload</button>
       ) : view && !view.error && view.addable.length > 0 ? (
