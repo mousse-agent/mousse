@@ -161,7 +161,7 @@ describe('a changed file the Changes tab does not list', () => {
     expect(state.documentTabs).toMatchObject([{ title: 'mousse-test.txt', turnFile: { threadId: 't1', path: outside } }])
     expect(useChangesStore.getState().byThread.t1).toBeUndefined()
 
-    // The tab shows the file's path and reads its diff, read-only.
+    // The tab shows the file's path and the diff the click already read, read-only, without reading it again.
     turnFileCalls.length = 0
     const panel = document.createElement('div')
     document.body.append(panel)
@@ -169,9 +169,13 @@ describe('a changed file the Changes tab does not list', () => {
     act(() => panelRoot.render(createElement(DocumentPanel)))
     await settle()
     expect(panel.querySelector('.turn-file-diff-path')!.textContent).toBe(outside)
-    expect(turnFileCalls.filter((path) => path === outside)).toHaveLength(1)
+    expect(turnFileCalls).toEqual([])
     expect(panel.querySelector('.changes-diff')).not.toBeNull()
     expect(panel.querySelector('[aria-label="Hunk actions"]')).toBeNull()
+    // Reload reads it again.
+    click(panel.querySelector('[aria-label="Reload"]'))
+    await settle()
+    expect(turnFileCalls).toEqual([outside])
     act(() => panelRoot.unmount())
     panel.remove()
   })

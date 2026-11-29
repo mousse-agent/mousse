@@ -4856,8 +4856,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // A file the thread's agent wrote, wherever it is on this computer: the changed-files summary under a turn opens
       // it as a diff against its own repository, or as a file. Read-only, and only for a path the thread's own Edit and
       // Write calls name. A window of this computer asks for any such file; another of the user's computers (a routed
-      // call, as a person there) never for one on a network share, in Mousse's data folders or in a folder of sign-ins
-      // and keys (`routedTurnFileRefusal`). The CLI and agents' shells are refused.
+      // call, as a person there) never for one on a network share, in a folder of sign-ins and keys, or in Mousse's data
+      // folders outside the thread's own folder (`routedTurnFileRefusal`). The CLI and agents' shells are refused.
       const p = isObject(params) ? params : {}
       const routed = ctx.connection?.clientType === 'bridge' && ctx.connection.bridgeCaller !== undefined
       if (!routed && (!isLocalWindow(ctx) || ctx.connection?.bridgeCaller))
@@ -4877,7 +4877,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!threadWroteFile(written, path, folder))
         throw new DomainRpcError('forbidden', 'Only a file this thread’s agent wrote opens here')
       if (routed) {
-        const refusal = await routedTurnFileRefusal(path, [ctx.mms.getHomeDir(), ctx.mms.getProfileHomeDir()])
+        const refusal = await routedTurnFileRefusal(path, { folder, dataFolders: [ctx.mms.getHomeDir(), ctx.mms.getProfileHomeDir()] })
         if (refusal) throw new DomainRpcError('forbidden', refusal)
       }
       return await locateTurnFile(path)

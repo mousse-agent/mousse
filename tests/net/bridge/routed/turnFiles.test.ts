@@ -6,10 +6,12 @@
  */
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { forgetResolvedSensitiveFolders } from '../../../../src/mms/files/sensitiveFolders'
+import { isInsidePath } from '../../../../src/mms/files/pathGuard'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
+import { ThreadWorkspaceManager } from '../../../../src/mms/workspace/ThreadWorkspaceManager'
 import type { ChatMessage } from '../../../../src/shared/types'
 import { cleanup } from '../hub/fixture'
 import { repo, routedOwner } from './routedFixture'
@@ -87,6 +89,41 @@ describe('a file a thread wrote, opened from another computer', () => {
     // A network share is a Windows path; elsewhere it is an ordinary folder's name.
     if (process.platform === 'win32') refused.push(['it is on a network share', share, 'forbidden'])
     for (const [why, path, code] of refused) expect(await ask(path), why).toMatchObject({ ok: false, error: { code } })
+  }, 120_000)
+
+  it('comes back for a file in the thread’s own worktree inside Mousse’s data folder, and only there', async () => {
+    const routed = await routedOwner()
+    const { f, call } = routed
+    const own = repo()
+    const project = f.mms.projects.openProject(own)
+    const thread = f.mms.threads.createThread('Worktree', project.id, own, { started: true, worktreeEnabled: true })
+    const worktree = (await new ThreadWorkspaceManager(f.mms.threads.getThreadDir(thread.id)).provision(thread.id, 'main', own)).worktreePath
+    // Where worktrees go by default off Windows (and in tests on every computer): inside Mousse's own folder.
+    expect(isInsidePath(worktree, f.mms.getHomeDir())).toBe(true)
+    writeFileSync(join(worktree, 'notes.md'), 'notes\n')
+    writeFileSync(join(worktree, '..', 'beside.txt'), 'beside the worktree\n')
+    const secret = join(f.mms.getProfileHomeDir(), 'secret.txt')
+    writeFileSync(secret, 'in the data folder\n')
+    symlinkSync(f.mms.getProfileHomeDir(), join(worktree, 'out'), process.platform === 'win32' ? 'junction' : 'dir')
+    // As written: relative to the worktree, absolute, climbing out of it, and through a link out of it.
+    const written = ['notes.md', join(worktree, 'a.txt'), join('..', 'beside.txt'), join('out', 'secret.txt')]
+    f.mms.orchestrator.replaceConversationState(thread.id, written.map(write), { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
+    const ask = (path: string) => call('review.turnFile', { threadId: thread.id, path })
+
+    expect(await ask('notes.md')).toMatchObject({ ok: true, result: { kind: 'diff', version: { original: null, modified: { content: 'notes\n' } } } })
+    expect(await ask(join(worktree, 'a.txt'))).toMatchObject({ ok: true, result: { kind: 'plain' } })
+    const refused: Array<[string, string]> = [
+      ['it climbs out of the worktree into the data folder', join('..', 'beside.txt')],
+      ['a link in the worktree leads into the data folder', join('out', 'secret.txt')]
+    ]
+    for (const [why, path] of refused) expect(await ask(path), why).toMatchObject({ ok: false, error: { code: 'forbidden' } })
+
+    // A thread whose folder holds the data folder (a project opened at the folder above it) does not reach into it.
+    const above = f.mms.projects.openProject(dirname(f.mms.getHomeDir()))
+    const wide = f.mms.threads.createThread('Above the data folder', above.id)
+    f.mms.orchestrator.replaceConversationState(wide.id, [write(secret)], { version: 2, fidelity: 'native', activeStartIndex: 0, messages: [] })
+    expect(isInsidePath(secret, dirname(f.mms.getHomeDir()))).toBe(true)
+    expect(await call('review.turnFile', { threadId: wide.id, path: secret })).toMatchObject({ ok: false, error: { code: 'forbidden' } })
   }, 120_000)
 
   it('leaves a window of this computer as it was: it still opens a file in a folder of keys the thread wrote', async () => {

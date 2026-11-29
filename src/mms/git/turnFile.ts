@@ -44,15 +44,18 @@ function realOrSelf(path: string): string {
  * against the thread's writes), or undefined when it may. A window of this computer reads any such file; a routed
  * call is also refused
  * - a network share or a Windows device path, which would make this computer reach out to (and sign in to) a host;
- * - a file whose real path, every link and junction followed, or whose path as written lies in Mousse's data folders
- *   (`dataFolders`: this computer's keys and every profile) or in a folder of the user's sign-ins and keys
- *   (`sensitiveFolders`), as the routed Files and review reads are.
+ * - a file whose path as written, or its real path with every link and junction followed, lies in a folder of the
+ *   user's sign-ins and keys (`sensitiveFolders`), as the routed Files and review reads are;
+ * - a file the same way in Mousse's data folders (`dataFolders`: this computer's keys and every profile), unless it is
+ *   in the thread's own `folder` both as written and by its real path. A worktree is kept in the data folder by
+ *   default off Windows, and the routed Files and review reads open its files too; a `..` or a link that leads out of
+ *   it into the data folder is still refused.
  * The content that is then read never follows a link at the file itself, and a folder link that leaves the file's
  * repository reads as absent (`readFileVersions`).
  */
 export async function routedTurnFileRefusal(
   path: string,
-  dataFolders: readonly string[],
+  thread: { folder: string | null; dataFolders: readonly string[] },
   environment?: FolderRuleEnvironment
 ): Promise<string | undefined> {
   if (isNetworkOrDevicePath(path, environment?.platform)) return 'A file on a network share opens only on the computer that runs the thread.'
@@ -65,10 +68,15 @@ export async function routedTurnFileRefusal(
     return error instanceof Error ? error.message : String(error)
   }
   const spellings = [path, real]
-  for (const folder of dataFolders) {
-    const folders = [folder, realOrSelf(folder)]
-    if (spellings.some((spelling) => folders.some((data) => isInsidePath(spelling, data))))
-      return 'That file is in the Mousse data folder, so another computer cannot reach it.'
+  // `path` has no `..` left (`turnFilePath`); the real paths are compared exactly, as the routed guard does.
+  const realFolder = thread.folder === null ? null : realOrSelf(thread.folder)
+  const inOwnFolder = thread.folder !== null && realFolder !== null && isInsidePath(path, thread.folder) && isInsidePath(real, realFolder, false)
+  for (const folder of thread.dataFolders) {
+    const data = [folder, realOrSelf(folder)]
+    if (!spellings.some((spelling) => data.some((place) => isInsidePath(spelling, place)))) continue
+    // Only a thread folder kept inside the data folder is let through, never one that holds the data folder.
+    const keptThere = inOwnFolder && data.some((place) => isInsidePath(realFolder, place) && !isInsidePath(place, realFolder))
+    if (!keptThere) return 'That file is in the Mousse data folder, so another computer cannot reach it.'
   }
   for (const spelling of spellings) {
     const holds = sensitiveFolderContaining(spelling, environment)

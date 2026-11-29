@@ -12,6 +12,7 @@ import { pathInside } from '../../utils/filesBrowse'
 import { showToast } from '../ui/Toast'
 import { readWorkspaceAvailability } from '../review/reviewData'
 import { listedFile } from './changesModel'
+import { handOverTurnFileDiff } from './turnFileHandoff'
 import { readScopeList } from './scopeList'
 
 /** Where a click on a file in a turn's changed-files summary takes it. */
@@ -99,6 +100,7 @@ export async function openTurnFile(threadId: string, turnId: string | undefined,
       openInChanges(threadId, turnId, own, file)
       return
     case 'diff':
+      if (located && 'kind' in located && located.kind === 'diff') handOverTurnFileDiff(threadId, target.path, located.version)
       useAppStore.getState().openTurnFileDiff(threadId, target.path, fileName(target.path))
       return
     case 'file':
