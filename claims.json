@@ -33,6 +33,25 @@
       "expiresAt": "2026-11-29T23:38:17.359Z"
     },
     {
+      "task": "agents-across-computers",
+      "session": "Animatrix-3745f7",
+      "machine": "Animatrix",
+      "branch": "agents-across-computers",
+      "paths": [
+        "src/mms/run/approvalRights.ts",
+        "src/mms/platform",
+        "src/mms/browser",
+        "src/mms/bridge",
+        "src/mms/orchestrator",
+        "src/shared/settings.ts",
+        "src/renderer/components/chats",
+        "src/mms/files/folderBrowse.ts",
+        "src/mms/sourceControl/cloneHere.ts"
+      ],
+      "claimedAt": "2026-11-29T22:37:14.853Z",
+      "expiresAt": "2026-11-30T00:37:14.853Z"
+    },
+    {
       "task": "bot-chat-never-waits-for-notices",
       "session": "Animatrix-90d782",
       "machine": "Animatrix",
