@@ -76,18 +76,6 @@
       "expiresAt": "2026-11-29T06:10:54.074Z"
     },
     {
-      "task": "issue-2104-offline-project-dedup",
-      "session": "Animatrix-5d1857",
-      "machine": "Animatrix",
-      "branch": "issue-2104-offline-project-dedup",
-      "paths": [
-        "src/mms/bridge/routed/mergedLists.ts",
-        "tests/net/bridge/routed/mergedLists.test.ts"
-      ],
-      "claimedAt": "2026-11-28T05:07:14.564Z",
-      "expiresAt": "2026-11-28T07:07:14.564Z"
-    },
-    {
       "task": "issue-514-continue-interrupted-runs",
       "session": "LAPTOP-HIEROJK7-af5e25",
       "machine": "LAPTOP-HIEROJK7",
@@ -129,19 +117,6 @@
       "expiresAt": "2026-11-28T21:38:07.004Z"
     },
     {
-      "task": "one-shots-slice-5",
-      "session": "Animatrix-37e5c4",
-      "machine": "Animatrix",
-      "branch": "one-shots-slice-5",
-      "paths": [
-        "src/mms/harness/drivers/pi",
-        "src/mms/harness/oneShot",
-        "src/mms/harness/pi/bedrockWorker.ts"
-      ],
-      "claimedAt": "2026-11-28T04:59:58.693Z",
-      "expiresAt": "2026-11-28T06:59:58.693Z"
-    },
-    {
       "task": "one-shots-slice-6",
       "session": "Animatrix-f79f6e",
       "machine": "Animatrix",
@@ -154,18 +129,6 @@
       ],
       "claimedAt": "2026-11-28T09:21:31.613Z",
       "expiresAt": "2026-11-28T12:02:19.756Z"
-    },
-    {
-      "task": "ownership-pass-yields",
-      "session": "Animatrix-303787",
-      "machine": "Animatrix",
-      "branch": "ownership-pass-yields",
-      "paths": [
-        "src/mms/lifecycle/LifecycleClaims.ts",
-        "tests/lifecycleClaimsYield.test.ts"
-      ],
-      "claimedAt": "2026-11-28T05:56:18.988Z",
-      "expiresAt": "2026-11-28T07:56:18.988Z"
     },
     {
       "task": "pair-ip-tabs",
@@ -205,22 +168,6 @@
       "expiresAt": "2026-11-29T06:59:43.939Z"
     },
     {
-      "task": "remote-bots-setup",
-      "session": "Avarnics-Mac-mini.local-4e8c12",
-      "machine": "Avarnics-Mac-mini.local",
-      "branch": "remote-bots-setup",
-      "paths": [
-        "src/shared/bots/personal",
-        "src/mms/bridge",
-        "src/renderer/components/bots",
-        "src/renderer/stores/botsStore.ts",
-        "src/renderer/components/chats/ChatsSidebar.tsx",
-        "src/renderer/components/ThreadsContextMenu.tsx"
-      ],
-      "claimedAt": "2026-11-28T07:27:54.697Z",
-      "expiresAt": "2026-11-28T09:27:54.697Z"
-    },
-    {
       "task": "snapshot-seeded-index",
       "session": "Animatrix-9618d4",
       "machine": "Animatrix",
@@ -245,6 +192,18 @@
       ],
       "claimedAt": "2026-11-28T18:44:50.145Z",
       "expiresAt": "2026-11-28T20:44:50.145Z"
+    },
+    {
+      "task": "title-no-cut",
+      "session": "Animatrix-d4814e",
+      "machine": "Animatrix",
+      "branch": "title-no-cut",
+      "paths": [
+        "src/shared/threadTitleText.ts",
+        "tests/shared/threadTitleText.test.ts"
+      ],
+      "claimedAt": "2026-11-29T10:18:10.277Z",
+      "expiresAt": "2026-11-29T12:18:10.277Z"
     }
   ]
 }
