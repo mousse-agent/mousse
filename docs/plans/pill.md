@@ -488,7 +488,8 @@ as too much memory (then option B of 4.3).
   - a bot chat: `submitBotChat`, and the bot's live reply;
   - the pill's Quick chat thread.
   Because the target sends through the same call as the Send button, rule 6 holds by construction: queueing,
-  open questions and attachments behave as typed. A spoken turn during a run is queued, never steered.
+  open questions and attachments behave as typed. A spoken turn during a run is queued, never steered. A thread's
+  Send answers when its turn ends, so words said during the reply to a spoken turn are sent once that reply ends.
 - **Interrupting**: speech that starts while the voice plays, and lasts 250 ms, stops the voice. It does not stop the
   run. What is said next is sent like any message typed while a turn runs.
 - **Ending**: End, Esc, the shortcut, or opening another thread in the main window. A voice chat never listens for a
