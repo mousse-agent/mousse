@@ -355,7 +355,7 @@ describe('Bridge over an engine session, v1 off', () => {
       expect(kinds(from)).toContain('caller mousse.rpc call routed.page')
     }, 60_000)
 
-    it('stages a large write a part at a time (routed.stage.part, then routed.orchestrator.send)', async () => {
+    it('stages a large write a part at a time (routed.stage.open and routed.stage.part, then routed.orchestrator.send)', async () => {
       const thread = owner.threads.createThread('Staged')
       const send = vi.spyOn(owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
       try {
@@ -365,9 +365,11 @@ describe('Bridge over an engine session, v1 off', () => {
         expect(JSON.stringify(send.mock.calls)).toContain(content)
         const steps = kinds(from).filter((line) => line.startsWith('caller'))
         expect(steps).not.toContain('caller mousse.rpc call bridge.artifacts.open')
+        const opened = steps.indexOf('caller mousse.rpc call routed.stage.open')
         const firstPart = steps.indexOf('caller mousse.rpc call routed.stage.part')
         const sent = steps.indexOf('caller mousse.rpc call routed.orchestrator.send')
-        expect(firstPart).toBeGreaterThanOrEqual(0)
+        expect(opened).toBeGreaterThanOrEqual(0)
+        expect(firstPart).toBeGreaterThan(opened)
         expect(steps.lastIndexOf('caller mousse.rpc call routed.stage.part')).toBeLessThan(sent)
       } finally {
         send.mockRestore()
@@ -377,13 +379,13 @@ describe('Bridge over an engine session, v1 off', () => {
     it('stages a large write whole to an owner from before parts (bridge.artifacts.open, blob.put and append, then routed.stage)', async () => {
       const thread = owner.threads.createThread('Staged whole')
       const send = vi.spyOn(owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
-      // The owner as the caller sees one from before `routed.stage.part`.
+      // The owner as the caller sees one from before parts: no `routed.stage.open` nor `routed.stage.part`.
       const client = caller.bridge.router.client
       const offered = client.versions.bind(client)
       const older = vi.spyOn(client, 'versions').mockImplementation(async (...args) => {
         const versions = await offered(...args)
         if (!versions) return versions
-        const { 'stage.part': _parts, ...rest } = versions
+        const { 'stage.open': _open, 'stage.part': _parts, ...rest } = versions
         return rest
       })
       try {
@@ -392,6 +394,7 @@ describe('Bridge over an engine session, v1 off', () => {
         await dispatch('orchestrator.send', { threadId: q(thread.id), content, requestId: 'staged-whole' })
         expect(JSON.stringify(send.mock.calls)).toContain(content)
         const steps = kinds(from).filter((line) => line.startsWith('caller'))
+        expect(steps).not.toContain('caller mousse.rpc call routed.stage.open')
         expect(steps).not.toContain('caller mousse.rpc call routed.stage.part')
         const order = [
           'caller mousse.rpc call bridge.artifacts.open',
