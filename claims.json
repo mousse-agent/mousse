@@ -233,6 +233,22 @@
       "expiresAt": "2026-11-29T06:08:27.353Z"
     },
     {
+      "task": "issue-565-global-shortcuts",
+      "session": "Aeonix-264e24",
+      "machine": "Aeonix",
+      "branch": "issue-565-global-shortcuts",
+      "paths": [
+        "src/main/pill",
+        "src/main/index.ts",
+        "src/main/ipc/registerGuiIpc.ts",
+        "src/preload/index.ts",
+        "src/shared/pill.ts",
+        "docs/plans/pill.md"
+      ],
+      "claimedAt": "2026-11-29T22:29:21.718Z",
+      "expiresAt": "2026-11-30T00:29:21.718Z"
+    },
+    {
       "task": "issue-565-meeting-notes-bot",
       "session": "Aeonix-46589f",
       "machine": "Aeonix",
