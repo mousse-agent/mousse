@@ -290,6 +290,19 @@
       "expiresAt": "2026-11-28T21:38:07.004Z"
     },
     {
+      "task": "one-click-actions",
+      "session": "Animatrix-3a2aed",
+      "machine": "Animatrix",
+      "branch": "one-click-actions",
+      "paths": [
+        "src/renderer/components",
+        "src/harness",
+        "src/main"
+      ],
+      "claimedAt": "2026-11-29T21:11:36.197Z",
+      "expiresAt": "2026-11-29T23:11:36.197Z"
+    },
+    {
       "task": "remote-bots-schedule-limit",
       "session": "Avarnics-Mac-mini.local-4e8c12",
       "machine": "Avarnics-Mac-mini.local",
