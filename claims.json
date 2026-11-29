@@ -57,20 +57,6 @@
       "expiresAt": "2026-11-29T06:10:54.074Z"
     },
     {
-      "task": "issue-2264-codex-winget-update",
-      "session": "Animatrix-5142e6",
-      "machine": "Animatrix",
-      "branch": "issue-2264-codex-winget-update",
-      "paths": [
-        "src/mms/harness/gateway.ts",
-        "src/mms/harness/ownerUpdate.ts",
-        "src/mms/harness/drivers/codex.ts",
-        "src/mms/harness/vendors/codex"
-      ],
-      "claimedAt": "2026-11-29T18:54:01.585Z",
-      "expiresAt": "2026-11-29T20:54:01.585Z"
-    },
-    {
       "task": "issue-514-continue-interrupted-runs",
       "session": "LAPTOP-HIEROJK7-af5e25",
       "machine": "LAPTOP-HIEROJK7",
