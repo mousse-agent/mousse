@@ -379,7 +379,7 @@ describe.skipIf(skip)('managed Codex on the wire (pinned binary, fake ChatGPT)',
         .chat({ threadId, instanceId, cwd: workspace, model: options.model ?? 'gpt-wire', prompt, mcp: null, ...(options.history ? { history: options.history } : {}), onText: (delta) => text.push(delta) })
         .then((result) => ({ result, text: text.join('') }))
     }
-    return { runtime, service, auth, launches, processes, turn, instanceId, dir, userHome }
+    return { runtime, service, auth, launches, processes, turn, instanceId, dir, userHome, context, stateDir }
   }
 
   /** What a failed turn carries, and the harness error a managed entry maps it to. */
@@ -433,6 +433,31 @@ describe.skipIf(skip)('managed Codex on the wire (pinned binary, fake ChatGPT)',
     expect(openai.responses().every((request) => request.authorization === `Bearer ${key}`)).toBe(true)
     expect(await runtime.usage!(new AbortController().signal)).toMatchObject({ status: 'unavailable', message: expect.stringContaining('API key') })
     expect(runtime.modelRoute?.()).toMatchObject({ kind: 'custom', table: 'mine', keyMasked: '•••• 4321' })
+    // The provider's models, listed through Codex: the ChatGPT plan's list needs a sign-in it doesn't have.
+    await runtime.refreshModels!()
+    // (Codex falls back to its built-in list when /models isn't in its own format.)
+    expect(runtime.models().length).toBeGreaterThan(0)
+  })
+
+  it('switching a signed-in managed entry to a route ends its plan processes and leases, and the next turn runs on the key; a ChatGPT sign-out then leaves it running', async () => {
+    const key = 'sk-managed-switch-key-8765'
+    const { runtime, turn, launches, instanceId, context, stateDir, auth } = await setup()
+    await turn('wire-switch-plan', 'Say hello.')
+    expect(broker.leaseCount(instanceId)).toBeGreaterThan(0)
+    writeFileSync(join(stateDir, 'home', 'config.toml'), `model_provider = "mine"\n[model_providers.mine]\nname = "Mine"\nbase_url = "${openai.base}"\nwire_api = "responses"\nexperimental_bearer_token = "${key}"\n`)
+    // As the gateway does: the stored route, then the runtime told.
+    context.config.modelRoute = { kind: 'custom', table: 'mine', baseUrl: openai.base }
+    await runtime.modelRouteChanged!()
+    expect(broker.leaseCount(instanceId)).toBe(0)
+    const before = openai.responses().length
+    await turn('wire-switch-route', 'Say hello.')
+    expect(launches).toHaveLength(2)
+    expect(launches[1]!.args.join(' ')).not.toContain(MANAGED_MODEL_PROVIDER)
+    expect(openai.responses()[before]?.authorization).toBe(`Bearer ${key}`)
+    // Signing out of the unused ChatGPT connection doesn't stop the route.
+    await auth.signOut()
+    await turn('wire-switch-route', 'Again.')
+    expect(launches).toHaveLength(2)
   })
 
   it('a thread restarts on a new process and resumes on the plan provider', async () => {

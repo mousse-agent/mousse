@@ -58,12 +58,6 @@ export const MANAGED_OFFLINE_OVERRIDES = [
   'check_for_update_on_startup=false'
 ] as const
 
-/**
- * The `-c` overrides one managed app-server starts with. `requires_openai_auth` and `env_key` are
- * left out: the provider authenticates through `auth` alone. Codex's own multi-agent tools stay
- * off, as ChatGPT plan use asks. No `model_catalog_url`: Codex 0.162.1 lists `<base_url>/models`
- * through the same `auth` command on its own (wire test), and Mousse always sends the model.
- */
 /** What every managed app-server starts with, on ChatGPT or a model route: no multi-agent tools, nothing that calls home. */
 export const MANAGED_COMMON_ARGS: readonly string[] = [
   '-c', 'features.multi_agent=false',
@@ -71,6 +65,13 @@ export const MANAGED_COMMON_ARGS: readonly string[] = [
   ...MANAGED_OFFLINE_OVERRIDES.flatMap((override) => ['-c', override])
 ]
 
+/**
+ * The `-c` overrides one managed app-server starts with on the ChatGPT plan. `requires_openai_auth`
+ * and `env_key` are left out: the provider authenticates through `auth` alone. Codex's own
+ * multi-agent tools stay off, as ChatGPT plan use asks. No `model_catalog_url`: Codex 0.162.1 lists
+ * `<base_url>/models` through the same `auth` command on its own (wire test), and Mousse always
+ * sends the model.
+ */
 export function managedCodexConfigArgs(helper: Pick<CliCommand, 'command' | 'args'>, options: { baseUrl?: string } = {}): string[] {
   const provider = {
     name: 'ChatGPT plan',
@@ -247,10 +248,21 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
     instanceId: context.instanceId,
     profileHome: context.profileHome,
     installationHome: context.installationHome,
-    // Saved first, then everything on the old key stops, then the old token is revoked.
-    onCredentialChange: stopProcesses
+    // Saved first, then everything on the old key stops, then the old token is revoked. On a route the
+    // ChatGPT connection runs nothing: only its leases end, and the route's chats go on.
+    onCredentialChange: async () => {
+      if (!context.config.modelRoute) return stopProcesses()
+      broker.revokeInstance(context.instanceId)
+    }
   })
   const home = context.env.home
+  if (home) {
+    try {
+      mkdirSync(home, { recursive: true, mode: 0o700 })
+    } catch {
+      // Made again, and reported, at launch.
+    }
+  }
   /**
    * The provider the person agreed to in this entry's own config.toml (`InstanceConfig.modelRoute`);
    * undefined = the ChatGPT plan. The service reads it at each launch and check
@@ -354,7 +366,8 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
     return signedIn.value
   }
   return {
-    adapter: new CodexAdapter(() => codex, { managed: true }),
+    // On a route a failed turn reports the provider's own error, not ChatGPT sign-in advice.
+    adapter: new CodexAdapter(() => codex, { managed: () => !route() }),
     configured,
     llmProvider: () => (configured() ? { id: CODEX_PROVIDER_ID, label: 'Codex', models: codex.models() } : undefined),
     models: () => codex.models(),
