@@ -163,3 +163,34 @@ describe('the bead at rest', () => {
     expect(short(intervals.mock.calls)).toEqual([])
   })
 })
+
+describe('the bead\'s signs', () => {
+  const cases: Array<[Partial<PillSigns>, string, string | null, boolean]> = [
+    [{}, 'Mousse', null, false],
+    [{ working: true }, 'Mousse, working', null, true],
+    [{ waiting: true }, 'Mousse, waiting for you', 'waiting', false],
+    [{ replyReady: true }, 'Mousse, reply ready', 'replyReady', false],
+    [{ recording: true }, 'Mousse, recording', 'recording', false],
+    [{ working: true, waiting: true }, 'Mousse, waiting for you, working', 'waiting', true],
+    [{ recording: true, replyReady: true }, 'Mousse, recording, reply ready', 'recording', false]
+  ]
+  it.each(cases)('%o draws as "%s"', async (signs, label, dot, sticker) => {
+    await mount()
+    await act(async () => usePillStore.getState().setSigns(signs))
+    expect(bead().getAttribute('aria-label')).toBe(label)
+    expect(bead().querySelector('.pill-bead-dot')?.getAttribute('data-sign') ?? null).toBe(dot)
+    expect(bead().querySelector('[data-sign="working"]') !== null).toBe(sticker)
+  })
+
+  it('stays solid while it waits for you or records, and fades otherwise', async () => {
+    await mount()
+    const root = () => host.querySelector('.pill-root')!
+    expect(root().getAttribute('data-faded')).toBe('true')
+    await act(async () => usePillStore.getState().setSigns({ waiting: true }))
+    expect(root().getAttribute('data-faded')).toBeNull()
+    await act(async () => usePillStore.getState().setSigns({ waiting: false, recording: true }))
+    expect(root().getAttribute('data-faded')).toBeNull()
+    await act(async () => usePillStore.getState().setSigns({ recording: false, working: true }))
+    expect(root().getAttribute('data-faded')).toBe('true')
+  })
+})
