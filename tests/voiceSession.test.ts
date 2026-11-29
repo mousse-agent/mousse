@@ -1,0 +1,291 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { DictationSelection } from '../src/shared/dictation'
+import { VoiceSession } from '../src/renderer/voice/VoiceSession'
+import type { VoiceReply, VoiceTarget } from '../src/renderer/voice/voiceTarget'
+import type { StreamingReadOptions } from '../src/renderer/readAloud/readAloudStore'
+import { VAD_FRAME_SAMPLES } from '../src/renderer/voice/vad'
+
+const mocks = vi.hoisted(() => ({
+  openMicrophone: vi.fn(),
+  capturePcm: vi.fn(),
+  transcribeLocalSamples: vi.fn(),
+  transcribeRecording: vi.fn(),
+  startStreamingSpeaker: vi.fn(),
+  selection: null as DictationSelection | null,
+  ttsSelection: true,
+  sttPicker: vi.fn(),
+  ttsPicker: vi.fn()
+}))
+vi.mock('../src/renderer/dictation/dictationStore', () => ({
+  useDictationStore: { getState: () => ({ selection: mocks.selection, syncProfile() {}, openPicker: mocks.sttPicker }) }
+}))
+vi.mock('../src/renderer/dictation/microphone', () => ({ openMicrophone: mocks.openMicrophone }))
+vi.mock('../src/renderer/dictation/pcmCapture', () => ({ capturePcm: mocks.capturePcm }))
+vi.mock('../src/renderer/dictation/localEngine', () => ({ transcribeLocalSamples: mocks.transcribeLocalSamples, warmLocalEngine() {} }))
+vi.mock('../src/renderer/dictation/transcribe', () => ({ transcribeRecording: mocks.transcribeRecording }))
+vi.mock('../src/renderer/voice/streamingSpeaker', () => ({ startStreamingSpeaker: mocks.startStreamingSpeaker }))
+vi.mock('../src/renderer/readAloud/readAloudStore', () => ({
+  useReadAloudStore: { getState: () => ({ selection: mocks.ttsSelection, syncProfile() {}, openPicker: mocks.ttsPicker }) }
+}))
+vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ reduceNoise: true }) }))
+vi.mock('../src/renderer/stores/appStore', () => ({ useAppStore: { getState: () => ({ profileId: 'profile' }) } }))
+
+class VadWorker extends EventTarget {
+  static current: VadWorker
+  pending = 0
+  terminate = vi.fn()
+
+  constructor() {
+    super()
+    VadWorker.current = this
+    queueMicrotask(() => this.emit({ type: 'ready' }))
+  }
+
+  postMessage(samples: Float32Array): void {
+    this.pending += samples.length / VAD_FRAME_SAMPLES
+  }
+
+  score(probabilities: number[]): void {
+    expect(probabilities.length).toBeLessThanOrEqual(this.pending)
+    this.pending -= probabilities.length
+    this.emit({ type: 'probabilities', values: Float32Array.from(probabilities) })
+  }
+
+  private emit(data: unknown): void {
+    this.dispatchEvent(new MessageEvent('message', { data }))
+  }
+}
+
+function fakeTarget() {
+  const replies = new Set<(value: VoiceReply) => void>()
+  const ends = new Set<(turnId: string) => void>()
+  const target: VoiceTarget = {
+    send: vi.fn(async () => {}),
+    onReply: (listener) => { replies.add(listener); return () => { replies.delete(listener) } },
+    onTurnEnd: (listener) => { ends.add(listener); return () => { ends.delete(listener) } }
+  }
+  return {
+    target,
+    reply: (text: string, turnId = 'reply') => {
+      for (const listener of replies) listener({ turnId, rowId: turnId, text, threadId: 'thread' })
+    },
+    end: (turnId = 'reply') => { for (const listener of ends) listener(turnId) },
+    subscriptions: () => replies.size + ends.size
+  }
+}
+
+let chat: ReturnType<typeof fakeTarget>
+let session: VoiceSession | undefined
+let receive: (samples: Float32Array) => void
+let track: { enabled: boolean }
+let abortAudio: ReturnType<typeof vi.fn>
+let finishAudio: ReturnType<typeof vi.fn>
+let appendAudio: ReturnType<typeof vi.fn>
+let audio: StreamingReadOptions
+let mic: { stop: ReturnType<typeof vi.fn>; stream: MediaStream; levels: { value: number } }
+const closePcm = vi.fn()
+const releaseMicrophone = vi.fn(async () => {})
+const claimMicrophone = vi.fn(async () => ({ token: 7 }))
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  chat = fakeTarget()
+  track = { enabled: true }
+  mic = { stream: { getAudioTracks: () => [track] } as unknown as MediaStream, stop: vi.fn(), levels: { value: 0 } }
+  mocks.selection = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' }
+  mocks.ttsSelection = true
+  claimMicrophone.mockResolvedValue({ token: 7 })
+  vi.stubGlobal('window', { mousse: { speech: { claimMicrophone, releaseMicrophone } } })
+  vi.stubGlobal('Worker', VadWorker)
+  mocks.openMicrophone.mockResolvedValue(mic)
+  mocks.capturePcm.mockImplementation(async (_stream, _rate, onSamples) => {
+    receive = onSamples
+    return { close: closePcm }
+  })
+  mocks.transcribeLocalSamples.mockResolvedValue('  Hello there. ')
+  mocks.transcribeRecording.mockResolvedValue('Provider words')
+  mocks.startStreamingSpeaker.mockImplementation((_key, _thread, options) => {
+    audio = options
+    const { promise: done, resolve } = Promise.withResolvers<void>()
+    abortAudio = vi.fn(() => resolve())
+    finishAudio = vi.fn(() => resolve())
+    appendAudio = vi.fn()
+    return { done, append: appendAudio, abort: abortAudio, finish: finishAudio }
+  })
+})
+
+afterEach(() => {
+  session?.end()
+  session = undefined
+  vi.unstubAllGlobals()
+})
+
+async function start(interruptByVoice = false): Promise<VoiceSession> {
+  session = new VoiceSession({ target: chat.target, settings: { interruptByVoice }, onChange: vi.fn() })
+  await expect(session.start()).resolves.toBe(true)
+  return session
+}
+
+function frames(count: number, probability: number, level = probability ? 0.25 : 0): void {
+  for (let offset = 0; offset < count; offset += 2) {
+    const pcm = new Float32Array(Math.min(count - offset, 2) * VAD_FRAME_SAMPLES).fill(level)
+    const previous = VadWorker.current.pending
+    receive(pcm)
+    const accepted = VadWorker.current.pending - previous
+    if (accepted) VadWorker.current.score(new Array(accepted).fill(probability))
+  }
+}
+
+it('shows live words, sends a completed turn, and streams and finishes just its reply', async () => {
+  const session = await start()
+  frames(405, 0.9)
+  expect(session.snapshot.state).toBe('hearing')
+  await vi.waitFor(() => expect(session.snapshot.partial).toBe('  Hello there. '))
+  frames(25, 0)
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledOnce())
+  expect(vi.mocked(chat.target.send).mock.calls[0]?.[0]).toMatch(/^Hello there\./)
+  expect(session.snapshot.state).toBe('thinking')
+  chat.reply('Here is')
+  chat.reply('Here is my answer.')
+  expect(appendAudio.mock.calls).toEqual([['Here is'], [' my answer.']])
+  audio.onPlaying?.()
+  expect(session.snapshot.state).toBe('speaking')
+  chat.end()
+  await vi.waitFor(() => expect(session.snapshot.state).toBe('listening'))
+  expect(finishAudio).toHaveBeenCalledOnce()
+})
+
+it('uses one provider recording on Send now, then accepts a new turn', async () => {
+  mocks.selection = { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' }
+  const session = await start()
+  frames(5, 0.9)
+  expect(mocks.transcribeRecording).not.toHaveBeenCalled()
+  session.sendNow()
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith('Provider words'))
+  const recording = mocks.transcribeRecording.mock.calls[0][0] as Blob
+  expect(recording.type).toBe('audio/wav')
+  expect(recording.size).toBe(44 + 5 * VAD_FRAME_SAMPLES * 2)
+  expect(mocks.transcribeLocalSamples).not.toHaveBeenCalled()
+  frames(5, 0.9)
+  frames(25, 0)
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledTimes(2))
+})
+
+it('ignores a short noise during playback, then interrupts only the audio after 250 ms of speech', async () => {
+  const session = await start(true)
+  chat.reply('An answer.')
+  audio.onPlaying?.()
+  frames(7, 0.9)
+  frames(25, 0)
+  expect(chat.target.send).not.toHaveBeenCalled()
+  expect(abortAudio).not.toHaveBeenCalled()
+  expect(session.snapshot.state).toBe('speaking')
+  frames(7, 0.9)
+  expect(abortAudio).not.toHaveBeenCalled()
+  frames(1, 0.9)
+  expect(abortAudio).toHaveBeenCalledOnce()
+  expect(session.snapshot.state).toBe('hearing')
+  chat.reply('An answer. More from the same run.')
+  expect(appendAudio).toHaveBeenCalledOnce()
+  frames(25, 0)
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalled())
+  chat.end()
+  chat.reply('A new answer.', 'next')
+  expect(mocks.startStreamingSpeaker).toHaveBeenCalledTimes(2)
+})
+
+it('keeps playback out of capture by default until a tap interrupts it', async () => {
+  const session = await start()
+  chat.reply('Playing through speakers.')
+  audio.onPlaying?.()
+  frames(40, 0.9)
+  expect(abortAudio).not.toHaveBeenCalled()
+  expect(mocks.transcribeLocalSamples).not.toHaveBeenCalled()
+  session.sendNow()
+  expect(abortAudio).toHaveBeenCalledOnce()
+  frames(7, 0.9)
+  frames(25, 0)
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalled())
+})
+
+it('mutes the track, discards buffered speech and ignores VAD results already on the way', async () => {
+  const session = await start()
+  frames(5, 0.9)
+  receive(new Float32Array(VAD_FRAME_SAMPLES).fill(0.2))
+  session.setMuted(true)
+  expect(track.enabled).toBe(false)
+  expect(session.snapshot.state).toBe('muted')
+  session.setMuted(false)
+  expect(track.enabled).toBe(true)
+  VadWorker.current.score([0.9])
+  frames(25, 0)
+  expect(chat.target.send).not.toHaveBeenCalled()
+  frames(6, 0.9)
+  frames(25, 0)
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledOnce())
+})
+
+it('sends nothing on silence and keeps listening after a refused send', async () => {
+  const session = await start()
+  frames(100, 0)
+  session.sendNow()
+  expect(chat.target.send).not.toHaveBeenCalled()
+  vi.mocked(chat.target.send).mockRejectedValueOnce(new Error('Send was refused'))
+  frames(6, 0.9)
+  frames(25, 0)
+  await vi.waitFor(() => expect(session.snapshot.error).toBe('Send was refused'))
+  expect(session.snapshot.state).toBe('listening')
+  frames(6, 0.9)
+  frames(25, 0)
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledTimes(2))
+})
+
+it('reports a speaker failure and can speak the next reply', async () => {
+  const session = await start()
+  chat.reply('The first reply.')
+  audio.onPlaying?.()
+  audio.onError?.('The voice engine stopped unexpectedly')
+  abortAudio()
+  chat.end()
+  await vi.waitFor(() => expect(session.snapshot.state).toBe('listening'))
+  expect(session.snapshot.error).toContain('voice engine stopped')
+  chat.reply('The next reply.', 'next')
+  expect(mocks.startStreamingSpeaker).toHaveBeenCalledTimes(2)
+})
+
+it('ends audio, capture and subscriptions, dropping transcription that comes back afterward', async () => {
+  mocks.selection = { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' }
+  const session = await start()
+  const transcription = Promise.withResolvers<string>()
+  mocks.transcribeRecording.mockReturnValueOnce(transcription.promise)
+  frames(6, 0.9)
+  frames(25, 0)
+  chat.reply('Playing when we leave.')
+  audio.onPlaying?.()
+  session.end()
+  transcription.resolve('Late words')
+  await transcription.promise
+  expect(session.snapshot.state).toBe('ended')
+  expect(abortAudio).toHaveBeenCalledOnce()
+  expect(VadWorker.current.terminate).toHaveBeenCalledOnce()
+  expect(closePcm).toHaveBeenCalledOnce()
+  expect(mic.stop).toHaveBeenCalledOnce()
+  expect(releaseMicrophone).toHaveBeenCalledWith(7)
+  expect(chat.subscriptions()).toBe(0)
+  expect(chat.target.send).not.toHaveBeenCalled()
+})
+
+it('keeps the claim until a device that opens after End has stopped', async () => {
+  session = new VoiceSession({ target: chat.target, onChange: vi.fn() })
+  const opened = Promise.withResolvers<typeof mic>()
+  mocks.openMicrophone.mockReturnValueOnce(opened.promise)
+  const started = session.start()
+  await vi.waitFor(() => expect(mocks.openMicrophone).toHaveBeenCalledOnce())
+  session.end()
+  expect(releaseMicrophone).not.toHaveBeenCalled()
+  opened.resolve(mic)
+  await expect(started).resolves.toBe(false)
+  expect(mic.stop).toHaveBeenCalledOnce()
+  expect(releaseMicrophone).toHaveBeenCalledWith(7)
+  expect(mocks.capturePcm).not.toHaveBeenCalled()
+})
