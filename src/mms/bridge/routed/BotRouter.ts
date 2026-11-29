@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { open, stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
-import { BOT_METHODS, type BotMethod, type BotMethodRow } from '../../../shared/bots/personal/methodTable'
+import { BOT_METHODS, BOT_PERSON_KEY, type BotMethod, type BotMethodRow } from '../../../shared/bots/personal/methodTable'
 import { MAX_BOT_CHAT_ATTACHMENTS, type BotChatAttachment, type BotElsewhereComputer } from '../../../shared/bots/personal/methods'
 import { BOT_DEVICES_REFUSALS, type BotDevicesRefusal } from '../../../shared/bots/personal/deviceAccess'
 import { BOT_SETUP_REFUSALS, BOT_SETUP_REFUSAL_METHODS, isBotSetupRefusal } from '../../bots/setupRefusals'
@@ -19,7 +19,7 @@ import type { BotRouterPort } from '../../protocol/botRouterPort'
 import type { RemoteBotMessage } from '../remote/RemoteBots'
 import { AttachedBots, type AttachedBotEvent } from './attachedBots'
 import { qualifyBotResult } from './botIds'
-import { computerOffline, notAvailableRemotely, type ComputerRef } from './computerErrors'
+import { computerOffline, computerOutdated, notAvailableRemotely, type ComputerRef } from './computerErrors'
 import type { RemoteBotRegistry, RemoteBotRow } from './RemoteBotRegistry'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import type { RoutedClient } from './RoutedClient'
@@ -31,6 +31,7 @@ const READ_WAIT_MS = 4_000
 /** Keys a window sends that name this computer's own binding; the bot's computer has its own. */
 const LOCAL_BINDING_KEYS = new Set(['profileId', 'expectedProfileId'])
 
+const withoutKey = (params: Record<string, unknown>, key: string): Record<string, unknown> => Object.fromEntries(Object.entries(params).filter(([name]) => name !== key))
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 const rowOf = (method: string): BotMethodRow | undefined =>
   Object.hasOwn(BOT_METHODS, method) ? (BOT_METHODS[method as BotMethod] as BotMethodRow) : undefined
@@ -203,7 +204,10 @@ export class BotRouter implements BotRouterPort {
     // What the bot's computer holds is named by the files a window attaches, never by a window itself.
     if (sending && params.staged !== undefined) throw new DomainRpcError('invalid_params', 'Attach files by their paths.')
     const given = sending ? Object.fromEntries(Object.entries(params).filter(([key]) => key !== 'attachments')) : params
-    const owner = this.ownerParams(method, row.remote, given, ref?.id)
+    // A person's answer: set here, for a window's call (only a window routes, above), and never taken from a window.
+    const person = method === 'bots.chainHold.answer'
+    const owner = this.ownerParams(method, row.remote, person ? withoutKey(given, BOT_PERSON_KEY) : given, ref?.id, person ? [BOT_PERSON_KEY] : [])
+    if (person) owner[BOT_PERSON_KEY] = 'person'
     const write = row.remote.mutating
     // Nothing is kept here to send later: the client refuses a call to a computer it does not reach at once.
     const signal = ctx.connection.lifetime
@@ -222,6 +226,10 @@ export class BotRouter implements BotRouterPort {
       if (reason === 'bots_full_needed') this.options.registry.levelRefused?.(node)
       // A browser hold that ended there: the window's own words for it, as for a bot of this computer.
       if (reason === 'hold_ended') throw new DomainRpcError('hold_ended', "You don't hold this browser now.")
+      // Held bot messages already answered there: the same refusal as for a bot of this computer.
+      if (reason === 'hold_settled') throw new DomainRpcError('hold_settled', 'These were already answered. The chat shows what waits now.')
+      // A computer from before answers from other devices refuses the call with no reason: it needs an update to.
+      if (person && error instanceof DomainRpcError && error.code === 'computer_forbidden' && reason === 'unknown') throw computerOutdated(computer, method)
       // A device choice refused there before it ran: the window's own wrong params, said in its words.
       if (typeof reason === 'string' && Object.hasOwn(BOT_DEVICES_REFUSALS, reason))
         throw new DomainRpcError('invalid_params', BOT_DEVICES_REFUSALS[reason as BotDevicesRefusal], (error as { details?: unknown }).details)
@@ -263,16 +271,18 @@ export class BotRouter implements BotRouterPort {
     method: string,
     remote: NonNullable<BotMethodRow['remote']>,
     given: Record<string, unknown>,
-    botId: string | undefined
+    botId: string | undefined,
+    /** Keys this router sets itself, after: never taken from a window, nor missing from it. */
+    set: readonly string[] = []
   ): Record<string, unknown> {
     const out: Record<string, unknown> = {}
-    const takes = new Set([...remote.required, ...(remote.optional ?? [])])
+    const takes = new Set([...remote.required, ...(remote.optional ?? [])].filter((key) => !set.includes(key)))
     for (const [key, value] of Object.entries(given)) {
       if (value === undefined || key === 'node' || LOCAL_BINDING_KEYS.has(key)) continue
       if (!takes.has(key)) throw new DomainRpcError('invalid_params', `${method} does not take ${key} for a bot on another computer.`)
       out[key] = key === 'botId' ? botId : value
     }
-    const missing = remote.required.find((key) => out[key] === undefined)
+    const missing = remote.required.find((key) => !set.includes(key) && out[key] === undefined)
     if (missing) throw new DomainRpcError('invalid_params', `${method} needs ${missing}.`)
     return out
   }

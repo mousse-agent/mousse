@@ -67,6 +67,8 @@ describe('the bot method table', () => {
       'bots.questions.answer': 'use',
       'bots.reminders.snooze': 'use',
       'bots.actions.answer': 'use',
+      // Continue sends only what the bot already sent: it grants nothing.
+      'bots.chainHold.answer': 'use',
       'bots.asks.answer': 'full',
       'bots.personal.pause': 'full',
       'bots.personal.resume': 'full',

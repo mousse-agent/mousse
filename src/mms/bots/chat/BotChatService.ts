@@ -883,6 +883,11 @@ export class BotChatService {
     return this.engine.answerChainHold(botId, holdId, answer)
   }
 
+  /** The checks `answerChainHold` makes before it changes anything: a batch already answered is `hold_settled`. */
+  chainHoldCheck(botId: string, holdId: string): void {
+    this.engine.chainHoldCheck(botId, holdId)
+  }
+
   /** `bots.asks.answer` (§5.4). */
   async answer(botId: string, askId: string, answer: 'allow' | 'not_now'): Promise<{ message: BotChatMessage }> {
     this.engine.definitionOf(botId)

@@ -1343,7 +1343,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         {!remote && pasted.offer}
         {!unreachable && <ComposerNoticeProvider>
           <ComposerNoticeSource notice={error ? { tone: 'error', title: error, onDismiss: () => useBotsStore.setState({ error: null, errorBotId: null }) } : null} />
-          {!remote && <BotChainHoldNotice botId={bot.id} botName={bot.name} hold={bot.chainHold} />}
+          {/* Answered here for a bot on another computer too: that computer takes it as this person's (#2045). */}
+          <BotChainHoldNotice botId={bot.id} botName={bot.name} hold={bot.chainHold} />
           <ComposerNoticeSlot />
           {replying && <div className="bot-quote bot-replying" data-author={replying.author} role="status" aria-label={`Replying to ${quoteOwner(replying, bot.name)}: ${quoteLine(replying)}`}>
             <QuoteLine quote={replying} botName={bot.name} />

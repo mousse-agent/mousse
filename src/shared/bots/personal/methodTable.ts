@@ -74,6 +74,12 @@ const reads = (required: readonly string[], optional?: readonly string[]): BotMe
 const chats = (required: readonly string[], optional?: readonly string[]): BotMethodRemote => ({ capability: 'chat', mutating: true, required, ...(optional ? { optional } : {}) })
 /** A Full action that changes nothing kept: its result is never saved, and a retry runs it again (the bot's browser). */
 const acts = (required: readonly string[], optional?: readonly string[]): BotMethodRemote => ({ capability: 'write', mutating: false, required, ...(optional ? { optional } : {}) })
+/**
+ * The key a device's router adds to a person's answer from a Mousse window (`bots.chainHold.answer`), always `person`. The
+ * bot's computer takes the answer only with it; a window never sets it itself. The same word as the routed thread rows'
+ * `ROUTED_SEND_WINDOW_KEY`.
+ */
+export const BOT_PERSON_KEY = 'window'
 const writes = (required: readonly string[], optional?: readonly string[], version?: number): BotMethodRemote => ({ capability: 'write', mutating: true, required, ...(optional ? { optional } : {}), ...(version ? { version } : {}) })
 
 /**
@@ -161,10 +167,14 @@ export const BOT_METHODS = {
   'bots.memory.wipe': { level: 'full', local: chat(['botId', 'keep']), remote: writes(['botId'], ['keep']) },
   'bots.reset': { level: 'full', local: chat(['botId']), remote: writes(['botId']) },
   'bots.model.setCustom': { level: 'full', local: chat(['botId', 'name', 'pick', 'description']), remote: writes(['botId', 'name', 'pick'], ['description']) },
-  // Only the owner lets bots go on messaging each other (issue #1443): a person at a window on this computer.
+  // Only the owner lets bots go on messaging each other (issue #1443): a person at a Mousse window, on this computer or
+  // on another device (#2045). Continue sends only what the bot already sent, within its permissions: it grants nothing.
+  // From another device the call carries `window: person`, which the device's router sets for a window's call and for
+  // nothing else (`BotRouter`), as `threads.chainHold` does: an authenticated device alone is not a person.
   'bots.chainHold.answer': {
-    level: 'local',
-    local: chat(['botId', 'holdId', 'answer'], { callers: 'window', refusal: 'Answer this in the Mousse window on the computer that runs the bot.' })
+    level: 'use',
+    local: chat(['botId', 'holdId', 'answer'], { callers: 'window', refusal: 'Answer this in a Mousse window.' }),
+    remote: chats(['botId', 'holdId', 'answer', BOT_PERSON_KEY])
   },
   // The face picture is the app window's drawing of the bot's look: no agent, CLI or other device writes it.
   'bots.facePicture.save': { level: 'local', local: chat(['botId', 'key', 'png'], { callers: 'window', refusal: "Only the Mousse window saves a bot's face picture." }) },

@@ -7,7 +7,7 @@ import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MOD
 import { MAX_CHOICE_LABEL_CHARS } from '../../../shared/bots/personal/questions'
 import type { BotLook } from '../../../shared/bots/personal/look'
 import { MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, type BotRunsOnChoices, type BotsPersonalV2Api } from '../../../shared/bots/personal/methods'
-import { REMOTE_BOT_METHOD_NAMES, remoteBotLevel, remoteBotMethod, type RemoteBotMethod } from '../../../shared/bots/personal/methodTable'
+import { BOT_PERSON_KEY, REMOTE_BOT_METHOD_NAMES, remoteBotLevel, remoteBotMethod, type RemoteBotMethod } from '../../../shared/bots/personal/methodTable'
 import { botLevelReaches, type BotLevel } from '../../../shared/net/local'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifest'
 import type { BotChatService } from '../../bots/chat/BotChatService'
@@ -245,6 +245,12 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       break
     case 'bots.actions.answer':
       ok(text(p.actionId, 100) && text(p.digest, 64) && (p.answer === 'send' || p.answer === 'not_now'))
+      break
+    // A person's answer only: the device's router marks a window's call (`BOT_PERSON_KEY`), and nothing else is one.
+    case 'bots.chainHold.answer':
+      ok(text(p.holdId, 100) && (p.answer === 'continue' || p.answer === 'stop'))
+      if (p[BOT_PERSON_KEY] !== 'person')
+        throw new NetError('forbidden', 'Only a person at a Mousse window answers this.', { details: { reason: 'person_only' } })
       break
     case 'bots.questions.answer':
       ok(typeof p.questionId === 'string' && QUESTION_ID.test(p.questionId))
@@ -562,6 +568,8 @@ function refusal(error: unknown): never {
   if (code === 'bot_not_found') throw new NetError('stream_unknown', 'This bot is gone.')
   // A browser hold that ended (taken back, run out): the window says it no longer holds it.
   if (code === 'hold_ended') throw new NetError('conflict', message, { details: { reason: 'hold_ended' } })
+  // Held bot messages already answered (here or on another device): the window shows what waits now.
+  if (code === 'hold_settled') throw new NetError('conflict', message, { details: { reason: 'hold_settled' } })
   if (code.endsWith('_not_found') || code === 'not_found') throw new NetError('stream_unknown', message)
   throw new NetError(code === 'invalid_params' ? 'bad_request' : 'conflict', message)
 }
@@ -1065,6 +1073,22 @@ export function remoteBotMethods(options: {
       port.actionCheck({ botId: botId(p), actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now' })
       actionSize(p, port)
     })),
+    // The owner's Continue or Stop on what the bot holds past the limit between bots (#2045), as their Mousse window here
+    // answers it. A batch already answered, here or on another device, is `hold_settled`, before anything is taken; an
+    // answer that meets another one still sending is refused the same plain way. Continue sends each held step once:
+    // a second answer, or a retry of this one, finds the batch settled.
+    method(
+      'bots.chainHold.answer',
+      async (p, port) => {
+        try {
+          return await port.answerChainHold(botId(p), p.holdId as string, p.answer as 'continue' | 'stop')
+        } catch (error) {
+          // Both refusals come before anything is sent or dropped.
+          refusal(error)
+        }
+      },
+      first((p, port) => port.chainHoldCheck(botId(p), p.holdId as string))
+    ),
     method('bots.reminders.snooze', async (p, port) => fitted(remoteBotMessage(port.reminderSnooze(botId(p), p.messageId as string, p.choice as import('../../../shared/bots/personal/chat').BotSnoozeChoice), botId(p)))),
     method('bots.personal.pause', async (p, port) => ({ bot: remoteBotSummary(port.pause(botId(p)).bot) })),
     method('bots.personal.resume', async (p, port) => ({ bot: remoteBotSummary((await port.resume(botId(p))).bot) })),
