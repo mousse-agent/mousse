@@ -4,7 +4,7 @@ import type { AgentJobLimits } from '../../../../shared/agentJobLimits'
 import type { PermissionMode } from '../../../../shared/permissionMode'
 import type { ModelOverride } from '../../../../shared/providerInstances'
 import type { ApprovalTag } from '../../../orchestrator/UserQuestionService'
-import type { RemoteComputerReach, RemoteListedThread, RemoteReach, RemoteSearchResult, RemoteTarget, RemoteUncertain, RemoteWaitResult } from '../../../orchestrator/RemoteLaunchedThreads'
+import type { RemoteComputerReach, RemoteHeld, RemoteListedThread, RemoteReach, RemoteSearchResult, RemoteSent, RemoteTarget, RemoteUncertain, RemoteWaitResult } from '../../../orchestrator/RemoteLaunchedThreads'
 import type { MessageRow } from './messageRows'
 import type { ThreadEvent } from '../../types'
 import type { ChatMessage, ThreadActivityState, CreateScheduledJobInput, PendingUserQuestions, QueuedMessage, ScheduledJob, Thread, ThreadSetupFailure, UserQuestion, UserQuestionAnswers, UserQuestionAttachments } from '../../../../shared/types'
@@ -158,7 +158,7 @@ export interface RemoteThreadsHost {
   /** `thread_read` view `summary`: the thread record there and its newest runs (newest first), as that computer answers them. */
   summary(target: RemoteTarget): Promise<{ thread: Record<string, unknown>; runs: Array<Record<string, unknown>> }>
   wait(target: RemoteTarget, request: { runId?: string; timeoutMs: number; signal?: AbortSignal }): Promise<RemoteWaitResult>
-  send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'sent'; runId?: string; queued: boolean; replayed: boolean; mode?: string } | RemoteUncertain>
+  send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; actor: AgentActor }): Promise<RemoteSent | RemoteHeld | RemoteUncertain>
   steer(target: RemoteTarget, runId: string, text: string, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'accepted'; runId: string } | { status: 'ignored'; reason: string; runId?: string } | RemoteUncertain>
   interrupt(target: RemoteTarget, runId: string, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'stopped' | 'left'; runId?: string; left?: string } | RemoteUncertain>
   /**

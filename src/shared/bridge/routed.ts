@@ -135,7 +135,7 @@ export const ROUTED_SEND_WINDOW_KEY = 'window'
 /** Optional behavior an older owner can omit while still providing its original answer. */
 export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   // An owner from before `agentBot` labels a bot's message as any agent's.
-  'orchestrator.send': [ROUTED_SEND_WINDOW_KEY, 'agentBot'],
+  'orchestrator.send': [ROUTED_SEND_WINDOW_KEY, 'agentBot', 'agentChain'],
   // An owner from before it shows every thread; it never had a way to hide one. One from before `subagent` records the
   // thread as one an agent started, without saying it is that agent's subagent.
   'threads.create': ['hidden', 'subagent'],
@@ -220,6 +220,17 @@ export interface RoutedAgentMark {
 export const ROUTED_AGENT_BOT_KEY = 'agentBot'
 /** The version of `orchestrator.send` that added `agentBot`. */
 export const ROUTED_AGENT_BOT_SINCE = 9
+
+/**
+ * On an agent's `orchestrator.send` (with `agent`), set only by the calling computer's daemon: the sender's chain of agent
+ * messages there (issue #2045). It says the sender takes a held answer: past the limit that computer keeps the message for
+ * a person to Continue or Stop there (`status: 'held'`), as one computer does, instead of refusing it. That computer counts
+ * it under its own name for the chain, `remote:<calling computer>:<this id>`, so it never names a chain of its own. An owner
+ * from before it is sent the call without it (`ROUTED_DROPPABLE_KEYS`) and refuses past the limit, as before.
+ */
+export const ROUTED_AGENT_CHAIN_KEY = 'agentChain'
+/** The version of `orchestrator.send` that added `agentChain`. */
+export const ROUTED_AGENT_CHAIN_SINCE = 10
 
 /** What `agentBot` carries: a few short strings (a face is a look, never an image), so it stays small. */
 export interface RoutedAgentBot {
@@ -445,7 +456,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
       ROUTED_SEND_WINDOW_KEY,
       ROUTED_AGENT_KEY,
       ROUTED_DEADLINE_KEY,
-      ROUTED_AGENT_BOT_KEY
+      ROUTED_AGENT_BOT_KEY,
+      ROUTED_AGENT_CHAIN_KEY
     ],
     // Version 3: `refuseWhilePaused`, a parent's follow-up to a subagent, which a thread paused by a usage limit refuses.
     // Version 4: `conversationBranchId`, the branch an edited prompt must land on.
@@ -454,7 +466,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     // Version 7: `agent`, an agent's message (`ROUTED_AGENT_KEY`).
     // Version 8: `deadlineMinutes`, the running time an agent's task may use there (`ROUTED_DEADLINE_KEY`).
     // Version 9: `agentBot`, the personal bot that sent an agent's message (`ROUTED_AGENT_BOT_KEY`).
-    { required: ['content'], ...staging(['content', 'images']), version: 9, since: { [ROUTED_STAGED_KEY]: 2, refuseWhilePaused: 3, conversationBranchId: 4, expect: 5, [ROUTED_SEND_WINDOW_KEY]: 6, [ROUTED_AGENT_KEY]: 7, [ROUTED_DEADLINE_KEY]: ROUTED_DEADLINE_SINCE, [ROUTED_AGENT_BOT_KEY]: ROUTED_AGENT_BOT_SINCE } }
+    // Version 10: `agentChain`, the sender's chain: past the limit the message is held there (`ROUTED_AGENT_CHAIN_KEY`).
+    { required: ['content'], ...staging(['content', 'images']), version: 10, since: { [ROUTED_STAGED_KEY]: 2, refuseWhilePaused: 3, conversationBranchId: 4, expect: 5, [ROUTED_SEND_WINDOW_KEY]: 6, [ROUTED_AGENT_KEY]: 7, [ROUTED_DEADLINE_KEY]: ROUTED_DEADLINE_SINCE, [ROUTED_AGENT_BOT_KEY]: ROUTED_AGENT_BOT_SINCE, [ROUTED_AGENT_CHAIN_KEY]: ROUTED_AGENT_CHAIN_SINCE } }
   ),
   // Version 3 (both): `agent`, an agent's steer or Stop (`ROUTED_AGENT_KEY`).
   'orchestrator.steer': chat(

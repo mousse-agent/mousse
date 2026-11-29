@@ -6,6 +6,7 @@ import { NetError, isBlobId, isId, type NodeId, type RpcArtifactRef } from '../.
 import type { NodeCapability } from '../../../shared/net'
 import {
   ROUTED_AGENT_BOT_KEY,
+  ROUTED_AGENT_CHAIN_KEY,
   ROUTED_AGENT_KEY,
   ROUTED_FORBIDDEN_KEYS,
   ROUTED_JOB_METHODS,
@@ -229,6 +230,9 @@ export function validateRoutedParams(
     if (value[ROUTED_AGENT_KEY] === undefined) throw new NetError('bad_request', `${ROUTED_AGENT_BOT_KEY} comes only with ${ROUTED_AGENT_KEY}.`)
     parseRoutedAgentBot(value[ROUTED_AGENT_BOT_KEY])
   }
+  // So does the sender's chain, which only lets an agent's message be held there instead of refused.
+  if (value[ROUTED_AGENT_CHAIN_KEY] !== undefined && value[ROUTED_AGENT_KEY] === undefined)
+    throw new NetError('bad_request', `${ROUTED_AGENT_CHAIN_KEY} comes only with ${ROUTED_AGENT_KEY}.`)
   const threadKey = row.threadIds?.[0] ?? 'threadId'
   switch (row.target) {
     case 'thread':

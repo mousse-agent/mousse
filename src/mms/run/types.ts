@@ -448,6 +448,12 @@ export interface AgentActor {
     mode: PermissionMode
     /** The calling computer's personal bot that sent it (`ROUTED_AGENT_BOT_KEY`), cleaned: shown on its message, never trusted. */
     bot?: { id: string; name: string; look: BotLook }
+    /**
+     * The sender's chain as this computer names it, `remote:<node>:<its id>` (`ROUTED_AGENT_CHAIN_KEY`): set only when the
+     * sender takes a held answer, so past the limit its message is held here, not refused (issue #2045). Never a run's
+     * chain here (`chain` stays unset), so it is never sent on as another computer's chain id.
+     */
+    chain?: string
   }
 }
 

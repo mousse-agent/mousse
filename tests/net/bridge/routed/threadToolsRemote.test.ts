@@ -37,6 +37,7 @@ import type { RemoteSubagents } from '../../../../src/mms/orchestrator/RemoteSub
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { appToolRegistry, appTurn, refusalOf, type ReadRefusal } from '../../../run/appToolsFixture'
 import { MousseMainService } from '../../../../src/mms/MousseMainService'
+import { AGENT_MESSAGE_MAX_HOPS } from '../../../../src/mms/orchestrator/OrchestratorService'
 import { cleanups, cleanupAll, homeOf, linked } from './routerFixture'
 
 type Loose = Record<string, any>
@@ -282,6 +283,34 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     const again = await tool('thread_send', { threadId: id, content: 'Now run the integration tests.', clientRequestId: 'send-1' })
     expect(again.body).toMatchObject({ runId: sent.body.runId })
     expect(t.owner.runEngine.listRuns(far, { limit: 10 })).toHaveLength(1)
+  }, 120_000)
+
+  it('past the limit, the message is held there for a person, and Continue there sends it as the agent\'s (#2045)', async () => {
+    standInForTurns()
+    const { thread, runId: launcherRun, tool, launch } = await launcher()
+    const { far, id } = await launch()
+    // The launcher's run is the last agent message in a row the limit allows.
+    const store = t.caller.runEngine.store
+    const real = store.getRun.bind(store)
+    vi.spyOn(store, 'getRun').mockImplementation((runId) => {
+      const run = real(runId)
+      return run && runId === launcherRun ? { ...run, outcome: { ...run.outcome, agentHops: AGENT_MESSAGE_MAX_HOPS } } : run
+    })
+    const held = await tool('thread_send', { threadId: id, content: 'One more round.', clientRequestId: 'held-1' })
+    expect(held.isError, JSON.stringify(held.body)).toBeUndefined()
+    expect(held.body).toMatchObject({ threadId: id, computer: nameOf(), intent: 'work', status: 'held', delivery: 'held_for_person', holdId: expect.any(String), replayed: false })
+    expect(held.body.note).toContain(`The person decides on ${nameOf()}`)
+    expect(t.owner.runEngine.listRuns(far, { limit: 5 })).toEqual([])
+    // There, the card names this launcher's chain under this computer; the person's Continue sends it once.
+    const card = t.owner.orchestrator.getTurnState(far).chainHold!
+    expect(card).toMatchObject({ chainId: `remote:${t.callerNode}:chain:${launcherRun}`, holdId: held.body.holdId, held: 1 })
+    expect(await t.owner.orchestrator.answerChainHold(far, card.chainId, 'continue', { holdId: card.holdId })).toMatchObject({ sent: 1 })
+    await vi.waitFor(() => expect(turns).toHaveLength(1))
+    expect(turns[0]!.agent).toMatchObject({ kind: 'agent', from: { node: t.callerNode, thread: thread.id, run: launcherRun } })
+    // The same request id again is answered as that computer first answered it, and sends nothing more.
+    const again = await tool('thread_send', { threadId: id, content: 'One more round.', clientRequestId: 'held-1' })
+    expect(again.body).toMatchObject({ status: 'held', holdId: held.body.holdId })
+    expect(t.owner.runEngine.listRuns(far, { limit: 5 })).toHaveLength(1)
   }, 120_000)
 
   it('refuses a steer into a run there that is looser than the agent', async () => {

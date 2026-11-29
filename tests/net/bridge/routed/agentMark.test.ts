@@ -259,6 +259,47 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     expect(await refusal(call('orchestrator.send', { threadId: fresh, content: 'deep', clientRequestId: 'hop-2', agent: mark({ hops: AGENT_MESSAGE_MAX_HOPS + 1 }) }))).toBe('agent_hops_exceeded')
   }, 120_000)
 
+  it('past the limit, holds the message of a sender that names its chain for a person here: Continue sends it once, Stop drops it (#2045)', async () => {
+    standInForTurns()
+    const id = await launched('Held here')
+    const runs = () => t.owner.runEngine.listRuns(id, { limit: 10 })
+    const send = (content: string, key: string, hops: number, chain = 'chain:sender-run') =>
+      call('orchestrator.send', { threadId: id, content, clientRequestId: key, agent: mark({ hops }), agentChain: chain })
+    const first = await send('past the limit', 'held-1', AGENT_MESSAGE_MAX_HOPS + 1)
+    expect(first).toEqual({ status: 'held', holdId: expect.any(String), replayed: false, note: expect.stringContaining('Continue or Stop') })
+    expect(runs()).toEqual([])
+    // A retry finds the same hold; a later message of that chain, under the limit, waits behind it.
+    expect(await send('past the limit', 'held-1', AGENT_MESSAGE_MAX_HOPS + 1)).toMatchObject({ status: 'held', holdId: first.holdId, replayed: true })
+    expect(await send('behind it', 'held-2', 2)).toMatchObject({ status: 'held', replayed: false })
+    expect(runs()).toEqual([])
+    // The card is on the thread the messages are for, the chain named under the calling computer, the sender by its title there.
+    const card = t.owner.orchestrator.getTurnState(id).chainHold!
+    expect(card).toMatchObject({ chainId: `remote:${t.callerNode}:chain:sender-run`, holdId: first.holdId, held: 2 })
+    expect(card.between.map((thread) => thread.title)).toContainEqual(expect.stringMatching(/^Planner \(on .+\)$/))
+    // Continue sends both, oldest first, the first of a new budget. A retry with the same request key under a new call id
+    // (past what the routed ledger answers for the first call) then answers with the run it made.
+    expect(await t.owner.orchestrator.answerChainHold(id, card.chainId, 'continue', { holdId: card.holdId })).toEqual({ chainId: card.chainId, sent: 2, stopped: 0, failed: 0 })
+    const sent = runs().reverse()
+    expect(sent.map((run) => run.outcome?.agentHops)).toEqual([1, 1])
+    expect(await send('past the limit', 'held-1', AGENT_MESSAGE_MAX_HOPS + 1)).toMatchObject({ runId: sent[0]!.runId, replayed: true })
+    expect(t.owner.orchestrator.getTurnState(id).chainHold).toBeUndefined()
+    // After Continue the chain counts in this computer's budget: its next message goes, at its place there.
+    const next = await send('after Continue', 'held-3', AGENT_MESSAGE_MAX_HOPS + 1)
+    expect(next).toMatchObject({ runId: expect.any(String), replayed: false })
+    expect(t.owner.runEngine.getRun(next.runId)!.outcome?.agentHops).toBe(3)
+    // Another chain past the limit, stopped: nothing is sent, and such a retry is told so.
+    const other = await send('stop this', 'held-4', AGENT_MESSAGE_MAX_HOPS + 1, 'chain:other-run')
+    const stopped = t.owner.orchestrator.getTurnState(id).chainHold!
+    expect(stopped.holdId).toBe(other.holdId)
+    expect(await t.owner.orchestrator.answerChainHold(id, stopped.chainId, 'stop', { holdId: stopped.holdId })).toMatchObject({ sent: 0, stopped: 1 })
+    expect(await refusal(send('stop this', 'held-4', AGENT_MESSAGE_MAX_HOPS + 1, 'chain:other-run'))).toBe('message_not_sent')
+    expect(runs()).toHaveLength(3)
+    // Only the calling computer's daemon names a chain, and only with the mark.
+    await expect(call('orchestrator.send', { threadId: id, content: 'hi', agentChain: 'chain:x' })).rejects.toMatchObject({ code: 'bad_request' })
+    await expect(t.dispatch('orchestrator.send', { threadId: t.qualified(id), content: 'hi', agentChain: 'chain:x' })).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(runs()).toHaveLength(3)
+  }, 120_000)
+
   it('changes only threads the device\'s agents may reach, and never as a window or a phone', async () => {
     const own = t.thread('The owner\'s own')
     expect(await refusal(call('orchestrator.send', { threadId: own.id, content: 'hi', clientRequestId: 'r-1', agent: mark() }))).toBe('agent_reach')
