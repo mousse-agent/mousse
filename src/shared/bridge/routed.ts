@@ -610,12 +610,12 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'threads.dismissArchiveKept': write('thread', ['threadId']),
   'threads.delete': write('thread', ['threadId', 'operationId', 'expectedGeneration']),
   'threads.regenerateTitle': write('thread', ['threadId']),
-  'threads.setWorktreeEnabled': write('thread', ['threadId', 'enabled']),
-  // When the thread archives itself, or null for never; the owner's daemon archives it.
-  'threads.setExpiry': write('thread', ['threadId', 'expiresAt', 'stopsRun']),
   // Show in sidebar, and hiding again, of a thread an agent or a bot started there (`Thread.hidden`). The owner refuses to
   // hide a thread a person started, from anywhere.
   'threads.setHidden': write('thread', ['threadId', 'hidden']),
+  'threads.setWorktreeEnabled': write('thread', ['threadId', 'enabled']),
+  // When the thread archives itself, or null for never; the owner's daemon archives it.
+  'threads.setExpiry': write('thread', ['threadId', 'expiresAt', 'stopsRun']),
   'thread.fork': write(
     'thread',
     ['sourceThreadId', 'atRunOrdinal', 'title', 'clientRequestId', 'seedFrom'],
