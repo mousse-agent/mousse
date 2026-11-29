@@ -2,12 +2,13 @@
  * Large values are sent ahead of the call that uses them: uploaded as a request artifact of
  * `routed.stage`, held in the blob store within limits, and named in `stagedValues`.
  */
+import { createHash } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { validateRoutedParams } from '../../../../src/mms/bridge/routed/OwnerRoutes'
 import { ThreadWorkspaceManager } from '../../../../src/mms/workspace/ThreadWorkspaceManager'
-import { ROUTED_METHODS, ROUTED_STAGE_TTL_MS } from '../../../../src/shared/bridge/routed'
+import { ROUTED_METHODS, ROUTED_STAGE_PART_BYTES, ROUTED_STAGE_TTL_MS } from '../../../../src/shared/bridge/routed'
 import { newId } from '../../../../src/shared/net'
 import { cleanup } from '../hub/fixture'
 import { repo, routedOwner, testClock } from './routedFixture'
@@ -320,6 +321,71 @@ describe('routed.stage', () => {
     staging!.dropCaller(f.callerNode)
     expect(staging!.count(f.callerNode)).toBe(0)
     expect(staging!.count(other)).toBe(1)
+  }, 120_000)
+})
+
+describe('routed.stage.part', () => {
+  type Owner = Awaited<ReturnType<typeof routedOwner>>
+  const part = async (f: Owner['f'], params: Record<string, unknown>) => {
+    const id = newId('rpc')
+    return (await f.caller().rpc('routed.stage.part', params, { id, idem: `part-${id}`, deadlineMs: 20_000 })) as {
+      ok: boolean
+      result?: { stage: string; received: number }
+      error?: { code: string }
+    }
+  }
+  const digest = (bytes: Buffer) => `blb_${createHash('sha256').update(bytes).digest('hex')}`
+
+  it('puts a value together from its parts, which a send then uses like a value staged whole', async () => {
+    const { f, ok, thread, staging } = await routedOwner({ staging: {} })
+    const t = thread()
+    const send = vi
+      .spyOn(f.mms.orchestrator, 'send')
+      .mockResolvedValue({ message: '', actions: [], runId: 'run-1', accepted: true } as never)
+    const images = [{ name: 'shot.png', mimeType: 'image/png', data: 'QUJD'.repeat(20_000) }]
+    const bytes = Buffer.from(JSON.stringify(images))
+    let stage: string | undefined
+    for (let offset = 0; offset < bytes.length; ) {
+      const data = bytes.subarray(offset, offset + ROUTED_STAGE_PART_BYTES)
+      const reply = await part(f, {
+        offset,
+        dataB64: data.toString('base64'),
+        ...(stage ? { stage } : { size: bytes.length, blob: digest(bytes) })
+      })
+      expect(reply).toMatchObject({ ok: true, result: { received: offset + data.length } })
+      stage = reply.result!.stage
+      offset += data.length
+      // A value still arriving can't be used yet.
+      if (offset < bytes.length)
+        expect(() => staging!.resolve(f.callerNode, [stage!])).toThrow(expect.objectContaining({ code: 'stage_not_found' }))
+    }
+    expect(stage).toMatch(/^stg_[0-9a-f]{32}$/)
+
+    await ok('orchestrator.send', { threadId: t.id, content: 'look', clientRequestId: 'req-parts', stagedValues: { images: stage } })
+    expect((send.mock.calls[0][0] as { images: unknown[] }).images).toEqual(images)
+    // Used up by the call that named it.
+    expect(staging!.count()).toBe(0)
+  }, 120_000)
+
+  it('refuses a part out of order, bytes that do not match, or a value past its limits, and keeps nothing', async () => {
+    const { f, staging } = await routedOwner({ staging: { item: 100 * KIB } })
+    const bytes = Buffer.alloc(40 * KIB, 5)
+    const first = await part(f, { offset: 0, dataB64: bytes.subarray(0, 32 * KIB).toString('base64'), size: bytes.length, blob: digest(bytes) })
+    expect(first).toMatchObject({ ok: true, result: { received: 32 * KIB } })
+    // Counted at its whole size from the first part.
+    expect(staging!.used(f.callerNode)).toBe(40 * KIB)
+    const skipped = await part(f, { offset: 33 * KIB, dataB64: bytes.subarray(33 * KIB).toString('base64'), stage: first.result!.stage })
+    expect(skipped).toMatchObject({ ok: false, error: { code: 'stage_bad_part' } })
+    expect(staging!.count()).toBe(0)
+
+    const small = Buffer.from('not what the digest says')
+    const damaged = await part(f, { offset: 0, dataB64: small.toString('base64'), size: small.length, blob: digest(Buffer.from('other')) })
+    expect(damaged).toMatchObject({ ok: false, error: { code: 'stage_corrupt' } })
+    expect(await part(f, { offset: 0, dataB64: small.toString('base64'), size: 101 * KIB, blob: digest(small) })).toMatchObject({
+      ok: false,
+      error: { code: 'stage_too_large' }
+    })
+    expect(staging!.count()).toBe(0)
   }, 120_000)
 })
 

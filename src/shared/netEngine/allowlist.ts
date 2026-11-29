@@ -17,6 +17,7 @@ export const ENGINE_OWNER_METHODS: ReadonlySet<string> = new Set([
   routedNetMethod('stream.close'),
   routedNetMethod('page'),
   routedNetMethod('stage'),
+  routedNetMethod('stage.part'),
   'bridge.artifacts.open',
   'net.info',
   // What this computer lets the pairing do here (its Devices summary), and a dispatched agent task (§9.1).

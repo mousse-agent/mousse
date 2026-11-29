@@ -24,7 +24,8 @@ export interface StagerDeps {
 /**
  * Sends a value that is too large for a request ahead of the call that uses it: it goes up as the
  * input artifact of a `routed.stage` request, and the owner keeps it for the call that names it in
- * `stagedValues`. The value is the JSON text of what the call would have carried inline.
+ * `stagedValues`. The value is the JSON text of what the call would have carried inline. Used only for an owner
+ * from before `routed.stage.part`, which `RoutedClient` sends a part at a time instead.
  */
 export class RoutedStager {
   constructor(private readonly deps: StagerDeps) {}

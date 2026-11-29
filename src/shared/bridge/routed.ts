@@ -933,6 +933,11 @@ export const ROUTED_STAGE_ITEM_BYTES = 25 * 1024 * 1024
 export const ROUTED_STAGE_CALLER_BYTES = 64 * 1024 * 1024
 export const ROUTED_STAGE_TOTAL_BYTES = 256 * 1024 * 1024
 export const ROUTED_STAGE_TTL_MS = 60 * 60 * 1000
+/**
+ * One part of `routed.stage.part`: 32 KiB, under 44 KiB as base64, so a part and its keys fit one request. A value goes
+ * up a part at a time, each part an ordinary call that a lost link retries, as a bot's files do (`bots.stage`).
+ */
+export const ROUTED_STAGE_PART_BYTES = 32 * 1024
 /** Values one call may stage. */
 export const ROUTED_STAGED_MAX_PER_CALL = 4
 export const isStageId = (value: unknown): value is string =>
@@ -1122,7 +1127,18 @@ export const ROUTED_TRANSPORT_METHODS: Readonly<Record<string, RoutedTransportRo
     },
     page: { capability: 'read', version: 1, keys: ['id', 'index'], required: ['id', 'index'] },
     /** Takes a value uploaded as a request artifact and keeps it for the call that names it in `stagedValues`. */
-    stage: { capability: 'chat', version: 1, keys: ['input'], required: ['input'] }
+    stage: { capability: 'chat', version: 1, keys: ['input'], required: ['input'] },
+    /**
+     * Takes a value a part at a time, in order. The first part names the value's size and digest (`blob`) and is
+     * answered with the id the value will have; each later part names that id (`stage`). The value can be named in
+     * `stagedValues` once its last part is in.
+     */
+    'stage.part': {
+      capability: 'chat',
+      version: 1,
+      keys: ['offset', 'dataB64', 'size', 'blob', 'stage'],
+      required: ['offset', 'dataB64']
+    }
   }
 )
 
