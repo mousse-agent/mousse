@@ -197,6 +197,24 @@
       "expiresAt": "2026-11-30T01:22:37.898Z"
     },
     {
+      "task": "issue-565-computer-audio",
+      "session": "Aeonix-3d0fb8",
+      "machine": "Aeonix",
+      "branch": "issue-565-computer-audio",
+      "paths": [
+        "src/main/pill/systemAudio.ts",
+        "src/main/index.ts",
+        "src/main/ipc/meetingIpc.ts",
+        "src/main/ipc/registerGuiIpc.ts",
+        "src/renderer/meeting",
+        "src/preload/index.ts",
+        "docs/plans/pill.md",
+        "tests/meetings"
+      ],
+      "claimedAt": "2026-11-29T23:24:50.102Z",
+      "expiresAt": "2026-11-30T01:24:50.102Z"
+    },
+    {
       "task": "issue-565-pill-bead",
       "session": "Aeonix-0d0e4b",
       "machine": "Aeonix",
