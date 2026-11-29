@@ -1,0 +1,157 @@
+import { BrowserWindow, screen, type Rectangle } from 'electron'
+import { join } from 'node:path'
+import { DEFAULT_PILL_SETTINGS, PILL_BEAD_SIZE, type PillContentBounds, type PillPosition, type PillSettings, type PillSizeRequest } from '../../shared/pill'
+import { attachWindowWebContentsRecovery } from '../windowResume'
+import type { WindowRoles } from '../windows/windowRoles'
+import { defaultPillPosition, pillLayoutKey, placePill } from './pillPlacement'
+
+interface PillWindowOptions {
+  windows: WindowRoles
+  settings(): PillSettings
+  savePosition(layout: string, position: PillPosition): Promise<unknown>
+  onClosed(): void
+}
+
+const sameBounds = (a: Rectangle, b: Rectangle): boolean =>
+  a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+
+export class PillWindow {
+  readonly window: BrowserWindow
+  private size: PillSizeRequest
+  private layout: string
+  private placement: ReturnType<typeof placePill>
+  private saveTimer: ReturnType<typeof setTimeout> | undefined
+  private movedTo: PillPosition | undefined
+
+  constructor(private readonly options: PillWindowOptions) {
+    const beadSize = PILL_BEAD_SIZE[options.settings().size ?? DEFAULT_PILL_SETTINGS.size]
+    this.size = { layout: 'bead', width: beadSize, height: beadSize, beadSize }
+    this.layout = pillLayoutKey(screen.getAllDisplays())
+    this.placement = this.place(this.savedPosition())
+    const win = this.window = new BrowserWindow({
+      ...this.placement.bounds,
+      title: 'Mousse pill',
+      show: false,
+      frame: false,
+      transparent: true,
+      hasShadow: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      resizable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      focusable: false,
+      webPreferences: {
+        preload: join(__dirname, '../preload/index.mjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: false,
+        enableBlinkFeatures: 'SharedArrayBuffer'
+      }
+    })
+    options.windows.register(win, 'pill')
+    win.setAlwaysOnTop(true, 'screen-saver')
+    if (process.platform === 'darwin') {
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
+    } else {
+      win.removeMenu()
+    }
+    const displayEvents = ['display-added', 'display-removed', 'display-metrics-changed'] as const
+    for (const event of displayEvents) screen.on(event, this.onDisplaysChanged)
+    win.on('move', this.onMove)
+    win.on('closed', () => {
+      this.saveMove()
+      for (const event of displayEvents) screen.removeListener(event, this.onDisplaysChanged)
+      options.onClosed()
+    })
+    win.once('ready-to-show', () => win.showInactive())
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    win.webContents.on('will-navigate', (event) => event.preventDefault())
+    const devUrl = process.env.ELECTRON_RENDERER_URL
+    const target = {
+      devUrl: devUrl ? new URL('pill.html', devUrl).href : undefined,
+      prodFile: join(__dirname, '../renderer/pill.html')
+    }
+    attachWindowWebContentsRecovery(win, target)
+    const load = target.devUrl ? win.loadURL(target.devUrl) : win.loadFile(target.prodFile)
+    void load.catch((error: unknown) => {
+      if (win.isDestroyed()) return
+      console.error('Pill window could not load:', error)
+      win.destroy()
+    })
+  }
+
+  resize(size: PillSizeRequest): PillContentBounds {
+    this.saveMove()
+    this.size = size
+    this.reposition(this.placement.position)
+    return this.placement.content
+  }
+
+  focusForTyping(typing: boolean): boolean {
+    // Electron only supports changing focusability on Windows and macOS.
+    if (process.platform === 'linux') return !typing
+    const win = this.window
+    if (typing) {
+      win.setFocusable(true)
+      win.focus()
+      return win.isFocused()
+    }
+    // On Windows blur() can leave the same window focused. Hiding it first
+    // lets the system activate another window before we show the bead again.
+    const wasFocused = win.isFocused()
+    if (wasFocused) win.hide()
+    win.setFocusable(false)
+    if (wasFocused) win.showInactive()
+    return true
+  }
+
+  private savedPosition(): PillPosition {
+    return this.options.settings().position?.[this.layout] ??
+      defaultPillPosition(screen.getPrimaryDisplay().workArea, this.size.beadSize)
+  }
+
+  private place(position: PillPosition) {
+    return placePill(position, this.size, screen.getAllDisplays().map(({ workArea }) => workArea))
+  }
+
+  private reposition(position: PillPosition): void {
+    this.placement = this.place(position)
+    if (!sameBounds(this.window.getBounds(), this.placement.bounds)) this.window.setBounds(this.placement.bounds)
+  }
+
+  private onDisplaysChanged = (): void => {
+    this.saveMove()
+    const layout = pillLayoutKey(screen.getAllDisplays())
+    const position = layout === this.layout ? this.placement.position : this.options.settings().position?.[layout]
+    this.layout = layout
+    this.reposition(position ?? this.placement.position)
+  }
+
+  private onMove = (): void => {
+    if (this.window.isDestroyed()) return
+    const bounds = this.window.getBounds()
+    const { content, bounds: expected } = this.placement
+    if (sameBounds(bounds, expected)) {
+      this.movedTo = undefined
+      clearTimeout(this.saveTimer)
+      return
+    }
+    this.movedTo = { x: bounds.x + content.beadX, y: bounds.y + content.beadY }
+    clearTimeout(this.saveTimer)
+    this.saveTimer = setTimeout(() => this.saveMove(), 200)
+  }
+
+  private saveMove(): void {
+    clearTimeout(this.saveTimer)
+    const position = this.movedTo
+    this.movedTo = undefined
+    if (!position) return
+    if (!this.window.isDestroyed()) this.reposition(position)
+    const saved = this.window.isDestroyed() ? position : this.placement.position
+    void this.options.savePosition(this.layout, saved).catch((error: unknown) => {
+      console.error('Pill position could not be saved:', error)
+    })
+  }
+}
