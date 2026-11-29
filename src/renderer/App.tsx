@@ -60,6 +60,7 @@ import { AutomationsPage, BotThreadHeader, ChatWorkspace, NewBotDialogHost, Subs
 import { useCommandShortcuts } from './commands/useCommandShortcuts'
 
 import './styles/app.css'
+import { errorText } from './lib/errorText'
 
 
 
@@ -256,7 +257,7 @@ export default function App() {
         }
         useAppStore.getState().activateProfile(bound)
       }).catch((error: unknown) => {
-        if (!disposed && !isSessionClosing(error)) setBootstrapError(error instanceof Error ? error.message : String(error))
+        if (!disposed && !isSessionClosing(error)) setBootstrapError(errorText(error))
       })
     return () => { disposed = true }
   }, [profileReady, bootstrapAttempt])
@@ -515,7 +516,7 @@ export default function App() {
       finishHydration()
     }).catch((error: unknown) => {
       // A window whose service connection is closing quits or reloads next; it shows nothing.
-      if (isCurrentProfile() && !isSessionClosing(error)) setBootstrapError(error instanceof Error ? error.message : String(error))
+      if (isCurrentProfile() && !isSessionClosing(error)) setBootstrapError(errorText(error))
     })
 
     const stopFollowingThreads = followPushedList({

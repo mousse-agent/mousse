@@ -32,6 +32,7 @@ import { PresentationState } from '../src/main/mms/PresentationState'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { dispatchMethod } from '../src/mms/protocol/handlers'
 import type { Project } from '../src/shared/types'
+import { ipcResult } from '../src/shared/ipcFailure'
 
 let root: string
 let home: string
@@ -43,7 +44,7 @@ const request = (method: string, params?: unknown): Promise<unknown> =>
 const inert = (base: object = {}): object => new Proxy(base, { get: (target, key) => key in target ? (target as Record<PropertyKey, unknown>)[key] : () => undefined })
 
 const changeFolder = (projectId: string, defaultPath?: string): Promise<unknown> =>
-  Promise.resolve(handlers.get('projects:changeFolder')!({ sender: { id: 1 } }, projectId, defaultPath))
+  Promise.resolve(handlers.get('projects:changeFolder')!({ sender: { id: 1 } }, projectId, defaultPath)).then(ipcResult)
 const saved = (): Project[] => JSON.parse(readFileSync(join(home, 'projects.json'), 'utf8')) as Project[]
 const folder = (name: string): string => {
   const path = join(root, name)

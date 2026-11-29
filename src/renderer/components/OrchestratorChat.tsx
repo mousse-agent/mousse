@@ -2503,7 +2503,7 @@ export function OrchestratorChat() {
         )}
         </ComposerNoticeProvider>
         {emptyThread && newChat && offersAddProject(projects.length, workspace.node) && (
-          <EmptyThreadAddProject onAdd={() => void openProjectForDraft().catch((error) => setSendError(error instanceof Error ? error.message : String(error)))} />
+          <EmptyThreadAddProject onAdd={() => void openProjectForDraft().catch((error) => setSendError(errorText(error)))} />
         )}
       </div>
         )}

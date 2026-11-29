@@ -7,6 +7,7 @@ import {
   type BrowserSetupStatus
 } from '../../../shared/browser/setup'
 import './browserSetup.css'
+import { errorText } from '../../lib/errorText'
 
 export interface BrowserSetupPanelProps {
   /** Typed setup request function. Do not pass model tool dispatch. */
@@ -80,7 +81,7 @@ export function BrowserSetupPanel({
         setMessage(success)
       }
     } catch (error) {
-      if (scope.current === generation) setMessage(error instanceof Error ? error.message : String(error))
+      if (scope.current === generation) setMessage(errorText(error))
     } finally {
       if (scope.current === generation) setBusy(false)
     }

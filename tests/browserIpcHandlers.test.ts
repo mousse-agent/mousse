@@ -1,3 +1,4 @@
+
 /**
  * The window's reports about its in-app tabs reach the browser host through the registered IPC handlers: the person's
  * use of a tab, a tab moved to another thread or kept in every thread, and a tab opened for an agent.
@@ -23,6 +24,7 @@ vi.mock('electron', () => ({
 
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
 import { PresentationState } from '../src/main/mms/PresentationState'
+import { ipcResult } from '../src/shared/ipcFailure'
 
 /** Services the handlers under test do not use: every method does nothing. */
 const inert = (base: object = {}): object => new Proxy(base, { get: (target, key) => key in target ? (target as Record<PropertyKey, unknown>)[key] : () => undefined })
@@ -35,7 +37,7 @@ const sender = { id: 1 }
 const invoke = (channel: string, ...args: unknown[]): Promise<unknown> => {
   const handler = handlers.get(channel)
   if (!handler) throw new Error(`No handler for ${channel}`)
-  return Promise.resolve(handler({ sender, senderFrame: undefined }, ...args))
+  return Promise.resolve(handler({ sender, senderFrame: undefined }, ...args)).then(ipcResult)
 }
 
 beforeAll(() => {

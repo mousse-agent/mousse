@@ -73,7 +73,8 @@ import { setGuestShortcuts } from '../menu/guestShortcutForward'
 import type { ShortcutOverrides } from '../../shared/commands'
 import { BrowserViewManager } from '../browser/BrowserViewManager'
 import type { AttachedBrowserHost } from '../browser/AttachedBrowserHost'
-import { domainObject } from '../../mms/protocol/domainRegistry'
+import { DomainRpcError, domainObject } from '../../mms/protocol/domainRegistry'
+import { ipcFailure, type IpcFailure } from '../../shared/ipcFailure'
 import { profileBrowserPartition } from '../browser/browserPolicy'
 import { ThreadActivityTracker } from '../data/ThreadActivityTracker'
 import { LOCAL_TTS_MODELS, type KokoroTtsModel, type ProviderSpeechRequest, type ProviderSpeechResult } from '../../shared/readAloud'
@@ -364,6 +365,17 @@ async function withPendingChangesFailure<T>(run: () => Promise<T>): Promise<T | 
   }
 }
 
+/**
+ * A known error as the window receives it (`shared/ipcFailure.ts`): a refusal of the background service, a domain
+ * error or an `AppError` keeps its code, message and details. Any other error is thrown on as it is: Electron passes
+ * only its message, and its code (a Node one, such as `ENOENT`) says nothing a window may act on.
+ */
+function windowFailure(error: unknown): IpcFailure | undefined {
+  if (error instanceof MmsProtocolError || error instanceof AppError) return ipcFailure(serializeAppError(error))
+  if (error instanceof DomainRpcError) return ipcFailure(serializeAppError({ code: error.code, message: error.message, details: error.details }))
+  return undefined
+}
+
 function registerHandler(
   channel: string,
   handler: Parameters<typeof ipcMain.handle>[1]
@@ -375,6 +387,8 @@ function registerHandler(
       return await activeGuiMms.runWithSender(event.sender, () => handler(event, ...args))
     } catch (error) {
       noteUncertainOutcome(error)
+      const failure = windowFailure(error)
+      if (failure) return failure
       throw error
     }
   })

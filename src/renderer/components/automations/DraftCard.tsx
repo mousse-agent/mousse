@@ -10,6 +10,7 @@ import { CircleCheck, Loader2, MessageSquare, Pause } from '../../lib/icons'
 import { Select, type SelectOption } from '../ui/Select'
 import { ownedWhenText } from './automationTime'
 import type { BotChoice } from './whoDo'
+import { errorText } from '../../lib/errorText'
 
 /** The Who chip's value for "+ New bot…": it opens the New bot dialog instead of being chosen. */
 export const NEW_BOT_KEY = '__new_bot__'
@@ -96,7 +97,7 @@ export function DraftCard({ item, context, projects, bots, now, onWhen, onWho, o
     try {
       await work()
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      setError(errorText(cause))
     } finally {
       setBusy(false)
     }

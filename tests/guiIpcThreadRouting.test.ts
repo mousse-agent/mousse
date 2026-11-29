@@ -41,6 +41,7 @@ import { ThreadsSidebar } from '../src/renderer/components/ThreadsSidebar'
 import { dispatchMethod, type HandlerContext } from '../src/mms/protocol/handlers'
 import { ThreadRouter } from '../src/mms/bridge/routed/ThreadRouter'
 import { phase6Daemon, piAdapter, PI } from './run/phase6Fixture'
+import { ipcResult } from '../src/shared/ipcFailure'
 
 const NODE = 'nod_0123456789abcdefghjkmnpqrs'
 const REMOTE = qualifyId(NODE, 'thread-1')
@@ -82,7 +83,11 @@ const guiMms = {
 const invoke = (channel: string, ...args: unknown[]): Promise<unknown> => {
   const handler = handlers.get(channel)
   if (!handler) throw new Error(`No handler for ${channel}`)
-  return Promise.resolve(handler({ sender: { id: 1 } }, ...args))
+  // As the window receives what main answered: Electron passes only the message of a thrown error, and the preload
+  // throws a failure main answered with its code and details.
+  return Promise.resolve(handler({ sender: { id: 1 } }, ...args)).then(ipcResult, (error: unknown) => {
+    throw new Error(`Error invoking remote method '${channel}': ${String(error)}`)
+  })
 }
 const sent = (method: string) => calls.filter((call) => call.method === method)
 
@@ -392,9 +397,10 @@ describe('a long thread of another computer', () => {
 
 describe('a call to another computer that was not confirmed', () => {
   const uncertain = (method: string) =>
-    Object.assign(new Error('Studio did not confirm this. It may have happened; check before trying again.'), {
-      code: 'outcome_uncertain',
-      details: { node: NODE, name: 'Studio', method }
+    new MmsProtocolError('outcome_uncertain', 'Studio did not confirm this. It may have happened; check before trying again.', {
+      node: NODE,
+      name: 'Studio',
+      method
     })
 
   it('still tells the window, and reads the thread in view again', async () => {
@@ -504,9 +510,15 @@ describe('a call to another computer that was not confirmed', () => {
     presentation.setActiveThreadId(REMOTE)
     request.mockImplementationOnce(async (method: string, params?: unknown) => {
       calls.push({ method, params })
-      throw Object.assign(new Error('Studio is offline.'), { code: 'computer_offline', details: { node: NODE, name: 'Studio' } })
+      throw new MmsProtocolError('computer_offline', 'Studio is offline.', { node: NODE, name: 'Studio' })
     })
-    await expect(invoke('threads:rename', REMOTE, 'New name')).rejects.toMatchObject({ code: 'computer_offline' })
+    // The refusal reaches the window with its code and the computer it names.
+    await expect(invoke('threads:rename', REMOTE, 'New name')).rejects.toEqual({
+      name: 'AppError',
+      code: 'computer_offline',
+      message: 'Studio is offline.',
+      details: { node: NODE, name: 'Studio' }
+    })
     await new Promise((done) => setTimeout(done, 20))
     expect(calls.map((call) => call.method)).toEqual(['threads.rename'])
   })

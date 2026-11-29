@@ -7,6 +7,7 @@ import { serveModelFiles } from '../speechModels/pageSupport'
 import { NativeTtsSlot, nativeKokoroUnavailable, type TtsWorker } from './nativeSlot'
 import { spokenShortForms, spokenShortFormsIfEnglish } from './shortForms'
 import { splitSpeechSegments, type SpeechSegment } from './speechText'
+import { errorText } from '../lib/errorText'
 
 /**
  * The models run on one WebAssembly thread per worker (only dictation asks for more), at roughly
@@ -434,7 +435,7 @@ export function synthesizeWithLocalModel(
         }
         if (!settled && nextEmit >= segments.length) settle()
       } catch (error) {
-        settle(error instanceof Error ? error : new Error(String(error)))
+        settle(error instanceof Error ? error : new Error(errorText(error)))
       } finally {
         emitting = false
       }

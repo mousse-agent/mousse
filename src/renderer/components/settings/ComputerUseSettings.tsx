@@ -6,6 +6,7 @@ import { Turning } from '../../lib/turning'
 import { showToast } from '../ui/Toast'
 import { SettingsGroup, SettingsRow, Switch } from './SettingsRow'
 import '../../styles/computerUse.css'
+import { errorMessage } from '../../lib/errorText'
 
 /** Why Mousse finds or installs Cua Driver instead of shipping it, for the status row's tooltip. */
 export const CUA_DRIVER_WHY = 'Cua Driver (MIT) is found or installed, not bundled: it is about 65 MB per platform, updates often, and on macOS its own signed app keeps the Accessibility and Screen Recording grants. Mousse runs it with its usage telemetry off.'
@@ -58,7 +59,7 @@ export function ComputerUseSettings({ settings, onUpdate }: { settings: MousseSe
     try {
       setStatus(await client.status(refresh))
     } catch (error) {
-      showToast({ key: 'computer-use', tone: 'error', message: "Couldn't check Cua Driver.", detail: error instanceof Error ? error.message : undefined })
+      showToast({ key: 'computer-use', tone: 'error', message: "Couldn't check Cua Driver.", detail: errorMessage(error) })
     }
   }, [client])
 
@@ -81,7 +82,7 @@ export function ComputerUseSettings({ settings, onUpdate }: { settings: MousseSe
       setStatus(next)
       if (next.state === 'found') showToast({ key: 'computer-use', message: `Cua Driver ${next.version ?? ''} installed.`.replace('  ', ' ') })
     } catch (error) {
-      showToast({ key: 'computer-use', tone: 'error', message: "Couldn't install Cua Driver.", detail: error instanceof Error ? error.message : undefined })
+      showToast({ key: 'computer-use', tone: 'error', message: "Couldn't install Cua Driver.", detail: errorMessage(error) })
       await load(true)
     } finally {
       setBusy(null)

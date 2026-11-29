@@ -14,6 +14,7 @@ import { MousseIdAvatar } from '../MousseIdAvatar'
 import { ProfileEditDialog, type ProfileEditMode, type ProfileEditValues } from './ProfileEditDialog'
 import { ProfileRowMenu } from './ProfileRowMenu'
 import './profile-switcher.css'
+import { errorText } from '../../lib/errorText'
 
 interface ProfileSwitcherProps {
   onSwitched?: (profile: ProfilePublicDto) => void
@@ -21,7 +22,7 @@ interface ProfileSwitcherProps {
   variant?: 'sidebar' | 'rail'
 }
 
-const messageOf = (cause: unknown) => cause instanceof Error ? cause.message : String(cause)
+const messageOf = (cause: unknown) => errorText(cause)
 
 /**
  * The sidebar footer: a trigger showing the account and current profile, and a two-column popover.

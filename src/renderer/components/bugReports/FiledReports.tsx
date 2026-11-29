@@ -5,6 +5,7 @@ import { useUpdateStore } from '../../stores/updateStore'
 import { ArrowUpRight } from '../../lib/icons'
 import { Modal } from '../ui/Modal'
 import '../../styles/bugReports.css'
+import { errorMessage } from '../../lib/errorText'
 
 /** The reports this person filed from here, with their issues' state; null while loading. */
 export function useFiledReports(active = true): { reports: FiledBugReportView[] | null; error: string | null; reload: () => void } {
@@ -15,7 +16,7 @@ export function useFiledReports(active = true): { reports: FiledBugReportView[] 
     if (!active) return
     let live = true
     bugReportsClient().list().then((list) => { if (live) { setReports(list); setError(null) } }, (failure: unknown) => {
-      if (live) { setReports([]); setError(failure instanceof Error ? failure.message : 'Your reports could not be read.') }
+      if (live) { setReports([]); setError(errorMessage(failure) ?? 'Your reports could not be read.') }
     })
     return () => { live = false }
   }, [active, round])
@@ -81,7 +82,7 @@ export function FiledReportsList() {
       setConfirm(null)
       reload()
     } catch (failure) {
-      setRevokeError(failure instanceof Error ? failure.message : 'The report could not be revoked.')
+      setRevokeError(errorMessage(failure) ?? 'The report could not be revoked.')
     } finally {
       setBusy(false)
     }
