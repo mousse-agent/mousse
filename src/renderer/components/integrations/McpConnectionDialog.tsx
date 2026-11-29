@@ -17,12 +17,13 @@ const MCP_AUTH_OPTIONS: SelectOption<McpAuthMode>[] = [
 
 interface Props {
   client: IntegrationPlatformClient; profileId: string; projectId?: string; scope: 'global' | 'project'
-  server?: McpServerConfig; onClose: () => void; onSaved: () => void; onConnectionChanged?: () => void
+  /** `added`: the server Add server just made, which is on; the list checks its connection and starts an OAuth sign-in. */
+  server?: McpServerConfig; onClose: () => void; onSaved: (added?: ManagedMcpRecord) => void; onConnectionChanged?: () => void
 }
 interface Feedback { kind: 'success' | 'failure' | 'info'; title: string; message: string; category?: string }
 
 /** Switch ids; one MCP dialog is open at a time. */
-const SWITCH_ID = { enable: 'mcp-enable', sse: 'mcp-sse', headers: 'mcp-replace-headers', auth: 'mcp-replace-auth', env: 'mcp-replace-env' } as const
+const SWITCH_ID = { sse: 'mcp-sse', headers: 'mcp-replace-headers', auth: 'mcp-replace-auth', env: 'mcp-replace-env' } as const
 
 /** A dialog switch row: title left, the shared switch right. Off/on choices only, never a checkbox. */
 function SwitchRow({ id, title, description, checked, onChange }: { id: string; title: string; description?: string; checked: boolean; onChange: (next: boolean) => void }) {
@@ -86,10 +87,12 @@ export function McpConnectionDialog({ client, profileId, projectId, scope, serve
       if (editing) {
         if (!saved) throw new Error('Load the saved server before editing it.')
         await client.updateMcp(updateMcpPayload(draft, identity, saved.installationId, saved.revision))
+        if (boundary.current(ticket)) onSaved()
       } else {
-        await client.createMcp(createMcpPayload(draft, identity, scope))
+        // A server is on once added.
+        const added = await client.createMcp(createMcpPayload({ ...draft, enabled: true }, identity, scope))
+        if (boundary.current(ticket)) onSaved(added)
       }
-      if (boundary.current(ticket)) onSaved()
     } catch (cause) {
       if (boundary.current(ticket)) setError(errorCode(cause) === 'revision_conflict'
         ? 'This server changed elsewhere. Your edits are retained. Reload the saved server to compare before saving again.'
@@ -169,7 +172,6 @@ export function McpConnectionDialog({ client, profileId, projectId, scope, serve
           </div>
           <Field label="Arguments (JSON array or one per line)"><textarea value={draft.args} onChange={(event) => set('args', event.target.value)} rows={3} placeholder={'["server.mjs", "--option", "value with spaces"]'} /></Field>
         </>}
-        {!editing ? <SwitchRow id={SWITCH_ID.enable} title="Turn on after saving" checked={draft.enabled} onChange={(next) => set('enabled', next)} /> : null}
         <Disclosure label="Advanced" open={advancedOpen} onOpenChange={setAdvancedOpen}>
           <div className="integration-fields">
             {remote ? <SwitchRow id={SWITCH_ID.sse} title="Use legacy SSE transport" checked={draft.transport === 'sse'} onChange={(next) => set('transport', next ? 'sse' : 'http')} /> : null}

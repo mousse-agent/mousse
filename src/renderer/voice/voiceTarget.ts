@@ -1,3 +1,7 @@
+export interface VoiceSendOptions {
+  spoken?: true
+}
+
 export interface VoiceReply {
   turnId: string
   rowId: string
@@ -11,7 +15,7 @@ export interface VoiceReply {
 /** Thread, bot chat or the pill's Quick chat. Each send uses the surface's normal Send path. */
 export interface VoiceTarget {
   /** Resolves on admission, including queueing or steering. Rejects if the message was refused. */
-  send(text: string): Promise<void>
+  send(text: string, options?: VoiceSendOptions): Promise<void>
   onReply(listener: (reply: VoiceReply) => void): () => void
   /** Called after the last text update, or with an error if a turn failed or could not start. */
   onTurnEnd(listener: (turnId: string, error?: string) => void): () => void

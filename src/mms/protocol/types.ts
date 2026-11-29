@@ -480,6 +480,7 @@ export const PROTOCOL_METHODS = [
   'providers.instances.setVendorSetting',
   'providers.instances.modelRoute',
   'providers.instances.setModelRoute',
+  'providers.instances.addPreview',
   'providers.instances.refreshModels',
   'providers.instances.refreshAllModels',
   'providers.instances.setModelPrefs',

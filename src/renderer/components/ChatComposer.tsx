@@ -492,6 +492,12 @@ export function ChatComposer({
   // Dictation and reference progress share the composer's one notice line, so the composer never changes height.
   useComposerNotice(pendingReferences > 0 ? { tone: 'info', title: 'Attaching reference…' } : null)
   useComposerNotice(recordingPending ? { tone: 'info', title: 'Requesting microphone access…' } : null)
+  // The first use downloads the recommended local model, then records.
+  useComposerNotice(dictation.downloading ? {
+    tone: 'info',
+    title: `Downloading ${dictation.downloading}…`,
+    actions: [{ label: 'Cancel download', icon: <X size={14} strokeWidth={1.8} />, onClick: dictation.cancelDownload }]
+  } : null)
   useComposerNotice(dictation.notice ? { tone: 'info', title: dictation.notice } : null)
   useComposerNotice(dictation.error ? {
     tone: 'error',

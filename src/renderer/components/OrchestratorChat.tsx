@@ -110,7 +110,8 @@ import { EarlierMessagesBar } from './EarlierMessagesBar'
 import { forgetMessageImageRequests, hydrateMessageImages, imagesNotSentLine, missingImages, withAllImageBytes } from '../lib/messageImages'
 import { isOutcomeUncertain, settleUncertainSend } from '../lib/uncertainSend'
 import { SendRetryIds, type SendRetry } from '../lib/sendRetryIds'
-import { composerAutoModel, composerSelection, fallbackModel, onProviderListingsChanged, pickerListsModel, pickerOffers, pickerIdFor, pickerProviders, projectScope, useProviderSnapshots, type PickerSelection } from '../lib/providerSnapshots'
+import { composerAutoModel, composerSelection, fallbackModel, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerOffers, pickerIdFor, pickerProviders, projectScope, useProviderSnapshots, type PickerSelection } from '../lib/providerSnapshots'
+import { providerRollbackAction } from '../lib/providerRollback'
 import { compactNowFailureLine, errorText, isRequestTimeout, readableError, sendErrorLine } from '../lib/errorText'
 import { openProvidersOf, openSettingsSection } from '../lib/settingsNavigation'
 import { showToast } from './ui/Toast'
@@ -1167,7 +1168,8 @@ export function OrchestratorChat() {
        * A message sent from a control, not the composer (Continue): why it did not go out is told here instead of the
        * notice above the composer, and its text is never put in the composer.
        */
-      reportUnsent?: (reason: string) => void
+      reportUnsent?: (reason: string) => void,
+      options?: { spoken?: true }
     ) => {
       if (!content && !(images && images.length)) return
       // The person speaks to the agent: its browser, if this window holds it, goes back to it first. Nothing waits for that.
@@ -1183,6 +1185,7 @@ export function OrchestratorChat() {
         images,
         ...(conversationBranchId ? { conversationBranchId } : {}),
         ...(expect ? { expect } : {}),
+        ...(options?.spoken ? { spoken: true as const } : {}),
         // Steer goes with the message: the service sends it into the turn, or keeps it first to join the turn being set
         // up, whatever this window shows by the time the send answers. Another computer's thread is asked below instead.
         ...(steer && targetThreadId && !isQualifiedId(targetThreadId) ? { steer: true, ...(steerRunId ? { steerRunId } : {}) } : {})
@@ -1442,6 +1445,19 @@ export function OrchestratorChat() {
   // Stop run is bound to a key; the command's own rule limits it to a thread with a run going.
   useCommand('run.stop', () => void handleStop())
 
+  // "Go back to <version>" beside a failed turn's error: the thread's provider entry on this computer, while its CLI
+  // changed since a turn last finished on it.
+  const rollbackInstanceId = remoteNode ? undefined : selectedInstanceId ?? providers.find((entry) => entry.id === selectedProviderId)?.instanceId
+  const rollbackSnapshot = rollbackInstanceId ? providerSnapshots?.find((snapshot) => snapshot.instanceId === rollbackInstanceId) : undefined
+  const rollback = useMemo(
+    () => providerRollbackAction(rollbackSnapshot, {
+      start: (instanceId, version) => window.mousse.providers.instances.update(instanceId, version),
+      outcome: operationOutcome,
+      say: (tone, message) => void showToast({ tone, message })
+    }),
+    // A new snapshot object for the same offer builds the same action.
+    [rollbackSnapshot?.instanceId, rollbackSnapshot?.displayName, rollbackSnapshot?.rollback?.version, rollbackSnapshot?.rollback?.command, rollbackSnapshot?.rollback?.manual]
+  )
   // Retry and Continue on the last turn send through the normal path, never while a run is going.
   const resendBusy = turnActive || loading
   const turnActions = useMemo<TurnActions | null>(() => {
@@ -1509,8 +1525,12 @@ export function OrchestratorChat() {
         }
       }
     })
-    return { ...actions, stopCompaction: () => void window.mousse.threads.stopCompaction(activeThreadId).catch(() => undefined) }
-  }, [activeThreadId, resendBusy, sendMessage, chatMode])
+    return {
+      ...actions,
+      stopCompaction: () => void window.mousse.threads.stopCompaction(activeThreadId).catch(() => undefined),
+      ...(rollback ? { rollback } : {})
+    }
+  }, [activeThreadId, resendBusy, sendMessage, chatMode, rollback])
 
   // Compact now (the composer's chip, the context popover): it starts at once and runs while the person types.
   // Until the daemon's compaction row arrives, and while the request is out, the chip reads Compacting….
@@ -1580,10 +1600,10 @@ export function OrchestratorChat() {
    * path, but words refused never come back to the composer. Resolves true once the message, an answer to the open
    * questions or a composer command was taken; anything else was refused or stopped and said so.
    */
-  const handleSend = async (skillMode?: SkillChatMode, options?: { steer?: boolean; skipQuestions?: boolean; text?: string }) => {
+  const handleSend = async (skillMode?: SkillChatMode, options?: { steer?: boolean; skipQuestions?: boolean; spoken?: true; text?: string }) => {
     if (!useAppStore.getState().workspaceReady) return
-    const spoken = options?.text
-    const draft = spoken ?? input
+    const spokenText = options?.text
+    const draft = spokenText ?? input
     // A file is sent as its path on this computer, which the agent of a thread on another computer can't read. A long
     // paste is text, so there it goes in the message itself.
     const inlinePastes = remoteNode ? attachedFiles.filter((attached) => attached.pastedText && !attached.path) : []
@@ -1647,7 +1667,7 @@ export function OrchestratorChat() {
     // A message that did not go comes back to the composer: ahead of what the clear kept, as the draft was; never over
     // a message typed since.
     const unsentText = (current: string, sent: string) =>
-      spoken !== undefined ? current : !current || current === sent ? draft : keptTyped && current === keptTyped ? draft + keptTyped : current
+      spokenText !== undefined ? current : !current || current === sent ? draft : keptTyped && current === keptTyped ? draft + keptTyped : current
     try {
     // The thread this send starts is listed now, before anything below awaits: the sidebar paints its row in the next
     // frame, named from the prompt and Working, and the thread's own row takes its place when the service lists it.
@@ -1880,7 +1900,7 @@ export function OrchestratorChat() {
         store.upsertThread(thread)
         // Move the staged prompt and media with this draft when its project changes.
         // A selection/model failure must leave the prompt recoverable on the new thread.
-        store.setComposerDraft(thread.id, spoken === undefined ? draft : '')
+        store.setComposerDraft(thread.id, spokenText === undefined ? draft : '')
         store.clearComposerDraft(activeThreadId)
         references.forEach((reference) => store.addComposerReference(thread.id, reference))
         store.clearComposerReferences(activeThreadId)
@@ -1993,7 +2013,7 @@ export function OrchestratorChat() {
       if (state.profileId !== profileId) return
       const key = composerMediaKey(targetThreadId)
       const current = state.composerDrafts[key] ?? ''
-      state.setComposerDraft(targetThreadId, spoken === undefined && current && current !== text && current !== keptTyped ? [draft, current].filter(Boolean).join('\n\n') : unsentText(current, text))
+      state.setComposerDraft(targetThreadId, spokenText === undefined && current && current !== text && current !== keptTyped ? [draft, current].filter(Boolean).join('\n\n') : unsentText(current, text))
       if (key === activeMediaKeyRef.current) {
         setAttachedFiles((files) => [...attachedFiles, ...files])
         setVoiceMessages((voice) => [...voiceMessages, ...voice])
@@ -2027,7 +2047,7 @@ export function OrchestratorChat() {
       steerShown ? { row: steerShown } : steerQueued, firstPrompt, {
         runId: hasAdmittedTurn ? turnRunId ?? undefined : undefined,
         retry: retrySteer
-      })
+      }, undefined, options)
     // Refused: nothing runs, so the goal set for it goes too. (An unconfirmed send may have arrived; it keeps the goal.)
     if (goalThread && sent === false) void window.mousse.platformRequest.request('threads.goal', { threadId: goalThread, action: 'clear' }).catch(() => undefined)
     if (sent === false) {
@@ -2305,9 +2325,9 @@ export function OrchestratorChat() {
   const voiceThreadId = !newChat && activeThreadId && !isWatchOnlyThread(activeThread) ? activeThreadId : null
   const voiceChat = useMemo(() => voiceThreadId ? {
     key: `thread:${voiceThreadId}`,
-    // The target's send options (a spoken turn's flag, once the daemon reads it) go into Send with the words.
-    target: async () => (await import('../voice/threadVoiceTarget')).createThreadVoiceTarget(voiceThreadId, async (text: string, options?: object) => {
-      if (!(await handleSendRef.current?.(undefined, { ...options, text }))) throw new Error('The spoken message was not sent.')
+    // The target's send options (`spoken`, which asks for a reply that reads well aloud) go into Send with the words.
+    target: async () => (await import('../voice/threadVoiceTarget')).createThreadVoiceTarget(voiceThreadId, async (text, options) => {
+      if (!(await handleSendRef.current?.(undefined, { ...(options?.spoken ? { spoken: true as const } : {}), text }))) throw new Error('The spoken message was not sent.')
     })
   } : undefined, [voiceThreadId])
 
