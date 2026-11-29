@@ -3266,7 +3266,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, [
         'threadId', 'content', 'forceQueue', 'source', 'mode', 'images', 'requestId', 'workflowInvocationId',
-        'clientRequestId', 'await', 'continuationOfRunId', 'acknowledgeUncertain', 'refuseWhilePaused', 'conversationBranchId', 'expect', 'steer', 'steerRunId',
+        'clientRequestId', 'await', 'continuationOfRunId', 'acknowledgeUncertain', 'refuseWhilePaused', 'conversationBranchId', 'expect', 'steer', 'steerRunId', 'spoken',
         ROUTED_SEND_WINDOW_KEY
       ])
       const threadId = asString(p.threadId, 'threadId', 256)
@@ -3283,6 +3283,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const source = admittedChatSource(ctx, asOptionalString(p.source, 64) ?? 'protocol')
       const mode = asOptionalChatMode(p.mode, 'mode')
       const images = asOptionalChatImages(p.images, 'images')
+      const spoken = asOptionalBoolean(p.spoken, 'spoken') === true
       // A turn loads the whole thread; one kept in thread.db (or released from memory) is read off the event loop first.
       if (ctx.mms.threads.getThread(threadId)) await ctx.mms.orchestrator.ensureSessionLoaded(threadId).catch(() => undefined)
       if (!ctx.mms.threads.getThread(threadId)) {
@@ -3303,7 +3304,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const prepared = await prepareChatInput(ctx, threadId, { content, mode, images }, p)
       // An edited prompt names the branch it was made for; the turn refuses to run on another.
       const conversationBranchId = asOptionalString(p.conversationBranchId, 256)
-      const input = conversationBranchId ? { ...(typeof prepared === 'string' ? { content: prepared } : prepared), conversationBranchId } : prepared
+      const input: OrchestratorSendInput = conversationBranchId || spoken ? {
+        ...(typeof prepared === 'string' ? { content: prepared } : prepared),
+        ...(conversationBranchId ? { conversationBranchId } : {}),
+        ...(spoken ? { spoken: true } : {})
+      } : prepared
       const limit = deviceLimit(ctx)
       // A send bound to what the composer showed: compared here, and again inside the engine's admission. The turn is then
       // pinned to the compared model and capped at the compared mode, so a later change can only narrow it.

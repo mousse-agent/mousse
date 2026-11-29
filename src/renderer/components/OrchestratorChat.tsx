@@ -1167,7 +1167,8 @@ export function OrchestratorChat() {
        * A message sent from a control, not the composer (Continue): why it did not go out is told here instead of the
        * notice above the composer, and its text is never put in the composer.
        */
-      reportUnsent?: (reason: string) => void
+      reportUnsent?: (reason: string) => void,
+      options?: { spoken?: true }
     ) => {
       if (!content && !(images && images.length)) return
       // The person speaks to the agent: its browser, if this window holds it, goes back to it first. Nothing waits for that.
@@ -1183,6 +1184,7 @@ export function OrchestratorChat() {
         images,
         ...(conversationBranchId ? { conversationBranchId } : {}),
         ...(expect ? { expect } : {}),
+        ...(options?.spoken ? { spoken: true as const } : {}),
         // Steer goes with the message: the service sends it into the turn, or keeps it first to join the turn being set
         // up, whatever this window shows by the time the send answers. Another computer's thread is asked below instead.
         ...(steer && targetThreadId && !isQualifiedId(targetThreadId) ? { steer: true, ...(steerRunId ? { steerRunId } : {}) } : {})
@@ -1575,7 +1577,7 @@ export function OrchestratorChat() {
     if (!workspaceReady || !selectionRead) return
     if (useAppStore.getState().takeWarmSend(activeThreadId)) void handleSendRef.current?.()
   }, [workspaceReady, selectionRead, activeThreadId])
-  const handleSend = async (skillMode?: SkillChatMode, options?: { steer?: boolean; skipQuestions?: boolean }) => {
+  const handleSend = async (skillMode?: SkillChatMode, options?: { steer?: boolean; skipQuestions?: boolean; spoken?: true }) => {
     if (!useAppStore.getState().workspaceReady) return
     // A file is sent as its path on this computer, which the agent of a thread on another computer can't read. A long
     // paste is text, so there it goes in the message itself.
@@ -2019,7 +2021,7 @@ export function OrchestratorChat() {
       steerShown ? { row: steerShown } : steerQueued, firstPrompt, {
         runId: hasAdmittedTurn ? turnRunId ?? undefined : undefined,
         retry: retrySteer
-      })
+      }, undefined, options)
     // Refused: nothing runs, so the goal set for it goes too. (An unconfirmed send may have arrived; it keeps the goal.)
     if (goalThread && sent === false) void window.mousse.platformRequest.request('threads.goal', { threadId: goalThread, action: 'clear' }).catch(() => undefined)
     if (sent === false) {

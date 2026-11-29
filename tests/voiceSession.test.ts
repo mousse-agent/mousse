@@ -4,6 +4,11 @@ import { VoiceSession } from '../src/renderer/voice/VoiceSession'
 import type { VoiceReply, VoiceTarget } from '../src/renderer/voice/voiceTarget'
 import type { StreamingReadOptions } from '../src/renderer/readAloud/readAloudStore'
 import { VAD_FRAME_SAMPLES } from '../src/renderer/voice/vad'
+import { createThreadVoiceTarget } from '../src/renderer/voice/threadVoiceTarget'
+import { createBotVoiceTarget } from '../src/renderer/voice/botVoiceTarget'
+import { useAppStore } from '../src/renderer/stores/appStore'
+import { setBotsClient, useBotsStore } from '../src/renderer/stores/botsStore'
+import { message } from './renderer/fakeBotsClient'
 
 const mocks = vi.hoisted(() => ({
   openMicrophone: vi.fn(),
@@ -28,7 +33,6 @@ vi.mock('../src/renderer/readAloud/readAloudStore', () => ({
   useReadAloudStore: { getState: () => ({ selection: mocks.ttsSelection, syncProfile() {}, openPicker: mocks.ttsPicker }) }
 }))
 vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ reduceNoise: true }) }))
-vi.mock('../src/renderer/stores/appStore', () => ({ useAppStore: { getState: () => ({ profileId: 'profile' }) } }))
 
 class VadWorker extends EventTarget {
   static current: VadWorker
@@ -89,6 +93,7 @@ const claimMicrophone = vi.fn(async () => ({ token: 7 }))
 
 beforeEach(() => {
   vi.resetAllMocks()
+  useAppStore.setState({ profileId: 'profile' })
   chat = fakeTarget()
   track = { enabled: true }
   mic = { stream: { getAudioTracks: () => [track] } as unknown as MediaStream, stop: vi.fn(), levels: { value: 0 } }
@@ -117,6 +122,9 @@ beforeEach(() => {
 afterEach(() => {
   session?.end()
   session = undefined
+  setBotsClient(null)
+  useAppStore.setState(useAppStore.getInitialState(), true)
+  useBotsStore.setState(useBotsStore.getInitialState(), true)
   vi.unstubAllGlobals()
 })
 
@@ -161,7 +169,7 @@ it('uses one provider recording on Send now, then accepts a new turn', async () 
   frames(5, 0.9)
   expect(mocks.transcribeRecording).not.toHaveBeenCalled()
   session.sendNow()
-  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith('Provider words'))
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith('Provider words', { spoken: true }))
   const recording = mocks.transcribeRecording.mock.calls[0][0] as Blob
   expect(recording.type).toBe('audio/wav')
   expect(recording.size).toBe(44 + 5 * VAD_FRAME_SAMPLES * 2)
@@ -169,6 +177,28 @@ it('uses one provider recording on Send now, then accepts a new turn', async () 
   frames(5, 0.9)
   frames(25, 0)
   await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledTimes(2))
+})
+
+it.each(['thread', 'bot chat'] as const)('sends the spoken option from the session through the %s target', async (kind) => {
+  const send = vi.fn(async () => undefined)
+  const request = vi.fn(async () => ({ message: message(1, { author: 'owner', text: 'Provider words' }) }))
+  Object.assign(window.mousse, { platformRequest: { request } })
+  useAppStore.setState({ activeThreadId: 'thread' })
+  const target = kind === 'thread'
+    ? createThreadVoiceTarget('thread', send)
+    : createBotVoiceTarget('bot')
+  mocks.selection = { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' }
+  session = new VoiceSession({ target, settings: {}, onChange: vi.fn() })
+  await expect(session.start()).resolves.toBe(true)
+  frames(5, 0.9)
+  session.sendNow()
+  if (kind === 'thread') {
+    await vi.waitFor(() => expect(send).toHaveBeenCalledWith('Provider words', { spoken: true }))
+  } else {
+    await vi.waitFor(() => expect(request).toHaveBeenCalledWith('bots.chat.send', expect.objectContaining({
+      botId: 'bot', text: 'Provider words', spoken: true
+    })))
+  }
 })
 
 it('ignores a short noise during playback, then interrupts only the audio after 250 ms of speech', async () => {
@@ -277,7 +307,7 @@ it('drops a pending transcription even if the microphone is unmuted before it re
 
   frames(6, 0.9)
   frames(25, 0)
-  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith('Provider words'))
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith('Provider words', { spoken: true }))
   expect(chat.target.send).toHaveBeenCalledOnce()
 })
 

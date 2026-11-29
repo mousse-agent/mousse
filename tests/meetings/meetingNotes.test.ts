@@ -5,6 +5,7 @@ import { MousseMainService } from '../../src/mms/MousseMainService'
 import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
 import type { MeetingRecord, MeetingSegment } from '../../src/mms/meetings/types'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
+import { SPOKEN_REPLY_PREAMBLE } from '../../src/mms/run/spokenReply'
 import { testHarness } from '../../src/mms/run/testkit/harness'
 import { attachedFilesIn } from '../../src/shared/attachedFilesMarker'
 import { DEFAULT_BOT_DEVICE_ACCESS } from '../../src/shared/bots/personal/deviceAccess'
@@ -105,6 +106,7 @@ describe('finishing a meeting with notes', () => {
     expect(bytes).toBe(transcript.map(segment => JSON.stringify(segment) + '\n').join(''))
     expect(vendor.inputs).toHaveLength(1)
     expect(vendor.bridges[0].turnPreamble).toContain(engine.definitionOf(bot.id).role)
+    expect(vendor.bridges[0].turnPreamble).not.toContain(SPOKEN_REPLY_PREAMBLE)
   }, 60_000)
 
   it('keeps the transcript finishable when the pill is off', async () => {
