@@ -85,7 +85,7 @@ export interface AddressSources {
   /** The mirror threads of the native helpers the thread's runs started. */
   helpersOf?(threadId: string): Array<{ threadId: string; title: string }>
   titleOf(threadId: string): string | undefined
-  /** A thread of this computer has this id. */
+  /** A thread of this computer has this id. Any text may be asked: one that can't be an id is not one, never an error. */
   exists(threadId: string): boolean
   /** The bots the caller may reach as `reach` says; never called for `none`. */
   botsFor?(callerThreadId: string, reach: Exclude<BotReach, 'none'>): Array<{ botId: string; name: string }>
@@ -99,9 +99,14 @@ export function reservedAddressTitle(title: string): string | undefined {
   return (RESERVED_ADDRESS_WORDS as readonly string[]).includes(word) ? word : undefined
 }
 
-/** Whether `value` is an address that has to be resolved, rather than an id that names its thread as it is. */
+/**
+ * Whether `value` is an address that has to be resolved, rather than an id that names its thread as it is. A
+ * `child:`, `sibling:` or `bot:` form is an address before any id is looked up: no thread id has a colon.
+ */
 export function isNamedAddress(value: string, sources: Pick<AddressSources, 'exists'>): boolean {
-  return parseQualifiedId(value) === undefined && !sources.exists(value.trim())
+  const trimmed = value.trim()
+  if (PREFIXED.test(trimmed)) return true
+  return parseQualifiedId(trimmed) === undefined && !sources.exists(trimmed)
 }
 
 /** A member of a thread's family, with the thread it sits under (none for the parent). */
