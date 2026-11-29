@@ -1752,6 +1752,7 @@ const api = {
   meetings: {
     systemAudioAvailability: (hasOutput?: boolean): Promise<SystemAudioAvailability> =>
       ipcRenderer.invoke('meetings:systemAudioAvailability', hasOutput),
+    disarmComputerAudio: (id: string): Promise<void> => ipcRenderer.invoke('meetings:disarmComputerAudio', id),
     start: (profileId: string, token: number, sources: MeetingSource[]): Promise<MeetingRecord> =>
       ipcRenderer.invoke('meetings:start', profileId, token, sources),
     append: (profileId: string, id: string, segment: MeetingSegment): Promise<{ ok: true }> =>

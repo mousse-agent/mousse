@@ -35,6 +35,13 @@ export function registerMeetingIpc(
   register('meetings:systemAudioAvailability', (_event, hasOutput: unknown) =>
     systemAudioAvailability(platform, typeof hasOutput === 'boolean' ? hasOutput : undefined))
 
+  register('meetings:disarmComputerAudio', ({ sender, senderFrame }, id: string) => {
+    const recording = active.get(sender)
+    if (recording && recording.id === id && recording.frame === senderFrame && recording.capture === 'armed') {
+      recording.capture = 'closed'
+    }
+  })
+
   register('meetings:start', async ({ sender, senderFrame }, expectedProfileId: string, token: unknown, sources: unknown) => {
     if (typeof expectedProfileId !== 'string' || !expectedProfileId || !mayRecord(sender, token))
       throw new Error('The pill must hold the microphone to start a meeting.')

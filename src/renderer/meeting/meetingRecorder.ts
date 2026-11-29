@@ -228,7 +228,15 @@ class ActiveMeetingRecorder implements MeetingRecorder {
     }))
     this.opening = Promise.all(this.captures.map(async capture => {
       try {
-        await this.openSource(capture)
+        await this.openSource(capture).finally(async () => {
+          if (capture.source.kind !== 'computerAudio') return
+          // Chromium can reject a display request before main receives it.
+          try {
+            await this.bridge.disarmComputerAudio(this.record.id)
+          } catch (error) {
+            void this.interrupt(error)
+          }
+        })
       } catch (error) {
         if (!this.failure && allowComputerFallback && capture.source.kind === 'computerAudio') {
           this.captures = this.captures.filter(input => input !== capture)

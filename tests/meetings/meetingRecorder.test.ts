@@ -278,14 +278,16 @@ it.each(['device', 'worklet'] as const)('timestamps the microphone after earlier
   expect(segments[2].start).toBe(9000)
 })
 
-it.each(['fails preflight', 'fails to reopen'] as const)(
+it.each(['fails preflight', 'fails before the display handler', 'fails after the display handler'] as const)(
   'resumes with the microphone when computer audio %s', async failure => {
     const onChange = vi.fn<(snapshot: MeetingRecorderSnapshot) => void>()
     const recorder = await startMeetingRecorder({ profileId, selection: choice, sources: ['microphone', 'computerAudio'], onChange })
     receiveComputer!(clip)
     await recorder.pause()
     if (failure === 'fails preflight') mediaDevices.enumerateDevices.mockResolvedValue([])
-    else mediaDevices.getDisplayMedia.mockImplementationOnce(async () => {
+    else if (failure === 'fails before the display handler') {
+      mediaDevices.getDisplayMedia.mockRejectedValueOnce(new Error('Output disconnected'))
+    } else mediaDevices.getDisplayMedia.mockImplementationOnce(async () => {
       expect(displayRequest(pill.mainFrame)).toEqual({ audio: 'loopback' })
       throw new Error('Output disconnected')
     })
@@ -295,7 +297,7 @@ it.each(['fails preflight', 'fails to reopen'] as const)(
       computerAudioUnavailableReason: expect.stringMatching(/computer audio stopped/i),
       error: undefined
     }))
-    expect(mediaDevices.getDisplayMedia).toHaveBeenCalledTimes(failure === 'fails to reopen' ? 2 : 1)
+    expect(mediaDevices.getDisplayMedia).toHaveBeenCalledTimes(failure === 'fails preflight' ? 1 : 2)
     expect(displayRequest(pill.mainFrame)).toBeNull()
     expect(receiveComputer).toBeUndefined()
     receive!(clip)
