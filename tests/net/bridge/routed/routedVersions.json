@@ -959,6 +959,11 @@
     "digest": "2a27f073e7829290",
     "security": "04f7c680ffd36337"
   },
+  "threads.goal": {
+    "version": 1,
+    "digest": "6290b7d01bd383b9",
+    "security": "926c4af141d1208d"
+  },
   "threads.inventory": {
     "version": 1,
     "digest": "2a27f073e7829290",

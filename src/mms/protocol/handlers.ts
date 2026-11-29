@@ -3380,7 +3380,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const text = action === 'set' || action === 'adopt' ? asString(p.text, 'text', MAX_GOAL_TEXT) : undefined
       if (!ctx.mms.threads.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       try {
-        return ctx.mms.orchestrator.threadGoal(threadId, action, text)
+        // From another computer (a routed call): every turn the goal starts runs at no more than that device's limit here.
+        return ctx.mms.orchestrator.threadGoal(threadId, action, text, deviceLimit(ctx))
       } catch (error) {
         if (error instanceof GoalError) throw new DomainRpcError(error.code === 'not_found' ? 'thread_not_found' : error.code === 'invalid' ? 'invalid_params' : 'conflict', error.message, { threadId })
         throw error

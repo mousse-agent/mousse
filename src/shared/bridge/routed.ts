@@ -484,6 +484,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'threads.clearContext': chat('thread', ['threadId']),
   'threads.compact': chat('thread', ['threadId', 'focus']),
   'threads.stopCompaction': chat('thread', ['threadId']),
+  // The thread's goal (`/goal`): show, set, adopt, clear, continue or stop it. A goal the device sets, adopts or continues
+  // starts every turn of it at no more than the device's limit on the owner (`ThreadGoal.permissionLimit`).
+  'threads.goal': chat('thread', ['threadId', 'action', 'text'], { required: ['action'] }),
   // Version 2: `attachments`, images sent with the answers by question id, which may be staged.
   'orchestrator.answerQuestions': chat('thread', ['threadId', 'requestId', 'answers', 'attachments', ROUTED_STAGED_KEY], {
     required: ['requestId', 'answers'],
@@ -1176,10 +1179,6 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
       'gui.devtoolsRespond'
     ],
     reason: 'They describe or control the daemon a window is connected to, not a thread.'
-  },
-  {
-    methods: ['threads.goal'],
-    reason: 'A goal is set and changed from the desktop composer of the computer that runs the thread (issue #1207).'
   },
   {
     methods: ['threads.focus'],
