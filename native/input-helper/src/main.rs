@@ -67,6 +67,21 @@ fn check_target(actual: &str, expected: Option<&str>) -> Result<(), Refusal> {
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn check_window_target(
+    pid: i32,
+    window: Option<i64>,
+    expected: Option<&str>,
+) -> Result<String, Refusal> {
+    let target = match (window, expected) {
+        (Some(window), _) => format!("{pid}:{window}"),
+        (None, None) => pid.to_string(),
+        (None, Some(_)) => return Err(Refusal::NoTarget),
+    };
+    check_target(&target, expected)?;
+    Ok(target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

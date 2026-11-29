@@ -6,7 +6,7 @@ use std::{
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSWorkspace;
 
-use crate::{check_target, Chord, Refusal};
+use crate::{check_window_target, Chord, Refusal};
 
 const SESSION_EVENT_TAP: u32 = 1;
 const COMMAND: u64 = 1 << 20;
@@ -167,19 +167,10 @@ fn front_pid() -> Option<i32> {
     })
 }
 
-fn front_target() -> Option<(i32, i64)> {
-    let pid = front_pid()?;
-    let window = focused_window_id(pid)?;
-    (front_pid() == Some(pid)).then_some((pid, window))
-}
-
 pub fn press(chord: Chord, expected: Option<&str>) -> Result<String, Refusal> {
     if !unsafe { CGPreflightPostEventAccess() } {
         return Err(Refusal::Accessibility);
     }
-    let (pid, window) = front_target().ok_or(Refusal::NoTarget)?;
-    let target = format!("{pid}:{window}");
-    check_target(&target, expected)?;
     // State 1 reads the hardware modifier keys, independently of posted events.
     if unsafe { CGEventSourceFlagsState(1) } & MODIFIERS != 0 {
         return Err(Refusal::ModifiersHeld);
@@ -190,7 +181,10 @@ pub fn press(chord: Chord, expected: Option<&str>) -> Result<String, Refusal> {
     };
     let down = KeyEvent::new(key, true)?;
     let up = KeyEvent::new(key, false)?;
-    if front_target() != Some((pid, window)) {
+    let pid = front_pid().ok_or(Refusal::NoTarget)?;
+    let window = focused_window_id(pid);
+    let target = check_window_target(pid, window, expected)?;
+    if front_pid() != Some(pid) {
         return Err(Refusal::TargetChanged);
     }
     unsafe {
