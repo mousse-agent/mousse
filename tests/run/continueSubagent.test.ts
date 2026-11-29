@@ -109,6 +109,31 @@ describe('continue_subagent and the title address (issue #142)', () => {
       expect(d.orch.getMessages(out.first.childThreadId).filter((message) => message.role === 'user').at(-1)?.origin).toMatchObject({ kind: 'agent', threadId: parent.id })
     })
 
+    it('tasks queued behind a busy subagent each publish the answer to their own message, not the last one', async () => {
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => { release = resolve })
+      const { d, adapter, steps, out, say, start, settled } = world(async (input) => {
+        if (input.prompt.endsWith('Review adder')) await gate
+        return `answer: ${input.prompt.split('\n').at(-1)}`
+      })
+      steps['go'] = async (tools) => { out.first = await start(tools, 'adder') }
+      for (const n of [1, 2, 3])
+        steps[`send ${n}`] = async (tools) => { out[`task${n}`] = await tools.continueSubagent({ subagent: 'adder', prompt: `Reply with exactly: ${n}` }, { toolCallId: `c${n}` }) as Json }
+      await say('go')
+      await waitFor(() => adapter.turns.some((turn) => turn.threadId === out.first.childThreadId), 'the first task to start')
+      for (const n of [1, 2, 3]) await say(`send ${n}`)
+      release()
+      await settled(out.task3.childRunId)
+      await waitFor(() => d.engine.delegations.get(out.task3.delegationId)?.status === 'result_available', 'the tasks to publish')
+      const texts = [out.first, out.task1, out.task2, out.task3].map((task) => d.engine.delegations.get(task.delegationId)?.result?.text)
+      expect(texts).toEqual(['answer: Review adder', 'answer: Reply with exactly: 1', 'answer: Reply with exactly: 2', 'answer: Reply with exactly: 3'])
+      // The parent's notices carry the same results.
+      const notices = d.engine.inbox.listForThread(d.engine.delegations.get(out.first.delegationId)!.parentThreadId)
+        .filter((row) => row.kind === 'child_result')
+        .map((row) => (row.payload as { result: { text?: string } }).result.text)
+      expect(notices.sort()).toEqual([...texts].sort())
+    })
+
     it('a subagent waiting for an answer is never auto-rejected: the caller gets the question, then answers it', async () => {
       const { d, parent, steps, out, say, start } = world()
       steps['go'] = async (tools) => { out.first = await start(tools, 'API reviewer') }
