@@ -26,6 +26,7 @@ import { MmsThreadSource } from './remote/MmsThreadSource'
 import { LISTS_STREAM_THREAD_ID, MmsListsSource, readerListsKey, readerOfListsKey } from './remote/MmsListsSource'
 import { copyLimits } from './copyLimits'
 import { createBotReach, keepMakerInReach } from './remote/botReach'
+import { otherComputersBots } from './routed/otherComputersBots'
 import { RemoteBotBrowsers } from './remote/RemoteBotBrowsers'
 import { RemoteBotViews } from './routed/remoteBotViews'
 import type { BotReachPort } from '../protocol/botReachPort'
@@ -848,6 +849,14 @@ export class BridgeProfileService {
       onConnectionClosed: (listener) => services.domains?.onConnectionClosed(listener) ?? (() => undefined)
     })
     services.botRouter = this.botRouter
+    // The bots here message those bots (`bot_list`, `bot_send`), each on its own computer, which checks this one's access.
+    const otherBots = otherComputersBots({
+      registry: this.remoteBots,
+      callBot: (node, method, params, options) => this.router.client.callBot(node, method, params, options),
+      offers: async (node, method) => (await this.router.client.botVersions(node))?.[method] !== undefined,
+      online: (node) => this.router.isOnline(node) && this.bridgeOn()
+    })
+    services.otherComputersBots = otherBots
     // The windows list those bots beside this computer's own: a feed that arrived, a computer that went or came back,
     // a bot lost, each has them read the list again (`bots.remote.list`).
     const offBotRows = this.remoteBots.onChange(() =>
@@ -856,6 +865,7 @@ export class BridgeProfileService {
     this.disposers.add(() => {
       offBotRows()
       if (services.botRouter === this.botRouter) services.botRouter = undefined
+      if (services.otherComputersBots === otherBots) services.otherComputersBots = undefined
       offBotPolicy()
       offBotConnections()
       offBotPeers()
