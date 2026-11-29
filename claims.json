@@ -33,6 +33,20 @@
       "expiresAt": "2026-11-29T23:38:17.359Z"
     },
     {
+      "task": "bot-chat-never-waits-for-notices",
+      "session": "Animatrix-90d782",
+      "machine": "Animatrix",
+      "branch": "bot-chat-never-waits-for-notices",
+      "paths": [
+        "src/mms/bots/activation/BotEngine.ts",
+        "src/mms/bots/chat/projection.ts",
+        "src/mms/bots/memory/contextPack.ts",
+        "src/mms/bots/store/BotStore.ts"
+      ],
+      "claimedAt": "2026-11-29T21:40:20.664Z",
+      "expiresAt": "2026-11-29T23:40:20.664Z"
+    },
+    {
       "task": "bot-grant-on-feed",
       "session": "Animatrix-f7682c",
       "machine": "Animatrix",
