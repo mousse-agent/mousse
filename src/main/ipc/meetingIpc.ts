@@ -1,19 +1,55 @@
-import type { IpcMain, WebContents } from 'electron'
+import type { IpcMain, WebContents, WebFrameMain } from 'electron'
 import { MEETING_CHUNK_BYTES, type MeetingAudioChunk, type MeetingRecord, type MeetingWireChunk } from '../../mms/meetings/types'
 import { logWarn } from '../../mms/log/diag'
 import type { GuiMmsController } from '../mms/GuiMmsController'
+import { installSystemAudioHandler, systemAudioAvailability, type SystemAudioHost } from '../pill/systemAudio'
+
+interface ActiveRecording {
+  id?: string
+  frame: WebFrameMain | null
+  token: unknown
+  computerAudio: boolean
+  capture: 'closed' | 'armed' | 'granted' | 'pausing' | 'paused' | 'resuming'
+  detach(): void
+}
 
 export function registerMeetingIpc(
   register: IpcMain['handle'],
   gui: Pick<GuiMmsController, 'request' | 'runWithSender'>,
-  mayRecord: (sender: WebContents, token: unknown) => boolean
+  mayRecord: (sender: WebContents, token: unknown) => boolean,
+  systemAudio?: SystemAudioHost
 ): void {
-  const active = new Map<WebContents, { id?: string; detach: () => void }>()
+  const platform = systemAudio?.platform ?? process.platform
+  const active = new Map<WebContents, ActiveRecording>()
+  if (systemAudio) installSystemAudioHandler(systemAudio.session, platform, frame => {
+    if (!systemAudio.isPillFrame(frame)) return false
+    for (const [sender, recording] of active) {
+      if (recording.frame !== frame || recording.capture !== 'armed' || sender.isDestroyed() ||
+          sender.mainFrame !== frame || !mayRecord(sender, recording.token)) continue
+      recording.capture = 'granted'
+      return true
+    }
+    return false
+  })
 
-  register('meetings:start', async ({ sender }, expectedProfileId: string, token: unknown, sources: unknown) => {
+  register('meetings:systemAudioAvailability', (_event, hasOutput: unknown) =>
+    systemAudioAvailability(platform, typeof hasOutput === 'boolean' ? hasOutput : undefined))
+
+  register('meetings:disarmComputerAudio', ({ sender, senderFrame }, id: string) => {
+    const recording = active.get(sender)
+    if (recording && recording.id === id && recording.frame === senderFrame && recording.capture === 'armed') {
+      recording.capture = 'closed'
+    }
+  })
+
+  register('meetings:start', async ({ sender, senderFrame }, expectedProfileId: string, token: unknown, sources: unknown) => {
     if (typeof expectedProfileId !== 'string' || !expectedProfileId || !mayRecord(sender, token))
       throw new Error('The pill must hold the microphone to start a meeting.')
     if (active.has(sender)) throw new Error('A meeting recorder already runs in this window.')
+    const computerAudio = Array.isArray(sources) && sources.includes('computerAudio')
+    if (computerAudio && (platform !== 'win32' || !senderFrame ||
+        senderFrame !== sender.mainFrame || !systemAudio?.isPillFrame(senderFrame)))
+      throw new Error('Computer audio cannot be captured here.')
 
     let abandoned = false
     const close = (): void => {
@@ -27,8 +63,11 @@ export function registerMeetingIpc(
           .catch(() => logWarn('MeetingRecorder', 'Could not interrupt meeting ' + id))
       }
     }
-    const recording = {
-      id: undefined as string | undefined,
+    const recording: ActiveRecording = {
+      frame: senderFrame ?? null,
+      token,
+      computerAudio,
+      capture: 'closed',
       detach: () => {
         sender.removeListener('destroyed', close)
         sender.removeListener('render-process-gone', close)
@@ -48,6 +87,7 @@ export function registerMeetingIpc(
         close()
         throw new Error('The recording window closed.')
       }
+      if (computerAudio) recording.capture = 'armed'
       return record
     } catch (error) {
       recording.detach()
@@ -59,15 +99,28 @@ export function registerMeetingIpc(
   register('meetings:append', (_event, expectedProfileId: string, id: string, segment: unknown) =>
     gui.request('meetings.append', { expectedProfileId, id, segment }))
   for (const action of ['pause', 'resume', 'transcribe', 'interrupt', 'finish', 'get'] as const) {
-    register(`meetings:${action}`, async ({ sender }, expectedProfileId: string, id: string) => {
+    register(`meetings:${action}`, async ({ sender, senderFrame }, expectedProfileId: string, id: string, captureComputerAudio?: unknown) => {
+      const recording = active.get(sender)
+      const ownsRecording = recording?.id !== undefined && recording.id === id
+      if (ownsRecording && recording.computerAudio) {
+        if (recording.frame !== senderFrame) throw new Error('Only the recording page can control computer audio.')
+        if (action === 'pause') recording.capture = 'pausing'
+        else if (action === 'resume' && recording.capture === 'paused') {
+          recording.capture = captureComputerAudio === false ? 'closed' : 'resuming'
+        }
+        else if (action !== 'get' && action !== 'resume') recording.capture = 'closed'
+      }
       let detach = action === 'interrupt'
       try {
         const record = await gui.request<MeetingRecord>(`meetings.${action}`, { expectedProfileId, id })
+        if (ownsRecording && active.get(sender) === recording) {
+          if (action === 'pause' && recording.capture === 'pausing' && record.state === 'paused') recording.capture = 'paused'
+          if (action === 'resume' && recording.capture === 'resuming' && record.state === 'recording') recording.capture = 'armed'
+        }
         detach ||= action === 'finish'
         return record
       } finally {
-        const recording = active.get(sender)
-        if (detach && recording?.id === id) recording.detach()
+        if (detach && ownsRecording) recording.detach()
       }
     })
   }

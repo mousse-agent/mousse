@@ -130,7 +130,7 @@ import type {
 import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '../shared/profiles/types'
 import type { WarmStartView } from '../shared/warmStart'
 import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent, TitleOptions } from '../shared/settings'
-import type { PillAction, PillContentBounds, PillShortcutStatus, PillSizeRequest } from '../shared/pill'
+import type { PillAction, PillContentBounds, PillShortcutStatus, PillSizeRequest, SystemAudioAvailability } from '../shared/pill'
 import type { LineEditStatsSnapshot, UsageStatsSnapshot } from '../shared/lineEditStats'
 import type {
   McpConfigSourceDescriptor,
@@ -1750,12 +1750,16 @@ const api = {
       ipcRenderer.invoke('dialog:pickFolder', options ?? {})
   },
   meetings: {
+    systemAudioAvailability: (hasOutput?: boolean): Promise<SystemAudioAvailability> =>
+      ipcRenderer.invoke('meetings:systemAudioAvailability', hasOutput),
+    disarmComputerAudio: (id: string): Promise<void> => ipcRenderer.invoke('meetings:disarmComputerAudio', id),
     start: (profileId: string, token: number, sources: MeetingSource[]): Promise<MeetingRecord> =>
       ipcRenderer.invoke('meetings:start', profileId, token, sources),
     append: (profileId: string, id: string, segment: MeetingSegment): Promise<{ ok: true }> =>
       ipcRenderer.invoke('meetings:append', profileId, id, segment),
     pause: (profileId: string, id: string): Promise<MeetingRecord> => ipcRenderer.invoke('meetings:pause', profileId, id),
-    resume: (profileId: string, id: string): Promise<MeetingRecord> => ipcRenderer.invoke('meetings:resume', profileId, id),
+    resume: (profileId: string, id: string, captureComputerAudio = true): Promise<MeetingRecord> =>
+      ipcRenderer.invoke('meetings:resume', profileId, id, captureComputerAudio),
     transcribe: (profileId: string, id: string): Promise<MeetingRecord> => ipcRenderer.invoke('meetings:transcribe', profileId, id),
     interrupt: (profileId: string, id: string): Promise<MeetingRecord> => ipcRenderer.invoke('meetings:interrupt', profileId, id),
     finish: (profileId: string, id: string): Promise<MeetingRecord> => ipcRenderer.invoke('meetings:finish', profileId, id),

@@ -538,12 +538,14 @@ as too much memory (then option B of 4.3).
   `MmsProfileServices` recovers interrupted meetings when each profile starts. The Bridge table classifies these
   methods as local, and clients on the recording computer use the daemon's owner token to call them.
 - **The recorder** (`src/renderer/meeting/`, in the pill's page): each source is cut at pauses into pieces of at most
-  30 s and transcribed in order by the existing speech-to-text worker; each piece's text is appended to the daemon as
+  20 s, or less if the speech model requires it, and transcribed in order; each piece's text is appended to the daemon as
   soon as it exists. If transcription falls behind, sound waits in a temporary file under the profile, deleted once
   transcribed (rule 13). The microphone is "You", computer audio is "Others".
-- **Computer audio** (main): `session.setDisplayMediaRequestHandler` with loopback audio where Electron gives it;
-  spike S7 settles each system. Where it cannot be captured, the start card says so and the meeting is microphone
-  only.
+- **Computer audio** (main): Windows uses audio-only loopback through `session.setDisplayMediaRequestHandler` when
+  an output device is available, with macOS and Linux capture in follow-up slices. Where it cannot be captured,
+  the start card offers microphone-only recording. If a confirmed source becomes unavailable before Start, the
+  card asks again before recording. If computer audio cannot restart on Resume, an already confirmed microphone
+  can continue and the pill says computer audio stopped.
 - **The notes**: `meetings.finish` makes a No project thread with `answeredAs` the Meeting notes bot and kind
   `meeting_notes`, titled "Meeting notes · <date, time>", attaches the transcript as a file and sends one fixed first
   message asking for the notes. The reply is the notes. The owner can go on asking in that thread.
