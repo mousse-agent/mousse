@@ -2260,6 +2260,85 @@ function botMarksMethod(ctx: HandlerContext, method: 'bots.marks.list' | 'bots.m
   return { marks }
 }
 
+async function createThread(ctx: HandlerContext, params: unknown) {
+  const p = isObject(params) ? params : {}
+  const name = asString(p.name, 'name', 512)
+  const projectId = asOptionalString(p.projectId, 256)
+  const answer = asThreadAnsweredAs(p.answeredAs)
+  if (answer && (projectId || !connectionIsLocal(ctx.connection)))
+    throw new DomainRpcError('invalid_params', 'A thread answered as a bot must be in No project on this computer.')
+  const worktreeEnabled = asOptionalBoolean(p.worktreeEnabled, 'worktreeEnabled')
+  // A private thread is started on this computer only, from its own window or CLI.
+  const localOnly = asOptionalBoolean(p.localOnly, 'localOnly') === true
+  if (localOnly && !connectionIsLocal(ctx.connection))
+    throw new DomainRpcError('invalid_params', 'A private thread can only be started on its own computer')
+  const expiresAt = asOptionalString(p.expiresAt, 64)
+  const expiryStopsRun = asOptionalBoolean(p.expiryStopsRun, 'expiryStopsRun') === true
+  // A chat made to send a message is listed at once, instead of when that message arrives.
+  const started = asOptionalBoolean(p.started, 'started') === true
+  const expiryProblem = expiresAt === undefined ? undefined : expiryRefusal(expiresAt)
+  if (expiryProblem) throw new DomainRpcError('invalid_params', expiryProblem)
+  const projectPath = projectId
+    ? ctx.mms.projects.getProject(projectId)?.path
+    : undefined
+  // A new worktree started from a branch of the project other than the one its folder is on: its tip, read now.
+  const baseBranch = asOptionalString(p.baseBranch, 256)
+  let worktreeStart: { sha: string; branch: string } | undefined
+  if (baseBranch) {
+    if (!projectPath || worktreeEnabled !== true) throw new DomainRpcError('invalid_params', 'A base branch needs a project and a new worktree')
+    let sha: string
+    try {
+      // A plain branch name only: revision syntax such as `main~1` or `main@{1}` would name some other commit.
+      await workspaceGitAsync(projectPath, ['check-ref-format', `refs/heads/${baseBranch}`])
+      sha = await workspaceGitAsync(projectPath, ['rev-parse', '--verify', '--end-of-options', `refs/heads/${baseBranch}^{commit}`])
+    } catch {
+      throw new DomainRpcError('invalid_params', `Branch ${baseBranch} was not found`)
+    }
+    worktreeStart = { sha, branch: baseBranch }
+  }
+  // What the creator names for the new thread: the composer passes the model and permission mode it shows, so the
+  // thread is made with them and its first turn needs nothing set afterwards. Both are checked before anything is made.
+  const namedMode = p.permissionMode === undefined ? undefined : asString(p.permissionMode, 'permissionMode', 32)
+  if (namedMode !== undefined && !isPermissionMode(namedMode)) throw new DomainRpcError('invalid_params', `permissionMode must be one of ${PERMISSION_MODES.join(', ')}`)
+  const creatorDevice = ctx.connection?.bridgeCaller
+  if (namedMode && creatorDevice && isStricter(creatorDevice.maxPermissionMode, namedMode))
+    throw new DomainRpcError('permission_mode_above_ceiling', `The computer that runs this thread lets this device set ${describePermissionMode(creatorDevice.maxPermissionMode)} at most.`, { limit: creatorDevice.maxPermissionMode, reason: 'device_limit' })
+  const namedThreadModel = answer || p.model === undefined || p.model === null ? undefined : namedModel(ctx, p.model, projectId)
+  // A new chat of a window starts with what the person last picked in this project's threads (what they never picked
+  // follows the profile's defaults). Any other creator keeps the values it passes, or the profile's defaults.
+  const askedForRemembered = asOptionalBoolean(p.rememberedChoices, 'rememberedChoices') === true
+  const remembered = rememberedChoiceFor(ctx.connection, projectId ? ctx.mms.projects.getProject(projectId) : undefined, askedForRemembered, (model) => usableProjectModel(ctx, model, projectId!))
+  const botAnswer = answer ? await threadAnswerBot(ctx, answer) : undefined
+  let thread = ctx.mms.threads.createThread(name, projectId, projectPath, { worktreeEnabled: worktreeEnabled ?? remembered.worktreeEnabled, localOnly, expiresAt, expiryStopsRun, ...(started ? { started, firstSendPending: true } : {}), ...(worktreeStart ? { worktreeStart } : {}), ...(botAnswer ? { answeredAs: botAnswer.answeredAs, modelOverride: botAnswer.model } : {}) })
+  if (expiresAt) ctx.mms.threadExpiry?.reschedule()
+  // A remembered model that can no longer be used falls back to the profile's default, unless that one can't be used
+  // either: then the thread has no model of its own, and the composer offers the first ready one.
+  const lastUsed = ctx.mms.providerInstances.migrate(lastUsedChatModel(ctx.mms.settings.get()))
+  const model = namedThreadModel ?? remembered.model ?? (remembered.unusableModel && lastUsed && !canUse(() => usableProjectModel(ctx, lastUsed, projectId!)) ? undefined : lastUsed)
+  if (model && !botAnswer?.model) {
+    thread = ctx.mms.threads.updateThreadMeta(thread.id, { modelOverride: model })
+  }
+  const mode = (namedMode as PermissionMode | undefined) ?? remembered.permissionMode
+  if (mode) thread = ctx.mms.orchestrator.setThreadPermissionMode(thread.id, mode, creatorDevice ? { node: creatorDevice.node, maxPermissionMode: creatorDevice.maxPermissionMode } : undefined)
+  // A named model becomes the profile's last-used model, as `threads.setModel` makes it.
+  if (namedThreadModel && !sameSelection(namedThreadModel, lastUsed)) {
+    ctx.mms.settings.set({ provider: { instanceId: namedThreadModel.instanceId, llmProvider: namedThreadModel.llmProvider, model: namedThreadModel.model, effort: namedThreadModel.effort, name: namedThreadModel.name } })
+    ctx.emitEvent?.('settings.changed', { settings: ctx.mms.settings.get() })
+  }
+  // Only what the person picked in the composer is remembered for the project (`picked`); a value it merely showed (a
+  // default) is not, so a default changed later still reaches the project's next new threads.
+  const picked = pickedFields(p.picked)
+  const named: NewThreadChoice = {
+    ...(worktreeEnabled !== undefined && picked.has('worktreeEnabled') ? { worktreeEnabled } : {}),
+    ...(namedThreadModel && picked.has('model') ? { model: namedThreadModel } : {}),
+    ...(namedMode && picked.has('permissionMode') ? { permissionMode: namedMode as PermissionMode } : {})
+  }
+  if (Object.keys(named).length) rememberPick(ctx, thread.id, named)
+  const { threads: inventory, version } = ctx.mms.threads.listAllThreadsVersioned()
+  const threads = listedThreadsFor(ctx, inventory)
+  return { thread, threads, version }
+}
+
 function callMeetings(ctx: HandlerContext, method: string, params: unknown): unknown {
   // The local protocol server sets ownerToken after authentication. A client's declared role
   // carries no extra authority. Calls from other devices never receive this token in their context.
@@ -2590,84 +2669,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
       return { thread }
     }
-    case 'threads.create': {
-      const p = isObject(params) ? params : {}
-      const name = asString(p.name, 'name', 512)
-      const projectId = asOptionalString(p.projectId, 256)
-      const answer = asThreadAnsweredAs(p.answeredAs)
-      if (answer && (projectId || !connectionIsLocal(ctx.connection)))
-        throw new DomainRpcError('invalid_params', 'A thread answered as a bot must be in No project on this computer.')
-      const worktreeEnabled = asOptionalBoolean(p.worktreeEnabled, 'worktreeEnabled')
-      // A private thread is started on this computer only, from its own window or CLI.
-      const localOnly = asOptionalBoolean(p.localOnly, 'localOnly') === true
-      if (localOnly && !connectionIsLocal(ctx.connection))
-        throw new DomainRpcError('invalid_params', 'A private thread can only be started on its own computer')
-      const expiresAt = asOptionalString(p.expiresAt, 64)
-      const expiryStopsRun = asOptionalBoolean(p.expiryStopsRun, 'expiryStopsRun') === true
-      // A chat made to send a message is listed at once, instead of when that message arrives.
-      const started = asOptionalBoolean(p.started, 'started') === true
-      const expiryProblem = expiresAt === undefined ? undefined : expiryRefusal(expiresAt)
-      if (expiryProblem) throw new DomainRpcError('invalid_params', expiryProblem)
-      const projectPath = projectId
-        ? ctx.mms.projects.getProject(projectId)?.path
-        : undefined
-      // A new worktree started from a branch of the project other than the one its folder is on: its tip, read now.
-      const baseBranch = asOptionalString(p.baseBranch, 256)
-      let worktreeStart: { sha: string; branch: string } | undefined
-      if (baseBranch) {
-        if (!projectPath || worktreeEnabled !== true) throw new DomainRpcError('invalid_params', 'A base branch needs a project and a new worktree')
-        let sha: string
-        try {
-          // A plain branch name only: revision syntax such as `main~1` or `main@{1}` would name some other commit.
-          await workspaceGitAsync(projectPath, ['check-ref-format', `refs/heads/${baseBranch}`])
-          sha = await workspaceGitAsync(projectPath, ['rev-parse', '--verify', '--end-of-options', `refs/heads/${baseBranch}^{commit}`])
-        } catch {
-          throw new DomainRpcError('invalid_params', `Branch ${baseBranch} was not found`)
-        }
-        worktreeStart = { sha, branch: baseBranch }
-      }
-      // What the creator names for the new thread: the composer passes the model and permission mode it shows, so the
-      // thread is made with them and its first turn needs nothing set afterwards. Both are checked before anything is made.
-      const namedMode = p.permissionMode === undefined ? undefined : asString(p.permissionMode, 'permissionMode', 32)
-      if (namedMode !== undefined && !isPermissionMode(namedMode)) throw new DomainRpcError('invalid_params', `permissionMode must be one of ${PERMISSION_MODES.join(', ')}`)
-      const creatorDevice = ctx.connection?.bridgeCaller
-      if (namedMode && creatorDevice && isStricter(creatorDevice.maxPermissionMode, namedMode))
-        throw new DomainRpcError('permission_mode_above_ceiling', `The computer that runs this thread lets this device set ${describePermissionMode(creatorDevice.maxPermissionMode)} at most.`, { limit: creatorDevice.maxPermissionMode, reason: 'device_limit' })
-      const namedThreadModel = answer || p.model === undefined || p.model === null ? undefined : namedModel(ctx, p.model, projectId)
-      // A new chat of a window starts with what the person last picked in this project's threads (what they never picked
-      // follows the profile's defaults). Any other creator keeps the values it passes, or the profile's defaults.
-      const askedForRemembered = asOptionalBoolean(p.rememberedChoices, 'rememberedChoices') === true
-      const remembered = rememberedChoiceFor(ctx.connection, projectId ? ctx.mms.projects.getProject(projectId) : undefined, askedForRemembered, (model) => usableProjectModel(ctx, model, projectId!))
-      const botAnswer = answer ? await threadAnswerBot(ctx, answer) : undefined
-      let thread = ctx.mms.threads.createThread(name, projectId, projectPath, { worktreeEnabled: worktreeEnabled ?? remembered.worktreeEnabled, localOnly, expiresAt, expiryStopsRun, ...(started ? { started, firstSendPending: true } : {}), ...(worktreeStart ? { worktreeStart } : {}), ...(botAnswer ? { answeredAs: botAnswer.answeredAs, modelOverride: botAnswer.model } : {}) })
-      if (expiresAt) ctx.mms.threadExpiry?.reschedule()
-      // A remembered model that can no longer be used falls back to the profile's default, unless that one can't be used
-      // either: then the thread has no model of its own, and the composer offers the first ready one.
-      const lastUsed = ctx.mms.providerInstances.migrate(lastUsedChatModel(ctx.mms.settings.get()))
-      const model = namedThreadModel ?? remembered.model ?? (remembered.unusableModel && lastUsed && !canUse(() => usableProjectModel(ctx, lastUsed, projectId!)) ? undefined : lastUsed)
-      if (model && !botAnswer?.model) {
-        thread = ctx.mms.threads.updateThreadMeta(thread.id, { modelOverride: model })
-      }
-      const mode = (namedMode as PermissionMode | undefined) ?? remembered.permissionMode
-      if (mode) thread = ctx.mms.orchestrator.setThreadPermissionMode(thread.id, mode, creatorDevice ? { node: creatorDevice.node, maxPermissionMode: creatorDevice.maxPermissionMode } : undefined)
-      // A named model becomes the profile's last-used model, as `threads.setModel` makes it.
-      if (namedThreadModel && !sameSelection(namedThreadModel, lastUsed)) {
-        ctx.mms.settings.set({ provider: { instanceId: namedThreadModel.instanceId, llmProvider: namedThreadModel.llmProvider, model: namedThreadModel.model, effort: namedThreadModel.effort, name: namedThreadModel.name } })
-        ctx.emitEvent?.('settings.changed', { settings: ctx.mms.settings.get() })
-      }
-      // Only what the person picked in the composer is remembered for the project (`picked`); a value it merely showed (a
-      // default) is not, so a default changed later still reaches the project's next new threads.
-      const picked = pickedFields(p.picked)
-      const named: NewThreadChoice = {
-        ...(worktreeEnabled !== undefined && picked.has('worktreeEnabled') ? { worktreeEnabled } : {}),
-        ...(namedThreadModel && picked.has('model') ? { model: namedThreadModel } : {}),
-        ...(namedMode && picked.has('permissionMode') ? { permissionMode: namedMode as PermissionMode } : {})
-      }
-      if (Object.keys(named).length) rememberPick(ctx, thread.id, named)
-      const { threads: inventory, version } = ctx.mms.threads.listAllThreadsVersioned()
-      const threads = listedThreadsFor(ctx, inventory)
-      return { thread, threads, version }
-    }
+    case 'threads.create': return createThread(ctx, params)
     case 'threads.delete': {
       const p = isObject(params) ? params : {}
       const threadId = asString(p.threadId, 'threadId', 256)
