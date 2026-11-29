@@ -73,13 +73,13 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
   let output!: ReadableStreamDefaultController<string>
   const stream = new ReadableStream<string>({
     start(controller) { output = controller }
-  }, lifecycle)
+  })
   const session = useReadAloudStore.getState().startStreaming(key, threadId, (selection, options) => {
     const sentences = sentencesFrom(stream, options.signal)
     return selection.source === 'local'
       ? speakWithLocalStream(selection.modelId, sentences, options)
       : speakWithProviderStream(selection.providerId, selection.modelId, sentences, options)
-  })
+  }, lifecycle)
   if (!session) return null
 
   const spokenByBlock = new Map<number, number>()

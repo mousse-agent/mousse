@@ -121,7 +121,7 @@ export async function startVoiceInput(options: VoiceInputOptions): Promise<Voice
     if (selection.source === 'local') {
       warmLocalEngine(selection.modelId)
       live = await startLiveTranscription(selection.modelId, stream, {
-        onPartial,
+        onPartial: (text, current) => { if (current) onPartial(text) },
         capture: async (_stream, _rate, onSamples) => {
           appendLocal = onSamples
           // Only voice input owns the worklet. Live transcription consumes its selected frames.

@@ -28,8 +28,8 @@ export interface LiveTranscription {
 }
 
 export interface LiveTranscriptionOptions {
-  /** Receives the turn's text so far each time a piece is transcribed. */
-  onPartial?: (text: string) => void
+  /** Receives the turn's text so far and whether that turn is still being recorded. */
+  onPartial?: (text: string, current: boolean) => void
   /** Feeds the detector from the same capture that supplies the sample positions for flush. */
   onSamples?: (samples: Float32Array) => void
   /** Tests replace the Web Audio capture. */
@@ -74,7 +74,7 @@ export async function startLiveTranscription(
         const text = await transcribeLocalSamples(model.id, piece)
         if (cancelled || turn.discarded || !text) return
         turn.parts.push(text)
-        if (turn === current) onPartial?.(turn.parts.join(' '))
+        onPartial?.(turn.parts.join(' '), turn === current)
       } catch (error) {
         turn.failure = error instanceof Error ? error : new Error(String(error))
       }

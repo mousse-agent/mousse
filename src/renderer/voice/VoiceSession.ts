@@ -161,7 +161,6 @@ export class VoiceSession {
   setMuted(muted: boolean): void {
     if (this.lifetime.signal.aborted || this.muted === muted) return
     this.muted = muted
-    for (const track of this.microphone?.stream.getAudioTracks() ?? []) track.enabled = !muted
     this.heard = false
     this.interruptCandidate = false
     this.partial = ''
@@ -208,7 +207,9 @@ export class VoiceSession {
   }
 
   private syncInput(): void {
-    this.input?.setEnabled(!this.muted && (!this.audible || this.interruptByVoice))
+    const enabled = !this.muted && (!this.audible || this.interruptByVoice)
+    for (const track of this.microphone?.stream.getAudioTracks() ?? []) track.enabled = enabled
+    this.input?.setEnabled(enabled)
   }
 
   private onSpeech(event: 'started' | 'sustained' | 'ended'): void {
@@ -265,7 +266,7 @@ export class VoiceSession {
   private receiveReply(update: VoiceReply): void {
     if (this.lifetime.signal.aborted) return
     if (this.reply && this.reply.turnId !== update.turnId) this.finishReply(this.reply.turnId)
-    const reply = this.reply ??= { turnId: update.turnId, rows: new Map(), suppressed: this.heard }
+    const reply: Reply = this.reply ??= { turnId: update.turnId, rows: new Map(), suppressed: this.heard }
     if (reply.suppressed) return
     const previous = reply.rows.get(update.rowId)
     if (previous === update.text) return
