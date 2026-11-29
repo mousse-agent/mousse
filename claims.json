@@ -133,7 +133,7 @@
         "src/renderer/hooks/useStillPending.ts"
       ],
       "claimedAt": "2026-11-29T20:14:51.347Z",
-      "expiresAt": "2026-11-29T22:14:51.347Z"
+      "expiresAt": "2026-11-29T22:41:19.041Z"
     },
     {
       "task": "issue-514-continue-interrupted-runs",
