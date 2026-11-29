@@ -208,16 +208,22 @@ export function PillSettings({
     ...(choice.builtIn ? { group: 'Built in' } : {})
   }))
 
+  // New bot is offered while the owner has no bot of their own. The picker shows once they do, and whenever the pill
+  // wears a bot other than Mousse (a built-in one such as Meeting notes), so the row names that bot and Mousse is a
+  // choice away.
+  const ownBots = Boolean(choices?.some((choice) => !choice.builtIn))
+  const newBot = <button type="button" className="settings-btn" onClick={() => useBotsStore.getState().openNewBot()}>New bot</button>
+
   return (
     <section id="pill" className="settings-section">
       {saveError && <p className="settings-error" role="alert">{saveError}</p>}
       <SettingsGroup title="Bot" icon={Bot}>
-        {choices && !choices.some((choice) => !choice.builtIn) ? (
+        {choices && !ownBots && chosen === MOUSSE ? (
           <SettingsRow
             title="Bot for the pill"
             anchor="pill-bot"
             description="Mousse, the default. Make a bot in Chats to give the pill its own."
-            control={<button type="button" className="settings-btn" onClick={() => useBotsStore.getState().openNewBot()}>New bot</button>}
+            control={newBot}
           />
         ) : (
           <SettingsRow
@@ -226,13 +232,16 @@ export function PillSettings({
             titleId="pill-bot-title"
             description="Quick chat and voice talk to this bot, and the pill wears its face."
             control={choices && (
-              <Select
-                ariaLabelledBy="pill-bot-title"
-                value={chosen}
-                options={botOptions}
-                align="end"
-                onChange={(value) => save({ botId: value === MOUSSE ? null : value })}
-              />
+              <>
+                <Select
+                  ariaLabelledBy="pill-bot-title"
+                  value={chosen}
+                  options={botOptions}
+                  align="end"
+                  onChange={(value) => save({ botId: value === MOUSSE ? null : value })}
+                />
+                {!ownBots && newBot}
+              </>
             )}
           />
         )}
