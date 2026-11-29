@@ -40,6 +40,8 @@ describe('the local meeting record', () => {
     const meeting = await call('meetings.start', { sources: ['microphone', 'computerAudio'] }) as MeetingRecord
     const { id } = meeting
     expect(meeting).toMatchObject({ sources: ['microphone', 'computerAudio'], state: 'recording', startedAt: expect.any(String) })
+    expect(readdirSync(join(profileHome, 'meetings'))).toEqual([id + '.json'])
+    expect(await call('meetings.get', { id })).toMatchObject({ segments: [] })
     await expect(call('meetings.append', { id, segment: first })).resolves.toEqual({ ok: true })
     // Read the durable bytes before any later RPC, Stop or restart.
     const transcript = join(profileHome, 'meetings', id + '.jsonl')

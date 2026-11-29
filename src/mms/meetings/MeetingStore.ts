@@ -41,8 +41,6 @@ export class MeetingStore {
     }
     if (mkdirSync(this.directory, { recursive: true, mode: 0o700 }) !== undefined)
       fsyncDirectorySync(this.profileHome)
-    // Publish the record last, once its transcript is ready to receive segments.
-    atomicWriteFileSync(this.transcriptPath(record.id), '', { mode: 0o600 })
     return this.save(record)
   }
 
@@ -54,7 +52,17 @@ export class MeetingStore {
       throw new DomainRpcError('invalid_params', 'This source was not recorded for the meeting.')
 
     // A paused recorder can still be transcribing audio captured before Pause.
-    const fd = openSync(this.transcriptPath(id), 'r+')
+    const path = this.transcriptPath(id)
+    const line = Buffer.from(JSON.stringify(segment) + '\n')
+    let fd: number
+    try {
+      fd = openSync(path, 'r+')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      // The first segment publishes the file atomically, after its meeting record already exists.
+      atomicWriteFileSync(path, line, { mode: 0o600 })
+      return
+    }
     try {
       const length = fstatSync(fd).size
       if (length > 0) {
@@ -63,7 +71,6 @@ export class MeetingStore {
         if (last[0] !== 0x0a) throw new Error('The transcript has an incomplete segment.')
       }
       try {
-        const line = Buffer.from(JSON.stringify(segment) + '\n')
         if (writeSync(fd, line, 0, line.length, length) !== line.length)
           throw new Error('Could not write the complete transcript segment.')
         fsyncSync(fd)
@@ -96,7 +103,14 @@ export class MeetingStore {
 
   get(id: string): MeetingDetail {
     const record = this.read(id)
-    const lines = readFileSync(this.transcriptPath(id), 'utf8').split('\n')
+    let transcript: string
+    try {
+      transcript = readFileSync(this.transcriptPath(id), 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { ...record, segments: [] }
+      throw error
+    }
+    const lines = transcript.split('\n')
     // A crash may leave an incomplete last line. Every acknowledged segment ends in a synced newline.
     lines.pop()
     return { ...record, segments: lines.map(line => JSON.parse(line) as MeetingSegment) }
