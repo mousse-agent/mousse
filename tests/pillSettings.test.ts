@@ -34,7 +34,7 @@ describe('pill settings on an existing profile', () => {
     expect(reopened.pill?.voice?.endOfTurnMs ?? DEFAULT_PILL_SETTINGS.voice.endOfTurnMs).toBe(800)
   })
 
-  it('keeps nested changes and desktop shortcut overrides after saving through the daemon and reloading', async () => {
+  it('keeps nested changes after saving through the daemon and reloading', async () => {
     const settings = open()
     const ctx = { mms: { settings } } as HandlerContext
     const save = (partial: Record<string, unknown>) => dispatchMethod(ctx, 'settings.set', { partial })
@@ -48,7 +48,7 @@ describe('pill settings on an existing profile', () => {
       voice: { endOfTurnMs: 500 },
       meeting: { sources: ['microphone', 'computerAudio'] }
     }
-    await save({ pill: first, shortcuts: { 'pill.meetingNotes': 'CommandOrControl+Alt+M' } })
+    await save({ pill: first })
     await save({ pill: { botId: null, position: { laptop: { x: 40, y: 50 } }, voice: { interruptByVoice: true } } })
     await expect(save({ pill: { enabled: false, voice: { endOfTurnMs: 499 } } })).rejects.toThrow('partial.pill.voice.endOfTurnMs')
 
@@ -58,9 +58,31 @@ describe('pill settings on an existing profile', () => {
         botId: null,
         position: { ...first.position, laptop: { x: 40, y: 50 } },
         voice: { endOfTurnMs: 500, interruptByVoice: true }
-      },
-      shortcuts: { 'pill.meetingNotes': 'CommandOrControl+Alt+M' }
+      }
     })
+  })
+
+  it('keeps desktop shortcut overrides through an old build’s app shortcut rewrite and resets them independently', async () => {
+    const settings = open()
+    const ctx = { mms: { settings } } as HandlerContext
+    const desktop = { 'pill.meetingNotes': 'CommandOrControl+Alt+M', 'pill.quickChat': null }
+    const inApp = { 'thread.next': null }
+    await dispatchMethod(ctx, 'settings.set', { partial: { pill: { shortcuts: desktop }, shortcuts: inApp } })
+
+    // Before the pill, an unrelated save replaces the app map with only the older build's known commands.
+    const config = MousseConfigStore.load(home)
+    config.applySettingsPatch({ profile: { username: 'Downgraded' }, shortcuts: inApp })
+    const persisted = MousseConfigStore.load(home).getSettingsSection()
+    expect(persisted.shortcuts).toEqual(inApp)
+    expect(persisted.pill?.shortcuts).toEqual(desktop)
+
+    const reopened = open()
+    expect(reopened.get().pill?.shortcuts).toEqual(desktop)
+    reopened.set({ pill: { shortcuts: { 'pill.meetingNotes': null } } })
+    expect(open().get().pill?.shortcuts).toEqual({ 'pill.quickChat': null })
+    const reset = MousseConfigStore.load(home).getSettingsSection()
+    expect(reset.shortcuts).toEqual(inApp)
+    expect(reset.pill?.shortcuts).toEqual({ 'pill.quickChat': null })
   })
 
   it('ignores invalid fields in a hand-edited profile and keeps valid siblings', () => {

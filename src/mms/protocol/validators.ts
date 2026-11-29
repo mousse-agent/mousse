@@ -1031,7 +1031,7 @@ export function asSettingsPartial(v: unknown): Record<string, unknown> {
   }
   const walked = walk(o, 'partial', 0) as Record<string, unknown>
   if (walked.pill !== undefined) {
-    parsePillSettings(walked.pill, (path, expected) => {
+    parsePillSettings(walked.pill, process.platform, (path, expected) => {
       throw new Error(`partial.${path} ${expected}`)
     })
   }

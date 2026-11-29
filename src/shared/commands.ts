@@ -1141,15 +1141,17 @@ export function findConflicts(overrides: ShortcutOverrides, platform: string): C
 }
 
 /**
- * Cleans stored overrides: keeps only known, non-fixed commands whose value is a parseable binding or
- * `null`, drops hard-reserved chords and entries equal to the default (resolved for the platform),
- * and spells the rest canonically. A bad entry is dropped on its own.
+ * Cleans app or desktop overrides. Keeps only known, non-fixed commands with a parseable binding
+ * or `null`, drops hard-reserved chords and entries equal to the platform default, and spells
+ * the rest canonically. A bad entry is dropped on its own.
  */
-export function normalizeShortcuts(raw: unknown, platform: string): ShortcutOverrides {
+export function normalizeShortcuts(raw: unknown, platform: string, target: 'app' | 'global' = 'app'): ShortcutOverrides {
   const result: ShortcutOverrides = {}
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result
   for (const [id, value] of Object.entries(raw)) {
-    if (!isCommandId(id) || getCommand(id).fixed) continue
+    if (!isCommandId(id)) continue
+    const command = getCommand(id)
+    if (command.fixed || (command.scope === 'global') !== (target === 'global')) continue
     if (value === null) {
       // Unbinding a command that ships without a key is no override.
       if (defaultBindingFor(id, platform) !== null) result[id] = null

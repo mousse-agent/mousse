@@ -115,7 +115,7 @@ function normalizeSettings(settings: MousseSettings): MousseSettings {
   const enabledTools = MOUSSE_BUILTIN_TOOL_IDS.filter((id) => enabledSet.has(id))
   const skills = settings.integrations?.skills
   const { pill: rawPill, ...otherSettings } = settings
-  const pill = parsePillSettings(rawPill)
+  const pill = parsePillSettings(rawPill, process.platform)
   return {
     ...otherSettings,
     ...(pill ? { pill } : {}),

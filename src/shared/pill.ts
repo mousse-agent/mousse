@@ -1,3 +1,5 @@
+import { normalizeShortcuts, type ShortcutOverrides } from './commands'
+
 export type PillSize = 'small' | 'medium' | 'large'
 export type PillMeetingSource = 'microphone' | 'computerAudio'
 
@@ -11,6 +13,8 @@ export type PillSettings = {
   size?: PillSize
   restOpacity?: number
   toastSeconds?: number
+  /** Desktop shortcut overrides, kept here so builds that predate the pill preserve them. */
+  shortcuts?: ShortcutOverrides
   /** Positions keyed by screen layout. */
   position?: Record<string, PillPosition>
   voice?: {
@@ -35,6 +39,7 @@ export const DEFAULT_PILL_SETTINGS = {
 /** Keep valid saved fields or refuse an invalid update through the protocol's error callback. */
 export function parsePillSettings(
   value: unknown,
+  platform: string,
   invalid: (path: string, expected: string) => void = () => {}
 ): PillSettings | undefined {
   function object(item: unknown, path: string, keys?: readonly string[]): Record<string, unknown> | undefined {
@@ -59,13 +64,14 @@ export function parsePillSettings(
     return {}
   }
 
-  const pill = object(value, 'pill', ['enabled', 'botId', 'size', 'restOpacity', 'toastSeconds', 'position', 'voice', 'meeting'])
+  const pill = object(value, 'pill', ['enabled', 'botId', 'size', 'restOpacity', 'toastSeconds', 'shortcuts', 'position', 'voice', 'meeting'])
   if (!pill) return undefined
 
   const bool = (item: unknown): item is boolean => typeof item === 'boolean'
   const inRange = (min: number, max: number, whole = false) => (item: unknown): item is number =>
     typeof item === 'number' && item >= min && item <= max && (!whole || Number.isInteger(item))
 
+  const shortcuts = object(pill.shortcuts, 'pill.shortcuts')
   const position = object(pill.position, 'pill.position')
   const positions: [string, PillPosition][] = []
   for (const [layout, item] of Object.entries(position ?? {})) {
@@ -94,6 +100,7 @@ export function parsePillSettings(
       item === 'small' || item === 'medium' || item === 'large', 'must be small, medium or large'),
     ...field(pill, 'restOpacity', 'pill', inRange(0.1, 1), 'must be between 0.1 and 1'),
     ...field(pill, 'toastSeconds', 'pill', inRange(1, 60, true), 'must be a whole number from 1 to 60'),
+    ...(shortcuts ? { shortcuts: normalizeShortcuts(shortcuts, platform, 'global') } : {}),
     ...(position ? { position: Object.fromEntries(positions) } : {}),
     ...(voice ? {
       voice: {
