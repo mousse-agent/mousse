@@ -63,9 +63,9 @@ import {
   MMS_PROTOCOL_MAX_REPLAYED_RESPONSE_BYTES
 } from './replayCache'
 import { EnvelopeAssembler, envelopeBudget, envelopeFrames } from './envelopeChunks'
-import { withImageBudget } from './transcriptPaging'
+import { newestByCount, withImageBudget } from './transcriptPaging'
 import { cachedUsage, onUsageKept } from './usageReads'
-import { maxConnectionEventBytes, PROTOCOL_CONNECTION_EVENT_TYPES } from './types'
+import { maxConnectionEventBytes, MMS_TRANSCRIPT_NEWEST_MESSAGES, PROTOCOL_CONNECTION_EVENT_TYPES } from './types'
 import { BOTS_BROWSER_STREAM_CAPABILITY } from '../../shared/bots/personal/browser'
 import { BROWSER_VIEW_CAPABILITY } from '../../shared/browser/threadView'
 import { subagentAncestorsOf, subagentParentsOfEvent } from '../run/delegation/subagentEvents'
@@ -681,11 +681,20 @@ export class MmsProtocolServer {
       )
     })
 
-    onOrch('thread-messages', (payload: { threadId: string; messages: unknown; replace?: boolean }) => {
-      const messages = Array.isArray(payload.messages) ? withImageBudget(payload.messages as Array<{ images?: never }>) : payload.messages
-      emitToSubscribers(
-        this.ring.push('thread.messages', { messages, ...(payload.replace ? { replace: true } : {}) }, payload.threadId)
-      )
+    // A turn's end sends the rows it changed (`partial`), merged into what a window holds. A whole transcript (an undo,
+    // a redo, a branch switch) goes out as its newest page, with `earlier` naming the older messages: a window keeps the
+    // page it shows and the older pages it loaded, never every message of a long thread.
+    onOrch('thread-messages', (payload: { threadId: string; messages: unknown; replace?: boolean; partial?: boolean }) => {
+      if (!Array.isArray(payload.messages)) return
+      const all = payload.messages as Array<{ id: string; images?: never }>
+      const page = payload.partial ? { messages: all } : newestByCount(all, MMS_TRANSCRIPT_NEWEST_MESSAGES)
+      const data = {
+        messages: withImageBudget(page.messages),
+        ...(payload.replace ? { replace: true } : {}),
+        ...(payload.partial ? { partial: true } : {}),
+        ...(page.earlier ? { earlier: page.earlier } : {})
+      }
+      emitToSubscribers(this.ring.push('thread.messages', data, payload.threadId))
     })
 
     onOrch('queue-updated', (payload: { threadId: string; items: unknown }) => {

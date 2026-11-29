@@ -690,8 +690,14 @@ export class ThreadStreamAdapter {
           }
           if (!durableTypes.includes(event.type)) throw new NetError('bad_request')
           // A settled record supersedes any streaming delta for the same message.
-          if (event.type === 'thread.messages') this.dropDeltas(thread, isMessageKey)
-          else {
+          if (event.type === 'thread.messages') {
+            // The rows a turn changed (`partial`) supersede only their own streaming deltas.
+            const sync = event.data as { partial?: unknown; messages?: unknown } | undefined
+            const ids = sync?.partial === true && Array.isArray(sync.messages)
+              ? new Set((sync.messages as Array<{ id?: unknown }>).map((row) => 'message:' + String(row?.id)))
+              : undefined
+            this.dropDeltas(thread, ids ? (key) => ids.has(key) : isMessageKey)
+          } else {
             const key = deltaKey(event)
             if (key) this.dropDeltas(thread, (candidate) => candidate === key)
           }

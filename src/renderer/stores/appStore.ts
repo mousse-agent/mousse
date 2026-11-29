@@ -1263,6 +1263,13 @@ export const useAppStore = create<AppState>()(persist(tabFollowing(threadPanels(
         if (snapshot.replace) rememberMessages(snapshot.threadId, sortMessagesDeterministic(snapshot.messages))
         return s
       }
+      // The rows a turn changed are merged into the page the window shows; it keeps its place and its older pages.
+      if (snapshot.partial) {
+        const messages = sharedMessages(s.messages, reconcileMessageSnapshot(s.messages, snapshot.messages))
+        if (messages === s.messages) return s
+        if (s.activeThreadId) rememberMessages(s.activeThreadId, messages)
+        return { messages }
+      }
       const earlier = snapshot.replace ? snapshot.earlier : undefined
       const had = s.activeThreadId ? s.earlierByThread[s.activeThreadId] : undefined
       // A replacement of a long thread's newest part (a resync) keeps the older pages this window loaded:

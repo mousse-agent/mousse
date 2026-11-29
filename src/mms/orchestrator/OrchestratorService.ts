@@ -11939,6 +11939,19 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
+  /**
+   * A turn's end sends the rows it added or replaced (those not among `rowsAtStart`), marked `partial`: readers merge
+   * them into what they hold, as they merged the whole transcript this used to send. A window showing a long thread's
+   * newest page keeps that page, instead of being given every message at each turn's end. Each row also went out as
+   * it was written; this repeats the turn's rows so one lost on the way still shows.
+   */
+  private emitTurnMessages(session: ThreadSession, rowsAtStart: ReadonlySet<ChatMessage>): void {
+    const changed = session.messages.filter((message) => !rowsAtStart.has(message) && !message.hidden)
+    if (!changed.length) return
+    this.maskThreadSecrets(session.threadId, changed)
+    this.emit('thread-messages', { threadId: session.threadId, messages: changed, partial: true })
+  }
+
   /** Always emit thread-scoped add; legacy `message` only for the bound session. */
   private emitMessageAdded(message: ChatMessage): void {
     const threadId = this.session.threadId
@@ -16094,6 +16107,8 @@ export class OrchestratorService extends EventEmitter {
     }
   ): Promise<OrchestratorResponse> {
     const session = this.session
+    // The transcript's rows as the turn begins: its end sends only the rows added or replaced since (`emitTurnMessages`).
+    const rowsAtStart = new Set(session.messages)
     const queueItemId = opts?.queueItemId
     const claimOwnerToken = opts?.claimOwnerToken
     const suppressAutoQueueDrain = opts?.suppressAutoQueueDrain === true
@@ -17679,7 +17694,7 @@ export class OrchestratorService extends EventEmitter {
       })
       await checkpointTurn('stopped')
       this.persist(true)
-      this.emitThreadMessages(session.threadId, session.messages)
+      this.emitTurnMessages(session, rowsAtStart)
       settleOnce(false, false, true)
       this.releaseSessionExecutionLease(session)
       // The queue is held while the run is paused (`scheduleQueueDrain`); this drain is what picks up the continue
@@ -17784,7 +17799,7 @@ export class OrchestratorService extends EventEmitter {
       this.persist(true)
       // Cross-channel IPC delivery and an in-flight renderer snapshot can otherwise leave
       // the persisted stopped message invisible until the thread is reopened.
-      this.emitThreadMessages(session.threadId, session.messages)
+      this.emitTurnMessages(session, rowsAtStart)
       this.emit('response', response)
       settleOnce(true)
       // Stop aborts the active turn but retains normal queued messages.
@@ -17991,7 +18006,7 @@ export class OrchestratorService extends EventEmitter {
     }
     turnBoundaryMark(session.threadId, 'completed')
     this.emit('response', response)
-    this.emitThreadMessages(session.threadId, session.messages)
+    this.emitTurnMessages(session, rowsAtStart)
     settleOnce(aborted, executionFailed)
     this.releaseSessionExecutionLease(session)
     if (!suppressAutoQueueDrain) session.drainAfterSettle = true
