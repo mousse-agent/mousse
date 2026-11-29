@@ -82,7 +82,20 @@ async function fixture() {
     }
     return methods
   }
-  return { browser, bots, turn, call, idle, origin: site.origin, workerCalls }
+  /** From now on the worker takes `ms` longer to list the tabs for the owner's view; how many such lists were asked. */
+  const slowTabList = (ms: number) => {
+    const asked = { count: 0 }
+    const original = broker.call.bind(broker)
+    broker.call = async (request, options) => {
+      if (request.method === 'tabs.list' && request.params.viewer === true) {
+        asked.count += 1
+        await sleep(ms)
+      }
+      return original(request, options)
+    }
+    return asked
+  }
+  return { browser, bots, turn, call, idle, origin: site.origin, workerCalls, slowTabList }
 }
 
 /** A view watching a bot's browser: what it was sent, and how long each delivery takes. */
@@ -412,6 +425,44 @@ describe.skipIf(!chrome.ok)('a bot\'s own browser', () => {
     expect((await call(chat, 'browser_observe', {})).error).toBeUndefined()
     expect((await bots.view(BOT_A, {})).tabId).toBe(chatTab)
     view.close()
+  }, 60_000)
+
+  it('a run that closes the tab its owner is using is told they are using it, and the tab stays; its other tabs still close', async () => {
+    const { bots, turn, call, origin } = await fixture()
+    const chat = turn(BOT_A, 'act-chat')
+    const own = (await call(chat, 'browser_open', { url: `${origin}/nav-a.html` })).observation!.tabId
+    const second = (await call(chat, 'browser_tabs', { operation: 'new', url: `${origin}/nav-b.html` })).tabs!.find((tab) => tab.id !== own)!.id
+    const view = viewer()
+    await bots.watch(BOT_A, 'w1', { width: 480, fps: 5, connectionId: 'c1', viewId: 'view-a', lifetime: view.lifetime, emit: view.emit })
+    const added = await bots.tab(BOT_A, 'view-a', { op: 'new', url: `${origin}/nav-a.html` }, 'c1')
+    const mine = added.browser.tabId!
+    // The owner is using their new tab: the run's close of it is refused as acting is, and it stays open.
+    expect((await call(chat, 'browser_tabs', { operation: 'close', tabId: mine })).error).toMatch(/^human_controlled: Your owner is using your browser now/)
+    expect((await bots.view(BOT_A, {})).tabs!.map((tab) => tab.id)).toEqual([own, second, mine])
+    // A tab of its own they are not using closes meanwhile.
+    expect((await call(chat, 'browser_tabs', { operation: 'close', tabId: second })).error).toBeUndefined()
+    expect((await bots.view(BOT_A, {})).tabs!.map((tab) => tab.id)).toEqual([own, mine])
+    // Given back, the tab is the run's to close.
+    await bots.hold(BOT_A, 'view-a', { op: 'release', holdId: added.hold!.id }, 'c1')
+    expect((await call(chat, 'browser_tabs', { operation: 'close', tabId: mine })).error).toBeUndefined()
+    expect((await bots.view(BOT_A, {})).tabs!.map((tab) => tab.id)).toEqual([own])
+    view.close()
+  }, 60_000)
+
+  it('a read of the browser\'s state answers from its tabs as last listed, never waiting for the worker to list them again, except for a tab just opened', async () => {
+    const { bots, turn, call, origin, slowTabList } = await fixture()
+    const chat = turn(BOT_A, 'act-chat')
+    const own = (await call(chat, 'browser_open', { url: `${origin}/nav-a.html` })).observation!.tabId
+    expect((await bots.view(BOT_A, {})).tabs!.map((tab) => tab.id)).toEqual([own])
+    const asked = slowTabList(2_000)
+    const started = Date.now()
+    expect((await bots.view(BOT_A, {})).tabs!.map((tab) => tab.id)).toEqual([own])
+    expect(Date.now() - started).toBeLessThan(1_000)
+    // They were read again behind the answer.
+    await expect.poll(() => asked.count).toBeGreaterThan(0)
+    // A tab the run just opened is in the next answer: that read waits for the list.
+    const second = (await call(chat, 'browser_tabs', { operation: 'new', url: `${origin}/nav-b.html` })).tabs!.find((tab) => tab.id !== own)!.id
+    expect((await bots.view(BOT_A, {})).tabs!.map((tab) => tab.id)).toEqual([own, second])
   }, 60_000)
 
   it('the owner\'s view comes from the tab\'s screencast: a still page is the same picture, a change shows as it is painted', async () => {
