@@ -1115,11 +1115,10 @@ export class MmsProfileServices {
     const ptys = this.ptyManager
     this.orchestrator.setBotNames(personalBots ? (botId) => personalBots.botName(botId) : null)
     const answerMemory = botMemory
-    if (personalBots && answerMemory) this.orchestrator.setAnsweredAsPreamble((botId, reader) => {
-      if (reader !== undefined && !this.botReach?.canReach(botId, reader)) return undefined
+    if (personalBots && answerMemory) this.orchestrator.setAnsweredAsPreamble((botId) => {
       const bot = this.threadAnswerBot(botId)
       return bot ? answeredAsPreamble(bot, answerMemory.active(botId), Date.now()) : undefined
-    })
+    }, (botId, reader) => this.botReach?.canReach(botId, reader) === true)
     // A bot answers for the threads it started while it exists, is not paused and holds "use your threads" (`supervisorOf`).
     const botStore = opened?.store
     this.orchestrator.setBotSupervision(personalBots && botStore ? (botId) => {

@@ -487,6 +487,13 @@ function sentFromOf(ctx: HandlerContext): { node: string } | undefined {
   return caller ? { node: caller.node } : undefined
 }
 
+/** Only the authenticated local GUI and CLI connections can stamp local sends. */
+function turnSenderOf(ctx: HandlerContext): { sentFrom?: { node: string }; localSender?: true } {
+  const sentFrom = sentFromOf(ctx)
+  if (sentFrom) return { sentFrom }
+  return connectionIsLocal(ctx.connection) ? { localSender: true } : {}
+}
+
 /** Records on the thread that its latest message came from another computer (a routed call), without moving it in the sidebar. */
 function noteSentFrom(ctx: HandlerContext, threadId: string): void {
   const sentFrom = sentFromOf(ctx)
@@ -1370,7 +1377,8 @@ function pullRequestThreadService(ctx: HandlerContext): PullRequestThreadService
         forceQueue: false,
         awaitMode: 'ack',
         ...(limit ? { permissionMode: limit } : {}),
-        ...(sentFrom ? { sentFrom, actor: questionAnswerer(ctx) } : {})
+        ...turnSenderOf(ctx),
+        ...(sentFrom ? { actor: questionAnswerer(ctx) } : {})
       })
     }
   })
@@ -3185,7 +3193,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const conversationBranchId = asOptionalString(p.conversationBranchId, 256)
       const input = conversationBranchId ? { ...(typeof prepared === 'string' ? { content: prepared } : prepared), conversationBranchId } : prepared
       const limit = deviceLimit(ctx)
-      const sentFrom = sentFromOf(ctx)
       // A send bound to what the composer showed: compared here, and again inside the engine's admission. The turn is then
       // pinned to the compared model and capped at the compared mode, so a later change can only narrow it.
       // A thread a window made for its first message runs that message only bound to what a window showed: a window here,
@@ -3225,7 +3232,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         // A bound send runs on the model and in at most the mode that were shown, and never waits in the queue. The
         // engine compares again inside its admission, under the thread's lock, before the run is committed.
         ...(bound ? { permissionMode: bound.permissionMode, refuseQueue: true, bindCheck: () => { boundTurnSettings(ctx, threadId, p.expect, limit) }, ...(bound.model ? { modelOverride: bound.model } : {}) } : {}),
-        ...(sentFrom ? { sentFrom } : {}),
+        ...turnSenderOf(ctx),
         ...(refuseWhilePaused ? { refuseWhilePaused } : {}),
         ...(continuationOfRunId ? { continuationOfRunId, acknowledgeUncertain } : {})
       }))
@@ -3304,7 +3311,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asString(p.threadId, 'threadId', 256)
       if (ctx.mms.threads.getThread(threadId)) await ctx.mms.orchestrator.ensureSessionLoaded(threadId).catch(() => undefined)
       showWrittenThread(ctx, threadId)
-      const response = await ctx.mms.orchestrator.retrySetup(threadId, sentFromOf(ctx))
+      const response = await ctx.mms.orchestrator.retrySetup(threadId, turnSenderOf(ctx))
       return { ok: true, queued: response.queued === true }
     }
     case 'orchestrator.retry': {
@@ -3517,7 +3524,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const item = ctx.mms.orchestrator.enqueueForThread(
         threadId,
         await prepareChatInput(ctx, threadId, { content, mode, images }, p),
-        { source, ...(limit ? { permissionMode: limit } : {}), ...(sentFromOf(ctx) ? { sentFrom: sentFromOf(ctx) } : {}) }
+        { source, ...(limit ? { permissionMode: limit } : {}), ...turnSenderOf(ctx) }
       )
       noteSentFrom(ctx, threadId)
       return { item: withImageBudget([item])[0], items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
@@ -3533,8 +3540,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // Who wrote the message and the mode limit it carries stay as they are; the edit changes the text and chat mode only.
       // An edit from another computer leaves the message no looser than that computer's limit and records the sender.
       const limit = deviceLimit(ctx)
-      const sentFrom = sentFromOf(ctx)
-      const item = queueRpc(() => ctx.mms.orchestrator.editQueuedItem(threadId, itemId, { content, mode }, { expectedRevision, ...(limit ? { permissionMode: limit } : {}), ...(sentFrom ? { sentFrom } : {}) }))
+      const item = queueRpc(() => ctx.mms.orchestrator.editQueuedItem(threadId, itemId, { content, mode }, { expectedRevision, ...(limit ? { permissionMode: limit } : {}), ...turnSenderOf(ctx) }))
       noteSentFrom(ctx, threadId)
       return { item: withImageBudget([item])[0], items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
     }
