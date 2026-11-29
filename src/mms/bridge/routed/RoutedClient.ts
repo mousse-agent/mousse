@@ -520,7 +520,7 @@ export class RoutedClient {
 
   /** One value, whole, to an owner from before parts (`RoutedStager`): sent once more after a lost link. */
   private async stageWhole(node: NodeId, computer: ComputerRef, value: unknown, signal: AbortSignal): Promise<string> {
-    let session = this.sessionOrOffline(node, computer)
+    let session = await this.sessionOrOffline(node, computer, signal)
     for (let attempt = 0; ; attempt += 1) {
       try {
         return await this.deps.stager!.stage(session, value, signal)
