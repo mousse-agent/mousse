@@ -6,12 +6,14 @@ import { MousseMainService } from '../../src/mms/MousseMainService'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import type { BotStore } from '../../src/mms/bots/store/BotStore'
 import { MmsListsSource } from '../../src/mms/bridge/remote/MmsListsSource'
+import { MmsRemoteBackend } from '../../src/mms/bridge/remote/MmsBackend'
 import { MmsThreadSource } from '../../src/mms/bridge/remote/MmsThreadSource'
 import type { ThreadSourceEvent } from '../../src/mms/bridge/remote/ThreadStreamAdapter'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
 import { testHarness } from '../../src/mms/run/testkit/harness'
 import type { BotDefinition } from '../../src/shared/bots/personal/definition'
 import { slotsAllOn, withSlots } from '../../src/shared/bots/personal/modelSlots'
+import type { NodeId } from '../../src/shared/net/ids'
 import { lastUsedChatModel } from '../../src/shared/settings'
 import type { Thread } from '../../src/shared/types'
 import { VendorAdapter } from '../run/appToolVendorFixture'
@@ -142,6 +144,16 @@ describe('threads answered as a bot', () => {
       expect(read('other')).not.toHaveProperty('answeredAs')
       expect(read()).not.toHaveProperty('answeredAs')
     }
+    const backend = new MmsRemoteBackend(mms)
+    const params = { threadId: thread.id }
+    const reached = { node: 'reached' as NodeId }
+    const other = { node: 'other' as NodeId }
+    await expect(backend.execute('threads.get', params, reached)).resolves.toMatchObject({ thread: { answeredAs: thread.answeredAs } })
+    await expect(backend.execute('threads.get', params, other)).resolves.toMatchObject({ thread: { id: thread.id } })
+    expect(JSON.stringify(await backend.execute('threads.get', params, other))).not.toContain('answeredAs')
+    const rename = await backend.execute('threads.rename', { ...params, name: 'Meeting follow-up' }, reached)
+    expect(rename).toMatchObject({ thread: { name: 'Meeting follow-up' } })
+    expect(JSON.stringify(rename)).not.toContain('answeredAs')
     const events: ThreadSourceEvent[] = []
     const off = source('reached').onThread(thread.id, (event) => events.push(event))
     try {
