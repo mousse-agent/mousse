@@ -1337,6 +1337,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Networking, devices, profiles and speech relay are managed on each computer itself.'
   },
   {
+    prefixes: ['meetings.'],
+    reason: 'A meeting record and its transcript belong to the window on the computer that recorded them.'
+  },
+  {
     prefixes: ['browser.', 'chatResources.', 'integrations.'],
     reason: 'They need the window of the computer that hosts them.'
   },
