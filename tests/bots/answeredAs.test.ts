@@ -225,6 +225,11 @@ describe('threads answered as a bot', () => {
       expect(vendor.bridges[index + 1].turnPreamble.includes(remembered), `${via} ${method} from ${node}`).toBe(node === 'reached')
     }
     expect(forgetConversation).toHaveBeenCalledWith({ threadId: continued.id, instanceId: TALK.instanceId })
+
+    // A phone's legacy approval continuation has no device id and arrives as an internal send.
+    const { thread } = await create()
+    await mms.orchestrator.send('Continue where you left off.', false, { threadId: thread.id, source: 'internal' })
+    expect(vendor.bridges.at(-1)?.turnPreamble).not.toContain(remembered)
   })
 
   it('keeps the first-turn journal entry forgotten when the thread continues', async () => {
