@@ -240,16 +240,28 @@ describe('Settings › Pill', () => {
       expect(row('Quick chat').textContent).not.toContain('In use by another app')
     })
 
-    it('in a Wayland session, says shortcuts may not work and shows the commands to bind in the system', async () => {
-      status = { waylandFallback: true, bindings: {} }
+    it('in a Wayland session, says shortcuts may not work and shows the installed launcher with each action', async () => {
+      const appImage = "'/home/me/Apps/Mousse.AppImage'"
+      status = { waylandFallback: true, launchCommand: { command: appImage, isDevelopment: false }, bindings: {} }
       await show()
       const group = host.querySelector('[data-settings-anchor="pill-shortcuts"]')!
       expect(group.textContent).toContain('may not work in this Wayland session')
-      expect(row('Quick chat').textContent).toContain('mousse --pill=quick-chat')
-      expect(row('Show or hide the pill').textContent).toContain('mousse --pill=toggle-pill')
-      expect(row('Meeting notes').textContent).toContain('mousse --pill=meeting-notes')
+      expect(group.textContent).not.toContain('development build')
+      expect(row('Quick chat').textContent).toContain(`${appImage} --pill=quick-chat`)
+      expect(row('Show or hide the pill').textContent).toContain(`${appImage} --pill=toggle-pill`)
+      expect(row('Meeting notes').textContent).toContain(`${appImage} --pill=meeting-notes`)
+      expect(group.textContent).not.toContain('mousse --pill')
       expect(button('Change Quick chat shortcut')).toBeNull()
       expect(button('Copy the Quick chat command')).toBeTruthy()
+    })
+
+    it('in a Wayland session of a development build, says the commands run in the checkout', async () => {
+      status = { waylandFallback: true, launchCommand: { command: 'npx electron .', isDevelopment: true }, bindings: {} }
+      await show()
+      const group = host.querySelector('[data-settings-anchor="pill-shortcuts"]')!
+      expect(group.textContent).toContain('development build')
+      expect(group.textContent).toContain('Mousse checkout folder')
+      expect(row('Voice chat').textContent).toContain('npx electron . --pill=voice-chat')
     })
   })
 })
