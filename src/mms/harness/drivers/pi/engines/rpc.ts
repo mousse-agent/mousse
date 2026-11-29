@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { dirname, join } from 'node:path'
 import type { HarnessCaps } from '../../../../../shared/harness/types'
 import type { LocalModelFacts } from '../../../../../shared/localServers'
-import { hasContainmentEvidence, PI_RPC_EVIDENCE_ITEMS, PI_RPC_NO_SHELL_ITEMS, type ContainmentEvidence } from '../../../compatibility'
+import { hasContainmentEvidence, PI_RPC_EVIDENCE_ITEMS, PI_RPC_NO_SHELL_ITEMS, type ContainmentEvidence } from '../../../containmentEvidence'
 import type { DriverContext, DriverRuntime, LiveProcessHost } from '../../../driver'
 import { PiRpcEngine, type PiEngineCatalog, type PiMousseTool, type PiRpcEngineOptions } from '../../../pi/engine'
 import type { PiRuntimePaths } from '../../../pi/launch'
@@ -63,7 +63,7 @@ export interface PiRpcEvidenceInput {
 }
 
 /**
- * What the evidence suite proved on this platform for this exact Pi version (`compatibility.ts`):
+ * What the evidence suite proved on this platform for this exact Pi version (`containmentEvidence.ts`):
  * every item, the contained shell included (`shell`); every item but the contained shell
  * (`no_shell`, a no-shell record); or nothing (`none`).
  */

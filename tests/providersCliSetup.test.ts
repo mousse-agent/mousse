@@ -276,13 +276,11 @@ describe('Agent editor layout', () => {
   })
 
   it('offers the update once: on its chip, not again on the status', () => {
-    for (const compatibility of [{ state: 'tested' as const }, { state: 'known_broken' as const, knownProblem: { reason: 'Breaks sign-in.', fixedIn: '2.2.0' } }]) {
-      const entry = snapshot({ compatibility, update: { kind: 'advisory', command: 'npm i -g @anthropic-ai/claude-code', latestVersion: '2.2.0' } })
-      const status = describeStatus(entry)
-      expect(status.nextStep?.action).toBe('update')
-      const html = renderToStaticMarkup(createElement(AgentEditor, { snapshot: entry, status, actions, onSaveModelPrefs: noop, onRefreshModels: noop }))
-      expect(buttons(html).filter((label) => /^Update/.test(label))).toEqual(['Update now'])
-    }
+    const entry = snapshot({ update: { kind: 'advisory', command: 'npm i -g @anthropic-ai/claude-code', latestVersion: '2.2.0' } })
+    const status = describeStatus(entry)
+    expect(status.nextStep?.action).toBe('update')
+    const html = renderToStaticMarkup(createElement(AgentEditor, { snapshot: entry, status, actions, onSaveModelPrefs: noop, onRefreshModels: noop }))
+    expect(buttons(html).filter((label) => /^Update/.test(label))).toEqual(['Update now'])
   })
 })
 

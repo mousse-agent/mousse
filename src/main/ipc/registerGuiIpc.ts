@@ -501,7 +501,6 @@ export const REMOTE_PROVIDER_RESULTS: Readonly<Record<string, string>> = Object.
   'providers.instances.signIn': 'operation',
   'providers.instances.respondSignIn': 'ok',
   'providers.instances.signOut': 'snapshot',
-  'providers.instances.allowKnownProblem': 'snapshot',
   'providers.instances.recheck': 'snapshot',
   'providers.instances.refreshModels': 'snapshot',
   'providers.instances.refreshAllModels': 'results',
@@ -4105,7 +4104,6 @@ export function registerGuiIpc(
   const setInstanceVendorSetting = instanceCommand('providers.instances.setVendorSetting', 'settings')
   const instanceModelRoute = instanceCommand('providers.instances.modelRoute', 'route')
   const setInstanceModelRoute = instanceCommand('providers.instances.setModelRoute', 'route')
-  const allowKnownProblem = instanceCommand('providers.instances.allowKnownProblem', 'snapshot')
   const moveInstance = instanceCommand('providers.instances.move', 'result')
   const removeInstanceInstall = instanceCommand('providers.instances.removeInstall', 'result')
   const searchRegistry = instanceCommand('providers.registry.search', 'agents')
@@ -4152,8 +4150,6 @@ export function registerGuiIpc(
       instanceId: input?.instanceId,
       route: input?.route ? { table: input.route.table, baseUrl: input.route.baseUrl } : null
     }))
-  registerHandler('providers:instances:allowKnownProblem', async (_e, instanceId: string, version: string) =>
-    allowKnownProblem({ instanceId, version }))
   registerHandler('providers:instances:move', async (_e, instanceId: string, toInstanceId: string, options?: { copyKey?: boolean }) =>
     moveInstance({ instanceId, toInstanceId, copyKey: options?.copyKey === true }))
   registerHandler('providers:instances:removeInstall', async (_e, instanceId: string, force: unknown) =>

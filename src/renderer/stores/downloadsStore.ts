@@ -80,8 +80,6 @@ export interface ProviderUpdateOffer {
   label: string
   fromVersion?: string
   toVersion?: string
-  /** Newer than the versions Mousse was tested with; still offered. */
-  untested: boolean
   /** Mousse cannot run the update: needs administrator rights, or the install method is unknown. */
   manual: boolean
   /** The command to copy for a manual update, when there is one. */
@@ -191,7 +189,6 @@ export function providerUpdateOffers(snapshots: readonly InstanceSnapshot[] | un
       label: snapshot.displayName,
       ...(snapshot.binary?.version ? { fromVersion: snapshot.binary.version } : {}),
       ...(update.latestVersion ? { toVersion: update.latestVersion } : {}),
-      untested: Boolean(update.untested),
       manual,
       ...(manual && update.kind === 'advisory' ? { command: update.command } : {})
     })
