@@ -2,7 +2,7 @@ import { createRoot } from 'react-dom/client'
 import { DEFAULT_PILL_SETTINGS, PILL_BEAD_SIZE } from '../../shared/pill'
 import type { MousseSettings } from '../../shared/settings'
 import '../styles/global.css'
-import './pill.css'
+import '../styles/pill.css'
 
 createRoot(document.getElementById('root')!).render(<div className="pill-shell" />)
 
