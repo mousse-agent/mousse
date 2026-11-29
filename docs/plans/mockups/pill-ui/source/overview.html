@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>Floating pill — overview of the recommended look</title>
+<!-- Contact sheet for shots/overview.png: the recommended pill (A, Clay bead) in every main state, dark band then light band.
+     Markup is copied from pages 01–05 so the sheet matches them. Rebuild: node source/shoot.mjs source/overview --theme dark --dpr 2 -->
+<link rel="stylesheet" href="../assets/pill.css">
+<link rel="stylesheet" href="../assets/pets.css">
+<script src="../assets/icons.js"></script>
+<script src="../assets/logo.js"></script>
+<script src="../assets/pill.js" defer></script>
+<style>
+  body { background: #101114; }
+  .sheet { width: 1440px; margin: 0 auto; }
+  .head { padding: 26px 40px 18px; background: #101114; color: #ece9f1; }
+  .head h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: -.01em; }
+  .head p { margin: 4px 0 0; font-size: 13px; color: rgba(236,233,241,.62); max-width: 980px; }
+  .band { background: var(--page-bg); color: var(--page-ink); padding: 18px 40px 30px; }
+  .band > h2 { margin: 0 0 4px; font-size: 13px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--page-sub); }
+  .row { display: grid; gap: 14px; margin-top: 14px; }
+  .row.c6 { grid-template-columns: repeat(6, 1fr); }
+  .row.c4 { grid-template-columns: repeat(4, 1fr); }
+  .row.c3 { grid-template-columns: repeat(3, 1fr); }
+  .row h3 { grid-column: 1 / -1; margin: 6px 0 -6px; font-size: 12px; font-weight: 600; color: var(--page-sub); }
+  .cell { margin: 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+  .cell .desk { height: 112px; }
+  .cell .desk.card { height: 330px; }
+  .cell figcaption { font-size: 12px; color: var(--page-sub); padding: 0 2px; }
+  .cell figcaption b { color: var(--page-ink); font-weight: 600; margin-right: 4px; }
+  /* Shared bits the pages keep in their own <style> */
+  .pillat { position: absolute; right: 22px; bottom: 22px; }
+  .popat { position: absolute; right: 22px; bottom: 72px; }
+  .qc { right: 22px; top: 14px; bottom: 72px; width: 300px; }
+  .qc .qc-body { min-height: 0; overflow: hidden; }
+  .mailwin { left: 14px; top: 14px; width: 66%; height: 400px; }
+  .mailwin .field.big { min-height: 70px; font-size: 12.5px; }
+  .pill.recording { box-shadow: var(--ui-specular), 0 0 0 1.5px color-mix(in srgb, var(--danger) 62%, transparent), var(--pill-drop); }
+  .rec-dot.live { animation: recbreathe 2s ease-in-out infinite; }
+  @keyframes recbreathe { 0%, 100% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 18%, transparent); } 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--danger) 8%, transparent); } }
+  .reduced .rec-dot.live { animation: none; }
+  .rec-dot.held { background: var(--text-secondary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--text-secondary) 16%, transparent); }
+  .pill .time.paused { color: var(--text-secondary); }
+  .ready { width: 270px; padding: 12px; white-space: normal; }
+  .ready .h { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-secondary); }
+  .ready .t { margin: 6px 0 4px; font-size: 13.5px; font-weight: 600; }
+  .ready .b { font-size: 12.5px; line-height: 1.45; color: var(--text-secondary); }
+  .ready .counts { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .ready .counts span { height: 22px; padding: 0 8px; border-radius: 999px; display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; background: color-mix(in srgb, var(--text-primary) 7%, transparent); color: var(--text-primary); }
+  .ready .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+  .pop.capat { right: 22px; bottom: 72px; width: 280px; }
+</style>
+</head>
+<body>
+<div class="sheet">
+  <header class="head">
+    <h1>Floating pill · A, Clay bead · every main state</h1>
+    <p>True size (40 px tall pill) on small fake desktops. Dark theme above, light below. The same markup as pages 01–05; open those pages for the states in between and what comes next.</p>
+  </header>
+  <template id="sheet">
+    <div class="row c6">
+      <h3>At rest and while you are away</h3>
+      <figure class="cell"><div class="desk"><div class="center"><span class="pill solo"><span class="bead"><span class="pet pet-idle" data-t="0.5"></span></span></span></div></div><figcaption><b>At rest</b>40 px bead</figcaption></figure>
+      <figure class="cell"><div class="desk"><div class="center"><span class="pill"><span class="bead"><span class="pet pet-idle" data-t="2"></span></span><button class="pbtn"><i data-ic="AiVoice" data-size="16"></i></button><button class="pbtn"><i data-ic="MoreHorizontal" data-size="16"></i></button></span></div></div><figcaption><b>Hover</b>Voice and More</figcaption></figure>
+      <figure class="cell"><div class="desk"><div class="center"><span class="pill solo"><span class="bead"><span class="pet pet-paused"></span></span><span class="zz">z</span></span></div></div><figcaption><b>Dozing</b>after 15 min</figcaption></figure>
+      <figure class="cell"><div class="desk"><div class="center"><span class="pill solo"><span class="orbit"></span><span class="bead"><span class="pet pet-working"></span></span></span></div></div><figcaption><b>Working</b>reply running</figcaption></figure>
+      <figure class="cell"><div class="desk"><div class="center"><span class="pill solo"><span class="bead"><span class="pet pet-needs_you"></span></span><span class="badge warn"></span></span></div></div><figcaption><b>Waiting for you</b>question or approval</figcaption></figure>
+      <figure class="cell"><div class="desk"><div class="center"><span class="pill solo"><span class="bead"><span class="pet pet-happy"></span></span><span class="badge"></span></span></div></div><figcaption><b>Reply ready</b>accent dot</figcaption></figure>
+    </div>
+    <div class="row c4">
+      <h3>Menus, panels and cards</h3>
+      <figure class="cell"><div class="desk card" data-bg="doc:h=230 browser:x=58:y=34:h=180">
+          <div class="float menu popat" style="width:236px">
+            <div class="mi"><i data-ic="MessageSquarePlus"></i>Quick chat<span class="kbd"><span>Ctrl</span><span>Alt</span><span>Space</span></span></div>
+            <div class="mi"><i data-ic="AiVoice"></i>Voice conversation<span class="kbd"><span>Ctrl</span><span>Alt</span><span>V</span></span></div>
+            <div class="mi"><i data-ic="VoiceToText"></i>Dictate<span class="kbd"><span>Ctrl</span><span>⇧</span><span>Space</span></span></div>
+            <div class="mi hover"><i data-ic="NotebookPen"></i>Meeting notes…</div>
+            <div class="msep"></div>
+            <div class="mi"><i data-ic="EyeOff"></i>Hide pill<span class="kbd"><span>Ctrl</span><span>Alt</span><span>P</span></span></div>
+            <div class="mi"><i data-ic="Settings"></i>Pill settings</div>
+          </div>
+          <div class="pillat"><span class="pill"><span class="bead"><span class="pet pet-idle" data-t="3"></span></span><button class="pbtn"><i data-ic="AiVoice" data-size="16"></i></button><button class="pbtn on"><i data-ic="MoreHorizontal" data-size="16"></i></button></span></div>
+        </div><figcaption><b>More</b>every mode and its shortcut</figcaption></figure>
+      <figure class="cell"><div class="desk card" data-bg="code:h=300">
+          <div class="qc">
+            <div class="qc-head"><div class="qc-title">Declining a meeting politely<small>Claude · Sonnet 5.5</small></div><button class="qc-icon"><i data-ic="ExternalLink"></i></button><button class="qc-icon"><i data-ic="Minus"></i></button></div>
+            <div class="qc-body" style="justify-content:flex-end">
+              <div class="msg-user">A friendly no for Thursday at 3?</div>
+              <div class="msg-agent"><p>"Hi Sam, thanks for the invite. I can't make Thursday at 3, but I'm happy to<span class="stream-caret"></span></p></div>
+            </div>
+            <div class="composer"><div class="input ph">Reply…</div><div class="foot"><button class="model-btn"><span class="amark claude">C</span><b>Claude</b>Sonnet 5.5<i data-ic="ChevronDown" data-size="12"></i></button><span style="display:flex;gap:2px;align-items:center"><button class="cbtn"><i data-ic="Mic" data-size="16"></i></button><button class="send stop"><i data-ic="Square" data-size="14"></i></button></span></div></div>
+          </div>
+          <div class="pillat"><span class="pill solo"><span class="bead"><span class="pet pet-speaking"></span></span></span></div>
+        </div><figcaption><b>Quick chat</b>reply streaming in the panel</figcaption></figure>
+      <figure class="cell"><div class="desk card" data-bg="call:h=190 doc:x=63:y=40:w=40:h=170">
+          <div class="float ready popat">
+            <div class="h"><i data-ic="CircleCheck" data-size="13" class="ok-ic"></i>Notes ready · just now</div>
+            <div class="t">Weekly sync, 29 Nov</div>
+            <div class="b">Beta moves to the 12th; Ana owns the help pages and Tomás the release notes.</div>
+            <div class="counts"><span>3 decisions</span><span>5 action items</span><span><i data-ic="FileText" data-size="12"></i>Transcript</span></div>
+            <div class="actions"><button class="btn quiet sm">Later</button><button class="btn primary sm">Open notes</button></div>
+          </div>
+          <div class="pillat"><span class="pill solo"><span class="bead"><span class="pet pet-happy"></span></span><span class="badge"></span></span></div>
+        </div><figcaption><b>Notes ready</b>meeting notes written</figcaption></figure>
+      <figure class="cell"><div class="desk card">
+          <div class="win mailwin"><div class="bar"><i></i><i></i><i></i><span>New message</span></div><div class="body" style="padding-top:8px"><div class="lbl">Message</div><div class="field focus big">Hi Priya,<br><span class="caret"></span></div></div></div>
+          <div class="float pop capat"><h4><i data-ic="Lock" class="warn-ic"></i>Allow Mousse to type for you</h4><p>macOS only lets apps type into other apps with <b style="color:var(--text-primary);font-weight:500">Accessibility</b> permission.</p><p style="margin-top:8px"><i data-ic="Copy" style="display:inline-block;vertical-align:-2px;margin-right:4px"></i>Your words are copied. Press ⌘V to paste them.</p><div class="actions"><button class="btn quiet">Not now</button><button class="btn primary">Open System Settings</button></div></div>
+          <div class="pillat"><span class="pill solo"><span class="bead"><span class="pet pet-needs_you"></span></span><span class="badge warn"></span></span></div>
+        </div><figcaption><b>Error</b>typing blocked: names the permission</figcaption></figure>
+    </div>
+    <div class="row c4">
+      <h3>Voice conversation</h3>
+      <figure class="cell"><div class="desk"><div class="center"><span class="pill"><span class="bead"><span class="pet pet-listening" data-t="1.2"></span></span><span class="wave" data-w="112" data-src="quiet" data-seed="3"></span><button class="pbtn"><i data-ic="Mic"></i></button><button class="pbtn"><i data-ic="X"></i></button></span></div></div><figcaption><b>Listening</b>ready for you</figcaption></figure>
+      <figure class="cell"><div class="desk"><div class="center"><span class="pill"><span class="bead"><span class="pet pet-hearing"></span></span><span class="wave" data-w="112" data-seed="2"></span><button class="pbtn"><i data-ic="Mic"></i></button><button class="pbtn"><i data-ic="X"></i></button></span></div></div><figcaption><b>Hearing you</b>your wave</figcaption></figure>
+      <figure class="cell"><div class="desk"><div class="center"><span class="pill"><span class="bead"><span class="pet pet-thinking"></span></span><span class="shimmer" style="width:112px;font-size:12.5px">Thinking</span><button class="pbtn"><i data-ic="Mic"></i></button><button class="pbtn"><i data-ic="X"></i></button></span></div></div><figcaption><b>Thinking</b>the app's shimmer</figcaption></figure>
+      <figure class="cell"><div class="desk"><div class="center"><span class="pill"><span class="bead"><span class="pet pet-speaking"></span></span><span class="wave speak" data-w="112" data-src="speak" data-seed="4"></span><button class="pbtn"><i data-ic="Mic"></i></button><button class="pbtn"><i data-ic="Square"></i></button></span></div></div><figcaption><b>Speaking</b>the agent's voice, accent colour</figcaption></figure>
+    </div>
+    <div class="row c3">
+      <h3>Dictation into any app</h3>
+      <figure class="cell"><div class="desk"><div class="center"><span class="pill"><span class="bead"><span class="pet pet-hearing"></span></span><span class="wave" data-w="120" data-seed="11"></span><span class="lbl" style="font-size:11.5px">Release to type</span></span></div></div><figcaption><b>Held</b>push-to-talk</figcaption></figure>
+      <figure class="cell"><div class="desk"><div class="center"><span class="pill"><span class="bead"><span class="pet pet-hearing" data-t="2.1"></span></span><span class="text" style="width:250px"><span>thanks for the notes from Monday. Could we move the Mousse launch review to <span class="partial">Thursday after lunch</span></span></span><span class="wave4" data-src="voice" style="color:var(--text-primary)"></span><button class="pbtn"><i data-ic="X"></i></button><button class="pbtn done"><i data-ic="Check"></i></button></span></div></div><figcaption><b>Live words</b>optional, in Pill settings</figcaption></figure>
+      <figure class="cell"><div class="desk"><div class="center"><span class="pill"><span class="bead"><span class="pet pet-happy"></span></span><i data-ic="Check" class="ok-ic"></i><span class="lbl strong" style="padding-right:4px">Typed</span><button class="btn sm quiet" style="height:24px">Undo</button></span></div></div><figcaption><b>Typed</b>in one go, with Undo</figcaption></figure>
+    </div>
+    <div class="row c3">
+      <h3>Meeting notes</h3>
+      <figure class="cell"><div class="desk"><div class="center"><span class="pill recording"><span class="bead"><span class="pet pet-listening"></span></span><span class="rec-dot live"></span><span class="time" data-clock="768"></span><span class="wave" data-w="84" data-src="meeting" data-seed="5"></span><button class="pbtn"><i data-ic="Pause"></i></button><button class="pbtn"><i data-ic="Square"></i></button></span></div></div><figcaption><b>Recording</b>red dot, time and red edge</figcaption></figure>
+      <figure class="cell"><div class="desk"><div class="center"><span class="pill recording"><span class="bead"><span class="pet pet-paused"></span></span><span class="rec-dot held"></span><span class="time paused" data-clock="1544" data-run="no"></span><span class="wave dim held" data-w="84" data-src="meeting" data-seed="5" data-hold="1"></span><span class="lbl" style="margin-right:2px">Paused</span><button class="pbtn on"><i data-ic="Play"></i></button><button class="pbtn"><i data-ic="Square"></i></button></span></div></div><figcaption><b>Paused</b>the red edge stays</figcaption></figure>
+      <figure class="cell"><div class="desk"><div class="center"><span class="pill"><span class="bead"><span class="pet pet-working" data-t=".6"></span></span><span class="ring" style="--p:63"></span><span class="lbl strong">Transcribing <span class="lbl" style="font-variant-numeric:tabular-nums">· 63%</span></span><button class="pbtn"><i data-ic="ChevronDown"></i></button></span></div></div><figcaption><b>Transcribing</b>on this computer</figcaption></figure>
+    </div>
+  </template>
+  <section class="band" data-theme="dark"><h2>Dark</h2></section>
+  <section class="band" data-theme="light"><h2>Light</h2></section>
+</div>
+<script>
+  // Both bands share one copy of the markup; pill.js enhances them on boot.
+  const tpl = document.getElementById('sheet')
+  document.querySelectorAll('.band').forEach((b) => b.appendChild(tpl.content.cloneNode(true)))
+</script>
+</body>
+</html>
