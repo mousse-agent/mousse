@@ -28,7 +28,7 @@ export interface MeetingRecorderOptions {
   profileId: string
   selection: DictationSelection
   reduceNoise?: boolean
-  /** Pass settings.pill.meeting.sources, or the selection confirmed on the start card. */
+  /** Pass the sources confirmed on the start card, initialized from the meeting settings. */
   sources?: readonly (MeetingSource | 'computer')[]
   onChange?: (snapshot: MeetingRecorderSnapshot) => void
 }
@@ -70,17 +70,19 @@ export async function startMeetingRecorder(options: MeetingRecorderOptions): Pro
   const selected = options.sources ?? DEFAULT_PILL_SETTINGS.meeting.sources
   const computer = selected.includes('computer') || selected.includes('computerAudio')
   const availability = computer ? await systemAudioAvailability() : undefined
+  if (availability && !availability.available) throw new Error(availability.reason)
   const sources: RecorderSource[] = []
-  if (selected.includes('microphone') || !availability?.available) {
+  if (selected.includes('microphone')) {
     sources.push({
       kind: 'microphone',
       label: 'You',
       open: () => openMicrophone({ reduceNoise: options.reduceNoise ?? false })
     })
   }
-  if (availability?.available) {
+  if (computer) {
     sources.push({ kind: 'computerAudio', label: 'Others', open: openSystemAudio })
   }
+  if (!sources.length) throw new Error('Choose an audio source to record this meeting.')
   const claim = await window.mousse.speech.claimMicrophone('meeting')
   if ('holder' in claim) throw new MeetingMicrophoneBusyError(claim.holder)
 
@@ -91,7 +93,7 @@ export async function startMeetingRecorder(options: MeetingRecorderOptions): Pro
     await window.mousse.speech.releaseMicrophone(claim.token).catch(() => undefined)
     throw error
   }
-  const recorder = new ActiveMeetingRecorder(options, record, claim.token, sources, maxSeconds, availability?.reason ?? undefined)
+  const recorder = new ActiveMeetingRecorder(options, record, claim.token, sources, maxSeconds)
   await recorder.start()
   return recorder
 }
@@ -114,6 +116,7 @@ class ActiveMeetingRecorder implements MeetingRecorder {
   private stopping?: Promise<MeetingRecord>
   private finishing = false
   private failure?: Error
+  private computerAudioUnavailableReason?: string
   private cleanup?: Promise<void>
   private microphoneRelease?: Promise<void>
   private readonly localEngine
@@ -125,8 +128,7 @@ class ActiveMeetingRecorder implements MeetingRecorder {
     private record: MeetingRecord,
     private readonly token: number,
     private readonly sources: RecorderSource[],
-    private readonly maxSeconds: number,
-    private readonly computerAudioUnavailableReason?: string
+    private readonly maxSeconds: number
   ) {
     // Another speech session can claim the microphone while Stop is still draining.
     this.localEngine = options.selection.source === 'local' ? createLocalEngine() : undefined
