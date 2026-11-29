@@ -383,6 +383,20 @@
       "expiresAt": "2026-11-29T06:59:43.939Z"
     },
     {
+      "task": "remote-view-bots-terminals",
+      "session": "Animatrix-74af12",
+      "machine": "Animatrix",
+      "branch": "remote-view-bots-terminals",
+      "paths": [
+        "src/renderer/components/bots",
+        "src/mms/bridge",
+        "src/shared/bridge/routed.ts",
+        "src/shared/bots/personal/methodTable.ts"
+      ],
+      "claimedAt": "2026-11-29T22:43:57.568Z",
+      "expiresAt": "2026-11-30T00:43:57.568Z"
+    },
+    {
       "task": "remote-view-open",
       "session": "Animatrix-ac4162",
       "machine": "Animatrix",
