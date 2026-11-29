@@ -389,10 +389,9 @@ as too much memory (then option B of 4.3).
   (Ctrl+Alt+P) and Meeting notes (none). Main registers them with Electron's `globalShortcut` while `pill.enabled`
   and again when `settings:changed` says they changed. A chord another app holds is reported in Settings as "In use
   by another app".
-- **`mousse --pill=<action>`.** The `second-instance` handler runs the same five actions. This always works, also
-  where global shortcuts do not (a Wayland session, where an X11 key grab sees nothing while a Wayland app has
-  focus): the person binds the command in the system's own shortcut settings, and Settings › Pill says so there.
-  Spike S2 decides whether the desktop portal can replace that.
+- **`mousse --pill=<action>`.** A first or second launch can run the same five actions without opening the main
+  window. S2 found that Xwayland key grabs cannot reach focused Wayland apps and portal support depends on the
+  desktop, so in Wayland sessions Settings › Pill directs people to bind the command in the system's shortcut settings.
 
 ### 6.2 Bots (daemon)
 
