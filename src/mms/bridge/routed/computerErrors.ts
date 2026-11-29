@@ -50,6 +50,8 @@ const FORBIDDEN_WORDS: Record<ComputerForbiddenReason, (name: string) => string>
   full_control_needed: (name) => `Only a computer with Full control on ${name} can update it.`,
   bots_off: (name) => `${name} doesn't let this device reach its bots.`,
   bots_full_needed: (name) => `${name} lets this device use its bots, not set them up.`,
+  full_access_needed: (name) => `Allow this on ${name}.`,
+  answer_on_computer: (name) => `Answer this on ${name}.`,
   unknown: (name) => `${name} refused this request.`
 }
 

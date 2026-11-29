@@ -56,6 +56,9 @@ describe('the bot method table', () => {
       'bots.chat.attachment': 'use',
       'bots.chat.file': 'use',
       'bots.stage': 'use',
+      'bots.applets.get': 'use',
+      'bots.applets.state.get': 'use',
+      'bots.applets.state.save': 'use',
       'bots.memory.list': 'use',
       'bots.chat.send': 'use',
       'bots.chat.stop': 'use',
@@ -77,12 +80,23 @@ describe('the bot method table', () => {
       'bots.model.setImage': 'full',
       'bots.devices.get': 'full',
       'bots.devices.set': 'full',
+      // The owner's `/clear`, `/forget`, `/reset`, a custom slot of `/model`, and a new schedule: Full only.
+      'bots.chat.clear': 'full',
+      'bots.memory.wipe': 'full',
+      'bots.reset': 'full',
+      'bots.model.setCustom': 'full',
+      'bots.schedules.add': 'full',
       'bots.reminders.cancel': 'full',
       'bots.schedules.remove': 'full',
       'bots.permissions.set': 'full',
       'bots.permissions.revoke': 'full',
       'bots.memory.forget': 'full',
-      'bots.memory.edit': 'full'
+      'bots.memory.edit': 'full',
+      // A bot's browser: watched (and its state read) at Use; taken over, used and opened at Full.
+      'bots.browser.get': 'use',
+      'bots.browser.open': 'full',
+      'bots.browser.hold': 'full',
+      'bots.browser.send': 'full'
     })
   })
 

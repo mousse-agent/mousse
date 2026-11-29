@@ -223,3 +223,38 @@ it('on a computer with no networking set up, an old bot becomes this computer\'s
   expect(missing).toMatchObject({ code: 'stream_unknown' })
   expect(await mine.answer('bots.get', { botId })).toEqual(missing)
 }, 120_000)
+
+it('a bot turn held to a phone acts up to the phone\'s limit here, and only reads once the phone is blocked, off, off the bot\'s list or out of the account', async () => {
+  const botId = 'bot-0123456789ab'
+  const o = await owner()
+  const mine = await o.phone('pocket')
+  const limit = () => o.services.botReach!.turnLimit!(botId, mine.node)
+  o.services.botDeviceAccess.set(botId, { mode: 'chosen', nodes: [mine.node] })
+  await o.net.request('bridge.policy', { node: mine.node, maxPermissionMode: 'auto', bots: 'use' })
+  expect(limit()).toBe('auto')
+  await o.net.request('bridge.policy', { node: mine.node, maxPermissionMode: 'ask' })
+  expect(limit()).toBe('ask')
+
+  // Blocked in Settings → Devices.
+  await o.net.request('bridge.policy', { node: mine.node, blocked: true })
+  expect(limit()).toBeNull()
+  await o.net.request('bridge.policy', { node: mine.node, blocked: false })
+  expect(limit()).toBe('ask')
+
+  // Bots switched Off for the phone.
+  await o.net.request('bridge.policy', { node: mine.node, bots: 'off' })
+  expect(limit()).toBeNull()
+  await o.net.request('bridge.policy', { node: mine.node, bots: 'use' })
+  expect(limit()).toBe('ask')
+
+  // Left off the bot's Devices list.
+  o.services.botDeviceAccess.set(botId, { mode: 'chosen', nodes: [] })
+  expect(limit()).toBeNull()
+  o.services.botDeviceAccess.set(botId, { mode: 'chosen', nodes: [mine.node] })
+  expect(limit()).toBe('ask')
+
+  // Left the account.
+  const left = vi.spyOn(PeerDirectory.prototype, 'accountDevices').mockReturnValue([])
+  cleanup.push(() => left.mockRestore())
+  expect(limit()).toBeNull()
+}, 120_000)

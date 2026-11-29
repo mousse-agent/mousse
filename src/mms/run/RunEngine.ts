@@ -7,7 +7,7 @@ import { DaemonEpoch } from './DaemonEpoch'
 import { CommandRejection, fail, reject, RunStoreError } from './db/RunStoreError'
 import { reservedAddressTitle } from './addressing'
 import { inheritedAgentChain, inheritedAgentHops } from './agentHops'
-import { AgentChains, chainIdOf } from './AgentChains'
+import { AgentChains, chainIdOf, holdAsksNotify } from './AgentChains'
 import { isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource } from './delegation/sources'
 import { cancelAcknowledgedWakes, recoverWakesOnBoot } from './delegation/wake'
 import { deliverBotResults, withoutBotParentRows, type BotExecutionPort } from './delegation/botPort'
@@ -2306,7 +2306,8 @@ un_time_limits). */
       // A continue turn that would deliver nothing (a send already took the group) is not a run.
       if (command.bindDelivery && this.approvals.deliverableCount(command.bindDelivery.requestIds) === 0) return refuse('approvals_already_delivered')
       const hold = command.chainHold ? this.chains.getHold(command.chainHold) : null
-      if (command.chainHold && (!hold || !this.chains.settleHold(command.chainHold, 'continued'))) return refuse('hold_settled')
+      // Sent with notify asked for: the hold says so in this transaction, so a restart before the watches exist makes them.
+      if (command.chainHold && (!hold || !this.chains.settleHold(command.chainHold, 'continued', 'held', holdAsksNotify(hold) ? { watches: 'pending' } : undefined))) return refuse('hold_settled')
       if (hold) this.chains.count(hold.chainId)
       const settlement = command.settleApprovals ? this.approvals.settleForSend(command.threadId, command.settleApprovals) : null
       const continuationOf = command.continuationOfRunId

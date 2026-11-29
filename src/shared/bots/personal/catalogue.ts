@@ -2,7 +2,7 @@ import { APPLET_GENERATION_GUIDANCE } from '../../appletGuidance'
 import { BROWSER_AUTOMATION_TOOLS } from '../../browser/automation'
 import { PROFILER_TOOL_NAMES } from '../../diagnostics/profiler'
 import { COMPUTER_TOOL_NAMES, COMPUTER_USE_REQUEST_TOOL } from '../../computerUse'
-import { BOT_LIST_TOOL, BOT_SEND_TOOL } from './botMessages'
+import { BOT_LIST_TOOL } from './botMessages'
 
 /**
  * A bot's tool catalogue (docs/plans/bot-context.md §15). A bot's main turn sees a small core set of tools directly
@@ -57,7 +57,7 @@ export interface BotCatalogueGroup {
 }
 
 const THREADS_GUIDANCE = [
-  "These reach your owner's Mousse threads, here and on their other computers that let agents work there (computer_list): search them (thread_search), wait on one (thread_wait), read the terminals open in them (terminal_read), look at their queues and Git status and diffs, stop one's turn or add a note to it (thread_send with intent note), change what waits in its queue, fork one or hand a fork's work back, hide or show a thread you started, and archive one whose work is merged or dropped (and unarchive it again).",
+  "These reach your owner's Mousse threads, here and on their other computers that let agents work there (computer_list): search them (thread_search), wait on one (thread_wait), read the terminals open in them (terminal_read), look at their queues and Git status and diffs, stop one's turn or add a note to it (thread_send with intent note), add a message to its queue (thread_send with the expectedRevision queue_list gave) or change what waits there, fork one or hand a fork's work back, hide or show a thread you started, and archive one whose work is merged or dropped (and unarchive it again).",
   'thread_list names their projects and the models a thread can run on. Each thread comes with a link: put it in your reply when you name a thread, and your owner can click it to open it.',
   "A thread you start stays out of your owner's sidebar, your chat lists it, until your owner writes in it. Start it with hidden: false when they asked to follow, answer or continue that work in their sidebar. thread_update with hidden hides or shows a thread you started later.",
   "In a thread you didn't start, answer an approval (request_answer) only when your owner asks and lets agents answer approvals, never a question."
@@ -106,7 +106,7 @@ const SHOWING_GUIDANCE = [
   APPLET_GENERATION_GUIDANCE.trim()
 ].join('\n')
 
-const BOTS_GUIDANCE = "bot_list names your owner's other bots and says what each does; bot_send tells one of them something, in its own chat, where your owner reads it too. Use it when your owner asks you to tell another bot something (\"if it's a bug, tell Alpha\"), or when what you found belongs to that bot's job. Write the message so it stands on its own: the other bot has none of your chat or memory. Then tell your owner in a few words that you told it."
+const BOTS_GUIDANCE = "bot_list names your owner's other bots and says what each does; thread_send with thread \"bot:<name>\" tells one of them something (content), in its own chat, where your owner reads it too. Use it when your owner asks you to tell another bot something (\"if it's a bug, tell Alpha\"), or when what you found belongs to that bot's job. Write the message so it stands on its own: the other bot has none of your chat or memory. Then tell your owner in a few words that you told it."
 
 const SCHEDULES_GUIDANCE = "Mousse's scheduled jobs: work done in your owner's threads or projects later or on a cadence (schedule_create, schedule_list, schedule_update, schedule_pause, schedule_run, schedule_delete). You see and change only the jobs you made. Something only you do at a time stays bot_schedule_add (reminders)."
 
@@ -134,7 +134,7 @@ export const BOT_CATALOGUE: readonly BotCatalogueGroup[] = [
   {
     id: 'threads',
     line: "more for your owner's threads: search, hide, fork, queues, terminals, Git, approvals, their other computers (needs \"use your threads\"); waiting on and stopping them is in work",
-    tools: ['thread_search', 'thread_update', 'thread_fork', 'thread_return', 'terminal_read', 'queue_list', 'queue_enqueue', 'queue_update', 'git_status', 'git_diff', 'computer_list', 'request_answer'],
+    tools: ['thread_search', 'thread_update', 'thread_fork', 'thread_return', 'terminal_read', 'queue_list', 'queue_update', 'git_status', 'git_diff', 'computer_list', 'request_answer'],
     guidance: THREADS_GUIDANCE
   },
   {
@@ -171,7 +171,8 @@ export const BOT_CATALOGUE: readonly BotCatalogueGroup[] = [
   { id: 'you', line: 'your profile (get_profile), how much time you take, your model, your name, description and look', tools: ['get_profile', 'set_depth', 'use_model', 'set_profile'], guidance: YOU_GUIDANCE },
   { id: 'memory', line: 'list or forget memory entries', tools: ['memory_list', 'memory_forget'], guidance: MEMORY_GUIDANCE },
   { id: 'showing', line: 'applets and pictures under your message', tools: ['publish_applet', 'make_image'], guidance: SHOWING_GUIDANCE },
-  { id: 'bots', line: "your owner's other bots", tools: [BOT_LIST_TOOL, BOT_SEND_TOOL], guidance: BOTS_GUIDANCE },
+  // A message to one is thread_send to `bot:<name>` (S7d4b2), a core tool: the group holds the list.
+  { id: 'bots', line: "your owner's other bots", tools: [BOT_LIST_TOOL], guidance: BOTS_GUIDANCE },
   {
     id: 'schedules',
     line: 'scheduled jobs in your owner\'s threads',

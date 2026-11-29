@@ -91,7 +91,7 @@ describe('stored Pi engine setting', () => {
     const { harness } = profile({ engine: 'legacy' }, { rpc: false })
     const resolved = harness.resolveStored({ instanceId: 'pi:openrouter', llmProvider: 'openrouter', model: 'm' }, { purpose: 'composer', allowDisabled: true })
     expect(resolved.caps).toEqual(PI_RPC_CAPS)
-    const runtime = piDriver({ credentials }).create({ instanceId: 'pi:openrouter', config: { home: 'default' } } as unknown as DriverContext)
+    const runtime = piDriver({ credentials }).create({ instanceId: 'pi:openrouter', config: { home: 'default' }, env: { instanceId: 'pi:openrouter', homeId: 'default', env: {} } } as unknown as DriverContext)
     await expect(runtime.adapter.startTurn({ instanceId: 'pi:openrouter' } as TurnInput, {} as never, {} as never, {} as never))
       .rejects.toMatchObject({ code: 'unsupported', message: expect.stringContaining('no Pi runtime') })
   })

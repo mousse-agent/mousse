@@ -65,6 +65,8 @@ export interface HostedNetHost {
   hostedListening(): boolean
   /** Mousse ID's direct-path configuration changed (the kill switch or the STUN servers). */
   directPathChanged(): void
+  /** A lapsed Mousse ID lease renewed and became connected again: re-arm the relay and wake peer retries. */
+  hostedRecovered?(): void
   relayIdentity(): RelayIdentity
   issueRendezvousInvite(
     input: NodeInviteInput
