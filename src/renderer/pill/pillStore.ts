@@ -33,6 +33,8 @@ export interface PillLook {
   botId: string | null
   size: PillSize
   restOpacity: number
+  /** How long a finished reply's toast stays with nobody on it. */
+  toastSeconds: number
 }
 
 /**
@@ -75,7 +77,8 @@ export function pillLookOf(settings: MousseSettings | undefined): PillLook {
   return {
     botId: pill?.botId ?? DEFAULT_PILL_SETTINGS.botId,
     size: pill?.size ?? DEFAULT_PILL_SETTINGS.size,
-    restOpacity: pill?.restOpacity ?? DEFAULT_PILL_SETTINGS.restOpacity
+    restOpacity: pill?.restOpacity ?? DEFAULT_PILL_SETTINGS.restOpacity,
+    toastSeconds: pill?.toastSeconds ?? DEFAULT_PILL_SETTINGS.toastSeconds
   }
 }
 
