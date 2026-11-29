@@ -684,6 +684,7 @@ export class BotChatProjection {
     return {
       id: definition.id,
       name: definition.name,
+      ...(definition.builtIn ? { builtIn: definition.builtIn } : {}),
       description: definition.description,
       ...(definition.promptDefault ? { promptEdited: true as const } : {}),
       look: normalizeBotLook(definition.look),
