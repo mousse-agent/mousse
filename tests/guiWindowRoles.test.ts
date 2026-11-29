@@ -132,10 +132,10 @@ it('registers the Windows meeting capture policy on the GUI session', async () =
   const { token } = await invoke('speech:claimMicrophone', pill, 'meeting') as { token: number }
   await invoke('meetings:start', pill, 'profile', token, ['microphone', 'computerAudio'])
   const requestAudio = (frame: WebFrameMain): Streams | null => {
-    let result: Streams | null = null
-    displayHandler!({ frame, audioRequested: true, videoRequested: false, securityOrigin: 'file://', userGesture: true },
-      streams => { result = streams })
-    return result
+    const callback = vi.fn<(streams: Streams | null) => void>()
+    displayHandler!({ frame, audioRequested: true, videoRequested: false, securityOrigin: 'file://', userGesture: true }, callback)
+    expect(callback).toHaveBeenCalledOnce()
+    return callback.mock.calls[0][0]
   }
   expect(requestAudio(main.webContents.mainFrame)).toBeNull()
   expect(requestAudio(pill.webContents.mainFrame)).toEqual({ audio: 'loopback' })

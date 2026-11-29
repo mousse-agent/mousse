@@ -101,9 +101,10 @@ beforeEach(async () => {
   const register: IpcMain['handle'] = (channel, handler) => { handlers.set(channel, handler) }
   const setDisplayMediaRequestHandler: Session['setDisplayMediaRequestHandler'] = handler => {
     displayRequest = (frame, audioRequested = true, videoRequested = false) => {
-      let result: Streams | null = null
-      handler!({ frame, audioRequested, videoRequested, securityOrigin: 'file://', userGesture: true }, streams => { result = streams })
-      return result
+      const callback = vi.fn<(streams: Streams | null) => void>()
+      handler!({ frame, audioRequested, videoRequested, securityOrigin: 'file://', userGesture: true }, callback)
+      expect(callback).toHaveBeenCalledOnce()
+      return callback.mock.calls[0][0]
     }
   }
   const owns = registerMicrophoneIpc(register)
