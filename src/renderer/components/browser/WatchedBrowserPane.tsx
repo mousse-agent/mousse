@@ -334,18 +334,19 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
   // The shown tab's address: its entry in the tab list when the browser lists them (fresh at once when another tab is
   // shown), else the followed tab's.
   const url = view.tabs?.find((tab) => tab.id === view.tabId)?.url ?? view.tab?.url ?? ''
-  const [address, setAddress] = useState(url)
+  // A blank tab's address is empty, as a browser's new tab is: what the person types is the whole address.
+  const blank = !url || url === 'about:blank'
+  const [address, setAddress] = useState(blank ? '' : url)
   const editing = useRef(false)
   const frame = useRef<HTMLDivElement>(null)
   const stage = useRef<HTMLDivElement>(null)
   const keys = useRef<HTMLTextAreaElement>(null)
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | 'bar' | null>(null)
   const menuButton = useRef<HTMLButtonElement>(null)
-  useEffect(() => { if (!editing.current) setAddress(url) }, [url])
+  useEffect(() => { if (!editing.current) setAddress(blank ? '' : url) }, [url, blank])
   // Taken over here: the page has the keyboard at once, so typing, copy and paste work without a click first. A blank
   // tab of the person's (a new one) gives the address the keyboard instead, as a browser's new tab does.
   const addressInput = useRef<HTMLInputElement>(null)
-  const blank = !url || url === 'about:blank'
   useEffect(() => {
     if (!drives) return
     if (blank) addressInput.current?.focus({ preventScroll: true })

@@ -160,8 +160,9 @@ describe('a bot\'s Browser in its side panel', () => {
     await vi.waitFor(() => expect(names()).toEqual(['news.example.org', 'Browser 2']))
     expect(tabCalls().at(-1)).toMatchObject({ op: 'new' })
     expect(current()).toEqual(['Browser 2'])
-    // The owner has their new page: its address is theirs to type.
+    // The owner has their new page: its address is empty and theirs to type.
     await vi.waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toBe('MoussePRBot\'s browser address'))
+    expect((document.activeElement as HTMLInputElement).value).toBe('')
   })
 
   it('closing the last page closes the browser, and its tab with it', async () => {
