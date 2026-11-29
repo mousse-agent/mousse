@@ -188,6 +188,25 @@
       "expiresAt": "2026-11-29T16:54:08.123Z"
     },
     {
+      "task": "remote-thread-side-chats",
+      "session": "Animatrix-e379a1",
+      "machine": "Animatrix",
+      "branch": "remote-thread-side-chats",
+      "paths": [
+        "src/main/ipc/registerGuiIpc.ts",
+        "src/preload/index.ts",
+        "src/shared/bridge/routed.ts",
+        "tests/net/bridge/routed/routedVersions.json",
+        "src/renderer/components/sideChats",
+        "src/renderer/stores/sideChatsStore.ts",
+        "tests/renderer/sideChatsPanel.test.ts",
+        "tests/guiIpcThreadRouting.test.ts",
+        "tests/net/bridge/routed/sideChatRemote.test.ts"
+      ],
+      "claimedAt": "2026-11-29T15:38:04.918Z",
+      "expiresAt": "2026-11-29T17:38:04.918Z"
+    },
+    {
       "task": "remote-thread-thread-links",
       "session": "Animatrix-0d70fe",
       "machine": "Animatrix",
