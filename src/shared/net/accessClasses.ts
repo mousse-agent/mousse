@@ -185,6 +185,9 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'actions.getAffectedFiles': 'work',
     'review.files': 'work',
     'review.file': 'work',
+    // A file the thread's agent wrote, read from the owner's disk as it is now (and its repository's last commit):
+    // more than the transcript shows, so it follows the device's work access, as the Files and review reads do.
+    'review.turnFile': 'work',
     'git.status': 'work',
     'git.checkUpstream': 'work',
     'git.changes': 'work',
