@@ -88,10 +88,26 @@ mod tests {
 
     #[test]
     fn undo_rejects_a_different_window_in_the_same_application() {
-        assert!(check_target("42:100", Some("42:100")).is_ok());
+        let Ok(target) = check_window_target(42, Some(100), None) else {
+            panic!("Paste should accept an identified window");
+        };
+        assert!(check_window_target(42, Some(100), Some(&target)).is_ok());
         assert!(matches!(
-            check_target("42:101", Some("42:100")),
+            check_window_target(42, Some(101), Some(&target)),
             Err(Refusal::TargetChanged)
         ));
+        assert!(matches!(
+            check_window_target(42, None, Some(&target)),
+            Err(Refusal::NoTarget)
+        ));
+    }
+
+    #[test]
+    fn paste_without_a_window_cannot_be_undone() {
+        let Ok(target) = check_window_target(42, None, None) else {
+            panic!("Paste should accept an app with no identifiable window");
+        };
+        assert!(check_window_target(42, None, Some(&target)).is_err());
+        assert!(check_window_target(42, Some(100), Some(&target)).is_err());
     }
 }
