@@ -91,6 +91,7 @@ class ActiveMeetingRecorder implements MeetingRecorder {
   private readonly started = performance.now()
   private chunker?: LiveChunker
   private input?: Awaited<ReturnType<RecorderSource['open']>>
+  private opening?: Promise<void>
   private cursor = 0
   private writes = Promise.resolve()
   private readonly pendingWrites = new Map<number, MeetingAudioChunk>()
@@ -191,19 +192,26 @@ class ActiveMeetingRecorder implements MeetingRecorder {
   }
 
   private async openCapture(): Promise<void> {
+    if (this.failure) throw this.failure
     this.chunker = new LiveChunker({ ...LIVE_CHUNKS, sampleRate: MEETING_SAMPLE_RATE, maxSeconds: this.maxSeconds })
-    this.input = await this.source.open(samples => {
+    this.opening = this.source.open(samples => {
       if (!this.chunker || this.failure) return
       try {
         for (const piece of this.chunker.push(samples)) this.queue(piece)
       } catch (error) {
         void this.interrupt(error)
       }
+    }).then(input => {
+      if (this.failure) {
+        input.close()
+        throw this.failure
+      }
+      this.input = input
     })
-    if (this.failure) {
-      this.input.close()
-      this.input = undefined
-      throw this.failure
+    try {
+      await this.opening
+    } finally {
+      this.opening = undefined
     }
   }
 
@@ -321,7 +329,10 @@ class ActiveMeetingRecorder implements MeetingRecorder {
     this.pendingWrites.clear()
     this.cancelRecognition?.(this.failure)
     this.localEngine?.disposeLocalEngine()
-    const released = this.releaseMicrophone()
+    // A cancelled device open can still return a stream. Close it before another session can claim.
+    const released = this.opening
+      ? this.opening.catch(() => undefined).then(() => this.releaseMicrophone())
+      : this.releaseMicrophone()
     this.cleanup = this.bridge.interrupt(this.options.profileId, this.record.id)
       .then(record => { this.record = record }, () => { this.record = { ...this.record, state: 'interrupted' } })
       .finally(async () => {
