@@ -57,6 +57,26 @@ describe('a bot chat on epochs', () => {
     await finish(f, second.payload, 'completed', { text: 'Free.' })
   })
 
+  it('a later turn is not sent the list of Mousse tools again while it is the same; a changed list is, and a new epoch sends it again', async () => {
+    const tools = ['memory_save', 'wake']
+    const first = await chatTurn('What is on today?', 'u1')
+    expect(first.prepared.usableToolsHeld?.(tools)).toBe(false)
+    await finish(f, first.payload, 'completed', { text: 'Two meetings.' })
+    const second = await chatTurn('And tomorrow?', 'u2')
+    expect(second.prepared.usableToolsHeld?.(tools)).toBe(true)
+    // The owner allowed one more tool: the list is sent, and held from then on.
+    expect(second.prepared.usableToolsHeld?.([...tools, 'web_search'])).toBe(false)
+    await finish(f, second.payload, 'completed', { text: 'Free.' })
+    const third = await chatTurn('Thanks', 'u3')
+    expect(third.prepared.usableToolsHeld?.([...tools, 'web_search'])).toBe(true)
+    // A failed turn ends the epoch: the next turn starts a new conversation, which holds no list.
+    await finish(f, third.payload, 'failed')
+    const fourth = await chatTurn('Hello again', 'u4')
+    expect(fourth.prepared.history).toBe('cleared')
+    expect(fourth.prepared.usableToolsHeld?.([...tools, 'web_search'])).toBe(false)
+    await finish(f, fourth.payload, 'completed', { text: 'Hi.' })
+  })
+
   it('a runtime that does not resume a thread\'s conversation keeps today\'s cleared context', async () => {
     f.host.chatResumes = () => false
     const cleared = f.cleared.length

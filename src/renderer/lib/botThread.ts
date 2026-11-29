@@ -6,7 +6,7 @@ import { openAndSelect } from './threadActions'
 
 let followingWorkspace = false
 
-/** Leaving Chats (a tab click, a thread opened elsewhere) ends a bot's thread in its pane. */
+/** Leaving the Chats workspace (a thread opened elsewhere) ends a bot's thread in its pane. */
 function followWorkspace(): void {
   if (followingWorkspace) return
   followingWorkspace = true
@@ -27,7 +27,7 @@ export async function openBotThread(botId: string, threadId: string): Promise<vo
   // A page opened from the rail covers the workspace; the thread has to be visible.
   app.setScheduledOpen(false)
   app.setUsageOpen(false)
-  app.setThreadsSidebarView('chats')
+  app.setSidebarMode('chats')
   const chats = useChatsStore.getState()
   if (botId !== chats.activeBotId) useBotsStore.setState({ aboutOpen: false, error: null })
   useChatsStore.setState({ activeBotId: botId, openingBotId: null, botThread: { botId, threadId }, activeChatId: null, conversation: null, error: null, errorSource: null, loading: false })
@@ -45,13 +45,13 @@ export function closeBotThread(): void {
 }
 
 /**
- * Show in sidebar, from a bot's thread in its pane: the thread is listed again and the sidebar goes back to the thread
- * list tab used last (Projects or Threads) with the thread chosen, the thread now in the workspace beside it.
+ * Show in sidebar, from a bot's thread in its pane: the thread is listed again and the thread workspace shows it, so
+ * the sidebar goes back to the thread list tab used last (Projects or Threads) with the thread chosen.
  */
 export function showBotThreadInSidebar(threadId: string): void {
   const app = useAppStore.getState()
   useChatsStore.setState({ botThread: null })
-  app.setThreadsSidebarView(app.lastThreadListView)
+  app.setSidebarMode('projects')
   if (app.activeThreadId !== threadId) void openAndSelect(threadId)
 }
 

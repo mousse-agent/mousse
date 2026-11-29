@@ -141,8 +141,8 @@ import { BotDefinitionError, upgradeDefinitionV1, type BotDefinitionEntry, type 
 import { chipCallOf } from '../activity/BotActivitySink'
 import { botFilesFolder, botManifestDigest, compileBotThread, subagentManifest, type BotPermissions, type CompileInput } from '../grants/compile'
 import { shortModelName } from '../../../shared/modelNames'
-import { isCodexBotRefusal } from '../../../shared/harness/codexBotVersion'
-import { BOT_RUN_REPORT_LINE } from '../memory/contextPack'
+import { isCodexBotRefusal } from '../../../shared/harness/codexBotRefusals'
+import { BOT_RUN_REPORT_LINE, usableToolsSignature } from '../memory/contextPack'
 import { BOT_CHAT_TURN_END_KEY, BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TEXT } from '../../../shared/bots/personal/memory'
 import { rollUpChips, type BotChipCall } from '../../../shared/bots/personal/chips'
 import type { BotActivityCalls, BotActivityContext, BotChainHeld, BotActivitySink, BotContextProvider, BotDispatchEnd, BotJournal, BotJournalInput, BotMcpListing, BotMemoryAdmin, BotModelChange, BotModelProblem, BotModelResolution, BotModelResolver, BotProcessSupervision, BotToolHost, BotWorkList, BotWorkModel, BotWorkStarted } from '../seams'
@@ -409,8 +409,6 @@ export interface BotEngineHost {
   /** The app's model listing (`harness.llmProviders`), which Runs on narrows to `modelOptions` for the model picker. */
   modelListing?(): Promise<LlmProviderOption[]>
   unavailableModelReason?(instanceId: string): string | undefined
-  /** Runs on's line for a bot's row on an entry (`HarnessGateway.botRunsOnNote`): a Codex not checked for bots. */
-  runsOnNote?(instanceId: string): { text: string; title: string } | undefined
   /** Runs on's Images row (#1088): the image models on offer, and a bot's pictures today (`BotImageMaker`). */
   images?: BotChatImages
   /** This computer's name, the one computer a bot runs on for now. */
@@ -1128,7 +1126,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(host.modelOptions ? { modelOptions: host.modelOptions } : {}),
       ...(host.modelListing ? { modelListing: host.modelListing } : {}),
       ...(host.unavailableModelReason ? { unavailableModelReason: host.unavailableModelReason } : {}),
-      ...(host.runsOnNote ? { runsOnNote: host.runsOnNote } : {}),
       ...(host.images ? { images: host.images } : {}),
       ...(host.computerName ? { computerName: host.computerName } : {}),
       ...(host.otherComputers ? { otherComputers: host.otherComputers } : {}),
@@ -3447,6 +3444,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // its preamble: the system text stays the same on every turn, so a runtime keeps its thread and cache.
     const readOnlyThreads = row.lane === 'chat' && compiled.permissions.threads !== undefined && threadsReadOnlyOf(row) ? BOT_THREADS_READ_ONLY_TURN_NOTE : undefined
     const preamble = [pack, readOnlyThreads].filter(Boolean).join('\n\n') || undefined
+    // A later turn of a running chat epoch is not sent the list of Mousse tools again when its conversation holds it.
+    const epochTools = epoch ? this.host.context?.epochTools?.(row.botId, epoch.id) : undefined
+    const usableToolsHeld = epochTools ? (names: readonly string[]): boolean => {
+      const signature = usableToolsSignature(names)
+      if (signature === epochTools.held) return true
+      epochTools.hold(signature)
+      return false
+    } : undefined
     const browser = compiled.permissions.browser ? this.browserTurn(row, payload.runId, controller.signal) : undefined
     let confirmationAttempted = false
     // What the owner allows now, from the permissions this dispatch runs with: a chat turn is told what its work
@@ -3499,6 +3504,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       history: dispatch.kind === 'start' ? (cleared ? 'cleared' : epoch ? 'thread' : 'none') : 'thread',
       lane: row.lane,
       ...(preamble ? { preamble } : {}),
+      ...(usableToolsHeld ? { usableToolsHeld } : {}),
       ...(browser ? { browser } : {}),
       steer: this.steerFor(row, dispatch.n)
     }
@@ -7612,15 +7618,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * A subagent's turn compiled for `selection`'s runtime, with what the work's turn holds now (`subagentManifestOf`), by
    * the same code that compiles the bot's own turns (`compileBotThread` with `subagent`), less
    * what that runtime would hold less tightly than the work's (`holdOf`): refused when that runtime can't run without it,
-   * can't hold the bot to its grant, or (Codex) is a version not checked for bots.
+   * or can't hold the bot to its grant.
    */
   private compileSubagent(row: BotActivationRow, selection: ProviderSelection, deadline: number, parentRunId?: string): { compiled: Extract<ReturnType<typeof compileBotThread>, { ok: true }>; effective: BotManifest; definition: BotDefinition; grant: { digest: string; manifest: BotManifest }; hold: BotSubagentHold } | { refused: string; hold?: BotSubagentHold; manifest?: BotManifest; parentEntry?: string } {
     const definition = this.host.definitions.revision(row.botId, row.revision)
     const grant = this.store.activeGrant(row.botId)
     // A grant narrowed since the work started (About → Remove) holds the subagent to what it holds now.
     if (!definition || !grant) return { refused: `Your permissions changed since this work started. ${SUBAGENT_NOTHING_STARTED}` }
-    const unchecked = this.host.runsOnNote?.(selection.instanceId)
-    if (unchecked) return { refused: `${unchecked.text} ${SUBAGENT_NOTHING_STARTED}` }
     // A subagent's own subagent holds no more than that subagent (what it was compiled from, within the grant now), and
     // is held against that subagent's entry, not the work's: never less tightly than its parent.
     const parent = parentRunId !== undefined ? this.subagentHeld.get(parentRunId) : undefined

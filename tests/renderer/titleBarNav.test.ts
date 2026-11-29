@@ -194,7 +194,7 @@ describe('the thread history', () => {
     const botsInitial = useBotsStore.getState()
     // Opening a bot's chat shows Chats and the bot; its messages are not this test's concern.
     const openBot = vi.fn(async (botId: string) => {
-      useAppStore.getState().setThreadsSidebarView('chats')
+      useAppStore.getState().setSidebarMode('chats')
       useChatsStore.setState({ activeBotId: botId, activeChatId: null })
     })
     useChatsStore.setState({ openBot, activeBotId: null, activeChatId: null })
@@ -216,12 +216,12 @@ describe('the thread history', () => {
       await flush()
       expect(useAppStore.getState()).toMatchObject({ activeThreadId: 't2', sidebarMode: 'projects' })
       expect(useThreadHistoryStore.getState()).toEqual(expect.objectContaining({ entries: ['t1', 'bot:alpha', 't2'], index: 2 }))
-      // Leaving Chats by its tab, with no thread being opened, is a visit to the thread the workspace shows.
+      // The thread lists looked at by their tab, with no thread opened, are no visit: the bot's chat stays the place.
       await stepHistory(-1)
       useAppStore.getState().setThreadsSidebarView('projects')
       await flush()
-      expect(useThreadHistoryStore.getState().entries).toEqual(['t1', 'bot:alpha', 't2'])
-      expect(useThreadHistoryStore.getState().index).toBe(2)
+      expect(useAppStore.getState().sidebarMode).toBe('chats')
+      expect(useThreadHistoryStore.getState()).toEqual(expect.objectContaining({ entries: ['t1', 'bot:alpha', 't2'], index: 1 }))
     } finally {
       stop()
       useChatsStore.setState({ openBot: chatsInitial.openBot, activeBotId: null, activeChatId: null })
@@ -288,7 +288,7 @@ describe('the back and forward shortcuts', () => {
     expect(defaultBindingFor('thread.forward', 'darwin')).toBe('Cmd+]')
     expect(defaultBindingFor('thread.back', 'win32')).toBe('Alt+Left')
     expect(defaultBindingFor('thread.forward', 'linux')).toBe('Alt+Right')
-    expect(getCommand('thread.back')).toMatchObject({ title: 'Back', category: 'Go', scope: 'global' })
+    expect(getCommand('thread.back')).toMatchObject({ title: 'Back', category: 'Go', scope: 'app' })
     expect(getCommand('thread.back').fixed).toBeUndefined()
     expect(resolveCommand(key('[', { meta: true }), {}, context(), registered)).toBe('thread.back')
     expect(resolveCommand(key(']', { meta: true }), {}, context(), registered)).toBe('thread.forward')

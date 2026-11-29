@@ -90,6 +90,13 @@ export interface BotChatEpoch {
   jobsAt?: string
   /** The change counter of the open items (`items_rev`) the conversation holds: later turns list only items changed after it, outside it. */
   itemsRev?: number
+  /**
+   * The situation facts the conversation holds, by key, each as a signature of what it said: later turns send only the
+   * facts that changed. Absent (an epoch kept before this was): the next turn sends them all.
+   */
+  situation?: Record<string, string>
+  /** The signature of the list of Mousse tools usable now that the conversation holds: a later turn lists them only when it differs. */
+  tools?: string
   /** Why it ended, once it did: the next turn starts a new epoch. */
   ended?: BotChatEpochEnd
 }

@@ -57,15 +57,20 @@ export type CommandId =
   | 'git.commit'
   | 'composer.steer'
   | 'composer.switchSendMode'
+  | 'pill.quickChat'
+  | 'pill.voiceChat'
+  | 'pill.dictate'
+  | 'pill.toggle'
+  | 'pill.meetingNotes'
 
-/** Where a command is meant to run. A scoped command only exists while its surface is mounted. */
-export type CommandScope = 'global' | 'surface-picker' | 'model-picker' | 'workflow-editor'
+/** Global commands belong to the desktop. App commands can run throughout Mousse. */
+export type CommandScope = 'global' | 'app' | 'surface-picker' | 'model-picker' | 'workflow-editor'
 
 /** The kind of overlay that is topmost. While one is open it owns the keyboard. */
 export type OverlayScope = 'modal' | 'palette' | 'model-picker'
 
 /** The command groups, in the order the Shortcuts page and the palette list them. */
-export const COMMAND_CATEGORIES = ['Go', 'Threads', 'Composer', 'View', 'Surfaces', 'Model picker', 'Workflow editor', 'Editor'] as const
+export const COMMAND_CATEGORIES = ['Go', 'Threads', 'Composer', 'View', 'Surfaces', 'Model picker', 'Workflow editor', 'Editor', 'Pill'] as const
 export type CommandCategory = (typeof COMMAND_CATEGORIES)[number]
 
 /** Per-profile overrides: a binding string replaces the default, `null` unbinds. */
@@ -152,6 +157,10 @@ function modelCommand(id: CommandId, n: number): CommandDefinition {
   }
 }
 
+function pillCommand(id: CommandId, title: string, defaultBinding: string | null): CommandDefinition {
+  return { id, title, defaultBinding, category: 'Pill', scope: 'global', textInput: 'deny', terminal: 'deny', guest: 'deny' }
+}
+
 /** Table order breaks ties: the first of two equal candidates wins. */
 export const COMMANDS: readonly CommandDefinition[] = [
   {
@@ -160,7 +169,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Go',
     searchTerms: ['commands', 'search', 'go to'],
     defaultBinding: `${MOD}+K`,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'allow'
@@ -171,7 +180,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Threads',
     searchTerms: ['chat', 'create', 'start'],
     defaultBinding: `${MOD}+N`,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'allow'
@@ -182,7 +191,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Threads',
     searchTerms: ['chat', 'create', 'start', 'private', 'local', 'incognito', 'this computer'],
     defaultBinding: `${MOD}+Shift+N`,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'allow'
@@ -193,7 +202,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Threads',
     searchTerms: ['chat', 'switch'],
     defaultBinding: 'Ctrl+Tab',
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'allow'
@@ -204,7 +213,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Threads',
     searchTerms: ['chat', 'switch'],
     defaultBinding: 'Ctrl+Shift+Tab',
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'allow'
@@ -217,7 +226,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Go',
     searchTerms: ['history', 'previous thread', 'last thread', 'navigate'],
     defaultBinding: { mac: 'Cmd+[', other: 'Alt+Left' },
-    scope: 'global',
+    scope: 'app',
     textInput: 'deny',
     terminal: 'deny',
     guest: 'deny'
@@ -228,7 +237,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Go',
     searchTerms: ['history', 'next thread', 'navigate'],
     defaultBinding: { mac: 'Cmd+]', other: 'Alt+Right' },
-    scope: 'global',
+    scope: 'app',
     textInput: 'deny',
     terminal: 'deny',
     guest: 'deny'
@@ -239,7 +248,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Threads',
     searchTerms: ['find', 'threads', 'chats', 'bots', 'archived', 'messages'],
     defaultBinding: `${MOD}+Shift+O`,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'allow'
@@ -250,7 +259,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Threads',
     searchTerms: ['title', 'name'],
     defaultBinding: null,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'allow',
@@ -262,7 +271,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Threads',
     searchTerms: ['unpin', 'favourite', 'favorite'],
     defaultBinding: null,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'allow',
@@ -274,7 +283,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Threads',
     searchTerms: ['settle', 'hide', 'done'],
     defaultBinding: null,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'allow',
@@ -286,7 +295,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Threads',
     searchTerms: ['open', 'folder', 'repository'],
     defaultBinding: null,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'allow'
@@ -300,7 +309,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Threads',
     searchTerms: ['search', 'text', 'messages', 'transcript', 'chat'],
     defaultBinding: `${MOD}+F`,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'deny',
@@ -312,7 +321,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Composer',
     searchTerms: ['interrupt', 'cancel', 'abort', 'halt'],
     defaultBinding: `${MOD}+Shift+Backspace`,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'allow',
     guest: 'allow',
@@ -326,7 +335,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Composer',
     searchTerms: ['approval', 'permission', 'allow', 'accept'],
     defaultBinding: `${MOD}+Enter`,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'deny',
@@ -339,7 +348,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Composer',
     searchTerms: ['approval', 'permission', 'reject', 'refuse'],
     defaultBinding: null,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'deny',
@@ -351,7 +360,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'View',
     searchTerms: ['panel', 'sidebar', 'details'],
     defaultBinding: `${MOD}+Shift+D`,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'allow',
@@ -364,7 +373,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'View',
     searchTerms: ['threads', 'projects', 'hide', 'show'],
     defaultBinding: `${MOD}+B`,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'deny'
@@ -375,7 +384,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'View',
     searchTerms: ['app panel', 'surfaces', 'hide', 'show'],
     defaultBinding: `${MOD}+Shift+B`,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'allow'
@@ -386,7 +395,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'View',
     searchTerms: ['shell', 'console'],
     defaultBinding: `${MOD}+J`,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'allow'
@@ -398,7 +407,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'View',
     searchTerms: ['theme', 'appearance', 'css', 'reset', 'default'],
     defaultBinding: null,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'allow',
     guest: 'allow'
@@ -411,7 +420,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'View',
     searchTerms: ['refresh', 'restart', 'layout', 'developer'],
     defaultBinding: null,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'allow',
     guest: 'allow'
@@ -422,7 +431,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Go',
     searchTerms: ['preferences', 'options'],
     defaultBinding: `${MOD}+,`,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'allow'
@@ -433,7 +442,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Go',
     searchTerms: ['scheduled', 'workflows', 'bots', 'agents'],
     defaultBinding: null,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'allow'
@@ -444,7 +453,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Go',
     searchTerms: ['subscription', 'limits', 'quota'],
     defaultBinding: null,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'allow'
@@ -455,7 +464,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Composer',
     searchTerms: ['input', 'message', 'type'],
     defaultBinding: `${MOD}+Shift+M`,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'allow',
     guest: 'allow',
@@ -469,7 +478,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Composer',
     searchTerms: ['dictate', 'voice', 'microphone', 'speech', 'record', 'talk'],
     defaultBinding: `${MOD}+Shift+Space`,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'deny'
@@ -482,7 +491,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Go',
     searchTerms: ['files', 'find', 'file', 'name', 'open'],
     defaultBinding: `${MOD}+P`,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'deny',
@@ -494,7 +503,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Go',
     searchTerms: ['files', 'find', 'grep', 'text', 'contents'],
     defaultBinding: `${MOD}+Shift+F`,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'deny',
@@ -569,7 +578,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     title: 'Save file (Monaco)',
     category: 'Editor',
     defaultBinding: `${MOD}+S`,
-    scope: 'global',
+    scope: 'app',
     textInput: 'deny',
     terminal: 'deny',
     guest: 'deny',
@@ -580,7 +589,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     title: 'Commit message: commit',
     category: 'Editor',
     defaultBinding: `${MOD}+Enter`,
-    scope: 'global',
+    scope: 'app',
     textInput: 'deny',
     terminal: 'deny',
     guest: 'deny',
@@ -596,7 +605,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Composer',
     searchTerms: ['steer', 'send now', 'queue'],
     defaultBinding: `${MOD}+Enter`,
-    scope: 'global',
+    scope: 'app',
     textInput: 'deny',
     terminal: 'deny',
     guest: 'deny',
@@ -610,13 +619,20 @@ export const COMMANDS: readonly CommandDefinition[] = [
     category: 'Composer',
     searchTerms: ['steer', 'queue', 'enter', 'send mode'],
     defaultBinding: `${MOD}+Shift+Enter`,
-    scope: 'global',
+    scope: 'app',
     textInput: 'allow',
     terminal: 'deny',
     guest: 'deny',
     when: approvalTarget
-  }
+  },
+  pillCommand('pill.quickChat', 'Quick chat', `${MOD}+Alt+Space`),
+  pillCommand('pill.voiceChat', 'Voice chat', `${MOD}+Alt+V`),
+  pillCommand('pill.dictate', 'Dictate', `${MOD}+Shift+Space`),
+  pillCommand('pill.toggle', 'Show or hide the pill', `${MOD}+Alt+P`),
+  pillCommand('pill.meetingNotes', 'Meeting notes', null)
 ]
+
+const APP_COMMANDS = COMMANDS.filter((command) => command.scope !== 'global')
 
 /** Rows that lead their group where commands are listed, in this order; the rest follow in table order. */
 const LEADING_ROWS: readonly CommandId[] = ['palette.open', 'thread.back', 'thread.forward', 'composer.focus', 'composer.dictate', 'composer.steer', 'composer.switchSendMode']
@@ -626,7 +642,7 @@ const LEADING_ROWS: readonly CommandId[] = ['palette.open', 'thread.back', 'thre
  * leading rows first. `COMMANDS` keeps its own order, because it decides which of two commands on one
  * chord runs; so a custom binding that shares a chord behaves as it did.
  */
-export const COMMANDS_IN_DISPLAY_ORDER: readonly CommandDefinition[] = COMMANDS
+export const COMMANDS_IN_DISPLAY_ORDER: readonly CommandDefinition[] = APP_COMMANDS
   .map((command, index) => ({
     command,
     rank: [
@@ -931,7 +947,7 @@ export function bindingFromKey(input: KeyInput, platform: string): string | null
 /** Resolved binding -> the commands bound to it, in table order. Fixed commands are not dispatched. */
 export function resolveBindings(overrides: ShortcutOverrides, platform: string): Map<string, CommandId[]> {
   const bindings = new Map<string, CommandId[]>()
-  for (const command of COMMANDS) {
+  for (const command of APP_COMMANDS) {
     if (command.fixed) continue
     const binding = bindingFor(command.id, overrides, platform)
     const resolved = binding === null ? null : resolveBinding(binding, platform)
@@ -949,7 +965,7 @@ export function resolveBindings(overrides: ShortcutOverrides, platform: string):
  * commands, and (for the palette) the palette toggle are allowed.
  */
 export function commandAllowedInContext(command: CommandDefinition, ctx: CommandContext): boolean {
-  if (command.fixed) return false
+  if (command.fixed || command.scope === 'global') return false
   // The picker's own commands exist only while the picker is the topmost overlay.
   if (command.scope === 'model-picker' && ctx.overlay !== 'model-picker') return false
   if (ctx.overlay !== null) {
@@ -966,7 +982,7 @@ export function commandAllowedInContext(command: CommandDefinition, ctx: Command
 
 /**
  * The command a key press runs, or null. `registered` says whether a handler is mounted and enabled.
- * A scoped command beats a global one on the same binding, then table order decides.
+ * A scoped command beats an app-wide one on the same binding, then table order decides.
  */
 export function resolveCommand(
   input: KeyInput,
@@ -983,7 +999,7 @@ export function resolveCommand(
   for (const id of ids) {
     const command = getCommand(id)
     if (!registered(id) || !commandAllowedInContext(command, ctx)) continue
-    if (best === null || (best.scope === 'global' && command.scope !== 'global')) best = command
+    if (best === null || (best.scope === 'app' && command.scope !== 'app')) best = command
   }
   return best?.id ?? null
 }
@@ -1077,13 +1093,13 @@ export type Conflict =
       hard: boolean
     }
 
-/** Scopes can be active together when they are equal or either is global. */
+/** In-app scopes can be active together when they are equal or either is app-wide. */
 export const scopesOverlap = (a: CommandDefinition, b: CommandDefinition): boolean =>
-  a.scope === b.scope || a.scope === 'global' || b.scope === 'global'
+  a.scope !== 'global' && b.scope !== 'global' && (a.scope === b.scope || a.scope === 'app' || b.scope === 'app')
 
-/** Scoped beats global; otherwise the earlier one in the table. */
+/** A surface-specific scope beats the app-wide scope; otherwise the earlier one in the table. */
 export const beats = (a: CommandDefinition, b: CommandDefinition): boolean => {
-  if ((a.scope === 'global') !== (b.scope === 'global')) return a.scope !== 'global'
+  if ((a.scope === 'app') !== (b.scope === 'app')) return a.scope !== 'app'
   return COMMANDS.indexOf(a) < COMMANDS.indexOf(b)
 }
 
@@ -1091,7 +1107,7 @@ export const beats = (a: CommandDefinition, b: CommandDefinition): boolean => {
 export function findConflicts(overrides: ShortcutOverrides, platform: string): Conflict[] {
   const conflicts: Conflict[] = []
   const byBinding = new Map<string, CommandDefinition[]>()
-  for (const command of COMMANDS) {
+  for (const command of APP_COMMANDS) {
     if (command.fixed) continue
     const binding = bindingFor(command.id, overrides, platform)
     const resolved = binding === null ? null : resolveBinding(binding, platform)
@@ -1125,15 +1141,17 @@ export function findConflicts(overrides: ShortcutOverrides, platform: string): C
 }
 
 /**
- * Cleans stored overrides: keeps only known, non-fixed commands whose value is a parseable binding or
- * `null`, drops hard-reserved chords and entries equal to the default (resolved for the platform),
- * and spells the rest canonically. A bad entry is dropped on its own.
+ * Cleans app or desktop overrides. Keeps only known, non-fixed commands with a parseable binding
+ * or `null`, drops hard-reserved chords and entries equal to the platform default, and spells
+ * the rest canonically. A bad entry is dropped on its own.
  */
-export function normalizeShortcuts(raw: unknown, platform: string): ShortcutOverrides {
+export function normalizeShortcuts(raw: unknown, platform: string, target: 'app' | 'global' = 'app'): ShortcutOverrides {
   const result: ShortcutOverrides = {}
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result
   for (const [id, value] of Object.entries(raw)) {
-    if (!isCommandId(id) || getCommand(id).fixed) continue
+    if (!isCommandId(id)) continue
+    const command = getCommand(id)
+    if (command.fixed || (command.scope === 'global') !== (target === 'global')) continue
     if (value === null) {
       // Unbinding a command that ships without a key is no override.
       if (defaultBindingFor(id, platform) !== null) result[id] = null

@@ -19,7 +19,7 @@ export interface BotRuntimeHold {
   sandbox?: 'available' | 'missing' | 'unsupported'
   /**
    * Codex: whether its hosted web search can be switched off for a bot's turn without the web (`web_search = "disabled"`
-   * in the thread's config, read on every checked version), or is offered whatever the bot holds.
+   * in the thread's config, honoured by every Codex read so far), or is offered whatever the bot holds.
    */
   hostedSearch?: 'off_without_web' | 'always'
 }

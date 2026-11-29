@@ -250,8 +250,6 @@ export class BotChatService {
     /** The app's model listing, narrowed to `modelOptions` for the model picker Runs on shows. */
     modelListing?(): Promise<LlmProviderOption[]>
     unavailableModelReason?(instanceId: string): string | undefined
-    /** Runs on's line for a bot's row on an entry (`HarnessGateway.botRunsOnNote`): a Codex not checked for bots. */
-    runsOnNote?(instanceId: string): { text: string; title: string } | undefined
     /** Runs on's Images row (#1088). Absent: no Images row. */
     images?: BotChatImages
     /** This computer's name, as the rest of the app shows it. */
@@ -1154,16 +1152,6 @@ export class BotChatService {
     }
     // New bot's Devices step: the owner's other devices (phones too), offered only where the choice can be saved.
     const devices = this.options.deviceAccess ? ((await this.options.devices?.().catch(() => undefined)) ?? []) : []
-    // Said once in Runs on for an entry a bot's work won't run on (a Codex not checked for bots), before work is sent.
-    const notes: Record<string, { text: string; title: string }> = {}
-    for (const instanceId of new Set(options.map((option) => option.instanceId))) {
-      try {
-        const note = this.options.runsOnNote?.(instanceId)
-        if (note) notes[instanceId] = note
-      } catch {
-        // Nothing to say about it now; the turn is still refused where it starts.
-      }
-    }
     // The Images row (#1088): each ready entry's image models, or a line on what to add.
     let imageChoices: Pick<BotRunsOnChoices, 'imageProviders' | 'imagesMissing'> = {}
     if (this.options.images) {
@@ -1182,7 +1170,6 @@ export class BotChatService {
       providers,
       ...(unavailableProviders.length ? { unavailableProviders } : {}),
       ...imageChoices,
-      ...(Object.keys(notes).length ? { notes } : {}),
       ...(last ? { last: { talk: offeredNow(last.talk), light: offeredNow(last.light), medium: offeredNow(last.medium), hard: offeredNow(last.hard) } } : {}),
       ...(this.options.deviceAccess ? { reachOnCreate: true as const } : {}),
       ...(devices.length ? { devices } : {}),
