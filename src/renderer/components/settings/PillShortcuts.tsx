@@ -27,8 +27,13 @@ const STATUS_TEXT: Record<NonNullable<PillShortcutStatus['bindings'][PillShortcu
   unsupported: 'This system cannot use these keys'
 }
 
-/** The command a person binds in their system's shortcut settings where Mousse cannot (a Wayland session). */
-export const pillCommandLine = (id: PillShortcutCommand): string => `mousse --pill=${PILL_SHORTCUT_ACTIONS[id]}`
+/**
+ * The command a person binds in their system's shortcut settings where Mousse cannot (a Wayland session): the
+ * launcher main reports (an AppImage path, the installed executable, or `npx electron .` in development), then the
+ * action. `mousse` only when main is too old to say.
+ */
+export const pillCommandLine = (id: PillShortcutCommand, launch: PillShortcutStatus['launchCommand']): string =>
+  `${launch?.command ?? 'mousse'} --pill=${PILL_SHORTCUT_ACTIONS[id]}`
 
 /** The desktop shortcuts' registration as main reports it; null until the first answer. */
 function useShortcutStatus(): PillShortcutStatus | null {
@@ -68,19 +73,22 @@ export function PillShortcuts({ overrides, onSave }: { overrides: ShortcutOverri
   }, [recordingId])
 
   if (status?.waylandFallback) {
+    const launch = status.launchCommand
     return (
       <SettingsGroup
         title="Desktop shortcuts"
         icon={Keyboard}
         anchor="pill-shortcuts"
-        description="Shortcuts set in Mousse may not work in this Wayland session. In your system's keyboard settings, add a shortcut for each command below."
+        description={launch?.isDevelopment
+          ? "Shortcuts set in Mousse may not work in this Wayland session. This is a development build: in your system's keyboard settings, add a shortcut for each command below that runs in the Mousse checkout folder."
+          : "Shortcuts set in Mousse may not work in this Wayland session. In your system's keyboard settings, add a shortcut for each command below."}
       >
         {COMMANDS.map((id) => (
           <SettingsRow
             key={id}
             title={getCommand(id).title}
-            description={<code>{pillCommandLine(id)}</code>}
-            control={<CopyButton text={pillCommandLine(id)} label={`Copy the ${getCommand(id).title} command`} />}
+            description={<code>{pillCommandLine(id, launch)}</code>}
+            control={<CopyButton text={pillCommandLine(id, launch)} label={`Copy the ${getCommand(id).title} command`} />}
           />
         ))}
       </SettingsGroup>
