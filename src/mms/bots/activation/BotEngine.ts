@@ -129,6 +129,7 @@ import { BOT_THREADS_READ_ONLY_TURN_NOTE, botAllowedOf, namedPowerOf, type BotAl
 import { isProviderTurnCap, type Enforceability, type HarnessError, type ProviderSelection, type RunPolicy } from '../../../shared/harness/types'
 import type { NeutralTool } from '../../../shared/harness/tools'
 import type { RunEngine } from '../../run/RunEngine'
+import { SPOKEN_REPLY_PREAMBLE } from '../../run/spokenReply'
 import { TERMINAL_RUN_STATUSES, type BotDelegation, type BotTurnPayload, type DelegationRecord, type RunRecord } from '../../run/types'
 import type { BotSubagentOutcome } from '../../run/delegation/botPort'
 import { botWorkProjections, endMissingBotWork, projectBotWork } from '../../run/delegation/botWork'
@@ -1871,7 +1872,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Why the bot cannot run is returned, not thrown, so the message is still kept; `startQueuedChat`
    * starts the activation after the commit.
    */
-  queueChatInTx(botId: string, key: string, input: string, activationId: string, owner?: BotOwnerTurn, fromBot?: BotMessageSender, fast?: boolean): BotEngineError | undefined {
+  queueChatInTx(botId: string, key: string, input: string, activationId: string, owner?: BotOwnerTurn, options?: { fromBot?: BotMessageSender; fast?: boolean; spoken?: true }): BotEngineError | undefined {
     if (this.store.activationByKey(key)) return undefined
     let admitted: ReturnType<BotEngine['admissible']>
     try {
@@ -1883,7 +1884,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     // A message from another device holds what the turn starts or messages to that device's limit (`BotOwnerTurn`).
     // One another bot's message started says who sent it, and which turn in a row without the owner it is.
-    const trigger: BotActivationTrigger = { kind: 'manual', input, ...(deviceToSave(owner) ? { owner: deviceToSave(owner) } : {}), ...(fromBot ? { fromBot } : {}), ...(fast ? { fast: true as const } : {}) }
+    const trigger: BotActivationTrigger = {
+      kind: 'manual', input,
+      ...(deviceToSave(owner) ? { owner: deviceToSave(owner) } : {}),
+      ...(options?.fromBot ? { fromBot: options.fromBot } : {}),
+      ...(options?.fast ? { fast: true } : {}),
+      ...(options?.spoken ? { spoken: true } : {})
+    }
     if (this.insertQueued(botId, activationId, key, trigger, 'chat', admitted)) this.store.db.afterCommit(() => this.changed({ botId }))
     // The owner wrote while a notice turn runs: it is told to wrap up, without their words; their message runs next.
     if (/^(chat|answer):/.test(key)) {
@@ -3445,7 +3452,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // A chat turn that only reads the owner's threads (no typed message of theirs started it) is told so, and why, in
     // its preamble: the system text stays the same on every turn, so a runtime keeps its thread and cache.
     const readOnlyThreads = row.lane === 'chat' && compiled.permissions.threads !== undefined && threadsReadOnlyOf(row) ? BOT_THREADS_READ_ONLY_TURN_NOTE : undefined
-    const preamble = [pack, readOnlyThreads].filter(Boolean).join('\n\n') || undefined
+    const spoken = dispatch.kind === 'start' && row.lane === 'chat' && row.trigger.kind === 'manual' && row.trigger.spoken
+    const preamble = [pack, readOnlyThreads, spoken ? SPOKEN_REPLY_PREAMBLE : undefined].filter(Boolean).join('\n\n') || undefined
     // A later turn of a running chat epoch is not sent the list of Mousse tools again when its conversation holds it.
     const epochTools = epoch ? this.host.context?.epochTools?.(row.botId, epoch.id) : undefined
     const usableToolsHeld = epochTools ? (names: readonly string[]): boolean => {
@@ -9419,7 +9427,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!this.store.moveJob(job.id, job.state, state, { ...(line ? { line } : {}), notice: true })) return undefined
       // A thread that waits on a person is fast: its turn starts without waiting for other notices to settle.
       // Held to the device the turn that started the thread was held to, as that turn was.
-      if (!paused) refused = this.queueChatInTx(job.botId, `job:${job.id}:${activationId}`, input, activationId, this.jobDevice(job), undefined, state === 'needs_input')
+      if (!paused) refused = this.queueChatInTx(job.botId, `job:${job.id}:${activationId}`, input, activationId, this.jobDevice(job), { fast: state === 'needs_input' })
       // Nothing shows in the chat: the notice is the bot's to act on, and only what it says reaches the owner.
       if (!paused && !refused) return true
       this.chat.post({ id: `bm_job_${job.id}_${activationId}`, botId: job.botId, author: 'bot', kind: 'run_report', text: `${jobNoticeLabel(next)}: ${threadLink(job.threadId)}. I didn't follow up on this: ${paused ? 'I\'m paused.' : refused!.message}`, external: true, lane: 'chat' })
@@ -11255,7 +11263,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const last = this.store.botMessagesReceivedAfter(to, this.store.chainBudgetFrom(to).seq) + 1 >= MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER
     // From a bot of another computer: held to that computer's limit here, and told where it came from.
     const input = botMessageInput({ fromName: sender.name, message, last, ...(elsewhere?.computer ? { computer: elsewhere.computer } : {}) })
-    const error = this.queueChatInTx(to, botMessageKey(botId, messageId), input, activationId, elsewhere?.device, sender)
+    const error = this.queueChatInTx(to, botMessageKey(botId, messageId), input, activationId, elsewhere?.device, { fromBot: sender })
     // The owner reads it in the receiving bot's chat, labelled as the sender's.
     if (!error) this.chat.post({ id: botMessageRowId(botId, messageId), botId: to, author: 'bot', kind: 'notice', text: botMessageRowText(sender.name, message), lane: 'chat' })
     return error
