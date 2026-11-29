@@ -97,18 +97,6 @@
       "expiresAt": "2026-11-29T21:34:48.291Z"
     },
     {
-      "task": "mousse/one-hour-prompt-cache-ttl",
-      "session": "Animatrix-50506f",
-      "machine": "Animatrix",
-      "branch": "mousse/one-hour-prompt-cache-ttl",
-      "paths": [
-        "src/mms/harness/vendors/claude/accountSubject.ts",
-        "src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService.ts"
-      ],
-      "claimedAt": "2026-11-29T19:27:35.709Z",
-      "expiresAt": "2026-11-29T21:27:35.709Z"
-    },
-    {
       "task": "mousse/remote-computer-speech-settings-and-tts-stt-routing",
       "session": "Aeonix-1497f3",
       "machine": "Aeonix",
@@ -122,18 +110,6 @@
       ],
       "claimedAt": "2026-11-28T19:38:07.004Z",
       "expiresAt": "2026-11-28T21:38:07.004Z"
-    },
-    {
-      "task": "pair-ip-tabs",
-      "session": "Animatrix-6bf163",
-      "machine": "Animatrix",
-      "branch": "pair-ip-tabs",
-      "paths": [
-        "src/mms/netEngine/pairing.ts",
-        "src/renderer/components/netEngine"
-      ],
-      "claimedAt": "2026-11-28T17:43:20.144Z",
-      "expiresAt": "2026-11-28T19:43:20.144Z"
     },
     {
       "task": "remote-bots-schedule-limit",
