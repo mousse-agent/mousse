@@ -1,4 +1,5 @@
 import type { AppletApi, AppletUiEvent } from '../shared/appletRuntime'
+import type { MeetingAudioChunk, MeetingDetail, MeetingRecord, MeetingSegment, MeetingSource } from '../mms/meetings/types'
 import type { GitSetup } from '../shared/gitSetup'
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 import type { BreachKind, MemoryNotice, MemoryStatus } from '../shared/diagnostics/memory'
@@ -1729,6 +1730,25 @@ const api = {
     /** Native folder picker; resolves to the chosen absolute path, or null when cancelled. */
     pickFolder: (options?: { title?: string; buttonLabel?: string }): Promise<string | null> =>
       ipcRenderer.invoke('dialog:pickFolder', options ?? {})
+  },
+  meetings: {
+    start: (profileId: string, token: number, sources: MeetingSource[]): Promise<MeetingRecord> =>
+      ipcRenderer.invoke('meetings:start', profileId, token, sources),
+    append: (profileId: string, id: string, segment: MeetingSegment): Promise<{ ok: true }> =>
+      ipcRenderer.invoke('meetings:append', profileId, id, segment),
+    pause: (profileId: string, id: string): Promise<MeetingRecord> => ipcRenderer.invoke('meetings:pause', profileId, id),
+    resume: (profileId: string, id: string): Promise<MeetingRecord> => ipcRenderer.invoke('meetings:resume', profileId, id),
+    transcribe: (profileId: string, id: string): Promise<MeetingRecord> => ipcRenderer.invoke('meetings:transcribe', profileId, id),
+    interrupt: (profileId: string, id: string): Promise<MeetingRecord> => ipcRenderer.invoke('meetings:interrupt', profileId, id),
+    finish: (profileId: string, id: string): Promise<MeetingRecord> => ipcRenderer.invoke('meetings:finish', profileId, id),
+    get: (profileId: string, id: string): Promise<MeetingDetail> => ipcRenderer.invoke('meetings:get', profileId, id),
+    list: (profileId: string): Promise<MeetingRecord[]> => ipcRenderer.invoke('meetings:list', profileId),
+    appendAudio: (profileId: string, id: string, index: number, chunk: MeetingAudioChunk): Promise<{ ok: true }> =>
+      ipcRenderer.invoke('meetings:appendAudio', profileId, id, index, chunk),
+    readAudio: (profileId: string, id: string, index: number): Promise<MeetingAudioChunk> =>
+      ipcRenderer.invoke('meetings:readAudio', profileId, id, index),
+    deleteAudio: (profileId: string, id: string, index: number): Promise<{ ok: true }> =>
+      ipcRenderer.invoke('meetings:deleteAudio', profileId, id, index)
   },
   pill: {
     resize: (size: PillSizeRequest): Promise<PillContentBounds> => ipcRenderer.invoke('pill:resize', size),

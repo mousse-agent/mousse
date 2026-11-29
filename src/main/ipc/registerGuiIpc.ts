@@ -91,6 +91,7 @@ import {
 import { LocalModelManager, defaultLocalModelsRoot } from '../localModels/LocalModelManager'
 import { NativeTtsSlots } from '../readAloud/NativeTtsSlots'
 import { registerMicrophoneIpc } from './microphoneIpc'
+import { registerMeetingIpc } from './meetingIpc'
 import { kokoroOnnxFile, spawnVoiceEngine, voiceEnginePath } from '../readAloud/voiceEngineProcess'
 import type { KokoroFrontEnd } from '../readAloud/kokoroText'
 import type { PlatformRequestMethod, PlatformResponse } from '../../shared/platform'
@@ -4186,7 +4187,8 @@ export function registerGuiIpc(
   })
 
   // Dictation. Same installation-wide model state as read aloud, for speech-to-text.
-  registerMicrophoneIpc(registerHandler)
+  const ownsMicrophone = registerMicrophoneIpc(registerHandler)
+  registerMeetingIpc(registerHandler, guiMms, (sender, token) => isPillSender(sender.id) && ownsMicrophone(sender, 'meeting', token))
   const localSttModels = new LocalModelManager({
     rootDir: defaultLocalModelsRoot('stt'),
     models: LOCAL_STT_MODELS,
