@@ -95,7 +95,7 @@ import type { NodeId } from '../../shared/net'
 import { isQualifiedId, parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { composerCreatesThread, prepareComposerThread } from '../lib/createComposerThread'
 import { openingThreadForSend } from '../lib/threadActions'
-import { boundSendRefusal, errorCodeOf, needsSetup, sendIsFirst, setupRefusalLine, type ThreadSetup } from '../lib/threadSetup'
+import { boundSendRefusal, errorCodeOf, needsSetup, sameModel, sendIsFirst, setupRefusalLine, type ThreadSetup } from '../lib/threadSetup'
 import { openRemoteProject, referenceRefusal, refreshRemoteComposerOptions, remoteErrorMessage, remotePermissionCeiling, remotePermissionView, workspaceOnDevice } from '../lib/remoteComputers'
 import { UNKNOWN_COMPUTER_NAME, useComputer } from '../lib/computers'
 import { useRemoteComposerOptions, useRunOnDevices } from '../hooks/useRunOnDevices'
@@ -216,18 +216,6 @@ function keepCatalog(current: LlmProviderOption[], next: LlmProviderOption[]): L
  */
 function chatTurnPhase(phase: TurnPhase | undefined): TurnPhase | undefined {
   return phase === 'thinking' || phase === 'tool_running' || phase === 'finalizing' ? 'streaming' : phase
-}
-
-/** The thread's model is exactly the wanted one: the same account, model and reasoning level. */
-function sameModel(
-  has: { instanceId?: string; llmProvider: string; model: string; effort?: string } | undefined,
-  wanted: { instanceId?: string; llmProvider: string; model: string; effort?: string }
-): boolean {
-  return !!has &&
-    (has.instanceId ?? '') === (wanted.instanceId ?? '') &&
-    has.llmProvider === wanted.llmProvider &&
-    has.model === wanted.model &&
-    (has.effort ?? '') === (wanted.effort ?? '')
 }
 
 /**
@@ -392,8 +380,10 @@ export function OrchestratorChat() {
   // computer's models, not this one's.
   const remoteDraft = newChat && Boolean(workspace.node)
   const remoteNode = (remoteDraft ? workspace.node : activeThread?.node) as NodeId | undefined
-  // A thread there (one of its chats, or the empty one a new chat there was given) also offers its project's skills.
-  const remoteThreadId = remoteNode && activeThread && (activeThread.node ?? undefined) === remoteNode ? parseQualifiedId(activeThread.id)?.id : undefined
+  // A thread there also offers its project's skills: one of its chats, or the empty one a new chat there was given while
+  // the send will still use it. A new chat whose project changed since is read without it, so the old project's skills
+  // are not offered for a thread that will not have them.
+  const remoteThreadId = remoteNode && activeThread && (activeThread.node ?? undefined) === remoteNode && !createsThread ? parseQualifiedId(activeThread.id)?.id : undefined
   const remoteOptions = useRemoteComposerOptions(remoteNode, remoteThreadId)
   const computerName = useCallback((node: NodeId) => runOnDevices.find((device) => device.node === node)?.name ?? UNKNOWN_COMPUTER_NAME, [runOnDevices])
   const { snapshots: providerSnapshots } = useProviderSnapshots(projectScope(remoteNode ? undefined : workspace.projectId))
@@ -568,9 +558,8 @@ export function OrchestratorChat() {
       const refused = pastedThreadRefusal(reference.threadId)
       if (refused) throw new Error(refused)
     }
-    // A chat that runs on another computer takes only that computer's files and projects: a path of this one means
-    // nothing to its agent.
-    const foreign = remoteNode ? referenceRefusal(reference, remoteNode, computerName) : null
+    // A chat takes only the files and projects of the computer it runs on: a path of another one means nothing to its agent.
+    const foreign = referenceRefusal(reference, remoteNode, computerName)
     if (foreign) throw new Error(foreign)
     const resolved = await resolveChatReference(reference)
     const state = useAppStore.getState()
@@ -1594,8 +1583,9 @@ export function OrchestratorChat() {
       setSendError(REMOTE_FILES_REFUSAL)
       return
     }
-    // So is a file or project added before the chat was moved to that computer.
-    const foreignReference = remoteNode ? references.map((reference) => referenceRefusal(reference, remoteNode, computerName)).find(Boolean) : undefined
+    // A file or project of another computer than the one the chat runs on, added before the new chat was moved, goes
+    // nowhere its agent can open: refused as when it is added.
+    const foreignReference = references.map((reference) => referenceRefusal(reference, remoteNode, computerName)).find(Boolean)
     if (foreignReference) {
       setSendError(foreignReference)
       return

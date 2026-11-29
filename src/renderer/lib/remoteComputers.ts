@@ -213,13 +213,15 @@ export function readRemoteComposerOptions(node: NodeId, threadId?: string): Prom
 }
 
 /**
- * Why a file, folder or project reference can't go to a chat that runs on another computer (`node`): it was taken from
- * this computer or a third one (the thread or project it came from says which), and its path means nothing to the agent
- * there. Null for one of that computer's own, and for every other kind of reference. `nameOf` names a computer.
+ * Why a file, folder or project reference can't go to a chat that runs on `node` (another computer; none for this one):
+ * it was taken from a different computer (the thread or project it came from says which), and its path means nothing
+ * to the agent there. Null for one of that computer's own, and for every other kind of reference. `nameOf` names a
+ * computer.
  */
-export function referenceRefusal(reference: Pick<ChatReference, 'kind' | 'threadId' | 'projectId'>, node: NodeId, nameOf: (node: NodeId) => string): string | null {
+export function referenceRefusal(reference: Pick<ChatReference, 'kind' | 'threadId' | 'projectId'>, node: NodeId | undefined, nameOf: (node: NodeId) => string): string | null {
   if (reference.kind !== 'file' && reference.kind !== 'folder' && reference.kind !== 'project') return null
   const on = parseQualifiedId(reference.threadId ?? reference.projectId)?.node as NodeId | undefined
   if (on === node) return null
-  return `That ${reference.kind} is on ${on ? nameOf(on) : 'this computer'}; ${nameOf(node)} can't open it.`
+  const where = (computer: NodeId | undefined) => (computer ? nameOf(computer) : 'this computer')
+  return `That ${reference.kind} is on ${where(on)}; ${where(node)} can't open it.`
 }

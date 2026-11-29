@@ -4,6 +4,7 @@ import { WorkspaceBusyError, executeQuickAction } from '../src/renderer/lib/exec
 import { isComposerWorkspaceLocked, isWorkspacePending, workspacePendingKey } from '../src/renderer/lib/newThread'
 import { createQuickAction } from '../src/renderer/lib/quickActions'
 import { useAppStore } from '../src/renderer/stores/appStore'
+import { NO_COMPUTERS, useComputersStore } from '../src/renderer/lib/computers'
 import type { Thread } from '../src/shared/types'
 
 const thread = (patch: Partial<Thread>): Thread => ({
@@ -32,6 +33,7 @@ function stubMousse(created?: Thread, defaultMode = 'accept_edits') {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  useComputersStore.setState(NO_COMPUTERS)
   useAppStore.setState({
     profileId: 'default', activeThreadId: null, loading: false, threads: [], messages: [], composerWorkspaceDrafts: {}, workspacePending: {}, projects: []
   })
@@ -172,19 +174,65 @@ describe('send-in-current-chat on a new chat', () => {
 describe('a quick action in a chat that runs on another computer', () => {
   const STUDIO = 'nod_0123456789abcdefghjkmnpqrs'
 
-  it('makes the new chat for that computer there, and sends on what that computer gives the thread', async () => {
-    const created = thread({ id: `${STUDIO}:made`, node: STUDIO, projectId: `${STUDIO}:p`, settingsRevision: 1 })
-    const mousse = stubMousse(created)
+  const opus = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' }
+  const sonnet = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' }
+  /**
+   * A send quick action in a new chat set to the studio, with this computer's default Full access. The studio makes the
+   * thread with neither pick (on its last model, sonnet, at revision 1); its default is Full access, and it lets this
+   * device have Accept edits at most.
+   */
+  function newChatThere(picks: { permissionMode?: 'ask'; model?: typeof opus }, applied: { ok: true } | { ok: false; code: string } = { ok: true }) {
+    const created = thread({ id: `${STUDIO}:made`, node: STUDIO, projectId: `${STUDIO}:p`, settingsRevision: 1, modelOverride: sonnet })
+    const mousse = stubMousse(created, 'full')
+    const applySettings = vi.fn(async (_id: string, setup: { model?: typeof opus; permissionMode?: 'ask' }) => ({
+      ...applied,
+      ...(applied.ok ? {} : { message: 'refused' }),
+      thread: applied.ok ? { ...created, ...(setup.model ? { modelOverride: setup.model } : {}), ...(setup.permissionMode ? { permissionMode: setup.permissionMode } : {}), settingsRevision: 3 } : created
+    }))
+    const request = vi.fn(async (method: string) => method === 'bridge.hub.composerOptions'
+      ? { providers: [], defaultModel: null, permission: { defaultMode: 'full', limit: 'accept_edits' } }
+      : new Promise(() => undefined))
+    const stubbed = (window as unknown as { mousse: { threads: Record<string, unknown> } }).mousse
+    stubbed.threads.applySettings = applySettings
+    ;(stubbed as Record<string, unknown>).platformRequest = { request }
+    useComputersStore.setState({ byNode: { [STUDIO]: { node: STUDIO, name: 'Studio' } } } as never)
     useAppStore.setState({
       activeThreadId: null,
-      composerWorkspaceDrafts: { __blank__: { projectId: `${STUDIO}:p`, worktreeEnabled: false, node: STUDIO } }
+      composerWorkspaceDrafts: { __blank__: { projectId: `${STUDIO}:p`, worktreeEnabled: false, node: STUDIO, ...picks } }
     })
+    return { ...mousse, applySettings }
+  }
+
+  it('makes the new chat there, sets the model and mode picked for it there, and sends bound to them', async () => {
+    const mousse = newChatThere({ permissionMode: 'ask', model: opus })
 
     await executeQuickAction(action, 'default')
 
+    // That computer's create takes neither pick: they are set on the thread it made, on the revision it was made with.
     expect(mousse.create).toHaveBeenCalledWith(undefined, `${STUDIO}:p`, expect.objectContaining({ node: STUDIO }))
-    // This computer's default mode is not what that computer runs it in: the send is not bound to it.
-    expect(mousse.sendToThread).toHaveBeenCalledWith(`${STUDIO}:made`, expect.not.objectContaining({ expect: expect.anything() }))
+    expect(mousse.applySettings).toHaveBeenCalledWith(`${STUDIO}:made`, { model: opus, permissionMode: 'ask' }, 1)
+    expect(mousse.sendToThread).toHaveBeenCalledWith(`${STUDIO}:made`, expect.objectContaining({
+      expect: { permissionMode: 'ask', model: opus, settingsRevision: 3 }
+    }))
+  })
+
+  it("without a pick, binds the send to that computer's default within what it lets this device have", async () => {
+    const mousse = newChatThere({})
+
+    await executeQuickAction(action, 'default')
+
+    expect(mousse.applySettings).not.toHaveBeenCalled()
+    // Not this computer's Full access: the studio's, held to Accept edits for this device.
+    expect(mousse.sendToThread).toHaveBeenCalledWith(`${STUDIO}:made`, expect.objectContaining({
+      expect: { permissionMode: 'accept_edits', model: sonnet, settingsRevision: 1 }
+    }))
+  })
+
+  it('sends nothing, and says why, when that computer refuses the picks', async () => {
+    const mousse = newChatThere({ permissionMode: 'ask' }, { ok: false, code: 'thread_settings_changed' })
+
+    await expect(executeQuickAction(action, 'default')).rejects.toThrow("Not sent: couldn't apply your settings on Studio.")
+    expect(mousse.sendToThread).not.toHaveBeenCalled()
   })
 
   it.each([

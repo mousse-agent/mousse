@@ -62,6 +62,8 @@ const usage = (): ContextUsageSnapshot => ({ percent: 12, used: 120_000, limit: 
 let root: Root
 let host: HTMLElement
 let createAndSelect: ReturnType<typeof vi.fn>
+/** A new chat's thread being made (it never answers: these tests check what happens before). */
+let create: ReturnType<typeof vi.fn>
 let composerOptionsCalls: Array<{ target: string; threadId?: string }>
 /** The models the studio offers; none until a provider is added there. */
 let studioProviders: LlmProviderOption[]
@@ -82,7 +84,7 @@ function stubBridge(): void {
       getOptions: () => Promise.resolve({ themes: [], accentColors: [], llmProviders: catalog(), agentTypes: [] })
     }),
     skills: section({ list: () => Promise.resolve({ skills: [localSkill] }) }),
-    threads: section({ createAndSelect: (...args: unknown[]) => createAndSelect(...args) }),
+    threads: section({ createAndSelect: (...args: unknown[]) => createAndSelect(...args), create: (...args: unknown[]) => create(...args) }),
     orchestrator: section({ getContextUsage: async () => usage(), isTurnActive: async () => false }),
     chatReferences: section({ resolve: async (reference: unknown) => reference }),
     platformRequest: section({
@@ -106,13 +108,15 @@ async function settle(rounds = 12): Promise<void> {
   for (let i = 0; i < rounds; i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
 }
 
-async function render(shown: Thread): Promise<void> {
+/** The chat of `shown`; a new chat (`newChat`) has no messages yet, and `draft` is where it is set to run. */
+async function render(shown: Thread, newChat?: { draft: Record<string, unknown> }): Promise<void> {
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
   const { useComputersStore } = await import('../../src/renderer/lib/computers')
   useAppStore.setState({
     profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false, settingsOpen: false,
     activeThreadId: shown.id, threads: [shown], composerDrafts: {}, composerReferences: {},
-    messages: [{ id: 'm-1', role: 'user', content: 'First message', timestamp: now }]
+    composerWorkspaceDrafts: newChat ? { [shown.id]: newChat.draft } : {},
+    messages: newChat ? [] : [{ id: 'm-1', role: 'user', content: 'First message', timestamp: now }]
   } as never)
   const studio = { node: STUDIO, name: 'Studio', caps: ['read', 'chat', 'write'], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: false, revoked: false, state: 'open' }
   useComputersStore.setState({ loaded: true, routed: true, byNode: { [STUDIO]: { node: STUDIO, name: 'Studio' } }, devices: [studio] } as never)
@@ -152,6 +156,7 @@ beforeEach(() => {
   Element.prototype.scrollIntoView ??= () => {}
   createAndSelect = vi.fn(async (_name?: string, _projectId?: string, opts?: { node?: string }) => thread(opts?.node ? `${opts.node}:thread-new` : 'thread-new', opts?.node))
   composerOptionsCalls = []
+  create = vi.fn(() => new Promise(() => undefined))
   studioProviders = catalog()
   stubBridge()
   host = document.createElement('div')
@@ -178,6 +183,18 @@ describe('skills in the composer', () => {
     expect(suggestions().some((row) => row.includes('personal'))).toBe(false)
     await type('@dep')
     expect(suggestions().some((row) => row.includes('deploy'))).toBe(true)
+  })
+
+  it.each([
+    ['in the project of the empty thread it was given there', `${STUDIO}:p1`, 'deploy', 'personal'],
+    // A send makes a new thread in the other project, which does not have the first project's skills.
+    ['moved to another project there', `${STUDIO}:p2`, 'personal', 'deploy']
+  ])("lists a new chat's skills on that computer %s", async (_name, projectId, listed, notListed) => {
+    const empty = { ...REMOTE, name: 'New Chat', projectId: `${STUDIO}:p1`, startedAt: undefined } as unknown as Thread
+    await render(empty, { draft: { node: STUDIO, projectId, worktreeEnabled: false } })
+    await type('/')
+    expect(suggestions().some((row) => row.includes(listed))).toBe(true)
+    expect(suggestions().some((row) => row.includes(notListed))).toBe(false)
   })
 
   it("lists this computer's skills for a thread of this computer", async () => {
@@ -216,6 +233,30 @@ describe('files and projects dropped on the composer', () => {
     // A file of the thread's own Files panel is the studio's.
     await drop({ kind: 'file', title: 'build.ts', path: '/Users/me/app/build.ts', threadId: REMOTE.id })
     expect(pills()).toEqual(['build.ts'])
+  })
+
+  /** An empty thread of this computer that a new chat shows, not started yet. */
+  const EMPTY = { ...thread('draft-1'), name: 'New Chat', startedAt: undefined } as unknown as Thread
+  /** Moves the new chat to another computer (`node`) or back to this one, as its computer menu does. */
+  async function moveTo(node: string | undefined): Promise<void> {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    await act(async () => useAppStore.getState().setComposerWorkspaceDraft(EMPTY.id, { worktreeEnabled: false, ...(node ? { node } : {}) } as never))
+    await settle(4)
+  }
+
+  it.each([
+    ['moved to the other computer', undefined, { kind: 'file', title: 'notes.md', path: 'C:/work/notes.md' }, STUDIO, "That file is on this computer; Studio can't open it."],
+    ['moved back to this computer', STUDIO, { kind: 'file', title: 'build.ts', path: '/Users/me/app/build.ts', threadId: REMOTE.id }, undefined, "That file is on Studio; this computer can't open it."]
+  ])('refuses at Send a file a new chat took before it was %s, and makes nothing', async (_name, from, reference, to, line) => {
+    await render(EMPTY, { draft: { worktreeEnabled: false, ...(from ? { node: from } : {}) } })
+    await drop(reference)
+    expect(pills()).toEqual([reference.title])
+    await moveTo(to)
+    await type('Read it')
+    await click(button('Send message'))
+    expect(document.body.textContent).toContain(line)
+    expect(create).not.toHaveBeenCalled()
+    expect(pills()).toEqual([reference.title])
   })
 
   it('takes a file of this computer in a thread of this computer', async () => {
