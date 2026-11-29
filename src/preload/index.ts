@@ -225,6 +225,15 @@ async function attachmentPath(file: File, target: { kind: 'bot' } | { kind: 'thr
 /** The warm start is read once per page load (`app.warmStartView`). */
 let warmStartTaken = false
 
+// Open in Mousse can create this page. Hold the latest request until the
+// main renderer has bound its profile and installed its listener.
+let pendingOpenThread: string | undefined
+const openThreadListeners = new Set<(threadId: string) => void>()
+ipcRenderer.on('app:openThread', (_event, threadId: string) => {
+  if (openThreadListeners.size === 0) pendingOpenThread = threadId
+  else for (const listener of openThreadListeners) listener(threadId)
+})
+
 const api = {
   platform: process.platform,
   startupAppearance: readStartupAppearanceArgument(process.argv),
@@ -1574,9 +1583,11 @@ const api = {
       ipcRenderer.invoke('app:attentionCount', count),
     /** A thread the person asked to open from outside the window, such as by clicking its notification. */
     onOpenThread: (cb: (threadId: string) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, threadId: string) => cb(threadId)
-      ipcRenderer.on('app:openThread', handler)
-      return () => ipcRenderer.removeListener('app:openThread', handler)
+      openThreadListeners.add(cb)
+      const threadId = pendingOpenThread
+      pendingOpenThread = undefined
+      if (threadId) cb(threadId)
+      return () => { openThreadListeners.delete(cb) }
     },
     /** A bot whose notification was clicked: open its chat. */
     onOpenBot: (cb: (botId: string) => void): (() => void) => {
