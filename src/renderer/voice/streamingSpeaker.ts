@@ -76,10 +76,10 @@ export function startStreamingSpeaker(key: string, threadId: string | null): Str
     if (!stream.locked) void stream.cancel()
   }, { once: true })
 
-  const prepare = (): void => {
+  const prepare = (blockEnded = false): void => {
     const text = markdown.replace(/\r\n?/g, '\n')
-    const safeEnd = finished ? text.length : confirmedTextEnd(text)
-    if (!finished && safeEnd <= previousEnd) return
+    const safeEnd = blockEnded ? text.length : confirmedTextEnd(text)
+    if (!blockEnded && safeEnd <= previousEnd) return
     previousEnd = safeEnd
     const contentEnd = text.trimEnd().length
     for (const node of prose(markdownParser.parse(text).children)) {
@@ -88,7 +88,7 @@ export function startStreamingSpeaker(key: string, threadId: string | null): Str
       if (start === undefined || end === undefined || start >= safeEnd) continue
       const sliceEnd = Math.min(end, safeEnd)
       const raw = text.slice(start, sliceEnd)
-      const pending = !finished && (end >= safeEnd || end >= contentEnd)
+      const pending = !blockEnded && (end >= safeEnd || end >= contentEnd)
       // Markdown preparation trims whitespace. Keep the boundary that confirms a terminal mark.
       const prepared = markdownToSpeechText(raw) + (pending && /\s/.test(text[sliceEnd] ?? raw.at(-1) ?? '') ? ' ' : '')
       const sentences = splitSentences(prepared, pending)
@@ -104,14 +104,21 @@ export function startStreamingSpeaker(key: string, threadId: string | null): Str
 
   return {
     append: (delta, kind = 'text') => {
-      if (finished || session.signal.aborted || kind === 'tool') return
+      if (finished || session.signal.aborted) return
+      if (kind === 'tool') {
+        prepare(true)
+        markdown = ''
+        spokenByBlock.clear()
+        previousEnd = 0
+        return
+      }
       markdown += delta
       prepare()
     },
     finish: () => {
       if (finished || session.signal.aborted) return
       finished = true
-      prepare()
+      prepare(true)
       output.close()
     },
     abort: session.abort,
