@@ -88,7 +88,7 @@
   .bot-face-live .bot-face-canvas { animation: none !important; }
 }
 
-/* The look picker:a large preview with Shuffle and the character on the left; colours, eyes and
+/* The look picker: a large preview with Shuffle and the character on the left; colours, eyes and
    accessories on the right, as compact face-only tiles (eight to a row), so the dialog fits without
    scrolling. The picked tile shows by its background alone: no border, outline or edge bar. */
 .bot-look-picker { display: flex; gap: 16px; align-items: flex-start; }
