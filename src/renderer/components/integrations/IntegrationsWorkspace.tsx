@@ -140,6 +140,10 @@ function ScopedWorkspace({ client, profileId, projectId, onTestSkill, policy, sk
     {dialog?.kind === 'skill-create' ? <AddSkillDialog {...common} scope={scope} initialMode="create" /> : null}
     {selectedSkill ? <SkillEditorDialog key={itemId(selectedSkill)} {...common} skill={selectedSkill} onTestSkill={onTestSkill} skillModel={skillModel} /> : null}
     {dialog?.kind === 'mcp-create' || selectedMcp ? <McpConnectionDialog key={selectedMcp ? itemId(selectedMcp) : 'new'} {...common} scope={scope} server={selectedMcp}
+      onSaved={(added) => {
+        saved()
+        if (added) void mcpConnections.added({ ...added.server, installationId: added.installationId })
+      }}
       onConnectionChanged={() => { mcpConnections.reset(); void load(true) }} /> : null}
   </div>
 }

@@ -12,7 +12,7 @@ import type { FontRole, LoadedGoogleFont } from '../shared/fontSettings'
 import type { NetStatus } from '../shared/net/local'
 import type { ThreadToastPayload } from '../shared/threadToast'
 import type { RemoteAskResult, RemoteOpenResult, RemoteRoute } from '../shared/remoteEditor'
-import type { CommandId } from '../shared/commands'
+import type { CommandId, CommandRun } from '../shared/commands'
 import type { ProjectIconChoice, ProjectIconImage } from '../shared/projectIcon'
 import type { StoredWallpaperInfo, WallpaperPieceResult } from '../shared/themes/wallpaperImage'
 import type { LocalTtsModelId, LocalTtsModelStatus, NativeSpeechResult, ProviderSpeechRequest, ProviderSpeechResult } from '../shared/readAloud'
@@ -128,7 +128,7 @@ import type {
 import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '../shared/profiles/types'
 import type { WarmStartView } from '../shared/warmStart'
 import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent, TitleOptions } from '../shared/settings'
-import type { PillContentBounds, PillSizeRequest } from '../shared/pill'
+import type { PillAction, PillContentBounds, PillShortcutStatus, PillSizeRequest } from '../shared/pill'
 import type { LineEditStatsSnapshot, UsageStatsSnapshot } from '../shared/lineEditStats'
 import type {
   McpConfigSourceDescriptor,
@@ -147,6 +147,7 @@ import type { MoveResult } from '../shared/harness/move'
 import type { LocalCheckToolsInput, LocalCheckToolsResult, LocalConnectInput, LocalConnectResult, LocalServerRow, LocalSetModelInput } from '../shared/localServers'
 import type {
   AddInstanceInput,
+  AddPreview,
   InstanceConfigPatch,
   ModelPrefsPatch,
   ProviderAddOption,
@@ -1397,8 +1398,9 @@ const api = {
       /** Cancels a running install or update; false when it is not running. */
       cancelInstall: (operationId: string): Promise<boolean> =>
         ipcRenderer.invoke('providers:instances:cancelInstall', operationId),
-      update: (instanceId: string): Promise<ProviderOperationStarted> =>
-        ipcRenderer.invoke('providers:instances:update', instanceId),
+      /** With `version`, goes back to that earlier version (the snapshot's `rollback`) instead. */
+      update: (instanceId: string, version?: string): Promise<ProviderOperationStarted> =>
+        ipcRenderer.invoke('providers:instances:update', instanceId, version),
       signIn: (instanceId: string, method?: string): Promise<ProviderOperationStarted> =>
         ipcRenderer.invoke('providers:instances:signIn', instanceId, method),
       /** Answers a sign-in prompt, or cancels the sign-in with `{ kind: 'cancel' }`. */
@@ -1421,6 +1423,9 @@ const api = {
       /** Agrees to the offered provider (as shown), or `route: null` for ChatGPT again. */
       setModelRoute: (input: SetModelRouteInput): Promise<ModelRouteView> =>
         ipcRenderer.invoke('providers:instances:setModelRoute', input),
+      /** The settings file an entry added with `input` would read, before it is added (Codex's setup choice). */
+      addPreview: (input: Pick<AddInstanceInput, 'driver' | 'config'>): Promise<AddPreview> =>
+        ipcRenderer.invoke('providers:instances:addPreview', input),
       /**
        * Moves a model API entry to the agent that now serves it; lists the defaults rewritten.
        * `copyKey` gives the agent the entry's saved API key.
@@ -1613,10 +1618,10 @@ const api = {
       return () => ipcRenderer.removeListener('notifications:threadToast', handler)
     }
   },
-  /** Registry commands started outside the renderer: the application menu and keys typed in the browser surface. */
+  /** Registry commands and keys captured outside the renderer. */
   commands: {
-    onRun: (cb: (run: { id: CommandId; source: 'menu' | 'guest' }) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, run: { id: CommandId; source: 'menu' | 'guest' }) => cb(run)
+    onRun: (cb: (run: CommandRun) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, run: CommandRun) => cb(run)
       ipcRenderer.on('commands:run', handler)
       return () => ipcRenderer.removeListener('commands:run', handler)
     },
@@ -1731,6 +1736,17 @@ const api = {
       ipcRenderer.invoke('dialog:pickFolder', options ?? {})
   },
   pill: {
+    shortcutStatus: (): Promise<PillShortcutStatus> => ipcRenderer.invoke('pill:shortcutStatus'),
+    onShortcutStatusChanged: (cb: (status: PillShortcutStatus) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, status: PillShortcutStatus) => cb(status)
+      ipcRenderer.on('pill:shortcutStatusChanged', handler)
+      return () => ipcRenderer.removeListener('pill:shortcutStatusChanged', handler)
+    },
+    onAction: (cb: (action: PillAction) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, action: PillAction) => cb(action)
+      ipcRenderer.on('pill:action', handler)
+      return () => ipcRenderer.removeListener('pill:action', handler)
+    },
     resize: (size: PillSizeRequest): Promise<PillContentBounds> => ipcRenderer.invoke('pill:resize', size),
     focusForTyping: (typing: boolean): Promise<boolean> => ipcRenderer.invoke('pill:focusForTyping', typing),
     openThread: (threadId: string): Promise<void> => ipcRenderer.invoke('pill:openThread', threadId),

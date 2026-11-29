@@ -6,7 +6,8 @@ import { decodeInstanceConfig, installOwner, type DriverRuntime, type HarnessDri
 import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
 import { codexDriver } from '../../src/mms/harness/drivers/codex'
 import { cliNames, instanceEnv } from '../../src/mms/harness/env'
-import { captureShellPath, parseShellPath, shellPathCommand } from '../../src/mms/harness/shellPath'
+import { captureShellPath, parseShellPath, parseShellVariables, shellPathCommand, type ShellPathResult } from '../../src/mms/harness/shellPath'
+import { LatestVersionCache } from '../../src/mms/harness/latest'
 import { probeInstance, updateAffordance } from '../../src/mms/harness/status'
 import type { InstanceBinary } from '../../src/shared/harness/status'
 import { observeHarnessSpawns } from '../../src/mms/harness/spawn'
@@ -287,6 +288,16 @@ describe('login-shell PATH', () => {
     expect(log).toHaveBeenCalledTimes(1)
   })
 
+  it('on Windows also reads where Node version managers keep their programs, as the stored environment says now', async () => {
+    const command = shellPathCommand('C:\\Windows\\cmd.exe', 'win32')
+    expect(command.args.at(-1)).toContain("'FNM_DIR'")
+    const output = "__MOUSSE_PATH__C:\\a;C:\\b__MOUSSE_PATH____MOUSSE_VARIABLES__{\"FNM_DIR\":\"C:\\\\scoop\\\\apps\\\\fnm\\\\current\",\"HOME\":\"x\",\"SCOOP\":\"\"}__MOUSSE_VARIABLES__"
+    expect(parseShellVariables(output)).toEqual({ FNM_DIR: 'C:\\scoop\\apps\\fnm\\current' })
+    expect(parseShellVariables('__MOUSSE_VARIABLES__not json__MOUSSE_VARIABLES__')).toEqual({})
+    const result = await captureShellPath({ platform: 'win32', env: {}, run: async () => output, log: () => {} })
+    expect(result).toEqual({ entries: ['C:\\a', 'C:\\b'], source: 'windows_registry', variables: { FNM_DIR: 'C:\\scoop\\apps\\fnm\\current' } })
+  })
+
   it('a timed-out first attempt is retried with the 15 s deadline', async () => {
     const run = vi.fn()
       .mockRejectedValueOnce(new Error('timed out'))
@@ -294,5 +305,64 @@ describe('login-shell PATH', () => {
     const result = await captureShellPath({ platform: 'linux', env: { SHELL: '/bin/zsh' }, run, log: () => {} })
     expect(result).toEqual({ entries: ['/opt/bin'], source: 'login_shell' })
     expect(run.mock.calls[0][2]).toMatchObject({ timeoutMs: 15_000 })
+  })
+})
+
+describe('finding the CLI again (issue #2295)', () => {
+  const claudeEntry = () => {
+    let stored: unknown = { claude: { driver: 'claude', enabled: true } }
+    return new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+  }
+  const failed: ShellPathResult = { entries: [], source: 'failed' }
+
+  it('Check again reads the stored PATH again, so a CLI installed after Mousse started is found without a restart', async () => {
+    let clock = 1_000_000
+    let stored: ShellPathResult = failed
+    const recaptureShellPath = vi.fn(async () => stored)
+    const harness = testHarness({ drivers: [driver], instances: claudeEntry(), now: () => clock, recaptureShellPath })
+    expect((await harness.instances.recheck('claude')).install.state).toBe('not_installed')
+    // Installed now: the PATH stored for new programs has its folder.
+    const dir = fakeCli('console.log("fakecli 1.0.0")')
+    stored = { entries: [dir], source: 'windows_registry' }
+    clock += 31_000
+    const found = await harness.instances.recheck('claude')
+    expect(found.binary?.path?.startsWith(dir)).toBe(true)
+    expect(recaptureShellPath).toHaveBeenCalledTimes(2)
+    // Read at most every 30 s, whatever the clicks.
+    await harness.instances.recheck('claude')
+    expect(recaptureShellPath).toHaveBeenCalledTimes(2)
+    harness.stop()
+  })
+
+  it('Update checks where the CLI is first, and refuses when it is gone or another copy replaced it', async () => {
+    let clock = 1_000_000
+    const home = mkdtempSync(join(tmpdir(), 'mousse-update-recheck-'))
+    dirs.push(home)
+    const latest = new LatestVersionCache(home, { fetchImpl: (async () => new Response(JSON.stringify({ version: '9.0.0' }), { status: 200 })) as unknown as typeof fetch })
+    await latest.refresh({ kind: 'npm', package: 'fakecli' })
+    const first = fakeCli('console.log("fakecli 1.0.0")')
+    let stored: ShellPathResult = { entries: [first], source: 'windows_registry' }
+    const spawned: string[] = []
+    const stop = observeHarnessSpawns((entry) => { if (entry.purpose === 'update') spawned.push(entry.command) })
+    const harness = testHarness({
+      drivers: [{ ...driver, latestVersion: { kind: 'npm', package: 'fakecli' } }], instances: claudeEntry(), profileHome: home, latest,
+      now: () => clock, shellPath: async () => stored, recaptureShellPath: async () => stored
+    })
+    expect((await harness.instances.recheck('claude')).binary?.path?.startsWith(first)).toBe(true)
+
+    // Another copy is found now (the first was uninstalled, its folder left on PATH).
+    const second = fakeCli('console.log("fakecli 1.0.0")')
+    rmSync(first, { recursive: true, force: true })
+    stored = { entries: [first, second], source: 'windows_registry' }
+    clock += 31_000
+    await expect(harness.instances.update('claude')).rejects.toMatchObject({ code: 'unsupported', message: expect.stringContaining(`is now at ${second}`) })
+
+    // And then none at all.
+    rmSync(second, { recursive: true, force: true })
+    clock += 31_000
+    await expect(harness.instances.update('claude')).rejects.toMatchObject({ code: 'unsupported', message: expect.stringMatching(/is no longer at .*Install it again/) })
+    expect(spawned).toEqual([])
+    stop()
+    harness.stop()
   })
 })

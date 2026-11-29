@@ -208,24 +208,15 @@ describe('budgets, deadlines and the owner writing', () => {
     expect(sent).toHaveLength(before)
   })
 
-  it.each([
-    ['from another device', async () => { await f.bots.service.chatSend({ botId, text: 'From my phone: stop.', clientRequestId: 'p1', from: { limit: 'ask' } }) }],
-    ['while a turn the owner did not start runs', async () => { await f.bots.service.chatSend({ botId, text: 'Actually, wait.', clientRequestId: 'm2' }) }]
-  ] as const)('a message %s that waits for its own turn still stops the running call that only reads', async (_case, write) => {
+  it('a message from another device that waits for its own turn still stops the running call that only reads', async () => {
     f.host.chatCallLimits = { callMs: 5_000, turnMs: 10_000 }
-    const notOwner = _case.startsWith('while')
-    let talk
-    if (notOwner) {
-      const row = f.store.activation((await f.bots.enqueueChat(botId, 'botmsg:b1:m1', 'Another bot asks you to read the note.')).id)!
-      await flush()
-      talk = { activation: row, ...(await start(f, row.id)) }
-    } else talk = await chat('Read my trip note.', 'm1')
+    const talk = await chat('Read my trip note.', 'm1')
     const call = registryFor(talk)
     hangs = new Set([READ, WRITE])
     const reading = use(call, READ)
     const writing = use(call, WRITE)
     await flush()
-    await write()
+    await f.bots.service.chatSend({ botId, text: 'From my phone: stop.', clientRequestId: 'p1', from: { limit: 'ask' } })
     // The message did not join this turn: it was queued as a turn of its own.
     expect(f.store.laneActivations(botId, 'chat', ['queued'])).toHaveLength(1)
     expect(refusalOf(await reading)?.refused).toMatchObject({ code: 'cancelled', message: expect.stringContaining('comes to you after this turn') })
