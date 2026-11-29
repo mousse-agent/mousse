@@ -61,6 +61,7 @@ let lifetime: AbortController
 let pill: WebContents
 let api: MousseAPI
 let receive: ((samples: Float32Array) => void) | undefined
+let pendingCapture: Float32Array | undefined
 
 const testSender = (): WebContents => Object.assign(new EventEmitter(), { isDestroyed: () => false }) as unknown as WebContents
 
@@ -85,6 +86,7 @@ beforeEach(async () => {
   lifetime = new AbortController()
   pill = testSender()
   receive = undefined
+  pendingCapture = undefined
 
   const handlers = new Map<string, Parameters<IpcMain['handle']>[1]>()
   const register: IpcMain['handle'] = (channel, handler) => { handlers.set(channel, handler) }
@@ -102,7 +104,13 @@ beforeEach(async () => {
   speech.capture.mockImplementation(async (_stream, sampleRate, callback) => {
     expect(sampleRate).toBe(rate)
     receive = callback
-    return { flush: async () => {}, close: () => { receive = undefined } }
+    return {
+      flush: async () => {
+        if (pendingCapture) callback(pendingCapture)
+        pendingCapture = undefined
+      },
+      close: () => { receive = undefined; pendingCapture = undefined }
+    }
   })
   speech.transcribe.mockResolvedValue('spoken words')
   speech.provider.mockResolvedValue('spoken words')
@@ -162,7 +170,13 @@ it('drains ten minutes of audio in order while keeping only one piece in transcr
   for (let offset = 0; offset < 600 * rate; offset += sent.length) {
     for (let i = 0; i < sent.length; i++) sent[i] = clip[(offset + i) % clip.length]
     sentPcm.update(bytes(sent))
-    receive!(sent)
+    if (offset + sent.length === 600 * rate) {
+      // A worklet can have part of a batch left when Stop is pressed.
+      pendingCapture = sent.slice(-128)
+      receive!(sent.subarray(0, sent.length - 128))
+    } else {
+      receive!(sent)
+    }
     await tick()
     expect(electron.invoke.mock.calls.some(([name]) => name === 'meetings:readAudio')).toBe(false)
     electron.invoke.mockClear()
