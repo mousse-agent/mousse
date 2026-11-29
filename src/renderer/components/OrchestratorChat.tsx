@@ -2305,8 +2305,9 @@ export function OrchestratorChat() {
   const voiceThreadId = !newChat && activeThreadId && !isWatchOnlyThread(activeThread) ? activeThreadId : null
   const voiceChat = useMemo(() => voiceThreadId ? {
     key: `thread:${voiceThreadId}`,
-    target: async () => (await import('../voice/threadVoiceTarget')).createThreadVoiceTarget(voiceThreadId, async (text) => {
-      if (!(await handleSendRef.current?.(undefined, { text }))) throw new Error('The spoken message was not sent.')
+    // The target's send options (a spoken turn's flag, once the daemon reads it) go into Send with the words.
+    target: async () => (await import('../voice/threadVoiceTarget')).createThreadVoiceTarget(voiceThreadId, async (text: string, options?: object) => {
+      if (!(await handleSendRef.current?.(undefined, { ...options, text }))) throw new Error('The spoken message was not sent.')
     })
   } : undefined, [voiceThreadId])
 
