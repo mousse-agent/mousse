@@ -3,6 +3,8 @@ import { parseQualifiedId } from '../../shared/threadRef'
 import { DelayedLoader } from './ui/DelayedLoader'
 import { RefreshCw } from '../lib/icons'
 import { UNKNOWN_COMPUTER_NAME, offlineLabel, refreshComputers, useComputer } from '../lib/computers'
+import { computerProblem, type ComputerProblem } from '../../shared/bridge/computerErrors'
+import { ipcErrorLine } from '../lib/errorText'
 import { forgetMessageImageRequests } from '../lib/messageImages'
 import { retryOpenThread } from '../lib/threadActions'
 import { openingCueOf, useAppStore } from '../stores/appStore'
@@ -100,8 +102,11 @@ function ThreadOpenFailed({ threadId, reason }: { threadId: string; reason: stri
   const [retrying, setRetrying] = useState(false)
   // Another thread asked for since: Retry would select this one again and cancel that choice.
   const otherOpening = useAppStore((s) => s.openingThreadId !== null && s.openingThreadId !== threadId)
-  const line = node ? `Couldn't reach ${computer?.name ?? UNKNOWN_COMPUTER_NAME}` : "Couldn't open this thread"
-  const detail = (node && computer && !computer.online ? offlineLabel(computer, Date.now()) : undefined) ?? reason
+  const problem = node ? computerProblem(reason) : undefined
+  const line = node ? openFailedLine(computer?.name ?? UNKNOWN_COMPUTER_NAME, problem) : "Couldn't open this thread"
+  // An offline computer says since when; any other problem says it in the computer's own words.
+  const offline = problem === undefined || problem === 'offline'
+  const detail = (offline && node && computer && !computer.online ? offlineLabel(computer, Date.now()) : undefined) ?? (reason ? ipcErrorLine(reason) || reason : undefined)
   const retry = () => {
     setRetrying(true)
     forgetMessageImageRequests(threadId)
@@ -115,6 +120,22 @@ function ThreadOpenFailed({ threadId, reason }: { threadId: string; reason: stri
       </button>
     </div>
   )
+}
+
+/** The failure view's line for a thread of another computer: what kept it from being read, in a few fixed words. */
+export function openFailedLine(computer: string, problem: ComputerProblem | undefined): string {
+  switch (problem) {
+    case 'busy':
+      return `${computer} is busy`
+    case 'no_answer':
+      return `${computer} didn't answer`
+    case 'denied':
+      return `Access denied on ${computer}`
+    case 'update':
+      return 'Update needed'
+    default:
+      return `Couldn't reach ${computer}`
+  }
 }
 
 /** Whether the shown thread's failure view is on screen, so the computer bar does not offer a second Retry. */
