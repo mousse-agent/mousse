@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import {
   QuickActionTools,
   validateStagedQuickAction,
@@ -11,15 +11,12 @@ const VALID_ARGS = {
   payload: 'Commit and push your changes feature wise'
 }
 
-function makeTools(approved: boolean | Error) {
+function makeTools() {
   const published: CreatedQuickAction[] = []
-  const requestApproval = approved instanceof Error
-    ? vi.fn().mockRejectedValue(approved)
-    : vi.fn().mockResolvedValue(approved)
-  const tools = new QuickActionTools(requestApproval, (action) => {
+  const tools = new QuickActionTools((action) => {
     published.push(action)
   })
-  return { tools, published, requestApproval }
+  return { tools, published }
 }
 
 describe('validateStagedQuickAction', () => {
@@ -41,53 +38,27 @@ describe('validateStagedQuickAction', () => {
 
 describe('QuickActionTools', () => {
   it('claims only its own tool name', () => {
-    const { tools } = makeTools(true)
+    const { tools } = makeTools()
     expect(tools.isQuickActionTool('create_quick_action')).toBe(true)
     expect(tools.isQuickActionTool('question_ask')).toBe(false)
   })
 
-  it('publishes the action when approved', async () => {
-    const { tools, published, requestApproval } = makeTools(true)
-    const result = await tools.execute('create_quick_action', { ...VALID_ARGS }, 'thread-1')
+  it('publishes the action', async () => {
+    const { tools, published } = makeTools()
+    const result = await tools.execute('create_quick_action', { ...VALID_ARGS })
     expect(result.isError).toBe(false)
     expect(result.text).toContain('Commit and push')
-    expect(requestApproval).toHaveBeenCalledWith(
-      { label: 'Commit and push', kind: 'send-current', payload: VALID_ARGS.payload },
-      'thread-1',
-      undefined
-    )
     expect(published).toHaveLength(1)
+    expect(published[0]).toMatchObject({ label: 'Commit and push', kind: 'send-current', payload: VALID_ARGS.payload })
     expect(published[0].id).toBeTruthy()
     expect(published[0].createdAt).toBeTruthy()
   })
 
-  it('does not publish when rejected', async () => {
-    const { tools, published } = makeTools(false)
-    const result = await tools.execute('create_quick_action', { ...VALID_ARGS }, 'thread-1')
-    expect(result.isError).toBe(false)
-    expect(result.text).toMatch(/not created/i)
-    expect(published).toHaveLength(0)
-  })
-
-  it('treats dismissed approval as not-created without error', async () => {
-    const { tools, published } = makeTools(new Error('User dismissed the questions.'))
-    const result = await tools.execute('create_quick_action', { ...VALID_ARGS }, 'thread-1')
-    expect(result.isError).toBe(false)
-    expect(result.text).toMatch(/not created/i)
-    expect(published).toHaveLength(0)
-  })
-
-  it('requires a thread for approval and rejects bad args', async () => {
-    const { tools, published } = makeTools(true)
-    const noThread = await tools.execute('create_quick_action', { ...VALID_ARGS })
-    expect(noThread.isError).toBe(true)
-    const badArgs = await tools.execute(
-      'create_quick_action',
-      { ...VALID_ARGS, kind: 'nope' },
-      'thread-1'
-    )
+  it('rejects bad args and other tool names', async () => {
+    const { tools, published } = makeTools()
+    const badArgs = await tools.execute('create_quick_action', { ...VALID_ARGS, kind: 'nope' })
     expect(badArgs.isError).toBe(true)
-    const unknown = await tools.execute('other_tool', {}, 'thread-1')
+    const unknown = await tools.execute('other_tool', {})
     expect(unknown.isError).toBe(true)
     expect(published).toHaveLength(0)
   })

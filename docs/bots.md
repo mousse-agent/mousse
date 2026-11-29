@@ -624,7 +624,7 @@ Every bot has `secret_request` without asking, `secret_fetch` in its chat and it
 
 ## Add quick actions
 
-Every bot has `create_quick_action` without asking: a button in the owner's Actions list that sends a message or runs a command when they press it. A thread's agent asks for each one; a bot adds it without asking (`preApproved`), with the same checks. Main turns only. It is no longer a permission; a grant that still lists `quick_actions` loads unchanged and gives nothing more.
+Every bot has `create_quick_action` without asking: a button in the owner's Actions list that sends a message or runs a command when they press it. A thread's agent asks first unless its permission mode allows edits, as for any edit; a bot adds it without asking, with the same checks. Main turns only. It is no longer a permission; a grant that still lists `quick_actions` loads unchanged and gives nothing more.
 
 ## Its task list
 

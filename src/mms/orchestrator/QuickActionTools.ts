@@ -46,14 +46,7 @@ export function validateStagedQuickAction(input: Record<string, unknown>): strin
 }
 
 export class QuickActionTools {
-  constructor(
-    private requestApproval: (
-      action: StagedQuickAction,
-      threadId: string,
-      signal?: AbortSignal
-    ) => Promise<boolean>,
-    private publishCreated: (action: CreatedQuickAction) => void
-  ) {}
+  constructor(private publishCreated: (action: CreatedQuickAction) => void) {}
 
   getToolDefinitions(): Tool[] {
     return [
@@ -62,7 +55,7 @@ export class QuickActionTools {
         description:
           'Create a reusable quick-action button in the Actions list of the thread side card. ' +
           'Call only when the user asks for a reusable action, shortcut, or button. ' +
-          'Creating the action ALWAYS requires the user\u2019s approval, which Mousse requests automatically — ' +
+          'It asks the user first unless the permission mode allows edits; ' +
           'never claim the action exists until the tool result confirms it was created. ' +
           'Kinds: send-current (send the message in the current chat), ' +
           'send-new-chat (open a new chat and send the message there), ' +
@@ -84,17 +77,14 @@ export class QuickActionTools {
     return name === 'create_quick_action'
   }
 
-  /** `signal`: the call was abandoned (its turn stopped, its request closed); nothing is created after it. */
   /**
-   * `preApproved`: the person already allowed it (a personal bot whose owner allowed "add quick actions"), so nobody is
-   * asked again; every other check holds.
+   * Creates the quick action. Whether to ask first is decided before this runs, by the run's permission mode (or a
+   * personal bot's grant). `signal`: the call was abandoned (its turn stopped, its request closed); nothing is created after it.
    */
   async execute(
     name: string,
     args: Record<string, unknown>,
-    threadId?: string,
-    signal?: AbortSignal,
-    options: { preApproved?: boolean } = {}
+    signal?: AbortSignal
   ): Promise<{ text: string; isError: boolean }> {
     try {
       if (name !== 'create_quick_action') {
@@ -104,30 +94,12 @@ export class QuickActionTools {
       if (validationError) {
         return { text: validationError, isError: true }
       }
-      if (!threadId) {
-        return { text: 'Cannot request approval without an active thread.', isError: true }
-      }
       const staged: StagedQuickAction = {
         label: String(args.label).trim(),
         kind: args.kind as QuickActionKind,
         payload: String(args.payload)
       }
-      let approved = options.preApproved === true
-      try {
-        if (!approved) approved = await this.requestApproval(staged, threadId, signal)
-      } catch (err) {
-        // Dismissed / timed-out approval resolves as "not created", not a crash.
-        const reason = err instanceof Error ? err.message : String(err)
-        return { text: `Quick action not created (${reason}).`, isError: false }
-      }
-      // An approval that arrives after the call was abandoned creates nothing.
       if (signal?.aborted) return { text: `Quick action "${staged.label}" was not created — the call was cancelled.`, isError: true }
-      if (!approved) {
-        return {
-          text: `Quick action "${staged.label}" was not created — the user rejected it.`,
-          isError: false
-        }
-      }
       const timestamp = new Date().toISOString()
       const created: CreatedQuickAction = {
         ...staged,
