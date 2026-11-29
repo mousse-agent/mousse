@@ -2051,6 +2051,11 @@ export class OrchestratorService extends EventEmitter {
   private readonly joinTurns = new Map<string, Promise<void>>()
   /** Chains whose person's answer is being carried out: a second answer meanwhile is refused (issue #1443). */
   private readonly answeringChains = new Set<string>()
+  /**
+   * What this computer lets a device do now (its routed policy), set by the routes that take other computers' calls: a
+   * held message from an agent there runs at Continue in no more than its device may now, and not at all once blocked.
+   */
+  remoteSenderPolicy?: (node: string) => { blocked: boolean; maxPermissionMode: PermissionMode }
   /** `thread_create` calls with `computer` in progress, by request key, likewise. */
   private readonly remoteCreations = new Map<string, { fingerprint: string; task: Promise<AgentRemoteThreadResult> }>()
 
@@ -5906,6 +5911,10 @@ export class OrchestratorService extends EventEmitter {
       const mode = this.senderMode((hold.payload as HeldWork).actor)
       return isStricter(limit, mode) ? mode : undefined
     }
+    // A message from an agent on a computer this one has blocked since is never sent: Stop is the only answer to it.
+    const blocked = answer === 'continue' ? chains.heldFor(chainId).map((hold) => this.blockedSender(hold)).find(Boolean) : undefined
+    if (blocked)
+      throw new DomainRpcError('conflict', `A waiting message came from an agent on ${blocked}, which this computer blocks now, so it cannot be sent. Stop it instead.`, { threadId, reason: 'sender_blocked' })
     if (answer === 'continue' && limit) {
       const mode = chains.heldFor(chainId).map(aboveLimit).find(Boolean)
       if (mode)
@@ -5931,7 +5940,9 @@ export class OrchestratorService extends EventEmitter {
         try {
           if (current.kind === 'work') {
             const work = current.payload as HeldWork
-            // A sender on another computer: sent as that computer's message was, the first of the new budget.
+            // A sender on another computer: sent as that computer's message was, the first of the new budget, in no more
+            // than its device may run now (`senderMode`), and not at all once blocked.
+            if (this.blockedSender(current)) throw new Error('The computer that sent it is blocked here now.')
             const sent = work.actor.remote
               ? await this.sendForRemoteAgent(work.threadId, work.input, {
                 clientRequestId: work.clientRequestId, actor: { ...work.actor, hops: 1 }, chainHold: current.holdId,
@@ -5985,7 +5996,33 @@ export class OrchestratorService extends EventEmitter {
 
   /** The most an agent's message may do: its own run's mode here, or for a sender on another computer the mode it was held to. */
   private senderMode(actor: AgentActor): PermissionMode {
-    return actor.remote ? actor.remote.mode : this.runPermissionMode(actor.runId)
+    if (!actor.remote) return this.runPermissionMode(actor.runId)
+    const limit = this.remoteSenderPolicy?.(actor.remote.node).maxPermissionMode
+    return limit ? narrowPermissionMode(actor.remote.mode, limit) : actor.remote.mode
+  }
+
+  /** The name of the computer a held message's agent is on, when this computer blocks it now. */
+  private blockedSender(hold: ChainHoldRecord): string | undefined {
+    const remote = hold.kind === 'work' ? (hold.payload as HeldWork | null)?.actor?.remote : undefined
+    return remote && this.remoteSenderPolicy?.(remote.node).blocked ? remote.computer : undefined
+  }
+
+  /**
+   * Drops what agents on computer `node` sent that waits for a person here (`chainPrefix`, its chains), as Stop would:
+   * the device is blocked, and nothing it sent may go. Returns how many messages were dropped.
+   */
+  stopHeldFrom(chainPrefix: string): number {
+    const chains = this.requireRunEngine().chains
+    let stopped = 0
+    const roots = new Set<string>()
+    for (const hold of chains.heldWithPrefix(chainPrefix)) {
+      if (!chains.settleHold(hold.holdId, 'stopped', 'held', { reason: 'sender_blocked' })) continue
+      stopped += 1
+      const root = chains.get(hold.chainId)?.rootThreadId
+      if (root) roots.add(root)
+    }
+    for (const root of roots) this.showChainHold(root)
+    return stopped
   }
 
   /**

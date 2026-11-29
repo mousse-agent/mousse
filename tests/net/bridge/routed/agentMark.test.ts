@@ -274,7 +274,7 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     expect(runs()).toEqual([])
     // The card is on the thread the messages are for, the chain named under the calling computer, the sender by its title there.
     const card = t.owner.orchestrator.getTurnState(id).chainHold!
-    expect(card).toMatchObject({ chainId: `remote:${t.callerNode}:chain:sender-run`, holdId: first.holdId, held: 2 })
+    expect(card).toMatchObject({ chainId: expect.stringMatching(new RegExp(`^remote:${t.callerNode}:[0-9a-f]{32}$`)), holdId: first.holdId, held: 2 })
     expect(card.between.map((thread) => thread.title)).toContainEqual(expect.stringMatching(/^Planner \(on .+\)$/))
     // Continue sends both, oldest first, the first of a new budget. A retry with the same request key under a new call id
     // (past what the routed ledger answers for the first call) then answers with the run it made.
@@ -298,6 +298,85 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     await expect(call('orchestrator.send', { threadId: id, content: 'hi', agentChain: 'chain:x' })).rejects.toMatchObject({ code: 'bad_request' })
     await expect(t.dispatch('orchestrator.send', { threadId: t.qualified(id), content: 'hi', agentChain: 'chain:x' })).rejects.toMatchObject({ code: 'invalid_params' })
     expect(runs()).toHaveLength(3)
+  }, 120_000)
+
+  it('never sends a held or stopped message on a retry or a repeat that names no chain (#2045)', async () => {
+    standInForTurns()
+    const id = await launched('Retried')
+    const runs = () => t.owner.runEngine.listRuns(id, { limit: 10 })
+    const send = (content: string, key: string, hops: number, chain?: string) =>
+      call('orchestrator.send', { threadId: id, content, clientRequestId: key, agent: mark({ hops }), ...(chain ? { agentChain: chain } : {}) })
+    const held = await send('wait for the person', 'retry-1', AGENT_MESSAGE_MAX_HOPS + 1, 'chain:retried')
+    expect(held).toMatchObject({ status: 'held' })
+    // An older retry of the same request names no chain and counts one hop here: it finds the hold, and nothing runs.
+    expect(await send('wait for the person', 'retry-1', 1)).toMatchObject({ status: 'held', holdId: held.holdId, replayed: true })
+    // The same words to the same thread under a new request wait behind it too.
+    expect(await send('wait for the person', 'retry-2', 1)).toMatchObject({ status: 'held', replayed: false })
+    expect(runs()).toEqual([])
+    const card = t.owner.orchestrator.getTurnState(id).chainHold!
+    expect(card.held).toBe(2)
+    await t.owner.orchestrator.answerChainHold(id, card.chainId, 'stop', { holdId: card.holdId })
+    // After Stop, neither is sent by a retry that names no chain.
+    expect(await refusal(send('wait for the person', 'retry-1', 1))).toBe('message_not_sent')
+    expect(await refusal(send('wait for the person', 'retry-2', 1))).toBe('message_not_sent')
+    expect(runs()).toEqual([])
+  }, 120_000)
+
+  it('keeps a budget a person renewed on one thread to that thread: the same chain to another one is held (#2045)', async () => {
+    standInForTurns()
+    const x = await launched('Thread X')
+    const y = await launched('Thread Y')
+    const send = (threadId: string, content: string, key: string) =>
+      call('orchestrator.send', { threadId, content, clientRequestId: key, agent: mark({ hops: AGENT_MESSAGE_MAX_HOPS + 1 }), agentChain: 'chain:shared' })
+    await send(x, 'for X', 'budget-1')
+    const card = t.owner.orchestrator.getTurnState(x).chainHold!
+    expect(await t.owner.orchestrator.answerChainHold(x, card.chainId, 'continue', { holdId: card.holdId })).toMatchObject({ sent: 1 })
+    // Another thread's message past the limit names the same chain: it waits for a person on that thread.
+    expect(await send(y, 'for Y', 'budget-2')).toMatchObject({ status: 'held' })
+    expect(t.owner.runEngine.listRuns(y, { limit: 10 })).toEqual([])
+    expect(t.owner.orchestrator.getTurnState(y).chainHold!.chainId).not.toBe(card.chainId)
+  }, 120_000)
+
+  it('runs a held message at Continue in no more than its device may now, and a blocked device\'s not at all (#2045)', async () => {
+    standInForTurns()
+    const id = await launched('Lowered')
+    const send = (content: string, key: string) =>
+      call('orchestrator.send', { threadId: id, content, clientRequestId: key, agent: mark({ hops: AGENT_MESSAGE_MAX_HOPS + 1, mode: 'full' }), agentChain: 'chain:lowered' })
+    await send('held in Auto-accept edits', 'lower-1')
+    // The owner lowers the device to Ask after it was held: Continue runs it in Ask.
+    policy.set(t.callerNode, { maxPermissionMode: 'ask' })
+    let card = t.owner.orchestrator.getTurnState(id).chainHold!
+    expect(await t.owner.orchestrator.answerChainHold(id, card.chainId, 'continue', { holdId: card.holdId })).toMatchObject({ sent: 1 })
+    expect((startTurn.mock.calls.at(-1)![0] as Loose).permissionMode).toBe('ask')
+    policy.set(t.callerNode, { maxPermissionMode: 'accept_edits' })
+    // Blocked since: Continue is refused with the reason, and nothing runs; the block's clean-up drops it as Stop would.
+    const other = await call('orchestrator.send', { threadId: id, content: 'from a blocked device', clientRequestId: 'lower-2', agent: mark({ hops: AGENT_MESSAGE_MAX_HOPS + 1 }), agentChain: 'chain:blocked' })
+    card = t.owner.orchestrator.getTurnState(id).chainHold!
+    expect(card.holdId).toBe(other.holdId)
+    const orchestrator = t.owner.orchestrator
+    const real = orchestrator.remoteSenderPolicy!
+    orchestrator.remoteSenderPolicy = (node) => ({ ...real(node), blocked: true })
+    try {
+      const turns = startTurn.mock.calls.length
+      await expect(orchestrator.answerChainHold(id, card.chainId, 'continue', { holdId: card.holdId })).rejects.toMatchObject({ code: 'conflict', details: { reason: 'sender_blocked' } })
+      expect(startTurn.mock.calls.length).toBe(turns)
+    } finally {
+      orchestrator.remoteSenderPolicy = real
+    }
+    // What the device's agents left waiting on other threads goes too.
+    expect((await cleanUpBlockedDevice(t.owner, t.callerNode)).held).toBeGreaterThanOrEqual(1)
+    expect(t.owner.runEngine.chains.getHold(other.holdId)?.status).toBe('stopped')
+    expect(t.owner.orchestrator.getTurnState(id).chainHold).toBeUndefined()
+  }, 120_000)
+
+  it('gives every held message a chain a window can answer, even for the longest chain id a sender may name (#2045)', async () => {
+    standInForTurns()
+    const id = await launched('Long chain')
+    const held = await call('orchestrator.send', { threadId: id, content: 'a long chain', clientRequestId: 'long-1', agent: mark({ hops: AGENT_MESSAGE_MAX_HOPS + 1 }), agentChain: `chain:${'x'.repeat(250)}` })
+    const card = t.owner.orchestrator.getTurnState(id).chainHold!
+    expect(card.holdId).toBe(held.holdId)
+    // A window on the calling computer answers through its router and the owner's own `threads.chainHold` checks.
+    expect(await t.dispatch('threads.chainHold', { threadId: t.qualified(id), chainId: card.chainId, holdId: card.holdId, answer: 'stop' })).toMatchObject({ stopped: 1 })
   }, 120_000)
 
   it('changes only threads the device\'s agents may reach, and never as a window or a phone', async () => {

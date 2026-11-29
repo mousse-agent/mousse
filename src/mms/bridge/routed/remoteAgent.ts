@@ -173,8 +173,12 @@ export class RemoteAgentCalls {
         const key = this.requestKey(call, params, method === 'queue.enqueue' ? 'requestId' : 'clientRequestId')
         // A personal bot's message shows its name and face here; anything else it carries is not taken from it.
         const bot = params[ROUTED_AGENT_BOT_KEY] !== undefined ? parseRoutedAgentBot(params[ROUTED_AGENT_BOT_KEY]) : undefined
-        // A sender that takes a held answer names its chain: past the limit its message waits here for a person.
-        const chain = params[ROUTED_AGENT_CHAIN_KEY] !== undefined ? remoteChainId(call.node, params[ROUTED_AGENT_CHAIN_KEY]) : undefined
+        // A sender that takes a held answer names its chain: past the limit its message waits here for a person. One that
+        // names none (an older retry) and matches a message this computer holds or held for it, by its request or by its
+        // target and words, takes that message's chain: it goes only as that hold does, never past Continue or Stop.
+        const chain = params[ROUTED_AGENT_CHAIN_KEY] !== undefined
+          ? remoteChainId(call.node, threadId, params[ROUTED_AGENT_CHAIN_KEY])
+          : this.heldChainOf(call.node, threadId, key, content)
         // A bot there that started this thread (not as its subagent) makes it that bot's here too, for display: the Bot
         // threads filter, its Started-by bar and, while hidden, quiet. Hidden only now, when its create asked: an agent's
         // thread is a handoff and shows (#2004). Before the send, so its first turn is quiet already.
@@ -339,6 +343,14 @@ export class RemoteAgentCalls {
     return `routed-agent:${call.node}:${digest}`
   }
 
+  /** The chain of a message from `node` this computer holds or held for a person, by its request or its target and words. */
+  private heldChainOf(node: NodeId, threadId: string, key: string, content: string): string | undefined {
+    const chains = this.deps.services.runEngine.chains
+    const same = chains.holdByRequestKey(key) ?? chains.holdsTo(threadId, remoteChainPrefix(node)).find((hold) =>
+      hold.kind === 'work' && (hold.payload as { input?: { content?: unknown } } | null)?.input?.content === content)
+    return same?.chainId
+  }
+
   /** A retry of a call this computer already took, or held for a person: it answers with the first result, past every limit. */
   private replay(key: string): boolean {
     try {
@@ -365,14 +377,20 @@ export class RemoteAgentCalls {
   }
 }
 
+/** The start of every chain id this computer gives a sender on computer `node` (`remoteChainId`). */
+export const remoteChainPrefix = (node: NodeId): string => `remote:${node}:`
+
 /**
- * The chain of a sender on computer `node` as this computer names it (`ROUTED_AGENT_CHAIN_KEY`): always under that
- * computer's authenticated name, so a sender can never name, count in or hold a chain of this computer or of another one.
+ * The chain of a sender on computer `node` as this computer names it (`ROUTED_AGENT_CHAIN_KEY`), for its messages to
+ * thread `threadId`: always under that computer's authenticated name, so a sender can never name, count in or hold a
+ * chain of this computer or of another one. The thread is part of it, so a budget a person renewed with Continue on one
+ * thread is never spent by the same sender's messages to another. Its id there is hashed in, so every id this computer
+ * gives has one short length, which the answer (`threads.chainHold`) takes.
  */
-export function remoteChainId(node: NodeId, value: unknown): string {
+export function remoteChainId(node: NodeId, threadId: string, value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > MARK_ID_MAX || value.includes('\0'))
     throw new NetError('bad_request', `${ROUTED_AGENT_CHAIN_KEY} is not valid.`)
-  return `remote:${node}:${value}`
+  return `${remoteChainPrefix(node)}${createHash('sha256').update(`${threadId}\0${value}`).digest('hex').slice(0, 32)}`
 }
 
 /** Whether an agent of `node` started the thread here, and (with `sender`) that agent's own thread did. */

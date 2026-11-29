@@ -225,7 +225,8 @@ export const ROUTED_AGENT_BOT_SINCE = 9
  * On an agent's `orchestrator.send` (with `agent`), set only by the calling computer's daemon: the sender's chain of agent
  * messages there (issue #2045). It says the sender takes a held answer: past the limit that computer keeps the message for
  * a person to Continue or Stop there (`status: 'held'`), as one computer does, instead of refusing it. That computer counts
- * it under its own name for the chain, `remote:<calling computer>:<this id>`, so it never names a chain of its own. An owner
+ * it under its own name for the chain, `remote:<calling computer>:<hash of the thread and this id>`, so it never names a
+ * chain of its own, and a budget a person renewed on one thread is never spent on another. An owner
  * from before it is sent the call without it (`ROUTED_DROPPABLE_KEYS`) and refuses past the limit, as before.
  */
 export const ROUTED_AGENT_CHAIN_KEY = 'agentChain'

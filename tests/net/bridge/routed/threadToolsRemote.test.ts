@@ -38,6 +38,7 @@ import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { appToolRegistry, appTurn, refusalOf, type ReadRefusal } from '../../../run/appToolsFixture'
 import { MousseMainService } from '../../../../src/mms/MousseMainService'
 import { AGENT_MESSAGE_MAX_HOPS } from '../../../../src/mms/orchestrator/OrchestratorService'
+import { remoteChainId } from '../../../../src/mms/bridge/routed/remoteAgent'
 import { cleanups, cleanupAll, homeOf, linked } from './routerFixture'
 
 type Loose = Record<string, any>
@@ -303,7 +304,7 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     expect(t.owner.runEngine.listRuns(far, { limit: 5 })).toEqual([])
     // There, the card names this launcher's chain under this computer; the person's Continue sends it once.
     const card = t.owner.orchestrator.getTurnState(far).chainHold!
-    expect(card).toMatchObject({ chainId: `remote:${t.callerNode}:chain:${launcherRun}`, holdId: held.body.holdId, held: 1 })
+    expect(card).toMatchObject({ chainId: remoteChainId(t.callerNode, far, `chain:${launcherRun}`), holdId: held.body.holdId, held: 1 })
     expect(await t.owner.orchestrator.answerChainHold(far, card.chainId, 'continue', { holdId: card.holdId })).toMatchObject({ sent: 1 })
     await vi.waitFor(() => expect(turns).toHaveLength(1))
     expect(turns[0]!.agent).toMatchObject({ kind: 'agent', from: { node: t.callerNode, thread: thread.id, run: launcherRun } })

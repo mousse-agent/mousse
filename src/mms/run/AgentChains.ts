@@ -61,7 +61,7 @@ export interface ChainMessage {
    */
   sameAs?: { matches(hold: ChainHoldRecord): boolean; join(hold: ChainHoldRecord): void }
   /**
-   * A sender on another computer (issue #2045), whose chain this computer names `remote:<computer>:<its id>` and keeps no
+   * A sender on another computer (issue #2045), whose chain this computer names `remote:<computer>:<hash>` (`remoteChainId`) and keeps no
    * record of until the sender's own count passes the limit (`over`). Then the chain starts here at its budget, on the
    * thread the message is for (`rootThreadId`, where the card shows), so the message is held; after Continue the chain
    * counts its later messages in this computer's budget, as a chain of this computer does.
@@ -127,6 +127,22 @@ export class AgentChains {
       .statement(`SELECT DISTINCT c.root_thread_id AS root FROM agent_chains c JOIN agent_chain_holds h ON h.chain_id = c.chain_id WHERE h.status = 'held'`)
       .all()
       .map((row) => String(row.root))
+  }
+
+  /** The latest holds for `targetThreadId` of chains whose ids start with `chainPrefix`, newest first, whatever became of them. */
+  holdsTo(targetThreadId: string, chainPrefix: string, limit = 50): ChainHoldRecord[] {
+    return this.db
+      .statement('SELECT * FROM agent_chain_holds WHERE target_thread_id = ? AND substr(chain_id, 1, ?) = ? ORDER BY created_at DESC, rowid DESC LIMIT ?')
+      .all(targetThreadId, chainPrefix.length, chainPrefix, limit)
+      .map(toHold)
+  }
+
+  /** What is held now of chains whose ids start with `chainPrefix`, oldest first. */
+  heldWithPrefix(chainPrefix: string): ChainHoldRecord[] {
+    return this.db
+      .statement("SELECT * FROM agent_chain_holds WHERE status = 'held' AND substr(chain_id, 1, ?) = ? ORDER BY created_at, rowid")
+      .all(chainPrefix.length, chainPrefix)
+      .map(toHold)
   }
 
   /** The chain's held messages, oldest first. */
