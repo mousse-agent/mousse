@@ -147,7 +147,8 @@ describe('explicit profile store roots', () => {
     expect(statsB.getSnapshot()).not.toEqual(statsA.getSnapshot())
   })
 
-  it.each(['undoRetention', 'scheduled'])('attempts every personal-service cleanup when %s stop fails', async (failed) => {
+  // The engine's row: the network it shares a database with still shuts down after the engine's stop throws.
+  it.each(['undoRetention', 'scheduled', 'netEngine'])('attempts every personal-service cleanup when %s stop fails', async (failed) => {
     const calls: string[] = []
     const service = Object.assign(Object.create(MmsProfileServices.prototype) as object, {
       stopped: false,
@@ -164,7 +165,7 @@ describe('explicit profile store roots', () => {
       scheduledWebhookServer: { stop: async () => { calls.push('webhooks') } },
       scheduled: { shutdown: () => { calls.push('scheduled'); if (failed === 'scheduled') throw new Error('scheduled failed') } },
       orchestrator: { holdApprovals: () => undefined, shutdown: async () => { calls.push('orchestrator') } },
-      netEngine: { stop: async () => { calls.push('netEngine') } },
+      netEngine: { stop: async () => { calls.push('netEngine'); if (failed === 'netEngine') throw new Error('netEngine failed') } },
       net: { shutdown: async () => { calls.push('net') } },
       requests: { waitForIdle: async () => { calls.push('requests') } },
       antigravity: { stop: () => { calls.push('antigravity') } },

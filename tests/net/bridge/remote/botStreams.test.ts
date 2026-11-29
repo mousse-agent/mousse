@@ -91,7 +91,9 @@ async function owner() {
   const home = directory('bot-streams-owner-')
   const services = profileAt(home)
   const bots = stubBots()
-  Object.defineProperty(services, 'personalBots', { value: bots.port, configurable: true })
+  // The stub stands in for the profile's own bot engine, so it closes that engine when the profile stops.
+  const replaced = services.personalBots
+  Object.defineProperty(services, 'personalBots', { value: { ...bots.port, close: () => replaced?.close() }, configurable: true })
   let bridge: BridgeProfileService | undefined
   const net = new NetService({
     profileDir: home,
