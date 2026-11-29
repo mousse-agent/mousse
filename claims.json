@@ -97,20 +97,6 @@
       "expiresAt": "2026-11-29T06:59:43.939Z"
     },
     {
-      "task": "remote-thread-base-branch",
-      "session": "Animatrix-f0cb3c",
-      "machine": "Animatrix",
-      "branch": "remote-thread-base-branch",
-      "paths": [
-        "src/shared/bridge/routed.ts",
-        "src/main/ipc/registerGuiIpc.ts",
-        "src/renderer/lib/createComposerThread.ts",
-        "tests/net/bridge/routed/routedVersions.json"
-      ],
-      "claimedAt": "2026-11-29T15:41:03.326Z",
-      "expiresAt": "2026-11-29T17:41:03.326Z"
-    },
-    {
       "task": "remote-thread-goals",
       "session": "Animatrix-38a12c",
       "machine": "Animatrix",
