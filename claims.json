@@ -327,6 +327,19 @@
       "expiresAt": "2026-11-29T23:11:36.197Z"
     },
     {
+      "task": "pi-warm-session-reuse",
+      "session": "Animatrix-5edd2b",
+      "machine": "Animatrix",
+      "branch": "pi-warm-session-reuse",
+      "paths": [
+        "src/mms/harness/drivers/pi/profile.ts",
+        "src/mms/harness/pi/engine.ts",
+        "src/mms/harness/drivers/pi/engines/rpc.ts"
+      ],
+      "claimedAt": "2026-11-29T22:51:16.508Z",
+      "expiresAt": "2026-11-30T00:51:16.508Z"
+    },
+    {
       "task": "provider-rollback",
       "session": "Animatrix-1dc891",
       "machine": "Animatrix",
