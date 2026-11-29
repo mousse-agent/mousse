@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { atomicWriteFileSync, atomicWriteJsonSync, fsyncDirectorySync } from '../data/AtomicFs'
 import { logWarn } from '../log/diag'
 import { DomainRpcError } from '../protocol/domainRegistry'
+import { MeetingBacklog } from './MeetingBacklog'
 import { isMeetingId, MEETING_SOURCES, MEETING_STATES, type MeetingDetail, type MeetingRecord, type MeetingSegment, type MeetingSource } from './types'
 
 function isMeetingRecord(value: unknown, id: string): value is MeetingRecord {
@@ -24,25 +25,46 @@ function isMeetingRecord(value: unknown, id: string): value is MeetingRecord {
 export class MeetingStore {
   private readonly directory: string
   private readonly finishingNotes = new Map<string, Promise<MeetingRecord>>()
+  readonly backlog: MeetingBacklog
+  private readonly recorders = new Map<string, { lifetime: AbortSignal; disconnect: () => void }>()
 
   constructor(private readonly profileHome: string) {
     this.directory = join(profileHome, 'meetings')
+    this.backlog = new MeetingBacklog(profileHome)
   }
 
   recover(): void {
+    this.backlog.recover()
     for (const record of this.list()) {
       if (record.state !== 'done' && record.state !== 'interrupted')
         this.save({ ...record, state: 'interrupted' })
     }
   }
 
-  start(sources: MeetingSource[]): MeetingRecord {
+  start(sources: MeetingSource[], recorder?: AbortSignal): MeetingRecord {
+    if (recorder?.aborted) throw new DomainRpcError('connection_closed', 'The recording window closed.')
     const record: MeetingRecord = {
       id: randomUUID(), sources, state: 'recording', startedAt: new Date().toISOString()
     }
     if (mkdirSync(this.directory, { recursive: true, mode: 0o700 }) !== undefined)
       fsyncDirectorySync(this.profileHome)
-    return this.save(record)
+    this.save(record)
+    if (recorder) {
+      const disconnect = (): void => {
+        try { this.interrupt(record.id) }
+        catch { logWarn('MeetingStore', 'Could not interrupt meeting ' + record.id) }
+        finally { this.releaseRecorder(record.id) }
+      }
+      this.recorders.set(record.id, { lifetime: recorder, disconnect })
+      recorder.addEventListener('abort', disconnect, { once: true })
+    }
+    return record
+  }
+
+  checkRecorder(id: string, lifetime: AbortSignal | undefined, required: boolean): void {
+    const owner = this.recorders.get(id)
+    if (owner ? owner.lifetime !== lifetime || owner.lifetime.aborted : required)
+      throw new DomainRpcError('invalid_state', 'This window no longer owns the meeting recorder.')
   }
 
   append(id: string, segment: MeetingSegment): void {
@@ -114,14 +136,28 @@ export class MeetingStore {
   interrupt(id: string): MeetingRecord {
     const record = this.read(id)
     if (record.state === 'done' || record.state === 'interrupted') return record
-    return this.save({ ...record, state: 'interrupted' })
+    this.backlog.discard(id)
+    const interrupted = this.save({ ...record, state: 'interrupted' })
+    this.releaseRecorder(id)
+    return interrupted
   }
 
   /** Seal the transcript. The notes thread can be made from the sealed record and transcript. */
   finish(id: string): MeetingRecord {
     const record = this.read(id)
     if (record.state === 'done') return record
-    return this.save({ ...record, state: 'done', finishedAt: new Date().toISOString() })
+    if (this.recorders.has(id) && record.state !== 'transcribing')
+      throw new DomainRpcError('invalid_state', 'Stop the meeting recorder before finishing.')
+    this.backlog.complete(id)
+    const finished = this.save({ ...record, state: 'done', finishedAt: new Date().toISOString() })
+    this.releaseRecorder(id)
+    return finished
+  }
+
+  private releaseRecorder(id: string): void {
+    const owner = this.recorders.get(id)
+    owner?.lifetime.removeEventListener('abort', owner.disconnect)
+    this.recorders.delete(id)
   }
 
   async finishWithNotes(id: string, makeNotes: (record: MeetingRecord) => Promise<string>): Promise<MeetingRecord> {

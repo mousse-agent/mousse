@@ -89,6 +89,7 @@ import {
   asOptionalAnswerAttachments,
   asInstanceConfigPatch,
   asInstanceId,
+  asMeetingAudio,
   asMeetingId,
   asMeetingSegment,
   asMeetingSources,
@@ -2425,15 +2426,33 @@ function callMeetings(ctx: HandlerContext, method: string, params: unknown): unk
     throw new DomainRpcError('profile_mismatch', 'Profile changed. The meeting request was not made.')
   const meetings = ctx.mms.meetings
   if (method === 'meetings.start') {
-    rejectUnknownKeys(params, ['expectedProfileId', 'sources'])
-    return meetings.start(asMeetingSources(params.sources))
+    rejectUnknownKeys(params, ['expectedProfileId', 'sources', 'recorder'])
+    const recorder = asOptionalBoolean(params.recorder, 'recorder') ? ctx.connection?.lifetime : undefined
+    if (params.recorder === true && !recorder)
+      throw new DomainRpcError('connection_closed', 'The recording window is unavailable.')
+    return meetings.start(asMeetingSources(params.sources), recorder)
   }
   if (method === 'meetings.list') {
     rejectUnknownKeys(params, ['expectedProfileId'])
     return meetings.list()
   }
   const id = asMeetingId(params.id)
+  if (method.startsWith('meetings.audio.')) {
+    rejectUnknownKeys(params, ['expectedProfileId', 'id', 'index', ...(method === 'meetings.audio.append' ? ['chunk'] : [])])
+    meetings.checkRecorder(id, ctx.connection?.lifetime, true)
+    const index = asBoundedInt(params.index, 'index', { min: 0, max: Number.MAX_SAFE_INTEGER })
+    switch (method) {
+      case 'meetings.audio.append':
+        meetings.backlog.append(id, index, asMeetingAudio(params.chunk))
+        return { ok: true }
+      case 'meetings.audio.read': return meetings.backlog.read(id, index)
+      case 'meetings.audio.delete':
+        meetings.backlog.remove(id, index)
+        return { ok: true }
+    }
+  }
   rejectUnknownKeys(params, ['expectedProfileId', 'id', ...(method === 'meetings.append' ? ['segment'] : [])])
+  if (method !== 'meetings.get') meetings.checkRecorder(id, ctx.connection?.lifetime, false)
   switch (method) {
     case 'meetings.append':
       meetings.append(id, asMeetingSegment(params.segment))

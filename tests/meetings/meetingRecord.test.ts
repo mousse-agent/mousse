@@ -139,7 +139,7 @@ describe('the local meeting record', () => {
       { connection: { ...gui, clientType: 'bridge', bridgeCaller: remote } },
       { ...localOwner, connection: { ...gui, bridgeCaller: remote } }
     ] satisfies Pick<HandlerContext, 'connection' | 'ownerToken'>[]
-    expect(methods).toHaveLength(9)
+    expect(methods).toHaveLength(12)
     for (const method of methods) {
       expect(classifyRoutedMethod(method)).toMatchObject({ kind: 'local' })
       for (const name of [method, routedNetMethod(method)]) {
