@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/readme-hero.jpg" alt="Mousse. Ship a week's work before lunch." width="100%" />
+  <img src="docs/images/readme-hero.jpg" alt="Mousse. Every agent. One window." width="100%" />
 </p>
 
 <h1 align="center">Mousse</h1>
