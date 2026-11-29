@@ -136,6 +136,21 @@
       "expiresAt": "2026-11-29T22:40:45.129Z"
     },
     {
+      "task": "fix-completion-delta-long-threads",
+      "session": "Animatrix-8b3294",
+      "machine": "Animatrix",
+      "branch": "fix-completion-delta-long-threads",
+      "paths": [
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/mms/protocol/server.ts",
+        "src/mms/protocol/eventRing.ts",
+        "src/main/warmStartCache.ts",
+        "src/mms/bridge/remote/MmsThreadSource.ts"
+      ],
+      "claimedAt": "2026-11-29T22:24:51.884Z",
+      "expiresAt": "2026-11-30T00:24:51.884Z"
+    },
+    {
       "task": "fix-remote-thread-images",
       "session": "Aeonix-d64d4d",
       "machine": "Aeonix",
