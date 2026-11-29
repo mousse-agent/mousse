@@ -709,7 +709,7 @@ html[data-theme] .bot-prompt-card textarea.bot-prompt-field { background: transp
 .bot-memory-text { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text-primary); overflow-wrap: anywhere; white-space: pre-wrap; }
 .bot-memory-text a { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--text-secondary) 55%, transparent); text-underline-offset: 2px; }
 .bot-memory-text a:hover { text-decoration-color: currentColor; }
-.chat-dialog .bot-memory-edit { min-height: 64px; margin: 0; resize: vertical; }
+.chat-dialog .bot-memory-edit { min-height: 64px; max-height: 40vh; margin: 0; resize: vertical; field-sizing: content; }
 /* Hidden, the bar takes no pointer: it overlaps the entry above, which must keep its own hover. */
 .bot-memory-actions { position: absolute; top: -14px; right: 8px; z-index: 1; display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--ui-raised); box-shadow: var(--ui-dialog-edge), 0 4px 14px #0006; opacity: 0; pointer-events: none; }
 .bot-memory-row:is(:hover, :focus-within) .bot-memory-actions { opacity: 1; pointer-events: auto; }
