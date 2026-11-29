@@ -192,6 +192,13 @@ describe('Settings › Pill', () => {
       expect(row('Bot for the pill').querySelector('[role="combobox"]')).toBeNull()
       expect(row('Bot for the pill').querySelector('button')?.textContent).toBe('New bot')
     })
+
+    it('offers New bot, not a list of built-in bots, while the owner has no bot of their own', async () => {
+      bots = [MOUSSE_BOT, bot('bot-notes', 'Meeting notes', { builtIn: 'meeting_notes' })]
+      await show()
+      expect(row('Bot for the pill').querySelector('[role="combobox"]')).toBeNull()
+      expect(row('Bot for the pill').querySelector('button')?.textContent).toBe('New bot')
+    })
   })
 
   describe('desktop shortcuts', () => {
