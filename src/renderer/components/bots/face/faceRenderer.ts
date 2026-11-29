@@ -1,7 +1,7 @@
 import { BOT_ACCESSORIES, BOT_ACCESSORY_HEX, BOT_COLOUR_HEX, BOT_COLOURS, BOT_EYES, BOT_KINDS, botEyeColourOf, type KnownBotLook } from '../../../../shared/bots/personal/look'
 import type { BotFaceState } from './BotFace'
 import { browserFrameCodec, hashText, indexedDbFrameBackend, SavedFaceFrames, type FaceFrameStore } from './faceFrameStore'
-import { FaceMotion, faceUniforms, holdsPose, stillPose, WHISKER_MIN_SIZE, type FaceUniforms } from './facePoses'
+import { FaceMotion, faceUniforms, holdsPose, stillPose, VOICE_FACE_STATES, WHISKER_MIN_SIZE, type FaceUniforms } from './facePoses'
 import { MICE_FRAGMENT_SHADER, MICE_UNIFORMS, MICE_VERTEX_SHADER, type MiceUniform } from './miceShader'
 import { noteWebGlContext } from '../../../lib/webglCount'
 
@@ -260,7 +260,7 @@ export function stillFrameKey(spec: Pick<FaceSpec, 'look' | 'state' | 'view' | '
   return `${look.colour}|${look.accessory}|${look.kind ?? 'mouse'}|${look.eyes ?? 'pill'}|${botEyeColourOf(look)}|${spec.state}|${spec.view}|${spec.size}|${px}`
 }
 
-const ART_STATES: readonly BotFaceState[] = ['idle', 'working', 'needs_you', 'stuck', 'paused', 'happy']
+const ART_STATES: readonly BotFaceState[] = ['idle', 'working', 'needs_you', 'stuck', 'paused', 'happy', ...VOICE_FACE_STATES]
 
 /**
  * Names the art a saved frame was drawn with: the shader source, the still-pose uniforms of every
