@@ -1598,6 +1598,54 @@ describe('the composer', () => {
     expect(box().value).toBe('Do this every weekday at 9.')
   })
 
+  it('text selected in a bot message gets the thread’s bar: Read aloud reads it, Reply puts it in the box at the caret and the bot gets it as a quote', async () => {
+    const { SelectionReplyButton } = await import('../../src/renderer/components/SelectionReplyButton')
+    const { useReadAloudStore } = await import('../../src/renderer/readAloud/readAloudStore')
+    fake.chats.inbox = [message(1, { id: 'b1', text: 'Your flight leaves at 9:40 from gate 12.' })]
+    // The bar is mounted once for the whole app, outside the chat (App.tsx).
+    const barHost = document.body.appendChild(document.createElement('div'))
+    const barRoot = createRoot(barHost)
+    await act(async () => barRoot.render(createElement(SelectionReplyButton)))
+    // jsdom has no layout: the selection is given a place on screen.
+    const rangeRects = Object.getOwnPropertyDescriptor(Range.prototype, 'getClientRects')
+    Range.prototype.getClientRects = () => [{ top: 10, bottom: 30, left: 10, right: 80 }] as unknown as DOMRectList
+    try {
+      await open()
+      transcript().getBoundingClientRect = () => ({ top: 0, bottom: 500, left: 0, right: 500 }) as DOMRect
+      await type(box(), 'Which gate? ')
+      // Selects "gate 12" in the bot's message, as a drag would, and lets the bar find it.
+      const frame = () => act(async () => { await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined))) })
+      // The box takes the focus a frame after an edit, which would end a selection made before it.
+      await frame()
+      const walker = document.createTreeWalker(transcript().querySelector('.bot-bubble')!, NodeFilter.SHOW_TEXT)
+      let textNode = walker.nextNode()
+      while (textNode && !textNode.textContent!.includes('gate 12')) textNode = walker.nextNode()
+      const at = textNode!.textContent!.indexOf('gate 12')
+      const range = document.createRange()
+      range.setStart(textNode!, at)
+      range.setEnd(textNode!, at + 'gate 12'.length)
+      window.getSelection()!.removeAllRanges()
+      window.getSelection()!.addRange(range)
+      document.dispatchEvent(new Event('selectionchange'))
+      await frame()
+      const bar = document.querySelector('[role="toolbar"][aria-label="Selected text actions"]')
+      expect(bar).not.toBeNull()
+      // Read aloud keeps the selection: with no voice chosen yet, it asks for one, then reads the selected words.
+      await click(button('Read aloud', bar!))
+      expect(useReadAloudStore.getState().pending?.text).toBe('gate 12')
+      await click(button('Reply to the selected text', bar!))
+      expect(box().value).toMatch(/^Which gate\? \u2068\u2003\u00a0“gate\u00a012”\u2069 $/)
+      await press('Enter')
+      expect(vi.mocked(fake.client.send).mock.calls.at(-1)?.[1]).toBe('Which gate?\n\n> gate 12')
+    } finally {
+      if (rangeRects) Object.defineProperty(Range.prototype, 'getClientRects', rangeRects)
+      else delete (Range.prototype as { getClientRects?: unknown }).getClientRects
+      useReadAloudStore.setState({ pickerOpen: false, pending: null })
+      act(() => barRoot.unmount())
+      barHost.remove()
+    }
+  })
+
   it('two identical messages on their way are two bubbles, and each confirmation clears only its own', async () => {
     await open()
     const releases: Array<() => void> = []
