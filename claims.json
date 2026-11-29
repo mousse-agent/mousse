@@ -179,6 +179,18 @@
       "expiresAt": "2026-11-29T16:54:08.123Z"
     },
     {
+      "task": "remote-thread-thread-links",
+      "session": "Animatrix-0d70fe",
+      "machine": "Animatrix",
+      "branch": "remote-thread-thread-links",
+      "paths": [
+        "src/shared/bridge/routedIds.ts",
+        "tests/net/bridge/routed/ids.test.ts"
+      ],
+      "claimedAt": "2026-11-29T15:07:09.614Z",
+      "expiresAt": "2026-11-29T17:07:09.614Z"
+    },
+    {
       "task": "remote-thread-web-links",
       "session": "Animatrix-0d70fe",
       "machine": "Animatrix",
