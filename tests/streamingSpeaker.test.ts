@@ -48,6 +48,31 @@ afterEach(() => {
 
 const voiced = () => synthesize.mock.calls.map(([{ text }]) => text)
 
+it('voices completed prose sentences before a single-line reply finishes', async () => {
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  speaker.append('First sentence. Second sentence. ')
+  speaker.append('Third is still arriving')
+  await flush()
+
+  expect(voiced()).toEqual(['First sentence.', 'Second sentence.'])
+  expect(played).toHaveLength(1)
+  speaker.abort()
+  await speaker.done
+})
+
+it('preserves the text block after a tool row next to a closing code fence', async () => {
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  speaker.append('Before.\n\n~~~sh\necho ok\n~~~')
+  speaker.append('Tool output.', 'tool')
+  speaker.append('The tool finished.')
+  speaker.finish()
+  await flush()
+
+  expect(voiced()).toEqual(['Before.', 'The tool finished.'])
+  speaker.abort()
+  await speaker.done
+})
+
 it('speaks confirmed sentences in order while the reply is arriving and voices only one provider clip ahead', async () => {
   const speaker = startStreamingSpeaker('reply', 'thread')!
   speaker.append('First **sen')

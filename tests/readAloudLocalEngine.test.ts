@@ -294,7 +294,7 @@ it('streams no more than two local clips ahead and unloads the voice when stoppe
   expect(workers().every((worker) => worker.terminated === 1)).toBe(true)
 })
 
-it('voices the opening clause of a streamed reply on its own', async () => {
+it('voices the opening clause on its own and keeps the rest of the sentence connected', async () => {
   const { useReadAloudStore } = await import('../src/renderer/readAloud/readAloudStore')
   const { startStreamingSpeaker } = await import('../src/renderer/voice/streamingSpeaker')
   useReadAloudStore.getState().setSelection({ source: 'local', modelId: 'kitten-tts-micro', label: 'Kitten' })
@@ -302,7 +302,13 @@ it('voices the opening clause of a streamed reply on its own', async () => {
   speaker.append('The river keeps rising, so the rangers will close the trail until the water falls.\nNext')
   await flush()
 
-  expect(workers().flatMap((worker) => worker.speakRequests()).map(({ text }) => text)).toEqual(['The river keeps rising,'])
+  await answerAll()
+  const requests = workers().flatMap((worker) => worker.speakRequests())
+  expect(requests.find(({ text }) => text === 'The river keeps rising,')?.cut).toEqual({
+    startsMidSentence: false,
+    endsMidSentence: true
+  })
+  expect(requests.find(({ text }) => text.startsWith('so the rangers'))?.cut?.startsMidSentence).toBe(true)
   speaker.abort()
   await speaker.done
 })
