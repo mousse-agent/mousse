@@ -1,5 +1,6 @@
 import { useRef, type ReactNode, type RefObject } from 'react'
 import { Folder, GitBranch, Monitor, Server } from '../lib/icons'
+import { answeredAsLine, answeredAsTag } from '../lib/answeredAs'
 import { ProviderIcon } from '../lib/providerIcons'
 import { computerKey, projectScope, scopeKey, snapshotInstanceInfo, useProviderSnapshotsStore } from '../lib/providerSnapshots'
 import { FloatingPortal, useFloatingPosition } from '../lib/floatingLayer'
@@ -198,4 +199,14 @@ export function ThreadHoverCard({ thread, project, anchorRef }: {
       </div>
     </FloatingPortal>
   )
+}
+
+/**
+ * A thread answered as a bot (`Thread.answeredAs`): a small "Quick chat" or "Meeting notes" tag on its row, with the bot
+ * named in the tooltip. Nothing for an ordinary thread, or one whose label a device outside the bot's Reach never got.
+ */
+export function ThreadAnsweredAsTag({ answeredAs }: { answeredAs?: Thread['answeredAs'] }) {
+  const tag = answeredAs ? answeredAsTag(answeredAs.kind) : undefined
+  if (!answeredAs || !tag) return null
+  return <span className="threads-sidebar-answered-tag" title={answeredAsLine(answeredAs)}>{tag}</span>
 }
