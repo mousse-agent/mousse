@@ -82,6 +82,11 @@ export interface PreparedBotTurn {
   lane?: BotLane
   /** The context pack (bot-context.md §5), frozen for the activation: placed in the turn's preamble. */
   preamble?: string
+  /**
+   * Whether the turn's conversation already holds this list of Mousse tools usable now (a later turn of a running chat
+   * epoch): the turn's preamble then leaves the list out. A list it does not hold is recorded as held for the next turn.
+   */
+  usableToolsHeld?(names: readonly string[]): boolean
   /** The bot's own browser, when its grant holds "use the browser": the turn's browser tools run on it. */
   browser?: BotTurnBrowser
   /**
