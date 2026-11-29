@@ -39,6 +39,10 @@ vi.mock('electron', async () => {
     readonly close = vi.fn(() => {
       setTimeout(() => { this.destroyed = true; this.emit('closed') }, 1)
     })
+    readonly destroy = vi.fn(() => {
+      this.destroyed = true
+      this.emit('closed')
+    })
     readonly loadURL = vi.fn(async (url: string) => {
       if (startup.failLoads > 0) { startup.failLoads--; throw new Error('load failed') }
       expect(startup.ipc).toBe(true)
@@ -58,6 +62,7 @@ vi.mock('electron', async () => {
     readonly getBounds = () => ({ x: 0, y: 0, width: 1200, height: 800 })
     readonly setShape = vi.fn()
     isMaximized() { return false }
+    isMinimized() { return false }
     isFullScreen() { return false }
     constructor(readonly options: unknown) { super(); startup.windows.push(this) }
     destroyed = false
