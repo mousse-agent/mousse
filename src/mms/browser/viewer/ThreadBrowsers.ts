@@ -1,7 +1,7 @@
 import { hostname } from 'node:os'
 import { BROWSER_AUTOMATION_TOOLS, type BrowserAutomationTool, type BrowserToolContext, type BrowserToolOutput, type BrowserToolResult } from '../../../shared/browser/automation'
 import { MAX_BROWSER_VIEW_ASK_CHARS, type ThreadBrowserFrameEvent, type ThreadBrowserView } from '../../../shared/browser/threadView'
-import type { WatchedBrowserAck, WatchedBrowserHold, WatchedBrowserHoldRequest, WatchedBrowserPageSize, WatchedBrowserSent, WatchedBrowserView } from '../../../shared/browser/watched'
+import { WATCHED_BROWSER_AGENT_WAIT_MS, type WatchedBrowserAck, type WatchedBrowserHold, type WatchedBrowserHoldRequest, type WatchedBrowserPageSize, type WatchedBrowserSent, type WatchedBrowserView } from '../../../shared/browser/watched'
 import { browserTakeoverMessage, type BrowserSessionRecord } from '../../../shared/browser/types'
 import type { BrowserProblem } from '../../../shared/browser/navigation'
 import type { ExecutionPolicySnapshot } from '../../../shared/execution/types'
@@ -46,6 +46,8 @@ export interface ThreadBrowsersOptions {
   leaseTimer?(fn: () => void, ms: number): { clear(): void }
   /** The computer's name for "Not reaching …" (default its network name). */
   computerName?: string
+  /** How long an agent's action waits for the person to finish with the browser (default `WATCHED_BROWSER_AGENT_WAIT_MS`; tests). */
+  personWaitMs?: number
 }
 
 /** One view that watches a thread's browser, on one connection. */
@@ -62,13 +64,15 @@ interface ThreadBrowserState {
   tab?: string
   turns: BrowserTurns
   viewer: WatchedBrowser
+  /** The turn whose agent asked for a person (`browser_request_human`) last: a later turn's action ends the ask. */
+  askedIn?: string
 }
 
 const LIVE: ReadonlySet<BrowserSessionRecord['lifecycle']> = new Set(['ready', 'agent-controlled', 'human-controlled', 'waiting-approval'])
 
 /** What an agent hears when it tries to act, open or load a page while the person holds the browser. */
 function userHolds(): BrowserAutomationError {
-  return new BrowserAutomationError({ code: 'human_controlled', message: 'The user is using this browser now. Wait for them to give it back, or carry on without it.' })
+  return new BrowserAutomationError({ code: 'human_controlled', message: 'The user is using this browser now. It comes back to you once they leave it for 15 seconds, reply or close it: carry on without it meanwhile, or ask them in your reply.' })
 }
 
 /** The person's input waited too long for the agent's call under way. */
@@ -152,7 +156,8 @@ export class ThreadBrowsers {
    * carries its keeper). A call on the session the view follows goes in its turn. While a person holds
    * the thread's browser, a call that acts, opens or loads a page, or asks for a person, is refused in
    * plain words; reads go on. The view then follows the tab the agent used, and an action Take over cut
-   * short tells the agent whether it took effect.
+   * short tells the agent whether it took effect. An agent that asked for a person waits for them: in a later
+   * turn (the person answered), its action ends the ask when no view holds the browser, and it has it again.
    */
   async agentCall(context: BrowserToolContext, name: BrowserAutomationTool, args: unknown, invoke: (held?: AbortSignal) => Promise<BrowserToolResult>): Promise<BrowserToolResult> {
     const threadId = context.execution.threadId
@@ -162,9 +167,16 @@ export class ThreadBrowsers {
     if (known) this.sync(known)
     const sessionId = typeof params.sessionId === 'string' ? params.sessionId : undefined
     const followed = Boolean(known?.sessionId && sessionId === known.sessionId)
-    if (known?.viewer.held && ((name === 'browser_open') || (followed && (actsOrLoads(name, params) || name === 'browser_request_human')))) return failure(userHolds())
+    // The person is using the browser: the action waits for them to finish (they stop for a while, reply or close it),
+    // then goes; one that would wait too long is refused in plain words. Reads go on meanwhile.
+    if (known?.viewer.held && ((name === 'browser_open') || (followed && (actsOrLoads(name, params) || name === 'browser_request_human')))
+      && !await known.viewer.whenFree(this.options.personWaitMs ?? WATCHED_BROWSER_AGENT_WAIT_MS, context.signal)) return failure(userHolds())
     let result: BrowserToolResult
     try {
+      if (known && followed && actsOrLoads(name, params) && known.askedIn !== context.execution.turnId && this.asking(known)) {
+        known.askedIn = undefined
+        await known.viewer.resumeAgent()
+      }
       result = known && followed
         ? await known.turns.run((held) => invoke(held), {
           ...(context.signal ? { signal: context.signal } : {}),
@@ -175,6 +187,7 @@ export class ThreadBrowsers {
     } catch (error) {
       return failure(error)
     }
+    if (known && followed && name === 'browser_request_human' && result.ok) known.askedIn = context.execution.turnId
     return this.after(threadId, name, params, result)
   }
 
@@ -208,7 +221,7 @@ export class ThreadBrowsers {
     const navigation = output.navigation ?? output.action?.navigation
     if (actsOrLoads(name, params) && navigation) state.viewer.noteProblem(navigation.problem)
     // The person took the browser over while this ran: the agent hears it in the person's terms, and whether it took effect.
-    if (output.action?.takeover) return { ok: true, value: { ...output, action: { ...output.action, message: browserTakeoverMessage(output.action.takeover, 'The user') + ' Wait for them to give the browser back, or carry on without it.' } } }
+    if (output.action?.takeover) return { ok: true, value: { ...output, action: { ...output.action, message: browserTakeoverMessage(output.action.takeover, 'The user') + ' It comes back to you once they leave it for 15 seconds, reply or close it.' } } }
     return result
   }
 
@@ -237,10 +250,14 @@ export class ThreadBrowsers {
 
   /** What the person is told of the thread's browser: the general view, and whether the agent asks for them. */
   private threadView(state: ThreadBrowserState, view: WatchedBrowserView): ThreadBrowserView {
-    const record = state.viewer.record()
-    const handoff = record?.humanHandoff
-    const asks = view.open && !state.viewer.held && record?.lifecycle === 'human-controlled' && handoff?.state === 'waiting-human' ? handoff.reason.slice(0, MAX_BROWSER_VIEW_ASK_CHARS) : undefined
+    const asks = view.open && this.asking(state) ? state.viewer.record()!.humanHandoff!.reason.slice(0, MAX_BROWSER_VIEW_ASK_CHARS) : undefined
     return { ...view, ...(asks !== undefined ? { asks } : {}) }
+  }
+
+  /** The agent asked for a person (`browser_request_human`) and waits, and no view holds the browser. */
+  private asking(state: ThreadBrowserState): boolean {
+    const record = state.viewer.record()
+    return !state.viewer.held && record?.lifecycle === 'human-controlled' && record.humanHandoff?.state === 'waiting-human'
   }
 
   // -- scopes

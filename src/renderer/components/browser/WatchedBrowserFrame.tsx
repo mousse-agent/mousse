@@ -1,4 +1,4 @@
-import type { CSSProperties, MouseEvent, PointerEvent, ReactNode, Ref } from 'react'
+import type { CSSProperties, KeyboardEvent, MouseEvent, PointerEvent, ReactNode, Ref } from 'react'
 import { Globe } from '../../lib/icons'
 import type { WatchedBrowserView } from '../../../shared/browser/watched'
 import { AgentCursor } from './AgentCursor'
@@ -26,6 +26,10 @@ export function WatchedBrowserFrame({ label, view, children, className, title, .
   onPointerUp?(event: PointerEvent<HTMLDivElement>): void
   onPointerCancel?(event: PointerEvent<HTMLDivElement>): void
   onContextMenu?(event: MouseEvent<HTMLDivElement>): void
+  /** A key while the picture has the keyboard (`tabIndex`, named by `aria-label`): the page can be taken by one. */
+  onKeyDown?(event: KeyboardEvent<HTMLDivElement>): void
+  tabIndex?: number
+  'aria-label'?: string
   frameRef?: Ref<HTMLDivElement>
 }) {
   const src = frameSrc(view)

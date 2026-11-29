@@ -100,7 +100,7 @@ const pane = () => host.querySelector('aside.watched-browser-pane')?.getAttribut
 const tabCalls = () => calls.filter((call) => call.method === 'bots.browser.tab').map((call) => call.params.request)
 
 describe('a bot\'s Browser in its side panel', () => {
-  it('shows each page of the bot\'s browser and each started thread\'s browser as a tab; choosing a thread shows and takes over its browser', async () => {
+  it('shows each page of the bot\'s browser and each started thread\'s browser as a tab; choosing a thread shows its browser, and using that page takes it', async () => {
     act(() => root.render(createElement(Harness)))
     await vi.waitFor(() => expect(names()).toEqual(['Example', 'GitHub App setup']))
     // The thread whose agent has no browser has no tab; the bot's page is in front.
@@ -111,7 +111,8 @@ describe('a bot\'s Browser in its side panel', () => {
     await vi.waitFor(() => expect(pane()).toBe('GitHub App setup: the agent\'s browser'))
     expect(current()).toEqual(['GitHub App setup'])
 
-    act(() => button('Take over')!.click())
+    const page = host.querySelector<HTMLElement>('aside.watched-browser-pane .watched-browser-frame')!
+    act(() => { page.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true })) })
     await vi.waitFor(() => expect(calls.find((call) => call.method === 'browser.view.hold')?.params).toMatchObject({ threadId: 'thread_app', request: { op: 'take' } }))
     // Back to the bot's own page.
     choose('Example')

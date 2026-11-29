@@ -268,6 +268,16 @@ export const WATCHED_BROWSER_RENEW_MS = 5_000
  */
 export const WATCHED_BROWSER_HOLD_BEAT_MS = 5_000
 export const WATCHED_BROWSER_HOLD_LEASE_MS = 2 * 60_000
+/**
+ * How long the browser stays the person's after their last input in a view (a press, a key, a wheel turn, text): then
+ * the view gives it back to its agent by itself. Not while it is open in a real window, nor while the agent asked for them.
+ */
+export const WATCHED_BROWSER_IDLE_GIVE_BACK_MS = 15_000
+/**
+ * How long an agent's action (one that acts, opens or loads) waits for a person who holds the browser before it is
+ * refused in plain words: a little over their idle time, so a person who stopped gives it back first.
+ */
+export const WATCHED_BROWSER_AGENT_WAIT_MS = WATCHED_BROWSER_IDLE_GIVE_BACK_MS + 5_000
 /** The most inputs in one call of a hold's channel. */
 export const MAX_WATCHED_BROWSER_SENT = 64
 

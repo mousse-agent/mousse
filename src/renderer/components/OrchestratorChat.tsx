@@ -26,6 +26,7 @@ import type {
 } from '../../shared/types'
 import { DEFAULT_CHAT_MODE } from '../../shared/types'
 import { fileWorkspaceScope } from '../stores/filesStore'
+import { useThreadBrowserStore } from '../stores/threadBrowserStore'
 import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, permissionCeilingOf, type PermissionMode } from '../../shared/permissionMode'
 import { removeInlineSkillToken } from '../../shared/composerCommands'
 import { runSlashCommand, type SlashCommandEnv } from '../lib/slashCommands'
@@ -1167,6 +1168,8 @@ export function OrchestratorChat() {
       reportUnsent?: (reason: string) => void
     ) => {
       if (!content && !(images && images.length)) return
+      // The person speaks to the agent: its browser, if this window holds it, goes back to it first. Nothing waits for that.
+      if (targetThreadId) useThreadBrowserStore.getState().answered(targetThreadId)
 
       setConnectionFailed(false)
       setSendError(null)

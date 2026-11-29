@@ -386,6 +386,8 @@ export class WatchedBrowser {
   private capture?: Capture
   /** The view that holds the browser now (Take over), when one does. */
   private hold?: OwnerHold
+  /** Agents' actions waiting for no view to hold it (`whenFree`). */
+  private readonly freeWaiters = new Set<() => void>()
   /** Changes of who holds it, one at a time. */
   private holding: Promise<unknown> = Promise.resolve()
   /** The pictures sent lately, by number (bounded by count and time): what an input made on one meant. */
@@ -685,6 +687,49 @@ export class WatchedBrowser {
     return this.viewAfterChange()
   }
 
+  /**
+   * Resolves true once no view holds the browser and the agent has it again (at once when none holds it), false after
+   * `ms` or when `signal` ends: what an agent's action waits for while the person uses the browser.
+   */
+  whenFree(ms: number, signal?: AbortSignal): Promise<boolean> {
+    if (!this.hold) return Promise.resolve(true)
+    if (ms <= 0 || signal?.aborted) return Promise.resolve(false)
+    return new Promise((resolve) => {
+      const done = (free: boolean) => {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', aborted)
+        this.freeWaiters.delete(wake)
+        resolve(free)
+      }
+      const wake = () => done(true)
+      const aborted = () => done(false)
+      const timer = setTimeout(() => done(false), ms)
+      timer.unref?.()
+      signal?.addEventListener('abort', aborted, { once: true })
+      this.freeWaiters.add(wake)
+    })
+  }
+
+  /** Nobody holds the browser now: the agents' actions that waited go. */
+  private wakeFree(): void {
+    if (this.hold) return
+    for (const wake of [...this.freeWaiters]) wake()
+  }
+
+  /**
+   * The agent comes back to a browser it asked a person for (`browser_request_human`) that no view holds: the person
+   * answered, and the session is the agent's again. A view that holds it keeps it.
+   */
+  resumeAgent(): Promise<void> {
+    return this.inTurn(async () => {
+      const sessionId = this.liveSession()
+      if (this.hold || !sessionId || this.record()?.lifecycle !== 'human-controlled') return
+      await this.options.call((context) => this.sessions().control(context, sessionId, 'agent'))
+      this.options.givenBack?.()
+      this.notifyHolder()
+    })
+  }
+
   /** An older app's click, scroll, typing or navigation, while its window holds the browser (`control`). */
   async input(input: PageInput, connectionId = 'local'): Promise<WatchedBrowserView> {
     this.requireLive()
@@ -879,6 +924,7 @@ export class WatchedBrowser {
     if (!options.keepControl) {
       this.notifyHolder()
       this.syncPage()
+      this.wakeFree()
     }
   }
 
@@ -892,6 +938,7 @@ export class WatchedBrowser {
     hold.lease = undefined
     hold.files.clear()
     void hold.channel.close('not-held', 'The browser closed')
+    this.wakeFree()
   }
 
   /** Each view hears who holds the browser now, when that changed for it. */
