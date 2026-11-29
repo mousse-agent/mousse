@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { createPortal, flushSync } from 'react-dom'
+import { flushSync } from 'react-dom'
 
 import { expiresAtAfter } from '../../shared/threadExpiry'
 import type { CSSProperties, KeyboardEvent } from 'react'
@@ -29,7 +29,6 @@ import { draftedThreadIds, draftedThreadsKey, unsentChatTitle, withUnsentChats }
 import { dropPendingThreadRows, isPendingRowId, pruneRowKeys, servedPendingRows, usePendingThreadRows, withPendingRows } from '../lib/pendingThreadRows'
 import { runWithToast } from '../lib/actionToast'
 import { copyThreadReference } from '../lib/threadReference'
-import { Modal } from './ui/Modal'
 import { PillTabs, type PillTab } from './ui/PillTabs'
 import { ChatsSidebar } from './chats/ChatsSidebar'
 import { ProfileSwitcher } from './profiles/ProfileSwitcher'
@@ -58,7 +57,7 @@ import { loadEditors, useEditorsStore } from '../stores/editorsStore'
 
 import { StartFromPullRequestDialog } from './StartFromPullRequestDialog'
 import { AlsoOnBadge, ThreadComputerBadge } from './ComputerBadge'
-import { ThreadBranchLine, ThreadHoverCard, ThreadModelIcon, type ThreadLineShows } from './ThreadRowDetails'
+import { ThreadAnsweredAsTag, ThreadBranchLine, ThreadHoverCard, ThreadModelIcon, type ThreadLineShows } from './ThreadRowDetails'
 import { UNKNOWN_COMPUTER_NAME, offlineLabel, threadComputerState, useComputers } from '../lib/computers'
 import { groupComputers, groupOnSeveralComputers, groupProjects } from '../lib/projectGroups'
 import { projectHueColor, projectHues } from '../lib/projectHues'
@@ -299,7 +298,7 @@ export function ThreadCardBody({
   lineShows = 'branch',
   unsent = false
 }: {
-  thread: Pick<Thread, 'name' | 'projectId' | 'updatedAt' | 'pinnedAt' | 'node' | 'offline' | 'notShared' | 'localOnly' | 'expiresAt' | 'expiryStopsRun' | 'setupFailure' | 'archiveKept' | 'worktreeEnabled' | 'modelOverride'>
+  thread: Pick<Thread, 'name' | 'projectId' | 'updatedAt' | 'pinnedAt' | 'node' | 'offline' | 'notShared' | 'localOnly' | 'expiresAt' | 'expiryStopsRun' | 'setupFailure' | 'archiveKept' | 'worktreeEnabled' | 'modelOverride' | 'answeredAs'>
   projectName?: string
   /** The thread's project, for its own icon in the mark. */
   project?: Project
@@ -350,6 +349,7 @@ export function ThreadCardBody({
             </span>
           )}
           <span className="threads-sidebar-card-project">{projectName ?? 'No project'}</span>
+          <ThreadAnsweredAsTag answeredAs={thread.answeredAs} />
           {thread.pinnedAt && <Pin size={11} strokeWidth={2} className="threads-sidebar-card-pin" aria-label="Pinned" />}
           {/* A thread slow to open shows its ring where the status sits, as a row does in its gutter. */}
           <ThreadOpeningMark threadId={threadId}>
@@ -513,8 +513,6 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
   } | null>(null)
 
-  // The project whose "Remove project…" confirmation is open.
-  const [removingProject, setRemovingProject] = useState<ThreadsContextMenuTarget | null>(null)
 
   const [renaming, setRenaming] = useState<RenamingTarget | null>(null)
   // The thread whose card shows beside the row the pointer rests on (`ThreadHoverCard`), and that row.
@@ -677,7 +675,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     }))
   }, [threads, projectGroups, groupOf, hueByGroup])
   const botOptions = useMemo((): BotOption[] => {
-    const lastUsed = lastUsedBy(threads, (thread) => thread.startedByBot?.botId)
+    // A bot is used by the threads it starts and those answered as it (a Quick chat).
+    const lastUsed = lastUsedBy(threads, (thread) => thread.startedByBot?.botId || thread.answeredAs?.botId)
     return bots.map((bot) => ({ id: bot.id, name: bot.name, look: bot.look, lastUsed: lastUsed.get(bot.id) }))
   }, [threads, bots])
   const computerOptions = useMemo((): ComputerOption[] => {
@@ -1257,14 +1256,14 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     void runWithToast('change the folder', () => window.mousse.projects.changeFolder(target.id, target.path))
   }
 
-  // Only an archived thread of this computer is deleted, after its confirmation; a project asks first too.
+  // Only an archived thread of this computer is deleted, after its confirmation; a project is removed at once.
   const handleRemove = () => {
     if (!contextMenu) return
     const { target } = contextMenu
     closeContextMenu()
     if (target.type === 'thread') {
       if (target.archived && !target.node) askDelete({ kind: 'one', thread: { id: target.id, name: target.name } })
-    } else setRemovingProject(target)
+    } else removeProject(target.id)
   }
 
   // From an archived row's menu: every archived thread of this computer, after the same confirmation.
@@ -1273,10 +1272,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     askDelete(clearAllRequest(archivedThreads.map((thread) => ({ id: thread.id, name: thread.name, ...(thread.node ? { node: thread.node } : {}) }))))
   }
 
-  const confirmRemoveProject = () => {
-    if (!removingProject) return
-    const projectId = removingProject.id
-    setRemovingProject(null)
+  // Its folder and threads stay; only the sidebar entry goes.
+  const removeProject = (projectId: string) => {
     void runWithToast('remove the project', () => window.mousse.projects.remove(projectId), { retry: true })
   }
 
@@ -1612,6 +1609,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
             ) : (
               <ThreadTitle name={thread.name} fullTitle={fullTitle} provisional={thread.titleSource === 'provisional'} onDoubleClick={renameFromTitle} />
             )}
+            {!isRenaming && <ThreadAnsweredAsTag answeredAs={thread.answeredAs} />}
           </span>
           <ThreadBranchLine
             thread={thread}
@@ -2000,7 +1998,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
                           openMenuBelow(event.currentTarget, menuTarget)
                         } else if (event.key === 'Delete') {
                           event.preventDefault()
-                          setRemovingProject(menuTarget)
+                          removeProject(menuTarget.id)
                         }
                       }}
 
@@ -2291,22 +2289,6 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
       {tabMenu && <ThreadsTabMenu x={tabMenu.x} y={tabMenu.y} onClose={closeTabMenu} onHideAllBotThreads={handleHideAllBotThreads} />}
       {draftMenu && <UnsentChatMenu x={draftMenu.x} y={draftMenu.y} onClose={closeDraftMenu} onDiscard={handleDiscardDraft} />}
-
-      {/* In the document's body: the sidebar is a size container, which pins a fixed overlay inside it, under the main view. */}
-      {removingProject && createPortal(<Modal
-        open
-        title="Remove project"
-        onClose={() => setRemovingProject(null)}
-        footer={<>
-          <button type="button" className="settings-btn" onClick={() => setRemovingProject(null)}>Cancel</button>
-          <button type="button" className="settings-btn" data-testid="remove-project-confirm" onClick={confirmRemoveProject}>Remove</button>
-        </>}
-      >
-        <p className="threads-sidebar-remove-project">
-          {removingProject.computerName ? `${removingProject.name} on ${removingProject.computerName}` : removingProject.name} leaves the sidebar. Its folder and threads stay.
-          {removingProject.alsoOn?.length ? ` ${removingProject.alsoOn.join(' and ')} keep${removingProject.alsoOn.length === 1 ? 's' : ''} theirs.` : ''}
-        </p>
-      </Modal>, document.body)}
 
       {pullRequestProject && (
         <StartFromPullRequestDialog

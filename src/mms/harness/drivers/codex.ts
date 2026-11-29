@@ -22,10 +22,7 @@ import { ownedHomeProblem } from '../ownedHome'
 import { ptyAvailable, redactSignIn, runInPty, terminalText, transcriptLinks, type PtyRun, type PtySpawn } from '../pty'
 import { recordHarnessSpawn, runHarness } from '../spawn'
 import { ALL_MIRROR_FIELDS, SIGN_OUT_MIRROR_FIELDS } from '../vendorMirror'
-import { compatibilityFields } from '../compatibility'
 import { CODEX_NATIVE_TOOLS } from '../vendors/codex/botApprovals'
-import { CODEX_BOT_CHECKED_VERSIONS } from '../vendors/codex/childPolicy'
-import { codexBotRunsOnNote } from '../../../shared/harness/codexBotVersion'
 import { CODEX_APP_SERVER_FACTS, CODEX_DIRECT_FACTS } from '../oneShot/routes'
 import type { OneShotRouteDecision } from '../oneShot/route'
 import { codexSettingsFile } from '../vendors/codex/codexConfigFile'
@@ -360,7 +357,6 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
     kind: 'codex',
     label: 'Codex',
     binaryNames: cliNames('codex'),
-    ...compatibilityFields('codex'),
     latestVersion: { kind: 'npm', package: '@openai/codex' },
     brewName: 'codex',
     multiInstance: true,
@@ -393,8 +389,6 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
     // mode, and each approval is answered by the bot's authority (`vendors/codex/botApprovals.ts`).
     botAuthority: () => true,
     botApprovals: () => true,
-    // A Codex whose version hasn't been checked for bots: Runs on says so before any work is sent (the turn is refused too).
-    botRunsOnNote: (_config, installedVersion) => codexBotRunsOnNote(installedVersion, CODEX_BOT_CHECKED_VERSIONS),
     // Its sandbox holds a bot's commands (`codexBotSandbox`), and a bot's turn without the web has its hosted web search
     // switched off (`codexBotSandboxConfig`, checked on the real binaries in `codexBotTools.test.ts`).
     botHold: () => ({ runtime: 'codex', hostedSearch: 'off_without_web' }),
@@ -424,7 +418,7 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
   }
 
   /** What every Codex runtime does with its service: turns, listings, usage, refresh. */
-  function serviceRuntime(service: CodexProviderService): Pick<DriverRuntime, 'adapter' | 'configured' | 'configuredProvider' | 'llmProvider' | 'models' | 'modelsRefreshedAt' | 'usage' | 'useLimitReset' | 'permissionLimits' | 'refreshModels' | 'forgetConversation' | 'compactConversation' | 'oneShotTransport' | 'releaseExecutable' | 'holdExecutable' | 'modelRoute' | 'modelRouteChanged'> {
+  function serviceRuntime(service: CodexProviderService): Pick<DriverRuntime, 'adapter' | 'configured' | 'configuredProvider' | 'llmProvider' | 'models' | 'modelsRefreshedAt' | 'usage' | 'useLimitReset' | 'permissionLimits' | 'refreshModels' | 'forgetConversation' | 'compactConversation' | 'oneShotTransport' | 'releaseExecutable' | 'holdExecutable' | 'modelRoute' | 'modelRouteChanged' | 'warm'> {
     return {
       adapter: new CodexAdapter(() => service),
       configured: () => service.configured(),
@@ -449,7 +443,8 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
       // No new app-server while the update replaces codex.exe: it would hold the files again.
       holdExecutable: (held) => service.holdExecutable(held),
       modelRoute: () => codexModelRouteView(service.agreedRoute(), service.codexHome()),
-      modelRouteChanged: () => service.modelRouteChanged()
+      modelRouteChanged: () => service.modelRouteChanged(),
+      warm: () => service.warm()
     }
   }
 

@@ -100,6 +100,8 @@ interface ThreadMeta {
   createdByThreadId?: string
   /** See `Thread.startedByBot`. */
   startedByBot?: { botId: string; name: string; node?: string }
+  answeredAs?: Thread['answeredAs']
+  answeredAsJournaled?: true
   /** See `Thread.hidden`. */
   hidden?: true
   startedFrom?: ThreadStartedFrom
@@ -1363,6 +1365,7 @@ export class ThreadDataStore extends EventEmitter {
       createdByThreadId?: string
       /** See `Thread.startedByBot`. */
       startedByBot?: { botId: string; name: string }
+      answeredAs?: Thread['answeredAs']
       /** See `Thread.hidden`. */
       hidden?: boolean
       scheduledJobId?: string
@@ -1398,6 +1401,7 @@ export class ThreadDataStore extends EventEmitter {
     if (opts?.lineage) meta.lineage = structuredClone(opts.lineage)
     if (opts?.createdByThreadId) meta.createdByThreadId = opts.createdByThreadId
     if (opts?.startedByBot) meta.startedByBot = { botId: opts.startedByBot.botId, name: opts.startedByBot.name }
+    if (opts?.answeredAs) meta.answeredAs = structuredClone(opts.answeredAs)
     if (opts?.hidden === true) meta.hidden = true
     if (opts?.modelOverride) meta.modelOverride = structuredClone(opts.modelOverride)
     if (opts?.permissionMode) meta.permissionMode = opts.permissionMode
@@ -1874,7 +1878,7 @@ export class ThreadDataStore extends EventEmitter {
   /** `touch: false` keeps `updatedAt`, for repairs that must not reorder the sidebar. */
   updateThreadMeta(
     id: string,
-    partial: Partial<Pick<Thread, 'name' | 'titleSource' | 'modelOverride' | 'permissionMode' | 'worktreeEnabled' | 'lineage' | 'createdByThreadId' | 'startedFrom' | 'sentFrom' | 'runsOn' | 'native' | 'workspaceBinding' | 'pullRequest' | 'goal' | 'expiresAt' | 'expiryStopsRun'>>,
+    partial: Partial<Pick<Thread, 'name' | 'titleSource' | 'modelOverride' | 'permissionMode' | 'worktreeEnabled' | 'lineage' | 'createdByThreadId' | 'startedFrom' | 'sentFrom' | 'runsOn' | 'native' | 'workspaceBinding' | 'pullRequest' | 'goal' | 'expiresAt' | 'expiryStopsRun' | 'answeredAsJournaled'>>,
     opts: { touch?: boolean; ifRevision?: number; pullRequestInfo?: PullRequestInfo } = {}
   ): Thread {
     const thread = this.getThread(id)

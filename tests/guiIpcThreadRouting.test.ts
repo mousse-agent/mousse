@@ -94,6 +94,17 @@ beforeAll(() => {
 beforeEach(() => { calls.length = 0; windows.length = 0; presentation.setActiveThreadId(null) })
 afterEach(() => { legacyClient = undefined; vi.restoreAllMocks() })
 
+it('forwards the selected bot and answer kind through the thread-create handler', async () => {
+  const answeredAs = { botId: 'garden-helper', kind: 'quick_chat' }
+  const thread = { id: 'new-thread', name: 'Garden', answeredAs: { ...answeredAs, name: 'Garden helper' } }
+  request.mockImplementationOnce(async (method, params) => {
+    calls.push({ method, params })
+    return { thread, threads: [thread] }
+  })
+  await expect(invoke('threads:create', 'Garden', undefined, { answeredAs })).resolves.toEqual(thread)
+  expect(sent('threads.create')).toEqual([{ method: 'threads.create', params: { name: 'Garden', projectId: undefined, answeredAs } }])
+})
+
 describe('calls about a request name the thread for the router', () => {
   it('forwards the thread id given by the window', async () => {
     await invoke('orchestrator:answerQuestions', 'req-1', { a: 'yes' }, REMOTE)
@@ -434,10 +445,55 @@ describe('a call to another computer that was not confirmed', () => {
       calls.push({ method, params })
       throw new Error('Request timeout: orchestrator.send')
     })
-    const answer = (await invoke('orchestrator:sendToThread', 'local-thread', { content: 'Long task', requestId: 'req-9' })) as { requestAcknowledged?: boolean; error?: { code?: string } }
+    const answer = (await invoke('orchestrator:sendToThread', 'local-thread', { content: 'Long task', requestId: 'req-9', spoken: true })) as { requestAcknowledged?: boolean; error?: { code?: string } }
     expect(answer.requestAcknowledged).toBe(false)
     expect(answer.error).toMatchObject({ code: 'outcome_uncertain' })
-    expect(sent('orchestrator.send')[0].params).toMatchObject({ requestId: 'req-9', clientRequestId: 'req-9' })
+    expect(sent('orchestrator.send')).toHaveLength(1)
+    expect(sent('orchestrator.send')[0].params).toMatchObject({ requestId: 'req-9', clientRequestId: 'req-9', spoken: true })
+  })
+
+  it.each([
+    {
+      method: 'orchestrator.send',
+      invokeSend: () => invoke('orchestrator:sendToThread', 'local-thread', { content: 'Hello', requestId: 'voice-1', spoken: true }),
+      code: 'invalid_params',
+      message: 'spoken is not allowed'
+    },
+    {
+      method: 'bots.chat.send',
+      invokeSend: () => invoke('platform:request', { method: 'bots.chat.send', params: { botId: 'local-bot', text: 'Hello', clientRequestId: 'voice-1', spoken: true } }),
+      code: 'unknown_field',
+      message: 'Unexpected field: spoken'
+    }
+  ])('retries $method with the same request ID when the daemon does not accept the spoken field', async ({ method, invokeSend, code, message }) => {
+    request.mockImplementationOnce(async (calledMethod, params) => {
+      calls.push({ method: calledMethod, params })
+      throw new MmsProtocolError(code, message)
+    }).mockImplementationOnce(async (calledMethod, params) => {
+      calls.push({ method: calledMethod, params })
+      return { message: 'Accepted' }
+    })
+
+    await expect(invokeSend()).resolves.toMatchObject(method === 'bots.chat.send'
+      ? { ok: true, value: { message: 'Accepted' } }
+      : { message: 'Accepted' })
+    const [initial, fallback] = sent(method)
+    expect(initial.params).toMatchObject({ clientRequestId: 'voice-1', spoken: true })
+    const { spoken: _spoken, ...rest } = initial.params as Record<string, unknown>
+    expect(fallback.params).toEqual(rest)
+  })
+
+  it('does not retry a spoken send after a different invalid-parameters refusal', async () => {
+    request.mockImplementationOnce(async (method, params) => {
+      calls.push({ method, params })
+      throw new MmsProtocolError('invalid_params', 'The message is too long')
+    })
+
+    await expect(invoke('orchestrator:sendToThread', 'local-thread', {
+      content: 'Hello', requestId: 'voice-2', spoken: true
+    })).resolves.toMatchObject({ requestAcknowledged: false, error: { code: 'invalid_params' } })
+    expect(sent('orchestrator.send')).toHaveLength(1)
+    expect(sent('orchestrator.send')[0].params).toMatchObject({ spoken: true })
   })
 
   it('answers a send cut off by the app quitting as a lost connection, so the window does not give its prompt back', async () => {

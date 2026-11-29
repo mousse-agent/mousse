@@ -398,7 +398,10 @@ the prompt sizes the runtime reports.
   in one step (`foldWindow`).
 - Every later turn resumes the thread's conversation (`history: 'thread'`) and its pack holds only what the conversation
   does not: rows new in the journal since the last turn that are not the chat's own (a work report, a wake), the memory
-  again only when it changed outside the conversation (the Memory dialog, work, a forget), then the situation.
+  again only when it changed outside the conversation (the Memory dialog, work, a forget), then the situation facts
+  that changed since the conversation last read them (the time always; a fact that is gone says so). The list of Mousse
+  tools usable now is left out of the turn's preamble while it is the one the epoch already holds (`chat_epoch.tools`).
+  Repeating them cost about 1.7k characters a turn (real chat, November 2026), which also made epochs fold sooner.
 - Every chat turn is offered the same tools (#1360), and the system text does not change between turns, so what the
   runtime sent last time is byte for byte the start of its next request and stays in the cache. A tool a turn may not use
   (acting on threads or their jobs from a turn another bot's message started) is refused at the call.
@@ -410,14 +413,14 @@ the prompt sizes the runtime reports.
 - a lost resume: the runtime ran the turn in a new conversation instead of the epoch's (Claude Code wrote under another
   session id, or Codex opened another thread or none). The turn reports `resumeLost`, and Codex puts the history in the
   prompt for that turn;
-- full: what the epoch's turns added reaches 32k tokens (the high mark) and a digest is ready or none is coming, it
-  reaches 44k (the hard mark) whatever the digest, or the whole prompt reaches the cap (40% of the model's window,
-  never past 90% of the owner's compaction point);
-- cold: the cache expired (5 minutes when the runtime reported no lifetime) and what was added is past 16k, so the
-  rebuild costs nothing extra.
+- full: the whole prompt reaches the point where a thread compacts under the same Compact context setting
+  (`settingCompactionPoint`: the owner's size, or Auto's point of the model's window once the runtime reported it). With
+  Compact context off, only the model window's own limit (`contextCompactionPoint` of the window) folds it. Like a thread,
+  the check runs before a turn starts. The owner's setting is the one knob: a bot has no fold mark or cap of its own, and
+  an idle conversation is not folded early.
 
-Sizes are what the runtime reported (`bot_turn_usage`: the last turn's prompt less the first's); a runtime that reports
-none is measured by the pack's own estimate. A turn the runtime compacts mid-way is given the whole memory pack again,
+Sizes are what the runtime reported (`bot_turn_usage`: the last turn's last prompt); a runtime that reports none is
+measured by the pack's own estimate. A turn the runtime compacts mid-way is given the whole memory pack again,
 not its update.
 
 **The digest of a fold.** A fold keeps the chat's older part as a model-written digest, not only as cut lines:
@@ -427,12 +430,12 @@ not its update.
   headline and five sections, constraints first: standing constraints still in force, decisions, open threads, finished
   work with its artifacts, key facts. Each item cites its journal rows (`j123`); constraints of the last digest that
   still hold are carried over. An answer without every section is not used.
-- It is asked for when an epoch passes the prepare mark (20k added, or that far below the cap), so it is usually ready
-  by the high mark; past the high mark the epoch goes on until it is, up to the hard mark. Also after a fold that used
+- It is asked for once the prompt passes 90% of the fold point (`BOT_CHAT_DIGEST_LEAD`), so it is usually ready when the
+  epoch folds; the fold never waits for it. Also after a fold that used
   none when 8k tokens of chat are in no digest yet. While it is written it is `chat_digest_pending` in `bot_memory_state`.
 - Adoption: only when a new epoch starts, so an epoch's base never changes, and only when the rows it summarised are
   unchanged (a hash of their seqs and text) and still follow the last adopted digest. Otherwise it is dropped and asked
-  for again. Chat never waits: at the hard mark the epoch folds with today's deterministic lines, and a digest that
+  for again. Chat never waits: at the fold point the epoch folds with today's deterministic lines, and a digest that
   arrives later is used at the next fold.
 - Tiers: the summary keeps the newest three digests in full (only the newest that lists standing constraints shows them:
   each digest carries the earlier ones over, so older copies only repeat them), older ones as one dated timeline line each (about 500
@@ -441,7 +444,7 @@ not its update.
 - Forget: a digest whose rows were redacted, or which holds the forgotten words, is redacted in the journal, kept as
   plain lines of what is left, and written again from those rows. A pending digest is dropped.
 - A failed or malformed answer leaves the deterministic fold; the next call waits 10 minutes.
-- A fold that ends an epoch as full or cold leaves one quiet line in the chat, "Older messages summarised", with the
+- A fold that ends an epoch as full leaves one quiet line in the chat, "Older messages summarised", with the
   details on hover (`bm_fold_<activationId>`).
 
 **Where.** Only runtimes that resume a thread's conversation: Claude Code and Codex (`chatResumes`). Pi starts a fresh
@@ -452,13 +455,11 @@ cache on both Claude Code and Codex, also after 7 minutes idle on Codex.
 
 **What waits.**
 
-- The marks (high 32k, prepare 20k, hard 44k, mid 16k, tail 4k) come from the owner's chat turns of 17–19 Nov 2026
-  (`scripts/bot-turn-usage.mjs`): a turn added 3.7k tokens on average (35k at most) to an epoch whose first prompt was
-  about 28k, in about 2.8 requests. A fold writes the base to the cache again (1.25x) and every later request reads the
-  conversation again (0.1x); the two balance at about 30k added. With the old marks (48k, 64k, 24k, 6k) epochs often ran
-  on toward 64k waiting for a digest asked for only at 48k, and a turn sent 170k input tokens on average (59k per
-  request); a replay of the same turns with the new marks and base gives about 128k (44k). The "hello" ceiling is set in
-  §15.
+- The fold point follows the owner's Compact context setting (30 Nov 2026). Before, a bot folded at fixed marks (32k
+  tokens added, 44k at most, 16k once the cache went cold) under a cap of 40% of the window, chosen to balance the cost
+  of rewriting the base against re-reading the conversation. On real chats that folded about 8.5 times per 100 turns,
+  at a median prompt of 82k on a 1M-token model. The base still carries the newest 4k tokens of chat verbatim
+  (`BOT_CHAT_FOLD_TAIL_TOKENS`). The "hello" ceiling is set in §15.
 - Digest quality on real chats: whether the five sections keep what later turns ask about.
 - Pi epochs, which need its session kept between bot turns.
 

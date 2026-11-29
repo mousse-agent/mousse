@@ -29,6 +29,12 @@ export interface ReadAloudOptions {
   botId?: string
 }
 
+export interface StreamingReadOptions {
+  botId?: string
+  onPlaying?: () => void
+  onError?: (message: string) => void
+}
+
 interface ReadAloudState {
   /** Message that is loading or playing; only one message speaks at a time. */
   activeKey: string | null
@@ -50,7 +56,8 @@ interface ReadAloudState {
   startStreaming: (
     key: string,
     threadId: string | null,
-    speak: (selection: ReadAloudSelection, options: SpeakOptions) => Promise<void>
+    speak: (selection: ReadAloudSelection, options: SpeakOptions) => Promise<void>,
+    lifecycle?: StreamingReadOptions
   ) => StreamingRead | null
   stop: () => void
   /** Pauses or resumes the message that is playing. */
@@ -164,7 +171,7 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       start(read, selection)
     },
 
-    startStreaming: (key, threadId, speak) => {
+    startStreaming: (key, threadId, speak, lifecycle) => {
       get().syncProfile(useAppStore.getState().profileId)
       endSession()
       const { selection } = get()
@@ -179,14 +186,17 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
         if (session === mine) endSession()
       }
       session = mine
-      set({ activeKey: key, threadId, status: 'loading', error: null })
+      set({ activeKey: key, threadId, botId: lifecycle?.botId ?? null, status: 'loading', error: null })
       const options: SpeakOptions = {
         signal,
         voice: voiceFor(currentSpeechPreferences(), selection),
         speed: () => currentSpeechPreferences().speed,
         pause: mine.pause,
         onPlaying: () => {
-          if (session === mine) set({ status: mine.pause.paused ? 'paused' : 'playing' })
+          if (session === mine) {
+            set({ status: mine.pause.paused ? 'paused' : 'playing' })
+            lifecycle?.onPlaying?.()
+          }
         },
         onLevels: (levels) => {
           if (session === mine) set({ levels })
@@ -197,7 +207,11 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
           if (!signal.aborted) return speak(selection, options)
         })
         .catch((error: unknown) => {
-          if (session === mine) showError(key, ipcErrorMessage(error) || 'Read aloud failed')
+          if (session === mine) {
+            const message = ipcErrorMessage(error) || 'Read aloud failed'
+            if (lifecycle?.onError) lifecycle.onError(message)
+            else showError(key, message)
+          }
         })
         .finally(abort)
       return { signal, abort, done }

@@ -173,14 +173,14 @@ async function main() {
     await until("!!document.querySelector('[role=dialog]')")
     await click('.profile-edit-archive')
     await until("footerQa.archives.length===1 && !document.querySelector('[role=dialog]')")
-    const afterDialogArchive = { archives: await execute('footerQa.archives'), confirms: await execute('footerQa.confirms') }
+    const afterDialogArchive = { archives: await execute('footerQa.archives') }
     // Archive from the row menu.
     await openMenu()
     await until("![...document.querySelectorAll('[role=menuitemradio]')].some(row=>row.textContent.trim()==='Design')")
     await openActions('Studio')
     await clickText('.profile-row-menu [role=menuitem]', 'Archive')
     await until("footerQa.archives.length===2 && ![...document.querySelectorAll('[role=menuitemradio]')].some(row=>row.textContent.trim()==='Studio')")
-    const afterRowArchive = { archives: await execute('footerQa.archives'), confirms: await execute('footerQa.confirms'), rows: (await menuInfo() as { profiles: Array<{ name: string }> }).profiles.map(row => row.name) }
+    const afterRowArchive = { archives: await execute('footerQa.archives'), rows: (await menuInfo() as { profiles: Array<{ name: string }> }).profiles.map(row => row.name) }
     await clickText('.profile-menu [role=menuitem]', 'New profile')
     await until("!!document.querySelector('[role=dialog]')")
     const createDialog = await dialogInfo()

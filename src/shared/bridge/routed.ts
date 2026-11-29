@@ -828,7 +828,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // there. A key or a pasted sign-in answer travels in this call only and is saved on the owner; the caller keeps
   // nothing of it. The caller's page reads with `providers.events` what happened to the operations it started
   // (progress, sign-in prompts) and whether the entries changed: answered from memory, never written to disk on either
-  // computer. A provider's own settings file and moving an entry stay with a window of the computer itself. Checking an
+  // computer. Editing a provider's own settings file and moving an entry stay with a window of the computer itself. Checking an
   // entry again keeps nothing in the ledger but starts its agent, so it needs the work grant (`METHOD_ACCESS`); what
   // picks the program an agent runs, or removes its install, needs terminal access too (`choosesProgram`).
   'providers.events': read('computer', ['after']),
@@ -847,10 +847,16 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'providers.instances.signIn': write('computer', ['instanceId', 'method'], { required: ['instanceId'] }),
   'providers.instances.respondSignIn': write('computer', ['operationId', 'response'], { required: ['operationId', 'response'] }),
   'providers.instances.signOut': write('computer', ['instanceId'], { required: ['instanceId'] }),
-  'providers.instances.allowKnownProblem': write('computer', ['instanceId', 'version'], { required: ['instanceId', 'version'] }),
   'providers.instances.refreshModels': write('computer', ['instanceId'], { required: ['instanceId'] }),
   'providers.instances.refreshAllModels': write('computer', []),
   'providers.instances.setModelPrefs': write('computer', ['instanceId', 'patch'], { required: ['instanceId', 'patch'] }),
+  // A Codex entry's model provider, read from that computer's own config.toml: the owner answers a summary (the table,
+  // its name and host) and never the key, not even masked. Agreeing names the offer exactly as that computer read it
+  // (its table and base URL), or `null` for ChatGPT; the key stays in that computer's file.
+  'providers.instances.modelRoute': read('computer', ['instanceId'], { required: ['instanceId'] }),
+  'providers.instances.setModelRoute': write('computer', ['instanceId', 'route'], { required: ['instanceId'] }),
+  // The settings file a new entry would read there, before Add: the Codex setup choice names it.
+  'providers.instances.addPreview': read('computer', ['driver', 'config'], { required: ['driver'] }),
   // Local model servers of that computer, found on its own loopback; a server's key travels in `connect` only.
   'providers.local.detect': read('computer', []),
   'providers.local.connect': write('computer', ['address', 'apiKey', 'allowCleartext'], { required: ['address'] }),
@@ -950,6 +956,11 @@ export const ROUTED_STAGE_TTL_MS = 60 * 60 * 1000
  * up a part at a time, each part an ordinary call that a lost link retries, as a bot's files do (`bots.stage`).
  */
 export const ROUTED_STAGE_PART_BYTES = 32 * 1024
+/**
+ * Parts of one value a caller keeps in flight at once (`routed.stage.open`): it does not wait for one answer per part,
+ * and the owner takes a part this far ahead of what it holds in order.
+ */
+export const ROUTED_STAGE_WINDOW_PARTS = 8
 /** Values one call may stage. */
 export const ROUTED_STAGED_MAX_PER_CALL = 4
 export const isStageId = (value: unknown): value is string =>
@@ -1141,9 +1152,17 @@ export const ROUTED_TRANSPORT_METHODS: Readonly<Record<string, RoutedTransportRo
     /** Takes a value uploaded as a request artifact and keeps it for the call that names it in `stagedValues`. */
     stage: { capability: 'chat', version: 1, keys: ['input'], required: ['input'] },
     /**
-     * Takes a value a part at a time, in order. The first part names the value's size and digest (`blob`) and is
-     * answered with the id the value will have; each later part names that id (`stage`). The value can be named in
-     * `stagedValues` once its last part is in.
+     * Starts or resumes a value sent a part at a time: names its size and digest (`blob`) and is answered with the id
+     * the value has and how many of its bytes the owner already holds in order (`received`). The owner keeps what it
+     * received across a restart, so the same value sent again, by this run of the caller or a later one, goes on from
+     * there.
+     */
+    'stage.open': { capability: 'chat', version: 1, keys: ['size', 'blob'], required: ['size', 'blob'] },
+    /**
+     * Takes a part of a value. A part opened with `stage.open` names the id (`stage`); parts may arrive out of order up
+     * to `ROUTED_STAGE_WINDOW_PARTS` ahead, and each answer says how many bytes the owner holds in order. A caller from
+     * before `stage.open` sends its parts in order, the first naming the value's size and digest instead of an id.
+     * The value can be named in `stagedValues` once its last byte is in.
      */
     'stage.part': {
       capability: 'chat',
@@ -1319,7 +1338,7 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'The inbox (runs, Needs you and Tuning notes) is kept by the computer that runs the automations, and read and changed there.'
   },
   {
-    methods: ['providers.instances.vendorSettings', 'providers.instances.setVendorSetting', 'providers.instances.modelRoute', 'providers.instances.setModelRoute', 'providers.instances.move'],
+    methods: ['providers.instances.vendorSettings', 'providers.instances.setVendorSetting', 'providers.instances.move'],
     reason:
       "A provider's own settings file is read and changed from a window of its computer only, and so is moving an entry, which can copy a saved key."
   },
@@ -1335,6 +1354,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   {
     prefixes: ['net.', 'netEngine.', 'bridge.', 'profiles.', 'speech.host.'],
     reason: 'Networking, devices, profiles and speech relay are managed on each computer itself.'
+  },
+  {
+    prefixes: ['meetings.'],
+    reason: 'A meeting record and its transcript belong to the window on the computer that recorded them.'
   },
   {
     prefixes: ['browser.', 'chatResources.', 'integrations.'],

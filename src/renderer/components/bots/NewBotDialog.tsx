@@ -233,7 +233,7 @@ function NewBotRunsOn({ choices, lives, model, onModel, rows, image, onImage, on
     </div>}
     {choices.providers
       ? <BotModelRows name="New bot" providers={choices.providers} unavailableProviders={choices.unavailableProviders}
-        slots={rows ?? EMPTY_ROWS} {...(choices.notes ? { notes: choices.notes } : {})}
+        slots={rows ?? EMPTY_ROWS}
         {...(choices.imageProviders ? { image: { providers: choices.imageProviders, pick: image, ...(choices.imagesMissing ? { missing: choices.imagesMissing } : {}), onPick: onImage } } : {})}
         onPick={onPick} onOneWork={onOneWork} />
       : <div className="bot-new-row">

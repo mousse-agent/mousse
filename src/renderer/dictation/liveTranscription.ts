@@ -16,6 +16,8 @@ export interface LiveTranscription {
    * Later samples stay buffered for the next turn.
    */
   flush: (endSample?: number) => Promise<string>
+  /** Drops the current turn and its pending audio without closing the capture. */
+  discard: () => void
   /**
    * Stops listening. `captured` settles once the audio up to the stop is in, after which the
    * microphone can be released. `text` is the transcript since the start or the latest flush.
@@ -26,8 +28,8 @@ export interface LiveTranscription {
 }
 
 export interface LiveTranscriptionOptions {
-  /** Receives the turn's text so far each time a piece is transcribed. */
-  onPartial?: (text: string) => void
+  /** Receives the turn's text so far and whether that turn is still being recorded. */
+  onPartial?: (text: string, current: boolean) => void
   /** Feeds the detector from the same capture that supplies the sample positions for flush. */
   onSamples?: (samples: Float32Array) => void
   /** Tests replace the Web Audio capture. */
@@ -53,9 +55,9 @@ export async function startLiveTranscription(
   if (!model) throw new Error(`Unknown local dictation model: ${modelId}`)
   const chunker = new LiveChunker({ sampleRate: model.sampleRate, ...LIVE_CHUNKS })
   const minSamples = Math.ceil(MIN_SEGMENT_SECONDS * model.sampleRate)
-  let parts: string[] = []
+  const freshTurn = () => ({ parts: [] as string[], failure: null as Error | null, discarded: false })
+  let current = freshTurn()
   let queue: Promise<void> = Promise.resolve()
-  let failure: Error | null = null
   let listening = true
   let cancelled = false
   let recordedSamples = 0
@@ -64,17 +66,17 @@ export async function startLiveTranscription(
   /** Queues a piece; pieces are transcribed one at a time, in order. */
   const send = (piece: Float32Array): void => {
     if (piece.length < minSamples || isSilent(piece)) return
-    const turn = parts
+    const turn = current
     pieces++
     queue = queue.then(async () => {
-      if (cancelled || failure) return
+      if (cancelled || turn.discarded || turn.failure) return
       try {
         const text = await transcribeLocalSamples(model.id, piece)
-        if (cancelled || !text) return
-        turn.push(text)
-        onPartial?.(turn.join(' '))
+        if (cancelled || turn.discarded || !text) return
+        turn.parts.push(text)
+        onPartial?.(turn.parts.join(' '), turn === current)
       } catch (error) {
-        failure = error instanceof Error ? error : new Error(String(error))
+        turn.failure = error instanceof Error ? error : new Error(String(error))
       }
     })
   }
@@ -94,11 +96,16 @@ export async function startLiveTranscription(
         throw new RangeError('The voice turn boundary is outside the buffered audio')
       }
       send(chunker.finish(take))
-      const turn = parts
-      parts = []
+      const turn = current
+      current = freshTurn()
       await queue
-      if (failure) throw failure
-      return turn.join(' ')
+      if (turn.failure) throw turn.failure
+      return turn.parts.join(' ')
+    },
+    discard: () => {
+      current.discarded = true
+      current = freshTurn()
+      chunker.finish()
     },
     finish: () => {
       const stopped = performance.now()
@@ -110,12 +117,12 @@ export async function startLiveTranscription(
         const tail = chunker.finish()
         send(tail)
         await queue
-        if (failure) throw failure
+        if (current.failure) throw current.failure
         console.info(
           `[dictation] ${model.label} live: ${(recordedSamples / model.sampleRate).toFixed(1)} s of audio in ${pieces} piece(s), ` +
             `the last ${(tail.length / model.sampleRate).toFixed(1)} s done ${Math.round(performance.now() - stopped)} ms after the stop`
         )
-        return parts.join(' ')
+        return current.parts.join(' ')
       })
       return { captured, text }
     },
