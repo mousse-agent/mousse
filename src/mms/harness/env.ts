@@ -224,13 +224,14 @@ const CODEX_OWNED_ENV: OwnedEnvRules = {
   // Codex's own variables (the home and the state database, access tokens, keys, login servers and
   // identity services) and the other routes it can take instead of a ChatGPT sign-in: OpenAI and
   // Azure OpenAI keys and addresses, ChatGPT, and Amazon Bedrock. Names checked against the text of
-  // Codex 0.162's program file, which was not run.
+  // Codex 0.162.1's program file, which was not run.
   closed: ['CODEX_*', 'OPENAI_*', 'CHATGPT_*', 'AZURE_*', 'AWS_*', ...(INHERITED_CREDENTIALS.codex ?? [])],
   // A certificate bundle for the network is not a credential, and a company network needs it.
   inherit: ['CODEX_CA_CERTIFICATE'],
   // What the person cannot set, as for Claude: only the names that hold or move the sign-in. The rest
-  // of Codex's own variables (logging, MCP, sandbox and patch behaviour) are theirs to set. Names
-  // read from Codex 0.162.1's program file.
+  // of Codex's own variables (logging, MCP, sandbox and patch behaviour) are theirs to set, debug
+  // paths included (CODEX_ROLLOUT_TRACE_ROOT, CODEX_TUI_SESSION_LOG_PATH): the person picks where
+  // their own traces go, and no sign-in or token moves. Names read from Codex 0.162.1's program file.
   reserved: [
     // The sign-in, its tokens and keys, and the credentials Codex hands to tools or its proxy.
     ...(INHERITED_CREDENTIALS.codex ?? []),
@@ -243,9 +244,9 @@ const CODEX_OWNED_ENV: OwnedEnvRules = {
     // workload identities, any of which picks another account or route.
     'OPENAI_*', 'CHATGPT_*', 'AZURE_*', 'AWS_*', 'GOOGLE_APPLICATION_CREDENTIALS'
   ],
+  reservedWords: ['TOKEN', 'KEY', 'SECRET', 'PASSWORD', 'AUTH', 'CREDENTIAL', 'LOGIN', 'IDENTITY', 'ISSUER', 'ACCOUNT', '_URL'],
   // The sign-in file and the OS credential item are named after this folder, and the state database
   // stays in it, so one instance never reads or writes another account's files.
-  reservedWords: ['TOKEN', 'KEY', 'SECRET', 'PASSWORD', 'AUTH', 'CREDENTIAL', 'LOGIN', 'IDENTITY', 'ISSUER', 'ACCOUNT', '_URL'],
   fixed: (home) => ({ CODEX_HOME: home, CODEX_SQLITE_HOME: home }),
   // `-c` overrides win over the home's own config file. Where the sign-in is stored (the login
   // command runs without the entry's arguments, so it would store it another way), where state and
