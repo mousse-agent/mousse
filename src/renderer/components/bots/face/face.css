@@ -57,8 +57,9 @@
 }
 
 /* Voice chat: listening, thinking and speaking hold their pose, drawn once (`holdsPose` in facePoses.ts), and move only
-   here, while the state shows. In steps, as the z: a few frames a second, never every frame. A still face (`data-still`,
-   reduced motion) shows the pose alone. */
+   here, while the state shows. In steps, as the z, never every frame: listening and thinking change 4 to 5 times a second,
+   speaking about 10 during its bobs (`steps()` applies to each pair of keyframes). A still face (`data-still`, reduced
+   motion) shows the pose alone. */
 .bot-face-live:is([data-state="listening"], [data-state="thinking"], [data-state="speaking"]) .bot-face-canvas { transform-origin: 50% 92%; }
 /* Listening: leans in towards you and back, slowly. */
 .bot-face-live[data-state="listening"]:not([data-still]) .bot-face-canvas {
@@ -75,7 +76,8 @@
   from { transform: rotate(-1.5deg); }
   to { transform: rotate(2deg); }
 }
-/* Speaking: three bobs in the rhythm of syllables, then a pause between phrases. */
+/* Speaking: three bobs in the rhythm of syllables, then a pause between phrases. Each keyframe pair lasts 0.2 s in three
+   steps, so the face changes about 10 times a second while it bobs and not at all in the pause. */
 .bot-face-live[data-state="speaking"]:not([data-still]) .bot-face-canvas {
   animation: bot-face-speak 1.6s steps(3, jump-none) infinite;
 }
