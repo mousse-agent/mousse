@@ -325,8 +325,6 @@ export function settingCompactionPoint(
 export type AgentAccessLevel = 'lineage' | 'read' | 'manage'
 
 export interface AgentAccessSettings {
-  /** An agent may answer a pending approval on another thread. */
-  answerApprovals: boolean
   /**
    * "Let agents work on your other devices" (named "Subagents on other devices" before). Off, the default, refuses every remote subagent
    * whatever `computers` lists; the list is kept, so turning it back on restores the same computers.
@@ -370,15 +368,14 @@ export function narrowAgentAccess(...levels: Array<AgentAccessLevel | null | und
 }
 
 /**
- * The setting as the daemon reads it. The removed `level`, `projectIds` and `projectsUnreadable` of older profiles
- * are dropped: they no longer limit anything.
+ * The setting as the daemon reads it. The removed `level`, `projectIds`, `projectsUnreadable` and `answerApprovals` of
+ * older profiles are dropped: they no longer limit anything.
  */
 export function normalizeAgentAccessSettings(raw?: Partial<AgentAccessSettings> | null): AgentAccessSettings {
   // A computer list that cannot be read allows none, whatever else the setting says.
   const nodes: unknown = raw?.computers
   const computers = Array.isArray(nodes) && nodes.every((node) => typeof node === 'string' && node.length > 0) ? [...new Set(nodes as string[])] : []
   return {
-    answerApprovals: raw?.answerApprovals === true,
     remoteSubagents: raw?.remoteSubagents === true,
     computers,
     fromOtherDevices: raw?.fromOtherDevices === true,

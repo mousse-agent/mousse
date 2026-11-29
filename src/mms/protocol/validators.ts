@@ -1105,10 +1105,10 @@ function assertRunsPatch(value: unknown): void {
 function assertAgentAccessPatch(value: unknown): void {
   const patch = asPlainObject(value, 'partial.agentAccess')
   for (const key of Object.keys(patch)) {
-    // `level`, `projectIds` and `projectsUnreadable` are the removed access level's: an older client may still send them, and they are dropped.
+    // `level`, `projectIds`, `projectsUnreadable` (the removed access level's) and `answerApprovals` (the removed approvals switch):
+    // an older client may still send them, and they are dropped.
     if (key !== 'level' && key !== 'projectIds' && key !== 'projectsUnreadable' && key !== 'answerApprovals' && key !== 'remoteSubagents' && key !== 'computers' && key !== 'fromOtherDevices' && key !== 'computerUse' && key !== 'computerDriver') throw new Error(`partial.agentAccess.${key} is not allowed`)
   }
-  if (patch.answerApprovals !== undefined && typeof patch.answerApprovals !== 'boolean') throw new Error('partial.agentAccess.answerApprovals must be a boolean')
   if (patch.remoteSubagents !== undefined && typeof patch.remoteSubagents !== 'boolean') throw new Error('partial.agentAccess.remoteSubagents must be a boolean')
   if (patch.fromOtherDevices !== undefined && typeof patch.fromOtherDevices !== 'boolean') throw new Error('partial.agentAccess.fromOtherDevices must be a boolean')
   if (patch.computerUse !== undefined && typeof patch.computerUse !== 'boolean') throw new Error('partial.agentAccess.computerUse must be a boolean')
