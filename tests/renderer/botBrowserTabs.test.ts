@@ -75,10 +75,9 @@ afterEach(() => {
 
 const tabRow = () => host.querySelector('[role="group"][aria-label="MoussePRBot\'s browsers"]')
 const tab = (name: string) => [...(tabRow()?.querySelectorAll('button') ?? [])].find((entry) => entry.textContent === name)
-const button = (name: string) => [...host.querySelectorAll('button')].find((entry) => entry.textContent === name || entry.getAttribute('aria-label') === name)
 
 describe('a bot\'s Browser view, with the browsers of the threads it started', () => {
-  it('lists the bot\'s own browser and each started thread that has one; choosing a thread shows and takes over its browser', async () => {
+  it('lists the bot\'s own browser and each started thread that has one; choosing a thread shows its browser, and using that page takes it', async () => {
     act(() => root.render(createElement(Harness)))
     await vi.waitFor(() => expect(tab('GitHub App setup')).toBeDefined())
     // The thread whose agent has no browser has no tab.
@@ -91,7 +90,8 @@ describe('a bot\'s Browser view, with the browsers of the threads it started', (
     expect(tab('GitHub App setup')!.getAttribute('aria-pressed')).toBe('true')
     expect(tab('MoussePRBot')!.getAttribute('aria-pressed')).toBe('false')
 
-    act(() => button('Take over')!.click())
+    const page = host.querySelector<HTMLElement>('aside.watched-browser-pane .watched-browser-frame')!
+    act(() => { page.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true })) })
     await vi.waitFor(() => expect(calls.find((call) => call.method === 'browser.view.hold')?.params).toMatchObject({ threadId: 'thread_app', request: { op: 'take' } }))
   })
 

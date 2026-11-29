@@ -201,7 +201,7 @@ export const WINDOW_STOPPED_NOTICE = 'My browser window stopped unexpectedly. I 
 
 /** The bot's answer when it tries to act, open or load a page while its owner holds the browser. */
 function ownerHolds(): BrowserAutomationError {
-  return new BrowserAutomationError({ code: 'human_controlled', message: 'Your owner is using your browser now. Wait for them to give it back, or carry on without it.' })
+  return new BrowserAutomationError({ code: 'human_controlled', message: 'Your owner is using your browser now. It comes back to you when they reply or close it: carry on without it meanwhile, or ask them in your reply.' })
 }
 
 /** The owner's input waited too long for the call under way. */
@@ -580,7 +580,7 @@ export class BotBrowsers implements BotBrowserHost {
     }
     // Its owner took the browser over while this action ran: the bot hears it in its owner's terms,
     // and whether the action took effect.
-    if (result.action?.takeover) result = { ...result, action: { ...result.action, message: browserTakeoverMessage(result.action.takeover, 'Your owner') + ' Wait for them to give the browser back, or carry on without it.' } }
+    if (result.action?.takeover) result = { ...result, action: { ...result.action, message: browserTakeoverMessage(result.action.takeover, 'Your owner') + ' It comes back to you when they reply or close it: carry on without it meanwhile.' } }
     const navigation = result.navigation ?? result.action?.navigation
     if (opens && navigation && this.isFollowed(state, activation)) state.viewer.noteProblem(navigation.problem)
     const tabId = result.observation?.tabId ?? result.action?.observation?.tabId

@@ -9,6 +9,7 @@
  * - The view follows the thread's newest open session, stays on the one a person holds while they hold
  *   it, and says when none is open; another thread's view never reaches it.
  * - A hold lasts while its window says it is there, and ends when it stops, as a bot's does.
+ * - An agent that asked for a person (`browser_request_human`) has the browser again in a later turn when nobody holds it.
  * - Nothing is captured while nobody watches.
  */
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
@@ -38,7 +39,7 @@ const OTHER = 'thread-other'
 const VIEW = 'view-one'
 const PLATFORM = process.platform === 'darwin' ? 'mac' as const : 'other' as const
 /** What the agent reads when it acts, opens or loads while the person holds its browser. */
-const USER_HOLDS = /^human_controlled: The user is using this browser now\. Wait for them to give it back, or carry on without it\.$/
+const USER_HOLDS = /^human_controlled: The user is using this browser now\. It comes back to you when they reply or close it: carry on without it meanwhile, or ask them in your reply\.$/
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
@@ -63,10 +64,10 @@ async function fixture(options: { holdLeaseMs?: number } = {}) {
     await rm(root, { force: true, recursive: true })
   })
   // The thread's agent, as a turn sent from the command line drives it: the managed browser, through the thread's browser.
-  const tools = BROWSER_AUTOMATION_TOOLS.filter((tool) => tool !== 'browser_request_human')
+  const tools = [...BROWSER_AUTOMATION_TOOLS]
   const policy = new ExecutionPolicyService().snapshot(profileId, { allowedTools: [...tools], allowedCapabilities: [...new Set(tools.map(browserToolCapability))], allowedEffects: ['read', 'external'], maxToolCalls: 500, maxElapsedMs: 600_000 })
-  const binding = (threadId: string) => snapshotBrowserExecutionBinding({ mode: 'structured', vision: false, policy,
-    execution: { profileId, threadId, turnId: `turn-${threadId}`, actor: { kind: 'main' }, source: 'cli', policySnapshotId: policy.id, cancellationId: `turn-${threadId}` } })
+  const binding = (threadId: string, turnId = `turn-${threadId}`) => snapshotBrowserExecutionBinding({ mode: 'structured', vision: false, policy,
+    execution: { profileId, threadId, turnId, actor: { kind: 'main' }, source: 'cli', policySnapshotId: policy.id, cancellationId: turnId } })
   const port: BrowserRuntimePort = {
     resolveTarget: () => ({ backend: 'managed-chromium' }),
     requestAccess: async () => 'already-allowed',
@@ -77,8 +78,8 @@ async function fixture(options: { holdLeaseMs?: number } = {}) {
     }
   }
   /** One call of the thread agent's, as the model sees the answer. */
-  const agent = async (name: string, args: Record<string, unknown>, threadId = THREAD) => {
-    const answer = await dispatchBrowserTool({ port, binding: binding(threadId), name, args })
+  const agent = async (name: string, args: Record<string, unknown>, threadId = THREAD, turnId?: string) => {
+    const answer = await dispatchBrowserTool({ port, binding: binding(threadId, turnId), name, args })
     return { isError: answer.isError, text: answer.text, json: (() => { try { return JSON.parse(answer.text) as Record<string, unknown> } catch { return {} } })() }
   }
   const reader: BrowserToolContext = { execution: { profileId, threadId: THREAD, turnId: 'reader', actor: { kind: 'main' }, source: 'schedule', policySnapshotId: policy.id, cancellationId: 'reader' }, policy, target: { backend: 'managed-chromium' } }
@@ -191,7 +192,7 @@ describe.skipIf(!chrome.ok)('a thread agent\'s browser without a window, from th
     expect(told.isError).toBe(true)
     const result = told.json as { action: { outcome: string; code: string; takeover: string; message: string } }
     expect(result.action).toMatchObject({ outcome: 'blocked', code: 'human_controlled', takeover: 'not-applied' })
-    expect(result.action.message).toMatch(/^The user took over the browser before this action ran: it was not applied\. .* Wait for them to give the browser back, or carry on without it\.$/)
+    expect(result.action.message).toMatch(/^The user took over the browser before this action ran: it was not applied\. .* It comes back to you when they reply or close it: carry on without it meanwhile\.$/)
   }, 60_000)
 
   it('follows the thread\'s newest open session, stays on the one a person holds, and says when there is none; another thread\'s view never reaches it', async () => {
@@ -242,6 +243,24 @@ describe.skipIf(!chrome.ok)('a thread agent\'s browser without a window, from th
     await expect(browser.views.hold(THREAD, VIEW, { op: 'renew', holdId: hold!.id }, 'c1')).rejects.toMatchObject({ code: 'hold_ended' })
     const opened = await agent('browser_tabs', { sessionId, operation: 'new', url: `${origin}/nav-a.html` })
     expect(opened.isError).toBe(false)
+  }, 60_000)
+
+  it('an agent that asked for the person waits in the turn that asked; in a later turn, with nobody holding the browser, it has it again', async () => {
+    const { browser, agent, lifecycle, origin } = await fixture()
+    const sessionId = ((await agent('browser_open', { url: `${origin}/form.html` }, THREAD, 'turn-1')).json as Opened).session.id
+    const asked = await agent('browser_request_human', { sessionId, reason: 'Sign in to the shop' }, THREAD, 'turn-1')
+    expect(asked.isError).toBe(false)
+    expect(lifecycle(sessionId)).toBe('human-controlled')
+    // The browser is the person's: the view says what the agent asks.
+    expect(await browser.views.view(THREAD, { viewId: VIEW, connectionId: 'c1' })).toMatchObject({ control: 'owner', asks: 'Sign in to the shop' })
+    // In the turn that asked, the agent still waits for the person.
+    expect((await agent('browser_tabs', { sessionId, operation: 'new', url: `${origin}/nav-a.html` }, THREAD, 'turn-1')).isError).toBe(true)
+    expect(lifecycle(sessionId)).toBe('human-controlled')
+    // The person answered (a new turn) without using the page: the agent's action ends the ask, and goes.
+    const opened = await agent('browser_tabs', { sessionId, operation: 'new', url: `${origin}/nav-a.html` }, THREAD, 'turn-2')
+    expect(opened.isError).toBe(false)
+    expect(lifecycle(sessionId)).not.toBe('human-controlled')
+    expect((await browser.views.view(THREAD, { viewId: VIEW, connectionId: 'c1' })).asks).toBeUndefined()
   }, 60_000)
 })
 

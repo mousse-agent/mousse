@@ -660,6 +660,20 @@ export class WatchedBrowser {
     return this.viewAfterChange()
   }
 
+  /**
+   * The agent comes back to a browser it asked a person for (`browser_request_human`) that no view holds: the person
+   * answered, and the session is the agent's again. A view that holds it keeps it.
+   */
+  resumeAgent(): Promise<void> {
+    return this.inTurn(async () => {
+      const sessionId = this.liveSession()
+      if (this.hold || !sessionId || this.record()?.lifecycle !== 'human-controlled') return
+      await this.options.call((context) => this.sessions().control(context, sessionId, 'agent'))
+      this.options.givenBack?.()
+      this.notifyHolder()
+    })
+  }
+
   /** An older app's click, scroll, typing or navigation, while its window holds the browser (`control`). */
   async input(input: PageInput, connectionId = 'local'): Promise<WatchedBrowserView> {
     this.requireLive()
