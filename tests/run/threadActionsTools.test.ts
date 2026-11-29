@@ -194,7 +194,7 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
 
     it.each([
       ['questions_pending', /waiting for the user to answer a question or an approval/],
-      ['thread_paused', /paused by a usage limit.*thread_stop/],
+      ['thread_paused', /paused by a usage limit.*after it has resumed/],
       ['merge_back_pending', /merge-back/]
     ])('a thread the engine refuses because of its state (%s) is a mousse_conflict that says why', async (code, message) => {
       const { call, denied, answers } = await world()
