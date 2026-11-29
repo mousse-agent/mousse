@@ -47,6 +47,7 @@ const NODE = 'nod_0123456789abcdefghjkmnpqrs'
 const REMOTE = `${NODE}:thr_remote`
 // The store keeps transcripts it has shown for the whole file: the failure case uses a thread no case has shown.
 const UNREACHABLE = `${NODE}:thr_unreachable`
+const BUSY = `${NODE}:thr_busy`
 const REOPENED = `${NODE}:thr_reopened`
 const FAILED_FIRST = `${NODE}:thr_failed_first`
 const OPENED_AFTER = `${NODE}:thr_opened_after`
@@ -172,7 +173,7 @@ beforeEach(async () => {
     profileId: 'prf_test', profileReady: true, workspaceReady: true, loading: false, sidebarMode: 'projects',
     threadsSidebarView: 'projects', activeThreadId: 'thread-a', openingThreadId: null, transcriptPending: false,
     transcriptFailed: null, openingCueThreadId: null, projects: [],
-    threads: [started('thread-a'), started('thread-local'), started('thread-quick'), started(REMOTE, { node: NODE, name: 'Remote work' }), started(UNREACHABLE, { node: NODE, name: 'Far work' }),
+    threads: [started('thread-a'), started('thread-local'), started('thread-quick'), started(REMOTE, { node: NODE, name: 'Remote work' }), started(UNREACHABLE, { node: NODE, name: 'Far work' }), started(BUSY, { node: NODE, name: 'Busy work' }),
       started('thread-between'),
       ...[REOPENED, FAILED_FIRST, OPENED_AFTER, WITH_MEDIA, FROM_REFERENCE, AS_CARD, EMPTY_BEFORE, EMPTY_VIEW].map((id) => started(id, { node: NODE }))] as never,
     turnStates: {},
@@ -298,6 +299,17 @@ describe('opening a thread that is slow to show', () => {
     await deliverView(UNREACHABLE, [message('far-1', 'Far')])
     expect(host.querySelector<HTMLElement>('[data-shown-thread]')?.dataset.shownMessages).toBe('far-1')
     expect(chatText()).not.toMatch(/Loading from|Couldn't reach/)
+  })
+
+  it('says the computer is busy, not that it could not be reached, when it answered busy', async () => {
+    threads.select = vi.fn(() => Promise.reject(new Error("Error invoking remote method 'threads:select': Error: Mac mini is busy. Try again in a moment.")))
+    await mount()
+    const { selectThread } = await import('../../src/renderer/lib/threadActions')
+    await act(async () => { void selectThread(BUSY).catch(() => undefined) })
+    await settle()
+    const line = host.querySelector('.chat [role="alert"] .thread-opening-line')
+    expect(line?.textContent).toBe('Mac mini is busy')
+    expect(line?.getAttribute('title')).toBe('Mac mini is busy. Try again in a moment.')
   })
 
   it('never shows the new-thread page for a thread of an offline computer that showed no messages before', async () => {

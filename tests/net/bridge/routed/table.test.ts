@@ -8,6 +8,7 @@ import {
   ROUTED_AGENT_METHODS,
   ROUTED_DROPPABLE_KEYS,
   ROUTED_FORBIDDEN_KEYS,
+  ROUTED_HELD_SEND_METHOD,
   ROUTED_LOCAL_METHODS,
   ROUTED_METHODS,
   ROUTED_STAGED_KEY,
@@ -150,7 +151,8 @@ describe('the routed method table', () => {
       }
     }
     for (const [method, row] of Object.entries(ROUTED_METHODS)) {
-      if (row.via === 'protocol')
+      // The read of a held message is an agent's only: the owner answers it from the mark (`RemoteAgentCalls`), never a window.
+      if (row.via === 'protocol' && method !== ROUTED_HELD_SEND_METHOD)
         expect(protocol.has(method), `${method} is not a protocol method`).toBe(true)
       if (row.via === 'domain')
         expect(domain.has(method), `${method} is not a domain method`).toBe(true)
@@ -284,7 +286,9 @@ describe('the routed method table', () => {
   })
 
   it('marks an agent\'s call on the seven rows of a remote subagent\'s calls and on threads.archive, from a version an older owner refuses, never dropped', () => {
-    const marked = Object.entries(ROUTED_METHODS).filter(([, row]) => row.keys.includes(ROUTED_AGENT_KEY)).map(([method]) => method)
+    // The read of a held message (#2045) takes the mark always, on a row of its own: an owner without it has no such row.
+    const marked = Object.entries(ROUTED_METHODS).filter(([method, row]) => row.keys.includes(ROUTED_AGENT_KEY) && method !== ROUTED_HELD_SEND_METHOD).map(([method]) => method)
+    expect(ROUTED_METHODS[ROUTED_HELD_SEND_METHOD]?.required).toContain(ROUTED_AGENT_KEY)
     // `threads.archive` takes the mark apart from the seven: an owner without it still takes a subagent's marked calls.
     expect(marked.filter((method) => method !== 'threads.archive').sort()).toEqual(Object.keys(ROUTED_AGENT_METHODS).sort())
     expect(marked.sort()).toEqual([

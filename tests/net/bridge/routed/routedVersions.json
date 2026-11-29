@@ -344,6 +344,11 @@
     "digest": "561d0ba0df9fd5f7",
     "security": "074bdce0c6e26440"
   },
+  "orchestrator.heldSend": {
+    "version": 1,
+    "digest": "728f36e2cb7584ac",
+    "security": "04f7c680ffd36337"
+  },
   "orchestrator.isTurnActive": {
     "version": 1,
     "digest": "2a27f073e7829290",
@@ -833,6 +838,11 @@
     "version": 1,
     "digest": "a4b10ec84d73c4fe",
     "security": "f6de1278fc74cc34"
+  },
+  "sourceControl.projectSource": {
+    "version": 1,
+    "digest": "0b514123a517746d",
+    "security": "d905ceded494b1b5"
   },
   "sourceControl.repositories": {
     "version": 1,

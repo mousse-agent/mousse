@@ -1471,17 +1471,18 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const requestKey = `thread_send:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`
     let sent: Awaited<ReturnType<NonNullable<AppToolHost['remoteThreads']>['send']>>
     try {
-      sent = await host.remoteThreads!.send(target, { content: args.content }, { clientRequestId: requestKey, actor })
+      sent = await host.remoteThreads!.send(target, { content: args.content }, { clientRequestId: requestKey, actor, ...(notify ? { notify: true } : {}) })
     } catch (error) {
       throw sendConflict(error) ?? error
     }
     if (sent.status === 'uncertain') return json({ ok: false, status: 'uncertain', threadId: target.threadId, computer: target.computer, message: sent.message })
     // Held there at its chain's limit (issue #2045), as on one computer: the person there decides, and this agent ends its turn.
+    // Mousse follows it there: a Stop or a failed Continue comes as a note, and a notify watches the run Continue starts.
     if (sent.status === 'held')
       return json({
         threadId: target.threadId, computer: target.computer, intent: 'work', status: 'held', delivery: 'held_for_person', holdId: sent.holdId, replayed: sent.replayed,
         ...(sent.joined ? { joined: true } : {}),
-        note: `${sent.note} The person decides on ${target.computer}, and this thread is not told what they chose: thread_wait or thread_read on that thread shows it later.`
+        note: `${sent.note} The person decides on ${target.computer}; Mousse tells this thread if they choose Stop or Continue fails${notify ? ', and notify tells it when the work Continue starts settles' : ''}.`
       })
     const bot = botThreadCall(bots, ctx)
     if (bot && !sent.replayed) botChip(bot, 'thread_send', target.threadId, undefined, args.content)
