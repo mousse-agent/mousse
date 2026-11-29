@@ -1630,9 +1630,10 @@ describe('the composer', () => {
       await frame()
       const bar = document.querySelector('[role="toolbar"][aria-label="Selected text actions"]')
       expect(bar).not.toBeNull()
-      // Read aloud keeps the selection: with no voice chosen yet, it asks for one, then reads the selected words.
+      // Read aloud keeps the selection: with no voice chosen yet, it asks for one, then reads the selected words, as
+      // this bot's reading and no thread's.
       await click(button('Read aloud', bar!))
-      expect(useReadAloudStore.getState().pending?.text).toBe('gate 12')
+      expect(useReadAloudStore.getState().pending).toMatchObject({ text: 'gate 12', botId: 'inbox', threadId: null })
       await click(button('Reply to the selected text', bar!))
       expect(box().value).toMatch(/^Which gate\? \u2068\u2003\u00a0“gate\u00a012”\u2069 $/)
       await press('Enter')
