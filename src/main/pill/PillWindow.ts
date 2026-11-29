@@ -4,6 +4,7 @@ import { DEFAULT_PILL_SETTINGS, PILL_BEAD_SIZE, type PillContentBounds, type Pil
 import { attachWindowWebContentsRecovery } from '../windowResume'
 import type { WindowRoles } from '../windows/windowRoles'
 import { defaultPillPosition, pillLayoutKey, placePill } from './pillPlacement'
+import { rememberWindowsForeground } from './windowsForeground'
 
 interface PillWindowOptions {
   windows: WindowRoles
@@ -22,6 +23,7 @@ export class PillWindow {
   private placement: ReturnType<typeof placePill>
   private saveTimer: ReturnType<typeof setTimeout> | undefined
   private movedTo: PillPosition | undefined
+  private restoreFocus: (() => void) | undefined
 
   constructor(private readonly options: PillWindowOptions) {
     const beadSize = PILL_BEAD_SIZE[options.settings().size ?? DEFAULT_PILL_SETTINGS.size]
@@ -57,12 +59,15 @@ export class PillWindow {
     } else {
       win.removeMenu()
     }
-    const displayEvents = ['display-added', 'display-removed', 'display-metrics-changed'] as const
-    for (const event of displayEvents) screen.on(event, this.onDisplaysChanged)
+    screen.on('display-added', this.onDisplaysChanged)
+    screen.on('display-removed', this.onDisplaysChanged)
+    screen.on('display-metrics-changed', this.onDisplaysChanged)
     win.on('move', this.onMove)
     win.on('closed', () => {
       this.saveMove()
-      for (const event of displayEvents) screen.removeListener(event, this.onDisplaysChanged)
+      screen.removeListener('display-added', this.onDisplaysChanged)
+      screen.removeListener('display-removed', this.onDisplaysChanged)
+      screen.removeListener('display-metrics-changed', this.onDisplaysChanged)
       options.onClosed()
     })
     win.once('ready-to-show', () => win.showInactive())
@@ -94,16 +99,23 @@ export class PillWindow {
     if (process.platform === 'linux') return !typing
     const win = this.window
     if (typing) {
+      if (!win.isFocused()) {
+        const previous = BrowserWindow.getFocusedWindow()
+        const restoreWindow = () => { if (previous && !previous.isDestroyed()) previous.focus() }
+        this.restoreFocus = process.platform === 'win32' ? rememberWindowsForeground() ?? restoreWindow : restoreWindow
+      }
       win.setFocusable(true)
       win.focus()
       return win.isFocused()
     }
+    if (win.isFocused()) this.restoreFocus?.()
+    this.restoreFocus = undefined
     // On Windows blur() can leave the same window focused. Hiding it first
     // lets the system activate another window before we show the bead again.
-    const wasFocused = win.isFocused()
-    if (wasFocused) win.hide()
+    const needsHide = win.isFocused()
+    if (needsHide) win.hide()
     win.setFocusable(false)
-    if (wasFocused) win.showInactive()
+    if (needsHide) win.showInactive()
     return true
   }
 
