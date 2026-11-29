@@ -16,6 +16,7 @@ const MAX_PROVIDER_SECONDS = (PROVIDER_STT_MAX_BYTES - 44) / (2 * MEETING_SAMPLE
 // Capture cannot wait for the disk from an AudioWorklet callback. Bound outstanding IPC writes too.
 const MAX_PENDING_WRITES = 4
 const TRANSCRIPTION_DEADLINE_MS = 60_000
+const COMPUTER_AUDIO_ENDED = 'The computer audio stream ended. Check the audio output before recording again.'
 
 export interface MeetingRecorderSnapshot {
   record: MeetingRecord
@@ -166,9 +167,16 @@ class ActiveMeetingRecorder implements MeetingRecorder {
   resume(): Promise<void> {
     return this.control(async () => {
       if (this.record.state !== 'paused') return
-      this.setRecord(await this.bridge.resume(this.options.profileId, this.record.id))
+      const hasMicrophone = this.record.sources.includes('microphone')
+      const availability = this.record.sources.includes('computerAudio') ? await systemAudioAvailability() : undefined
+      if (this.failure) throw this.failure
+      const outputUnavailable = availability?.available === false
+      if (outputUnavailable && !hasMicrophone) throw new Error(availability.reason)
+      this.computerAudioUnavailableReason = outputUnavailable ? `Computer audio stopped. ${availability.reason}` : undefined
+      this.setRecord(await this.bridge.resume(this.options.profileId, this.record.id, !outputUnavailable))
       this.cursor = Math.max(this.cursor, performance.now() - this.started)
-      await this.openCapture()
+      const sources = outputUnavailable ? this.sources.filter(source => source.kind === 'microphone') : this.sources
+      await this.openCapture(sources, hasMicrophone)
     })
   }
 
@@ -211,9 +219,9 @@ class ActiveMeetingRecorder implements MeetingRecorder {
     return run
   }
 
-  private async openCapture(): Promise<void> {
+  private async openCapture(sources = this.sources, allowComputerFallback = false): Promise<void> {
     if (this.failure) throw this.failure
-    this.captures = this.sources.map(source => ({
+    this.captures = sources.map(source => ({
       source,
       cursor: this.cursor,
       chunker: new LiveChunker({ ...LIVE_CHUNKS, sampleRate: MEETING_SAMPLE_RATE, maxSeconds: this.maxSeconds })
@@ -222,7 +230,14 @@ class ActiveMeetingRecorder implements MeetingRecorder {
       try {
         await this.openSource(capture)
       } catch (error) {
-        void this.interrupt(error)
+        if (!this.failure && allowComputerFallback && capture.source.kind === 'computerAudio') {
+          this.captures = this.captures.filter(input => input !== capture)
+          this.computerAudioUnavailableReason = 'Computer audio stopped. Check the audio output before resuming again.'
+          this.tryDrain()
+          this.publish()
+        } else {
+          void this.interrupt(error)
+        }
       }
     })).then(() => {
       if (this.failure) throw this.failure
@@ -235,8 +250,11 @@ class ActiveMeetingRecorder implements MeetingRecorder {
   }
 
   private async openSource(capture: SourceCapture): Promise<void> {
+    let opened = false
+    let ended = false
     const device = await capture.source.open(() => {
-      void this.interrupt(new Error('The computer audio stream ended. Check the audio output before recording again.'))
+      ended = true
+      if (opened) void this.interrupt(new Error(COMPUTER_AUDIO_ENDED))
     })
     if (this.failure) {
       device.stop()
@@ -248,7 +266,7 @@ class ActiveMeetingRecorder implements MeetingRecorder {
       // Own the device before the worklet is ready so Cancel can stop its tracks immediately.
       capture.input = { flush: async () => {}, close: device.stop }
       const pcm = await capturePcm(device.stream, MEETING_SAMPLE_RATE, samples => {
-        if (this.failure) return
+        if (this.failure || ended) return
         try {
           for (const piece of capture.chunker.push(samples)) this.queue(capture, piece)
           this.tryDrain()
@@ -256,11 +274,13 @@ class ActiveMeetingRecorder implements MeetingRecorder {
           void this.interrupt(error)
         }
       })
-      if (this.failure) {
+      if (this.failure || ended) {
         pcm.close()
+        if (ended) throw new Error(COMPUTER_AUDIO_ENDED)
         return
       }
       capture.input = { flush: pcm.flush, close: () => { try { pcm.close() } finally { device.stop() } } }
+      opened = true
     } catch (error) {
       this.closeInput(capture)
       throw error

@@ -92,13 +92,15 @@ export function registerMeetingIpc(
   register('meetings:append', (_event, expectedProfileId: string, id: string, segment: unknown) =>
     gui.request('meetings.append', { expectedProfileId, id, segment }))
   for (const action of ['pause', 'resume', 'transcribe', 'interrupt', 'finish', 'get'] as const) {
-    register(`meetings:${action}`, async ({ sender, senderFrame }, expectedProfileId: string, id: string) => {
+    register(`meetings:${action}`, async ({ sender, senderFrame }, expectedProfileId: string, id: string, captureComputerAudio?: unknown) => {
       const recording = active.get(sender)
       const ownsRecording = recording?.id !== undefined && recording.id === id
       if (ownsRecording && recording.computerAudio) {
         if (recording.frame !== senderFrame) throw new Error('Only the recording page can control computer audio.')
         if (action === 'pause') recording.capture = 'pausing'
-        else if (action === 'resume' && recording.capture === 'paused') recording.capture = 'resuming'
+        else if (action === 'resume' && recording.capture === 'paused') {
+          recording.capture = captureComputerAudio === false ? 'closed' : 'resuming'
+        }
         else if (action !== 'get' && action !== 'resume') recording.capture = 'closed'
       }
       let detach = action === 'interrupt'

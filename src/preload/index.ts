@@ -1750,7 +1750,8 @@ const api = {
     append: (profileId: string, id: string, segment: MeetingSegment): Promise<{ ok: true }> =>
       ipcRenderer.invoke('meetings:append', profileId, id, segment),
     pause: (profileId: string, id: string): Promise<MeetingRecord> => ipcRenderer.invoke('meetings:pause', profileId, id),
-    resume: (profileId: string, id: string): Promise<MeetingRecord> => ipcRenderer.invoke('meetings:resume', profileId, id),
+    resume: (profileId: string, id: string, captureComputerAudio = true): Promise<MeetingRecord> =>
+      ipcRenderer.invoke('meetings:resume', profileId, id, captureComputerAudio),
     transcribe: (profileId: string, id: string): Promise<MeetingRecord> => ipcRenderer.invoke('meetings:transcribe', profileId, id),
     interrupt: (profileId: string, id: string): Promise<MeetingRecord> => ipcRenderer.invoke('meetings:interrupt', profileId, id),
     finish: (profileId: string, id: string): Promise<MeetingRecord> => ipcRenderer.invoke('meetings:finish', profileId, id),
