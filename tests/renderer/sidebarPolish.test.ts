@@ -293,6 +293,20 @@ describe('the project menu', () => {
     expect(menu()).toBeNull()
   })
 
+  it('offers Trust this repository\'s Git settings on a project of another computer, and asks that computer', async () => {
+    const trustGitSettings = vi.fn(async () => ({ filters: [] }))
+    ;(window as unknown as { mousse: Record<string, unknown> }).mousse = new Proxy({ projects: { trustGitSettings } } as Record<string, unknown>, {
+      get: (target, name: string) => target[name] ?? (preload() as Record<string, unknown>)[name]
+    })
+    const node = 'nod_0123456789abcdefghjkmnpqrs'
+    show([], { projects: [project(`${node}:p2`, 'Mousse', { node })] })
+    openMenu()
+    act(() => { menuItem('Git').parentElement!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, relatedTarget: document.body })) })
+    click(menuItem('Trust this repository\'s Git settings'))
+    await flush()
+    expect(trustGitSettings).toHaveBeenCalledWith(`${node}:p2`)
+  })
+
   it('opens the folder in the editor and the file manager, and copies its path', async () => {
     show([])
     openMenu()

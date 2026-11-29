@@ -260,6 +260,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'threads.regenerateTitle': 'work',
     'threads.setWorktreeEnabled': 'work',
     'threads.setExpiry': 'work',
+    'threads.setHidden': 'work',
     'thread.fork': 'work',
     'thread.mergeBack': 'work',
     'actions.undoLatest': 'work',
@@ -313,6 +314,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'projects.rename': 'work',
     'projects.pin': 'work',
     'projects.remove': 'work',
+    // What Mousse then runs for the repository is as much as a terminal: the owner also checks the terminal switch.
+    'projects.trustGitSettings': 'work',
     'projects.open': 'work',
     'sourceControl.connect': 'work',
     'sourceControl.cancel': 'work',
