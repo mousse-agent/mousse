@@ -121,20 +121,35 @@ describe('a thread agent\'s browser without a window, in its Browser panel', () 
     expect(note().getAttribute('title')).toBe('Sign in to the shop. Use the page; the agent has it again when you reply.')
     const page = host.querySelector<HTMLElement>('[aria-label="Use The agent\'s browser"]')!
     const releases = () => calls.filter((call) => call.method === 'browser.view.hold' && (call.params.request as { op: string }).op === 'release').length
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      act(() => { page.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true })) })
-      await vi.waitFor(() => expect(button('Give back')).toBeDefined())
-      expect(calls.find((call) => call.method === 'browser.view.hold')!.params).toMatchObject({ threadId: 'thread_a', request: { op: 'take', force: true } })
-      // Taken while the agent asks: it stays the person's past their idle time, until they answer.
-      await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
-      expect(releases()).toBe(0)
-      await act(async () => { useThreadBrowserStore.getState().answered('thread_a') })
-      await act(async () => { await vi.advanceTimersByTimeAsync(2_000) })
-      expect(releases()).toBe(1)
-    } finally {
-      vi.useRealTimers()
-    }
+    act(() => { page.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true, cancelable: true })) })
+    await vi.waitFor(() => expect(button('Give back')).toBeDefined())
+    expect(calls.find((call) => call.method === 'browser.view.hold')!.params).toMatchObject({ threadId: 'thread_a', request: { op: 'take', force: true } })
+    // The person answers in the thread: the browser goes back to the agent.
+    await act(async () => { useThreadBrowserStore.getState().answered('thread_a') })
+    await vi.waitFor(() => expect(releases()).toBe(1))
+  })
+
+  it('typing in the page\'s prompt dialog stays in its field and takes nothing; its OK takes the browser and answers with the text', async () => {
+    views.thread_a = { ...agentHas, dialog: { type: 'prompt', message: 'Your name?', defaultPrompt: '' } }
+    act(() => root.render(createElement(BrowserPanel)))
+    await vi.waitFor(() => expect(button('View')).toBeDefined())
+    act(() => button('View')!.click())
+    await settle()
+    const field = await vi.waitFor(() => host.querySelector<HTMLInputElement>('input[aria-label="Your answer"]')!)
+    const typed = new KeyboardEvent('keydown', { key: 'J', code: 'KeyJ', keyCode: 74, bubbles: true, cancelable: true })
+    act(() => { field.dispatchEvent(typed) })
+    await settle()
+    expect(typed.defaultPrevented).toBe(false)
+    expect(methods()).not.toContain('browser.view.hold')
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Jo')
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => button('OK')!.click())
+    await vi.waitFor(() => expect(methods()).toContain('browser.view.send'))
+    expect(calls.find((call) => call.method === 'browser.view.hold')!.params).toMatchObject({ request: { op: 'take' } })
+    const sent = calls.find((call) => call.method === 'browser.view.send')!
+    expect((sent.params.inputs as Array<{ input: unknown }>).map((entry) => entry.input)).toEqual([{ kind: 'dialog', accept: true, text: 'Jo' }])
   })
 
   it('shows no line for a thread whose agent has no browser open', async () => {

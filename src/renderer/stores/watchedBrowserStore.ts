@@ -300,19 +300,8 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
   const unseen = new Map<string, ReturnType<typeof setTimeout>>()
   /** Per browser this window holds, the give-back armed by the person's last input. */
   const idle = new Map<string, ReturnType<typeof setTimeout>>()
-  /** Holds taken while their agent asked for the person: those wait for the person's answer, never their idle time. */
-  const askedHolds = new Set<string>()
-  /** Takes the browser (`take`); taken while its agent asks for the person, the hold is marked so. */
-  async function takeAndMark(key: string, take: () => Promise<void>): Promise<void> {
-    const asked = (useStore.getState().views[key] as { asks?: string } | undefined)?.asks !== undefined
-    await take()
-    const hold = useStore.getState().holds[key]
-    if (!asked || !hold) return
-    askedHolds.add(hold.id)
-    const armed = idle.get(key)
-    if (armed) clearTimeout(armed)
-    idle.delete(key)
-  }
+  /** Browsers whose idle time does not run now: the person is choosing files in this computer's dialog, or a window opens. */
+  const idlePaused = new Set<string>()
 
   const call: WatchedBrowserCall = (method, params) => (transport ?? ((m, p) => window.mousse.platformRequest.request(m as never, p)))(method, params)
   const subscribeFrames: WatchedBrowserFrames<E> = (listener) => (frameSource ?? config.frames)(listener)
@@ -378,7 +367,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         set({ pane: null, error: null, errorDetail: null })
         if (closing) void handBack(closing)
       },
-      takeOver: (key, force) => takeAndMark(key, () => act(key, async () => {
+      takeOver: (key, force) => act(key, async () => {
         const legacy = config.methods.legacy
         if (!legacyService) {
           try {
@@ -392,7 +381,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         const answer = await call(legacy!.control, params(key, { control: 'owner' }))
         adoptHold(key, { id: LEGACY_HOLD, lastSeq: 0, computer: 'this computer' })
         return answer
-      })),
+      }),
       giveBack: (key) => act(key, async () => {
         const hold = get().holds[key]
         // What the person did before Give back reaches the page first.
@@ -438,7 +427,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         if (!config.methods.open) throw new Error('This browser opens when its agent uses it.')
         return call(config.methods.open, params(key, { ...(url ? { url } : {}), ...(legacyService ? {} : { viewId: viewId(), platform: viewerPlatform() }) }))
       }),
-      inWindow: (key, op) => act(key, async () => {
+      inWindow: (key, op) => pausingIdle(key, () => act(key, async () => {
         const run = config.window?.()
         if (!run) throw new Error('This app can\'t open the browser in a window.')
         // Opening takes the browser over first: the window is this person's for as long as they hold it.
@@ -469,8 +458,8 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
           dropHold(key)
         } else windowHolds.add(hold.id)
         return { browser: answer.browser as V }
-      }),
-      async chooseFiles(key, chooser) {
+      })),
+      chooseFiles: (key, chooser) => pausingIdle(key, async () => {
         const hold = get().holds[key]
         const choose = config.chooseFiles()
         if (!hold || hold.id === LEGACY_HOLD || !choose) return
@@ -486,9 +475,26 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         } catch (cause) {
           setInput(key, { note: errorText(cause) })
         }
-      }
+      })
     }
   })
+
+  /**
+   * While `work` runs (this computer's file dialog, a window opening), the browser's idle time does not run: the person
+   * is busy with it. It starts again from the end.
+   */
+  async function pausingIdle(key: string, work: () => Promise<void>): Promise<void> {
+    idlePaused.add(key)
+    const armed = idle.get(key)
+    if (armed) clearTimeout(armed)
+    idle.delete(key)
+    try {
+      await work()
+    } finally {
+      idlePaused.delete(key)
+      armIdle(key)
+    }
+  }
 
   // -- this window's holds
 
@@ -520,10 +526,14 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     if (armed) clearTimeout(armed)
     idle.delete(key)
     const hold = useStore.getState().holds[key]
-    if (!hold || hold.id === LEGACY_HOLD || windowHolds.has(hold.id) || askedHolds.has(hold.id)) return
+    if (!hold || hold.id === LEGACY_HOLD || windowHolds.has(hold.id) || idlePaused.has(key)) return
     idle.set(key, setTimeout(() => {
       idle.delete(key)
-      if (useStore.getState().holds[key]?.id === hold.id) useStore.getState().answered(key)
+      if (useStore.getState().holds[key]?.id !== hold.id) return
+      // The page waits on the person (its dialog, its file request): the time runs again from now.
+      const view = useStore.getState().views[key]
+      if (view?.dialog || view?.chooser) armIdle(key)
+      else useStore.getState().answered(key)
     }, WATCHED_BROWSER_IDLE_GIVE_BACK_MS))
   }
 
@@ -897,7 +907,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     for (const armed of unseen.values()) clearTimeout(armed)
     unseen.clear()
     shown.clear()
-    askedHolds.clear()
+    idlePaused.clear()
     legacyService = false
     fixedPage = false
     unsubscribeFrames?.()

@@ -445,9 +445,11 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
   }
   /**
    * A key on the page (focused with Tab) while someone else has it: taken, and the key reaches the page. Tab, Escape,
-   * a modifier alone and the app's own shortcuts (with Control or Command) stay the app's.
+   * a modifier alone, the app's own shortcuts (with Control or Command) and keys in the page's dialog stay theirs.
    */
   const takeOnKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    // Typing in the page's dialog (its answer field, its buttons) is the dialog's, not the page's.
+    if (event.target instanceof Element && event.target.closest('.watched-browser-dialog, .watched-browser-closed')) return
     if (busy || event.ctrlKey || event.metaKey || ['Tab', 'Escape', 'Shift', 'Alt', 'Control', 'Meta', 'CapsLock', 'Unidentified', 'Dead'].includes(event.key) || event.nativeEvent.isComposing) return
     event.preventDefault()
     const modifiers = (event.altKey ? BROWSER_MODIFIERS.alt : 0) | (event.shiftKey ? BROWSER_MODIFIERS.shift : 0)
