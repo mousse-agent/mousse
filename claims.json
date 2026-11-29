@@ -242,23 +242,6 @@
       "expiresAt": "2026-11-29T23:02:28.934Z"
     },
     {
-      "task": "issue-565-streaming-speaker",
-      "session": "Aeonix-ee5f34",
-      "machine": "Aeonix",
-      "branch": "issue-565-streaming-speaker",
-      "paths": [
-        "src/renderer/voice/streamingSpeaker.ts",
-        "src/renderer/readAloud/readAloudStore.ts",
-        "src/renderer/readAloud/localEngine.ts",
-        "src/renderer/readAloud/providerEngine.ts",
-        "src/renderer/readAloud/speechText.ts",
-        "docs/plans/pill.md",
-        "tests/streamingSpeaker.test.ts"
-      ],
-      "claimedAt": "2026-11-29T20:36:22.425Z",
-      "expiresAt": "2026-11-29T23:02:59.010Z"
-    },
-    {
       "task": "mac-self-update",
       "session": "Animatrix-72cfe2",
       "machine": "Animatrix",
