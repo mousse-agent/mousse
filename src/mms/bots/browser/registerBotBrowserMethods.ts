@@ -5,6 +5,7 @@ import {
   type BotBrowserFrameEvent,
   type BotBrowserHoldRequest,
   type BotBrowserSent,
+  type BotBrowserTabRequest,
   type BotsBrowserMethod
 } from '../../../shared/bots/personal/browser'
 import { validateWatchedBrowserInput as validateBotBrowserInput, type WatchedBrowserPageSize } from '../../../shared/browser/watched'
@@ -12,7 +13,7 @@ import { localBotMethod, localBotMethods } from '../../../shared/bots/personal/m
 import { browserNavigationUrl } from '../../../shared/browser/validation'
 import { browserWindowDisplay, type BrowserWindowDisplay } from '../../../shared/browser/window'
 import { serviceHasDesktop } from '../../browser/windowDesktop'
-import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isCount, isHoldId, isWatchId, pageSize, sentInputs, viewPlatform as platform } from '../../browser/viewer/watchedParams'
+import { appWindowConnection, asDomainError, chosenPaths, holdRequest, isCount, isHoldId, isWatchId, pageSize, sentInputs, tabRequest, viewPlatform as platform } from '../../browser/viewer/watchedParams'
 import type { HandlerContext } from '../../protocol/handlers'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../../protocol/domainRegistry'
 import { isBotId } from '../definitions/BotDefinitionStore'
@@ -73,6 +74,10 @@ function validate(method: BotsBrowserMethod, value: unknown): Record<string, unk
         if (!isHoldId(p.holdId)) throw new DomainRpcError('invalid_params', 'A hold id is required')
         p.inputs = sentInputs(p.inputs)
         break
+      case 'bots.browser.tab':
+        if (!isWatchId(p.viewId)) throw new DomainRpcError('invalid_params', 'A view id is required')
+        p.request = tabRequest(p.request)
+        break
       default:
         break
     }
@@ -110,6 +115,8 @@ function handle(context: HandlerContext, method: BotsBrowserMethod, p: Record<st
       return browsers.hold(botId, p.viewId as string, p.request as BotBrowserHoldRequest, ownerConnection(context, 'take over').id)
     case 'bots.browser.send':
       return browsers.send(botId, p.viewId as string, p.holdId as string, p.inputs as BotBrowserSent[], ownerConnection(context, 'use').id)
+    case 'bots.browser.tab':
+      return browsers.tab(botId, p.viewId as string, p.request as BotBrowserTabRequest, ownerConnection(context, 'use the tabs of').id)
     case 'bots.browser.watch': {
       const connection = ownerConnection(context, 'watch')
       const emit = connection.emitConnectionEvent

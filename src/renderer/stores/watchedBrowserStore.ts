@@ -93,6 +93,11 @@ export interface WatchedBrowserState<V extends WatchedBrowserView> {
   /** Opens a closed browser for the person, under their control (a bot's only). */
   open(key: string, url?: string): Promise<void>
   /**
+   * The person's tabs (a bot's only): show one, open a new one of theirs (this window's hold), or close one (the last
+   * closes the browser). Resolves once the service answered; a refusal is the store's error.
+   */
+  tab(key: string, request: { op: 'show' | 'close'; tabId: string } | { op: 'new'; url?: string }): Promise<void>
+  /**
    * The page asks for files: this computer's own file dialog (opened by the app, not the page) picks
    * them, and the page gets only those, by a one-time token; the paths never pass through here.
    */
@@ -126,6 +131,8 @@ export interface WatchedBrowserStoreConfig<E extends WatchedBrowserUpdate> {
     send: string
     /** A service's own Open (the person opens a closed browser): a bot's only. */
     open?: string
+    /** The person's tab operations (show, new, close): a bot's only. */
+    tab?: string
     /** What a service that predates holds takes instead (`control`, `input`): a bot's only. */
     legacy?: { control: string; input: string }
   }
@@ -354,6 +361,12 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         if (!config.methods.open) throw new Error('This browser opens when its agent uses it.')
         return call(config.methods.open, params(key, { ...(url ? { url } : {}), ...(legacyService ? {} : { viewId: viewId(), platform: viewerPlatform() }) }))
       }),
+      tab: (key, request) => act(key, async () => {
+        if (!config.methods.tab || legacyService) throw new Error('Update Mousse where this browser runs to use its tabs.')
+        // What the person did on the tab they leave reaches it first.
+        await channels.get(key)?.drain(1_500)
+        return await call(config.methods.tab, params(key, { viewId: viewId(), request: request.op === 'new' ? { ...request, platform: viewerPlatform() } : request })) as { browser: V; hold?: WatchedBrowserHold }
+      }),
       inWindow: (key, op) => act(key, async () => {
         const run = config.window?.()
         if (!run) throw new Error('This app can\'t open the browser in a window.')
@@ -557,6 +570,8 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       if (event.chooser === null) delete next.chooser
       else if (event.chooser) next.chooser = event.chooser
       if (event.tab) next.tab = event.tab
+      if (event.tabId) next.tabId = event.tabId
+      if (event.tabs) next.tabs = event.tabs
       if (event.cursor === null) delete next.cursor
       else if (event.cursor) next.cursor = event.cursor
       if (event.behind === true) next.behind = true

@@ -331,7 +331,9 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
   // In a real window of its own: the person uses it there, and nothing is pictured or sent from here.
   const windowed = view.open && Boolean(view.windowed)
   const drives = owner && !windowed
-  const url = view.tab?.url ?? ''
+  // The shown tab's address: its entry in the tab list when the browser lists them (fresh at once when another tab is
+  // shown), else the followed tab's.
+  const url = view.tabs?.find((tab) => tab.id === view.tabId)?.url ?? view.tab?.url ?? ''
   const [address, setAddress] = useState(url)
   const editing = useRef(false)
   const frame = useRef<HTMLDivElement>(null)
@@ -340,8 +342,15 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | 'bar' | null>(null)
   const menuButton = useRef<HTMLButtonElement>(null)
   useEffect(() => { if (!editing.current) setAddress(url) }, [url])
-  // Taken over here: the page has the keyboard at once, so typing, copy and paste work without a click first.
-  useEffect(() => { if (drives) keys.current?.focus({ preventScroll: true }) }, [drives])
+  // Taken over here: the page has the keyboard at once, so typing, copy and paste work without a click first. A blank
+  // tab of the person's (a new one) gives the address the keyboard instead, as a browser's new tab does.
+  const addressInput = useRef<HTMLInputElement>(null)
+  const blank = !url || url === 'about:blank'
+  useEffect(() => {
+    if (!drives) return
+    if (blank) addressInput.current?.focus({ preventScroll: true })
+    else keys.current?.focus({ preventScroll: true })
+  }, [drives, view.tabId, blank])
   // The page's field goes with the hold (taken in another window, given back) or the view: a field removed while it had
   // the keyboard may never hear its blur, so the app gets its zoom keys back here too.
   useEffect(() => {
@@ -475,7 +484,7 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
       <button type="button" className="browser-toolbar-btn" aria-label="Reload" title="Reload" disabled={!usable || busy} onClick={() => act({ kind: 'reload' })}><RefreshCw size={16} className={view.open && view.loading ? 'spin' : undefined} /></button>
       <form className={`browser-url-form watched-browser-address${view.open && view.loading ? ' is-loading' : ''}`} onSubmit={(event) => { event.preventDefault(); go() }}
         aria-busy={view.open && view.loading ? true : undefined}>
-        <input className="browser-url-input" aria-label={`${label} address`} value={address} readOnly={view.open ? !usable : !open || blocked !== undefined} placeholder="Search or enter URL"
+        <input ref={addressInput} className="browser-url-input" aria-label={`${label} address`} value={address} readOnly={view.open ? !usable : !open || blocked !== undefined} placeholder="Search or enter URL"
           onFocus={() => { editing.current = true }} onBlur={() => { editing.current = false }} onChange={(event) => setAddress(event.target.value)} spellCheck={false} />
       </form>
       {/* Give back also closes a window an older app opened it in. */}
