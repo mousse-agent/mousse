@@ -107,23 +107,41 @@ describe('finishing a meeting with notes', () => {
     expect(vendor.bridges[0].turnPreamble).toContain(engine.definitionOf(bot.id).role)
   }, 60_000)
 
-  it.each(['before send admission', 'after send admission'])('reuses the same thread after a restart %s', async (phase) => {
+  it.each(['before send admission', 'between send admission and scheduling', 'after the notes reply'])('reuses the same thread after a restart %s', async (phase) => {
     const id = await recordMeeting()
     appendFileSync(join(temp.path, 'profiles', mms.profileId, 'meetings', id + '.jsonl'), '{"start":')
     const send = mms.orchestrator.send.bind(mms.orchestrator)
+    const dispatch = mms.runEngine.dispatch.bind(mms.runEngine)
+    let admittedRunId: string | undefined
+    const cutScheduling = vi.spyOn(mms.runEngine, 'dispatch').mockImplementation(async (...args) => {
+      const result = await dispatch(...args)
+      if (phase === 'between send admission and scheduling' && args[0].kind === 'send' && result.status === 'accepted') {
+        admittedRunId = result.runId
+        throw new Error('interrupted between send admission and scheduling')
+      }
+      return result
+    })
     const cut = vi.spyOn(mms.orchestrator, 'send').mockImplementationOnce(async (...args) => {
-      if (phase === 'after send admission') await send(...args)
+      if (phase !== 'before send admission') await send(...args)
       throw new Error('interrupted before saving the notes link')
     })
-    await expect(finish(id)).rejects.toThrow('interrupted before saving the notes link')
+    await expect(finish(id)).rejects.toThrow('interrupted')
+    cutScheduling.mockRestore()
     const [thread] = notesThreads()
     expect(thread).toBeDefined()
     expect((await call('meetings.get', { id }) as MeetingRecord).notesThreadId).toBeUndefined()
-    if (phase === 'after send admission') await waitForNotes(thread.id)
+    if (phase === 'after the notes reply') await waitForNotes(thread.id)
+    if (phase === 'between send admission and scheduling') {
+      expect(admittedRunId).toBeDefined()
+      expect(mms.runEngine.getRun(admittedRunId!)).toMatchObject({ status: 'queued' })
+      expect(mms.runEngine.outbox.listForRun(admittedRunId!)).toEqual([])
+      expect(mms.orchestrator.getMessages(thread.id)).toEqual([])
+    }
     cut.mockRestore()
     await mms.stop()
     await open()
 
+    expect(await finish(id)).toMatchObject({ notesThreadId: thread.id })
     expect(await finish(id)).toMatchObject({ notesThreadId: thread.id })
     expect(notesThreads().map(thread => thread.id)).toEqual([thread.id])
     await waitForNotes(thread.id)
@@ -132,5 +150,6 @@ describe('finishing a meeting with notes', () => {
     const [file] = attachedFilesIn(messages[0].content)
     expect(readFileSync(file.path!, 'utf8')).toBe(transcript.map(segment => JSON.stringify(segment) + '\n').join(''))
     expect(vendor.inputs).toHaveLength(1)
+    if (admittedRunId) expect(mms.runEngine.getRun(admittedRunId)?.status).toBe('cancelled')
   }, 60_000)
 })

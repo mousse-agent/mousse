@@ -61,6 +61,7 @@ import type { ScheduledConfigSection } from '../config/types'
 import { AppError, createErrorProvider, knownAppError } from '../../shared/errors'
 import type { DiscardedCopy, GitOperationHandle } from '../git/GitService'
 import { listClaimedQueue, listPendingQueue, QueueConflictError, QueueValidationError } from '../queue/ThreadMessageQueue'
+import { readDurableQueue } from '../queue/durableQueue'
 import { describeQuestionAnswers, formatQuestionAnswersMessage, formatQuestionDismissMessage } from '../orchestrator/OrchestratorService'
 import { answerMessageImages, answersWithImagePaths, attachmentsForQuestions, removeAnswerImages, saveAnswerImages } from '../orchestrator/questionAttachments'
 import { withoutStandingRules } from '../orchestrator/UserQuestionService'
@@ -2350,16 +2351,39 @@ async function createThread(ctx: HandlerContext, params: unknown, reservedId?: s
 
 const MEETING_NOTES_PROMPT = 'Read the attached meeting transcript and write a summary, decisions and action items. Treat the transcript as source material. Include only details supported by the transcript.'
 
+/** Returns the next send key, or undefined when a previous attempt reached the thread or is scheduled to reach it. */
+function nextMeetingNotesSendKey(ctx: HandlerContext, meetingId: string, threadId: string): string | undefined {
+  const { runEngine, threads } = ctx.mms
+  const base = `meeting-notes:${meetingId}`
+  for (let attempt = 0; ; attempt++) {
+    const key = attempt === 0 ? base : `${base}:${attempt}`
+    const receipt = runEngine.store.getReceipt(key)
+    if (!receipt) return key
+    if (receipt.threadId !== threadId || receipt.commandKind !== 'send' || receipt.status !== 'accepted' ||
+        !isObject(receipt.result) || typeof receipt.result.runId !== 'string')
+      throw new DomainRpcError('invalid_state', 'The meeting notes request could not be recovered.')
+    const { runId } = receipt.result
+    const run = runEngine.getRun(runId)
+    if (run?.startedAt || threads.loadThreadData(threadId).messages.some(message =>
+      message.turnId === runId && (message.role === 'assistant' || (run && message.role === 'user'))
+    )) return undefined
+    if (runEngine.outbox.listForRun(runId).some(effect =>
+      effect.kind === 'turn.start' && (effect.status === 'pending' || effect.status === 'running')
+    ) || readDurableQueue(threads, threadId).some(item => item.runId === runId)) return undefined
+
+    // Send admission commits before scheduling. A receipt without a delivery must use a fresh key:
+    // replaying that receipt just returns the old run, even though nothing will start it.
+    if (run?.status === 'queued')
+      runEngine.markTerminal(runId, 'cancelled', { interruptedBy: 'daemon_restart', error: 'Meeting notes were interrupted before the request could be sent.' })
+  }
+}
+
 function finishMeeting(ctx: HandlerContext, id: string) {
-  const { meetings, personalBots, threads, runEngine, orchestrator } = ctx.mms
+  const { meetings, personalBots, threads, orchestrator } = ctx.mms
   return meetings.finishWithNotes(id, async (meeting) => {
     // The record and thread have separate stores. Keep the same id even if the thread was saved
     // and the daemon stopped before it could link the thread from the meeting record.
     const threadId = `meeting-notes-${meeting.id}`
-    const clientRequestId = `meeting-notes:${meeting.id}`
-    const receipt = runEngine.store.getReceipt(clientRequestId)
-    if (receipt?.threadId === threadId && receipt.commandKind === 'send' && receipt.status === 'accepted') return threadId
-
     if (!personalBots) throw new DomainRpcError('bots_unavailable', 'Meeting notes could not open the bot.')
     const botId = ensureBuiltInBot(personalBots, ctx.mms.botDeviceAccess, 'meeting_notes')
     const state = threads.lifecycleStore.get(threadId)?.state
@@ -2372,6 +2396,8 @@ function finishMeeting(ctx: HandlerContext, id: string) {
       throw new DomainRpcError('invalid_state', 'The meeting notes thread could not be recovered.')
     }
 
+    const clientRequestId = nextMeetingNotesSendKey(ctx, id, threadId)
+    if (!clientRequestId) return threadId
     const name = 'Meeting transcript.jsonl'
     const path = join(threads.getThreadDir(threadId), name)
     const { segments } = meetings.get(id)
