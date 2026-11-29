@@ -370,19 +370,6 @@
       "expiresAt": "2026-11-29T23:17:45.384Z"
     },
     {
-      "task": "routed-upload-resume",
-      "session": "Animatrix-a0e9c0",
-      "machine": "Animatrix",
-      "branch": "routed-upload-resume",
-      "paths": [
-        "src/mms/bridge/routed/staging.ts",
-        "src/mms/bridge/routed/stager.ts",
-        "src/shared/bridge/routed.ts"
-      ],
-      "claimedAt": "2026-11-29T20:38:14.082Z",
-      "expiresAt": "2026-11-29T22:38:14.082Z"
-    },
-    {
       "task": "t3/remote-chain-hold-2045",
       "session": "LAPTOP-HIEROJK7-5b5be2",
       "machine": "LAPTOP-HIEROJK7",
