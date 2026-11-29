@@ -1,6 +1,7 @@
 export const MEETING_SOURCES = ['microphone', 'computerAudio'] as const
 export type MeetingSource = (typeof MEETING_SOURCES)[number]
-export type MeetingState = 'recording' | 'paused' | 'transcribing' | 'done' | 'interrupted'
+export const MEETING_STATES = ['recording', 'paused', 'transcribing', 'done', 'interrupted'] as const
+export type MeetingState = (typeof MEETING_STATES)[number]
 
 export interface MeetingRecord {
   id: string

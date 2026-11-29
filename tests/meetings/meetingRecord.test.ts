@@ -1,7 +1,7 @@
-import { appendFileSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
+import { appendFileSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MeetingStore } from '../../src/mms/meetings/MeetingStore'
 import type { MeetingRecord, MeetingSegment } from '../../src/mms/meetings/types'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
@@ -93,6 +93,28 @@ describe('the local meeting record', () => {
     await expect(call('meetings.append', { id, segment: first, expectedProfileId: 'other-profile' }))
       .rejects.toMatchObject({ code: 'profile_mismatch' })
     expect(await call('meetings.get', { id })).toMatchObject({ segments: [] })
+  })
+
+  it('logs corrupt metadata and still recovers the other meetings', () => {
+    const healthy = store.start(['microphone'])
+    const brokenJson = store.start(['microphone'])
+    const brokenShape = store.start(['microphone'])
+    const records = join(profileHome, 'meetings')
+    writeFileSync(join(records, brokenJson.id + '.json'), '{')
+    writeFileSync(join(records, brokenShape.id + '.json'), '{}')
+
+    const restarted = new MeetingStore(profileHome)
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      restarted.recover()
+      expect(log).toHaveBeenCalledWith(expect.stringContaining(brokenJson.id))
+      expect(log).toHaveBeenCalledWith(expect.stringContaining(brokenShape.id))
+      expect(restarted.list()).toEqual([{ ...healthy, state: 'interrupted' }])
+      expect(readFileSync(join(records, brokenJson.id + '.json'), 'utf8')).toBe('{')
+      expect(readFileSync(join(records, brokenShape.id + '.json'), 'utf8')).toBe('{}')
+    } finally {
+      log.mockRestore()
+    }
   })
 
   it('keeps every meeting method off the remote tables and requires a local GUI at dispatch', async () => {

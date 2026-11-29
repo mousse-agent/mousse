@@ -3,8 +3,22 @@ import { closeSync, fstatSync, fsyncSync, ftruncateSync, mkdirSync, openSync, re
 import type { Dirent } from 'node:fs'
 import { join } from 'node:path'
 import { atomicWriteFileSync, atomicWriteJsonSync, fsyncDirectorySync } from '../data/AtomicFs'
+import { logWarn } from '../log/diag'
 import { DomainRpcError } from '../protocol/domainRegistry'
-import { isMeetingId, type MeetingDetail, type MeetingRecord, type MeetingSegment, type MeetingSource } from './types'
+import { isMeetingId, MEETING_SOURCES, MEETING_STATES, type MeetingDetail, type MeetingRecord, type MeetingSegment, type MeetingSource } from './types'
+
+function isMeetingRecord(value: unknown, id: string): value is MeetingRecord {
+  if (typeof value !== 'object' || value === null) return false
+  const record = value as MeetingRecord
+  return record.id === id && MEETING_STATES.includes(record.state) &&
+    typeof record.startedAt === 'string' && Number.isFinite(Date.parse(record.startedAt)) &&
+    (record.finishedAt === undefined ||
+      (typeof record.finishedAt === 'string' && Number.isFinite(Date.parse(record.finishedAt)))) &&
+    (record.notesThreadId === undefined || typeof record.notesThreadId === 'string') &&
+    Array.isArray(record.sources) && record.sources.length > 0 &&
+    record.sources.every(source => MEETING_SOURCES.includes(source)) &&
+    new Set(record.sources).size === record.sources.length
+}
 
 /** Owned by one daemon profile. Each operation runs synchronously, so appends and state changes cannot interleave. */
 export class MeetingStore {
@@ -100,19 +114,30 @@ export class MeetingStore {
     for (const file of files) {
       if (!file.isFile() || !file.name.endsWith('.json')) continue
       const id = file.name.slice(0, -5)
-      if (isMeetingId(id)) records.push(this.read(id))
+      if (!isMeetingId(id)) continue
+      try {
+        records.push(this.read(id))
+      } catch {
+        // Parse errors can contain file contents. Log only the name of the record to inspect.
+        logWarn('MeetingStore', 'Could not read meeting record ' + file.name)
+      }
     }
     return records.sort((a, b) => b.startedAt.localeCompare(a.startedAt) || a.id.localeCompare(b.id))
   }
 
   private read(id: string): MeetingRecord {
     if (!isMeetingId(id)) throw new DomainRpcError('invalid_params', 'Invalid meeting id.')
+    let metadata: string
     try {
-      return JSON.parse(readFileSync(this.recordPath(id), 'utf8')) as MeetingRecord
+      metadata = readFileSync(this.recordPath(id), 'utf8')
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new DomainRpcError('not_found', 'No such meeting.')
       throw error
     }
+    let value: unknown
+    try { value = JSON.parse(metadata) } catch { /* Report a generic error for unreadable metadata. */ }
+    if (!isMeetingRecord(value, id)) throw new DomainRpcError('invalid_state', 'This meeting record could not be read.')
+    return value
   }
 
   private save(record: MeetingRecord): MeetingRecord {
