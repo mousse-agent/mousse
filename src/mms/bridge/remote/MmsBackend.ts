@@ -253,13 +253,14 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         throw error
       }
     }
-    return mmsJson(await this.dispatch(method, params))
+    return mmsJson(await this.dispatch(method, params, caller))
   }
-  private dispatch(method: BridgeOrdinaryMethod, params: Record<string, unknown>): Promise<unknown> {
+  private dispatch(method: BridgeOrdinaryMethod, params: Record<string, unknown>, caller?: { node: NodeId }): Promise<unknown> {
     return dispatchMethod(
       {
         mms: this.services,
         globalSequence: this.revision,
+        phoneCaller: caller,
         emitEvent: (type, data) => {
           if (type === 'threads.updated') this.services.events.broadcast('threads:updated', data)
         }
@@ -440,7 +441,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         }
         try {
           await this.assertSkillMode(threadId, input.mode)
-          const item = s.orchestrator.enqueueAndDrain(threadId, input, 'remote')
+          const item = s.orchestrator.enqueueAndDrain(threadId, input, 'remote', caller)
           return {
             ok: true,
             item: queueRow(item),
@@ -718,6 +719,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         signal: control.signal,
         drainSteer: control.drainSteer,
         onUserInputAccepted: control.onAccepted,
+        ...(control.caller ? { sentFrom: { node: control.caller } } : {}),
         ...(extras.mode !== undefined ? { mode: extras.mode } : {}),
         ...(extras.images?.length ? { images: extras.images } : {})
       })

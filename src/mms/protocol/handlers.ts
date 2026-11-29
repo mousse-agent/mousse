@@ -212,6 +212,8 @@ export interface HandlerContext {
   mms: MmsProfileServices
   /** Trusted local-protocol admission context; absent on legacy internal calls. */
   connection?: DomainConnectionContext
+  /** Authenticated by the phone API, never read from params. */
+  phoneCaller?: { node: string }
   /** Fenced owner token from protocol server (never from untrusted params). */
   ownerToken?: string
   globalSequence: () => number
@@ -504,7 +506,7 @@ function noteSentFrom(ctx: HandlerContext, threadId: string): void {
  * only through its own tools, which name it.
  */
 function questionAnswerer(ctx: HandlerContext): Answerer {
-  if (!ctx.connection) return { kind: 'user', via: 'bridge' }
+  if (!ctx.connection) return { kind: 'user', via: 'bridge', ...(ctx.phoneCaller ? { node: ctx.phoneCaller.node } : {}) }
   const caller = ctx.connection.bridgeCaller
   if (caller) return { kind: 'user', via: 'bridge', node: caller.node, maxPermissionMode: caller.maxPermissionMode }
   return { kind: 'user', via: ctx.connection.clientType === 'gui' ? 'gui' : ctx.connection.clientType === 'cli' ? 'cli' : 'internal' }
@@ -3304,7 +3306,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asString(p.threadId, 'threadId', 256)
       if (ctx.mms.threads.getThread(threadId)) await ctx.mms.orchestrator.ensureSessionLoaded(threadId).catch(() => undefined)
       showWrittenThread(ctx, threadId)
-      const response = await ctx.mms.orchestrator.retrySetup(threadId)
+      const response = await ctx.mms.orchestrator.retrySetup(threadId, sentFromOf(ctx))
       return { ok: true, queued: response.queued === true }
     }
     case 'orchestrator.retry': {

@@ -43,7 +43,7 @@ export interface RemoteBackendPort {
   run(
     threadId: string,
     content: string,
-    control: { signal: AbortSignal; drainSteer(): string | undefined; onAccepted(): void },
+    control: { signal: AbortSignal; drainSteer(): string | undefined; onAccepted(): void; caller?: NodeId },
     extras?: RemoteChatExtras
   ): Promise<unknown>
   /** A remote Stop also stops the thread and every subagent below it (the run's own signal ends only the turn it carries). */
@@ -176,7 +176,7 @@ export class RemoteApi {
         result = await this.backend.execute(method, {
           ...rest,
           ...(resolved.extras.images ? { images: resolved.extras.images } : {})
-        })
+        }, { node: context.caller.node })
       } catch (error) {
         this.release(resolved.keys)
         throw error
@@ -204,7 +204,7 @@ export class RemoteApi {
       }
       let result: unknown
       try {
-        result = await this.backend.execute(method, { ...rest, attachments })
+        result = await this.backend.execute(method, { ...rest, attachments }, { node: context.caller.node })
       } catch (error) {
         this.release(resolved.keys)
         throw error
@@ -251,6 +251,7 @@ export class RemoteApi {
           params.content as string,
           {
             signal: abort.signal,
+            caller: context.caller.node,
             drainSteer: () => {
               const text = run.pending.shift()
               if (text !== undefined) run.bytes -= Buffer.byteLength(text)

@@ -753,6 +753,7 @@ export interface OrchestratorSendOptions {
 /** Options of `runRemoteTurn`. */
 export interface RemoteTurnOptions {
   modelOverride?: ModelOverride
+  sentFrom?: Thread['sentFrom']
   /** Ends the turn; without one, only the profile's shutdown does. */
   signal?: AbortSignal
   drainSteer?: () => string | undefined
@@ -1027,6 +1028,7 @@ interface TurnStartRequest {
   reuseLastUser: boolean
   displayUserMessage: boolean
   source?: string
+  sentFrom?: Thread['sentFrom']
   queueItemId?: string
   claimOwnerToken?: string
   suppressAutoQueueDrain?: boolean
@@ -2248,9 +2250,9 @@ export class OrchestratorService extends EventEmitter {
     this.botNames = names
   }
 
-  private answeredAsPreamble?: (botId: string) => string | undefined
+  private answeredAsPreamble?: (botId: string, reader?: string) => string | undefined
 
-  setAnsweredAsPreamble(read: (botId: string) => string | undefined): void {
+  setAnsweredAsPreamble(read: (botId: string, reader?: string) => string | undefined): void {
     this.answeredAsPreamble = read
   }
 
@@ -5070,10 +5072,6 @@ export class OrchestratorService extends EventEmitter {
     const [relay, running] = await Promise.all([relayRead, runningRead])
     // The list the thread holds now; a definition's list is its turn's, and a bot's follows its grant.
     const capabilityRevision = turn.definition || turn.bot ? undefined : this.capabilityRevisionOf(turn.threadId)
-    const answer = this.answeredAsPreamble && !turn.definition && !turn.bot
-      ? this.threadStore?.getThread(turn.threadId)?.answeredAs
-      : undefined
-    const botPreamble = answer ? this.answeredAsPreamble?.(answer.botId) : input.botPreamble
     return {
       turnToken: turn.turnToken,
       ...(turn.accessLevel ? { accessLevel: turn.accessLevel } : {}),
@@ -5096,7 +5094,7 @@ export class OrchestratorService extends EventEmitter {
           appletCatalogue,
           usableTools: mcpAttached ? this.usableAppTools(this.appToolTurns.get(turn.runId) ?? turn) : undefined,
           running
-        }), botPreamble)
+        }), input.botPreamble)
       })
     }
   }
@@ -7542,6 +7540,7 @@ export class OrchestratorService extends EventEmitter {
       payload.displayUserMessage,
       {
         source: payload.source,
+        sentFrom: payload.sentFrom,
         queueItemId: payload.queueItemId,
         claimOwnerToken: payload.claimOwnerToken,
         suppressAutoQueueDrain: payload.suppressAutoQueueDrain,
@@ -7711,6 +7710,7 @@ export class OrchestratorService extends EventEmitter {
         payload.displayUserMessage,
         {
           source: payload.source,
+          sentFrom: payload.sentFrom,
           queueItemId: payload.queueItemId,
           claimOwnerToken: payload.claimOwnerToken,
           suppressAutoQueueDrain: payload.suppressAutoQueueDrain,
@@ -10873,7 +10873,7 @@ export class OrchestratorService extends EventEmitter {
    * sent, exactly once (the kept message is taken by a rename, so a second click finds nothing). Setting up starts over;
    * a turn never runs in the project's own folder instead.
    */
-  async retrySetup(threadId: string): Promise<OrchestratorResponse> {
+  async retrySetup(threadId: string, sentFrom?: Thread['sentFrom']): Promise<OrchestratorResponse> {
     const threadDir = this.resolveThreadDir(threadId)
     if (!threadDir || !this.threadStore?.getThread(threadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
     const file = join(threadDir, SETUP_RETRY_FILE)
@@ -10897,7 +10897,7 @@ export class OrchestratorService extends EventEmitter {
       ...(Array.isArray(kept.images) && kept.images.length ? { images: kept.images as OrchestratorSendRequest['images'] } : {})
     }
     // Pressed by the person: their message now. Answered once the send is committed, not when the reply ends.
-    return await this.send(input, false, { threadId, source: 'setup-retry', awaitMode: 'ack' })
+    return await this.send(input, false, { threadId, source: 'setup-retry', awaitMode: 'ack', sentFrom })
   }
 
   /**
@@ -11930,9 +11930,9 @@ export class OrchestratorService extends EventEmitter {
    * Queues a message and makes sure it runs: after the current turn settles (whoever owns it,
    * including a remote turn that suppresses its own drain), or now when the thread is idle.
    */
-  enqueueAndDrain(threadId: string, input: OrchestratorSendInput, source: string): QueuedMessage {
+  enqueueAndDrain(threadId: string, input: OrchestratorSendInput, source: string, sentFrom?: Thread['sentFrom']): QueuedMessage {
     this.assertQueueOpen(threadId)
-    const item = this.enqueueForThread(threadId, input, { source })
+    const item = this.enqueueForThread(threadId, input, { source, sentFrom })
     const session = this.getOrCreateSession(threadId)
     if (session.isTurnRunning() || session.turnAdmitted) session.drainAfterSettle = true
     else this.scheduleQueueDrain(session)
@@ -15391,6 +15391,7 @@ export class OrchestratorService extends EventEmitter {
     if (run && this.effectsEnabled()) {
       // startTurn admits synchronously, right after the busy check, and hands it to the effect.
       const pending = this.startTurn(session, {
+        sentFrom: opts?.sentFrom,
         runId: run.runId,
         threadId,
         input,
@@ -15419,6 +15420,7 @@ export class OrchestratorService extends EventEmitter {
     try {
       response = await this.runTurnOnSession(session, input, reuseLastUser, opts?.source !== 'wake', {
         source: opts?.source,
+        sentFrom: opts?.sentFrom,
         runId: run?.runId,
         modelOverride: opts?.modelOverride,
         origin: opts?.origin,
@@ -15559,6 +15561,7 @@ export class OrchestratorService extends EventEmitter {
     displayUserMessage = true,
     opts?: {
       source?: string
+      sentFrom?: Thread['sentFrom']
       queueItemId?: string
       claimOwnerToken?: string
       /** When true, executeTurn must not chain ordinary post-turn queue drains. */
@@ -16015,6 +16018,7 @@ export class OrchestratorService extends EventEmitter {
     displayUserMessage: boolean,
     opts?: {
       source?: string
+      sentFrom?: Thread['sentFrom']
       queueItemId?: string
       claimOwnerToken?: string
       suppressAutoQueueDrain?: boolean
@@ -16106,7 +16110,8 @@ export class OrchestratorService extends EventEmitter {
         : opts?.agent
           ? agentOriginOf(opts.agent)
           : undefined
-      const item = this.enqueueForThread(session.threadId, input, { source: opts?.schedule ? 'schedule' : 'lease-race', runId: opts?.runId, permissionMode: opts?.permissionMode, origin, ...(behindLease ? { waitsForLease: true } : {}) })
+      const source = opts?.schedule ? 'schedule' : opts?.source === 'remote' ? 'remote' : 'lease-race'
+      const item = this.enqueueForThread(session.threadId, input, { source, sentFrom: opts?.sentFrom, runId: opts?.runId, permissionMode: opts?.permissionMode, origin, ...(behindLease ? { waitsForLease: true } : {}) })
       return { message: '', actions: [], queued: true, queueItem: item }
     }
     // Before recovery and provisioning read the folder synchronously: a pending macOS permission prompt
@@ -17345,10 +17350,23 @@ export class OrchestratorService extends EventEmitter {
       const onReadApplet = this.appletStore && !opts?.bot
         ? (args: Record<string, unknown>) => this.readShownApplet(session.threadId, session.messages, args)
         : undefined
+      const answeredAs = this.answeredAsPreamble && !opts?.bot ? this.threadStore?.getThread(session.threadId)?.answeredAs : undefined
+      // A provider continuation already has its own prompt. Other turns without a known initiating caller
+      // (e.g. a goal or a usage-limit resume) never pick up the bot's kept memories.
+      const reader = opts?.sentFrom?.node
+      const botPack = answeredAs && displayUserMessage && !reuseLastUser && !turnInput.continuation &&
+        opts?.source !== GOAL_SOURCE && (opts?.source !== 'remote' || reader)
+        ? this.answeredAsPreamble?.(answeredAs.botId, reader)
+        : undefined
+      // Native runtimes may have kept the earlier preamble. Rebuild from the ordinary thread history
+      // before sending a turn without the pack, so that hidden context cannot carry over.
+      if (answeredAs && !botPack && !turnInput.continuation)
+        this.harness.forgetConversation({ threadId: session.threadId, instanceId: instance.instanceId })
+      const botPreamble = opts?.bot?.preamble ?? botPack
       const app = appTurn ? await this.completeAppTurn(appTurn.turn, { browser: browserExecution, onPublishApplet, onReadApplet,
         // What another thread's agent wrote is never read for `/skill` mentions: only a person invokes a skill.
         userContent: opts?.agent ? '' : userContent,
-        instanceId: instance.instanceId, model: selectedModel.model, approvals: opts?.bot ? 'never' : binding.policy.approvals, ...(opts?.bot?.instructions ? { botInstructions: opts.bot.instructions } : {}), ...(opts?.bot?.preamble ? { botPreamble: opts.bot.preamble } : {}) }) : undefined
+        instanceId: instance.instanceId, model: selectedModel.model, approvals: opts?.bot ? 'never' : binding.policy.approvals, ...(opts?.bot?.instructions ? { botInstructions: opts.bot.instructions } : {}), ...(botPreamble ? { botPreamble } : {}) }) : undefined
       turnTimingMark(session.threadId, 'appTurn')
       const adapterHost: AdapterHost = {
         tools: {
@@ -18405,6 +18423,7 @@ export class OrchestratorService extends EventEmitter {
       queueItemId: queued.id,
       claimOwnerToken: claimToken,
       source: queued.source,
+      sentFrom: queued.sentFrom,
       suppressAutoQueueDrain: managedByStartup,
       admissionHeld,
       ...(queued.permissionMode ? { permissionMode: queued.permissionMode } : {}),
@@ -20112,6 +20131,8 @@ export class OrchestratorService extends EventEmitter {
         {
           admissionHeld: true,
           suppressAutoQueueDrain: true,
+          source: 'remote',
+          sentFrom: opts?.sentFrom,
           externalSignal: signal,
           runId,
           externalDrainSteer: opts?.drainSteer,

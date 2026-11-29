@@ -1115,7 +1115,8 @@ export class MmsProfileServices {
     const ptys = this.ptyManager
     this.orchestrator.setBotNames(personalBots ? (botId) => personalBots.botName(botId) : null)
     const answerMemory = botMemory
-    if (personalBots && answerMemory) this.orchestrator.setAnsweredAsPreamble((botId) => {
+    if (personalBots && answerMemory) this.orchestrator.setAnsweredAsPreamble((botId, reader) => {
+      if (reader !== undefined && !this.botReach?.canReach(botId, reader)) return undefined
       const bot = this.threadAnswerBot(botId)
       return bot ? answeredAsPreamble(bot, answerMemory.active(botId), Date.now()) : undefined
     })
