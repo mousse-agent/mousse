@@ -1,4 +1,4 @@
-import { normalizeShortcuts, type ShortcutOverrides } from './commands'
+import { normalizeShortcuts, parseBinding, reservedMatches, type ShortcutOverrides } from './commands'
 
 export type PillSize = 'small' | 'medium' | 'large'
 export type PillMeetingSource = 'microphone' | 'computerAudio'
@@ -72,6 +72,12 @@ export function parsePillSettings(
     typeof item === 'number' && item >= min && item <= max && (!whole || Number.isInteger(item))
 
   const shortcuts = object(pill.shortcuts, 'pill.shortcuts')
+  for (const [id, binding] of Object.entries(shortcuts ?? {})) {
+    if (binding === null) continue
+    if (typeof binding !== 'string' || !parseBinding(binding) || reservedMatches(binding, platform).some((entry) => entry.hard)) {
+      invalid(`pill.shortcuts.${id}`, 'must be a valid shortcut binding or null')
+    }
+  }
   const position = object(pill.position, 'pill.position')
   const positions: [string, PillPosition][] = []
   for (const [layout, item] of Object.entries(position ?? {})) {

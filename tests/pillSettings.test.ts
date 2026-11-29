@@ -92,6 +92,22 @@ describe('pill settings on an existing profile', () => {
     writeFileSync(confPath, JSON.stringify(config), 'utf8')
     expect(open().get().pill).toEqual({ voice: { endOfTurnMs: 1500 } })
   })
+
+  it('refuses invalid shortcut updates without erasing a saved desktop override', async () => {
+    const ctx = { mms: { settings: open() } } as HandlerContext
+    const save = (binding: unknown) => dispatchMethod(ctx, 'settings.set', {
+      partial: { pill: { shortcuts: { 'pill.meetingNotes': binding } } }
+    })
+    await save('CommandOrControl+Alt+M')
+    const before = readFileSync(confPath, 'utf8')
+
+    for (const invalid of [42, 'Ctrl+', 'CommandOrControl+C']) {
+      await expect(save(invalid)).rejects.toThrow('partial.pill.shortcuts.pill.meetingNotes')
+      expect(readFileSync(confPath, 'utf8')).toBe(before)
+    }
+    await save(null)
+    expect(open().get().pill?.shortcuts).toEqual({})
+  })
 })
 
 describe('pill settings validation', () => {
