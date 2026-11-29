@@ -19,7 +19,7 @@ Enabling the pill adds Mousse, a helper for quick questions, to the profile's Ch
 
 Mousse starts with an empty chat, no model call and no grant. The owner's first chat message approves the starter grant. Its Reach is saved as this computer before publishing it, so the first device snapshot keeps it local. Built-in bots are the one case where a new bot's model rows start unpicked. Mousse chooses until the owner picks.
 
-The owner can rename the bot, change its look, prompt and models, and pause it. The daemon refuses Delete with `bot_built_in`.
+The owner can rename the bot, change its look, prompt and models, and pause it. The daemon refuses Delete with `bot_built_in`. The Chats tab offers no Delete for it (the bot menu, the Bots list's row menu and About), and About says "Built in".
 
 ## What a bot knows about itself
 
