@@ -26,6 +26,13 @@ import { delegationFixture, type DelegationFixture } from './delegationFixture'
 
 const TOKEN = 'tok_live_9f8e7d6c5b4a3210'
 
+/**
+ * What a terminal runs, once for each shell the panel starts: `sh` for the POSIX shell (`-c`), `ps` for PowerShell, the
+ * terminal's shell on Windows. Both print the same lines, so each test reads the same output on every platform.
+ */
+type Script = { sh: string; ps: string }
+const shellArgs = (script: Script) => process.platform === 'win32' ? ['-NoLogo', '-NoProfile', '-Command', script.ps] : ['-c', script.sh]
+
 describe('an agent reads its thread\'s terminals', () => {
   let home: string
   let fx: DelegationFixture
@@ -66,8 +73,8 @@ describe('an agent reads its thread\'s terminals', () => {
   })
 
   /** A real shell for thread `threadId` running `script`; resolves once it printed `until` (or exited). */
-  const shell = async (threadId: string, script: string, until: string, options: { label?: string; ownership?: Parameters<PtyManager['create']>[3]['ownership'] } = {}) => {
-    const ptyId = pty.create(`project-shell:${Math.random()}`, home, undefined, { threadId, shellArgs: ['-c', script], ...options })
+  const shell = async (threadId: string, script: Script, until: string, options: { label?: string; ownership?: Parameters<PtyManager['create']>[3]['ownership'] } = {}) => {
+    const ptyId = pty.create(`project-shell:${Math.random()}`, home, undefined, { threadId, shellArgs: shellArgs(script), ...options })
     const deadline = Date.now() + 10_000
     while (!pty.getScrollback(ptyId).includes(until) && pty.isAlive(ptyId)) {
       if (Date.now() > deadline) throw new Error(`no "${until}" in time`)
@@ -85,7 +92,10 @@ describe('an agent reads its thread\'s terminals', () => {
   })
 
   it('quotes the error a failed command printed, without colors, with its exit code, after the shell exited, and hides a saved secret', async () => {
-    const failed = await shell('t1', `printf '> build\\n\\033[31mnpm ERR! Missing script: "bild"\\033[0m\\ndeploy with ${TOKEN}\\n'; exit 3`, 'bild')
+    const failed = await shell('t1', {
+      sh: `printf '> build\\n\\033[31mnpm ERR! Missing script: "bild"\\033[0m\\ndeploy with ${TOKEN}\\n'; exit 3`,
+      ps: `$e = [char]27; '> build'; $e + '[31mnpm ERR! Missing script: "bild"' + $e + '[0m'; 'deploy with ${TOKEN}'; exit 3`
+    }, 'bild')
     await exited(failed)
     const { isError, body, text } = await read({})
     expect(isError).toBe(false)
@@ -102,7 +112,7 @@ describe('an agent reads its thread\'s terminals', () => {
 
   it('hides a secret that a long line\'s cut would split', async () => {
     // The token starts 6 characters before the line is cut at 1,000.
-    const long = await shell('t1', `printf '%0994d${TOKEN}\\n' 0; exit 0`, TOKEN.slice(-4))
+    const long = await shell('t1', { sh: `printf '%0994d${TOKEN}\\n' 0; exit 0`, ps: `('0' * 994) + '${TOKEN}'; exit 0` }, TOKEN.slice(-4))
     await exited(long)
     const { text, body } = await read({ terminalId: long })
     expect(body.output.text).toMatch(/0\[secre/)
@@ -113,7 +123,10 @@ describe('an agent reads its thread\'s terminals', () => {
     // The shell holds the thread the way a panel terminal does: its owner is asserted on every write and heartbeat.
     const ownership = { assert: vi.fn(), heartbeat: vi.fn(), settled: vi.fn(async () => undefined) }
     const write = vi.spyOn(pty, 'write')
-    const server = await shell('t1', `printf 'VITE ready\\n  Local: http://localhost:5173/\\n'; sleep 30`, 'Local:', { label: 'Dev server', ownership })
+    const server = await shell('t1', {
+      sh: `printf 'VITE ready\\n  Local: http://localhost:5173/\\n'; sleep 30`,
+      ps: `'VITE ready'; '  Local: http://localhost:5173/'; Start-Sleep 30`
+    }, 'Local:', { label: 'Dev server', ownership })
     const { isError, body } = await read({ terminalId: server })
     expect(isError).toBe(false)
     expect(body.terminals).toEqual([expect.objectContaining({ terminalId: server, title: 'Dev server', status: 'running' })])
@@ -125,10 +138,10 @@ describe('an agent reads its thread\'s terminals', () => {
   })
 
   it('names the terminal with the newest output by default, and reads any other by id', async () => {
-    const older = await shell('t1', `printf 'old build failed\\n'; exit 1`, 'failed')
+    const older = await shell('t1', { sh: `printf 'old build failed\\n'; exit 1`, ps: `'old build failed'; exit 1` }, 'failed')
     await exited(older)
     await new Promise((resolve) => setTimeout(resolve, 15))
-    const newer = await shell('t1', `printf 'tests: 3 passed\\n'; sleep 30`, 'passed')
+    const newer = await shell('t1', { sh: `printf 'tests: 3 passed\\n'; sleep 30`, ps: `'tests: 3 passed'; Start-Sleep 30` }, 'passed')
     expect((await read({})).body.output.terminalId).toBe(newer)
     const picked = await read({ terminalId: older })
     expect(picked.body.output.text).toContain('old build failed')
@@ -137,7 +150,7 @@ describe('an agent reads its thread\'s terminals', () => {
   })
 
   it('pages back through long output by line number', async () => {
-    const long = await shell('t1', `i=1; while [ $i -le 300 ]; do echo "row $i"; i=$((i+1)); done`, 'row 300')
+    const long = await shell('t1', { sh: `i=1; while [ $i -le 300 ]; do echo "row $i"; i=$((i+1)); done`, ps: '1..300 | ForEach-Object { "row $_" }' }, 'row 300')
     const last = await read({ terminalId: long, lines: 100 })
     expect(last.body.output).toMatchObject({ fromLine: 201, toLine: 300, more: expect.stringContaining('before 201') })
     const back = await read({ terminalId: long, lines: 100, before: last.body.output.fromLine })
@@ -146,7 +159,7 @@ describe('an agent reads its thread\'s terminals', () => {
   })
 
   it('reads only the thread\'s own terminals', async () => {
-    const theirs = await shell('t2', `printf 'other thread\\n'; sleep 30`, 'other')
+    const theirs = await shell('t2', { sh: `printf 'other thread\\n'; sleep 30`, ps: `'other thread'; Start-Sleep 30` }, 'other')
     const { body } = await read({})
     expect(body.terminals).toEqual([])
     expect(body.note).toMatch(/no terminal/)
@@ -162,9 +175,9 @@ describe('an agent reads its thread\'s terminals', () => {
   })
 
   it('forgets a thread\'s terminals, ended ones too, when the thread goes away', async () => {
-    const done = await shell('t1', `printf 'x\\n'; exit 0`, 'x')
+    const done = await shell('t1', { sh: `printf 'x\\n'; exit 0`, ps: `'x'; exit 0` }, 'x')
     await exited(done)
-    const live = await shell('t1', `printf 'y\\n'; sleep 30`, 'y')
+    const live = await shell('t1', { sh: `printf 'y\\n'; sleep 30`, ps: `'y'; Start-Sleep 30` }, 'y')
     pty.killByThreadId('t1')
     await exited(live)
     expect((await read({})).body.terminals).toEqual([])

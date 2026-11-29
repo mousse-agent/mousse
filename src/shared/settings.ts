@@ -338,6 +338,12 @@ export interface AgentAccessSettings {
    */
   computers: string[]
   /**
+   * "Threads started from other devices": a thread another of the user's devices started here (or a subagent
+   * under one) may reach the computers above beyond the device that started it. Off, the default: such a thread reaches
+   * only the device that started it, so work never chains on to a third computer unless the person here allows it.
+   */
+  fromOtherDevices: boolean
+  /**
    * Computer use (Settings → Computer use): threads' agents may see and operate apps on this computer through Cua
    * Driver. On unless turned off; a bot still needs "use the computer" (`src/shared/computerUse.ts`).
    */
@@ -374,6 +380,7 @@ export function normalizeAgentAccessSettings(raw?: Partial<AgentAccessSettings> 
     answerApprovals: raw?.answerApprovals === true,
     remoteSubagents: raw?.remoteSubagents === true,
     computers,
+    fromOtherDevices: raw?.fromOtherDevices === true,
     computerUse: raw?.computerUse !== false,
     ...((driver) => (driver ? { computerDriver: driver } : {}))(normalizeDriverPath(raw?.computerDriver))
   }
@@ -684,25 +691,22 @@ export interface LlmProviderOption {
   instanceId?: string
   label: string
   models: LlmModelOption[]
-  /**
-   * At least one of its models is admitted for a single request with no tools (chat titles, pull request drafts,
-   * commit messages): derived from the per-model `title` listing, for computers that read only this flag.
-   */
-  oneShot?: boolean
 }
 
 /**
- * One model in thread titles' listing (`HarnessGateway.titleListing`): admitted (`held`, `best_effort`, or `legacy` for
- * a provider still on its own one-shot code) or `unavailable` with its reason.
+ * One model in thread titles' listing (`HarnessGateway.titleListing`): admitted (`held` or `best_effort`) or
+ * `unavailable` with its reason.
  */
 export interface TitleModelListing {
-  state: 'held' | 'best_effort' | 'legacy' | 'unavailable'
+  state: 'held' | 'best_effort' | 'unavailable'
   /** Why it cannot name threads now (`unavailable`). */
   reason?: string
-  /** The route it runs on, when admitted (`pi:direct`, `acp:generic`, `legacy:<driver>`). */
+  /** The route it runs on, when admitted (`pi:direct`, `acp:generic`). */
   route?: string
   /** What a best-effort route does not hold, in words for its tooltip. */
   facts?: string[]
+  /** The model it sends in place of this one, when the route resolves one (Grok's "Agent default" on an API key). */
+  runsAs?: string
 }
 
 export interface TitleListingEntry {
