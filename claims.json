@@ -120,21 +120,6 @@
       "expiresAt": "2026-11-29T06:59:43.939Z"
     },
     {
-      "task": "remote-thread-queued-pictures",
-      "session": "Animatrix-4dd720",
-      "machine": "Animatrix",
-      "branch": "remote-thread-queued-pictures",
-      "paths": [
-        "src/renderer/lib/messageImages.ts",
-        "src/renderer/chat/components/agent-elements/turn-actions.ts",
-        "src/renderer/hooks/useThreadQueue.ts",
-        "src/renderer/components/OrchestratorChat.tsx",
-        "src/renderer/lib/queuedDraftRecovery.ts"
-      ],
-      "claimedAt": "2026-11-29T11:36:04.615Z",
-      "expiresAt": "2026-11-29T13:36:04.615Z"
-    },
-    {
       "task": "remote-thread-turn-files",
       "session": "Animatrix-8e91db",
       "machine": "Animatrix",
