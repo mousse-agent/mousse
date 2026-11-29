@@ -27,11 +27,12 @@ afterEach(() => {
 })
 
 const gui: HandlerContext['connection'] = { id: 'window', clientType: 'gui', capabilities: new Set() }
-function call(method: string, params: object, connection: HandlerContext['connection'] = gui): Promise<unknown> {
+const localOwner = { connection: gui, ownerToken: 'owner-fence' }
+function call(method: string, params: object, caller: Pick<HandlerContext, 'connection' | 'ownerToken'> = localOwner): Promise<unknown> {
   const mms = { meetings: store, profileId: 'local-profile' } as HandlerContext['mms']
   const request = validateRequest({ kind: 'req', id: 'request', method, params })
   if (!request.ok) throw new Error(request.message)
-  return dispatchMethod({ mms, connection, globalSequence: () => 0 }, request.req.method, request.req.params)
+  return dispatchMethod({ mms, ...caller, globalSequence: () => 0 }, request.req.method, request.req.params)
 }
 
 describe('the local meeting record', () => {
@@ -119,12 +120,14 @@ describe('the local meeting record', () => {
     }
   })
 
-  it('keeps every meeting method off the remote tables and requires a local GUI at dispatch', async () => {
-    const nonLocal = [
-      { ...gui, clientType: 'bridge' },
-      { ...gui, clientType: 'cli' },
-      { ...gui, bridgeCaller: { node: 'other-computer', user: 'remote-user', maxPermissionMode: 'accept_edits' } }
-    ] satisfies NonNullable<HandlerContext['connection']>[]
+  it('keeps every meeting method off the remote tables and admits only the local owner', async () => {
+    const remote = { node: 'other-computer', user: 'remote-user', maxPermissionMode: 'accept_edits' } as const
+    const refused = [
+      {},
+      { connection: gui },
+      { connection: { ...gui, clientType: 'bridge', bridgeCaller: remote } },
+      { ...localOwner, connection: { ...gui, bridgeCaller: remote } }
+    ] satisfies Pick<HandlerContext, 'connection' | 'ownerToken'>[]
     expect(methods).toHaveLength(6)
     for (const method of methods) {
       expect(classifyRoutedMethod(method)).toMatchObject({ kind: 'local' })
@@ -132,8 +135,9 @@ describe('the local meeting record', () => {
         expect(Object.hasOwn(METHOD_ACCESS, name)).toBe(false)
         expect(ENGINE_OWNER_METHODS.has(name)).toBe(false)
       }
-      for (const connection of nonLocal)
-        await expect(call(method, {}, connection)).rejects.toMatchObject({ code: 'forbidden' })
+      for (const caller of refused)
+        await expect(call(method, {}, caller)).rejects.toMatchObject({ code: 'forbidden' })
     }
+    await expect(call('meetings.list', {}, { ...localOwner, connection: { ...gui, clientType: 'cli' } })).resolves.toEqual([])
   })
 })

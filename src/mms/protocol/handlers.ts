@@ -2229,8 +2229,10 @@ function botMarksMethod(ctx: HandlerContext, method: 'bots.marks.list' | 'bots.m
 }
 
 function callMeetings(ctx: HandlerContext, method: string, params: unknown): unknown {
-  if (!isLocalWindow(ctx) || ctx.connection?.bridgeCaller)
-    throw new DomainRpcError('forbidden', 'Only a Mousse window on this computer can open or record meetings.')
+  // The local protocol server sets ownerToken after authentication. A client's declared role
+  // carries no extra authority. Calls from other devices never receive this token in their context.
+  if (!ctx.ownerToken || ctx.connection?.bridgeCaller)
+    throw new DomainRpcError('forbidden', 'Meetings can only be opened or recorded on this computer.')
   if (!isObject(params)) throw new DomainRpcError('invalid_params', 'Expected meeting parameters.')
   const expectedProfileId = asOptionalString(params.expectedProfileId, 256)
   if (expectedProfileId !== undefined && expectedProfileId !== ctx.mms.profileId)
