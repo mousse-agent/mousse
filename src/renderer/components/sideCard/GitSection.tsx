@@ -237,8 +237,8 @@ interface GitSectionViewProps {
   /** `collapsedLabel` names where a new worktree not made yet will start: the section keeps the repository's collapse choice. */
   plannedWorktree?: boolean
   /**
-   * What shows is what the window last read of the thread's folder, until the thread's own lookup answers: its branch
-   * and next-step actions wait for that lookup, so nothing is sent for a folder that may have moved.
+   * What shows is what the window last read of the thread's folder, until the thread's own lookup answers: its branch,
+   * next-step and Initialize Git actions wait for that lookup, so nothing is sent for a folder that may have moved.
    */
   remembered?: boolean
   /** That lookup has run past its budget: a quiet "Still checking…" with Retry (`onRetry`) under what shows. */
@@ -301,7 +301,8 @@ export function GitSectionView({
         end()
       }
     }
-    const initLock = gitActionLock(running, 'init')
+    // A remembered "Not a repository" waits for the thread's own lookup, like the branch picker and the next step.
+    const initLock = remembered ? { disabled: true, reason: REMEMBERED_REASON } : gitActionLock(running, 'init')
     const label = collapsedLabel ?? 'No project folder'
     const settled = label !== GIT_CHECKING_LABEL && label !== GIT_STILL_CHECKING_LABEL
     // A folder Git can be started in, a read that did not answer, or a new worktree of a repository opens like a
@@ -577,7 +578,8 @@ export function GitSection({ threadId }: SideCardSectionContext) {
   const collapsedLabel = gitCollapsedLabel(collapse)
   // A remembered state shown while the lookup runs past its budget: kept, with a quiet "Still checking…" and Retry.
   const stillChecking = remembered !== null && pathSlow && collapsedLabel === null
-  const retry = gitCanRetry(collapsedLabel) || stillChecking || (location.unavailable && location.unavailable !== WORKTREE_NOT_ON_DISK)
+  // Not while another thread is opening: the only lookup and reads to retry then are the thread still open's.
+  const retry = !switching && (gitCanRetry(collapsedLabel) || stillChecking || (location.unavailable && location.unavailable !== WORKTREE_NOT_ON_DISK))
     ? () => {
       setAttempt((count) => count + 1)
       location.retry?.()

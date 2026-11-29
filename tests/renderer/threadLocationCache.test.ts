@@ -33,6 +33,7 @@ let held: Set<string>
 const waiting: Array<{ id: string; go: () => void }> = []
 let headsChanged: ((event: GitHeadsChangedEvent) => void) | undefined
 let connectionChanged: ((state: string) => void) | undefined
+let windowReconnected: (() => void) | undefined
 
 function Probe() {
   shown = useActiveProjectLocation()
@@ -52,6 +53,8 @@ const release = async (id: string) => {
   await flush()
 }
 const reconnect = () => act(() => { connectionChanged?.('reconnecting'); connectionChanged?.('ready') })
+/** Only this window's own event connection was opened again; the app's connection to the service stayed up. */
+const windowReconnect = () => act(() => { windowReconnected?.() })
 
 beforeEach(async () => {
   forgetThreadLocations()
@@ -61,7 +64,8 @@ beforeEach(async () => {
   ;(window as unknown as { mousse: unknown }).mousse = {
     app: {
       getActiveProjectPath: async () => PROJECT,
-      onServiceConnectionChanged: (listener: typeof connectionChanged) => { connectionChanged = listener; return () => { connectionChanged = undefined } }
+      onServiceConnectionChanged: (listener: typeof connectionChanged) => { connectionChanged = listener; return () => { connectionChanged = undefined } },
+      onWindowReconnected: (listener: typeof windowReconnected) => { windowReconnected = listener; return () => { windowReconnected = undefined } }
     },
     git: {
       heads: (request: GitHeadsRequest): Promise<GitHeadsResult> => {
@@ -103,7 +107,8 @@ it('a revisit remembers the folder found before at once, while the location in u
 
 it.each([
   ['Mousse says its worktree changed while another thread shows', () => act(() => headsChanged?.({ threadIds: ['a'] }))],
-  ['the window reconnects to its service', reconnect]
+  ['the window reconnects to its service', reconnect],
+  ['the window’s own event connection reopens', windowReconnect]
 ])('nothing kept is remembered once %s', async (_case, change) => {
   await select('b')
   change()
@@ -114,10 +119,13 @@ it.each([
   expect(remembered).toMatchObject({ key: 'thread:a' })
 })
 
-it('a reconnect looks the selected thread up again, so a rebuild missed meanwhile shows its new generation', async () => {
+it.each([
+  ['the app', reconnect],
+  ['the window’s own event connection', windowReconnect]
+])('a reconnect of %s looks the selected thread up again, so a rebuild missed meanwhile shows its new generation', async (_case, change) => {
   generations.a = 1
   held.add('a')
-  reconnect()
+  change()
   await flush()
   expect(shown).toMatchObject({ key: null, loading: true })
   await release('a')

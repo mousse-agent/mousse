@@ -137,7 +137,8 @@ function subscribeChanges(listener: () => void): () => void {
  * folder's Git state on the first paint until the thread's own lookup answers; nothing that sends a request uses it
  * (`useActiveProjectLocation` gives only the live lookup). A thread's entry is dropped when Mousse says its
  * worktree changed (`git.headsChanged`: made, rebuilt, restored, renamed), and every entry when the window's link to
- * its service changes (a reconnect may have missed those), so a rebuilt worktree's older generation is never shown.
+ * its service changes (the app's connection, or the window's own event connection reopening: a reconnect may have
+ * missed those), so a rebuilt worktree's older generation is never shown.
  * A stopgap until the service sends each thread's placement: local threads stop using it then, and it is deleted once
  * no supported service or computer needs it.
  */
@@ -176,8 +177,18 @@ function rememberLocation(scope: string, threadId: string, since: string, worksp
 }
 
 /**
- * Listens, for the window's whole life, to Mousse saying a thread's worktree changed and to the window's link to its
- * service: the location cache must hear both even while nothing that shows a thread's folder is mounted.
+ * The window's link to its service changed: the app's own connection, or this window's event connection opened again.
+ * Changes sent meanwhile may be missing, so nothing kept stands, and every selected thread is looked up again.
+ */
+function dropAllLocations(): void {
+  locationsDropped++
+  knownLocations.clear()
+  notifyLocations()
+}
+
+/**
+ * Listens, for the window's whole life, to Mousse saying a thread's worktree changed and to the window's links to its
+ * service: the location cache must hear them even while nothing that shows a thread's folder is mounted.
  */
 function listenForChanges(): void {
   if (stopListening || typeof window === 'undefined') return
@@ -190,11 +201,8 @@ function listenForChanges(): void {
       notifyLocations()
       for (const notify of changeListeners) notify()
     }),
-    window.mousse?.app?.onServiceConnectionChanged?.(() => {
-      locationsDropped++
-      knownLocations.clear()
-      notifyLocations()
-    })
+    window.mousse?.app?.onServiceConnectionChanged?.(dropAllLocations),
+    window.mousse?.app?.onWindowReconnected?.(dropAllLocations)
   ]
 }
 

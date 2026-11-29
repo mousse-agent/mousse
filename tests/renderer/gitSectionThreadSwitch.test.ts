@@ -27,6 +27,8 @@ const PROJECT = '/work/repo'
 let tracking: GitStatusSnapshot['tracking'] = 'none'
 const status = (branch: string): GitStatusSnapshot => ({ isRepo: true, branch, upstream: tracking === 'tracked' ? `origin/${branch}` : null, tracking, ahead: 0, behind: 0, changes: [], inProgress: null, hasRemote: tracking === 'tracked' })
 const checkUpstream = vi.fn(async (_scope: GitScope) => ({ state: 'none' as const }))
+/** How each folder's status read answers, when not as a repository on its branch. */
+let folderState: Record<string, 'fails' | 'not-a-repository'> = {}
 /** Requests about a folder, other than the folder lookup (`git.heads`), in the order they were sent. */
 const sent: string[] = []
 const own = (id: string): GitThreadHead => ({ own: true, branch: `mousse/${id}`, folder: `/wt/${id}`, generation: 0, lifecycle: 'ready' })
@@ -76,6 +78,7 @@ beforeEach(async () => {
   vi.useFakeTimers()
   forgetThreadLocations()
   tracking = 'none'
+  folderState = {}
   checkUpstream.mockClear()
   useUpstreamCheckStore.setState({ entries: {} })
   held = new Set()
@@ -92,6 +95,8 @@ beforeEach(async () => {
       status: (scope: GitScope) => {
         const folder = scope.workspaceThreadId ?? 'project'
         sent.push(`status:${folder}`)
+        if (folderState[folder] === 'fails') return Promise.reject(new Error('git status failed'))
+        if (folderState[folder] === 'not-a-repository') return hold(`status:${folder}`, () => ({ ...status(''), isRepo: false, branch: null }))
         return hold(`status:${folder}`, () => status(folder === 'project' ? 'main' : `mousse/${folder}`))
       },
       checkUpstream: (scope: GitScope) => { sent.push(`checkUpstream:${scope.workspaceThreadId ?? 'project'}`); return checkUpstream(scope) },
@@ -208,4 +213,33 @@ it('looks at a tracked branch’s remote only once the thread’s own lookup ans
   expect(checkUpstream).not.toHaveBeenCalled()
   await release('heads:a')
   expect(checkUpstream).toHaveBeenCalledWith(expect.objectContaining({ workspaceThreadId: 'a' }))
+})
+
+const button = (text: string) => [...host.querySelectorAll('button')].find((candidate) => candidate.textContent === text) ?? null
+
+it('offers no Retry while another thread opens: it would read the thread still open, not the one being opened', async () => {
+  // The other thread's status read failed when it was last shown: its remembered state says so.
+  folderState = { b: 'fails' }
+  await select('b')
+  expect(shown()).toContain('Unavailable')
+  expect(button('Retry')).not.toBeNull()
+  await select('a')
+  sent.length = 0
+  await choose('b')
+  expect(shown()).toContain('Unavailable')
+  expect(button('Retry')).toBeNull()
+  expect(sent).toEqual([])
+})
+
+it('locks Initialize Git on a remembered "Not a repository" until the thread’s own lookup answers', async () => {
+  folderState = { b: 'not-a-repository' }
+  await select('b')
+  expect(button('Initialize Git')?.disabled).toBe(false)
+  await select('a')
+  held = new Set(['heads:b'])
+  await select('b')
+  expect(shown()).toContain('Not a repository')
+  expect(button('Initialize Git')?.disabled).toBe(true)
+  await release('heads:b')
+  expect(button('Initialize Git')?.disabled).toBe(false)
 })

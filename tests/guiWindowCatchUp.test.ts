@@ -348,6 +348,8 @@ describe('a window that missed the end of a turn', () => {
     startTurn()
     finishTurnSilently()
     for (const listener of listeners.get('window-session-reopened') ?? []) listener({ senderId: WINDOW })
+    // The window hears it too: where its threads work may have changed meanwhile, so it looks them up again.
+    expect(ofChannel('app:windowReconnected')).toHaveLength(1)
     await vi.waitFor(() => expect(views()).toHaveLength(1))
     expect(lastTurn()?.phase).toBe('completed')
     await vi.waitFor(() => expect(logLines.find((line) => line.event === 'catch-up')?.fields.reasons).toEqual(['reconnected']))
