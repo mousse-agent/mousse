@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { readStartupAppearanceArgument } from '../src/shared/startupAppearance'
+import type { ShortcutOverrides } from '../src/shared/commands'
 
 const startup = vi.hoisted(() => {
   let ready!: (value: unknown) => void
@@ -12,7 +13,8 @@ const startup = vi.hoisted(() => {
     tray: { enabled: false, made: [] as Array<{ destroyed: boolean; template: Array<{ label?: string; click?: () => void }> }> },
     stopServiceForQuit: null as any,
     readSettings: undefined as (() => Promise<unknown>) | undefined,
-    registerShortcut: vi.fn(() => true), unregisterShortcuts: vi.fn()
+    registerShortcut: vi.fn((_binding: string, _callback: () => void) => true), unregisterShortcuts: vi.fn(),
+    appShortcuts: {} as ShortcutOverrides
   }
 })
 
@@ -75,7 +77,7 @@ vi.mock('electron', async () => {
     setSkipTaskbar() {}
     private visible = false
     isVisible() { return this.visible }
-    isFocused() { return false }
+    readonly isFocused = vi.fn(() => false)
     isMaximized() { return false }
     isMinimized() { return false }
     isFullScreen() { return false }
@@ -135,6 +137,7 @@ vi.mock(import('../src/main/mms/guiConnectionLog'), async (importOriginal) => ({
 } }))
 vi.mock('../src/main/ipc/registerGuiIpc', () => ({
   registerGuiIpc: (deps: unknown) => { startup.ipc = true; startup.ipcDeps = deps },
+  getWindowShortcuts: () => startup.appShortcuts,
   attachWindowListeners: () => { startup.chrome = true }
 }))
 vi.mock('../src/main/fonts/registerFontIpc', () => ({ registerFontIpc: vi.fn() }))
@@ -327,4 +330,40 @@ it('keeps the tray label in sync with the pill and only writes settings when tur
   expect(toggleItem().label).toBe('Show the pill')
   expect(startup.controller.request.mock.calls.filter(([method]: [string]) => method === 'settings.set')).toHaveLength(1)
   expect(pill.isDestroyed()).toBe(false)
+})
+
+it('routes a captured desktop chord to the focused main window when its profile uses the same chord', async () => {
+  vi.resetModules()
+  startup.windows.length = 0
+  startup.tray.enabled = false
+  startup.registerShortcut.mockClear()
+  startup.readSettings = async () => ({ settings: { pill: { enabled: true } } })
+  vi.stubEnv('XDG_SESSION_TYPE', 'x11')
+  vi.stubEnv('WAYLAND_DISPLAY', undefined)
+  try {
+    await import('../src/main/index')
+    startup.ready({ instanceId: 'ready' })
+    await vi.waitFor(() => expect(startup.registerShortcut).toHaveBeenCalledTimes(4))
+    const [main, pill] = startup.windows
+    const binding = process.platform === 'darwin' ? 'Cmd+Shift+Space' : 'Ctrl+Shift+Space'
+    const press = startup.registerShortcut.mock.calls.find(([chord]) => chord === binding)![1]
+
+    main.isFocused.mockReturnValue(true)
+    press()
+    expect(main.webContents.send).toHaveBeenCalledWith('commands:run', { binding, source: 'key' })
+    expect(pill.webContents.send).not.toHaveBeenCalledWith('pill:action', 'dictate')
+
+    startup.appShortcuts = { 'composer.dictate': null }
+    press()
+    expect(pill.webContents.send).toHaveBeenCalledExactlyOnceWith('pill:action', 'dictate')
+
+    startup.appShortcuts = {}
+    main.isFocused.mockReturnValue(false)
+    press()
+    expect(pill.webContents.send).toHaveBeenNthCalledWith(2, 'pill:action', 'dictate')
+  } finally {
+    vi.unstubAllEnvs()
+    startup.readSettings = undefined
+    startup.appShortcuts = {}
+  }
 })

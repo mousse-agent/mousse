@@ -25,7 +25,10 @@ it('reserves no keys until enabled and dispatches one action for each default ch
   callbacks.get('Ctrl+Alt+V')?.()
   callbacks.get('Ctrl+Shift+Space')?.()
   callbacks.get('Ctrl+Alt+P')?.()
-  expect(dispatch.mock.calls).toEqual([['quick-chat'], ['voice-chat'], ['dictate'], ['toggle-pill']])
+  expect(dispatch.mock.calls).toEqual([
+    ['quick-chat', 'Ctrl+Alt+Space'], ['voice-chat', 'Ctrl+Alt+V'],
+    ['dictate', 'Ctrl+Shift+Space'], ['toggle-pill', 'Ctrl+Alt+P']
+  ])
 })
 
 it('replaces changed and cleared chords, reports a taken chord, and releases the keys when turned off', () => {
@@ -47,7 +50,7 @@ it('replaces changed and cleared chords, reports a taken chord, and releases the
   })
   expect(changed).toHaveBeenLastCalledWith(shortcuts.getStatus())
   callbacks.get('Ctrl+Alt+M')?.()
-  expect(dispatch).toHaveBeenCalledExactlyOnceWith('meeting-notes')
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith('meeting-notes', 'Ctrl+Alt+M')
 
   shortcuts.update({ enabled: false })
   expect(callbacks.size).toBe(0)

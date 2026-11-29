@@ -14,7 +14,7 @@ export class PillGlobalShortcuts {
     private readonly shortcuts: Pick<Electron.GlobalShortcut, 'register' | 'unregisterAll'>,
     private readonly platform: NodeJS.Platform,
     env: NodeJS.ProcessEnv,
-    private readonly dispatch: (action: PillAction) => void,
+    private readonly dispatch: (action: PillAction, binding: string) => void,
     private readonly onChange: (status: PillShortcutStatus) => void
   ) {
     this.waylandFallback = platform === 'linux' &&
@@ -51,7 +51,7 @@ export class PillGlobalShortcuts {
     if (!accelerator) return 'unsupported'
     if (held.has(accelerator)) return 'duplicate'
     try {
-      if (!this.shortcuts.register(accelerator, () => this.dispatch(PILL_SHORTCUT_ACTIONS[id]))) return 'in-use'
+      if (!this.shortcuts.register(accelerator, () => this.dispatch(PILL_SHORTCUT_ACTIONS[id], binding))) return 'in-use'
     } catch {
       // The shared shortcut editor accepts keys the native backend may reject.
       return 'unsupported'

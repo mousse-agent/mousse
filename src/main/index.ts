@@ -73,6 +73,7 @@ import { createServiceTray, updateServiceTrayMenu, usesServiceTray } from './ser
 import { PillWindow } from './pill/PillWindow'
 import { PillGlobalShortcuts } from './pill/globalShortcuts'
 import { pillActionFromArgv } from './pill/pillLaunch'
+import { resolveBindings, type CommandRun } from '../shared/commands'
 import type { MousseSettings } from '../shared/settings'
 import type { PillAction, PillPosition, PillSettings } from '../shared/pill'
 import { WindowRoles } from './windows/windowRoles'
@@ -207,7 +208,7 @@ function startGuiApp(): void {
     return
   }
 
-  const pillShortcuts = new PillGlobalShortcuts(globalShortcut, process.platform, process.env, dispatchPillAction, (status) => {
+  const pillShortcuts = new PillGlobalShortcuts(globalShortcut, process.platform, process.env, dispatchPillShortcut, (status) => {
     windows.getMain()?.webContents.send('pill:shortcutStatusChanged', status)
   })
   const launchPillAction = pairLinkFrom(process.argv) ? undefined : pillActionFromArgv(process.argv)
@@ -318,6 +319,16 @@ function startGuiApp(): void {
   function dispatchPillAction(action: PillAction): void {
     if (isQuitting || quitAndStopService.closing || !pillSettings.enabled) return
     pillWindow?.dispatchAction(action)
+  }
+
+  function dispatchPillShortcut(action: PillAction, binding: string): void {
+    if (isQuitting || quitAndStopService.closing || !pillSettings.enabled) return
+    const main = windows.getMain()
+    if (main?.isFocused() && resolveBindings(getWindowShortcuts(main.webContents.id) ?? {}, process.platform).has(binding)) {
+      main.webContents.send('commands:run', { binding, source: 'key' } satisfies CommandRun)
+      return
+    }
+    dispatchPillAction(action)
   }
 
   async function setPillEnabled(enabled: boolean): Promise<void> {
