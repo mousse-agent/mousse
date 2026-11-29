@@ -202,6 +202,14 @@ function validateStagePart(params: unknown): { offset: number; dataB64: string; 
   return { offset: offset as number, dataB64: dataB64 as string, stage: stage as string }
 }
 
+/** `routed.stage.open`: the size and digest of a value about to be sent a part at a time. */
+function validateStageOpen(params: unknown): { size: number; blob: BlobId } {
+  const { size, blob } = exactKeys('stage.open', ROUTED_TRANSPORT_METHODS['stage.open'].keys, params)
+  if (!Number.isSafeInteger(size) || (size as number) < 1 || (size as number) > ROUTED_STAGE_ITEM_BYTES || !isBlobId(blob))
+    throw new NetError('bad_request')
+  return { size: size as number, blob }
+}
+
 /** A path given as a path of the caller's own disk, which a routed call never takes (only `projects.open` names one). */
 function looksAbsolute(path: string): boolean {
   return (
@@ -515,6 +523,20 @@ export class OwnerRoutes {
                 context.caller.node,
                 context
               )
+            )
+          )
+      })
+    if (this.options.staging)
+      rpc.register({
+        ...common,
+        method: routedNetMethod('stage.open'),
+        capability: ROUTED_TRANSPORT_METHODS['stage.open'].capability,
+        mutating: true,
+        validate: validateStageOpen,
+        handle: (params, context) =>
+          track(
+            Promise.resolve().then(() =>
+              this.options.staging!.openParts(params as ReturnType<typeof validateStageOpen>, context.caller.node)
             )
           )
       })
