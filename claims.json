@@ -84,19 +84,6 @@
       "expiresAt": "2026-11-29T06:08:27.353Z"
     },
     {
-      "task": "mousse/fix-project-view-machine-sync",
-      "session": "Animatrix-916c46",
-      "machine": "Animatrix",
-      "branch": "mousse/fix-project-view-machine-sync",
-      "paths": [
-        "src/renderer/lib/addToMachine.ts",
-        "src/renderer/components/AddToMachineDialog.tsx",
-        "src/mms/sourceControl/projectSource.ts"
-      ],
-      "claimedAt": "2026-11-29T19:34:48.291Z",
-      "expiresAt": "2026-11-29T21:34:48.291Z"
-    },
-    {
       "task": "mousse/remote-computer-speech-settings-and-tts-stt-routing",
       "session": "Aeonix-1497f3",
       "machine": "Aeonix",
