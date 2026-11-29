@@ -99,7 +99,7 @@ export function resetPillStore(): void {
 }
 
 /** The open menu's height: the bot list grows with the bots. */
-function menuHeightOf(state: Pick<PillState, 'menu' | 'bots'>): number {
+export function pillMenuHeight(state: Pick<PillState, 'menu' | 'bots'>): number {
   if (state.menu === 'more') return moreMenuHeight()
   const { own, builtIn } = botListGroups(state.bots)
   return botMenuHeight(state.bots.length, own.length > 0 && builtIn.length > 0 ? 1 : 0)
@@ -113,7 +113,7 @@ export function pillSizeRequest(state: Pick<PillState, 'mode' | 'hovered' | 'men
     expanded: state.hovered || state.menu !== null,
     menu: state.menu,
     modeButtons: 0,
-    menuHeight: state.menu ? menuHeightOf(state) : 0
+    menuHeight: state.menu ? pillMenuHeight(state) : 0
   })
 }
 
