@@ -483,6 +483,19 @@ describe('a call to another computer that was not confirmed', () => {
     expect(fallback.params).toEqual(rest)
   })
 
+  it('does not retry a spoken send after a different invalid-parameters refusal', async () => {
+    request.mockImplementationOnce(async (method, params) => {
+      calls.push({ method, params })
+      throw new MmsProtocolError('invalid_params', 'The message is too long')
+    })
+
+    await expect(invoke('orchestrator:sendToThread', 'local-thread', {
+      content: 'Hello', requestId: 'voice-2', spoken: true
+    })).resolves.toMatchObject({ requestAcknowledged: false, error: { code: 'invalid_params' } })
+    expect(sent('orchestrator.send')).toHaveLength(1)
+    expect(sent('orchestrator.send')[0].params).toMatchObject({ spoken: true })
+  })
+
   it('answers a send cut off by the app quitting as a lost connection, so the window does not give its prompt back', async () => {
     presentation.setActiveThreadId('local-thread')
     // Quitting closes this client while the send still waits for its turn; the service goes on running it.
