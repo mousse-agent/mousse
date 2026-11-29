@@ -1,4 +1,15 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+/** Every Ed25519 check that reaches Node's crypto, so a test can see a repeated check skipped. */
+const signatureChecks = vi.hoisted(() => ({ count: 0 }))
+vi.mock('node:crypto', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:crypto')>()
+  const verify = (...args: unknown[]) => {
+    signatureChecks.count++
+    return (actual.verify as (...rest: unknown[]) => unknown)(...args)
+  }
+  return { ...actual, verify }
+})
 import { DatabaseSync } from 'node:sqlite'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -137,13 +148,29 @@ describe('a document already verified once', () => {
       first = verifyDocument<Roster>(a.roster, a.root, 'roster'),
       pristine = JSON.stringify(first)
     first.version = 99
-    first.nodes.push(first.nodes[0])
+    // A nested document too: the copy is deep, not a fresh array of the cache's own objects.
+    first.nodes[0]!.sig = flipped(first.nodes[0]!.sig, 5)
+    first.nodes.push(first.nodes[0]!)
     const second = verifyDocument<Roster>(a.roster, a.root, 'roster')
     expect(JSON.stringify(second)).toBe(pristine)
     second.authorityNode = newId('node')
     expect(JSON.stringify(a.identity.verifySigned<Roster>(a.roster, a.root))).toBe(pristine)
     // Parsed documents keep the parser's null-prototype objects.
     expect(Object.getPrototypeOf(second)).toBeNull()
+  })
+})
+
+describe('messages from a computer whose roster is unchanged', () => {
+  it('check only their own signature, not the roster and its delegations again', async () => {
+    const a = await authority(),
+      p = await peer(a)
+    a.identity.verifyAuthor(p.author, p.bytes, p.signature, clock.now(), 'newWork')
+    const before = signatureChecks.count
+    for (let i = 0; i < 5; i++)
+      expect(
+        a.identity.verifyAuthor(p.author, p.bytes, p.signature, clock.now(), 'newWork').revoked
+      ).toBe(false)
+    expect(signatureChecks.count - before).toBe(5)
   })
 })
 

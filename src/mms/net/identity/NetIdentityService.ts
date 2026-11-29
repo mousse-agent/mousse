@@ -1586,7 +1586,8 @@ export class NetIdentityService implements IdentityService {
     const roster = verifyDocument<Roster>(signed, root, 'roster')
     // The checks below read only the roster and the root, so exact inputs that passed once pass again.
     const checked = JSON.stringify([root, signed.sig, signed.payload])
-    if (this.checkedRosters.has(checked)) return roster
+    // `get` marks it used, so a roster checked on every message is the last one dropped.
+    if (this.checkedRosters.get(checked)) return roster
     if (roster.rootKey !== root)
       throw new NetError('bad_delegation', 'Roster root does not match the pinned signer.')
     const delegations = this.delegations(roster)
