@@ -90,6 +90,9 @@ export function defaultAgentSettings(identity: {
     skills: { mode: 'inherit', selections: [] },
     mcp: { mode: 'inherit', servers: [] },
     tools: { mode: 'inherit', allowlist: [...MOUSSE_BUILTIN_TOOL_IDS] },
+    // What the runtime supports is on (scripts in the workspace). The browser stays off: a host without a browser runtime
+    // refuses the whole run of an agent that has it on. Delegation stays at depth 0 and scripts off the network: the
+    // runtime refuses any other value until it implements them.
     browser: {
       mode: 'disabled',
       allowedDomains: [],
@@ -105,16 +108,17 @@ export function defaultAgentSettings(identity: {
       permittedRoots: []
     },
     script: {
-      enabled: false,
+      enabled: true,
       interpreters: [],
       executionMode: 'workspace',
       allowNetwork: false,
-      allowFilesystem: false
+      allowFilesystem: true
     },
+    // A run nobody watches skips a change it would ask about and carries on, rather than stopping to wait.
     approval: {
       askUser: true,
       policy: 'inherit',
-      unattendedBehavior: 'pause'
+      unattendedBehavior: 'skip'
     },
     limits: { ...DEFAULT_AGENT_LIMITS },
     recovery: {
