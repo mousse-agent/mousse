@@ -103,7 +103,7 @@ const transportRows = (): Record<string, RoutedRow> =>
       `routed.${name}`,
       {
         capability: row.capability,
-        durable: name === 'stage' || name === 'stage.part',
+        durable: name === 'stage' || name === 'stage.open' || name === 'stage.part',
         version: row.version,
         target: 'computer',
         keys: row.keys,

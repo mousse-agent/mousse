@@ -60,8 +60,6 @@ export interface BotRunsOnChoices {
   /** The computer that holds (or will hold) the bot: always `this_computer` for now. */
   computer: string
   computers: BotComputerChoice[]
-  /** By entry, the line Runs on shows once when a row is picked there, and its tooltip: a Codex not checked for bots. */
-  notes?: Record<string, { text: string; title: string }>
   /**
    * The Images row's choices (#1088): each ready entry with the models Mousse can make pictures with on it. Absent from an
    * older service, whose app shows no Images row; empty when none of the owner's entries can, and `imagesMissing` says

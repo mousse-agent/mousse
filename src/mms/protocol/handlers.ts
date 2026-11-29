@@ -66,6 +66,8 @@ import { answerMessageImages, answersWithImagePaths, attachmentsForQuestions, re
 import { withoutStandingRules } from '../orchestrator/UserQuestionService'
 import { GoalError } from '../orchestrator/threadGoals'
 import type { ModelOverride } from '../../shared/providerInstances'
+import { pickProblemText, turnModelOf } from '../../shared/bots/personal/modelSlots'
+import { REPRESENTATIVE_BOT_POLICY } from '../bots/model/BotModelResolver'
 import { projectRememberingPick, rememberedChoiceFor } from '../data/newThreadChoice'
 import {
   ACCENT_COLORS,
@@ -97,6 +99,7 @@ import {
   asOptionalChatImages,
   asOptionalChatMode,
   asOptionalString,
+  asThreadAnsweredAs,
   asOptionalStringEnvMap,
   asOptionalTaskStatus,
   asScheduledJobPatch,
@@ -313,6 +316,27 @@ function namedModel(ctx: HandlerContext, model: unknown, projectId: string | und
   return override
 }
 
+async function threadAnswerBot(ctx: HandlerContext, answer: NonNullable<ReturnType<typeof asThreadAnsweredAs>>) {
+  const definition = () => {
+    const bot = ctx.mms.threadAnswerBot(answer.botId)
+    if (!bot) throw new DomainRpcError('bot_not_found', 'No bot with that id on this computer.')
+    return bot
+  }
+  const { pick, depth } = turnModelOf(definition().main, { lane: 'chat', trigger: { kind: 'manual', input: '' } })
+  const resolved = await ctx.mms.botModels.resolve({ botId: answer.botId, pick, depth, policy: REPRESENTATIVE_BOT_POLICY })
+  const bot = definition()
+  if ('problem' in resolved && pick) {
+    const message = resolved.problem === 'pick_unavailable' && resolved.missed
+      ? pickProblemText(resolved.missed)
+      : "The bot's Talk model is unavailable."
+    throw new DomainRpcError('invalid_params', message)
+  }
+  return {
+    answeredAs: { ...answer, name: bot.name },
+    model: 'selection' in resolved ? namedModel(ctx, resolved.selection, undefined) : undefined
+  }
+}
+
 /**
  * With `ifRevision`, a change of a thread's model or permission mode applies only while the thread's
  * `settingsRevision` is still that one: any write since, by any route, refuses it with `thread_settings_changed` and
@@ -461,6 +485,13 @@ function deviceLimit(ctx: HandlerContext): PermissionMode | undefined {
 function sentFromOf(ctx: HandlerContext): { node: string } | undefined {
   const caller = ctx.connection?.bridgeCaller
   return caller ? { node: caller.node } : undefined
+}
+
+/** Only the authenticated local GUI and CLI connections can stamp local sends. */
+function turnSenderOf(ctx: HandlerContext): { sentFrom?: { node: string }; localSender?: true } {
+  const sentFrom = sentFromOf(ctx)
+  if (sentFrom) return { sentFrom }
+  return connectionIsLocal(ctx.connection) ? { localSender: true } : {}
 }
 
 /** Records on the thread that its latest message came from another computer (a routed call), without moving it in the sidebar. */
@@ -1346,7 +1377,8 @@ function pullRequestThreadService(ctx: HandlerContext): PullRequestThreadService
         forceQueue: false,
         awaitMode: 'ack',
         ...(limit ? { permissionMode: limit } : {}),
-        ...(sentFrom ? { sentFrom, actor: questionAnswerer(ctx) } : {})
+        ...turnSenderOf(ctx),
+        ...(sentFrom ? { actor: questionAnswerer(ctx) } : {})
       })
     }
   })
@@ -2527,6 +2559,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const name = asString(p.name, 'name', 512)
       const projectId = asOptionalString(p.projectId, 256)
+      const answer = asThreadAnsweredAs(p.answeredAs)
+      if (answer && (projectId || !connectionIsLocal(ctx.connection)))
+        throw new DomainRpcError('invalid_params', 'A thread answered as a bot must be in No project on this computer.')
       const worktreeEnabled = asOptionalBoolean(p.worktreeEnabled, 'worktreeEnabled')
       // A private thread is started on this computer only, from its own window or CLI.
       const localOnly = asOptionalBoolean(p.localOnly, 'localOnly') === true
@@ -2563,18 +2598,19 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const creatorDevice = ctx.connection?.bridgeCaller
       if (namedMode && creatorDevice && isStricter(creatorDevice.maxPermissionMode, namedMode))
         throw new DomainRpcError('permission_mode_above_ceiling', `The computer that runs this thread lets this device set ${describePermissionMode(creatorDevice.maxPermissionMode)} at most.`, { limit: creatorDevice.maxPermissionMode, reason: 'device_limit' })
-      const namedThreadModel = p.model === undefined || p.model === null ? undefined : namedModel(ctx, p.model, projectId)
+      const namedThreadModel = answer || p.model === undefined || p.model === null ? undefined : namedModel(ctx, p.model, projectId)
       // A new chat of a window starts with what the person last picked in this project's threads (what they never picked
       // follows the profile's defaults). Any other creator keeps the values it passes, or the profile's defaults.
       const askedForRemembered = asOptionalBoolean(p.rememberedChoices, 'rememberedChoices') === true
       const remembered = rememberedChoiceFor(ctx.connection, projectId ? ctx.mms.projects.getProject(projectId) : undefined, askedForRemembered, (model) => usableProjectModel(ctx, model, projectId!))
-      let thread = ctx.mms.threads.createThread(name, projectId, projectPath, { worktreeEnabled: worktreeEnabled ?? remembered.worktreeEnabled, localOnly, expiresAt, expiryStopsRun, ...(started ? { started, firstSendPending: true } : {}), ...(worktreeStart ? { worktreeStart } : {}) })
+      const botAnswer = answer ? await threadAnswerBot(ctx, answer) : undefined
+      let thread = ctx.mms.threads.createThread(name, projectId, projectPath, { worktreeEnabled: worktreeEnabled ?? remembered.worktreeEnabled, localOnly, expiresAt, expiryStopsRun, ...(started ? { started, firstSendPending: true } : {}), ...(worktreeStart ? { worktreeStart } : {}), ...(botAnswer ? { answeredAs: botAnswer.answeredAs, modelOverride: botAnswer.model } : {}) })
       if (expiresAt) ctx.mms.threadExpiry?.reschedule()
       // A remembered model that can no longer be used falls back to the profile's default, unless that one can't be used
       // either: then the thread has no model of its own, and the composer offers the first ready one.
       const lastUsed = ctx.mms.providerInstances.migrate(lastUsedChatModel(ctx.mms.settings.get()))
       const model = namedThreadModel ?? remembered.model ?? (remembered.unusableModel && lastUsed && !canUse(() => usableProjectModel(ctx, lastUsed, projectId!)) ? undefined : lastUsed)
-      if (model) {
+      if (model && !botAnswer?.model) {
         thread = ctx.mms.threads.updateThreadMeta(thread.id, { modelOverride: model })
       }
       const mode = (namedMode as PermissionMode | undefined) ?? remembered.permissionMode
@@ -3157,7 +3193,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const conversationBranchId = asOptionalString(p.conversationBranchId, 256)
       const input = conversationBranchId ? { ...(typeof prepared === 'string' ? { content: prepared } : prepared), conversationBranchId } : prepared
       const limit = deviceLimit(ctx)
-      const sentFrom = sentFromOf(ctx)
       // A send bound to what the composer showed: compared here, and again inside the engine's admission. The turn is then
       // pinned to the compared model and capped at the compared mode, so a later change can only narrow it.
       // A thread a window made for its first message runs that message only bound to what a window showed: a window here,
@@ -3197,7 +3232,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         // A bound send runs on the model and in at most the mode that were shown, and never waits in the queue. The
         // engine compares again inside its admission, under the thread's lock, before the run is committed.
         ...(bound ? { permissionMode: bound.permissionMode, refuseQueue: true, bindCheck: () => { boundTurnSettings(ctx, threadId, p.expect, limit) }, ...(bound.model ? { modelOverride: bound.model } : {}) } : {}),
-        ...(sentFrom ? { sentFrom } : {}),
+        ...turnSenderOf(ctx),
         ...(refuseWhilePaused ? { refuseWhilePaused } : {}),
         ...(continuationOfRunId ? { continuationOfRunId, acknowledgeUncertain } : {})
       }))
@@ -3234,7 +3269,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (isPerson(ctx.connection) || ctx.connection?.clientType === 'cli') await ctx.mms.orchestrator.unarchiveForPerson(threadId)
       if (runId) {
         const clientRequestId = asOptionalClientRequestId(p.clientRequestId) ?? randomUUID()
-        const response = runCommandResponse(await ctx.mms.orchestrator.steerRun(runId, text, clientRequestId, threadId, undefined, undefined, deviceLimit(ctx), sentFromOf(ctx)), runId)
+        const response = runCommandResponse(await ctx.mms.orchestrator.steerRun(runId, text, clientRequestId, threadId, undefined, undefined, deviceLimit(ctx), turnSenderOf(ctx)), runId)
         noteSentFrom(ctx, threadId)
         showWrittenThread(ctx, threadId)
         return response
@@ -3245,7 +3280,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         source: admittedChatSource(ctx, asOptionalString(p.source, 64) ?? 'protocol-steer'),
         // Text that cannot join the running turn waits as a turn of its own, at no more than the device's limit.
         ...(limit ? { permissionMode: limit } : {}),
-        ...(sentFromOf(ctx) ? { sentFrom: sentFromOf(ctx) } : {})
+        ...turnSenderOf(ctx)
       })
       noteSentFrom(ctx, threadId)
       if (result.steered || result.queued) showWrittenThread(ctx, threadId)
@@ -3266,6 +3301,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const itemIds = p.itemIds.map((id, index) => asString(id, `itemIds[${index}]`, 256))
       const clientRequestId = asOptionalClientRequestId(p.clientRequestId) ?? randomUUID()
       await ctx.mms.orchestrator.unarchiveForPerson(threadId)
+      ctx.mms.orchestrator.assertAnsweredAsSteer(threadId, turnSenderOf(ctx))
       const result = await ctx.mms.orchestrator.steerNow({ threadId, runId, holdGeneration, itemIds, clientRequestId })
       return { ...runCommandResponse(result, runId), clientRequestId }
     }
@@ -3276,7 +3312,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asString(p.threadId, 'threadId', 256)
       if (ctx.mms.threads.getThread(threadId)) await ctx.mms.orchestrator.ensureSessionLoaded(threadId).catch(() => undefined)
       showWrittenThread(ctx, threadId)
-      const response = await ctx.mms.orchestrator.retrySetup(threadId)
+      const response = await ctx.mms.orchestrator.retrySetup(threadId, turnSenderOf(ctx))
       return { ok: true, queued: response.queued === true }
     }
     case 'orchestrator.retry': {
@@ -3489,7 +3525,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const item = ctx.mms.orchestrator.enqueueForThread(
         threadId,
         await prepareChatInput(ctx, threadId, { content, mode, images }, p),
-        { source, ...(limit ? { permissionMode: limit } : {}), ...(sentFromOf(ctx) ? { sentFrom: sentFromOf(ctx) } : {}) }
+        { source, ...(limit ? { permissionMode: limit } : {}), ...turnSenderOf(ctx) }
       )
       noteSentFrom(ctx, threadId)
       return { item: withImageBudget([item])[0], items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
@@ -3505,8 +3541,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // Who wrote the message and the mode limit it carries stay as they are; the edit changes the text and chat mode only.
       // An edit from another computer leaves the message no looser than that computer's limit and records the sender.
       const limit = deviceLimit(ctx)
-      const sentFrom = sentFromOf(ctx)
-      const item = queueRpc(() => ctx.mms.orchestrator.editQueuedItem(threadId, itemId, { content, mode }, { expectedRevision, ...(limit ? { permissionMode: limit } : {}), ...(sentFrom ? { sentFrom } : {}) }))
+      const item = queueRpc(() => ctx.mms.orchestrator.editQueuedItem(threadId, itemId, { content, mode }, { expectedRevision, ...(limit ? { permissionMode: limit } : {}), ...turnSenderOf(ctx) }))
       noteSentFrom(ctx, threadId)
       return { item: withImageBudget([item])[0], items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
     }
@@ -3548,7 +3583,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const limit = deviceLimit(ctx)
       // A thread released from memory is read off the event loop before the Steer reaches it.
       if (!ctx.mms.orchestrator.hasSession(threadId) && ctx.mms.threads.getThread(threadId)) await ctx.mms.orchestrator.ensureSessionLoaded(threadId).catch(() => undefined)
-      const sent = queueRpc(() => ctx.mms.orchestrator.promoteQueueItem(threadId, itemId, { expectedRevision, expectedRunId, ...(limit ? { permissionCeiling: limit } : {}) }))
+      const sent = queueRpc(() => ctx.mms.orchestrator.promoteQueueItem(threadId, itemId, { expectedRevision, expectedRunId, sender: turnSenderOf(ctx), ...(limit ? { permissionCeiling: limit } : {}) }))
       return { ok: sent.ok, ...(sent.notice ? { notice: sent.notice } : {}), items: withImageBudget(ctx.mms.orchestrator.listQueue(threadId)) }
     }
     case 'orchestrator.contextUsage': {
@@ -4646,11 +4681,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       return { snapshot: await harnessGateway(ctx).instances.signOut(asInstanceId(p.instanceId)) }
     }
-    case 'providers.instances.allowKnownProblem': {
-      const p = isObject(params) ? params : {}
-      const instanceId = asInstanceId(p.instanceId)
-      return { snapshot: await harnessGateway(ctx).instances.allowKnownProblem(instanceId, asString(p.version, 'version', 200)) }
-    }
     case 'providers.instances.recheck': {
       const p = isObject(params) ? params : {}
       return { snapshot: await harnessGateway(ctx).instances.recheck(asInstanceId(p.instanceId)) }
@@ -4674,8 +4704,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           key: asString(p.key, 'key', 128),
           value,
           // The revision the edit was made on: a file changed on disk since is refused.
-          expectedRevision: asString(p.expectedRevision, 'expectedRevision', 64),
-          ...(p.confirmShared === true ? { confirmShared: true } : {})
+          expectedRevision: asString(p.expectedRevision, 'expectedRevision', 64)
         })
       }
     }

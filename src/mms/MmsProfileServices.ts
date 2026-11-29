@@ -70,6 +70,7 @@ import { Reconciler } from './run/Reconciler'
 import { RunEngine } from './run/RunEngine'
 import type { BotEngine } from './bots/activation/BotEngine'
 import { pullRequestStateOf, wakeThreadState, type WakeThreadDeps } from './bots/wakeSources'
+import { answeredAsJournalRow, answeredAsPreamble } from './bots/answeredAs'
 import { wakeEventLabel } from '../shared/bots/personal/wakes'
 import { botThreadReach } from './run/mcp/appTools/thread'
 import { openPersonalBots } from './bots/activation/open'
@@ -159,6 +160,7 @@ import type { BotRouterPort } from './protocol/botRouterPort'
 import type { RoutedTerminalsPort } from './protocol/routedTerminalsPort'
 import type { EditorAsksPort } from './protocol/editorAsksPort'
 import type { BotReachPort } from './protocol/botReachPort'
+import type { OtherComputersBotsPort } from './protocol/otherComputersBotsPort'
 import { BotDeviceAccessStore } from './bots/definitions/BotDeviceAccessStore'
 import { ensureBuiltInBots } from './bots/builtIn'
 import { BotMarksStore } from './bots/marks/BotMarksStore'
@@ -365,6 +367,11 @@ export class MmsProfileServices {
   /** Which of the owner's devices reach which bot here (each device's switch, each bot's Devices), set while Bridge is on. */
   botReach?: BotReachPort
   /**
+   * The bots of the owner's other computers, for the bots of this one (`bot_list`, `bot_send`): what this computer
+   * keeps of their feeds, and a message sent to their computer. Set by the Bridge service with `botRouter`.
+   */
+  otherComputersBots?: OtherComputersBotsPort
+  /**
    * The threads, projects and statuses of the user's other computers, merged into this computer's lists
    * for windows. Set and cleared with `threadRouter`; empty while routing is off.
    */
@@ -459,6 +466,13 @@ export class MmsProfileServices {
   /** Personal bots (PR 6 §4). */
   /** Null when `bots.db` could not be opened: bots are unavailable, every other thread works. */
   readonly personalBots: BotEngine | null
+
+  threadAnswerBot(botId: string) {
+    const row = this.botStore?.registry(botId)
+    if (!row || row.deletedAt) return undefined
+    const bot = this.personalBots?.definitionOf(botId)
+    return bot?.owner.kind === 'person' && bot.owner.id === 'self' && bot.placement.kind === 'this_computer' ? bot : undefined
+  }
   /** How many windows show bot notifications (`bots.telling.v1`): this computer's own bots and other computers' bots. */
   tellingWindows = 0
   /** The bots' hidden model choice; also lists the Settings bot model choices (`holdable`). */
@@ -931,6 +945,7 @@ export class MmsProfileServices {
       schedulesChanged: () => { this.scheduled?.wake() },
       // A device's limit now, for a turn held to it; while Bridge is off it can't be read, and the saved limit holds.
       deviceLimit: (botId, node) => this.botReach?.turnLimit?.(botId, node),
+      otherComputersBots: () => this.otherComputersBots,
       // The shared store, through the book made once the scheduler exists below (nothing reads it before that).
       schedules: {
         list: (botId) => this.botSchedules?.list(botId) ?? [],
@@ -984,7 +999,6 @@ export class MmsProfileServices {
       unavailableModelReason: (instanceId) => this.providerInstances.get(instanceId)?.driver === 'acp'
         ? 'This agent can run tools without asking Mousse.'
         : undefined,
-      runsOnNote: (instanceId) => harness.botRunsOnNote(instanceId),
       images: { options: () => botImages.options(), usage: (botId) => botImages.usage(botId) },
       // The name the side card and Devices show (macOS's Computer Name, Linux's pretty hostname), else the hostname.
       // The lookup starts with the bots below and answers in milliseconds; until then the hostname stands in.
@@ -1124,6 +1138,11 @@ export class MmsProfileServices {
     const orchestrator = this.orchestrator
     const ptys = this.ptyManager
     this.orchestrator.setBotNames(personalBots ? (botId) => personalBots.botName(botId) : null)
+    const answerMemory = botMemory
+    if (personalBots && answerMemory) this.orchestrator.setAnsweredAsPreamble((botId) => {
+      const bot = this.threadAnswerBot(botId)
+      return bot ? answeredAsPreamble(bot, answerMemory.active(botId), Date.now()) : undefined
+    }, (botId, reader) => this.botReach?.canReach(botId, reader) === true)
     // A bot answers for the threads it started while it exists, is not paused and holds "use your threads" (`supervisorOf`).
     const botStore = opened?.store
     this.orchestrator.setBotSupervision(personalBots && botStore ? (botId) => {
@@ -1215,6 +1234,18 @@ export class MmsProfileServices {
       if (event.type !== 'run.status') return
       const run = event.payload as RunRecord
       if (!TERMINAL_RUN_STATUSES.has(run.status)) return
+      if (answerMemory && run.startedAt && run.source !== 'bot') {
+        try {
+          const thread = this.threads.getThread(run.threadId)
+          // Local actions such as Clear also finish runs, but do not bind a provider turn.
+          if (thread?.answeredAs && !thread.answeredAsJournaled && this.runEngine.bindingForRun(run.runId) && this.threadAnswerBot(thread.answeredAs.botId)) {
+            answerMemory.append(answeredAsJournalRow(thread, thread.answeredAs))
+            this.threads.updateThreadMeta(thread.id, { answeredAsJournaled: true }, { touch: false })
+          }
+        } catch (error) {
+          console.warn('A thread answered as a bot could not be journaled', { threadId: run.threadId, error: error instanceof Error ? error.message : String(error) })
+        }
+      }
       // A work's subagent runs as a delegation: the run database says which (a plain subagent never reads bots.db).
       if (run.source !== 'bot' && !(run.source === 'delegation' && this.runEngine.delegations.getByChildRun(run.runId)?.bot)) return
       setImmediate(() => {

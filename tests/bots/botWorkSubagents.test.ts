@@ -235,7 +235,7 @@ describe('a bot\'s work and its subagents', () => {
     expect(followUp.prepared.history).toBe('thread')
   })
 
-  it('a model that can\'t run, a runtime that can\'t hold the bot, or a Codex not checked for bots: refused, and nothing starts', async () => {
+  it('a model that can\'t run, or a runtime that can\'t hold the bot: refused, and nothing starts', async () => {
     const job = await work('w1')
     const subagents = job.prepared.authority.subagents!
     f.pickMiss = (pick) => (pick.instanceId === CHEAP.instanceId ? { label: 'Cheap Model on Cheap Router', reason: 'off' } : undefined)
@@ -244,8 +244,6 @@ describe('a bot\'s work and its subagents', () => {
     f.host.harness.checkPolicy = (instanceId) => (instanceId === CHEAP.instanceId ? { ok: false, error: { code: 'policy_unenforceable', message: 'This runtime approves tools itself.', missing: ['toolControl'] } } : { ok: true })
     expect(await subagents.start({ title: 'Reviews', brief: 'Find reviews.', model: cheap })).toMatchObject({ refused: expect.stringMatching(/approves tools itself.*Nothing was started/) })
     f.host.harness.checkPolicy = () => ({ ok: true })
-    f.host.runsOnNote = (instanceId) => (instanceId === CHEAP.instanceId ? { text: 'Bots\' work won\'t run on this version of Codex: it hasn\'t been checked for bots yet.', title: '' } : undefined)
-    expect(await subagents.start({ title: 'Reviews', brief: 'Find reviews.', model: cheap })).toMatchObject({ refused: expect.stringMatching(/checked for bots yet.*Nothing was started/) })
     expect(subagentNs(job.id)).toEqual([])
   })
 

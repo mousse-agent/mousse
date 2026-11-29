@@ -382,7 +382,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: BOT_LIST_TOOL,
-    description: "Your owner's other bots: each one's name, what it does, and whether it is paused. Look here when your owner names another of their bots (\"tell Alpha\"), or tags one in their message: [@Alpha](mousse://bot/…) means exactly their bot of that name, the name bot_send takes. Also look here before you send one a message.",
+    description: "Your owner's other bots: each one's name, what it does, and whether it is paused; a bot on another of their computers says which (computer), and offline while that computer is. computers lists their other computers whose bots you can't message now, with why. Look here when your owner names another of their bots (\"tell Alpha\"), or tags one in their message: [@Alpha](mousse://bot/…) means exactly their bot of that name, the name bot_send takes. Also look here before you send one a message.",
     parameters: Type.Object({})
   },
   {
@@ -1402,7 +1402,13 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           if (isOutcome(call)) return call
           if (!call.deps.host.bots) return error(BOT_MESSAGES_OFF)
           const bots = call.deps.host.bots.list(call.botId).map(({ botId: _botId, ...bot }) => bot)
-          return json({ bots, ...(bots.length ? {} : { note: 'Your owner has no other bots.' }) })
+          // The owner's other computers whose bots can't be messaged now, each with why: never a bot left out unsaid.
+          const computers = call.deps.host.bots.elsewhere?.() ?? []
+          return json({
+            bots,
+            ...(computers.length ? { computers } : {}),
+            ...(bots.length ? {} : { note: computers.length ? 'Your owner has no other bots you can message now: computers says why.' : 'Your owner has no other bots.' })
+          })
         }
       }),
       // A chat turn and work the owner asked for hold it (`compileBotThread`); nothing else lists it.

@@ -363,7 +363,7 @@ export function ThreadsContextMenu({
           onClick={onRemove}
         >
           <DeleteRegular />
-          <span>Remove project…</span>
+          <span>Remove project</span>
         </button>
       )}
       {/* A thread is archived before it can be deleted; deleting is permanent and stays on the thread's computer. */}

@@ -51,20 +51,61 @@ export interface RemoteBotComputers {
   unsure?(node: NodeId): boolean
 }
 
+/**
+ * Where a computer's bots feed stands here, one state at a time (`nextFeed` is every move):
+ * - `away`: no session with the computer, or Bridge is off here. Its bots stay listed from the copy, offline.
+ * - `opening`: it is reached, and its feed is opening; no snapshot has come in this run yet.
+ * - `live`: a snapshot of its feed came: its bots are as it lists them now.
+ * - `failing`: it is reached, but its feed could not be opened or ended (`code`); it is opened again later.
+ * - `refused`: it said no (its bot level for this computer is Off, it blocked this one): none of its bots is kept; its
+ *   feed is asked again later, as the level may be raised.
+ */
+export type FeedState =
+  | { kind: 'away' }
+  | { kind: 'opening' }
+  | { kind: 'live' }
+  | { kind: 'failing'; code: string }
+  | { kind: 'refused'; code: string }
+
+/**
+ * What moves a feed's state: `reached`, a session with the computer is open (only `away` moves, to `opening`);
+ * `unreached`, it is not; `snapshot`, its feed listed its bots, which only a reached computer sends; `failed`, its feed
+ * could not be opened or ended while it is reached (a computer away stays away: that is why); `refused`, it said no.
+ */
+export type FeedEvent =
+  | { type: 'reached' }
+  | { type: 'unreached' }
+  | { type: 'snapshot' }
+  | { type: 'failed'; code: string }
+  | { type: 'refused'; code: string }
+
+/** The one place a feed's state changes. */
+export function nextFeed(state: FeedState, event: FeedEvent): FeedState {
+  switch (event.type) {
+    case 'reached':
+      return state.kind === 'away' ? { kind: 'opening' } : state
+    case 'unreached':
+      return { kind: 'away' }
+    case 'snapshot':
+      return { kind: 'live' }
+    case 'failed':
+      return state.kind === 'away' ? state : { kind: 'failing', code: event.code }
+    case 'refused':
+      return { kind: 'refused', code: event.code }
+  }
+}
+
 interface Computer {
   node: NodeId
   name: string
   /** Its bots as its feed last listed them, by their ids there, in the feed's order. */
   bots: Map<string, BotFeedRow>
-  online: boolean
-  /** A snapshot of the current feed stream has arrived. */
-  live: boolean
+  /** Where its feed stands; changed only through `move`. */
+  feed: FeedState
   attached?: { close(): void }
   attaching?: Promise<void>
   retryAt: number
   failures: number
-  /** Why its feed can't be read now (an error code), until it can. */
-  error?: string
   /** The feed as last received, to be written to disk; undefined once written. */
   unsaved?: string
   saveTimer?: ReturnType<typeof setTimeout>
@@ -166,7 +207,7 @@ export class RemoteBotRegistry {
       store: options.store,
       openable: (node, botId) => {
         const c = this.computersByNode.get(node)
-        return !!c && c.online && c.bots.has(botId) && this.options.enabled()
+        return !!c && c.feed.kind !== 'away' && c.bots.has(botId) && this.options.enabled()
       },
       lost: (node, botId) => this.loseBots(node, [botId]),
       online: (node) => this.options.online(node),
@@ -239,15 +280,18 @@ export class RemoteBotRegistry {
     return this.options.store.path
   }
 
-  /** The computers whose bots are listed, for the tests and the Devices screens. */
-  state(): Array<{ node: NodeId; online: boolean; live: boolean; bots: number; error?: string }> {
-    return [...this.computersByNode.values()].map((c) => ({
-      node: c.node,
-      online: c.online,
-      live: c.live,
-      bots: c.bots.size,
-      ...(c.error ? { error: c.error } : {})
-    }))
+  /** The computers whose bots are listed, with where each one's feed stands, for the tests. */
+  state(): Array<{ node: NodeId; feed: FeedState; bots: number }> {
+    return [...this.computersByNode.values()].map((c) => ({ node: c.node, feed: c.feed, bots: c.bots.size }))
+  }
+
+  /**
+   * Where the bots of each other computer stand for the bots of this one (`bot_list`): its name, its feed's state, and
+   * how many of its bots this computer may message. Read from what is kept here; it never waits on a computer.
+   */
+  reach(): Array<{ node: NodeId; name: string; feed: FeedState; bots: number }> {
+    this.load()
+    return this.state().map((row) => ({ ...row, name: this.computersByNode.get(row.node)!.name }))
   }
 
   /**
@@ -260,7 +304,7 @@ export class RemoteBotRegistry {
       node: c.node,
       name: c.name,
       ...(c.level ? { level: c.level } : {}),
-      ...(c.online && c.live ? {} : { offline: true as const })
+      ...(c.feed.kind === 'live' ? {} : { offline: true as const })
     }))
   }
 
@@ -275,7 +319,7 @@ export class RemoteBotRegistry {
   }
 
   private rowOf(c: Computer, bot: BotFeedRow): RemoteBotRow {
-    return { ...bot, id: qualifyId(c.node, bot.id), botId: bot.id, node: c.node, computerName: c.name, ...(c.online ? {} : { offline: true as const }) }
+    return { ...bot, id: qualifyId(c.node, bot.id), botId: bot.id, node: c.node, computerName: c.name, ...(c.feed.kind === 'away' ? { offline: true as const } : {}) }
   }
 
   // ------------------------------------------------------------------ the copy on disk
@@ -429,7 +473,7 @@ export class RemoteBotRegistry {
   private computerOf(ref: ComputerRef): Computer {
     let c = this.computersByNode.get(ref.node)
     if (!c) {
-      c = { node: ref.node, name: ref.name, bots: new Map(), online: false, live: false, retryAt: 0, failures: 0 }
+      c = { node: ref.node, name: ref.name, bots: new Map(), feed: { kind: 'away' }, retryAt: 0, failures: 0 }
       this.computersByNode.set(ref.node, c)
     }
     c.name = ref.name
@@ -470,14 +514,12 @@ export class RemoteBotRegistry {
     for (const ref of present.values()) {
       const c = this.computerOf(ref)
       const online = this.options.online(c.node)
-      if (online !== c.online) {
-        c.online = online
+      if (this.move(c, { type: online ? 'reached' : 'unreached' })) {
         moved = true
         // Back, its feed still attached and caught up: what it sends now is live again.
         if (online && c.caught) this.toTellings((tellings) => tellings.caughtUp(c.node))
       }
       if (!online) {
-        c.live = false
         this.toTellings((tellings) => tellings.reconnecting(c.node))
         continue
       }
@@ -492,8 +534,7 @@ export class RemoteBotRegistry {
     for (const c of this.computersByNode.values()) {
       this.detach(c)
       this.chats.detachComputer(c.node)
-      if (c.online) moved = true
-      c.online = false
+      if (this.move(c, { type: 'unreached' })) moved = true
     }
     if (moved) this.changed()
   }
@@ -514,12 +555,24 @@ export class RemoteBotRegistry {
     if (!c || this.options.online(node)) return
     // What it last sent is written now, so a restart while it is away lists it.
     this.save(c, true)
-    c.live = false
     // What it sends when it is back first catches this computer up: told as a backlog.
     this.toTellings((tellings) => tellings.reconnecting(c.node))
-    if (!c.online) return
-    c.online = false
-    this.changed()
+    if (this.move(c, { type: 'unreached' })) this.changed()
+  }
+
+  /**
+   * Moves the feed of `c` (`nextFeed`); true when where it stands changed. Says once why a feed can't be read, and
+   * when it is read again.
+   */
+  private move(c: Computer, event: FeedEvent): boolean {
+    const was = c.feed
+    const next = nextFeed(was, event)
+    c.feed = next
+    const why = (state: FeedState): string | undefined => (state.kind === 'failing' || state.kind === 'refused' ? state.code : undefined)
+    const code = why(next)
+    if (code && code !== why(was)) console.warn('[bots] cannot read the bots of a computer', { node: c.node, code, online: this.options.online(c.node) })
+    if (next.kind === 'live' && why(was)) console.info('[bots] reading the bots of a computer again', { node: c.node, after: why(was) })
+    return next.kind !== was.kind
   }
 
   /** The computer left the user's computers (or was blocked here): everything of its bots goes. */
@@ -536,8 +589,9 @@ export class RemoteBotRegistry {
    * The computer said no to this one's feed: its bot level here is Off, or it blocked this one. Every bot of it goes,
    * with its copies on disk; the feed is asked again later, as the level may be raised again.
    */
-  private refuse(c: Computer): void {
+  private refuse(c: Computer, code: string): void {
     this.detach(c)
+    this.move(c, { type: 'refused', code })
     this.dropEverything(c)
     c.bots = new Map()
     // Nothing is set up there from here any more: it leaves New bot's Lives on, even with no bot listed.
@@ -586,7 +640,6 @@ export class RemoteBotRegistry {
     this.save(c, true)
     const held = c.attached
     c.attached = undefined
-    c.live = false
     this.unbase(c)
     held?.close()
   }
@@ -644,7 +697,6 @@ export class RemoteBotRegistry {
           },
           (code) => {
             c.attached = undefined
-            c.live = false
             this.unbase(c)
             this.ended(c, code)
           },
@@ -680,10 +732,10 @@ export class RemoteBotRegistry {
    */
   private unopened(c: Computer, error: unknown): void {
     const code = codeOf(error)
-    this.failed(c, code)
     const said = ownerSaid(error)
-    if (said === 'refused') return this.refuse(c)
+    if (said === 'refused') return this.refuse(c, code)
     if (!this.options.online(c.node)) return this.away(c)
+    this.move(c, { type: 'failed', code })
     if (!said && !PASSING_END_CODES.has(code) && !c.copyDropped) return this.reopenFresh(c)
     this.backOff(c)
   }
@@ -693,8 +745,8 @@ export class RemoteBotRegistry {
    * and the feed opened again at once, and the computer's answer to that open decides.
    */
   private ended(c: Computer, code: string): void {
-    this.failed(c, code)
     if (!this.options.online(c.node)) return this.away(c)
+    this.move(c, { type: 'failed', code })
     if (!PASSING_END_CODES.has(code) && !c.copyDropped) return this.reopenFresh(c)
     this.backOff(c)
   }
@@ -704,9 +756,7 @@ export class RemoteBotRegistry {
     this.toTellings((tellings) => tellings.reconnecting(c.node))
     const knew = c.level !== undefined
     this.forgetLevel(c)
-    if (!c.online && !knew) return
-    c.online = false
-    this.changed()
+    if (this.move(c, { type: 'unreached' }) || knew) this.changed()
   }
 
   /** Resets the Bridge's copy of the feed of `c` and opens it again now. */
@@ -721,13 +771,6 @@ export class RemoteBotRegistry {
         c.retryAt = 0
         void this.attach(c)
       })
-  }
-
-  /** The feed of `c` can't be read: said once per reason. */
-  private failed(c: Computer, code: string): void {
-    if (c.error === code) return
-    c.error = code
-    console.warn('[bots] cannot read the bots of a computer', { node: c.node, code, online: this.options.online(c.node) })
   }
 
   /** The shape every feed snapshot is checked against before a row is made from it; rows past `feedRows` are cut. */
@@ -803,15 +846,10 @@ export class RemoteBotRegistry {
     if (this.computersByNode.get(c.node) !== c) return
     const gone = [...c.bots.keys()].filter((id) => !feed.bots.some((bot) => bot.id === id))
     c.bots = new Map(feed.bots.map((bot) => [bot.id, bot]))
-    c.live = true
-    c.online = true
+    this.move(c, { type: 'snapshot' })
     c.copyDropped = false
     this.learnLevel(c, feed)
     this.relisted(c)
-    if (c.error) {
-      console.info('[bots] reading the bots of a computer again', { node: c.node, after: c.error })
-      c.error = undefined
-    }
     c.unsaved = JSON.stringify(feed)
     if (gone.length) {
       // Written at once: a restart must not bring a lost bot back.

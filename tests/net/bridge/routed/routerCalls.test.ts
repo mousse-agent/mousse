@@ -840,7 +840,7 @@ describe('a large image sent with a message', () => {
         const answer = await real.rpc(method, params, options)
         if (method === 'net.info') {
           const info = answer as { routed: Record<string, number> }
-          const { 'stage.part': _parts, ...routed } = info.routed
+          const { 'stage.open': _open, 'stage.part': _parts, ...routed } = info.routed
           return { ...info, routed }
         }
         if (method === 'bridge.artifacts.open' && ++opened === 1) {

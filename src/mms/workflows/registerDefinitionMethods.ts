@@ -19,7 +19,7 @@ const fields: Record<WorkflowDefinitionMethod, readonly string[]> = {
   'workflows.create': ['name', 'slug', 'templateId', 'bundle'],
   'workflows.saveDraft': ['id', 'bundle', 'expectedDraftSemanticHash', 'expectedHeadRevisionId', 'visualOnly'],
   'workflows.publish': ['id', 'expectedDraftSemanticHash', 'expectedHeadRevisionId'],
-  'workflows.archive': ['id'], 'workflows.duplicate': ['id'],
+  'workflows.archive': ['id'], 'workflows.unarchive': ['id'], 'workflows.duplicate': ['id'],
   'workflows.importBundle': ['bundle', 'conflict'], 'workflows.exportBundle': ['id', 'revision'],
   'workflows.validate': ['id', 'bundle', 'mode'], 'workflows.listRevisions': ['id'],
   'workflows.restoreRevision': ['id', 'revisionId', 'expectedDraftSemanticHash']
@@ -133,6 +133,13 @@ export function registerWorkflowDefinitionMethods(domains: DomainHandlerRegistry
           }
           case 'workflows.publish': return document(registry.publish({ definitionId: id, expectedDraftSemanticHash: p.expectedDraftSemanticHash as string, expectedHeadRevisionId: p.expectedHeadRevisionId as string | null | undefined }), registry)
           case 'workflows.archive': required(registry, id); registry.archive(id); return { archived: true }
+          case 'workflows.unarchive': {
+            const { manifest } = required(registry, id).bundle
+            // Its command must still be free: another workflow may have taken the slug since.
+            if (registry.list().some((row) => row.id !== id && !row.archived && row.slug === manifest.slug)) throw new DomainRpcError('WORKFLOW_CONCURRENCY_CONFLICT', 'Another workflow now uses this command')
+            registry.unarchive(id)
+            return { archived: false }
+          }
           case 'workflows.duplicate': return document(registry.saveDraft({ bundle: renamed(required(registry, id).bundle), expectedDraftSemanticHash: null, expectedHeadRevisionId: null }), registry)
           case 'workflows.importBundle': {
             let bundle = p.bundle as WorkflowBundle
