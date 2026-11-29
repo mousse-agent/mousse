@@ -64,6 +64,7 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.update': { botId, name: 'Pip' },
     'bots.reminders.snooze': { botId, messageId: 'm1', choice: '10m' },
     'bots.reminders.cancel': { botId, reminderId: REM },
+    'bots.schedules.add': { botId, when: { kind: 'interval', minutes: 60 }, prompt: 'Check the inbox.' },
     'bots.schedules.remove': { botId, scheduleId: 'daily' },
     'bots.permissions.set': { botId, permissionId: 'p1', enabled: false },
     'bots.permissions.revoke': { botId, permissionId: 'p1' },
@@ -73,6 +74,10 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.model.get': { botId },
     'bots.model.setSlots': { botId, oneWork: true },
     'bots.model.setImage': { botId, pick: null },
+    'bots.model.setCustom': { botId, name: 'research', pick: null },
+    'bots.chat.clear': { botId },
+    'bots.memory.wipe': { botId },
+    'bots.reset': { botId },
     'bots.devices.get': { botId },
     'bots.devices.set': { botId, access: { mode: 'this_computer' } },
     'bots.browser.get': { botId },
@@ -89,7 +94,7 @@ async function outcome(methods: RpcMethod[], name: RemoteBotMethod, params: unkn
   try {
     const valid = method.validate ? method.validate(params) : params
     method.authorize?.(valid, context)
-    method.authorizeNew?.(valid, context)
+    await method.authorizeNew?.(valid, context)
     await method.handle(valid, context)
     return { ok: true }
   } catch (error) {

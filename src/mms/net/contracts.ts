@@ -1005,9 +1005,10 @@ export interface RpcMethod {
   authorize?(params: unknown, context: RpcContext): void
   /**
    * Refusals that apply only to a new execution. A retry that resolves to a retained execution
-   * skips this and gets its saved result; a refusal fails the admitted execution as a plain error.
+   * skips this and gets its saved result; a refusal fails the admitted execution as a plain error. It may be async (a
+   * check that reads what the computer offers now); it is awaited before the call runs.
    */
-  authorizeNew?(params: unknown, context: RpcContext): void
+  authorizeNew?(params: unknown, context: RpcContext): void | Promise<void>
   /**
    * Checked before a saved result is handed back by request id (`rpc.result.get`), where the call's parameters are no
    * longer at hand: a caller that lost its access since the call ran gets nothing. Throwing refuses the result.
