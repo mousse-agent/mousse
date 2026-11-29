@@ -229,6 +229,13 @@ describe('naming a thread', () => {
     expect(h.oneShot).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps a model title a little over the asked length whole instead of cutting it into half a phrase', async () => {
+    const h = setup({ answers: ['Update all providers once, not per instance'] })
+    h.orch.nameThreadOnFirstSend('t1', 'agy updates each provider on its own', 0)
+    await h.settle()
+    expect(h.thread()).toMatchObject({ name: 'Update all providers once, not per instance', titleSource: 'auto' })
+  })
+
   it('names a "continue" thread from its first reply', async () => {
     const h = setup({ answers: ['UNTITLED', 'Checkout retry limit'] })
     h.orch.nameThreadOnFirstSend('t1', 'continue', 0)
