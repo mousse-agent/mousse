@@ -33,7 +33,8 @@ export interface ProvidersApi {
     install(instanceId: string): Promise<ProviderOperationStarted>
     removeInstall(instanceId: string, force?: boolean): Promise<RemoveInstallResult>
     cancelInstall(operationId: string): Promise<boolean>
-    update(instanceId: string): Promise<ProviderOperationStarted>
+    /** With `version`, goes back to that earlier version (the snapshot's `rollback`) instead of updating. */
+    update(instanceId: string, version?: string): Promise<ProviderOperationStarted>
     signIn(instanceId: string, method?: string): Promise<ProviderOperationStarted>
     respondSignIn(operationId: string, response: SignInResponse): Promise<boolean>
     signOut(instanceId: string): Promise<InstanceSnapshot>
@@ -104,7 +105,7 @@ export function providersApi(node?: string): ProvidersApi {
       install: (instanceId) => started('instances.install', { instanceId }),
       removeInstall: (instanceId, force = false) => call('instances.removeInstall', { instanceId, force }),
       cancelInstall: (operationId) => call('instances.cancelInstall', { operationId }),
-      update: (instanceId) => started('instances.update', { instanceId }),
+      update: (instanceId, version) => started('instances.update', { instanceId, ...(version !== undefined ? { version } : {}) }),
       signIn: (instanceId, method) => started('instances.signIn', { instanceId, ...(method ? { method } : {}) }),
       respondSignIn: (operationId, response) => call('instances.respondSignIn', { operationId, response }),
       signOut: (instanceId) => call('instances.signOut', { instanceId }),

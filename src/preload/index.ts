@@ -1398,8 +1398,9 @@ const api = {
       /** Cancels a running install or update; false when it is not running. */
       cancelInstall: (operationId: string): Promise<boolean> =>
         ipcRenderer.invoke('providers:instances:cancelInstall', operationId),
-      update: (instanceId: string): Promise<ProviderOperationStarted> =>
-        ipcRenderer.invoke('providers:instances:update', instanceId),
+      /** With `version`, goes back to that earlier version (the snapshot's `rollback`) instead. */
+      update: (instanceId: string, version?: string): Promise<ProviderOperationStarted> =>
+        ipcRenderer.invoke('providers:instances:update', instanceId, version),
       signIn: (instanceId: string, method?: string): Promise<ProviderOperationStarted> =>
         ipcRenderer.invoke('providers:instances:signIn', instanceId, method),
       /** Answers a sign-in prompt, or cancels the sign-in with `{ kind: 'cancel' }`. */

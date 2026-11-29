@@ -7,7 +7,9 @@ import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
 import { codexDriver, codexUpdateEnv } from '../../src/mms/harness/drivers/codex'
 import { latestSourceFor } from '../../src/mms/harness/gateway'
 import { brewInfoVersion, LatestVersionCache } from '../../src/mms/harness/latest'
-import { updateAffordance } from '../../src/mms/harness/status'
+import { grokDriver } from '../../src/mms/harness/drivers/grok'
+import { opencodeDriver } from '../../src/mms/harness/drivers/opencode'
+import { rollbackOffer, updateAffordance } from '../../src/mms/harness/status'
 import type { InstallOwner, InstanceBinary } from '../../src/shared/harness/status'
 
 const homes: string[] = []
@@ -165,6 +167,60 @@ describe('the update command per install method', () => {
     expect(codexUpdateEnv('standalone', 'C:\\Users\\Me\\.codex\\packages\\standalone\\current\\codex.exe')).toEqual({ CODEX_HOME: 'C:\\Users\\Me\\.codex' })
     expect(codexUpdateEnv('standalone', 'C:\\Users\\Me\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe')).toBeUndefined()
     expect(codexUpdateEnv('npm', '/Users/me/.codex/packages/standalone/x/codex')).toBeUndefined()
+  })
+})
+
+describe('the command that goes back to a version, per install method', () => {
+  const every: InstallOwner[] = ['standalone', 'npm', 'pnpm', 'yarn', 'bun', 'volta', 'brew', 'winget', 'scoop', 'choco', 'mise', 'nix', 'managed', 'unknown']
+  const table = (driver: HarnessDriver, pkg?: string) =>
+    Object.fromEntries(every.map((owner) => [owner, driver.installVersionCommand?.(owner, '2.1.300', pkg)]).filter(([, command]) => command))
+
+  it('Claude Code: `claude install <version>` for the native install, the package at that version otherwise', () => {
+    expect(table(claude)).toEqual({
+      standalone: 'claude install 2.1.300',
+      npm: 'npm install -g @anthropic-ai/claude-code@2.1.300',
+      pnpm: 'pnpm add -g @anthropic-ai/claude-code@2.1.300',
+      yarn: 'yarn global add @anthropic-ai/claude-code@2.1.300',
+      bun: 'bun add -g @anthropic-ai/claude-code@2.1.300',
+      volta: 'volta install @anthropic-ai/claude-code@2.1.300'
+    })
+  })
+
+  it('Codex, Grok and OpenCode: the package managers only (their own updaters take no version)', () => {
+    expect(table(codex)).toEqual({
+      npm: 'npm install -g @openai/codex@2.1.300',
+      pnpm: 'pnpm add -g @openai/codex@2.1.300',
+      yarn: 'yarn global add @openai/codex@2.1.300',
+      bun: 'bun add -g @openai/codex@2.1.300',
+      volta: 'volta install @openai/codex@2.1.300'
+    })
+    expect(table(grokDriver())).toEqual({ npm: 'npm install -g @xai-official/grok@2.1.300' })
+    expect(table(opencodeDriver(), 'opencode-ai')).toMatchObject({ npm: 'npm install -g opencode-ai@2.1.300', bun: 'bun add -g opencode-ai@2.1.300' })
+    // OpenCode's package is the one the copy came from: unknown, nothing to name.
+    expect(table(opencodeDriver())).toEqual({})
+  })
+
+  it('never names anything but a version number', () => {
+    expect(claude.installVersionCommand?.('standalone', 'latest')).toBeUndefined()
+    expect(claude.installVersionCommand?.('npm', '2.1.0 && rm -rf ~')).toBeUndefined()
+    expect(claude.installVersionCommand?.('npm', '2.1.0-beta.1')).toBe('npm install -g @anthropic-ai/claude-code@2.1.0-beta.1')
+  })
+})
+
+describe('going back offered', () => {
+  const at = (version: string, owner: InstallOwner, extra: Partial<InstanceBinary> = {}): InstanceBinary => ({ path: '/x/claude', version, source: 'path', owner, ...extra })
+
+  it('only while the installed version differs from the one that worked', () => {
+    expect(rollbackOffer(claude, at('2.1.320', 'standalone'), '2.1.300')).toEqual({ version: '2.1.300', command: 'claude install 2.1.300' })
+    expect(rollbackOffer(claude, at('2.1.300', 'standalone'), '2.1.300')).toBeUndefined()
+    expect(rollbackOffer(claude, at('2.1.320', 'standalone'), undefined)).toBeUndefined()
+    expect(rollbackOffer(claude, { source: 'path', owner: 'npm', path: '/x/claude' }, '2.1.300')).toBeUndefined()
+  })
+
+  it('shows the command to copy when it needs administrator rights, and the version alone without a command', () => {
+    expect(rollbackOffer(codex, at('0.165.0', 'npm', { needsElevation: true }), '0.160.0')).toEqual({ version: '0.160.0', command: 'npm install -g @openai/codex@0.160.0', manual: true })
+    expect(rollbackOffer(codex, at('0.165.0', 'brew'), '0.160.0')).toEqual({ version: '0.160.0' })
+    expect(rollbackOffer(codex, at('0.165.0', 'managed'), '0.160.0')).toEqual({ version: '0.160.0' })
   })
 })
 

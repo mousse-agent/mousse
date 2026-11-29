@@ -33,6 +33,20 @@ export type TurnActions = {
    * before that turn on a new branch, and the original stays a version to switch back to.
    */
   editPrompt?: (promptId: string, turnId: string, text: string) => Promise<void>;
+  /**
+   * "Go back to <version>" beside a failed turn's error: present while the thread's provider CLI differs from the
+   * version a turn last finished on with it, and Mousse can install that one itself.
+   */
+  rollback?: RollbackAction;
+};
+
+/** Installs the CLI version that last worked; resolves when that ended, having said how it went. */
+export type RollbackAction = {
+  /** The button's text, the version in it ("Go back to v2.1.3"). */
+  label: string;
+  /** Tooltip and accessible name. */
+  title: string;
+  run: () => Promise<void>;
 };
 
 export const TurnActionsContext = createContext<TurnActions | null>(null);

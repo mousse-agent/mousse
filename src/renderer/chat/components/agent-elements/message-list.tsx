@@ -31,7 +31,7 @@ import { holdReplyPacing } from "../../../lib/replyPacingSetting";
 import { LiveMarkdown } from "./live-markdown";
 import { ReplyImageMessage, ReplyImageThread, THREAD_IMAGES, threadImageUrl } from "./thread-images";
 import { ErrorMessage } from "./error-message";
-import { errorAction } from "../../adapters/mousseToUI";
+import { errorAction, offersRollback } from "../../adapters/mousseToUI";
 import { useTurnActions } from "./turn-actions";
 import type { CustomToolRendererProps } from "./types";
 import { ToolRowBase } from "./tools/tool-row-base";
@@ -3446,6 +3446,8 @@ const AssistantParts = memo(function AssistantParts({
   const retryTitle =
     retryPromptId && turnActions ? turnActions.retryTitle(retryPromptId) : null;
   const retry = retryPromptId && turnActions ? turnActions.retry : undefined;
+  // Going back to the CLI version that last worked: on the last turn's error only, like Retry.
+  const rollback = retryPromptId ? turnActions?.rollback : undefined;
 
   const { elements } = useMemo(() => {
     const elems: React.ReactNode[] = [];
@@ -3541,6 +3543,7 @@ const AssistantParts = memo(function AssistantParts({
             title={part.title}
             message={part.message}
             action={errorAction(part.code)}
+            rollback={rollback && offersRollback(part.code) ? rollback : undefined}
             onRetry={
               retry && retryPromptId && retryTitle !== null
                 ? () => retry(retryPromptId)
@@ -3596,6 +3599,7 @@ const AssistantParts = memo(function AssistantParts({
     retryPromptId,
     retry,
     retryTitle,
+    rollback,
     suppressQuestionTool,
     ToolRendererComponent,
     toolRenderers,

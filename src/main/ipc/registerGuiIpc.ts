@@ -4315,7 +4315,8 @@ export function registerGuiIpc(
   registerHandler('providers:instances:install', async (_e, instanceId: string) => installInstance({ instanceId }))
   registerHandler('providers:instances:cancelInstall', async (_e, operationId: string) =>
     cancelInstanceInstall({ operationId }))
-  registerHandler('providers:instances:update', async (_e, instanceId: string) => updateInstance({ instanceId }))
+  registerHandler('providers:instances:update', async (_e, instanceId: string, version?: string) =>
+    updateInstance({ instanceId, ...(typeof version === 'string' ? { version } : {}) }))
   registerHandler('providers:instances:signIn', async (_e, instanceId: string, method?: string) =>
     signInInstance({ instanceId, method }))
   registerHandler('providers:instances:respondSignIn', async (_e, operationId: string, response: unknown) =>
