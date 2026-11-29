@@ -191,6 +191,23 @@
       "expiresAt": "2026-11-29T12:22:30.399Z"
     },
     {
+      "task": "remote-thread-turn-files",
+      "session": "Animatrix-8e91db",
+      "machine": "Animatrix",
+      "branch": "remote-thread-turn-files",
+      "paths": [
+        "src/mms/git/turnFile.ts",
+        "src/mms/protocol/handlers.ts",
+        "src/shared/bridge/routed.ts",
+        "src/shared/net/accessClasses.ts",
+        "tests/net/bridge/routed/routedVersions.json",
+        "src/renderer/components/changes/turnFileOpen.ts",
+        "src/renderer/chat/components/agent-elements/turn-recorded-files.ts"
+      ],
+      "claimedAt": "2026-11-29T11:43:47.144Z",
+      "expiresAt": "2026-11-29T13:43:47.144Z"
+    },
+    {
       "task": "svg-phone-uploads",
       "session": "agibook-b5d10d",
       "machine": "agibook",
