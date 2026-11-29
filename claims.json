@@ -46,6 +46,23 @@
       "expiresAt": "2026-11-29T08:39:31.517Z"
     },
     {
+      "task": "instance-badge-selector-sidebar",
+      "session": "Animatrix-1d27d9",
+      "machine": "Animatrix",
+      "branch": "instance-badge-selector-sidebar",
+      "paths": [
+        "src/renderer/components/ComposerFooter.tsx",
+        "src/renderer/components/ThreadRowDetails.tsx",
+        "src/renderer/lib/providerSnapshots.ts",
+        "src/renderer/lib/providerIcons.tsx",
+        "src/renderer/components/settings/SettingsModelPicker.tsx",
+        "src/renderer/styles/app.css",
+        "src/renderer/styles/threads-sidebar.css"
+      ],
+      "claimedAt": "2026-11-29T17:39:58.868Z",
+      "expiresAt": "2026-11-29T19:39:58.868Z"
+    },
+    {
       "task": "issue-2044-join-repeated-messages",
       "session": "LAPTOP-HIEROJK7-987856",
       "machine": "LAPTOP-HIEROJK7",
