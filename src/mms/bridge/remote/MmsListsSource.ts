@@ -128,6 +128,7 @@ export interface ListsSnapshot {
           | 'native'
           | 'automationManager'
           | 'runsOn'
+          | 'goal'
         >
       >
   >
@@ -452,6 +453,8 @@ export class MmsListsSource {
                 ...(thread.runsOn ? { runsOn: thread.runsOn } : {}),
                 // A chat made for its first message: a window binds that message (`Thread.firstSendPending`).
                 ...(thread.firstSendPending ? { firstSendPending: true } : {}),
+                // Its goal (`/goal`), which the composer there shows and changes as here.
+                ...(thread.goal ? { goal: thread.goal } : {}),
                 // A title still being named shows dimmed there as here; the other sources look the same, so only this one is sent.
                 ...(thread.titleSource === 'provisional' ? { titleSource: 'provisional' as const } : {})
               }

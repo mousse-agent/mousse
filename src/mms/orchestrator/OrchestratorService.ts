@@ -11,7 +11,7 @@ import { latestReplyPreview } from '../../shared/threadPreview'
 import type { SecretToolHost } from '../run/mcp/appTools/secrets'
 import { maskedCopy, maskInPlace, type SecretMasker } from '../secrets/secretMasking'
 import { admittedSelection, modelChangeNote, previousTurnModel, turnMarker, turnMarkerText } from './contextHandoff'
-import { GOAL_SOURCE, ThreadGoals } from './threadGoals'
+import { GOAL_SOURCE, ThreadGoals, type GoalTurn } from './threadGoals'
 import { goalNote, type GoalTurnOutcome } from '../../shared/threadGoal'
 import { AppletStore } from '../applets/AppletStore'
 import { publishAppletPresentation, recoverAppletPresentation } from '../applets/publishPresentation'
@@ -3126,13 +3126,14 @@ export class OrchestratorService extends EventEmitter {
     })
   }
 
-  /** Queues a goal turn and makes sure it runs after whatever runs now. */
-  private queueGoalTurn(threadId: string, turn: { visible: true; text: string } | { visible: false }): void {
+  /** Queues a goal turn and makes sure it runs after whatever runs now, at no more than the goal's limit. */
+  private queueGoalTurn(threadId: string, turn: GoalTurn): void {
     const session = this.getOrCreateSession(threadId)
     const mode = getLastUserChatMode(session.messages) ?? 'agent'
+    const limit = turn.permissionMode ? { permissionMode: turn.permissionMode } : {}
     // The next goal turns say only "continue"; the goal itself reaches the model in the note every goal turn starts with.
-    if (turn.visible) this.enqueueForThread(threadId, { content: turn.text, mode }, { source: GOAL_SOURCE })
-    else this.enqueueForThread(threadId, { content: CONTINUE_TEXT, mode }, { source: GOAL_SOURCE, internal: true })
+    if (turn.visible) this.enqueueForThread(threadId, { content: turn.text, mode }, { source: GOAL_SOURCE, ...limit })
+    else this.enqueueForThread(threadId, { content: CONTINUE_TEXT, mode }, { source: GOAL_SOURCE, internal: true, ...limit })
     if (session.isTurnRunning() || session.turnAdmitted) session.drainAfterSettle = true
     else this.scheduleQueueDrain(session)
   }
@@ -3158,15 +3159,18 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  /** `threads.goal`: what the composer's `/goal` and the goal marker do. */
-  threadGoal(threadId: string, action: 'show' | 'set' | 'adopt' | 'clear' | 'continue' | 'stop', text?: string): { goal: Thread['goal'] | null; text?: string } {
-    if (action === 'set') return { goal: this.goals.set(threadId, text ?? '') }
-    if (action === 'adopt') return { goal: this.goals.adopt(threadId, text ?? '') }
+  /**
+   * `threads.goal`: what the composer's `/goal` and the goal marker do. `limit`: the most another computer's device may
+   * run turns in here (a routed call); a goal it sets, adopts or continues keeps every turn it starts within it.
+   */
+  threadGoal(threadId: string, action: 'show' | 'set' | 'adopt' | 'clear' | 'continue' | 'stop', text?: string, limit?: PermissionMode): { goal: Thread['goal'] | null; text?: string } {
+    if (action === 'set') return { goal: this.goals.set(threadId, text ?? '', limit) }
+    if (action === 'adopt') return { goal: this.goals.adopt(threadId, text ?? '', limit) }
     if (action === 'clear') {
       this.goals.clear(threadId)
       return { goal: null }
     }
-    if (action === 'continue') return { goal: this.goals.continue(threadId) }
+    if (action === 'continue') return { goal: this.goals.continue(threadId, limit) }
     if (action === 'stop') {
       // The goal stops first, so the turn the Stop ends does not queue the next one.
       this.goals.stopped(threadId)
@@ -18216,6 +18220,11 @@ export class OrchestratorService extends EventEmitter {
       this.cancelQueuedRuns([item.runId])
       this.scheduleQueueDrain(session, opts)
       return
+    }
+    // A goal turn starts within the goal's limit as it is now, also one queued before a device continued the goal.
+    if (item.source === GOAL_SOURCE) {
+      const goalLimit = strictestMode(item.permissionMode, this.goals.permissionLimit(session.threadId))
+      if (goalLimit) item = { ...item, permissionMode: goalLimit }
     }
     const managedByStartup = opts?.managedByStartup === true
     // The Stop fence at promotion: an entry that starts work on behalf of a parent and was queued before a

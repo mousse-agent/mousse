@@ -2326,8 +2326,8 @@ export function OrchestratorChat() {
         <ChainHoldNotice threadId={newChat ? null : activeThreadId} />
         <SetupFailureNotice threadId={activeThreadId} />
         <ArchiveKeptNotice threadId={activeThreadId} />
-        {/* A goal is the computer's that runs the thread (`threads.goal` is not routed): none for another computer's thread. */}
-        <GoalNotice threadId={newChat || remoteNode ? null : activeThreadId} />
+        {/* A thread of another computer shows its goal from its row there; its Stop and Continue go there (`threads.goal` routes). */}
+        <GoalNotice threadId={newChat ? null : activeThreadId} />
         {commandInfo && <CommandInfoNotice message={commandInfo} onDismiss={() => setCommandInfo(null)} />}
         <ServiceLostNotice lost={connectionFailed} onReconnect={retryConnection} onDismiss={() => setConnectionFailed(false)} />
         <ComposerNoticeSource notice={lastSteer ? { tone: 'info', title: 'Steered', detail: lastSteer.text, onDismiss: () => setLastSteer(null) } : null} />

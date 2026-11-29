@@ -224,6 +224,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'threads.clearContext': 'work',
     'threads.compact': 'work',
     'threads.stopCompaction': 'work',
+    // Setting or continuing a goal starts turns.
+    'threads.goal': 'work',
     'orchestrator.answerQuestions': 'work',
     'orchestrator.dismissQuestions': 'work',
     'queue.enqueue': 'work',

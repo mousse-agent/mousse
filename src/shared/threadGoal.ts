@@ -3,6 +3,7 @@
  * until the agent reports it met (`goal_update`), the agent is blocked, a limit is reached or the person stops it.
  * The goal is saved on the thread (`Thread.goal`), so it survives a restart.
  */
+import type { PermissionMode } from './permissionMode'
 
 /** `working`: Mousse starts the next turn after each one. The others start nothing until Continue. */
 export type ThreadGoalState = 'working' | 'met' | 'stuck' | 'stopped'
@@ -39,6 +40,11 @@ export interface ThreadGoal {
   silentTurns: number
   /** The agent's latest report. */
   lastReport?: GoalReport
+  /**
+   * The most a goal turn may run in: the limit this computer gives the device that set or continued the goal from
+   * another of the user's computers. A person at this computer who sets or continues it removes it. It only narrows.
+   */
+  permissionLimit?: PermissionMode
   setAt: string
   updatedAt: string
 }
@@ -67,15 +73,18 @@ function clip(text: string, max: number): string {
   return trimmed.length > max ? `${trimmed.slice(0, max - 1)}…` : trimmed
 }
 
-/** A new goal, counting the turn that starts it. */
-export function newGoal(text: string, turnLimit: number, now: string, epoch: string): ThreadGoal {
-  return { text: text.trim().slice(0, MAX_GOAL_TEXT), epoch, state: 'working', turns: 1, turnLimit: normalizeGoalTurnLimit(turnLimit), silentTurns: 0, setAt: now, updatedAt: now }
+/** A new goal, counting the turn that starts it; `permissionLimit` when another computer's device set it. */
+export function newGoal(text: string, turnLimit: number, now: string, epoch: string, permissionLimit?: PermissionMode): ThreadGoal {
+  return { text: text.trim().slice(0, MAX_GOAL_TEXT), epoch, state: 'working', turns: 1, turnLimit: normalizeGoalTurnLimit(turnLimit), silentTurns: 0, ...(permissionLimit ? { permissionLimit } : {}), setAt: now, updatedAt: now }
 }
 
-/** Continue: the goal works again with a fresh allowance of turns, counting the turn Continue starts. */
-export function continuedGoal(goal: ThreadGoal, turnLimit: number, now: string, epoch: string): ThreadGoal {
-  const { stoppedBy: _stoppedBy, ...rest } = goal
-  return { ...rest, epoch, state: 'working', turns: 1, turnLimit: normalizeGoalTurnLimit(turnLimit), silentTurns: 0, updatedAt: now }
+/**
+ * Continue: the goal works again with a fresh allowance of turns, counting the turn Continue starts. Its limit is the
+ * one of whoever continues it: a device's, or none for a person at this computer.
+ */
+export function continuedGoal(goal: ThreadGoal, turnLimit: number, now: string, epoch: string, permissionLimit?: PermissionMode): ThreadGoal {
+  const { stoppedBy: _stoppedBy, permissionLimit: _earlier, ...rest } = goal
+  return { ...rest, epoch, state: 'working', turns: 1, turnLimit: normalizeGoalTurnLimit(turnLimit), silentTurns: 0, ...(permissionLimit ? { permissionLimit } : {}), updatedAt: now }
 }
 
 export function stoppedGoal(goal: ThreadGoal, cause: GoalStopCause, now: string): ThreadGoal {
