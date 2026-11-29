@@ -7,9 +7,12 @@ import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import type { BotStore } from '../../src/mms/bots/store/BotStore'
 import { MmsListsSource } from '../../src/mms/bridge/remote/MmsListsSource'
 import { MmsRemoteBackend } from '../../src/mms/bridge/remote/MmsBackend'
+import { RemoteApi } from '../../src/mms/bridge/remote/RemoteApi'
 import { MmsThreadSource } from '../../src/mms/bridge/remote/MmsThreadSource'
 import type { ThreadSourceEvent } from '../../src/mms/bridge/remote/ThreadStreamAdapter'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
+import { systemClock } from '../../src/mms/net/clock'
+import type { RpcContext } from '../../src/mms/net/contracts'
 import { testHarness } from '../../src/mms/run/testkit/harness'
 import type { BotDefinition } from '../../src/shared/bots/personal/definition'
 import { slotsAllOn, withSlots } from '../../src/shared/bots/personal/modelSlots'
@@ -167,5 +170,48 @@ describe('threads answered as a bot', () => {
     } finally {
       off()
     }
+  })
+
+  it('loads kept memories only for sends from devices with Reach, including queued sends', async () => {
+    const remembered = 'The owner grows purple tomatoes.'
+    memory.save(bot.id, { lane: 'chat', kind: 'owner', text: remembered })
+    const hiddenFor = (node?: string) => () => node !== 'reached'
+    mms.botReach = {
+      canReach: (_botId, node) => !hiddenFor(node)(),
+      hiddenFor, level: () => 'full', everyone: () => false, devices: async () => [], onChange: () => () => {}
+    }
+    const api = new RemoteApi(new MmsRemoteBackend(mms), systemClock)
+    const cases = [
+      { node: 'outside', method: 'orchestrator.send', via: 'phone' },
+      { node: 'outside', method: 'queue.enqueue', via: 'phone' },
+      { node: 'outside', method: 'orchestrator.send', via: 'routed' },
+      { node: 'reached', method: 'orchestrator.send', via: 'phone' },
+      { node: 'reached', method: 'orchestrator.send', via: 'routed' }
+    ] as const
+    for (const [index, { node, method, via }] of cases.entries()) {
+      const { thread } = await create()
+      const request = { threadId: thread.id, content: 'What do you remember?', mode: 'agent' }
+      if (via === 'phone') {
+        const context = { id: `phone-${index}`, caller: { node }, signal: new AbortController().signal, deadlineAt: Date.now() + 10_000 } as unknown as RpcContext
+        await api.methods().find((entry) => entry.method === method)!.handle(request, context)
+      } else {
+        const connection = { clientType: 'bridge', capabilities: new Set(), bridgeCaller: { node, maxPermissionMode: 'ask' } } as HandlerContext['connection']
+        await dispatchMethod({ mms, globalSequence: () => 0, connection }, method, request)
+      }
+      await vi.waitFor(() => expect(vendor.bridges[index]).toBeDefined(), { timeout: 10_000 })
+      expect(vendor.bridges[index].turnPreamble.includes(remembered), `${via} ${method} from ${node}`).toBe(node === 'reached')
+    }
+  })
+
+  it('keeps the first-turn journal entry forgotten when the thread continues', async () => {
+    const { thread } = await create()
+    const send = (content: string) => mms.orchestrator.send({ content, mode: 'agent' }, false, { threadId: thread.id, clientRequestId: content })
+    const journal = () => memory.journal(bot.id).filter((row) => row.threadId === thread.id)
+    await send('First question')
+    expect(journal()).toHaveLength(1)
+    await mms.personalBots!.wipeMemory(bot.id, 'saved')
+    expect(journal()).toHaveLength(0)
+    await send('Next question')
+    expect(journal()).toHaveLength(0)
   })
 })
