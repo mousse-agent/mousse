@@ -302,11 +302,11 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...BROWSER_SETUP_METHODS,
   ...WORKFLOW_RUN_METHODS,
   'workflows.list', 'workflows.get', 'workflows.getRevision', 'workflows.create',
-  'workflows.saveDraft', 'workflows.publish', 'workflows.archive',
+  'workflows.saveDraft', 'workflows.publish', 'workflows.archive', 'workflows.unarchive',
   'workflows.duplicate', 'workflows.importBundle', 'workflows.exportBundle',
   'workflows.validate', 'workflows.listRevisions', 'workflows.restoreRevision',
   'agentDefinitions.list', 'agentDefinitions.get', 'agentDefinitions.create',
-  'agentDefinitions.saveDraft', 'agentDefinitions.publish', 'agentDefinitions.archive',
+  'agentDefinitions.saveDraft', 'agentDefinitions.publish', 'agentDefinitions.archive', 'agentDefinitions.unarchive',
   'agentDefinitions.duplicate', 'agentDefinitions.importBundle',
   'agentDefinitions.exportBundle', 'agentDefinitions.validate', 'agentDefinitions.tryRun',
   'agentDefinitions.tryRunPending', 'agentDefinitions.tryRunAnswer',
@@ -4164,8 +4164,7 @@ export function registerGuiIpc(
       instanceId: input?.instanceId,
       key: input?.key,
       value: input?.value,
-      expectedRevision: input?.expectedRevision,
-      ...(input?.confirmShared === true ? { confirmShared: true } : {})
+      expectedRevision: input?.expectedRevision
     }))
   // A Codex entry's model provider, on this computer's service only; the key comes back masked.
   registerHandler('providers:instances:modelRoute', async (_e, instanceId: string) => instanceModelRoute({ instanceId }))

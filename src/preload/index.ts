@@ -1401,7 +1401,7 @@ const api = {
       /** The provider's own settings file (Claude's settings.json), secrets masked; null when Mousse does not edit it. */
       vendorSettings: (instanceId: string): Promise<VendorSettingsView | null> =>
         ipcRenderer.invoke('providers:instances:vendorSettings', instanceId),
-      /** Sets or removes (`value: null`) one setting there; a file shared with the terminal needs `confirmShared`. */
+      /** Sets or removes (`value: null`) one setting there. */
       setVendorSetting: (input: SetVendorSettingInput): Promise<VendorSettingsView> =>
         ipcRenderer.invoke('providers:instances:setVendorSetting', input),
       /** A Codex entry's model provider, or the one its config.toml offers (key masked); null for other agents. */
@@ -1514,7 +1514,7 @@ const api = {
       ipcRenderer.on('diagnostics:memoryNotice', handler)
       return () => ipcRenderer.removeListener('diagnostics:memoryNotice', handler)
     },
-    /** Writes a service heap snapshot to `diagnostics/heap-snapshots/`, after the person confirmed the warning. */
+    /** Writes a service heap snapshot to `diagnostics/heap-snapshots/`, on a click of Write in Settings. */
     heapSnapshot: (): Promise<{ file: string; mb: number }> => ipcRenderer.invoke('diagnostics:heapSnapshot'),
     /**
      * The window's own counters (mounted turns and rows, its caches), read only when the profiler asks for this

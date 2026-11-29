@@ -4669,8 +4669,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           key: asString(p.key, 'key', 128),
           value,
           // The revision the edit was made on: a file changed on disk since is refused.
-          expectedRevision: asString(p.expectedRevision, 'expectedRevision', 64),
-          ...(p.confirmShared === true ? { confirmShared: true } : {})
+          expectedRevision: asString(p.expectedRevision, 'expectedRevision', 64)
         })
       }
     }

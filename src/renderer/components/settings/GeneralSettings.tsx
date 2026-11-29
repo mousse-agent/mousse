@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import type { MousseSettings, MousseSettingsUpdate } from '../../../shared/settings'
 import type { UpdateState } from '../../../shared/updates'
 import { subscribeToUpdates, updateActions, useUpdateStore } from '../../stores/updateStore'
-import { InstallConfirm } from '../updates/InstallConfirm'
+import { InstallConfirm, restartToUpdate } from '../updates/InstallConfirm'
 import { UpdateErrorNotice } from '../updates/UpdateErrorNotice'
 import { AlertTriangle, Check, Copy, Download, Info, Loader2, RefreshCw, RotateCcw, ShieldCheck } from '../../lib/icons'
 import { normalizeErrorReportSettings } from '../../../shared/bugReports'
@@ -158,7 +158,7 @@ function AboutRow() {
       break
     }
     case 'downloaded':
-      control = <button type="button" className="settings-btn" onClick={() => setConfirming(true)}>
+      control = <button type="button" className="settings-btn" onClick={() => void restartToUpdate(() => setConfirming(true))}>
         <RotateCcw size={14} />Restart to update
       </button>
       break

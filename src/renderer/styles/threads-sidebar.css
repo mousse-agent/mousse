@@ -1493,13 +1493,6 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
   overflow-wrap: anywhere;
 }
 
-/* The "Remove project" confirmation: one line. */
-.threads-sidebar-remove-project {
-  margin: 0;
-  font-size: 13px;
-  color: var(--text-primary);
-}
-
 /* Where a dragged project or thread will land. */
 .threads-sidebar-project.drop-before,
 .threads-sidebar-project.drop-after {
