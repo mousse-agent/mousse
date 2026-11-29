@@ -249,3 +249,38 @@ describe('the bot list', () => {
     expect(bead().getAttribute('aria-label')).toBe('Mousse')
   })
 })
+
+describe('More', () => {
+  const openMore = async () => {
+    await hover()
+    await click(button('More'))
+  }
+
+  it.each([
+    ['Open Mousse', 'openMousse'],
+    ['Hide the pill', 'hide'],
+    ['Quit Mousse', 'quit']
+  ] as const)('%s calls window.mousse.pill.%s and closes the menu', async (label, call) => {
+    await mount()
+    await openMore()
+    expect(document.activeElement).toBe(document.body)
+    await click(menuItem(label))
+    expect(daemon.pill[call]).toHaveBeenCalledTimes(1)
+    for (const other of ['openMousse', 'hide', 'quit'] as const) if (other !== call) expect(daemon.pill[other]).not.toHaveBeenCalled()
+    expect(host.querySelector('[role="menu"]')).toBeNull()
+  })
+
+  it('opens from a right-click on the bead, names the bot, and closes when the pointer leaves the pill', async () => {
+    await mount()
+    await act(async () => { bead().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })) })
+    await settle()
+    const menu = host.querySelector('[role="menu"]')
+    expect(menu?.getAttribute('aria-label')).toBe('More')
+    expect(menu?.textContent).toContain('Mousse')
+    expect(daemon.pill.resize.mock.lastCall?.[0].height).toBeGreaterThan(56)
+
+    await leave()
+    expect(host.querySelector('[role="menu"]')).toBeNull()
+    expect(daemon.pill.resize).toHaveBeenLastCalledWith({ layout: 'bead', width: 56, height: 56, beadSize: 56 })
+  })
+})
