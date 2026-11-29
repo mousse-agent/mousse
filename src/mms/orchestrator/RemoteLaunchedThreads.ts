@@ -1,4 +1,4 @@
-import { ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_CHAIN_KEY, ROUTED_AGENT_KEY, ROUTED_AGENT_READ, ROUTED_RUN_WAIT_DEADLINE_MS, ROUTED_RUN_WAIT_MAX_MS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
+import { ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_CHAIN_KEY, ROUTED_AGENT_KEY, ROUTED_HELD_SEND_METHOD, ROUTED_AGENT_READ, ROUTED_RUN_WAIT_DEADLINE_MS, ROUTED_RUN_WAIT_MAX_MS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import { outgoingMessageText, qualifyRoutedResult, ROUTED_THREAD_ID_KEYS } from '../../shared/bridge/routedIds'
 import { parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { DomainRpcError } from '../protocol/domainRegistry'
@@ -196,6 +196,13 @@ export function remoteReachRefusal(error: unknown, computer: string, what: strin
 export type RemoteSent = { status: 'sent'; runId?: string; queued: boolean; replayed: boolean; mode?: string }
 /** A message that computer keeps at its chain's limit for a person there to Continue or Stop (issue #2045). */
 export type RemoteHeld = { status: 'held'; holdId: string; replayed: boolean; joined?: true; note: string }
+/** What became of a held message there (`ROUTED_HELD_SEND_METHOD`): sent by Continue, still held, stopped, failed, or unknown. */
+export type RemoteHeldState =
+  | { status: 'sent'; runId?: string; queued: boolean }
+  | { status: 'held'; holdId: string }
+  | { status: 'stopped' }
+  | { status: 'failed'; reason: string }
+  | { status: 'unknown' }
 
 export class RemoteLaunchedThreads {
   private timer: ReturnType<typeof setTimeout> | undefined
@@ -564,6 +571,33 @@ export class RemoteLaunchedThreads {
       queued: sent.queued === true,
       replayed: sent.replayed === true,
       ...(typeof sent.mode === 'string' ? { mode: sent.mode } : {})
+    }
+  }
+
+  /**
+   * What became of a message from here that computer held for a person (issue #2045), sent with `clientRequestId`: a read
+   * marked as the agent's, so that computer looks it up under this computer's own name. A failure is the refusal that
+   * says why (an older computer: `computer_outdated`).
+   */
+  async heldSend(target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId'>, clientRequestId: string, mark: RoutedAgentMark): Promise<RemoteHeldState> {
+    let result: unknown
+    try {
+      result = (await this.call(target, ROUTED_HELD_SEND_METHOD, { threadId: target.remoteThreadId, clientRequestId, [ROUTED_AGENT_KEY]: mark }, { what: 'reading what became of the message' })).result
+    } catch (error) {
+      throw remoteReachRefusal(error, target.computer, 'reading what became of the message')
+    }
+    const state = isRecord(result) ? result : {}
+    switch (state.status) {
+      case 'sent':
+        return { status: 'sent', ...(typeof state.runId === 'string' ? { runId: state.runId } : {}), queued: state.queued === true }
+      case 'held':
+        return { status: 'held', holdId: typeof state.holdId === 'string' ? state.holdId : '' }
+      case 'stopped':
+        return { status: 'stopped' }
+      case 'failed':
+        return { status: 'failed', reason: typeof state.reason === 'string' ? state.reason : 'it could not be sent' }
+      default:
+        return { status: 'unknown' }
     }
   }
 

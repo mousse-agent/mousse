@@ -127,7 +127,7 @@ import { botMessage } from '../run/mcp/appTools/agentMessage'
 type BotSender = { botId: string; name: string; look?: BotLook; activationId: string; limit?: PermissionMode }
 import { createHash, randomUUID } from 'node:crypto'
 import { QueueCommands, type QueueIntent } from '../run/QueueCommands'
-import { AgentMessageHeld, CHAIN_BUDGET, chainIdOf, JOINED_SEND_COMMAND, type ChainHoldKind, type ChainHoldRecord, type ChainMessage } from '../run/AgentChains'
+import { AgentMessageHeld, CHAIN_BUDGET, chainIdOf, holdOutcomeNote, JOINED_SEND_COMMAND, type ChainHoldKind, type ChainHoldRecord, type ChainMessage } from '../run/AgentChains'
 import { postNote } from '../run/mcp/appTools/threadNotes'
 import type { PlannedQueueCommand, QueueEffects } from '../queue/queueJournal'
 import { modeFactsFor, prepareSkills, sessionInstructions, settingsToolEnabled, turnPreamble, type SkillsContext } from '../run/mcp/appTools/assemble'
@@ -167,6 +167,7 @@ import { remoteSubagentPreamble, subagentPreamble, withoutSubagentPreamble } fro
 import { parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { RemoteThreadLaunches, type RemoteLaunchOutcome } from './RemoteThreadLaunches'
 import { RemoteLaunchedThreads, RemoteThreadRefusal, chainRefusal } from './RemoteLaunchedThreads'
+import { RemoteHeldSends } from './remoteHeldSends'
 import { ROUTED_AGENT_BOT_SINCE, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import { lookFields, type BotLook } from '../../shared/bots/personal/look'
 import { REMOTE_THREAD_COMMAND, remoteThreadFingerprint, remoteThreadRefusal } from './remoteThreadRequest'
@@ -1412,6 +1413,7 @@ export class OrchestratorService extends EventEmitter {
     this.runTimeLimits?.close()
     this.remoteLaunches?.close()
     this.remoteThreads?.close()
+    this.remoteHeldSends?.close()
     void this.computerDriver?.close()
     await this.lifecycle.waitForIdle(timeoutMs)
     for (const timer of this.persistTimers.values()) clearTimeout(timer)
@@ -1563,6 +1565,8 @@ export class OrchestratorService extends EventEmitter {
   private remoteLaunches?: RemoteThreadLaunches
   /** The thread tools and Stops on those threads (issue #1160); likewise. */
   private remoteThreads?: RemoteLaunchedThreads
+  /** Messages agents here sent that another computer holds for a person there, followed until they answer (#2045). */
+  private remoteHeldSends?: RemoteHeldSends
 
   /**
    * The user's other computers, for remote subagents (issue #469). Composed with Bridge, which sets it
@@ -3244,6 +3248,8 @@ export class OrchestratorService extends EventEmitter {
     this.remoteLaunches = undefined
     this.remoteThreads?.close()
     this.remoteThreads = undefined
+    this.remoteHeldSends?.close()
+    this.remoteHeldSends = undefined
     this.runEngine = engine
     this.installQueueJournal()
     if (!engine) return
@@ -3301,6 +3307,24 @@ export class OrchestratorService extends EventEmitter {
     })
     // Stops a restart left undelivered are sent once that computer answers.
     this.remoteThreads.start()
+    // Messages held on another computer, before a restart too, are followed until the person there answers.
+    this.remoteHeldSends = new RemoteHeldSends({
+      db: engine.store.db,
+      read: (row) => {
+        if (!this.remoteThreads) return Promise.reject(new RemoteThreadRefusal('computer_offline', `${row.computer} cannot be reached now.`, row.computer))
+        return this.remoteThreads.heldSend({ node: row.node, computer: row.computer, remoteThreadId: row.remoteThreadId }, row.requestKey, row.mark)
+      },
+      watch: (row, runId) => {
+        if (!this.settleNotices) throw new Error('Mousse cannot watch threads without the run engine.')
+        this.settleNotices.watch({ messageKey: row.requestKey, watcherThreadId: row.senderThreadId, watcherRunId: row.senderRunId, targetThreadId: row.remoteThreadId, runId, targetNode: row.node })
+      },
+      note: (row, key, text) => {
+        // A sender that is gone (deleted, expired) gets no note: nothing would show it.
+        if (!this.threadStore?.getThread(row.senderThreadId) || this.isExpired(row.senderThreadId)) return
+        postNote(engine, key, { kind: 'agent_note', senderThreadId: row.senderThreadId, senderRunId: row.senderRunId, senderTitle: null, senderAccess: 'agent', from: 'relay', attention: 'none', text }, row.senderThreadId)
+      }
+    })
+    this.remoteHeldSends.start()
     this.installTitleGuard()
     this.attachInFlightCanceller()
     // Input (4) of the hold predicate: synchronous, in memory, never throws (it is read inside transactions).
@@ -5985,7 +6009,7 @@ export class OrchestratorService extends EventEmitter {
     const title = this.titleOf(hold.targetThreadId)
     const payload: AgentNotePayload = {
       kind: 'agent_note', senderThreadId: hold.senderThreadId, senderRunId: hold.senderRunId ?? '', senderTitle: null, senderAccess: 'agent', from: 'relay', attention: 'none',
-      text: `Your message to ${title ? `"${title}" (thread ${hold.targetThreadId})` : `thread ${hold.targetThreadId}`} was held when its chain of agent messages reached ${CHAIN_BUDGET}. ${outcome} It began: "${text.length > 300 ? `${text.slice(0, 300)}…` : text}"`
+      text: holdOutcomeNote(title ? `"${title}" (thread ${hold.targetThreadId})` : `thread ${hold.targetThreadId}`, outcome, text)
     }
     try {
       postNote(this.requireRunEngine(), `chain-hold:${hold.holdId}`, payload, hold.senderThreadId)
@@ -6556,14 +6580,20 @@ export class OrchestratorService extends EventEmitter {
         if (denied) return Promise.reject(new RemoteThreadRefusal(denied.code, denied.message, target.computer))
         return service.follow(target, request)
       },
-      send: (target, input, options) => {
+      send: async (target, input, options) => {
         const mark = this.remoteAgentMark(options.actor, true, 'thread_send')
         // The owner's bot is shown there by its name and face; a computer from before it drops them (`ROUTED_DROPPABLE_KEYS`).
         const bot = options.actor.remote ? undefined : this.botSenderOf(options.actor, 'thread_send')
         // The sender's chain: past the limit that computer holds the message for a person there, as one computer does
         // (issue #2045). A computer from before it drops it and refuses the message.
         const chain = options.actor.remote || bot ? undefined : chainIdOf(this.requireRunEngine().store, options.actor.runId)
-        return service.send(target, input, { clientRequestId: options.clientRequestId, mark, ...(bot ? { bot: this.routedBot(bot) } : {}), ...(chain ? { chain } : {}) })
+        const sent = await service.send(target, input, { clientRequestId: options.clientRequestId, mark, ...(bot ? { bot: this.routedBot(bot) } : {}), ...(chain ? { chain } : {}) })
+        // Held there: followed until the person answers, so this thread learns what they chose, and a retry learns it now.
+        if (sent.status !== 'held' || !this.remoteHeldSends) return sent
+        return this.remoteHeldSends.held({
+          requestKey: options.clientRequestId, node: target.node, computer: target.computer, remoteThreadId: target.remoteThreadId, holdId: sent.holdId,
+          senderThreadId: options.actor.threadId, senderRunId: options.actor.runId, mark, notify: options.notify === true, preview: input.content
+        }, sent)
       },
       steer: (target, runId, text, options) => service.steer(target, runId, text, { clientRequestId: options.clientRequestId, mark: this.remoteAgentMark(options.actor, true, 'thread_send') }),
       interrupt: (target, runId, options) => service.interrupt(target, runId, { clientRequestId: options.clientRequestId, mark: this.remoteAgentMark(options.actor, false, 'thread_stop') }),
@@ -7245,6 +7275,25 @@ export class OrchestratorService extends EventEmitter {
     if (runningMinutes === undefined || sent.queued || !sent.runId || !this.runTimeLimits) return sent
     this.runTimeLimits.set(sent.runId, threadId, runningMinutes)
     return { ...sent, deadlineMinutes: runningMinutes }
+  }
+
+  /**
+   * What became of a message an agent on another computer sent here under `key` (already named after that computer), for
+   * its computer's read (`ROUTED_HELD_SEND_METHOD`, issue #2045): sent (its run), still held, stopped, failed (why), or
+   * unknown here. Reads only.
+   */
+  remoteSendState(threadId: string, key: string): { status: 'sent'; runId: string; queued: boolean } | { status: 'held'; holdId: string } | { status: 'stopped' } | { status: 'failed'; reason: string } | { status: 'unknown' } {
+    const sent = this.earlierAgentSend(threadId, key)
+    if (sent) return { status: 'sent', runId: sent.runId, queued: sent.queued }
+    const hold = this.requireRunEngine().chains.holdByRequestKey(key)
+    if (!hold || hold.targetThreadId !== threadId) return { status: 'unknown' }
+    if (hold.status === 'stopped') return { status: 'stopped' }
+    if (hold.status === 'failed') {
+      const reason = (hold.result as { reason?: unknown } | undefined)?.reason
+      return { status: 'failed', reason: typeof reason === 'string' ? reason : 'it could not be sent' }
+    }
+    // Held, or claimed by a Continue whose send is being written: it is not sent yet.
+    return { status: 'held', holdId: hold.holdId }
   }
 
   /** A routed `orchestrator.steer` marked as an agent's: a note's path, refused for a run looser than the sender. */

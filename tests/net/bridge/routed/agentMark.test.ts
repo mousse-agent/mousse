@@ -294,6 +294,12 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     expect(await t.owner.orchestrator.answerChainHold(id, stopped.chainId, 'stop', { holdId: stopped.holdId })).toMatchObject({ sent: 0, stopped: 1 })
     expect(await refusal(send('stop this', 'held-4', AGENT_MESSAGE_MAX_HOPS + 1, 'chain:other-run'))).toBe('message_not_sent')
     expect(runs()).toHaveLength(3)
+    // What became of each, read by the sender's computer: only with the mark, and only its own requests (its key here).
+    const state = (clientRequestId: string) => call('orchestrator.heldSend', { threadId: id, clientRequestId, agent: mark() })
+    expect(await state('held-4')).toEqual({ status: 'stopped' })
+    expect(await state('held-1')).toEqual({ status: 'sent', runId: sent[0]!.runId, queued: expect.any(Boolean) })
+    expect(await state('never-sent')).toEqual({ status: 'unknown' })
+    expect(await refusal(call('orchestrator.heldSend', { threadId: id, clientRequestId: 'held-4' }))).toMatch(/^(bad_request|invalid_params)$/)
     // Only the calling computer's daemon names a chain, and only with the mark.
     await expect(call('orchestrator.send', { threadId: id, content: 'hi', agentChain: 'chain:x' })).rejects.toMatchObject({ code: 'bad_request' })
     await expect(t.dispatch('orchestrator.send', { threadId: t.qualified(id), content: 'hi', agentChain: 'chain:x' })).rejects.toMatchObject({ code: 'invalid_params' })

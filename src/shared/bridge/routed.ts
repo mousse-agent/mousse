@@ -233,6 +233,14 @@ export const ROUTED_AGENT_CHAIN_KEY = 'agentChain'
 /** The version of `orchestrator.send` that added `agentChain`. */
 export const ROUTED_AGENT_CHAIN_SINCE = 10
 
+/**
+ * An agent's read of what became of its own message it sent there with `clientRequestId` and that computer held at its
+ * chain's limit (issue #2045): still held, sent (with its run), stopped or failed, or unknown. Only with `agent`: that
+ * computer looks the message up under the calling computer's own name, so a computer reads only its own agents'
+ * messages. A read, so a retry or a follow never acts there. A computer without it answers `computer_outdated`.
+ */
+export const ROUTED_HELD_SEND_METHOD = 'orchestrator.heldSend'
+
 /** What `agentBot` carries: a few short strings (a face is a look, never an image), so it stays small. */
 export interface RoutedAgentBot {
   /** The bot's id on the calling computer. */
@@ -482,6 +490,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
       since: { [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: 3 }
     }
   ),
+  [ROUTED_HELD_SEND_METHOD]: read('thread', ['threadId', 'clientRequestId', ROUTED_AGENT_KEY], { required: ['clientRequestId', ROUTED_AGENT_KEY] }),
   'orchestrator.abort': chat('thread', ['threadId', 'clearQueue', 'runId', 'clientRequestId', ROUTED_AGENT_KEY], {
     owned: { runId: 'run' },
     version: 2,

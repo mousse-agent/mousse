@@ -32,13 +32,14 @@ import { qualifyId } from '../../../../src/shared/threadRef'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import type { RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
 import type { SqliteNodePolicy } from '../../../../src/mms/net/store/nodePolicy'
-import { localized, RemoteLaunchedThreads, remoteReachRefusal } from '../../../../src/mms/orchestrator/RemoteLaunchedThreads'
+import { localized, RemoteLaunchedThreads, RemoteThreadRefusal, remoteReachRefusal } from '../../../../src/mms/orchestrator/RemoteLaunchedThreads'
 import type { RemoteSubagents } from '../../../../src/mms/orchestrator/RemoteSubagents'
 import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { appToolRegistry, appTurn, refusalOf, type ReadRefusal } from '../../../run/appToolsFixture'
 import { MousseMainService } from '../../../../src/mms/MousseMainService'
 import { AGENT_MESSAGE_MAX_HOPS } from '../../../../src/mms/orchestrator/OrchestratorService'
 import { remoteChainId } from '../../../../src/mms/bridge/routed/remoteAgent'
+import type { RemoteHeldSends } from '../../../../src/mms/orchestrator/remoteHeldSends'
 import { cleanups, cleanupAll, homeOf, linked } from './routerFixture'
 
 type Loose = Record<string, any>
@@ -286,32 +287,95 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     expect(t.owner.runEngine.listRuns(far, { limit: 10 })).toHaveLength(1)
   }, 120_000)
 
-  it('past the limit, the message is held there for a person, and Continue there sends it as the agent\'s (#2045)', async () => {
-    standInForTurns()
-    const { thread, runId: launcherRun, tool, launch } = await launcher()
-    const { far, id } = await launch()
-    // The launcher's run is the last agent message in a row the limit allows.
+  /** A launcher whose run is the last agent message in a row the limit allows, so its next message there is held. */
+  async function atTheLimit() {
+    const launched = await launcher()
     const store = t.caller.runEngine.store
     const real = store.getRun.bind(store)
     vi.spyOn(store, 'getRun').mockImplementation((runId) => {
       const run = real(runId)
-      return run && runId === launcherRun ? { ...run, outcome: { ...run.outcome, agentHops: AGENT_MESSAGE_MAX_HOPS } } : run
+      return run && runId === launched.runId ? { ...run, outcome: { ...run.outcome, agentHops: AGENT_MESSAGE_MAX_HOPS } } : run
     })
-    const held = await tool('thread_send', { threadId: id, content: 'One more round.', clientRequestId: 'held-1' })
+    const { far, id } = await launched.launch()
+    return { ...launched, far, id }
+  }
+  const follower = (): RemoteHeldSends => (t.caller.orchestrator as unknown as { remoteHeldSends: RemoteHeldSends }).remoteHeldSends
+  /** The notes Mousse left in the sender's thread, as their words. */
+  const notesIn = (threadId: string): string[] =>
+    (t.caller.runEngine.store.db.statement("SELECT payload FROM inbox WHERE thread_id = ? AND kind = 'reconcile_notice'").all(threadId) as Array<{ payload: string }>)
+      .map((row) => String((JSON.parse(row.payload) as { text?: unknown }).text ?? ''))
+
+  it('past the limit, the message is held there for a person, and Continue there sends it as the agent\'s (#2045)', async () => {
+    standInForTurns()
+    const { thread, runId: launcherRun, tool, far, id } = await atTheLimit()
+    const held = await tool('thread_send', { threadId: id, content: 'One more round.', clientRequestId: 'held-1', notify: true })
     expect(held.isError, JSON.stringify(held.body)).toBeUndefined()
     expect(held.body).toMatchObject({ threadId: id, computer: nameOf(), intent: 'work', status: 'held', delivery: 'held_for_person', holdId: expect.any(String), replayed: false })
     expect(held.body.note).toContain(`The person decides on ${nameOf()}`)
+    expect(held.body.note).toContain('notify tells it when the work Continue starts settles')
     expect(t.owner.runEngine.listRuns(far, { limit: 5 })).toEqual([])
+    // Asked again before the person answers: still held, and nothing is sent.
+    expect((await tool('thread_send', { threadId: id, content: 'One more round.', clientRequestId: 'held-1', notify: true })).body).toMatchObject({ status: 'held', holdId: held.body.holdId, replayed: true })
     // There, the card names this launcher's chain under this computer; the person's Continue sends it once.
     const card = t.owner.orchestrator.getTurnState(far).chainHold!
     expect(card).toMatchObject({ chainId: remoteChainId(t.callerNode, far, `chain:${launcherRun}`), holdId: held.body.holdId, held: 1 })
     expect(await t.owner.orchestrator.answerChainHold(far, card.chainId, 'continue', { holdId: card.holdId })).toMatchObject({ sent: 1 })
     await vi.waitFor(() => expect(turns).toHaveLength(1))
     expect(turns[0]!.agent).toMatchObject({ kind: 'agent', from: { node: t.callerNode, thread: thread.id, run: launcherRun } })
-    // The same request id again is answered as that computer first answered it, and sends nothing more.
+    // Followed from here: the notify it asked for now watches the run Continue started there, as for a message sent at once.
+    const ran = t.owner.runEngine.listRuns(far, { limit: 5 })[0]!
+    await follower().pass()
+    const key = `thread_send:${thread.id}:held-1`
+    expect(t.caller.runEngine.store.db.statement('SELECT target_node AS node, run_id AS run, watcher_thread_id AS watcher FROM thread_watches WHERE message_key = ?').get(key))
+      .toEqual({ node: t.node, run: ran.runId, watcher: thread.id })
+    // The same request id again learns what became of it: sent, with that run, and nothing more is sent.
     const again = await tool('thread_send', { threadId: id, content: 'One more round.', clientRequestId: 'held-1' })
-    expect(again.body).toMatchObject({ status: 'held', holdId: held.body.holdId })
+    expect(again.body).toMatchObject({ runId: ran.runId, replayed: true })
+    expect(again.body.status).toBeUndefined()
     expect(t.owner.runEngine.listRuns(far, { limit: 5 })).toHaveLength(1)
+    // A Continue is no news the sender must read: no note.
+    expect(notesIn(thread.id).filter((text) => text.includes('was held'))).toEqual([])
+  }, 120_000)
+
+  it('tells the sender of a Stop there with a note, or answers its retry with it, and never sends it (#2045)', async () => {
+    standInForTurns()
+    const { thread, tool, far, id } = await atTheLimit()
+    const first = await tool('thread_send', { threadId: id, content: 'Stop me by retrying.', clientRequestId: 'stop-1' })
+    const second = await tool('thread_send', { threadId: id, content: 'Stop me by a note.', clientRequestId: 'stop-2' })
+    expect([first.body.status, second.body.status]).toEqual(['held', 'held'])
+    const card = t.owner.orchestrator.getTurnState(far).chainHold!
+    expect(await t.owner.orchestrator.answerChainHold(far, card.chainId, 'stop', { holdId: card.holdId })).toMatchObject({ stopped: 2 })
+    // A retry learns it now, as a sender on one computer would: refused, nothing sent.
+    const retried = await tool('thread_send', { threadId: id, content: 'Stop me by retrying.', clientRequestId: 'stop-1' })
+    expect(retried.body).toMatchObject({ code: 'message_not_sent' })
+    // The other is told with a quiet note the next time Mousse reads it there; the one told by its retry gets none.
+    await follower().pass()
+    const notes = notesIn(thread.id).filter((text) => text.includes('was held'))
+    expect(notes).toEqual([expect.stringContaining('The person chose Stop, so it was not sent.')])
+    expect(notes[0]).toContain('Stop me by a note.')
+    expect(t.owner.runEngine.listRuns(far, { limit: 5 })).toEqual([])
+  }, 120_000)
+
+  it('tells the sender when that computer cannot say what became of a held message, never dropping it silently (#2045)', async () => {
+    standInForTurns()
+    const { thread, tool, id } = await atTheLimit()
+    expect((await tool('thread_send', { threadId: id, content: 'Ask an older computer.', clientRequestId: 'old-1' })).body.status).toBe('held')
+    // Offline for now: asked again later, nothing said yet. Then too old to answer the read: the sender is told it cannot
+    // be learned here, and where to look, and it is not asked again.
+    const refusals = [new RemoteThreadRefusal('computer_offline', 'offline', nameOf()), new RemoteThreadRefusal('computer_outdated', `Update Mousse on ${nameOf()}.`, nameOf())]
+    const asked: string[] = []
+    const real = remoteOf().heldSend.bind(remoteOf())
+    vi.spyOn(remoteOf(), 'heldSend').mockImplementation((target, key, mark) => {
+      if (!key.endsWith(':old-1')) return real(target, key, mark)
+      asked.push(key)
+      return Promise.reject(refusals.shift()!)
+    })
+    await follower().pass()
+    expect(notesIn(thread.id).filter((text) => text.includes('was held'))).toEqual([])
+    await follower().pass()
+    expect(notesIn(thread.id).filter((text) => text.includes('was held'))).toEqual([expect.stringContaining('Mousse cannot learn what the person there chose')])
+    await follower().pass()
+    expect(asked).toHaveLength(2)
   }, 120_000)
 
   it('refuses a steer into a run there that is looser than the agent', async () => {

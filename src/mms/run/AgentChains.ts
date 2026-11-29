@@ -42,6 +42,8 @@ export interface ChainHoldRecord {
   /** What sending it again needs, as its sender wrote it. */
   payload: unknown
   status: ChainHoldStatus
+  /** What settling it recorded: a failed Continue's `reason`. */
+  result?: unknown
 }
 
 export interface ChainMessage {
@@ -259,6 +261,11 @@ export function holdAsksNotify(hold: ChainHoldRecord): boolean {
   return Boolean(payload?.watchKey) || (Array.isArray(payload?.watchers) && payload.watchers.length > 0)
 }
 
+/** What its sender is told of a held message the person answered (`outcome`), with where it was going and how it began. */
+export function holdOutcomeNote(target: string, outcome: string, text: string): string {
+  return `Your message to ${target} was held when its chain of agent messages reached ${CHAIN_BUDGET}. ${outcome} It began: "${text.length > 300 ? `${text.slice(0, 300)}…` : text}"`
+}
+
 /** A message kept at its chain's budget, as its sender learns of it. */
 export interface HeldMessage {
   holdId: string
@@ -313,6 +320,7 @@ function toHold(row: Row): ChainHoldRecord {
     senderRunId: str(row.sender_run_id),
     targetThreadId: String(row.target_thread_id),
     payload: json<unknown>(row.payload),
-    status: row.status as ChainHoldStatus
+    status: row.status as ChainHoldStatus,
+    ...(row.result ? { result: json<unknown>(row.result) } : {})
   }
 }
