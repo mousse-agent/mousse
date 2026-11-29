@@ -29,7 +29,7 @@ import {
   workspaceOnOtherComputer,
   workspaceOnThisComputer
 } from '../src/renderer/lib/newThread'
-import { addTargets, computersWithProject, draftLocalProject, runOnWithProject } from '../src/renderer/lib/addToMachine'
+import { addTargets, computersWithProject, draftLocalProject, draftProjectPlaces, HERE, runOnWithProject } from '../src/renderer/lib/addToMachine'
 import { workspaceOnDevice } from '../src/renderer/lib/remoteComputers'
 import { useAppStore } from '../src/renderer/stores/appStore'
 import type { Thread } from '../src/shared/types'
@@ -157,9 +157,35 @@ describe('picking where a new chat runs', () => {
     expect(workspaceOnDevice(first, listed, other)).toEqual({ projectId: undefined, worktreeEnabled: false, node: other, localProjectId: 'a' })
     expect(workspaceOnDevice({ projectId: 'b', worktreeEnabled: false }, listed, other))
       .toEqual({ projectId: 'node-2:other-a', worktreeEnabled: false, node: other, localProjectId: 'b' })
-    // Without a remembered local project, the next computer starts empty.
+    // A project picked there stands for this computer's project of the same repository, which is remembered.
     expect(workspaceOnDevice({ projectId: 'node-1:remote-a', worktreeEnabled: false, node }, listed, other))
+      .toEqual({ projectId: undefined, worktreeEnabled: false, node: other, localProjectId: 'a' })
+    // Without one here, the next computer starts empty.
+    expect(workspaceOnDevice({ projectId: 'node-1:remote-x', worktreeEnabled: false, node }, listed, other))
       .toEqual({ projectId: undefined, worktreeEnabled: false, node: other })
+  })
+
+  it("going back to this computer from a project picked there opens this computer's project of the same repository", () => {
+    expect(workspaceOnDevice({ projectId: 'node-1:remote-a', worktreeEnabled: true, node }, listed, undefined))
+      .toEqual({ projectId: 'a', worktreeEnabled: true })
+  })
+
+  it('reads where a project is the same way on every computer: with a project only another computer has, it lists that one, and Add to machine offers this computer first', () => {
+    const devices = [device({ node, name: 'Studio' }), device({ node: other, name: 'Laptop' })]
+    // This computer has a (and Studio has it too): from here or from Studio's copy, the same answer.
+    const fromHere = draftProjectPlaces({ projectId: 'a', worktreeEnabled: false }, listed)
+    const fromThere = draftProjectPlaces({ projectId: 'node-1:remote-a', worktreeEnabled: false, node }, listed)
+    for (const places of [fromHere, fromThere]) {
+      expect(places).toMatchObject({ source: { id: 'a' }, here: true })
+      expect([...places!.computers]).toEqual([node])
+    }
+    // Studio's project x, which this computer does not have: Studio has it, and this computer can take it.
+    const remoteOnly = draftProjectPlaces({ projectId: 'node-1:remote-x', worktreeEnabled: false, node }, listed)!
+    expect(remoteOnly).toMatchObject({ source: { id: 'node-1:remote-x' }, here: false })
+    expect([...remoteOnly.computers]).toEqual([node])
+    expect(runOnWithProject(buildRunOnOptions({ localName: 'PC', devices, node }), remoteOnly.computers).map((option) => option.name)).toEqual(['PC', 'Studio'])
+    expect(addTargets(devices, remoteOnly.computers, undefined, 'PC').map((target) => [target.node, target.name])).toEqual([[HERE, 'PC'], [other, 'Laptop']])
+    expect(draftProjectPlaces({ worktreeEnabled: false, node }, listed)).toBeUndefined()
   })
 
   it('names the project a draft has on this computer, wherever it runs', () => {

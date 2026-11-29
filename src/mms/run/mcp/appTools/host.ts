@@ -158,7 +158,8 @@ export interface RemoteThreadsHost {
   /** `thread_read` view `summary`: the thread record there and its newest runs (newest first), as that computer answers them. */
   summary(target: RemoteTarget): Promise<{ thread: Record<string, unknown>; runs: Array<Record<string, unknown>> }>
   wait(target: RemoteTarget, request: { runId?: string; timeoutMs: number; signal?: AbortSignal }): Promise<RemoteWaitResult>
-  send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; actor: AgentActor }): Promise<RemoteSent | RemoteHeld | RemoteUncertain>
+  /** `notify`: the sender asked to be told when its message's work settles; for one held there, once Continue sends it. */
+  send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; actor: AgentActor; notify?: boolean }): Promise<RemoteSent | RemoteHeld | RemoteUncertain>
   steer(target: RemoteTarget, runId: string, text: string, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'accepted'; runId: string } | { status: 'ignored'; reason: string; runId?: string } | RemoteUncertain>
   interrupt(target: RemoteTarget, runId: string, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'stopped' | 'left'; runId?: string; left?: string } | RemoteUncertain>
   /**

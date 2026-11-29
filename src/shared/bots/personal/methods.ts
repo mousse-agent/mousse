@@ -380,7 +380,8 @@ export interface BotsElsewhereApi {
 /**
  * A bot of another computer writing its chat turn's reply, while a window shows its chat (`bots.reply`): the reply's
  * text so far (`text`, assistant rows only), or a new message or step in its home thread (`added`) that ends the reply
- * shown. Display only, never stored; the posted message replaces it.
+ * shown, and when that message was made (`timestamp`, that computer's clock; absent from an older one). Display only,
+ * never stored; the posted message replaces it.
  */
 export interface BotReplyEvent {
   botId: string
@@ -389,4 +390,5 @@ export interface BotReplyEvent {
   kind?: string
   text?: string
   added: boolean
+  timestamp?: string
 }

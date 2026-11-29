@@ -166,7 +166,9 @@ const NOTE_ACCESS: Readonly<Record<AgentNotePayload['senderAccess'], string>> = 
 function agentNoteNotice(payload: AgentNotePayload): string {
   const title = payload.senderTitle ? ` "${payload.senderTitle}"` : ''
   // Mousse's own note (what became of a held message): data, never an answer.
-  if (payload.from === 'relay') return notice({ kind: 'agent_note', ref: payload.senderThreadId }, [payload.text])
+  // Words another computer sent with it are quoted, as data.
+  if (payload.from === 'relay')
+    return notice({ kind: 'agent_note', ref: payload.senderThreadId }, [payload.text, ...(payload.quote?.text ? [quoted(payload.quote.from, payload.quote.text)] : [])])
   if (payload.from === 'bot')
     return notice({ kind: 'agent_note', ref: payload.senderThreadId }, [
       `${NOTE_SENDER.bot} (its chat${title}, thread ${payload.senderThreadId}) sent you a note.`,

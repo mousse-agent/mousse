@@ -118,7 +118,7 @@ export class SettleNotices {
    * Watches the message `messageKey` an agent just sent (once: a retry of the same send keeps its watch). The message is
    * read at once, so a run that ended before the watch existed is still told.
    */
-  watch(input: { messageKey: string; watcherThreadId: string; watcherRunId: string; targetThreadId: string; runId: string; targetNode?: string }): ThreadWatchRecord {
+  watch(input: { messageKey: string; watcherThreadId: string; watcherRunId: string; targetThreadId: string; runId: string; targetNode?: string; watcherStopGeneration?: number }): ThreadWatchRecord {
     if (input.targetNode) return this.watchRemote({ ...input, targetNode: input.targetNode })
     // A queued message keeps its queue item through an edit, a steer and a hand-back; its run may not.
     const queued = this.host.target.queueItemForRun(input.targetThreadId, input.runId)
@@ -139,11 +139,12 @@ export class SettleNotices {
    * Watches a message sent to a thread on another computer (`targetNode`, `targetThreadId` its id there). The follower
    * finds its queue item there itself, on its first read.
    */
-  private watchRemote(input: { messageKey: string; watcherThreadId: string; watcherRunId: string; targetThreadId: string; runId: string; targetNode: string }): ThreadWatchRecord {
+  private watchRemote(input: { messageKey: string; watcherThreadId: string; watcherRunId: string; targetThreadId: string; runId: string; targetNode: string; watcherStopGeneration?: number }): ThreadWatchRecord {
     if (!this.remote) throw new Error('Mousse cannot watch threads on other computers here.')
     const { watch, created } = this.watches.create({
       ...input,
-      watcherStopGeneration: this.host.stopGeneration(input.watcherThreadId),
+      // A watch made later for a message sent earlier (one held there until Continue) counts a Stop from when it was sent.
+      watcherStopGeneration: input.watcherStopGeneration ?? this.host.stopGeneration(input.watcherThreadId),
       ttlMs: SETTLE_WATCH_TTL_MS
     })
     if (created) {

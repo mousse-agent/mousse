@@ -1,4 +1,5 @@
 import { execRunner, type ExecutableRunner } from '../git/ghRunner'
+import { DomainRpcError } from '../protocol/domainRegistry'
 
 /** Where a project of this computer came from: its GitHub repository (`owner/name`) and the branch it is on. */
 export interface ProjectSource {
@@ -19,11 +20,15 @@ export function githubRemote(url: string): string | undefined {
 /**
  * The GitHub repository and branch of a project folder, so another computer can clone the same one: `origin` when it is
  * on GitHub, else `upstream`, else the first remote that is. The branch is left out when the checkout is detached. A
- * folder without Git, or without a GitHub remote, answers what it has.
+ * folder without Git, or without a GitHub remote, answers what it has. Git failing otherwise (too slow, a folder Git
+ * will not trust) throws, so the window says the read failed instead of "No GitHub remote".
  */
 export async function projectSource(path: string, run: ExecutableRunner = execRunner): Promise<ProjectSource> {
   const [remotes, head] = await Promise.all([
-    run('git', ['remote', '-v'], { cwd: path }).then((result) => result.stdout, () => ''),
+    run('git', ['remote', '-v'], { cwd: path }).then((result) => result.stdout, (error: unknown) => {
+      if (notARepository(error)) return ''
+      throw new DomainRpcError('git_failed', `Could not read the project's Git remotes: ${gitReason(error)}`)
+    }),
     run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: path }).then((result) => result.stdout.trim(), () => '')
   ])
   const byName = new Map<string, string>()
@@ -36,4 +41,17 @@ export async function projectSource(path: string, run: ExecutableRunner = execRu
   const repository = byName.get('origin') ?? byName.get('upstream') ?? byName.values().next().value
   const branch = head && head !== 'HEAD' ? head : undefined
   return { ...(repository ? { repository } : {}), ...(branch ? { branch } : {}) }
+}
+
+/** Git said the folder is no repository: it has no remote to clone, which is an answer, not a failure. */
+function notARepository(error: unknown): boolean {
+  const { stderr, message } = (error ?? {}) as { stderr?: unknown; message?: unknown }
+  return /not a git repository/i.test(`${typeof stderr === 'string' ? stderr : ''} ${typeof message === 'string' ? message : ''}`)
+}
+
+/** Git's own first line of complaint, or the error's message. */
+function gitReason(error: unknown): string {
+  const { stderr, message } = (error ?? {}) as { stderr?: unknown; message?: unknown }
+  const line = (typeof stderr === 'string' ? stderr : '').split(/\r?\n/).map((entry) => entry.trim()).find(Boolean)
+  return line ?? (typeof message === 'string' && message ? message : 'Git failed')
 }

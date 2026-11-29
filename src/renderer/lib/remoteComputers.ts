@@ -54,17 +54,22 @@ export function remoteErrorMessage(error: unknown, deviceName: string): string {
  * The draft after picking where the chat runs. Going to another computer carries the project over
  * only when that computer lists a project for the same Git repository (`sameAs` on its row, which
  * this computer worked out from root commits and remotes); going back restores the project the
- * draft had here. With none, the chat starts without a project; it does not stop the pick.
+ * draft had here, or this computer's project for the same repository as the one picked there. With
+ * none, the chat starts without a project; it does not stop the pick.
  */
 export function workspaceOnDevice(
   workspace: ComposerWorkspace,
   projects: readonly Pick<Project, 'id' | 'node' | 'sameAs'>[],
   node: NodeId | undefined
 ): ComposerWorkspace {
-  if (!node) return workspaceOnThisComputer(workspace, projects.filter((project) => !project.node))
-  const source = localProjectIdOf(workspace)
+  // The project here the draft stands for, as `draftLocalProject` reads it: a project picked on another computer
+  // stands for this computer's project of the same repository.
+  const there = workspace.node && workspace.projectId ? projects.find((project) => project.id === workspace.projectId) : undefined
+  const source = there?.sameAs ?? localProjectIdOf(workspace)
+  const from = workspace.node && source ? { ...workspace, localProjectId: source } : workspace
+  if (!node) return workspaceOnThisComputer(from, projects.filter((project) => !project.node))
   const matched = source ? projects.find((project) => project.node === node && project.sameAs === source)?.id : undefined
-  return workspaceOnOtherComputer(workspace, node, matched)
+  return workspaceOnOtherComputer(from, node, matched)
 }
 
 /** The model a computer would use for a new chat, in the shape `threads.setModel` takes. */

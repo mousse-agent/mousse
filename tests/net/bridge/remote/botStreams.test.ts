@@ -214,9 +214,9 @@ it('with thread sharing off, a Use phone and a Full phone each read the feed of 
   const chip = { kind: 'tool', label: 'Reading the logs' }
   o.bots.events.emit('activity', { botId: KEEPER, activationId: 'act_1', chip })
   await vi.waitFor(() => expect(chat.deltas).toContainEqual({ type: 'bots.activity', data: { botId: KEEPER, activationId: 'act_1', chip } }))
-  o.services.orchestrator.emit('thread-message-updated', { threadId: KEEPER_HOME, message: { id: 'msg_reply', role: 'assistant', content: 'The servers' } })
+  o.services.orchestrator.emit('thread-message-updated', { threadId: KEEPER_HOME, message: { id: 'msg_reply', role: 'assistant', content: 'The servers', timestamp: '2026-11-07T09:00:00.000Z' } })
   await vi.waitFor(() =>
-    expect(chat.deltas).toContainEqual({ type: 'bots.reply', data: { botId: KEEPER, messageId: 'msg_reply', role: 'assistant', text: 'The servers', added: false } })
+    expect(chat.deltas).toContainEqual({ type: 'bots.reply', data: { botId: KEEPER, messageId: 'msg_reply', role: 'assistant', text: 'The servers', added: false, timestamp: '2026-11-07T09:00:00.000Z' } })
   )
   // A reply whose text grows with escaping (20 000 quotes, 40 000 bytes encoded) is cut to fit, not dropped.
   const quotes = '"'.repeat(20_000)

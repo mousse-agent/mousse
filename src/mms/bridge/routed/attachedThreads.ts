@@ -591,6 +591,8 @@ export class AttachedThreads {
     this.touch(attachment)
     let online = true
     let streamed = true
+    // Why the computer could not be reached, in its own words (offline, not sharing, needs an update, did not answer).
+    let unreached: DomainRpcError | undefined
     try {
       await this.attach(attachment)
       await this.waitReady(attachment)
@@ -604,14 +606,14 @@ export class AttachedThreads {
       } else {
         if (error instanceof DomainRpcError && error.code !== 'computer_offline' && error.code !== 'attach_timeout')
           throw error
+        if (error instanceof DomainRpcError && error.code === 'computer_offline') unreached = error
         online =
-          !(error instanceof DomainRpcError && error.code === 'computer_offline') &&
-          !(error instanceof NetError && ['peer_offline', 'route_unreachable'].includes(error.code))
+          !unreached && !(error instanceof NetError && ['peer_offline', 'route_unreachable'].includes(error.code))
         if (!attachment.view.ready) await this.fromReplica(attachment)
       }
     }
     if (!attachment.view.ready || !streamed) {
-      if (!online) throw computerOffline(this.options.computer(node))
+      if (!online) throw unreached ?? computerOffline(this.options.computer(node))
       return this.wholeRead(attachment, node, threadId)
     }
     let extras: Json = {}
