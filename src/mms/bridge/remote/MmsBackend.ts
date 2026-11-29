@@ -470,7 +470,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         }
       case 'queue.promoteToSteer':
         try {
-          const ok = s.orchestrator.promoteQueueItemToSteer(threadId, params.itemId as string)
+          const { ok } = s.orchestrator.promoteQueueItem(threadId, params.itemId as string, { sender: { sentFrom: caller } })
           return { ok, items: s.orchestrator.listQueue(threadId).map(queueRow) }
         } catch (error) {
           return failure(error)
@@ -699,6 +699,10 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       return undefined
     }
   }
+  steerRefusal(threadId: string, caller: NodeId): string | undefined {
+    return this.services.orchestrator.answeredAsSteerRefusal(threadId, { sentFrom: { node: caller } })
+  }
+
   async run(
     threadId: string,
     content: string,
