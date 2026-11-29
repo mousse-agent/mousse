@@ -579,10 +579,10 @@ export class RemoteLaunchedThreads {
    * marked as the agent's, so that computer looks it up under this computer's own name. A failure is the refusal that
    * says why (an older computer: `computer_outdated`).
    */
-  async heldSend(target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId'>, clientRequestId: string, mark: RoutedAgentMark): Promise<RemoteHeldState> {
+  async heldSend(target: Pick<RemoteTarget, 'node' | 'computer' | 'remoteThreadId'>, clientRequestId: string, mark: RoutedAgentMark, signal?: AbortSignal): Promise<RemoteHeldState> {
     let result: unknown
     try {
-      result = (await this.call(target, ROUTED_HELD_SEND_METHOD, { threadId: target.remoteThreadId, clientRequestId, [ROUTED_AGENT_KEY]: mark }, { what: 'reading what became of the message' })).result
+      result = (await this.call(target, ROUTED_HELD_SEND_METHOD, { threadId: target.remoteThreadId, clientRequestId, [ROUTED_AGENT_KEY]: mark }, { what: 'reading what became of the message', ...(signal ? { signal } : {}) })).result
     } catch (error) {
       throw remoteReachRefusal(error, target.computer, 'reading what became of the message')
     }

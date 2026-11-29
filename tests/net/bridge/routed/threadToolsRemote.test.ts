@@ -38,6 +38,7 @@ import type { AppToolHost } from '../../../../src/mms/run/mcp/appTools'
 import { appToolRegistry, appTurn, refusalOf, type ReadRefusal } from '../../../run/appToolsFixture'
 import { MousseMainService } from '../../../../src/mms/MousseMainService'
 import { AGENT_MESSAGE_MAX_HOPS } from '../../../../src/mms/orchestrator/OrchestratorService'
+import { bumpStopGenerations, currentStopGeneration } from '../../../../src/mms/run/stopGeneration'
 import { remoteChainId } from '../../../../src/mms/bridge/routed/remoteAgent'
 import type { RemoteHeldSends } from '../../../../src/mms/orchestrator/remoteHeldSends'
 import { cleanups, cleanupAll, homeOf, linked } from './routerFixture'
@@ -337,6 +338,23 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     expect(notesIn(thread.id).filter((text) => text.includes('was held'))).toEqual([])
   }, 120_000)
 
+  it('a person\'s Stop of the sender while its message is held there keeps its notify from starting a turn (#2045)', async () => {
+    standInForTurns()
+    const { thread, tool, far, id } = await atTheLimit()
+    const store = t.caller.runEngine.store
+    expect((await tool('thread_send', { threadId: id, content: 'Notify me later.', clientRequestId: 'stopped-sender', notify: true })).body.status).toBe('held')
+    const sentAt = currentStopGeneration(store, thread.id)
+    // The person stops the sending thread here, then the person there chooses Continue.
+    bumpStopGenerations(store, [thread.id], new Date().toISOString())
+    const card = t.owner.orchestrator.getTurnState(far).chainHold!
+    expect(await t.owner.orchestrator.answerChainHold(far, card.chainId, 'continue', { holdId: card.holdId })).toMatchObject({ sent: 1 })
+    await follower().pass()
+    // The watch counts the Stop: it holds the generation from when the message was sent, so its notice starts no turn.
+    const watch = store.db.statement('SELECT watcher_stop_generation AS generation FROM thread_watches WHERE message_key = ?').get(`thread_send:${thread.id}:stopped-sender`)
+    expect(watch).toEqual({ generation: sentAt })
+    expect(currentStopGeneration(store, thread.id)).toBeGreaterThan(sentAt)
+  }, 120_000)
+
   it('tells the sender of a Stop there with a note, or answers its retry with it, and never sends it (#2045)', async () => {
     standInForTurns()
     const { thread, tool, far, id } = await atTheLimit()
@@ -365,8 +383,8 @@ describe('the thread tools on a thread launched on another computer (issue #1160
     const refusals = [new RemoteThreadRefusal('computer_offline', 'offline', nameOf()), new RemoteThreadRefusal('computer_outdated', `Update Mousse on ${nameOf()}.`, nameOf())]
     const asked: string[] = []
     const real = remoteOf().heldSend.bind(remoteOf())
-    vi.spyOn(remoteOf(), 'heldSend').mockImplementation((target, key, mark) => {
-      if (!key.endsWith(':old-1')) return real(target, key, mark)
+    vi.spyOn(remoteOf(), 'heldSend').mockImplementation((target, key, mark, signal) => {
+      if (!key.endsWith(':old-1')) return real(target, key, mark, signal)
       asked.push(key)
       return Promise.reject(refusals.shift()!)
     })

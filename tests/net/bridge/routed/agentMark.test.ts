@@ -300,6 +300,16 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     expect(await state('held-1')).toEqual({ status: 'sent', runId: sent[0]!.runId, queued: expect.any(Boolean) })
     expect(await state('never-sent')).toEqual({ status: 'unknown' })
     expect(await refusal(call('orchestrator.heldSend', { threadId: id, clientRequestId: 'held-4' }))).toMatch(/^(bad_request|invalid_params)$/)
+    // Its request ids under another of its threads here find nothing.
+    const elsewhere = await launched('Not where it was held')
+    expect(await call('orchestrator.heldSend', { threadId: elsewhere, clientRequestId: 'held-4', agent: mark() })).toEqual({ status: 'unknown' })
+    expect(await call('orchestrator.heldSend', { threadId: elsewhere, clientRequestId: 'held-1', agent: mark() })).toEqual({ status: 'unknown' })
+    // Another computer asking for the same request ids, on the same thread, learns nothing of them.
+    const marked = (t.insideOwner.routes as unknown as { remoteAgent: { run(method: string, params: Record<string, unknown>, call: Loose): Promise<unknown> } }).remoteAgent
+    const asOther = (clientRequestId: string) =>
+      marked.run('orchestrator.heldSend', { threadId: id, clientRequestId }, { node: newId('nod'), mark: mark(), asPerson: async () => ({}), createThread: async () => ({}) })
+    expect(await asOther('held-4')).toEqual({ status: 'unknown' })
+    expect(await asOther('held-1')).toEqual({ status: 'unknown' })
     // Only the calling computer's daemon names a chain, and only with the mark.
     await expect(call('orchestrator.send', { threadId: id, content: 'hi', agentChain: 'chain:x' })).rejects.toMatchObject({ code: 'bad_request' })
     await expect(t.dispatch('orchestrator.send', { threadId: t.qualified(id), content: 'hi', agentChain: 'chain:x' })).rejects.toMatchObject({ code: 'invalid_params' })

@@ -1413,8 +1413,10 @@ export class OrchestratorService extends EventEmitter {
     this.runTimeLimits?.close()
     this.remoteLaunches?.close()
     this.remoteThreads?.close()
-    this.remoteHeldSends?.close()
+    // Before the run database closes (the profile closes it after this): a pass under way ends first.
+    const heldSends = this.remoteHeldSends?.close()
     void this.computerDriver?.close()
+    await heldSends
     await this.lifecycle.waitForIdle(timeoutMs)
     for (const timer of this.persistTimers.values()) clearTimeout(timer)
     this.persistTimers.clear()
@@ -3252,7 +3254,7 @@ export class OrchestratorService extends EventEmitter {
     this.remoteLaunches = undefined
     this.remoteThreads?.close()
     this.remoteThreads = undefined
-    this.remoteHeldSends?.close()
+    void this.remoteHeldSends?.close()
     this.remoteHeldSends = undefined
     this.runEngine = engine
     this.installQueueJournal()
@@ -3314,19 +3316,20 @@ export class OrchestratorService extends EventEmitter {
     // Messages held on another computer, before a restart too, are followed until the person there answers.
     this.remoteHeldSends = new RemoteHeldSends({
       db: engine.store.db,
-      read: (row) => {
+      read: (row, signal) => {
         if (!this.remoteThreads) return Promise.reject(new RemoteThreadRefusal('computer_offline', `${row.computer} cannot be reached now.`, row.computer))
-        return this.remoteThreads.heldSend({ node: row.node, computer: row.computer, remoteThreadId: row.remoteThreadId }, row.requestKey, row.mark)
+        return this.remoteThreads.heldSend({ node: row.node, computer: row.computer, remoteThreadId: row.remoteThreadId }, row.requestKey, row.mark, signal)
       },
       watch: (row, runId) => {
         if (!this.settleNotices) throw new Error('Mousse cannot watch threads without the run engine.')
-        this.settleNotices.watch({ messageKey: row.requestKey, watcherThreadId: row.senderThreadId, watcherRunId: row.senderRunId, targetThreadId: row.remoteThreadId, runId, targetNode: row.node })
+        // A Stop of the sender since it sent the message counts: its notice then starts no turn.
+        this.settleNotices.watch({ messageKey: row.requestKey, watcherThreadId: row.senderThreadId, watcherRunId: row.senderRunId, targetThreadId: row.remoteThreadId, runId, targetNode: row.node, watcherStopGeneration: row.stopGeneration })
       },
-      note: (row, key, text) => {
-        // A sender that is gone (deleted, expired) gets no note: nothing would show it.
-        if (!this.threadStore?.getThread(row.senderThreadId) || this.isExpired(row.senderThreadId)) return
-        postNote(engine, key, { kind: 'agent_note', senderThreadId: row.senderThreadId, senderRunId: row.senderRunId, senderTitle: null, senderAccess: 'agent', from: 'relay', attention: 'none', text }, row.senderThreadId)
-      }
+      note: (row, key, note) => {
+        postNote(engine, key, { kind: 'agent_note', senderThreadId: row.senderThreadId, senderRunId: row.senderRunId, senderTitle: null, senderAccess: 'agent', from: 'relay', attention: 'none', text: note.text, ...(note.quote ? { quote: note.quote } : {}) }, row.senderThreadId)
+      },
+      // A sender that is gone (deleted, expired) is followed no more: nothing would show a note.
+      senderLive: (threadId) => Boolean(this.threadStore?.getThread(threadId)) && !this.isExpired(threadId)
     })
     this.remoteHeldSends.start()
     this.installTitleGuard()
@@ -6596,7 +6599,8 @@ export class OrchestratorService extends EventEmitter {
         if (sent.status !== 'held' || !this.remoteHeldSends) return sent
         return this.remoteHeldSends.held({
           requestKey: options.clientRequestId, node: target.node, computer: target.computer, remoteThreadId: target.remoteThreadId, holdId: sent.holdId,
-          senderThreadId: options.actor.threadId, senderRunId: options.actor.runId, mark, notify: options.notify === true, preview: input.content
+          senderThreadId: options.actor.threadId, senderRunId: options.actor.runId, mark, notify: options.notify === true, preview: input.content,
+          stopGeneration: currentStopGeneration(this.requireRunEngine().store, options.actor.threadId)
         }, sent)
       },
       steer: (target, runId, text, options) => service.steer(target, runId, text, { clientRequestId: options.clientRequestId, mark: this.remoteAgentMark(options.actor, true, 'thread_send') }),

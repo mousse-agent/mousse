@@ -889,11 +889,13 @@ CREATE INDEX agent_chain_holds_chain ON agent_chain_holds(chain_id, status);
   {
     // A message an agent here sent to a thread on another computer that the computer held at its chain's limit (issue
     // #2045), followed until the person there answers: the sender is told of a Stop or a failed Continue, and a notify
-    // it asked for watches the run Continue started. request_key is the sender's (its retry finds this row).
+    // it asked for watches the run Continue started (with the sender's Stop generation when it sent it). Keyed by the
+    // sender's request key and the thread there (its retry finds this row). `settling`: the outcome is decided and
+    // written, its note or watch not yet made; a restart finishes it.
     version: 32,
     sql: `
 CREATE TABLE remote_held_sends(
-  request_key      TEXT PRIMARY KEY,
+  request_key      TEXT NOT NULL,
   node             TEXT NOT NULL,
   remote_thread_id TEXT NOT NULL,
   computer         TEXT NOT NULL,
@@ -902,11 +904,13 @@ CREATE TABLE remote_held_sends(
   sender_run_id    TEXT NOT NULL,
   mark             TEXT NOT NULL,
   notify           INTEGER NOT NULL DEFAULT 0 CHECK(notify IN (0, 1)),
+  stop_generation  INTEGER NOT NULL,
   preview          TEXT NOT NULL,
-  state            TEXT NOT NULL CHECK(state IN ('held','settled')),
+  state            TEXT NOT NULL CHECK(state IN ('held','settling','settled')),
   outcome          TEXT,
   created_at       TEXT NOT NULL,
-  updated_at       TEXT NOT NULL
+  updated_at       TEXT NOT NULL,
+  PRIMARY KEY(request_key, node, remote_thread_id)
 ) STRICT;
 CREATE INDEX remote_held_sends_state ON remote_held_sends(state, created_at);
 `
