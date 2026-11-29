@@ -545,8 +545,8 @@
     "security": "2455464eaace895f"
   },
   "pty.create": {
-    "version": 1,
-    "digest": "be1cfae362a90041",
+    "version": 3,
+    "digest": "9f94ef2e8884c0a8",
     "security": "a45a3a455870a3f6"
   },
   "pty.isAlive": {

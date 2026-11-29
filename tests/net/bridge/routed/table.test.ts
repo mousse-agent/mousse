@@ -8,6 +8,8 @@ import {
   ROUTED_AGENT_METHODS,
   ROUTED_DROPPABLE_KEYS,
   ROUTED_FORBIDDEN_KEYS,
+  ROUTED_TERMINAL_LAUNCH_KEYS,
+  routedKeyForbidden,
   ROUTED_HELD_SEND_METHOD,
   ROUTED_LOCAL_METHODS,
   ROUTED_METHODS,
@@ -167,9 +169,15 @@ describe('the routed method table', () => {
       expect(ROUTED_METHODS[method]).toBeUndefined()
       expect(classifyRoutedMethod(method)).toMatchObject({ kind: 'local' })
     }
+    // What a shell starts with goes only to a terminal row, which needs the device's terminal switch.
     for (const [method, row] of Object.entries(ROUTED_METHODS))
       for (const key of ROUTED_FORBIDDEN_KEYS)
-        expect(row.keys, `${method} takes ${key}`).not.toContain(key)
+        if (method !== 'pty.create' || !ROUTED_TERMINAL_LAUNCH_KEYS.includes(key))
+          expect(row.keys, `${method} takes ${key}`).not.toContain(key)
+    expect(ROUTED_METHODS['pty.create'].terminal).toBe(true)
+    expect(routedKeyForbidden(ROUTED_METHODS['pty.create'], 'cwd')).toBe(false)
+    expect(routedKeyForbidden(ROUTED_METHODS['pty.create'], 'projectPath')).toBe(true)
+    expect(routedKeyForbidden({ terminal: undefined, keys: ['cwd'] }, 'cwd')).toBe(true)
     // Only these name a path of the owner's disk; file and Git rows name a thread or a project. `review.turnFile`
     // names a file the thread's own Edit and Write calls wrote, and the owner reads no other (`turnFiles.test.ts`).
     expect(
@@ -211,7 +219,7 @@ describe('the routed method table', () => {
     }
   })
 
-  it('routes the terminal changes, with the shell and environment left to the owner', () => {
+  it('routes the terminal changes; only a terminal’s start takes what a shell starts with', () => {
     const terminals = Object.entries(ROUTED_METHODS)
       .filter(([method]) => method.startsWith('pty.'))
       .map(([method]) => method)
@@ -231,8 +239,10 @@ describe('the routed method table', () => {
       const row = ROUTED_METHODS[method]
       expect(row.capability, method).toBe('write')
       expect(row.terminal, method).toBe(true)
-      // No folder, shell, shell arguments or environment, ever: the owner decides them.
-      for (const key of ['cwd', 'command', 'env', 'shellArgs']) expect(row.keys, method).not.toContain(key)
+      // A folder, command, shell arguments and variables: only where a shell starts, for a device with the terminal switch.
+      for (const key of ['cwd', 'command', 'env', 'shellArgs'])
+        if (method === 'pty.create') expect(row.keys, method).toContain(key)
+        else expect(row.keys, method).not.toContain(key)
     }
     // Input and resizes are numbered and kept out of the ledger; the rest of the terminal changes are in it.
     expect(

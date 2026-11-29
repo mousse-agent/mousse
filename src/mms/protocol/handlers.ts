@@ -3807,10 +3807,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asOptionalString(p.threadId, 256)
       const routed = ctx.connection?.bridgeCaller
       const held = ctx.mms.routedTerminals
-      // Another computer sees only the terminals it opened. A window of this computer sees who holds each one that
-      // another computer opened, so the owner can tell and stop it.
+      // Another computer whose terminal switch is on (the routed row's check) sees every terminal of the thread, as a
+      // window here does. A window of this computer sees who holds each one that another computer opened, so the owner
+      // can tell and stop it.
       const ptys = ctx.mms.ptyManager.list(threadId)
-        .filter((entry) => !routed || held?.opened(routed.node, entry.ptyId))
         .map((entry) => { const holder = held?.holderOf(entry.ptyId); return holder && !routed ? { ...entry, heldBy: { node: holder.node, name: holder.name, openedAt: holder.openedAt } } : entry })
       return { ptys }
     }
@@ -3818,13 +3818,12 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const threadId = asString(p.threadId, 'threadId', 256)
       const agentId = asString(p.agentId, 'agentId', 256)
-      // A terminal opened from another computer runs in the owner's default shell and environment, and starts in the
-      // thread's own folder: the caller names no folder, shell, arguments or variables.
+      // A terminal opened from another computer (whose terminal switch is on: the routed row's check) takes a folder,
+      // command, shell arguments and variables as one opened here does: it is a shell on this computer as the owner either
+      // way. Its folder is held to the thread's, as a window's is.
       const routed = ctx.connection?.bridgeCaller
-      if (routed && (p.cwd !== undefined || p.command !== undefined || p.env !== undefined || p.shellArgs !== undefined))
-        throw new DomainRpcError('invalid_params', 'A terminal from another computer starts in the thread\u2019s folder, in the default shell and environment.')
       if (routed && threadId === '__unbound__') throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
-      let cwd = (routed ? undefined : asOptionalString(p.cwd, 4096)) ?? process.cwd()
+      let cwd = asOptionalString(p.cwd, 4096) ?? process.cwd()
       const command = asOptionalString(p.command, 4096)
       // The quick action that opened it, by name (`RunningRegistry` tells agents what runs in it).
       const label = routed ? undefined : asOptionalString(p.label, 60)?.trim() || undefined
@@ -3842,7 +3841,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         const projectPath = resolveThreadProjectPath(ctx.mms.projects, ctx.mms.threads, threadId)
         if (!projectPath) throw new DomainRpcError('thread_has_no_folder', 'Task has no project workspace')
         let folder = projectPath
-        if (!routed && p.cwd !== undefined) { try { folder = assertEpisodePath(projectPath, cwd) } catch { folder = projectPath } }
+        if (p.cwd !== undefined) { try { folder = assertEpisodePath(projectPath, cwd) } catch { folder = projectPath } }
         // Admitted like a terminal that takes the lease: not while the thread is trashed or deleted.
         const ptyId = withThreadLifecyclePath(directory, 'execution', () => ctx.mms.ptyManager.create(agentId, folder, command, { threadId, env, shellArgs, ...(label ? { label } : {}) }))
         routed?.onTerminalCreated?.(ptyId)
@@ -3863,8 +3862,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const terminalFolder = (metadata: ThreadWorkspaceMetadata | undefined): void => {
         const projectPath = task?.projectId ? resolveThreadProjectPath(ctx.mms.projects, ctx.mms.threads, threadId) : undefined
         if (!metadata) {
-          if (routed || p.cwd === undefined) cwd = projectPath ?? cwd
-        } else if (routed || p.cwd === undefined || cwd === projectPath) {
+          if (p.cwd === undefined) cwd = projectPath ?? cwd
+          // A folder another computer names is the project's, or one inside it.
+          else if (routed && projectPath) cwd = assertEpisodePath(projectPath, cwd)
+        } else if (p.cwd === undefined || cwd === projectPath) {
           cwd = manager!.workingFolder(projectPath ?? metadata.worktreePath, metadata)
         } else {
           cwd = assertEpisodePath(metadata.worktreePath, cwd)
@@ -3977,9 +3978,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         return { ptyId, scrollback: ctx.mms.ptyManager.getScrollback(ptyId) }
       }
       const scrollbacks = ctx.mms.ptyManager.getScrollbacks(threadId)
-      const routed = ctx.connection?.bridgeCaller
-      // Another computer reads the scrollback of the terminals it opened, never the rest of the thread's.
-      if (routed) for (const id of Object.keys(scrollbacks)) if (!ctx.mms.routedTerminals?.opened(routed.node, id)) delete scrollbacks[id]
       return { scrollbacks }
     }
     case 'pty.outputSince': {
