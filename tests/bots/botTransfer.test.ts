@@ -8,6 +8,7 @@
  * - BotRouter orchestration across local->remote, remote->local, remote->remote, mid-transfer offline rollback,
  *   marks migration, and allComputers() visibility states.
  */
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -402,6 +403,43 @@ describe('personal bot transfer engine', () => {
     await src.fixture.bots.service.transferFinalize(botId, t2, 'abort')
     expect(dst.fixture.bots.service.list().bots).toHaveLength(0)
     expect(src.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
+  })
+
+  it('checks every live grant against the caller\'s ceiling, not only the first', async () => {
+    const src = makeProfile()
+    const dst = makeProfile()
+    const { botId } = await createBot(src.fixture, { name: 'Two Grants', reply: 'Ready' })
+    src.fixture.bots.service.setPermission(botId, BOT_FULL_TRUST_PERMISSION, true)
+    const tId = 'trf_twogrants01'
+    const prep = await src.fixture.bots.service.transferPrepare(botId, tId)
+    const parts: Buffer[] = []
+    let offset = 0
+    for (;;) {
+      const ch = src.fixture.bots.service.transferRead(botId, tId, 'bundle', undefined, offset)
+      parts.push(Buffer.from(ch.dataB64, 'base64'))
+      if (ch.done) break
+      offset = ch.offset + Buffer.from(ch.dataB64, 'base64').length
+    }
+    // A bundle with a safe live grant first and the Allow everything one after it: the store takes the newest.
+    const bundle = JSON.parse(Buffer.concat(parts).toString('utf8')) as { grants: Array<{ digest: string; revokedAt: string | null; manifest: Record<string, unknown> }> }
+    const full = bundle.grants.find((g) => g.revokedAt === null && g.manifest.fullTrust === true)
+    expect(full).toBeDefined()
+    const { fullTrust: _fullTrust, ...safeManifest } = full!.manifest
+    const safe = { ...full!, digest: `${full!.digest}-safe`, manifest: safeManifest }
+    bundle.grants = [safe, ...bundle.grants]
+    const bytes = Buffer.from(JSON.stringify(bundle), 'utf8')
+    dst.fixture.bots.service.transferImportStage(tId, { kind: 'bundle', size: bytes.length, offset: 0, dataB64: bytes.toString('base64') })
+    await expect(
+      dst.fixture.bots.service.transferImportCommit(tId, {
+        bundleSize: bytes.length,
+        bundleSha256: createHash('sha256').update(bytes).digest('hex'),
+        fileCount: prep.files.length,
+        callerLimit: 'auto'
+      })
+    ).rejects.toMatchObject({ code: 'forbidden' })
+    dst.fixture.bots.service.transferImportAbort(tId)
+    await src.fixture.bots.service.transferFinalize(botId, tId, 'abort')
+    expect(dst.fixture.bots.service.list().bots).toHaveLength(0)
   })
 
   it('treats retrying importCommit with the same transferId as idempotent', async () => {
