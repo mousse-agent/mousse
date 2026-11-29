@@ -345,6 +345,19 @@
       "expiresAt": "2026-11-29T23:11:36.197Z"
     },
     {
+      "task": "provider-rollback",
+      "session": "Animatrix-1dc891",
+      "machine": "Animatrix",
+      "branch": "provider-rollback",
+      "paths": [
+        "src/mms/harness/gateway.ts",
+        "src/renderer/components/providers/CliSections.tsx",
+        "src/mms/harness/workedVersions.ts"
+      ],
+      "claimedAt": "2026-11-29T22:17:18.908Z",
+      "expiresAt": "2026-11-30T00:17:18.908Z"
+    },
+    {
       "task": "remote-bots-schedule-limit",
       "session": "Avarnics-Mac-mini.local-4e8c12",
       "machine": "Avarnics-Mac-mini.local",
