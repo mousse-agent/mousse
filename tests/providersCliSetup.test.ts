@@ -648,15 +648,16 @@ describe('Cursor in the agent editor', () => {
 })
 
 describe('Agent editor for a managed ChatGPT entry', () => {
-  it('shows no executable, launch arguments or variables: the daemon refuses them', () => {
+  it('shows no executable or launch arguments, which the daemon refuses, and keeps the variables it takes', () => {
     const render = (setup: 'managed' | 'existing') => {
       const entry = snapshot({ instanceId: 'codex:work', driver: 'codex', config: { home: setup === 'managed' ? 'private' : 'default', args: [], env: {}, setup } })
       return renderToStaticMarkup(createElement(AgentEditor, { snapshot: entry, status: describeStatus(entry), actions, onSaveModelPrefs: noop, onRefreshModels: noop }))
     }
     const managed = render('managed')
     expect(managed).not.toContain('Launch arguments')
-    expect(managed).not.toContain('Variables')
     expect(managed).not.toContain('executable path')
+    // The entry's own variables reach a managed Codex too, except the ones that hold or move its sign-in.
+    expect(managed).toContain('Variables')
     const own = render('existing')
     expect(own).toContain('Launch arguments')
     expect(own).toContain('Variables')

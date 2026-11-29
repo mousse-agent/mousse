@@ -89,4 +89,12 @@ describe("a Codex entry's model provider", () => {
     expect(modelRoute).toHaveBeenCalledWith('codex')
     expect(host.textContent).toContain('Mine in config.toml')
   })
+
+  it('keeps the variables of a managed entry, never its executable or arguments', async () => {
+    await mount({ ...entry, config: { home: 'private', args: [], env: {}, setup: 'managed' } } as InstanceSnapshot)
+    const sections = [...host.querySelectorAll('h3, h4, [role="heading"]')].map((heading) => heading.textContent)
+    expect(sections).toContain('Environment')
+    expect(host.querySelector('button[aria-label="Add variable"]')).not.toBeNull()
+    expect(sections).not.toContain('Runtime')
+  })
 })

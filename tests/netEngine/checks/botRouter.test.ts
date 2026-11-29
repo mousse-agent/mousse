@@ -7,6 +7,9 @@
  * - a qualified id from a window: routed; the same id from the command line: refused, nothing sent;
  * - a plain id: this computer's bot, nothing sent;
  * - a row kept to the bot's own computer (`local`): refused, nothing sent;
+ * - Continue or Stop on what a bot holds: a window's goes, marked as a person's; the command line's is refused; a
+ *   refusal with no reason is an update to make when that computer does not list the method, and a grant it withholds
+ *   when it does;
  * - a row above the viewer's bot level: the owner's refusal, and nothing changes there;
  * - a write while the owner is away: refused at once, nothing kept to send later; a read of the chat answers the copy;
  * - a write whose reply is lost: asked for again by its request id, and run once.
@@ -19,6 +22,9 @@ import { qualifyId } from '../../../src/shared/threadRef'
 import { dispatchMethod } from '../../../src/mms/protocol/handlers'
 import type { BotRouter } from '../../../src/mms/bridge/routed/BotRouter'
 import type { RemoteBotRegistry } from '../../../src/mms/bridge/routed/RemoteBotRegistry'
+import type { BotStore } from '../../../src/mms/bots/store/BotStore'
+import type { RoutedClient } from '../../../src/mms/bridge/routed/RoutedClient'
+import { computerForbidden } from '../../../src/mms/bridge/routed/computerErrors'
 import { Fabric, codeOf, type Computer } from './harness'
 
 describe('a window’s calls about a bot of another computer', () => {
@@ -102,11 +108,46 @@ describe('a window’s calls about a bot of another computer', () => {
     const from = fabric.crossed.length
     expect((await viewer.dispatch('bots.get', { botId: mine })).summary).toMatchObject({ id: mine, name: 'Local one' })
     expect(await refused(viewer.dispatch('bots.memory.export', { botId: q, dir: viewer.home }))).toMatchObject({ code: 'not_available_remotely' })
-    expect(await refused(viewer.dispatch('bots.chainHold.answer', { botId: q, holdId: 'hold-1', answer: 'continue' }))).toMatchObject({ code: 'not_available_remotely' })
     expect(sent(from)).toEqual([])
     // And a row the owner does offer goes there.
     expect((await viewer.dispatch('bots.get', { botId: q })).summary.id).toBe(q)
     expect(sent(from)).toEqual(['bots.get'])
+  }, 60_000)
+
+  it('takes a window’s Continue or Stop on what a bot there holds as a person’s; the command line is refused, and a stale batch is hold_settled', async () => {
+    const store = (owner.mms.personalBots as unknown as { store: BotStore }).store
+    const hold = store.holdChainStep(keeper, 'message', { to: 'bot-elsewhere', toName: 'Ledger', message: 'The disk is full.', sender: { botId: keeper, name: 'Server keeper', chain: 7 }, budgetFrom: 0 })
+    expect((await viewer.dispatch('bots.get', { botId: q })).summary.chainHold).toMatchObject({ holdId: hold.holdId, held: 1 })
+    const from = fabric.crossed.length
+    expect(await refused(fromCli('bots.chainHold.answer', { botId: q, holdId: hold.holdId, answer: 'stop' }))).toMatchObject({ code: 'forbidden' })
+    expect(sent(from)).toEqual([])
+    // The router marks a window's answer as a person's itself: a window's own value is never passed on.
+    expect(await viewer.dispatch('bots.chainHold.answer', { botId: q, holdId: hold.holdId, answer: 'stop', window: 'agent' })).toEqual({ sent: 0, stopped: 1, failed: 0 })
+    expect(store.chainHold(hold.holdId)?.status).toBe('stopped')
+    expect(ownerChat()).toContain('Not sent, as you chose Stop: the message to Ledger.')
+    // Answered once: a second answer, from any device, is refused before the bot's computer takes it.
+    expect(await refused(viewer.dispatch('bots.chainHold.answer', { botId: q, holdId: hold.holdId, answer: 'continue' }))).toMatchObject({ code: 'hold_settled' })
+    expect(sent(from)).toEqual(['bots.chainHold.answer', 'bots.chainHold.answer'])
+  }, 60_000)
+
+  it('tells a computer that needs an update from one that withholds the chat grant, both refusing with no reason', async () => {
+    const client = (router() as unknown as { options: { client: RoutedClient } }).options.client
+    const store = (owner.mms.personalBots as unknown as { store: BotStore }).store
+    const hold = store.holdChainStep(keeper, 'message', { to: 'bot-elsewhere', toName: 'Ledger', message: 'Grant check.', sender: { botId: keeper, name: 'Server keeper', chain: 7 }, budgetFrom: 0 })
+    // What the owner's dispatcher answers both for a method it does not have and for a grant this device lacks there.
+    const bare = () => computerForbidden({ node: ownerOnViewer, name: 'owner' }, 'unknown')
+    const call = () => viewer.dispatch('bots.chainHold.answer', { botId: q, holdId: hold.holdId, answer: 'stop' })
+    // This owner lists the method (`net.info`'s `bots`): the refusal is the grant, said plainly, and no update is asked.
+    vi.spyOn(client, 'callBot').mockRejectedValueOnce(bare())
+    expect(await refused(call())).toMatchObject({ code: 'computer_forbidden', details: { reason: 'capability' } })
+    // A computer from before lists no such method, or no bot methods at all: it needs an update.
+    for (const listed of [{}, undefined]) {
+      vi.spyOn(client, 'callBot').mockRejectedValueOnce(bare())
+      vi.spyOn(client, 'botVersions').mockResolvedValueOnce(listed)
+      expect(await refused(call())).toMatchObject({ code: 'computer_outdated' })
+    }
+    expect(store.chainHold(hold.holdId)?.status).toBe('held')
+    store.dropChainHolds(keeper)
   }, 60_000)
 
   it('passes on the owner’s refusal of a row above the viewer’s bot level, and nothing changes there', async () => {

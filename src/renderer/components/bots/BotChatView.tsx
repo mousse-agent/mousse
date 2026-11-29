@@ -1,6 +1,7 @@
 import { usePastedBotSecret } from './usePastedBotSecret'
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
 import { ArrowDown, Brain, ChevronRight, CircleAlert, Loader2, PanelRightClose, PanelRightOpen, Reply, Shield, X } from '../../lib/icons'
+import { ChatWallpaper } from '../ChatWallpaper'
 import { withAppletNames, type BotChatMessage, type BotChatQuote, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, DEFAULT_BOT_LOOK, normalizeBotLook } from '../../../shared/bots/personal/look'
 import { botMessageFrom, type BotMessageFrom } from '../../../shared/bots/personal/botMessages'
@@ -1234,6 +1235,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     <div className="bot-chat-pane">
     {/* The bot's colour tints the quotes of its messages. */}
     <section data-mousse="chat" className={`chat-conversation bot-conversation${typing ? ' is-typing' : ''}`} data-applet-conversation style={{ '--bot-colour': BOT_COLOUR_HEX[normalizeBotLook(bot.look).colour] } as CSSProperties}>
+      {/* The theme's wallpaper, the same layer a thread's chat draws (wallpaper.css). */}
+      <ChatWallpaper />
       <header data-mousse="chat-header" className="chat-conversation-header">
         {/* A bot of another computer has About here only with Full bot access there, while that computer is reached. */}
         {!canSetup
@@ -1343,7 +1346,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
         {!remote && pasted.offer}
         {!unreachable && <ComposerNoticeProvider>
           <ComposerNoticeSource notice={error ? { tone: 'error', title: error, onDismiss: () => useBotsStore.setState({ error: null, errorBotId: null }) } : null} />
-          {!remote && <BotChainHoldNotice botId={bot.id} botName={bot.name} hold={bot.chainHold} />}
+          {/* Answered here for a bot on another computer too: that computer takes it as this person's (#2045). */}
+          <BotChainHoldNotice botId={bot.id} botName={bot.name} hold={bot.chainHold} />
           <ComposerNoticeSlot />
           {replying && <div className="bot-quote bot-replying" data-author={replying.author} role="status" aria-label={`Replying to ${quoteOwner(replying, bot.name)}: ${quoteLine(replying)}`}>
             <QuoteLine quote={replying} botName={bot.name} />

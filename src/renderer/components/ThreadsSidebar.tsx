@@ -24,7 +24,7 @@ import { useAppStore } from '../stores/appStore'
 import { workspaceModeFor, type SidebarTab } from '../stores/sidebarTabAgreement'
 import { confirmNavigation } from '../services/navigationGuards'
 import { useChatsStore } from '../stores/chatsStore'
-import { archiveThread, setThreadArchived, createAndSelectProjectThread, createAndSelectThread, hideThreads, selectThread } from '../lib/threadActions'
+import { archiveThread, setThreadArchived, createAndSelectNoProjectThread, createAndSelectProjectThread, hideThreads, selectThread } from '../lib/threadActions'
 import { draftedThreadIds, draftedThreadsKey, unsentChatTitle, withUnsentChats } from '../lib/sidebarDrafts'
 import { dropPendingThreadRows, isPendingRowId, pruneRowKeys, servedPendingRows, usePendingThreadRows, withPendingRows } from '../lib/pendingThreadRows'
 import { runWithToast } from '../lib/actionToast'
@@ -1813,7 +1813,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
             title="New thread"
             aria-label="New thread"
             tabIndex={-1}
-            onClick={() => void runWithToast('start a thread', createAndSelectThread, { retry: true })}
+            onClick={() => void runWithToast('start a thread', createAndSelectNoProjectThread, { retry: true })}
           >
             <MessageSquarePlus size={14} strokeWidth={2} aria-hidden="true" />
           </button>

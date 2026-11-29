@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { UIMessage, ChatStatus } from 'ai'
+import { isTurnActivePhase } from '../../../shared/types'
 import { useAppStore } from '../../stores/appStore'
 import { X } from '../../lib/icons'
 import { PromptUndoProvider } from '../../components/PromptUndoControls'
@@ -181,6 +182,19 @@ export function MousseAgentChatShell({
   enableFind = true,
 }: MousseAgentChatShellProps) {
   const profileId = useAppStore(state => state.profileId)
+  // Primitive selectors so step / updatedAt churn during streaming never re-renders the shell or list.
+  const openingRunId = useAppStore(state => {
+    const turn = threadId ? state.turnStates[threadId] : undefined
+    return turn && isTurnActivePhase(turn.phase) && turn.opensTurn && turn.turnId ? turn.turnId : null
+  })
+  const openingStartedAt = useAppStore(state => {
+    const turn = threadId ? state.turnStates[threadId] : undefined
+    return turn && isTurnActivePhase(turn.phase) && turn.opensTurn && turn.turnId ? turn.startedAt : undefined
+  })
+  const openingTurn = useMemo(
+    () => (openingRunId ? { runId: openingRunId, ...(openingStartedAt ? { startedAt: openingStartedAt } : {}) } : null),
+    [openingRunId, openingStartedAt]
+  )
   // The stopped turn this thread shows, as one key: a Continue belongs to that interruption only.
   const stoppedTurn = useAppStore(state => {
     const turn = threadId ? state.turnStates[threadId] : undefined
@@ -245,6 +259,8 @@ export function MousseAgentChatShell({
           className="mousse-chat-shell"
           messages={messages}
           status={status}
+          openingTurn={openingTurn}
+          startingSince={startingSince}
           onSend={stableOnSend}
           onStop={stableOnStop}
           error={error}

@@ -137,6 +137,8 @@ export interface RemoteUpdateLimits {
   rolloutReconnectMs: number
   /** Update everywhere: a "Couldn't verify" computer is asked its version again at most this often while its results show. */
   rolloutRecheckMs: number
+  /** Update everywhere: a finished rollout older than this is dropped on the next read. */
+  rolloutDoneTtlMs: number
 }
 
 export const REMOTE_UPDATE_LIMITS: RemoteUpdateLimits = Object.freeze({
@@ -149,7 +151,8 @@ export const REMOTE_UPDATE_LIMITS: RemoteUpdateLimits = Object.freeze({
   lockStaleMs: 10 * 60_000,
   rolloutPrepareMs: 20 * 60_000,
   rolloutReconnectMs: 10 * 60_000,
-  rolloutRecheckMs: 60_000
+  rolloutRecheckMs: 60_000,
+  rolloutDoneTtlMs: 24 * 60 * 60_000
 })
 
 const ENV: Record<keyof RemoteUpdateLimits, string> = {
@@ -162,7 +165,8 @@ const ENV: Record<keyof RemoteUpdateLimits, string> = {
   lockStaleMs: 'MOUSSE_NET_UPDATE_LOCK_STALE_MS',
   rolloutPrepareMs: 'MOUSSE_NET_UPDATE_ROLLOUT_PREPARE_MS',
   rolloutReconnectMs: 'MOUSSE_NET_UPDATE_ROLLOUT_RECONNECT_MS',
-  rolloutRecheckMs: 'MOUSSE_NET_UPDATE_ROLLOUT_RECHECK_MS'
+  rolloutRecheckMs: 'MOUSSE_NET_UPDATE_ROLLOUT_RECHECK_MS',
+  rolloutDoneTtlMs: 'MOUSSE_NET_UPDATE_ROLLOUT_DONE_TTL_MS'
 }
 
 /** The limits, each overridable by its `MOUSSE_NET_UPDATE_*` variable (a positive whole number of ms). */

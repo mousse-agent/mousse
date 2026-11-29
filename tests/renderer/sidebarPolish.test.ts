@@ -17,6 +17,7 @@ import type { EditorInfo, Project, Thread } from '../../src/shared/types'
 const actions = vi.hoisted(() => ({
   selectThread: vi.fn(async () => undefined),
   createAndSelectThread: vi.fn(async () => undefined),
+  createAndSelectNoProjectThread: vi.fn(async () => undefined),
   createAndSelectProjectThread: vi.fn(async () => undefined)
 }))
 vi.mock('../../src/renderer/lib/threadActions', () => actions)
@@ -187,8 +188,12 @@ describe('No project', () => {
     expect(host.querySelector('button[data-thread-id="c"]')).not.toBeNull()
     const group = host.querySelector('.threads-sidebar-other-threads')!
     expect(group.querySelector('.threads-sidebar-project-more')).toBeNull()
-    // Its one action is the global new thread, with no project.
-    expect(group.querySelector('.threads-sidebar-project-new-chat')?.getAttribute('aria-label')).toBe('New thread')
+    // Its one action is a new thread with no project, even when the last new thread was in a project.
+    const newThread = group.querySelector('.threads-sidebar-project-new-chat')!
+    expect(newThread.getAttribute('aria-label')).toBe('New thread')
+    click(newThread)
+    expect(actions.createAndSelectNoProjectThread).toHaveBeenCalled()
+    expect(actions.createAndSelectThread).not.toHaveBeenCalled()
     act(() => { projectRow('No project').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })) })
     expect(menu()).toBeNull()
   })

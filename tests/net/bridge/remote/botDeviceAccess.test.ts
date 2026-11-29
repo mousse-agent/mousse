@@ -59,6 +59,7 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.asks.answer': { botId, askId: ASK, answer: 'allow' },
     'bots.actions.answer': { botId, actionId: 'action-1', digest: 'digest-1', answer: 'not_now' },
     'bots.questions.answer': { botId, questionId: 'q_00000000-0000-0000-0000-000000000000', choice: 'Yes', clientRequestId: 'r-q' },
+    'bots.chainHold.answer': { botId, holdId: 'bhold_1', answer: 'stop', window: 'person' },
     'bots.personal.pause': { botId },
     'bots.personal.resume': { botId },
     'bots.update': { botId, name: 'Pip' },

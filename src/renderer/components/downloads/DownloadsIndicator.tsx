@@ -195,6 +195,7 @@ function DownloadsPopover({ anchorRef, placement, entries, target, onClose, onIn
       <div ref={contentRef} className={`downloads-popover${computers.length > 1 ? ' computers' : ''}`} role="dialog" aria-label="Downloads" style={style}>
         <DownloadsList
           entries={entries}
+          target={target}
           plan={plan}
           computers={computers}
           onEverywhere={onEverywhere}
@@ -216,8 +217,10 @@ function DownloadsPopover({ anchorRef, placement, entries, target, onClose, onIn
  * row among one row per computer (its version change, and how it updates or why it can't), and one Update everywhere…
  * sits at the bottom.
  */
-export function DownloadsList({ entries, plan, computers, notesOpen, onToggleNotes, onInstall, onOpen, onEverywhere }: {
+export function DownloadsList({ entries, target, plan, computers, notesOpen, onToggleNotes, onInstall, onOpen, onEverywhere }: {
   entries: readonly DownloadEntry[]
+  /** The version Update everywhere would bring computers to. */
+  target?: string
   /** The computers Update everywhere would update, when read. */
   plan?: readonly RolloutRow[]
   /** This computer and each paired one (`computerUpdateRows`). */
@@ -229,7 +232,9 @@ export function DownloadsList({ entries, plan, computers, notesOpen, onToggleNot
   onOpen: (section: 'speech') => void
   onEverywhere?: () => void
 }) {
-  const rollout = entries.some((entry) => entry.kind === 'rollout')
+  const rolloutItem = entries.find((entry) => entry.kind === 'rollout')
+  // An active rollout, or a done one for this target, stands for the computers while it shows.
+  const rollout = Boolean(rolloutItem && (rolloutItem.rollout?.step !== 'done' || !target || rolloutItem.rollout.version === target))
   // The computers, while no Update everywhere shows (its own rows stand for them then).
   const section = !rollout && computers && computers.length > 1 ? computers : undefined
   if (entries.length === 0 && !section) return <p className="downloads-empty">No downloads</p>
@@ -251,7 +256,7 @@ export function DownloadsList({ entries, plan, computers, notesOpen, onToggleNot
           // Stands for the computers listed above; Hide at the bottom dismisses it.
           ? null
           : entry.kind === 'rollout'
-            ? <RolloutRows key={entry.id} entry={entry} />
+            ? (rollout ? <RolloutRows key={entry.id} entry={entry} /> : null)
             : section && entry === own
               ? null
               : <DownloadRow key={entry.id} entry={entry} notesOpen={notesOpen} onToggleNotes={onToggleNotes} onInstall={onInstall} onOpen={onOpen} />
@@ -485,7 +490,8 @@ function RolloutRows({ entry }: { entry: DownloadEntry }) {
         <span className="downloads-row-glyph">
           {active ? <Loader2 size={15} strokeWidth={1.8} className="spin" aria-hidden="true" />
             : entry.phase === 'failed' ? <CircleAlert size={15} strokeWidth={1.8} className="downloads-bad" aria-hidden="true" />
-              : <Check size={15} strokeWidth={2.2} className="downloads-ok" aria-hidden="true" />}
+              : entry.phase === 'done' ? <Check size={15} strokeWidth={2.2} className="downloads-ok" aria-hidden="true" />
+                : <Info size={15} strokeWidth={1.8} aria-hidden="true" />}
         </span>
         <span className="downloads-row-text" title={`Update everywhere to ${formatVersion(rollout.version)}`}>
           <span className="downloads-row-name">{entry.label}</span>

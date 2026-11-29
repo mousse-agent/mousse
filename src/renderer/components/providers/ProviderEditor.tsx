@@ -191,7 +191,7 @@ export function AgentEditor({
           </EditorSection>
         )}
         {/* A managed Codex takes the entry's variables too (not its arguments, which could undo Mousse's own settings). */}
-        {!info.bundled && (!managed || snapshot.driver === 'codex') && (
+        {!info.bundled && (!managed || info.managedTakesEnv) && (
           <EditorSection title="Environment">
             <EnvRow snapshot={snapshot} onSave={(env) => actions.configure({ env })} />
           </EditorSection>

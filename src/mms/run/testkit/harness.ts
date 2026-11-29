@@ -4,7 +4,7 @@ import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { HarnessCaps } from '../../../shared/harness/types'
-import { decodeInstanceConfig, type DriverRuntime, type HarnessDriver } from '../../harness/driver'
+import { decodeInstanceConfig, type DriverRuntime, type DriverSettingsFile, type HarnessDriver } from '../../harness/driver'
 import { createHarnessGateway, type Harness, type HarnessGatewayOptions } from '../../harness/gateway'
 import { UserQuestionService } from '../../orchestrator/UserQuestionService'
 import { ProviderInstanceService } from '../../harness/instanceMap'
@@ -20,6 +20,8 @@ const RELAY_APPROVALS: Partial<Record<ProviderAdapter['driver'], 'runtime' | 'mo
 const MCP_IMAGE_RESULTS: Partial<Record<ProviderAdapter['driver'], boolean>> = { claude: true, codex: true }
 // As the real Claude Code driver declares: Mousse masks secrets in its tool results before it keeps them.
 const MASKS_TOOL_RESULTS: Partial<Record<ProviderAdapter['driver'], boolean>> = { claude: true }
+// The CLI's own settings file, as the real Claude Code and Codex drivers read and write it.
+const SETTINGS_FILES: Partial<Record<ProviderAdapter['driver'], DriverSettingsFile>> = { claude: claudeSettingsFile, codex: codexSettingsFile }
 
 /**
  * Test drivers over a plain `ProviderAdapter` (scripted, fake or replay adapters), so run-engine
@@ -43,8 +45,7 @@ export function adapterDriver(adapter: ProviderAdapter, extra: Partial<HarnessCa
     ...(RELAY_APPROVALS[adapter.driver] ? { relay: { approvals: RELAY_APPROVALS[adapter.driver]! } } : {}),
     // Only pi here, on its runtime's `oneShotTransport` (`pi:direct`): the test kit's vendor drivers stand for agents without one-shots.
     ...(adapter.driver === 'pi' ? { oneShotRoute: () => ({ route: { id: 'pi:direct' as const, facts: PI_DIRECT_FACTS } }) } : {}),
-    // The CLI's own settings file, as the real driver reads and writes it.
-    ...(adapter.driver === 'claude' ? { settingsFile: claudeSettingsFile } : adapter.driver === 'codex' ? { settingsFile: codexSettingsFile } : {}),
+    ...(SETTINGS_FILES[adapter.driver] ? { settingsFile: SETTINGS_FILES[adapter.driver] } : {}),
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: false }),
     // Mousse-run tools (strong containment) are exact; the vendor-like test runtimes ask first.
     caps: () => ({ ...adapter.capabilities, contextUsage, toolControl: adapter.capabilities.containment === 'strong' ? 'exact' : 'approval_only', autoPermissionMode: false, budgets: 'unsupported', spendLimits: 'unsupported', ...caps }),
