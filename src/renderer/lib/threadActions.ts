@@ -1,6 +1,5 @@
 import type { StartPullRequestThreadInput } from '../../shared/pullRequests'
 import type { NodeId } from '../../shared/net'
-import { isQualifiedId } from '../../shared/threadRef'
 import { expiryPresetMs } from '../../shared/threadExpiry'
 import { composerWorkspaceFor, newThreadWorktree, rememberedChoiceOf, workspacePendingKey, workspaceWithPrivate, type ComposerWorkspace } from './newThread'
 import { openSubagentParentRow, visibleThreads } from '../../shared/threadLineage'
@@ -16,18 +15,7 @@ import { showProjectInSidebar } from './sidebarReveal'
 import { markPendingArchive } from './archiveMotion'
 import { loadProviderSnapshots, pickerListsModel, pickerProviders, projectScope, scopeKey, useProviderSnapshotsStore } from './providerSnapshots'
 
-/**
- * How long a thread being opened waits for its view before it is shown without it. The service answers a thread's
- * newest page in a few milliseconds, but a busy computer can take a few hundred before main and this window get to
- * it; a thread on another computer can take seconds, and then shows waiting for its messages.
- */
-export const OPEN_THREAD_HOLD_MS = 1000
-
-/**
- * How long a thread may take to show before its row and the title say it is opening. A thread of another computer
- * with nothing here is shown then, waiting for its messages, rather than held for `OPEN_THREAD_HOLD_MS`: its view
- * often takes seconds.
- */
+/** How long a thread can wait for its messages before showing its loading view. */
 export const OPENING_CUE_MS = 150
 
 /** Opens a thread in the main workspace after the navigation guards agree. */
@@ -43,8 +31,8 @@ export async function selectThread(threadId: string): Promise<void> {
 
 /**
  * Shows a thread and asks main to select it. Its row shows as chosen at once. A cached thread shows with its messages
- * once that frame has been drawn; a started one with nothing cached stays held until its view arrives
- * (`openThreadWhenReady`), so it never shows without them. `keepWorkspace`: Chats stays on screen (a bot's thread in its pane).
+ * once that frame has been drawn. A started thread with nothing cached shows its messages if they arrive within
+ * the cue delay, or its loading view when that delay expires. `keepWorkspace`: Chats stays on screen (a bot's thread in its pane).
  */
 export async function openAndSelect(threadId: string, options?: { keepWorkspace?: boolean }): Promise<void> {
   const store = useAppStore.getState()
@@ -61,19 +49,19 @@ let selectionRequest = 0
 
 /**
  * Asks main to select a thread the store already switched to (or holds, `opening`). A failed select sends no view, so
- * the chat stops waiting for one and says it could not be read. A thread still opening after `OPENING_CUE_MS` gets its
- * cue. Every timer belongs to this selection: a later one, even of the same thread, makes them do nothing.
+ * the chat stops waiting for one and says it could not be read. A thread still opening after `OPENING_CUE_MS` is
+ * shown with its cue. A later selection, even of the same thread, invalidates this selection's callbacks.
  */
 export async function selectOrSettle(threadId: string, opening: 'cached' | 'held' | false = false): Promise<void> {
   const request = ++selectionRequest
   const current = () => selectionRequest === request
-  if (opening === 'held') {
-    const hold = isQualifiedId(threadId) ? OPENING_CUE_MS : OPEN_THREAD_HOLD_MS
-    setTimeout(() => { if (current()) useAppStore.getState().showOpeningThread(threadId) }, hold)
-  }
   if (opening === 'cached') void afterNextPaint().then(() => { if (current()) useAppStore.getState().showOpeningThread(threadId) })
-  // Set only while it is still opening then: a thread that showed sooner gets no cue.
-  else setTimeout(() => { if (current()) useAppStore.getState().showOpeningCue(threadId) }, OPENING_CUE_MS)
+  else setTimeout(() => {
+    if (!current()) return
+    const store = useAppStore.getState()
+    if (opening === 'held') store.showOpeningThread(threadId)
+    store.showOpeningCue(threadId)
+  }, OPENING_CUE_MS)
   const { profileId } = useAppStore.getState()
   try {
     await window.mousse.threads.select(threadId)

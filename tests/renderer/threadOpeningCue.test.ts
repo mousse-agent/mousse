@@ -3,7 +3,7 @@
  * Switching to a thread that is slow to open (issue #1969, slice 2), as a person sees it in the sidebar, the title
  * bar and the chat:
  * - a switch that finishes within OPENING_CUE_MS shows no cue;
- * - a thread still opening after it shows the cue on its row and in the title, without renaming the thread still shown;
+ * - a cold thread of this computer shows its own loading view at the cue delay;
  * - a thread of another computer with nothing here is shown then, with "Loading from <computer>…", not held a second;
  * - the thread before's Stop and approval never show under the new thread;
  * - a transcript that cannot be read says "Couldn't reach <computer>" with Retry, never the new-thread page, also for a
@@ -205,30 +205,31 @@ describe('opening a thread that is slow to show', () => {
     expect(title()).not.toMatch(/Opening|Loading/)
   })
 
-  it('marks a held thread of this computer as opening in its row and the title, keeping the shown thread as it was', async () => {
+  it('shows a cold local thread at the cue delay, then its messages', async () => {
     await mount()
     await click('thread-local')
     expect(rowOpening('thread-local')).toBeNull()
     const { OPENING_CUE_MS } = await import('../../src/renderer/lib/threadActions')
     await wait(OPENING_CUE_MS + 30)
+
+    expect(shownThread()).toBe('thread-local')
     expect(rowOpening('thread-local')).toBe('Opening Thread thread-local…')
-    expect(title()).toContain('Opening Thread thread-local…')
-    // The chat still shows the thread before, and the title does not call it by the new thread's name.
-    expect(shownThread()).toBe('thread-a')
-    expect(title()).not.toMatch(/Thread thread-local(?!…)/)
+    expect(title()).toContain('Thread thread-local')
+    expect(host.querySelector('.chat [role="status"][aria-label="Loading…"]')).not.toBeNull()
+    expect(host.querySelector<HTMLElement>('[data-shown-thread]')?.dataset.shownMessages).toBe('')
+    expect(host.querySelector('.chat--empty')).toBeNull()
 
     await deliverView('thread-local', [message('local-1', 'Local')])
-    expect(shownThread()).toBe('thread-local')
+    expect(host.querySelector<HTMLElement>('[data-shown-thread]')?.dataset.shownMessages).toBe('local-1')
     expect(rowOpening('thread-local')).toBeNull()
-    expect(title()).not.toContain('Opening')
+    expect(host.querySelector('.chat [role="status"][aria-label="Loading…"]')).toBeNull()
   })
 
   it('shows a cold thread of another computer early, waiting with "Loading from <computer>…", then its messages', async () => {
     await mount()
     await click(REMOTE)
-    const { OPENING_CUE_MS, OPEN_THREAD_HOLD_MS } = await import('../../src/renderer/lib/threadActions')
+    const { OPENING_CUE_MS } = await import('../../src/renderer/lib/threadActions')
     await wait(OPENING_CUE_MS + 30)
-    expect(OPENING_CUE_MS + 30).toBeLessThan(OPEN_THREAD_HOLD_MS)
     expect(shownThread()).toBe(REMOTE)
     expect(host.querySelector('.chat [role="status"]')?.textContent).toContain('Loading from Mac mini…')
     expect(rowOpening(REMOTE)).toBe('Loading from Mac mini…')
