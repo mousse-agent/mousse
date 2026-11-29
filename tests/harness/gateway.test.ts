@@ -844,6 +844,7 @@ describe('harness gateway: update available', () => {
     let replacing = false
     let checksWhileReplacing = 0
     const held: boolean[] = []
+    const released: number[] = []
     const base = adapterDriver(fake('claude'), {
       runtime: {
         managed: () => ({ path: process.execPath, version: existsSync(runs) ? '2.2.0' : '2.1.0' }),
@@ -851,7 +852,9 @@ describe('harness gateway: update available', () => {
           if (replacing) checksWhileReplacing += 1
           return { state: 'signed_in' }
         },
-        holdExecutable: (on) => void held.push(on)
+        holdExecutable: (on) => void held.push(on),
+        // How many holds came first: each entry is held before its processes are closed (Windows only).
+        releaseExecutable: async () => void released.push(held.length)
       }
     })
     const driver: HarnessDriver = {
@@ -891,6 +894,7 @@ describe('harness gateway: update available', () => {
     expect(readFileSync(runs, 'utf8')).toBe('run\n')
     expect(spawned).toBe(1)
     expect(held).toEqual([true, true, false, false])
+    expect(released).toEqual(process.platform === 'win32' ? [2, 2] : [])
     stops()
     harness.stop()
   })

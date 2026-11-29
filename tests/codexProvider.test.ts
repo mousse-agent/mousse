@@ -769,6 +769,21 @@ describe('CodexProviderService options (managed Codex)', () => {
     expect(service.account()?.subject).toBe('chatgpt:me@example.com')
   })
 
+  it('a chat that starts while the CLI is being updated waits, then starts Codex once the update ends', async () => {
+    const server = turnServer()
+    const service = create(server)
+    service.holdExecutable(true)
+    let answered = false
+    const pending = chat(service).then(() => { answered = true })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    // No app-server meanwhile: it would hold the files the update replaces (issue #2264).
+    expect(server.launches).toHaveLength(0)
+    expect(answered).toBe(false)
+    service.holdExecutable(false)
+    await pending
+    expect(server.launches).toHaveLength(1)
+  })
+
   it('rebuilds history when Codex only identifies the account by its email', async () => {
     writeTerminalAuth(process.env.CODEX_HOME!, undefined)
     const server = turnServer()

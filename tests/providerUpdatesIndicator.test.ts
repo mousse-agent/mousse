@@ -136,6 +136,9 @@ describe('an agent update in its row', () => {
     expect(html).toContain('title="claude update failed (exit 1): network unreachable"')
     expect(shortUpdateError('npm install -g @openai/codex@latest failed (exit 1): npm ERR! code ECONNRESET\nnpm ERR! network request to https://registry.npmjs.org/x failed'))
       .toBe('network request to https://registry.npmjs.org/x failed')
+    // WinGet's output kept from its end starts mid-word and leads with progress: the failure shows instead.
+    expect(shortUpdateError('winget upgrade --id OpenAI.Codex failed (exit 2316632146): …ages\n  BurntSushi.ripgrep.MSVC\nDownloading https://github.com/openai/codex/releases/x.zip\nSuccessfully verified installer hash\nAn unexpected error occurred while executing the command:\nInstaller failed with exit code: 0x8a150003'))
+      .toBe('Installer failed with exit code: 0x8a150003')
     expect(html).toContain('aria-label="Try again"')
 
     const update = vi.fn(async () => ({ operationId: 'op-2', instanceId: 'claude', kind: 'update' }))
