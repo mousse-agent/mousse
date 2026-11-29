@@ -693,6 +693,7 @@ html[data-theme] .bot-prompt-card textarea.bot-prompt-field { background: transp
 .bot-memory-actions button.is-strong { color: var(--accent); font-weight: 600; }
 .bot-memory-actions button.is-danger { color: var(--error, #e79090); font-weight: 600; }
 .bot-memory-actions button:disabled { opacity: .5; }
+.bot-memory-actions button:disabled:hover { color: var(--text-secondary); cursor: default; }
 .bot-memory-ask { font-size: 11px; color: var(--text-primary); }
 .bot-memory-error { margin: 4px 0 0; font-size: 11px; color: var(--error, #e79090); }
 .bot-memory-empty { padding: 12px 0; }

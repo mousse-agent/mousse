@@ -31,7 +31,7 @@ const COMMANDS: readonly CommandRow[] = [
   { usage: '/status', action: 'Show work, threads and schedules', fill: '/status', complete: true },
   { usage: '/pause', action: 'Turn off schedules and wake-ups', fill: '/pause', complete: true, setup: true },
   { usage: '/resume', action: 'Turn them back on', fill: '/resume', complete: true, setup: true },
-  { usage: '/memory', action: 'Open saved memory', fill: '/memory', complete: true, setup: true },
+  { usage: '/memory', action: 'Open saved memory', fill: '/memory', complete: true },
   { usage: '/forget', action: 'Wipe saved memory', fill: '/forget', complete: true, setup: true },
   { usage: '/forget history', action: 'Wipe chat and run notes, keep memory', fill: '/forget history', complete: true, setup: true },
   { usage: '/reset', action: 'Start fresh: chat, memory, schedules', fill: '/reset', complete: true, setup: true },
@@ -40,10 +40,11 @@ const COMMANDS: readonly CommandRow[] = [
 
 /**
  * Whether a command sets the bot up: a bot of another computer runs it only with Full bot access there, while that
- * computer is reached. `/stop` and `/status` only use the bot; an unknown or wrong command is answered here.
+ * computer is reached. `/stop` and `/status` only use the bot, and `/memory` only reads it (editing or forgetting an
+ * entry there still needs Full); an unknown or wrong command is answered here.
  */
 export function isSetupCommand(command: BotCommand): boolean {
-  return command.kind !== 'stop' && command.kind !== 'status' && command.kind !== 'unknown' && command.kind !== 'invalid'
+  return command.kind !== 'stop' && command.kind !== 'status' && command.kind !== 'memory' && command.kind !== 'unknown' && command.kind !== 'invalid'
 }
 
 const NO_ARGS = new Set(['clear', 'stop', 'status', 'pause', 'resume', 'memory', 'reset'])

@@ -23,6 +23,7 @@ import { botDevicesView, type BotDevicesSource } from '../../bots/deviceMethods'
 import { BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, isBotFileRef, isBotStageId } from '../../../shared/bots/personal/remoteFiles'
 import { botFileRef, openInside, readBotFilePage, remoteFileType, sniffImage } from './botFiles'
 import type { BotStaging } from './botStaging'
+import { isBotSetupRefusal } from '../../bots/setupRefusals'
 import { appletJsonBytes, type AppletBundle, type AppletReference } from '../../../shared/applets'
 import {
   REMOTE_APPLET_PAGE_BYTES,
@@ -230,8 +231,10 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       if (p.replyTo !== undefined) ok(text(p.replyTo, 200))
       break
     }
+    // A piece of work, or a background command (a watcher, `rem_…`): `/stop` and its line's Stop name either. The bot's
+    // computer stops only one of the bot the call names (`BotEngine.stopWork`).
     case 'bots.work.stop':
-      ok(typeof p.workId === 'string' && WORK_ID.test(p.workId))
+      ok(typeof p.workId === 'string' && (WORK_ID.test(p.workId) || REMINDER_ID.test(p.workId)))
       break
     case 'bots.chat.markRead':
       ok(whole(p.seq, 0))
@@ -696,7 +699,7 @@ export function remoteBotMethods(options: {
     reachable(botId, context)
     refusing(() => port.get(botId))
   }
-  type Check = (p: Record<string, unknown>, port: RemoteBotsPort, context: RpcContext) => void
+  type Check = (p: Record<string, unknown>, port: RemoteBotsPort, context: RpcContext) => void | Promise<void>
   /**
    * One remote row. Every way in (admission, a new call's check, the run, a saved result's lookup) passes the gate with
    * this row's level; `firstCheck` (`first`) adds a check for a new call only, after the gate.
@@ -716,9 +719,11 @@ export function remoteBotMethods(options: {
     authorizeResult: (execution, caller) => savedResult(execution, caller, name),
     ...(firstCheck
       ? {
-          authorizeNew: (value: unknown, context: RpcContext) => {
+          authorizeNew: (value: unknown, context: RpcContext): void | Promise<void> => {
             const p = value as Record<string, unknown>
-            refusing(() => firstCheck.check(p, bots(context, name), context))
+            const checked = refusing(() => firstCheck.check(p, bots(context, name), context))
+            // An async check (one that reads what this computer offers now) refuses as plainly.
+            return checked instanceof Promise ? checked.catch(refusal) : undefined
           }
         }
       : {}),
@@ -743,6 +748,20 @@ export function remoteBotMethods(options: {
   })
   /** For a new call only (a retry of one that went through gets its saved result): `check` refuses plainly. */
   const first = (check: Check): { check: Check } => ({ check })
+  /**
+   * The bot computer's own check of a custom slot or a schedule, run before the call is taken: whatever it refuses is a
+   * bad request with its reason (`BOT_SETUP_REFUSALS`), which the calling device says in plain words, never an outcome
+   * to wonder about. A bot that is gone stays gone.
+   */
+  const asked = async (check: () => Promise<void>): Promise<void> => {
+    try {
+      await check()
+    } catch (error) {
+      const reason = (error as { details?: { reason?: unknown } } | undefined)?.details?.reason
+      if (error instanceof NetError || !isBotSetupRefusal(reason)) refusal(error)
+      throw new NetError('bad_request', error instanceof Error ? error.message : undefined, { details: { reason } })
+    }
+  }
   const gone = (what: string): never => {
     throw new NetError('stream_unknown', `${what} is gone.`)
   }
@@ -1091,18 +1110,22 @@ export function remoteBotMethods(options: {
       const { bot } = await port.modelImageSet(botId(p), p.pick as BotModelPick | null)
       return { bot: remoteBotSummary(bot) }
     }),
-    // A custom slot of `/model` (added, changed or, with no pick, removed), on this computer's entries.
+    // A custom slot of `/model` (added, changed or, with no pick, removed), on this computer's entries. What this
+    // computer would refuse (a base slot's name, a slot it doesn't have, a model no longer offered) is refused first.
     method('bots.model.setCustom', async (p, port) => {
       const { bot } = await port.modelCustomSet(botId(p), p.name as string, p.pick as BotModelPick | null, typeof p.description === 'string' ? p.description : undefined)
       return { bot: remoteBotSummary(bot) }
-    }),
+    }, first((p, port) => asked(() => port.customSlotCheck(botId(p), p.name as string, p.pick as BotModelPick | null, typeof p.description === 'string' ? p.description : undefined)))),
     // `/clear`, `/forget`, `/forget history` and `/reset`, as the owner runs them here.
     method('bots.chat.clear', async (p, port) => port.chatClear(botId(p))),
     method('bots.memory.wipe', async (p, port) => port.memoryWipe(botId(p), p.keep === 'saved' ? 'saved' : undefined)),
     method('bots.reset', async (p, port) => ({ bot: remoteBotSummary((await port.reset(botId(p))).bot) })),
-    // An automation the owner gives the bot. It grants nothing: it runs within the bot's permissions, as its chat does.
+    // An automation the owner gives the bot, as one added on this computer's Automations page. It grants no permission:
+    // its runs use the permissions the bot holds. Its time, its prompt, the bot's ceiling of schedules and a model no
+    // longer offered are refused first.
     method('bots.schedules.add', async (p, port) =>
-      remoteBotDetail(await port.addSchedule(botId(p), p.when as BotSchedule['when'], p.prompt as string, typeof p.model === 'string' ? p.model : undefined))
+      remoteBotDetail(await port.addSchedule(botId(p), p.when as BotSchedule['when'], p.prompt as string, typeof p.model === 'string' ? p.model : undefined)),
+      first((p, port) => asked(() => port.scheduleCheck(botId(p), p.when as BotSchedule['when'], p.prompt as string, typeof p.model === 'string' ? p.model : undefined)))
     ),
     method('bots.devices.get', async (p, _port, context) => devicesView(botId(p), context.caller.node)),
     method(

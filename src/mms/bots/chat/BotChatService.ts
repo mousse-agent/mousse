@@ -1,10 +1,12 @@
 import { PageChecks } from '../pageChecks'
+import { botScheduleProblem } from '../../scheduled/botJobs'
+import { BOT_SETUP_REFUSALS, customSlotName, MODEL_UNAVAILABLE_TEXT, type BotSetupRefusal } from '../setupRefusals'
 import { BotActionChanged } from '../actions/BotActions'
 import { realpathSync } from 'node:fs'
 import { sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { withAppletNames, type BotChatApplet, type BotChatMessage, type BotChip, type BotDetail, type BotSummary } from '../../../shared/bots/personal/chat'
-import { BOT_BASE_SLOT_NAMES, BOT_MODEL_SLOT_KEYS, DEFAULT_BOT_MODEL, ENDED_ACTIVATION_STATUSES, MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_NAME_CHARS, type BotCustomSlot, type BotDefinition, type BotModelPick, type BotModelSlotKey, type BotModelSlots, type BotSchedule } from '../../../shared/bots/personal/definition'
+import { BOT_BASE_SLOT_NAMES, BOT_MODEL_SLOT_KEYS, DEFAULT_BOT_MODEL, ENDED_ACTIVATION_STATUSES, MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_CUSTOM_SLOTS, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_NAME_CHARS, MAX_BOT_SCHEDULES, type BotCustomSlot, type BotDefinition, type BotModelPick, type BotModelSlotKey, type BotModelSlots, type BotSchedule } from '../../../shared/bots/personal/definition'
 import { normalizeBotLook, type BotLook } from '../../../shared/bots/personal/look'
 import { isSpecialAsk } from '../../../shared/bots/personal/escalation'
 import { plainCards, type BotCard } from '../../../shared/bots/personal/cards'
@@ -59,7 +61,9 @@ export interface BotAutomationFacts {
   ask?: { text: string; activationId: string; askId?: string }
 }
 
-const MODEL_UNAVAILABLE_TEXT = 'The model you picked is not available now. Pick another one.'
+/** A custom slot or a schedule refused before anything is saved: its code, and its reason with the words for it. */
+const setupRefused = (code: string, reason: BotSetupRefusal, asked: Record<string, unknown>): BotEngineError =>
+  new BotEngineError(code, BOT_SETUP_REFUSALS[reason](asked), { reason })
 
 /** Runs on's Images row (#1088): the image models on offer now, and a bot's pictures today. */
 export interface BotChatImages {
@@ -1024,15 +1028,29 @@ export class BotChatService {
    * runs there or not at all; its name is kept beside it for older builds. Without one, its runs take the Work rows.
    */
   async addSchedule(botId: string, when: BotSchedule['when'], prompt: string, model?: string): Promise<BotDetail> {
-    this.engine.definitionOf(botId)
-    let pick: BotModelPick | undefined
-    if (model) {
-      const option = optionByName(model, await this.pickableOptions().catch(() => []))
-      if (!option) throw new BotEngineError('model_unavailable', MODEL_UNAVAILABLE_TEXT)
-      pick = stampedPick(option)
-    }
+    const pick = await this.scheduleChecked(botId, when, prompt, model)
     this.engine.addSchedule(botId, { when, prompt, ...(model && pick ? { model, pick } : {}) }, 'owner')
     return this.detailOf(botId)
+  }
+
+  /**
+   * Why `bots.schedules.add` would be refused, before anything is saved: its time or prompt (`botScheduleProblem`,
+   * which also bounds an interval), a bot at its ceiling of schedules, or a model no longer offered here.
+   */
+  async scheduleCheck(botId: string, when: BotSchedule['when'], prompt: string, model?: string): Promise<void> {
+    await this.scheduleChecked(botId, when, prompt, model)
+  }
+
+  /** `scheduleCheck`, with the model picked by hand as it is saved. */
+  private async scheduleChecked(botId: string, when: BotSchedule['when'], prompt: string, model?: string): Promise<BotModelPick | undefined> {
+    this.engine.definitionOf(botId)
+    const asked = { when, prompt }
+    if (botScheduleProblem(when, prompt)) throw setupRefused('invalid_params', 'schedule_invalid', asked)
+    if (this.engine.schedulesOf(botId).length >= MAX_BOT_SCHEDULES) throw setupRefused('schedule_limit', 'schedule_limit', asked)
+    if (!model) return undefined
+    const option = optionByName(model, await this.pickableOptions().catch(() => []))
+    if (!option) throw setupRefused('model_unavailable', 'model_unavailable', asked)
+    return stampedPick(option)
   }
 
   /**
@@ -1200,23 +1218,43 @@ export class BotChatService {
   /**
    * `bots.model.setCustom` (`/model <name> <model> [description]`): a custom slot added or changed, its pick offered now
    * and saved with its entry's sign-in now, or removed (null). The name is taken in lower case; a base slot's name, a
-   * malformed name or description, a 13th slot and removing a slot the bot doesn't have are refused in plain words.
+   * malformed name or description, a slot past `MAX_BOT_CUSTOM_SLOTS`, removing a slot the bot doesn't have and a model
+   * no longer offered are refused in plain words (`customSlotCheck`).
    */
   async modelCustomSet(botId: string, name: string, pick: BotModelPick | null, description?: string): Promise<{ bot: BotSummary }> {
-    this.engine.definitionOf(botId)
-    const slot = name.trim().toLowerCase()
-    if ((BOT_BASE_SLOT_NAMES as readonly string[]).includes(slot)) throw new BotEngineError('invalid_params', `${slot} is a base slot.`)
-    if (!isCustomSlotName(slot)) throw new BotEngineError('invalid_params', 'A slot\'s name starts with a letter, then letters, digits, - or _, at most 24 characters.')
-    // One plain line: line breaks and hidden characters become spaces.
-    const about = description === undefined ? undefined : plainLabel(description, Number.MAX_SAFE_INTEGER)
-    if (about && about.length > MAX_BOT_CUSTOM_SLOT_DESCRIPTION) throw new BotEngineError('invalid_params', `Say what the slot is for in at most ${MAX_BOT_CUSTOM_SLOT_DESCRIPTION} characters.`)
-    let saved: BotModelPick | null = null
-    if (pick) {
-      if (!isPinned(pick)) throw new BotEngineError('invalid_params', 'Pick a model on one of your provider entries.')
-      saved = this.offeredPick(await this.pickableOptions().catch(() => []), pick)
-    }
+    const { slot, saved, about } = await this.customSlotChecked(botId, name, pick, description)
     this.engine.setCustomSlot(botId, slot, saved, about)
     return { bot: this.summaryOf(botId) }
+  }
+
+  /** Why `bots.model.setCustom` would be refused, in the same words, before anything is saved. */
+  async customSlotCheck(botId: string, name: string, pick: BotModelPick | null, description?: string): Promise<void> {
+    await this.customSlotChecked(botId, name, pick, description)
+  }
+
+  /** `customSlotCheck`, with the slot's name, its pick and its description as they are saved. */
+  private async customSlotChecked(botId: string, name: string, pick: BotModelPick | null, description?: string): Promise<{ slot: string; saved: BotModelPick | null; about?: string }> {
+    this.engine.definitionOf(botId)
+    const asked = { name }
+    const slot = customSlotName(name)
+    if ((BOT_BASE_SLOT_NAMES as readonly string[]).includes(slot)) throw setupRefused('invalid_params', 'custom_slot_base', asked)
+    if (!isCustomSlotName(slot)) throw setupRefused('invalid_params', 'custom_slot_name', asked)
+    // One plain line: line breaks and hidden characters become spaces.
+    const about = description === undefined ? undefined : plainLabel(description, Number.MAX_SAFE_INTEGER)
+    if (about && about.length > MAX_BOT_CUSTOM_SLOT_DESCRIPTION) throw setupRefused('invalid_params', 'custom_slot_about', asked)
+    // The engine checks these again as it saves (`setCustomSlot`); here they are refused before the call is taken.
+    const slots = this.engine.customSlots(botId)
+    const known = slots.some((item) => item.name === slot)
+    if (!pick && !known) throw setupRefused('invalid_params', 'custom_slot_missing', asked)
+    if (pick && !known && slots.length >= MAX_BOT_CUSTOM_SLOTS) throw setupRefused('invalid_params', 'custom_slot_limit', asked)
+    let saved: BotModelPick | null = null
+    if (pick) {
+      if (!isPinned(pick)) throw setupRefused('invalid_params', 'custom_slot_pick', asked)
+      const option = offeredOption(await this.pickableOptions().catch(() => []), pick)
+      if (!option) throw setupRefused('model_unavailable', 'model_unavailable', asked)
+      saved = stampedPick(option, pick.effort)
+    }
+    return { slot, saved, ...(about !== undefined ? { about } : {}) }
   }
 
   removeSchedule(botId: string, scheduleId: string): BotDetail {

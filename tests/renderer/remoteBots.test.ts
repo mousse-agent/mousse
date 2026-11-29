@@ -37,6 +37,7 @@ const chatsInitial = useChatsStore.getInitialState()
 const botsInitial = useBotsStore.getInitialState()
 
 const LAPTOP = { node: 'n_laptop', name: 'Laptop' }
+const AT = '2026-11-08T09:00:00.000Z'
 const local = summary('b_desk', { name: 'Desk helper', last: { text: 'Done.', at: '2026-11-07T09:00:00.000Z', author: 'bot' } })
 /** A bot of another computer, as `bots.remote.list` names it: qualified ids, and the computer it lives on. */
 const remote = (over: Partial<BotSummary> = {}): BotSummary => summary('n_laptop:b_inbox', {
@@ -257,19 +258,35 @@ describe('the chat of a bot of another computer', () => {
     expect(items.filter((item) => item.getAttribute('aria-disabled') === 'true').map((item) => item.title)).toEqual(Array(6).fill('Laptop is offline'))
   })
 
-  it.each([
-    ['lowers this one to Use', { ...LAPTOP, level: 'use' as const }],
-    ['goes offline', { ...LAPTOP, level: 'full' as const, offline: true }]
-  ])('when its computer %s, an open Rename and Memory close', async (_case, lives) => {
+  it('when its computer goes offline, an open Rename and Memory close', async () => {
     await open(remote({ lives: { ...LAPTOP, level: 'full' } }))
     await act(async () => useBotsStore.setState({ dialog: { kind: 'rename', botId: 'n_laptop:b_inbox' }, memoryOpen: { botId: 'n_laptop:b_inbox' } }))
     expect(document.querySelector('.bot-dialog')).not.toBeNull()
-    fake.bots = [local, away({ lives })]
+    fake.bots = [local, away({ lives: { ...LAPTOP, level: 'full', offline: true } })]
     await act(async () => fake.emit.remote())
     await settle()
     expect(useBotsStore.getState().dialog).toBeNull()
     expect(useBotsStore.getState().memoryOpen).toBeNull()
     expect(document.querySelector('.bot-dialog')).toBeNull()
+  })
+
+  it('when its computer lowers this one to Use, Rename closes and Memory stays, read from here, with Edit and Forget greyed', async () => {
+    fake.memory['n_laptop:b_inbox'] = [{ id: 'm1', version: 1, ref: 'm1', kind: 'owner', text: 'Call the owner Sam.', since: AT, learnedAt: AT, by: 'you said', status: 'active' }]
+    await open(remote({ lives: { ...LAPTOP, level: 'full' } }))
+    await act(async () => useBotsStore.setState({ dialog: { kind: 'rename', botId: 'n_laptop:b_inbox' } }))
+    await act(async () => useBotsStore.getState().openMemory('n_laptop:b_inbox'))
+    await settle()
+    fake.bots = [local, away({ lives: { ...LAPTOP, level: 'use' } })]
+    await act(async () => fake.emit.remote())
+    await settle()
+    expect(useBotsStore.getState().dialog).toBeNull()
+    expect(useBotsStore.getState().memoryOpen).toEqual({ botId: 'n_laptop:b_inbox' })
+    expect(document.querySelector('.bot-memory-text')?.textContent).toBe('Call the owner Sam.')
+    const actions = [...document.querySelectorAll<HTMLButtonElement>('.bot-memory-actions button')]
+    const greyed = actions.filter((item) => item.disabled)
+    expect(greyed.map((item) => [item.textContent, item.title])).toEqual([['Edit', 'Needs Full bot access on Laptop'], ['Forget', 'Needs Full bot access on Laptop']])
+    // Ask only quotes the entry in the composer here: it still works.
+    expect(actions.find((item) => item.textContent?.startsWith('Ask'))?.disabled).toBe(false)
   })
 
   it('sends words and files to it by its qualified id, and none of this computer\'s threads', async () => {
@@ -321,7 +338,7 @@ describe('the chat of a bot of another computer', () => {
       await type(box()!, '/')
       const greyed = options().filter((option) => option.getAttribute('aria-disabled') === 'true')
       // Each says why in place of what it does.
-      expect(greyed.map((option) => option.textContent)).toEqual(['/clear', '/pause', '/resume', '/memory', '/forget', '/forget history', '/reset', '/model'].map((name) => `${name}Needs Full bot access on Laptop`))
+      expect(greyed.map((option) => option.textContent)).toEqual(['/clear', '/pause', '/resume', '/forget', '/forget history', '/reset', '/model'].map((name) => `${name}Needs Full bot access on Laptop`))
       expect(new Set(greyed.map((option) => option.title))).toEqual(new Set(['Needs Full bot access on Laptop']))
       // A greyed row is not picked.
       await click(greyed[0])
@@ -332,6 +349,11 @@ describe('the chat of a bot of another computer', () => {
       // `/status` is a read, which Use allows: it reads the bot there.
       await run('/status')
       expect(fake.calls).toContainEqual(['get', 'n_laptop:b_inbox'])
+      expect(notes()).toHaveLength(2)
+      // `/memory` reads it too: Memory opens on the bot there, and lists what it keeps.
+      await run('/memory')
+      expect(useBotsStore.getState().memoryOpen).toEqual({ botId: 'n_laptop:b_inbox' })
+      expect(fake.calls).toContainEqual(['memory', 'n_laptop:b_inbox'])
       expect(notes()).toHaveLength(2)
       expect(fake.calls.some(([name]) => ['clearChat', 'pause', 'setCustomSlot', 'wipeMemory', 'reset', 'send'].includes(String(name)))).toBe(false)
     })

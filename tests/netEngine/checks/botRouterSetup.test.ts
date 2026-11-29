@@ -9,7 +9,9 @@
  * - Full bot access never widens thread access: with a thread ceiling below Full access, Allow everything is refused.
  * - Rows kept to the bot's own computer are refused at once, and nothing is sent.
  * - At Full, clearing the chat, `/forget`, `/reset`, a custom model slot and a new schedule (#2030, slice 10b) run there;
- *   at Use each is refused and nothing runs. Allow everything above the thread ceiling is refused in the owner's words.
+ *   at Use each is refused and nothing runs. A custom slot or a schedule the bot's computer can't keep is a plain bad
+ *   request in its words, never "it may have run". Allow everything above the thread ceiling is refused in the owner's
+ *   words.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../../src/shared/net'
@@ -231,12 +233,25 @@ describe('setting up a bot of another computer from a window', () => {
     } finally {
       for (const spy of Object.values(ran)) spy.mockRestore()
     }
-    // A custom slot is the bot's computer's to check: a base slot's name is its own refusal, sent and answered there.
+    // A custom slot is the bot's computer's to check: a base slot's name, or removing a slot the bot doesn't have, is its
+    // own refusal, sent and answered there before the call is taken: a plain bad request in its words, never "it may
+    // have run".
     const from = fabric.crossed.length
-    const slot = await refused(viewer.dispatch('bots.model.setCustom', { botId: q, name: 'talk', pick: null }))
-    expect(slot.details?.reason ?? '').not.toMatch(/^bots_/)
-    expect(slot.code).not.toBe('not_available_remotely')
-    expect(sent(from)).toEqual(['bots.model.setCustom'])
+    for (const [name, says] of [['talk', 'talk is a base slot.'], ['research', 'No slot named research.']] as const) {
+      const slot = await refused(viewer.dispatch('bots.model.setCustom', { botId: q, name, pick: null }))
+      expect(slot, name).toMatchObject({ code: 'invalid_params', message: says })
+    }
+    expect(sent(from)).toEqual(['bots.model.setCustom', 'bots.model.setCustom'])
+    // So is a schedule it can't keep: an interval past a year, or a model it no longer offers. Nothing is added.
+    const kept = service().get(keeper).runs.length
+    for (const [what, params, says] of [
+      ['interval', { when: { kind: 'interval', minutes: 400 * 24 * 60 }, prompt: 'Check the servers.' }, 'An interval is a whole number of minutes, at least 1.'],
+      ['model', { when: { kind: 'interval', minutes: 90 }, prompt: 'Check the servers.', model: 'no-such-model' }, 'The model you picked is not available now. Pick another one.']
+    ] as const) {
+      const no = await refused(viewer.dispatch('bots.schedules.add', { botId: q, ...params }))
+      expect(no, what).toMatchObject({ code: 'invalid_params', message: says })
+    }
+    expect(service().get(keeper).runs).toHaveLength(kept)
     // A schedule added from here is the owner's, listed there and in the detail the window gets back.
     const before = service().get(keeper).runs.length
     const detail = await viewer.dispatch('bots.schedules.add', { botId: q, when: { kind: 'interval', minutes: 90 }, prompt: 'Check the servers.' })

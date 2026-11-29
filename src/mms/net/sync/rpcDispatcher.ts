@@ -239,7 +239,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     try {
       this.authorize(name, context.caller, capability)
       method.authorize?.(params, context)
-      method.authorizeNew?.(params, context)
+      await method.authorizeNew?.(params, context)
       if (context.signal.aborted) throw new NetError('cancelled')
       this.options.executions.transition(id, 'running', this.options.clock.now())
       const returned = await method.handle(params, {

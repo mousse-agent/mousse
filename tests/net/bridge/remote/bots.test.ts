@@ -8,7 +8,7 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { gzipSync } from 'node:zlib'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NetError, newId } from '../../../../src/shared/net'
 import type { RpcContext, RpcMethod } from '../../../../src/mms/net/contracts'
 import { systemClock } from '../../../../src/mms/net/clock'
@@ -39,6 +39,8 @@ import { getDefaultSettings } from '../../../../src/shared/settings'
 import { BotDeviceAccessStore } from '../../../../src/mms/bots/definitions/BotDeviceAccessStore'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../../src/shared/bots/personal/manifest'
 import type { BotLevel } from '../../../../src/shared/net/local'
+import { BOT_SETUP_REFUSALS, type BotSetupRefusal } from '../../../../src/mms/bots/setupRefusals'
+import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_CUSTOM_SLOTS, MAX_BOT_SCHEDULES } from '../../../../src/shared/bots/personal/definition'
 
 const at = '2026-11-07T09:00:00.000Z'
 const BOT = 'bot-0123456789ab'
@@ -50,7 +52,7 @@ async function call(methods: RpcMethod[], name: RemoteBotMethod, params: unknown
   const method = methods.find((entry) => entry.method === name)!
   const valid = method.validate ? method.validate(params) : params
   method.authorize?.(valid, caller)
-  method.authorizeNew?.(valid, caller)
+  await method.authorizeNew?.(valid, caller)
   return method.handle(valid, caller)
 }
 
@@ -1082,6 +1084,46 @@ describe('files and About from another device', () => {
       expect(() => method.authorizeNew!(params, context)).toThrow(NetError)
       expect((await refused(() => call(methods, name, params))).code).toBe('stream_unknown')
     }
+  })
+
+  it('refuses a custom slot or a schedule its computer can’t keep before the call is taken, with the reason and its words', async () => {
+    /** The new call's check (`authorizeNew`): a refusal there fails the call plainly, never "it may have run". */
+    const refusedFirst = async (name: RemoteBotMethod, params: Record<string, unknown>): Promise<NetError> => {
+      const method = methods.find((entry) => entry.method === name)!
+      const valid = method.validate!(params)
+      method.authorize?.(valid, context)
+      return refused(async () => method.authorizeNew!(valid, context))
+    }
+    const slot = (name: string, more: Record<string, unknown> = {}) => ({ botId, name, pick: null, ...more })
+    const every = (minutes: number, more: Record<string, unknown> = {}) => ({ botId, when: { kind: 'interval', minutes }, prompt: 'Check the servers.', ...more })
+    const many = <T>(count: number, item: (index: number) => T): T[] => Array.from({ length: count }, (_, index) => item(index))
+    const cases: Array<[RemoteBotMethod, Record<string, unknown>, BotSetupRefusal, (() => void)?]> = [
+      ['bots.model.setCustom', slot('Talk'), 'custom_slot_base'],
+      ['bots.model.setCustom', slot('9lives'), 'custom_slot_name'],
+      ['bots.model.setCustom', slot('research', { description: `Deep\n${'x'.repeat(MAX_BOT_CUSTOM_SLOT_DESCRIPTION)}` }), 'custom_slot_about'],
+      ['bots.model.setCustom', slot('research'), 'custom_slot_missing'],
+      ['bots.model.setCustom', slot('research', { pick: { instanceId: 'claude', model: 'opus' } }), 'custom_slot_limit',
+        () => { vi.spyOn(f.bots, 'customSlots').mockReturnValue(many(MAX_BOT_CUSTOM_SLOTS, (index) => ({ name: `s${index}`, pick: null }))) }],
+      ['bots.model.setCustom', slot('research', { pick: { instanceId: 'claude', model: 'no-such-model' } }), 'model_unavailable'],
+      ['bots.schedules.add', every(400 * 24 * 60), 'schedule_invalid'],
+      ['bots.schedules.add', { botId, when: { kind: 'cron', expr: '61 * * * *' }, prompt: 'Check the servers.' }, 'schedule_invalid'],
+      ['bots.schedules.add', every(90, { model: 'no-such-model' }), 'model_unavailable'],
+      ['bots.schedules.add', every(90), 'schedule_limit', () => { vi.spyOn(f.bots, 'schedulesOf').mockReturnValue(many(MAX_BOT_SCHEDULES, () => ({}) as never)) }]
+    ]
+    const runs = f.bots.service.get(botId).runs.length
+    for (const [name, params, reason, arrange] of cases) {
+      arrange?.()
+      try {
+        const no = await refusedFirst(name, params)
+        expect(no, reason).toMatchObject({ code: 'bad_request', message: BOT_SETUP_REFUSALS[reason](params), details: { reason } })
+      } finally {
+        vi.restoreAllMocks()
+      }
+    }
+    // The schedule's words are its own: what is wrong with the cron field, not a generic refusal.
+    expect(BOT_SETUP_REFUSALS.schedule_invalid({ when: { kind: 'cron', expr: '61 * * * *' }, prompt: 'x' })).not.toBe("This schedule can't be kept.")
+    expect(f.bots.customSlots(botId)).toEqual([])
+    expect(f.bots.service.get(botId).runs).toHaveLength(runs)
   })
 })
 
