@@ -97,23 +97,6 @@
       "expiresAt": "2026-11-29T06:59:43.939Z"
     },
     {
-      "task": "remote-thread-goals",
-      "session": "Animatrix-38a12c",
-      "machine": "Animatrix",
-      "branch": "remote-thread-goals",
-      "paths": [
-        "src/mms/orchestrator/threadGoals.ts",
-        "src/shared/threadGoal.ts",
-        "src/renderer/chat/components/GoalNotice.tsx",
-        "src/mms/protocol/handlers.ts",
-        "src/shared/bridge/routed.ts",
-        "src/mms/bridge/routed/mergedLists.ts",
-        "src/mms/bridge/remote/MmsListsSource.ts"
-      ],
-      "claimedAt": "2026-11-29T15:38:34.568Z",
-      "expiresAt": "2026-11-29T17:38:34.568Z"
-    },
-    {
       "task": "svg-phone-uploads",
       "session": "agibook-b5d10d",
       "machine": "agibook",
