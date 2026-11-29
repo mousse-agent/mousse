@@ -334,6 +334,8 @@ export class BotBrowsers implements BotBrowserHost {
       const tabs = [...activation.tabs]
       activation.tabs.clear()
       activation.current = undefined
+      // A tab the owner chose to see that closes now: the view goes back to the work still going on.
+      if (state.shown && tabs.includes(state.shown)) state.shown = undefined
       this.refollow(state)
       // In the browser's turn: closing a tab while another activation acts would move its front tab.
       void (async () => {

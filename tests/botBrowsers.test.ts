@@ -398,6 +398,22 @@ describe.skipIf(!chrome.ok)('a bot\'s own browser', () => {
     view.close()
   }, 90_000)
 
+  it('a tab the owner chose to see closes with its run\'s end: the view goes back to the run still working, not the closed tab', async () => {
+    const { bots, turn, call, origin } = await fixture()
+    const chat = turn(BOT_A, 'act-chat')
+    const chatTab = (await call(chat, 'browser_open', { url: `${origin}/nav-a.html` })).observation!.tabId
+    const work = turn(BOT_A, 'act-work', 'run')
+    const workTab = (await call(work, 'browser_open', { url: `${origin}/nav-b.html` })).observation!.tabId
+    const view = viewer()
+    await bots.watch(BOT_A, 'w1', { width: 480, fps: 5, connectionId: 'c1', viewId: 'view-a', lifetime: view.lifetime, emit: view.emit })
+    expect((await bots.tab(BOT_A, 'view-a', { op: 'show', tabId: workTab }, 'c1')).browser.tabId).toBe(workTab)
+    bots.activationEnded({ botId: BOT_A, activationId: 'act-work' })
+    await expect.poll(async () => (await bots.view(BOT_A, {})).tabs!.map((tab) => tab.id)).toEqual([chatTab])
+    expect((await call(chat, 'browser_observe', {})).error).toBeUndefined()
+    expect((await bots.view(BOT_A, {})).tabId).toBe(chatTab)
+    view.close()
+  }, 60_000)
+
   it('the owner\'s view comes from the tab\'s screencast: a still page is the same picture, a change shows as it is painted', async () => {
     const { bots, origin } = await fixture()
     await bots.open(BOT_A, `${origin}/nav-a.html`)
