@@ -1,8 +1,8 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 
 import { expiresAtAfter } from '../../shared/threadExpiry'
-import type { CSSProperties, KeyboardEvent } from 'react'
+import type { ComponentProps, CSSProperties, KeyboardEvent } from 'react'
 
 import { Archive, ChevronRight, Folder, FolderOpen, Layers, ListTree, Loader2, Lock, MessagesSquare, MessageSquarePlus, MoreHorizontal, Pause, Pin, Trash2 } from '../lib/icons'
 import '../styles/private-threads.css'
@@ -59,7 +59,7 @@ import { StartFromPullRequestDialog } from './StartFromPullRequestDialog'
 import { AlsoOnBadge, ThreadComputerBadge } from './ComputerBadge'
 import { ThreadAnsweredAsTag, ThreadBranchLine, ThreadHoverCard, ThreadModelIcon, type ThreadLineShows } from './ThreadRowDetails'
 import { UNKNOWN_COMPUTER_NAME, offlineLabel, threadComputerState, useComputers } from '../lib/computers'
-import { groupComputers, groupOnSeveralComputers, groupProjects } from '../lib/projectGroups'
+import { groupComputers, groupOnSeveralComputers, groupProjects, type ProjectGroup } from '../lib/projectGroups'
 import { projectHueColor, projectHues } from '../lib/projectHues'
 import { ProjectIcon } from './ProjectIcon'
 import { projectIconMenuActions } from '../lib/projectIconActions'
@@ -105,6 +105,9 @@ interface DraggedSidebarItem {
 }
 
 const PROJECT_THREAD_PREVIEW_LIMIT = 5
+/** How long rows take to fold away on Show less (threads-sidebar.css, `.threads-sidebar-thread-list`). */
+const SHOW_LESS_MOTION_MS = 350
+const FEED_LIST_CLASS = 'threads-sidebar-tree threads-sidebar-thread-feed threads-sidebar-feed-list'
 /** How long the pointer rests on a thread before its card opens. */
 const HOVER_CARD_DELAY_MS = 500
 // "No project", the last group of the Projects tree, opens, closes and clips like a project under this id,
@@ -379,6 +382,381 @@ export function ThreadCardBody({
   )
 }
 
+/** What a thread row does on its events: the sidebar's handlers, read when the event happens (`SidebarThreadRow`). */
+interface SidebarRowActions {
+  focusTreeRow: (key: string) => void
+  openHoverCardSoon: (threadId: string, anchor: HTMLElement) => void
+  closeHoverCard: () => void
+  startDrag: (event: React.DragEvent, item: DraggedSidebarItem) => void
+  canDropOn: (target: DraggedSidebarItem) => boolean
+  showDropLine: (id: string, after: boolean) => void
+  dropFeedThread: (target?: string, after?: boolean) => void
+  reorderAt: (target: DraggedSidebarItem, after: boolean) => Promise<void>
+  endDrag: () => void
+  open: (threadId: string) => void
+  openDraftMenu: (threadId: string, anchor: HTMLElement, at?: { x: number; y: number }) => void
+  startRename: (target: RenamingTarget) => void
+  submitRename: (name: string) => void
+  endRename: () => void
+  openMenuBelow: (anchor: HTMLElement, target: ThreadsContextMenuTarget, inNeedsMe?: boolean) => void
+  openContextMenu: (event: React.MouseEvent<HTMLElement>, target: ThreadsContextMenuTarget, inNeedsMe?: boolean) => void
+  toggleMenuFrom: (event: React.MouseEvent<HTMLElement>, target: ThreadsContextMenuTarget, anchorKey: string, inNeedsMe?: boolean) => void
+  askDelete: (request: DeleteRequest) => void
+  setPinned: (threadId: string, pinned: boolean) => void
+  setArchived: (threadId: string, archived: boolean) => void
+}
+
+/** The lower half of a row drops after it, so a row can also go last. */
+const dropsInLowerHalf = (event: React.DragEvent) => {
+  const rect = event.currentTarget.getBoundingClientRect()
+  return event.clientY > rect.top + rect.height / 2
+}
+
+/**
+ * A tree row's mark (`ThreadRowStatusIcon`) that reads whether its own thread has an unsent draft, so the first
+ * character typed into a draft redraws this mark and nothing else of the list.
+ */
+function TreeRowStatusIcon(props: Omit<ComponentProps<typeof ThreadRowStatusIcon>, 'draft'>) {
+  const draft = useAppStore((s) => Boolean(s.composerDrafts[props.threadId]?.trim()))
+  return <ThreadRowStatusIcon {...props} draft={draft} />
+}
+
+interface SidebarThreadRowProps {
+  thread: Thread
+  /** A row at the top level of its list (Needs me, the Threads tab, Archived). */
+  root: boolean
+  layout: 'row' | 'card'
+  /** A copy of the row in the "Needs me" group, which filters rows and so does not reorder them. */
+  inNeedsMe: boolean
+  /** A thread row of the Projects tree: a tree item with a roving tab stop. */
+  inTree: boolean
+  /** Past a group's preview of 5 and not shown: keyboard and screen readers skip it until it is. */
+  clipped: boolean
+  actions: { readonly current: SidebarRowActions }
+  /** While the thread moves between its list and Archived: the row leaving (not clickable) or the one arriving. */
+  archiveMotion?: string
+  /** A pending row whose thread the service has not made or started yet: it has nothing to act on but opening it. */
+  unmade: boolean
+  /** A new chat not sent yet, listed by its draft: it opens, and has nothing to rename, pin, archive or move yet. */
+  unsentChat: boolean
+  activity?: ThreadActivityState
+  live: boolean
+  awaitsApproval: boolean
+  /** The name in the rename input, while this row is renamed. */
+  renamingName: string | null
+  generatingTitle: boolean
+  group?: ProjectGroup
+  lineShows: ThreadLineShows
+  hue?: number
+  projectColors: string
+  /** The name of the computer that holds the thread, for one of another computer. */
+  computerName?: string
+  active: boolean
+  hasOpenSubagent: boolean
+  tabStop: boolean
+  dropLine: '' | ' drop-after' | ' drop-before'
+  menuOpen: boolean
+  menuExpanded: boolean
+  speaking: boolean
+}
+
+/**
+ * One thread's row or card. Its props are what it shows, and its handlers are read from `actions` when an event
+ * happens, so a change to the sidebar (a tab, the open thread, a draft) redraws only the rows it changes.
+ */
+const SidebarThreadRow = memo(function SidebarThreadRow({
+  thread, root, layout, inNeedsMe, inTree, clipped, actions, archiveMotion, unmade, unsentChat, activity, live, awaitsApproval,
+  renamingName, generatingTitle, group, lineShows, hue, projectColors, computerName, active, hasOpenSubagent, tabStop, dropLine,
+  menuOpen, menuExpanded, speaking
+}: SidebarThreadRowProps) {
+  countRender(`SidebarRow:${thread.id}`)
+  const isArchived = Boolean(thread.archivedAt)
+  const actionless = unmade || unsentChat
+  const isRenaming = renamingName !== null
+  const pullRequests = threadPullRequestsOf(thread)
+  // A tree row's time (5m, until 3:40 PM), with a word only for what needs the person; its icon is in the gap. A chat
+  // not sent yet has no status or age.
+  const statusNode = layout === 'row' && !unsentChat ? (
+    <ThreadCardStatus threadId={thread.id} activity={activity} live={live} awaitsApproval={awaitsApproval} updatedAt={thread.updatedAt} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} terse icon={false} />
+  ) : null
+  // A tree row's status has words (Approval, Input, until 3:40 PM, Didn't start, Not archived · npm test running), so its
+  // row keeps a second line for them.
+  const wordy = !!statusNode && (!!thread.setupFailure || !!thread.archiveKept || ['approval', 'question', 'paused'].includes(threadStatus(activity, awaitsApproval)))
+  const menuTarget: ThreadsContextMenuTarget = {
+    type: 'thread', id: thread.id, name: thread.name, pinned: Boolean(thread.pinnedAt), archived: isArchived,
+    ...(thread.node ? { node: thread.node, computerName: computerName ?? UNKNOWN_COMPUTER_NAME } : {}),
+    ...(thread.expiresAt ? { expiresAt: thread.expiresAt, ...(thread.expiryStopsRun ? { expiryStopsRun: true } : {}) } : {}),
+    canExpire: !thread.lineage
+  }
+  const menuKey = `thread:${thread.id}${inNeedsMe ? ':needs-me' : ''}`
+  // The tooltip of a title that does not fit. The project is the row's parent or on the card; a row names its
+  // computer only by icon, so the tooltip adds the name.
+  const rowComputerName = layout === 'row' && thread.node ? computerName ?? UNKNOWN_COMPUTER_NAME : undefined
+  const fullTitle = rowComputerName ? `${thread.name} · ${rowComputerName}` : thread.name
+  // Double-click on the title renames; focus goes back to the row afterwards.
+  const renameFromTitle = (event: React.MouseEvent<HTMLElement>) => {
+    event.stopPropagation()
+    if (actionless) return
+    actions.current.startRename({ type: 'thread', id: thread.id, name: thread.name, inNeedsMe, returnFocus: event.currentTarget.closest('button') })
+  }
+  // In the tree the row's own buttons leave the Tab order: the tree is one stop, and the row menu has them all.
+  const actionTabIndex = inTree ? -1 : undefined
+  // Cards in the Threads tab can be dragged into an order of their own (archived and Needs me rows cannot).
+  const feed = layout === 'card' && !isArchived && !inNeedsMe
+  const dragItem: DraggedSidebarItem = { type: 'thread', id: thread.id, projectId: group?.id ?? thread.projectId, pinned: Boolean(thread.pinnedAt), ...(feed ? { feed } : {}) }
+  const treeKey = `thread:${thread.id}`
+
+  return (
+
+    <div
+      className={`threads-sidebar-thread-container${speaking ? ' speaking' : ''}${dropLine}`}
+      data-pinned={(Boolean(thread.pinnedAt) && !isArchived) || undefined}
+      inert={clipped || archiveMotion === 'leave' || undefined}
+      // Past a group's preview of 5: folded away until Show more (threads-sidebar.css).
+      data-clipped={clipped || undefined}
+      aria-hidden={archiveMotion === 'leave' || undefined}
+      data-archive-motion={archiveMotion}
+      data-archive-thread={archiveMotion ? thread.id : undefined}
+      // The row whose menu is open, however it was opened: an archived row stays lit while it is (threads-sidebar.css).
+      data-menu-open={menuOpen || undefined}
+    >
+
+    <button
+
+      type="button"
+
+      className={`threads-sidebar-thread${layout === 'card' ? ' threads-sidebar-card' : ''}${root ? ' threads-sidebar-thread-root' : ''}${
+
+        active ? ' active' : hasOpenSubagent ? ' has-open-subagent' : ''
+
+      }${thread.pinnedAt ? ' pinned' : ''}${isArchived ? ' archived' : ''}${unsentChat ? ' unsent-chat' : ''}${hue ? ` project-tinted project-color-${projectColors}` : ''}`}
+
+      style={hue ? ({ '--project-tint': projectHueColor(hue) } as CSSProperties) : undefined}
+
+      aria-current={active ? 'page' : undefined}
+
+      {...(inTree ? {
+        role: 'treeitem',
+        'aria-level': 2,
+        'aria-selected': active || hasOpenSubagent,
+        tabIndex: tabStop ? 0 : -1,
+        'data-tree-key': treeKey,
+        onFocus: () => actions.current.focusTreeRow(treeKey)
+      } : {})}
+
+      data-thread-id={thread.id}
+
+      draggable={!isRenaming && !isArchived && !inNeedsMe && !actionless}
+
+      // Resting the pointer on the row, not on its buttons (which sit outside it), opens the thread's card.
+      onPointerEnter={(event) => {
+        if (event.pointerType === 'mouse' && !isRenaming && !unmade && !unsentChat) actions.current.openHoverCardSoon(thread.id, event.currentTarget)
+      }}
+
+      onPointerLeave={() => actions.current.closeHoverCard()}
+
+      onPointerDown={() => actions.current.closeHoverCard()}
+
+      onDragStart={(event) => {
+        event.stopPropagation()
+        actions.current.closeHoverCard()
+        actions.current.startDrag(event, dragItem)
+      }}
+
+      onDragOver={(event) => {
+        // Nothing drops onto a row the service has not made yet, or a chat not sent yet.
+        if (inNeedsMe || actionless || !actions.current.canDropOn(dragItem)) return
+        event.preventDefault()
+        event.stopPropagation()
+        actions.current.showDropLine(thread.id, dropsInLowerHalf(event))
+      }}
+
+      onDrop={(event) => {
+        event.stopPropagation()
+        event.preventDefault()
+        if (inNeedsMe || actionless) return
+        if (feed) actions.current.dropFeedThread(thread.id, dropsInLowerHalf(event))
+        else void actions.current.reorderAt(dragItem, dropsInLowerHalf(event))
+      }}
+
+      onDragEnd={() => actions.current.endDrag()}
+
+      onClick={() => {
+
+        // A thread a send is starting opens once it exists, before the service lists it started; a row with no thread yet does not.
+        if (!isRenaming) actions.current.open(thread.id)
+
+      }}
+
+      onKeyDown={(event) => {
+        if (unsentChat && !unmade && isMenuKey(event)) {
+          event.preventDefault()
+          actions.current.openDraftMenu(thread.id, event.currentTarget)
+          return
+        }
+        if (isRenaming || actionless) return
+        if (event.key === 'F2') {
+          event.preventDefault()
+          actions.current.startRename({ type: 'thread', id: thread.id, name: thread.name, inNeedsMe, returnFocus: event.currentTarget })
+        } else if (isMenuKey(event)) {
+          event.preventDefault()
+          actions.current.openMenuBelow(event.currentTarget, menuTarget, inNeedsMe)
+        } else if (event.key === 'Delete' && isArchived && !thread.node) {
+          // Delete on an archived row asks first, like its Delete…; a thread in use is archived first.
+          event.preventDefault()
+          actions.current.askDelete({ kind: 'one', thread: { id: thread.id, name: thread.name } })
+        }
+      }}
+
+      onContextMenu={(event) => {
+        if (unsentChat && !unmade) {
+          event.preventDefault()
+          event.stopPropagation()
+          actions.current.openDraftMenu(thread.id, event.currentTarget, { x: event.clientX, y: event.clientY })
+        } else if (actionless) event.preventDefault()
+        else actions.current.openContextMenu(event, menuTarget, inNeedsMe)
+      }}
+
+    >
+
+      {layout === 'card' ? (
+        <ThreadCardBody
+          terseStatus
+          thread={thread}
+          projectName={group?.project.name}
+          project={group?.project}
+          hue={hue}
+          threadId={thread.id}
+          activity={activity}
+          liveActivity={live}
+          awaitsApproval={awaitsApproval}
+          isRenaming={isRenaming}
+          renamingName={renamingName ?? ''}
+          isGeneratingTitle={generatingTitle}
+          fullTitle={fullTitle}
+          onRename={(name) => actions.current.submitRename(name)}
+          onCancelRename={() => actions.current.endRename()}
+          onStartRename={renameFromTitle}
+          pullRequests={pullRequests}
+          lineShows={lineShows}
+          unsent={unsentChat}
+        />
+      ) : (
+        <>
+      {/* The status (or draft) in the gap before the title. Two lines: the title across the row, then the computer,
+          the branch, the pull requests, the time and the model; a thread with none of the first three has one line,
+          with its time and model after the title (ThreadBranchLine's data-single). The gap shows that it is read
+          aloud, else its status, else its unsent draft. */}
+      <span className="threads-sidebar-thread-gutter"><ThreadOpeningMark threadId={thread.id}>{speaking ? <ThreadSpeechMark /> : (
+        <TreeRowStatusIcon threadId={thread.id} activity={activity} live={live} awaitsApproval={awaitsApproval} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} />
+      )}</ThreadOpeningMark></span>
+      <span className="threads-sidebar-thread-text">
+        <span className="threads-sidebar-thread-line">
+          {thread.pinnedAt && <Pin size={12} strokeWidth={2} className="threads-sidebar-pin-icon" aria-hidden="true" />}
+
+          {thread.localOnly && (
+            <span className="thread-private-icon" title="Private: stays on this computer">
+              <Lock size={12} strokeWidth={2} aria-label="Private" />
+            </span>
+          )}
+
+          {thread.expiresAt && <ThreadExpiryIcon expiresAt={thread.expiresAt} size={12} />}
+
+          {isRenaming ? (
+            <SidebarRenameInput initialName={renamingName} onSubmit={(name) => actions.current.submitRename(name)} onCancel={() => actions.current.endRename()} />
+          ) : generatingTitle ? (
+            <span className="threads-sidebar-skeleton" aria-label="Generating title" />
+          ) : unsentChat ? (
+            <UnsentChatTitle threadId={thread.id} />
+          ) : (
+            <ThreadTitle name={thread.name} fullTitle={fullTitle} provisional={thread.titleSource === 'provisional'} onDoubleClick={renameFromTitle} />
+          )}
+          {!isRenaming && <ThreadAnsweredAsTag answeredAs={thread.answeredAs} />}
+        </span>
+        <ThreadBranchLine
+          thread={thread}
+          threadId={thread.id}
+          pullRequests={pullRequests}
+          end={statusNode}
+          wordy={wordy}
+          shows={lineShows}
+          className="threads-sidebar-thread-sub"
+        />
+      </span>
+        </>
+      )}
+
+    </button>
+
+    {speaking && <ThreadSpeechIndicator wave={layout === 'card'} />}
+
+    {!isRenaming && !actionless && (
+      <span className="threads-sidebar-thread-actions">
+        <button
+          type="button"
+          className={`threads-sidebar-thread-action${thread.pinnedAt ? ' active' : ''}`}
+          aria-label={thread.pinnedAt ? `Unpin ${thread.name}` : `Pin ${thread.name}`}
+          title={thread.pinnedAt ? 'Unpin' : 'Pin'}
+          tabIndex={actionTabIndex}
+          onClick={(event) => {
+            event.stopPropagation()
+            actions.current.setPinned(thread.id, !thread.pinnedAt)
+          }}
+        >
+          <Pin size={13} strokeWidth={2} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          className="threads-sidebar-thread-action"
+          aria-label={isArchived ? `Unarchive ${thread.name}` : `Archive ${thread.name}`}
+          title={isArchived ? 'Unarchive' : 'Archive'}
+          tabIndex={actionTabIndex}
+          onClick={(event) => {
+            event.stopPropagation()
+            actions.current.setArchived(thread.id, !isArchived)
+          }}
+        >
+          <Archive size={13} strokeWidth={2} aria-hidden="true" />
+        </button>
+        {isArchived && (
+          <button
+            type="button"
+            className="threads-sidebar-thread-action danger"
+            data-action="delete"
+            aria-label={thread.node ? `Delete ${thread.name} on ${computerName ?? UNKNOWN_COMPUTER_NAME}` : `Delete ${thread.name}…`}
+            title={thread.node ? `Delete on ${computerName ?? UNKNOWN_COMPUTER_NAME}` : 'Delete…'}
+            disabled={Boolean(thread.node)}
+            tabIndex={actionTabIndex}
+            onClick={(event) => {
+              event.stopPropagation()
+              actions.current.askDelete({ kind: 'one', thread: { id: thread.id, name: thread.name } })
+            }}
+          >
+            <Trash2 size={13} strokeWidth={2} aria-hidden="true" />
+          </button>
+        )}
+        <button
+          type="button"
+          className="threads-sidebar-thread-action"
+          aria-label={`More actions for ${thread.name}`}
+          title="More"
+          aria-haspopup="menu"
+          aria-expanded={menuExpanded}
+          tabIndex={actionTabIndex}
+          onMouseDown={(event) => event.stopPropagation()}
+          onClick={(event) => actions.current.toggleMenuFrom(event, menuTarget, menuKey, inNeedsMe)}
+        >
+          <MoreHorizontal size={13} strokeWidth={2} aria-hidden="true" />
+        </button>
+      </span>
+    )}
+
+    </div>
+
+  )
+
+})
+
 export function ThreadsSidebar({ className = '' }: { className?: string }) {
   countRender('ThreadsSidebar')
 
@@ -440,6 +818,38 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // Show more survives the sidebar closing and the hover peek (a separate mount).
   const expandedProjectThreadLists = useSidebarShowMoreStore((s) => s.groups)
   const setExpandedProjectThreadLists = useSidebarShowMoreStore((s) => s.setGroups)
+  // The groups whose rows past the first 5 stay drawn while Show less folds them away (threads-sidebar.css). A folded
+  // row is otherwise not drawn, so a long project costs only the rows it shows.
+  const [foldingLists, setFoldingLists] = useState<Set<string>>(() => new Set())
+  const foldTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  useEffect(() => {
+    const timers = foldTimers.current
+    return () => {
+      for (const timer of timers.values()) clearTimeout(timer)
+    }
+  }, [])
+  /** Show more (`showAll`) or Show less for a group, in this update, so a row it shows can take focus at once. */
+  const setGroupShowAll = (groupId: string, showAll: boolean) => {
+    clearTimeout(foldTimers.current.get(groupId))
+    foldTimers.current.delete(groupId)
+    const toggle = (prev: Set<string>, on: boolean) => {
+      if (prev.has(groupId) === on) return prev
+      const next = new Set(prev)
+      if (on) next.add(groupId)
+      else next.delete(groupId)
+      return next
+    }
+    flushSync(() => {
+      setFoldingLists((prev) => toggle(prev, !showAll))
+      setExpandedProjectThreadLists((prev) => toggle(prev, showAll))
+    })
+    if (!showAll) {
+      foldTimers.current.set(groupId, setTimeout(() => {
+        foldTimers.current.delete(groupId)
+        setFoldingLists((prev) => toggle(prev, false))
+      }, scaleMotionMs(SHOW_LESS_MOTION_MS) + 50))
+    }
+  }
 
   const archivedExpanded = useSidebarOpenStore((s) => s.archived)
   const setArchivedExpanded = useSidebarOpenStore((s) => s.setArchived)
@@ -535,6 +945,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const pendingTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
 
   const draggedItem = useRef<DraggedSidebarItem | null>(null)
+  const [draggedFeedId, setDraggedFeedId] = useState<string | null>(null)
   const suppressClick = useRef(false)
   // Where a dragged project or thread would land: before or after this row, shown as a line.
   const [rowDrop, setRowDrop] = useState<{ type: DraggedSidebarItem['type']; id: string; after: boolean } | null>(null)
@@ -617,9 +1028,11 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     () => sortSidebarThreads(unarchivedListThreads.filter((thread) => !thread.archivedAt && isThreadStarted(thread) && !agentThreadIds.has(thread.id))),
     [unarchivedListThreads, agentThreadIds]
   )
-  // Threads whose composer holds unsent text. A new chat not sent yet is listed once it has some, in both tabs: in its
-  // project, and in the Threads tab where a chat sent from it would land.
-  const draftedKey = useAppStore((s) => draftedThreadsKey(s.composerDrafts))
+  // New chats whose composer holds unsent text. One not sent yet is listed once it has some, in both tabs: in its
+  // project, and in the Threads tab where a chat sent from it would land. A started thread's draft only marks its own
+  // row (`TreeRowStatusIcon`), so typing into it does not redraw the list.
+  const unstartedIds = useMemo(() => new Set(threads.flatMap((thread) => (isThreadStarted(thread) ? [] : [thread.id]))), [threads])
+  const draftedKey = useAppStore((s) => draftedThreadsKey(s.composerDrafts, unstartedIds))
   const draftedIds = useMemo(() => draftedThreadIds(draftedKey), [draftedKey])
   const unsentChats = useMemo(
     () => sortSidebarThreads(unarchivedListThreads.filter((thread) => !thread.archivedAt && !isThreadStarted(thread) && !agentThreadIds.has(thread.id) && draftedIds.has(thread.id))),
@@ -886,12 +1299,16 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     const focusRow = (target: HTMLElement | undefined) => target?.focus()
     switch (event.key) {
       case 'ArrowDown': {
-        // Past the 5 shown threads of a project, the rest of its list opens.
-        const next = row.closest('.threads-sidebar-thread-container')?.nextElementSibling
-        if (!isProject && next?.hasAttribute('inert')) {
-          const groupId = listGroupOf(threads.find((thread) => thread.id === id)?.projectId)
-          flushSync(() => setExpandedProjectThreadLists((prev) => new Set(prev).add(groupId)))
-          focusRow(next.querySelector<HTMLElement>('[role="treeitem"]') ?? undefined)
+        // Past the 5 shown threads of a project, the rest of its list opens. Its rows are not drawn while folded, so the
+        // fifth row is the last of a folded list that has Show more after it.
+        const container = row.closest('.threads-sidebar-thread-container')
+        const list = container?.parentElement
+        const next = container?.nextElementSibling
+        const folded = !!list && !list.classList.contains('expanded') &&
+          (next ? next.hasAttribute('data-clipped') : !!list.nextElementSibling?.classList.contains('threads-sidebar-show-more'))
+        if (!isProject && container && folded) {
+          setGroupShowAll(listGroupOf(threads.find((thread) => thread.id === id)?.projectId), true)
+          focusRow(container.nextElementSibling?.querySelector<HTMLElement>('[role="treeitem"]') ?? undefined)
           break
         }
         focusRow(rows[index + 1])
@@ -930,6 +1347,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       return
     }
     draggedItem.current = item
+    // A card dragged in the Threads tab stays drawn while the list scrolls under it, so its drag ends where it started.
+    if (item.feed) setDraggedFeedId(item.id)
     event.dataTransfer.effectAllowed = 'copyMove'
     event.dataTransfer.setData('text/plain', item.id)
     if (item.type === 'project') {
@@ -994,14 +1413,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     await window.mousse.threads.reorder(dragged.projectId, ids)
   }
 
-  /** The lower half of a row drops after it, so a row can also go last. */
-  const dropsInLowerHalf = (event: React.DragEvent) => {
-    const rect = event.currentTarget.getBoundingClientRect()
-    return event.clientY > rect.top + rect.height / 2
-  }
-
   const endDrag = () => {
     draggedItem.current = null
+    setDraggedFeedId(null)
     setRowDrop(null)
   }
 
@@ -1296,20 +1710,6 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
    */
   const liveActivityOf = (threadId: string) =>
     plainThreadIds.has(threadId) && !supervisedWaits.has(threadId) && rolledUpActivity[threadId] === undefined && threadActivity[threadId] === storeActivity[threadId]
-  /** A tree row's time (5m, until 3:40 PM), with a word only for what needs the person; its icon is in the gap. */
-  const renderThreadStatus = (thread: Thread) => (
-    <ThreadCardStatus threadId={thread.id} activity={shownActivityOf(thread.id)} live={liveActivityOf(thread.id)} awaitsApproval={approvalThreads.has(thread.id)} updatedAt={thread.updatedAt} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} terse icon={false} />
-  )
-  /**
-   * A tree row's status has words (Approval, Input, until 3:40 PM, Didn't start, Not archived · npm test running), so its
-   * row keeps a second line for them.
-   */
-  const wordyStatus = (thread: Thread) =>
-    !!thread.setupFailure || !!thread.archiveKept || ['approval', 'question', 'paused'].includes(threadStatus(shownActivityOf(thread.id), approvalThreads.has(thread.id)))
-  /** What goes in the gap before a tree row's title: that it is read aloud, else its status, else its unsent draft. */
-  const renderThreadMark = (thread: Thread, draft: boolean) => (speakingThreadId === thread.id ? <ThreadSpeechMark /> : (
-    <ThreadRowStatusIcon threadId={thread.id} activity={shownActivityOf(thread.id)} live={liveActivityOf(thread.id)} awaitsApproval={approvalThreads.has(thread.id)} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} draft={draft} />
-  ))
 
   useEffect(() => {
     if (pendingTitleIds.size === 0) return
@@ -1382,8 +1782,35 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     return () => window.removeEventListener('mousse:rename-thread', onRename)
   }, [threads])
 
+  // The rows' handlers, the ones of this render: a row reads them when an event happens, so they are not its props.
+  const rowActions = useRef<SidebarRowActions>(null as unknown as SidebarRowActions)
+  rowActions.current = {
+    focusTreeRow: setTreeFocus,
+    openHoverCardSoon,
+    closeHoverCard,
+    startDrag,
+    canDropOn,
+    showDropLine: (id, after) => setRowDrop((drop) => (drop?.type === 'thread' && drop.id === id && drop.after === after ? drop : { type: 'thread', id, after })),
+    dropFeedThread,
+    reorderAt,
+    endDrag,
+    open: (threadId) => {
+      if (!suppressClick.current && !isPendingRowId(threadId)) void selectThread(threadId)
+    },
+    openDraftMenu,
+    startRename,
+    submitRename: (name) => void submitRename(name),
+    endRename,
+    openMenuBelow: (anchor, target, inNeedsMe) => openMenuBelow(anchor, target, inNeedsMe),
+    openContextMenu: (event, target, inNeedsMe) => openContextMenu(event, target, inNeedsMe),
+    toggleMenuFrom: (event, target, anchorKey, inNeedsMe) => toggleMenuFrom(event, target, anchorKey, inNeedsMe),
+    askDelete,
+    setPinned: (threadId, pinned) => void setPinned('thread', threadId, pinned),
+    setArchived: (threadId, archived) => void setArchived(threadId, archived)
+  }
+
   /**
-   * `inNeedsMe`: a copy of the row in the "Needs me" group, which filters rows and so does not reorder them.
+   * A thread's row. `inNeedsMe`: its copy in the "Needs me" group, which filters rows and so does not reorder them.
    * `inTree`: a thread row of the Projects tree, a tree item with a roving tab stop; `clipped` marks one past a
    * group's preview of 5 that is not shown, which keyboard and screen readers skip until it is.
    */
@@ -1394,308 +1821,47 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     inTree?: boolean
     clipped?: boolean
   } = {}) => {
-    countRender(`SidebarRow:${thread.id}`)
-    const isArchived = Boolean(thread.archivedAt)
-    // While the thread moves between its list and Archived: the row leaving (not clickable) or the one arriving.
-    const archiveMotion = inNeedsMe ? undefined : archiveMotionOfRow(thread)
-    // A pending row whose thread the service has not made or started yet: it has nothing to act on but opening it.
-    const unmade = unmadeRows.has(thread.id)
-    // A new chat not sent yet, listed by its draft: it opens, and has nothing to rename, pin, archive or move yet.
-    const unsentChat = !isThreadStarted(thread) && draftedIds.has(thread.id)
-    // A chat not sent yet has no status or age.
-    const statusNode = layout === 'row' && !unsentChat ? renderThreadStatus(thread) : null
-    const actionless = unmade || unsentChat
-    const isRenaming = renaming?.type === 'thread' && renaming.id === thread.id && Boolean(renaming.inNeedsMe) === inNeedsMe
-    // A row already named (a pending send's, from its prompt) shows its name, not a placeholder.
-    const isGeneratingTitle = pendingTitleIds.has(thread.id) && isDefaultThreadName(thread.name)
-    const pullRequests = threadPullRequestsOf(thread)
-    const hasDraft = draftedIds.has(thread.id)
     const groupId = groupIdOf(thread.projectId)
     const group = groupId ? groupById.get(groupId) : undefined
-    // A tree row names the computer in its branch's place when its project is on several computers (the branch is in
-    // its hover card); a card names both, the computer on a line of its own, once there are other computers.
-    const lineShows: ThreadLineShows = layout === 'card'
-      ? (hasOtherComputers ? 'both' : 'branch')
-      : group && groupOnSeveralComputers(group) ? 'device' : 'branch'
-    // Only the Threads tab's cards carry the project's tint, unless Appearance turns it off; a thread without a
-    // project has none.
-    const hue = layout === 'card' && threadProjectColors !== 'off' && group ? hueByGroup.get(group.id) : undefined
-    const menuTarget: ThreadsContextMenuTarget = {
-      type: 'thread', id: thread.id, name: thread.name, pinned: Boolean(thread.pinnedAt), archived: isArchived,
-      ...(thread.node ? { node: thread.node, computerName: nameOfComputer(thread.node) } : {}),
-      ...(thread.expiresAt ? { expiresAt: thread.expiresAt, ...(thread.expiryStopsRun ? { expiryStopsRun: true } : {}) } : {}),
-      canExpire: !thread.lineage
-    }
-    const menuKey = `thread:${thread.id}${inNeedsMe ? ':needs-me' : ''}`
-    // The tooltip of a title that does not fit. The project is the row's parent or on the card; a row names its
-    // computer only by icon, so the tooltip adds the name.
-    const computerName = layout === 'row' && thread.node ? computers[thread.node]?.name ?? UNKNOWN_COMPUTER_NAME : undefined
-    const fullTitle = computerName ? `${thread.name} · ${computerName}` : thread.name
-    const isActive = activeThreadId === thread.id
-    // Double-click on the title renames; focus goes back to the row afterwards.
-    const renameFromTitle = (event: React.MouseEvent<HTMLElement>) => {
-      event.stopPropagation()
-      if (actionless) return
-      startRename({ type: 'thread', id: thread.id, name: thread.name, inNeedsMe, returnFocus: event.currentTarget.closest('button') })
-    }
-    // In the tree the row's own buttons leave the Tab order: the tree is one stop, and the row menu has them all.
-    const actionTabIndex = inTree ? -1 : undefined
-    // Cards in the Threads tab can be dragged into an order of their own (archived and Needs me rows cannot).
-    const feed = layout === 'card' && !isArchived && !inNeedsMe
-    const dragItem: DraggedSidebarItem = { type: 'thread', id: thread.id, projectId: groupIdOf(thread.projectId), pinned: Boolean(thread.pinnedAt), ...(feed ? { feed } : {}) }
-    const dropLine = !inNeedsMe && rowDrop?.type === 'thread' && rowDrop.id === thread.id ? (rowDrop.after ? ' drop-after' : ' drop-before') : ''
-
+    const isRenaming = renaming?.type === 'thread' && renaming.id === thread.id && Boolean(renaming.inNeedsMe) === inNeedsMe
     return (
-
-      <div
+      <SidebarThreadRow
         key={rowKeys.get(thread.id) ?? thread.id}
-        className={`threads-sidebar-thread-container${speakingThreadId === thread.id ? ' speaking' : ''}${dropLine}`}
-        data-pinned={(Boolean(thread.pinnedAt) && !isArchived) || undefined}
-        inert={clipped || archiveMotion === 'leave' || undefined}
-        // Past a group's preview of 5: folded away until Show more (threads-sidebar.css).
-        data-clipped={clipped || undefined}
-        aria-hidden={archiveMotion === 'leave' || undefined}
-        data-archive-motion={archiveMotion}
-        data-archive-thread={archiveMotion ? thread.id : undefined}
-        // The row whose menu is open, however it was opened: an archived row stays lit while it is (threads-sidebar.css).
-        data-menu-open={(contextMenu?.target.type === 'thread' && contextMenu.target.id === thread.id && Boolean(contextMenu.inNeedsMe) === inNeedsMe) || undefined}
-      >
-
-      <button
-
-        type="button"
-
-        className={`threads-sidebar-thread${layout === 'card' ? ' threads-sidebar-card' : ''}${root ? ' threads-sidebar-thread-root' : ''}${
-
-          isActive ? ' active' : openSubagentParentId === thread.id ? ' has-open-subagent' : ''
-
-        }${thread.pinnedAt ? ' pinned' : ''}${isArchived ? ' archived' : ''}${unsentChat ? ' unsent-chat' : ''}${hue ? ` project-tinted project-color-${threadProjectColors}` : ''}`}
-
-        style={hue ? ({ '--project-tint': projectHueColor(hue) } as CSSProperties) : undefined}
-
-        aria-current={isActive ? 'page' : undefined}
-
-        {...(inTree ? {
-          role: 'treeitem',
-          'aria-level': 2,
-          'aria-selected': isActive || openSubagentParentId === thread.id,
-          tabIndex: treeTabStop === `thread:${thread.id}` ? 0 : -1,
-          'data-tree-key': `thread:${thread.id}`,
-          onFocus: () => setTreeFocus(`thread:${thread.id}`)
-        } : {})}
-
-        data-thread-id={thread.id}
-
-        draggable={!isRenaming && !isArchived && !inNeedsMe && !actionless}
-
-        // Resting the pointer on the row, not on its buttons (which sit outside it), opens the thread's card.
-        onPointerEnter={(event) => {
-          if (event.pointerType === 'mouse' && !isRenaming && !unmade && !unsentChat) openHoverCardSoon(thread.id, event.currentTarget)
-        }}
-
-        onPointerLeave={closeHoverCard}
-
-        onPointerDown={closeHoverCard}
-
-        onDragStart={(event) => {
-          event.stopPropagation()
-          closeHoverCard()
-          startDrag(event, dragItem)
-        }}
-
-        onDragOver={(event) => {
-          // Nothing drops onto a row the service has not made yet, or a chat not sent yet.
-          if (inNeedsMe || actionless || !canDropOn(dragItem)) return
-          event.preventDefault()
-          event.stopPropagation()
-          const after = dropsInLowerHalf(event)
-          if (rowDrop?.type !== 'thread' || rowDrop.id !== thread.id || rowDrop.after !== after) setRowDrop({ type: 'thread', id: thread.id, after })
-        }}
-
-        onDrop={(event) => {
-          event.stopPropagation()
-          event.preventDefault()
-          if (inNeedsMe || actionless) return
-          if (feed) dropFeedThread(thread.id, dropsInLowerHalf(event))
-          else void reorderAt(dragItem, dropsInLowerHalf(event))
-        }}
-
-        onDragEnd={endDrag}
-
-        onClick={() => {
-
-          // A thread a send is starting opens once it exists, before the service lists it started; a row with no thread yet does not.
-          if (!isRenaming && !suppressClick.current && !isPendingRowId(thread.id)) void selectThread(thread.id)
-
-        }}
-
-        onKeyDown={(event) => {
-          if (unsentChat && !unmade && isMenuKey(event)) {
-            event.preventDefault()
-            openDraftMenu(thread.id, event.currentTarget)
-            return
-          }
-          if (isRenaming || actionless) return
-          if (event.key === 'F2') {
-            event.preventDefault()
-            startRename({ type: 'thread', id: thread.id, name: thread.name, inNeedsMe, returnFocus: event.currentTarget })
-          } else if (isMenuKey(event)) {
-            event.preventDefault()
-            openMenuBelow(event.currentTarget, menuTarget, inNeedsMe)
-          } else if (event.key === 'Delete' && isArchived && !thread.node) {
-            // Delete on an archived row asks first, like its Delete…; a thread in use is archived first.
-            event.preventDefault()
-            askDelete({ kind: 'one', thread: { id: thread.id, name: thread.name } })
-          }
-        }}
-
-        onContextMenu={(event) => {
-          if (unsentChat && !unmade) {
-            event.preventDefault()
-            event.stopPropagation()
-            openDraftMenu(thread.id, event.currentTarget, { x: event.clientX, y: event.clientY })
-          } else if (actionless) event.preventDefault()
-          else openContextMenu(event, menuTarget, inNeedsMe)
-        }}
-
-      >
-
-        {layout === 'card' ? (
-          <ThreadCardBody
-            terseStatus
-            thread={thread}
-            projectName={group?.project.name}
-            project={group?.project}
-            hue={hue}
-            threadId={thread.id}
-            activity={shownActivityOf(thread.id)}
-            liveActivity={liveActivityOf(thread.id)}
-            awaitsApproval={approvalThreads.has(thread.id)}
-            isRenaming={isRenaming}
-            renamingName={renaming?.name ?? ''}
-            isGeneratingTitle={isGeneratingTitle}
-            fullTitle={fullTitle}
-            onRename={(name) => void submitRename(name)}
-            onCancelRename={endRename}
-            onStartRename={renameFromTitle}
-            pullRequests={pullRequests}
-            lineShows={lineShows}
-            unsent={unsentChat}
-          />
-        ) : (
-          <>
-        {/* The status (or draft) in the gap before the title. Two lines: the title across the row, then the computer,
-            the branch, the pull requests, the time and the model; a thread with none of the first three has one line,
-            with its time and model after the title (ThreadBranchLine's data-single). */}
-        <span className="threads-sidebar-thread-gutter"><ThreadOpeningMark threadId={thread.id}>{renderThreadMark(thread, hasDraft)}</ThreadOpeningMark></span>
-        <span className="threads-sidebar-thread-text">
-          <span className="threads-sidebar-thread-line">
-            {thread.pinnedAt && <Pin size={12} strokeWidth={2} className="threads-sidebar-pin-icon" aria-hidden="true" />}
-
-            {thread.localOnly && (
-              <span className="thread-private-icon" title="Private: stays on this computer">
-                <Lock size={12} strokeWidth={2} aria-label="Private" />
-              </span>
-            )}
-
-            {thread.expiresAt && <ThreadExpiryIcon expiresAt={thread.expiresAt} size={12} />}
-
-            {isRenaming ? (
-              <SidebarRenameInput initialName={renaming.name} onSubmit={(name) => void submitRename(name)} onCancel={endRename} />
-            ) : isGeneratingTitle ? (
-              <span className="threads-sidebar-skeleton" aria-label="Generating title" />
-            ) : unsentChat ? (
-              <UnsentChatTitle threadId={thread.id} />
-            ) : (
-              <ThreadTitle name={thread.name} fullTitle={fullTitle} provisional={thread.titleSource === 'provisional'} onDoubleClick={renameFromTitle} />
-            )}
-            {!isRenaming && <ThreadAnsweredAsTag answeredAs={thread.answeredAs} />}
-          </span>
-          <ThreadBranchLine
-            thread={thread}
-            threadId={thread.id}
-            pullRequests={pullRequests}
-            end={statusNode}
-            wordy={!!statusNode && wordyStatus(thread)}
-            shows={lineShows}
-            className="threads-sidebar-thread-sub"
-          />
-        </span>
-          </>
-        )}
-
-      </button>
-
-      {speakingThreadId === thread.id && <ThreadSpeechIndicator wave={layout === 'card'} />}
-
-      {!isRenaming && !actionless && (
-        <span className="threads-sidebar-thread-actions">
-          <button
-            type="button"
-            className={`threads-sidebar-thread-action${thread.pinnedAt ? ' active' : ''}`}
-            aria-label={thread.pinnedAt ? `Unpin ${thread.name}` : `Pin ${thread.name}`}
-            title={thread.pinnedAt ? 'Unpin' : 'Pin'}
-            tabIndex={actionTabIndex}
-            onClick={(event) => {
-              event.stopPropagation()
-              void setPinned('thread', thread.id, !thread.pinnedAt)
-            }}
-          >
-            <Pin size={13} strokeWidth={2} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="threads-sidebar-thread-action"
-            aria-label={isArchived ? `Unarchive ${thread.name}` : `Archive ${thread.name}`}
-            title={isArchived ? 'Unarchive' : 'Archive'}
-            tabIndex={actionTabIndex}
-            onClick={(event) => {
-              event.stopPropagation()
-              void setArchived(thread.id, !isArchived)
-            }}
-          >
-            <Archive size={13} strokeWidth={2} aria-hidden="true" />
-          </button>
-          {isArchived && (
-            <button
-              type="button"
-              className="threads-sidebar-thread-action danger"
-              data-action="delete"
-              aria-label={thread.node ? `Delete ${thread.name} on ${nameOfComputer(thread.node)}` : `Delete ${thread.name}…`}
-              title={thread.node ? `Delete on ${nameOfComputer(thread.node)}` : 'Delete…'}
-              disabled={Boolean(thread.node)}
-              tabIndex={actionTabIndex}
-              onClick={(event) => {
-                event.stopPropagation()
-                askDelete({ kind: 'one', thread: { id: thread.id, name: thread.name } })
-              }}
-            >
-              <Trash2 size={13} strokeWidth={2} aria-hidden="true" />
-            </button>
-          )}
-          <button
-            type="button"
-            className="threads-sidebar-thread-action"
-            aria-label={`More actions for ${thread.name}`}
-            title="More"
-            aria-haspopup="menu"
-            aria-expanded={contextMenu?.anchorKey === menuKey}
-            tabIndex={actionTabIndex}
-            onMouseDown={(event) => event.stopPropagation()}
-            onClick={(event) => toggleMenuFrom(event, menuTarget, menuKey, inNeedsMe)}
-          >
-            <MoreHorizontal size={13} strokeWidth={2} aria-hidden="true" />
-          </button>
-        </span>
-      )}
-
-      </div>
-
+        thread={thread}
+        root={root}
+        layout={layout}
+        inNeedsMe={inNeedsMe}
+        inTree={inTree}
+        clipped={clipped}
+        actions={rowActions}
+        archiveMotion={inNeedsMe ? undefined : archiveMotionOfRow(thread)}
+        unmade={unmadeRows.has(thread.id)}
+        unsentChat={!isThreadStarted(thread) && draftedIds.has(thread.id)}
+        activity={shownActivityOf(thread.id)}
+        live={liveActivityOf(thread.id)}
+        awaitsApproval={approvalThreads.has(thread.id)}
+        renamingName={isRenaming ? renaming.name : null}
+        // A row already named (a pending send's, from its prompt) shows its name, not a placeholder.
+        generatingTitle={pendingTitleIds.has(thread.id) && isDefaultThreadName(thread.name)}
+        group={group}
+        // A tree row names the computer in its branch's place when its project is on several computers (the branch is in
+        // its hover card); a card names both, the computer on a line of its own, once there are other computers.
+        lineShows={layout === 'card' ? (hasOtherComputers ? 'both' : 'branch') : group && groupOnSeveralComputers(group) ? 'device' : 'branch'}
+        // Only the Threads tab's cards carry the project's tint, unless Appearance turns it off; a thread without a
+        // project has none.
+        hue={layout === 'card' && threadProjectColors !== 'off' && group ? hueByGroup.get(group.id) : undefined}
+        projectColors={threadProjectColors}
+        computerName={thread.node ? nameOfComputer(thread.node) : undefined}
+        active={activeThreadId === thread.id}
+        hasOpenSubagent={openSubagentParentId === thread.id}
+        tabStop={inTree && treeTabStop === `thread:${thread.id}`}
+        dropLine={!inNeedsMe && rowDrop?.type === 'thread' && rowDrop.id === thread.id ? (rowDrop.after ? ' drop-after' : ' drop-before') : ''}
+        menuOpen={contextMenu?.target.type === 'thread' && contextMenu.target.id === thread.id && Boolean(contextMenu.inNeedsMe) === inNeedsMe}
+        menuExpanded={contextMenu?.anchorKey === `thread:${thread.id}${inNeedsMe ? ':needs-me' : ''}`}
+        speaking={speakingThreadId === thread.id}
+      />
     )
-
   }
-
-
 
   const renderNeedsMe = () => showNeedsMe && (
     <section className="threads-sidebar-needs-me" aria-label={needsMeLabel(needsMe.length)}>
@@ -1744,16 +1910,20 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     )
   }
 
-  /** A group's thread rows: the first 5, and Show more for the rest. */
+  /**
+   * A group's thread rows: the first 5, and Show more for the rest. The rows past the first 5 are drawn only while
+   * shown, or while they fold away (`foldingLists`).
+   */
   const renderGroupThreads = (groupId: string, groupThreads: Thread[]) => {
     const showAll = expandedProjectThreadLists.has(groupId)
+    const drawn = showAll || foldingLists.has(groupId) ? groupThreads : groupThreads.slice(0, PROJECT_THREAD_PREVIEW_LIMIT)
     return (
       <>
         <div
           className={`threads-sidebar-thread-list ui-collapse-items${showAll ? ' expanded' : ''}`}
           role="none"
         >
-          {groupThreads.map((thread, index) => renderThreadRow(thread, {
+          {drawn.map((thread, index) => renderThreadRow(thread, {
             inTree: true,
             clipped: !showAll && index >= PROJECT_THREAD_PREVIEW_LIMIT
           }))}
@@ -1763,14 +1933,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
             type="button"
             className="threads-sidebar-show-more"
             tabIndex={-1}
-            onClick={() => {
-              setExpandedProjectThreadLists((prev) => {
-                const next = new Set(prev)
-                if (showAll) next.delete(groupId)
-                else next.add(groupId)
-                return next
-              })
-            }}
+            onClick={() => setGroupShowAll(groupId, !showAll)}
           >
             {showAll ? 'Show less' : 'Show more'}
           </button>
@@ -1833,6 +1996,34 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   }
 
   // Not while a menu is open or a row is renamed; gone with its thread.
+  // The Threads tab: below the last card the dragged card goes last; in the gap between two cards, where the line shows.
+  const feedListProps = {
+    'data-has-active': feedHasActive || undefined,
+    onDragOver: (event: React.DragEvent<HTMLDivElement>) => {
+      if (!draggedItem.current?.feed || filtering) return
+      event.preventDefault()
+      // The last card, or the room of the cards after the drawn ones (ArchivedList).
+      const bottom = event.currentTarget.lastElementChild?.getBoundingClientRect().bottom
+      const last = [...feedRows].reverse().find((thread) => !unmadeRows.has(thread.id) && isThreadStarted(thread))
+      if (last && bottom !== undefined && event.clientY > bottom && (rowDrop?.type !== 'thread' || rowDrop.id !== last.id || !rowDrop.after)) {
+        setRowDrop({ type: 'thread', id: last.id, after: true })
+      }
+    },
+    onDrop: (event: React.DragEvent<HTMLDivElement>) => {
+      if (!draggedItem.current?.feed) return
+      event.preventDefault()
+      if (rowDrop?.type === 'thread') dropFeedThread(rowDrop.id, rowDrop.after)
+    }
+  }
+  // Cards kept drawn wherever they are scrolled to: the open thread's, the one whose menu is open or that is renamed,
+  // and the one dragged.
+  const feedKeepIds = [
+    ...(activeThreadId ? [activeThreadId] : []),
+    ...(contextMenu?.target.type === 'thread' && !contextMenu.inNeedsMe ? [contextMenu.target.id] : []),
+    ...(renaming?.type === 'thread' && !renaming.inNeedsMe ? [renaming.id] : []),
+    ...(draggedFeedId ? [draggedFeedId] : [])
+  ]
+
   const hoverCardShown = hoverCardId && !contextMenu && !tabMenu && !draftMenu && !renaming ? threads.find((thread) => thread.id === hoverCardId) : undefined
 
   return (
@@ -2146,35 +2337,24 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
       <div className="threads-sidebar-section threads-sidebar-section-feed" role="tabpanel" id={`${tabsId}-${contentView === 'projects' ? 'feed' : 'threads'}-panel`} aria-labelledby={`${tabsId}-threads-tab`} hidden={contentView !== 'threads'}>
         {contentView === 'threads' && renderNeedsMe()}
-        <div
-          className="threads-sidebar-tree threads-sidebar-thread-feed threads-sidebar-feed-list"
-          data-has-active={feedHasActive || undefined}
-          // Below the last row the dragged row goes last; in the gap between two rows, where the line shows.
-          onDragOver={(event) => {
-            if (!draggedItem.current?.feed || filtering) return
-            event.preventDefault()
-            const rows = event.currentTarget.querySelectorAll('.threads-sidebar-thread-container')
-            const bottom = rows[rows.length - 1]?.getBoundingClientRect().bottom
-            const last = [...feedRows].reverse().find((thread) => !unmadeRows.has(thread.id) && isThreadStarted(thread))
-            if (last && bottom !== undefined && event.clientY > bottom && (rowDrop?.type !== 'thread' || rowDrop.id !== last.id || !rowDrop.after)) {
-              setRowDrop({ type: 'thread', id: last.id, after: true })
-            }
-          }}
-          onDrop={(event) => {
-            if (!draggedItem.current?.feed) return
-            event.preventDefault()
-            if (rowDrop?.type === 'thread') dropFeedThread(rowDrop.id, rowDrop.after)
-          }}
-        >
-          {/* Cards render only while the tab shows (or is coming in), so a change to the list does not redraw a hidden copy of it. */}
-          {contentView !== 'threads' && sidebarView !== 'threads' ? null : feedThreads.length === 0 && feedRows.length === 0 ? (
-            <div className="threads-sidebar-empty">{filtering ? 'No matching threads' : 'No threads'}</div>
-          ) : (
-            <>
-              {feedRows.map((thread) => renderThreadRow(thread, { root: true, layout: 'card' }))}
-            </>
-          )}
-        </div>
+        {/* Cards render only while the tab shows (or is coming in), so a change to the list does not redraw a hidden copy
+            of it; and only the cards in view, as Archived draws its own (ArchivedList). */}
+        {(contentView === 'threads' || sidebarView === 'threads') && feedRows.length > 0 ? (
+          <ArchivedList
+            threads={feedRows}
+            renderRow={(thread) => renderThreadRow(thread, { root: true, layout: 'card' })}
+            scrollRef={scrollRef}
+            keepIds={feedKeepIds}
+            className={FEED_LIST_CLASS}
+            listProps={feedListProps}
+          />
+        ) : (
+          <div className={FEED_LIST_CLASS} {...feedListProps}>
+            {(contentView === 'threads' || sidebarView === 'threads') && feedThreads.length === 0 && (
+              <div className="threads-sidebar-empty">{filtering ? 'No matching threads' : 'No threads'}</div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="threads-sidebar-section threads-sidebar-section-chats" role="tabpanel" id={`${tabsId}-chats-panel`} aria-labelledby={`${tabsId}-chats-tab`} hidden={contentView !== 'chats'}>
