@@ -3316,8 +3316,15 @@ export class MmsProfileServices {
       () => this.scheduledWebhookServer.stop(),
       () => this.scheduled.shutdown(),
       () => this.stopRunEngine(),
-      () => this.netEngine.stop(),
-      () => this.net.shutdown(),
+      // The engine's rows are in the network's database: it stops before that database closes, or a connection
+      // it is still attaching reads a closed store.
+      async () => {
+        try {
+          await this.netEngine.stop()
+        } finally {
+          await this.net.shutdown()
+        }
+      },
       () => this.requests.waitForIdle(),
       () => this.catalogUnsubscribe?.(),
       () => this.harnessImpl?.stop(),
