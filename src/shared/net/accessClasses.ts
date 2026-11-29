@@ -355,6 +355,10 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'providers.instances.refreshModels': 'work',
     'providers.instances.refreshAllModels': 'work',
     'providers.instances.setModelPrefs': 'work',
+    // A Codex entry's model provider: reading the summary is a view; agreeing to it (or back to ChatGPT) is work.
+    'providers.instances.modelRoute': 'view',
+    'providers.instances.setModelRoute': 'work',
+    'providers.instances.addPreview': 'view',
     // Local model servers: finding them is a view; connecting one, setting a window or checking tools is work.
     'providers.local.detect': 'view',
     'providers.local.connect': 'work',

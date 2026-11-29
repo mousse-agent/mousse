@@ -871,6 +871,7 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 .threads-sidebar-archived-list .threads-sidebar-thread.archived :is(
   .threads-sidebar-card-mark,
   .threads-sidebar-card-project,
+  .threads-sidebar-answered-tag,
   .threads-sidebar-card-pin,
   .threads-sidebar-card-status:not(.threads-sidebar-card-status-input),
   .threads-sidebar-card-age,
@@ -891,6 +892,7 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 .threads-sidebar:not(.menu-open) .threads-sidebar-archived-list .threads-sidebar-thread-container:hover > .threads-sidebar-thread.archived :is(
   .threads-sidebar-card-mark,
   .threads-sidebar-card-project,
+  .threads-sidebar-answered-tag,
   .threads-sidebar-card-status,
   .threads-sidebar-card-age,
   .threads-sidebar-card-title,
@@ -900,6 +902,7 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 .threads-sidebar-archived-list .threads-sidebar-thread-container:is(:has(:focus-visible), [data-menu-open]) > .threads-sidebar-thread.archived :is(
   .threads-sidebar-card-mark,
   .threads-sidebar-card-project,
+  .threads-sidebar-answered-tag,
   .threads-sidebar-card-status,
   .threads-sidebar-card-age,
   .threads-sidebar-card-title,
@@ -1215,6 +1218,31 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
   flex-shrink: 0;
   color: var(--text-secondary);
   opacity: 0.75;
+}
+
+/* A thread answered as a bot: a quiet tag after its title, or after "No project" on a card. It takes at most half the
+   line, shortened past that, so a narrow row keeps some of its title. A translucent fill, so it reads on a hovered
+   or selected row too. */
+.threads-sidebar-answered-tag {
+  display: inline-block;
+  flex: none;
+  max-width: 50%;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 8px;
+  overflow: hidden;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  background: color-mix(in srgb, var(--text-secondary) 12%, transparent);
+}
+
+/* The title stops at its text when a tag follows it, so the tag sits beside it rather than at the line's end. */
+.threads-sidebar-thread-name:has(+ .threads-sidebar-answered-tag) {
+  flex: 0 1 auto;
 }
 
 .threads-sidebar-skeleton {

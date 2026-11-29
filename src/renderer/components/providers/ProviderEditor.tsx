@@ -166,8 +166,8 @@ export function AgentEditor({
       />
       <EditorSection title="Setup">
         <SetupRow snapshot={snapshot} status={status} operation={operation?.kind === 'update' || operation?.kind === 'rollback' ? undefined : operation} actions={actions} updateRow={!info.bundled} onOpenUsage={!remote && USAGE_DRIVERS.has(snapshot.driver) ? openUsagePage : undefined} />
-        {/* Codex's model provider comes from the config.toml on this computer, a managed entry's own included. */}
-        {!remote && <ModelRouteRows snapshot={snapshot} />}
+        {/* Codex's model provider comes from the config.toml on the entry's computer, a managed entry's own included. */}
+        <ModelRouteRows snapshot={snapshot} />
         {source && <RegistrySourceRow snapshot={snapshot} source={source} actions={actions} />}
         <DisplayNameRow snapshot={snapshot} onRename={(displayName) => actions.configure({ displayName })} />
       </EditorSection>

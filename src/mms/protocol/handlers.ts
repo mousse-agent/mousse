@@ -123,6 +123,7 @@ import { messageRows, textOffsetProblem } from '../run/mcp/appTools/messageRows'
 import { THREAD_RESULT_MAX_CHARS } from '../run/mcp/appTools/thread'
 import { buildRemovedSubagentView, buildSubagentView } from '../run/delegation/subagentView'
 import { connectionIsLocal, listedProjectsFor, listedThreadsFor } from './threadVisibility'
+import { routeSummary } from '../../shared/harness/modelRoute'
 import { localOnlyThreadIds, threadFolderIsLocalOnly } from '../data/localOnlyThreads'
 import { threadFolderExpired } from '../data/expiredThreads'
 import { isLocalOnlyThread, isSideChatThread } from '../../shared/threadLineage'
@@ -2143,6 +2144,17 @@ function refuseOtherComputersJob(id: string): void {
   if (parseQualifiedId(id)) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on working on threads of your other computers in Settings, Devices.', { id })
 }
 
+/**
+ * Who may call a provider row that reads or agrees to something of this computer's own files: a window here (false),
+ * or another of the user's computers through its routed row, admitted by this computer's checks for that device
+ * (true). Any other client is refused with `message`.
+ */
+function routedProviderCaller(ctx: HandlerContext, message: string): boolean {
+  if (connectionIsLocal(ctx.connection)) return false
+  if (ctx.connection?.clientType === 'bridge' && ctx.connection.bridgeCaller) return true
+  throw new DomainRpcError('forbidden', message)
+}
+
 /** The profile services the scheduled-job checks read (model, mode and workspace of a job). */
 function scheduledJobOptionsDeps(ctx: HandlerContext): ScheduledJobOptionsDeps {
   return scheduledJobOptionsDepsFrom({
@@ -3266,7 +3278,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       rejectUnknownKeys(p, [
         'threadId', 'content', 'forceQueue', 'source', 'mode', 'images', 'requestId', 'workflowInvocationId',
-        'clientRequestId', 'await', 'continuationOfRunId', 'acknowledgeUncertain', 'refuseWhilePaused', 'conversationBranchId', 'expect', 'steer', 'steerRunId',
+        'clientRequestId', 'await', 'continuationOfRunId', 'acknowledgeUncertain', 'refuseWhilePaused', 'conversationBranchId', 'expect', 'steer', 'steerRunId', 'spoken',
         ROUTED_SEND_WINDOW_KEY
       ])
       const threadId = asString(p.threadId, 'threadId', 256)
@@ -3283,6 +3295,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const source = admittedChatSource(ctx, asOptionalString(p.source, 64) ?? 'protocol')
       const mode = asOptionalChatMode(p.mode, 'mode')
       const images = asOptionalChatImages(p.images, 'images')
+      const spoken = asOptionalBoolean(p.spoken, 'spoken') === true
       // A turn loads the whole thread; one kept in thread.db (or released from memory) is read off the event loop first.
       if (ctx.mms.threads.getThread(threadId)) await ctx.mms.orchestrator.ensureSessionLoaded(threadId).catch(() => undefined)
       if (!ctx.mms.threads.getThread(threadId)) {
@@ -3303,7 +3316,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const prepared = await prepareChatInput(ctx, threadId, { content, mode, images }, p)
       // An edited prompt names the branch it was made for; the turn refuses to run on another.
       const conversationBranchId = asOptionalString(p.conversationBranchId, 256)
-      const input = conversationBranchId ? { ...(typeof prepared === 'string' ? { content: prepared } : prepared), conversationBranchId } : prepared
+      const input: OrchestratorSendInput = conversationBranchId || spoken ? {
+        ...(typeof prepared === 'string' ? { content: prepared } : prepared),
+        ...(conversationBranchId ? { conversationBranchId } : {}),
+        ...(spoken ? { spoken: true } : {})
+      } : prepared
       const limit = deviceLimit(ctx)
       // A send bound to what the composer showed: compared here, and again inside the engine's admission. The turn is then
       // pinned to the compared model and capped at the compared mode, so a later change can only narrow it.
@@ -4732,6 +4749,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const { snapshot, existed } = await harnessGateway(ctx).instances.addInstance(asAddInstanceInput(params))
       return { snapshot, ...(existed ? { existed: true } : {}) }
     }
+    case 'providers.instances.addPreview': {
+      const { driver, config } = asAddInstanceInput(params)
+      return harnessGateway(ctx).instances.addPreview({ driver, ...(config ? { config } : {}) })
+    }
     case 'providers.instances.setSecret': {
       const p = isObject(params) ? params : {}
       const instanceId = asInstanceId(p.instanceId)
@@ -4824,20 +4845,22 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         })
       }
     }
-    // A Codex entry's model provider (docs/plans/codex-own-provider.md): read from and agreed to on
-    // its own computer only, like the settings file it comes from. The key is only ever masked.
+    // A Codex entry's model provider (docs/plans/codex-own-provider.md): a window here, or another of the user's computers through its routed row (which
+    // this computer admitted with its own checks for that device). The other computer reads a summary without the key.
     case 'providers.instances.modelRoute': {
-      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', "A provider's model provider is read on its own computer")
+      const routed = routedProviderCaller(ctx, "A provider's model provider is read on its own computer")
       const p = isObject(params) ? params : {}
-      return { route: harnessGateway(ctx).instances.modelRoute(asInstanceId(p.instanceId)) ?? null }
+      const route = harnessGateway(ctx).instances.modelRoute(asInstanceId(p.instanceId))
+      return { route: route ? (routed ? routeSummary(route) : route) : null }
     }
     case 'providers.instances.setModelRoute': {
-      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', "A provider's model provider is chosen on its own computer")
+      const routed = routedProviderCaller(ctx, "A provider's model provider is chosen on its own computer")
       const p = isObject(params) ? params : {}
       const raw = p.route
       if (raw !== null && !isObject(raw)) throw new DomainRpcError('invalid_params', 'route must be an object or null')
       const route = raw === null ? null : { table: asString(raw.table, 'route.table', 256), baseUrl: asString(raw.baseUrl, 'route.baseUrl', 2048) }
-      return { route: await harnessGateway(ctx).instances.setModelRoute({ instanceId: asInstanceId(p.instanceId), route }) }
+      const view = await harnessGateway(ctx).instances.setModelRoute({ instanceId: asInstanceId(p.instanceId), route })
+      return { route: routed ? routeSummary(view) : view }
     }
     case 'providers.instances.refreshModels': {
       const p = isObject(params) ? params : {}

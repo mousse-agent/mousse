@@ -389,10 +389,9 @@ as too much memory (then option B of 4.3).
   (Ctrl+Alt+P) and Meeting notes (none). Main registers them with Electron's `globalShortcut` while `pill.enabled`
   and again when `settings:changed` says they changed. A chord another app holds is reported in Settings as "In use
   by another app".
-- **`mousse --pill=<action>`.** The `second-instance` handler runs the same five actions. This always works, also
-  where global shortcuts do not (a Wayland session, where an X11 key grab sees nothing while a Wayland app has
-  focus): the person binds the command in the system's own shortcut settings, and Settings › Pill says so there.
-  Spike S2 decides whether the desktop portal can replace that.
+- **`mousse --pill=<action>`.** A first or second launch can run the same five actions without opening the main
+  window. S2 found that Xwayland key grabs cannot reach focused Wayland apps and portal support depends on the
+  desktop, so in Wayland sessions Settings › Pill directs people to bind the command in the system's shortcut settings.
 
 ### 6.2 Bots (daemon)
 
@@ -444,7 +443,9 @@ as too much memory (then option B of 4.3).
 - The thread header shows "Quick chat with Mousse" (or "Meeting notes by Meeting notes") in the bar that shows
   "Started by …" today.
 - The sidebar row gets a small "Quick chat" tag. This is new: rows carry no bot label today.
-- The Threads filter and the palette treat `answeredAs` as they treat `startedByBot`.
+- The Threads filter and the palette treat `answeredAs` as they treat `startedByBot`: in the filter, picking a bot or
+  typing its name finds the thread; the palette names the bot on the thread's row and finds threads by title only. A
+  Quick chat stays out of the filter's "Bot threads" and the palette's "Bot threads" group: it is the owner's own thread.
 
 ### 6.3 The pill (renderer)
 
@@ -495,6 +496,8 @@ as too much memory (then option B of 4.3).
 - **Spoken-length replies**: a turn sent by voice carries `spoken: true`. The daemon adds one line to that turn's
   preamble asking for a short answer that reads well aloud. The message is stored and shown as any other. This is
   its own slice and voice chat works without it.
+  The hint applies when a local send starts a turn, including after it waits in the queue. A message that joins an
+  existing turn uses that turn's preamble, and sends to another computer use the existing send protocol.
 - **The composer**: in `ComposerFooter`, when there is nothing to send and no run, the send slot shows the Voice chat
   button instead of the disabled Send. During voice chat the footer is the voice bar (wave, Mute, Send now, End) the
   way the recorder bar replaces it today. The dictation microphone button stays as it is.
