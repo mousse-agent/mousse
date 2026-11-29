@@ -263,20 +263,6 @@
       "expiresAt": "2026-11-29T16:50:04.492Z"
     },
     {
-      "task": "remove-subagent-corrections",
-      "session": "Animatrix-d89b0e",
-      "machine": "Animatrix",
-      "branch": "remove-subagent-corrections",
-      "paths": [
-        "src/mms/run/delegation",
-        "src/mms/run/ThreadApprovals.ts",
-        "src/renderer/components/ChatComposer.tsx",
-        "src/mms/orchestrator/UserQuestionService.ts"
-      ],
-      "claimedAt": "2026-11-29T14:46:59.935Z",
-      "expiresAt": "2026-11-29T16:46:59.935Z"
-    },
-    {
       "task": "svg-phone-uploads",
       "session": "agibook-b5d10d",
       "machine": "agibook",
