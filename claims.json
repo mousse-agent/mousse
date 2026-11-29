@@ -2,20 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "bot-tabs-held",
-      "session": "Animatrix-7f55b9",
-      "machine": "Animatrix",
-      "branch": "bot-tabs-held",
-      "paths": [
-        "src/mms/bots/browser/BotBrowsers.ts",
-        "src/mms/browser/viewer/WatchedBrowser.ts",
-        "tests/botBrowsers.test.ts",
-        "docs/bots.md"
-      ],
-      "claimedAt": "2026-11-29T17:31:59.808Z",
-      "expiresAt": "2026-11-29T19:31:59.808Z"
-    },
-    {
       "task": "codex-settings-editor",
       "session": "LAPTOP-HIEROJK7-d83269",
       "machine": "LAPTOP-HIEROJK7",
