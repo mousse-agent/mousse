@@ -114,6 +114,7 @@ export type CodexCloseReason =
   | 'idle'
   | 'sign-in changed'
   | 'account changed'
+  | 'account not identified'
   | 'launch settings changed'
   | 'start failed'
   | 'oversized message'

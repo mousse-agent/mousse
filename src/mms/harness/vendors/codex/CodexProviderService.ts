@@ -1781,7 +1781,7 @@ export class CodexProviderService {
       const subject = result.kind === 'signed_in' ? accountSubject(result) : undefined
       if (result.kind === 'signed_in' && !subject)
         result = { kind: 'error', message: 'Codex did not identify its ChatGPT account. Recheck the sign-in and try again.' }
-      if (app && (!subject || (app.subject && app.subject !== subject))) this.retireAccount(app.conn, 'account changed', 'readAccount: the server reports another account')
+      if (app && (!subject || (app.subject && app.subject !== subject))) this.retireAccount(app.conn, subject ? 'account changed' : 'account not identified', 'readAccount')
       else if (app && app.conn === conn) {
         app.subject = subject
         app.threadOwner = codexAccountOwner(nativeSubject)
