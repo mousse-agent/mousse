@@ -16,6 +16,8 @@ import { CodexInstallation } from './installation'
 import { CODEX_MANAGED_VERSION } from './release'
 import { codexOneShotRunsOn } from './oneShot'
 import { telemetryOf } from '../../telemetry'
+import { ownedLaunchEnv } from '../../env'
+import { codexModelRouteView, ROUTE_USAGE, routeAuthReading } from './routeRuntime'
 
 /**
  * A Codex entry Mousse manages: its own pinned download, a private `CODEX_HOME` and Sign in with
@@ -62,6 +64,13 @@ export const MANAGED_OFFLINE_OVERRIDES = [
  * off, as ChatGPT plan use asks. No `model_catalog_url`: Codex 0.162.1 lists `<base_url>/models`
  * through the same `auth` command on its own (wire test), and Mousse always sends the model.
  */
+/** What every managed app-server starts with, on ChatGPT or a model route: no multi-agent tools, nothing that calls home. */
+export const MANAGED_COMMON_ARGS: readonly string[] = [
+  '-c', 'features.multi_agent=false',
+  '-c', 'features.multi_agent_v2=false',
+  ...MANAGED_OFFLINE_OVERRIDES.flatMap((override) => ['-c', override])
+]
+
 export function managedCodexConfigArgs(helper: Pick<CliCommand, 'command' | 'args'>, options: { baseUrl?: string } = {}): string[] {
   const provider = {
     name: 'ChatGPT plan',
@@ -73,9 +82,7 @@ export function managedCodexConfigArgs(helper: Pick<CliCommand, 'command' | 'arg
   return [
     '-c', `model_provider=${toml(MANAGED_MODEL_PROVIDER)}`,
     '-c', `model_providers.${MANAGED_MODEL_PROVIDER}=${toml(provider)}`,
-    '-c', 'features.multi_agent=false',
-    '-c', 'features.multi_agent_v2=false',
-    ...MANAGED_OFFLINE_OVERRIDES.flatMap((override) => ['-c', override])
+    ...MANAGED_COMMON_ARGS
   ]
 }
 
@@ -244,6 +251,12 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
     onCredentialChange: stopProcesses
   })
   const home = context.env.home
+  /**
+   * The provider the person agreed to in this entry's own config.toml (`InstanceConfig.modelRoute`);
+   * undefined = the ChatGPT plan. The service reads it at each launch and check
+   * (docs/plans/codex-own-provider.md, slice 3).
+   */
+  const route = () => context.config.modelRoute
   const account = async (): Promise<CodexAccountReading> => {
     const status = auth.status()
     if (status.state !== 'signed_in') return { kind: 'signed_out', message: status.message ?? 'Sign in with ChatGPT.' }
@@ -255,13 +268,15 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
     }
     return { kind: 'signed_in', planType: 'chatgpt', email: null, ...(status.label ? { label: status.label } : {}), ...(auth.identity() ? { subject: auth.identity() } : {}) }
   }
-  service = new CodexProviderService(context.profileHome, context.questions, { ...deps.service, findBinary: () => runnableInstall()?.path }, {
+  service = new CodexProviderService(context.profileHome, context.questions, { tokenBroker: broker, tokenHelper: helper, ...deps.service, findBinary: () => runnableInstall()?.path }, {
     dir: join(context.stateDir, 'codex'),
-    env: () => codexEnvironment(context.env.env),
+    // The entry's own variables apply on top, except the ones that hold or move the sign-in (`ownedLaunchEnv`).
+    env: () => codexEnvironment(ownedLaunchEnv('codex', context.env, context.config.env)),
     // Off by default for a managed entry; the user may give it back to Codex's own setting.
     telemetry: () => telemetryOf(context),
     clientInfo: { name: 'Mousse', title: 'Mousse' },
     modelProvider: MANAGED_MODEL_PROVIDER,
+    modelRoute: route,
     account: { read: account },
     models: { list: async (signal) => (await auth.listModels(signal)).map(modelOption) },
     prepareLaunch: async (signal) => {
@@ -270,6 +285,11 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
       // A broken install (not the pin, incomplete, or changed since install) never runs.
       if (installed.broken) throw new Error(`Codex cannot start: ${installed.broken.replace(/ Reinstall it\.$/, '')} Reinstall Codex in Settings → Providers.`)
       if (home) mkdirSync(home, { recursive: true, mode: 0o700 })
+      // On a route the service adds the provider and its key lease: no ChatGPT token is needed.
+      if (route()) {
+        const releaseInstall = installation.acquire()
+        return { args: [...MANAGED_COMMON_ARGS], onExit: releaseInstall }
+      }
       // A fresh token first, so a refresh never races the process's first request.
       const access = await auth.access(undefined, signal)
       const endpoint = await broker.start()
@@ -328,6 +348,8 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
   const configured = (): boolean => {
     const installed = installation.installed()
     if (!installed || installed.broken) return false
+    // On a route, ready once its key was accepted (the service's check), whatever the ChatGPT sign-in.
+    if (route()) return codex.configured()
     if (!signedIn || Date.now() - signedIn.at > SIGNED_IN_CACHE_MS) signedIn = { at: Date.now(), value: auth.status().state === 'signed_in' }
     return signedIn.value
   }
@@ -340,15 +362,21 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
     // `default` runs the plan's first listed model, fixed when the turn is bound.
     concreteModel: (model) => (model && model !== 'default' ? model : codex.models()[0]?.id),
     auth: async () => {
+      if (route()) {
+        const reading = routeAuthReading(codex, await codex.status())
+        if (reading.state === 'signed_in') discoverModels()
+        return reading
+      }
       const reading = managedAuthReading(auth.status(), auth.identity())
       if (reading.state === 'signed_in') discoverModels()
       return reading
     },
-    identity: async () => auth.identity(),
+    identity: async () => (route() ? codex.account()?.subject : auth.identity()),
     // Mousse calls no ChatGPT backend itself: the limits are the ones Codex reported on the plan's
     // last turn while fresh, else read now by the user's own Codex CLI for the same account, else
     // the last snapshot, dated.
     usage: async (signal) => {
+      if (route()) return ROUTE_USAGE
       const status = auth.status()
       if (status.state !== 'signed_in') return managedCodexUsage(false, undefined, Date.now())
       const identity = auth.identity()
@@ -361,6 +389,7 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
     },
     // A reset is used through the user's own Codex CLI for the same account, then the limits are kept.
     useLimitReset: async (creditId, signal) => {
+      if (route()) throw new Error('This entry bills an API key, which has no plan resets.')
       const status = auth.status()
       if (status.state !== 'signed_in') throw new Error('Sign in with ChatGPT first.')
       const userCodex = deps.userCodex?.()
@@ -404,6 +433,12 @@ export function createManagedCodexRuntime(context: DriverContext, deps: ManagedC
       if (problem) console.warn('[codex] the managed Codex install failed its check', { instanceId: context.instanceId, problem })
     },
     removeInstall: (options) => installation.removeInstall(options),
+    modelRoute: () => codexModelRouteView(route(), codex.codexHome()),
+    // Another provider: every revision's processes and leases end, the ChatGPT plan's and the route's.
+    modelRouteChanged: async () => {
+      await codex.modelRouteChanged()
+      await stopProcesses()
+    },
     forgetConversation: (threadId) => codex.forgetConversation(threadId),
     compactConversation: (request) => codex.compactConversation(request.threadId, request.history, request.instanceId, request.signal),
     oneShotTransport: (spec) => codex.oneShotTransport(spec),

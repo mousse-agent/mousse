@@ -19,6 +19,7 @@ import { ChatGptAuth } from '../../src/mms/harness/chatgpt/chatgptAuth'
 import { ChatGptTokenBroker } from '../../src/mms/harness/vendors/codex/broker'
 import { CodexInstallation } from '../../src/mms/harness/vendors/codex/installation'
 import { createManagedCodexRuntime, MANAGED_MODEL_PROVIDER, MANAGED_OFFLINE_OVERRIDES } from '../../src/mms/harness/vendors/codex/managedRuntime'
+import { CUSTOM_MODEL_PROVIDER } from '../../src/mms/harness/vendors/codex/providerRoute'
 import type { DriverContext, DriverRuntime } from '../../src/mms/harness/driver'
 import { instanceEnv } from '../../src/mms/harness/env'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
@@ -311,7 +312,7 @@ describe.skipIf(skip)('managed Codex on the wire (pinned binary, fake ChatGPT)',
   })
 
   /** A signed-in managed entry whose Codex runs with `extraArgs` after Mousse's own. */
-  async function setup(options: { extraArgs?: string[]; shortTokens?: boolean } = {}) {
+  async function setup(options: { extraArgs?: string[]; shortTokens?: boolean; routeKey?: string } = {}) {
     // Codex refuses its helper aliases under the system temp folder; the runs live beside the pin.
     mkdirSync(join(root, '.cache', 'wire-runs'), { recursive: true })
     const dir = mkdtempSync(join(root, '.cache', 'wire-runs', 'run-'))
@@ -324,8 +325,14 @@ describe.skipIf(skip)('managed Codex on the wire (pinned binary, fake ChatGPT)',
     // As the gateway builds it for a managed entry: telemetry Off by default (`-c analytics.enabled=false`).
     const env = instanceEnv({ instanceId, driver: 'codex', configRevision: 0, home: join(stateDir, 'home'), searchPath: [], base: isolatedEnv(userHome), enforcedArgs: ['-c', 'analytics.enabled=false'] })
     const questions = new UserQuestionService()
+    // On a model route: the provider and its key in the entry's own config.toml, agreed to in Mousse.
+    const modelRoute = options.routeKey ? { kind: 'custom' as const, table: 'mine', baseUrl: openai.base } : undefined
+    if (options.routeKey) {
+      mkdirSync(join(stateDir, 'home'), { recursive: true })
+      writeFileSync(join(stateDir, 'home', 'config.toml'), `model_provider = "mine"\n[model_providers.mine]\nname = "Mine"\nbase_url = "${openai.base}"\nwire_api = "responses"\nexperimental_bearer_token = "${options.routeKey}"\n`)
+    }
     const context: DriverContext = {
-      instanceId, builtIn: false, config: { home: 'private', setup: 'managed' }, env, profileHome,
+      instanceId, builtIn: false, config: { home: 'private', setup: 'managed', ...(modelRoute ? { modelRoute, env: { MOUSSE_WIRE_MARK: 'kept', OPENAI_API_KEY: 'sk-not-passed' } } : {}) }, env, profileHome,
       installationHome: pinHome, stateDir, questions, findBinary: () => undefined, changed: () => {}
     }
     if (options.shortTokens) {
@@ -362,7 +369,8 @@ describe.skipIf(skip)('managed Codex on the wire (pinned binary, fake ChatGPT)',
       try { await runtime.stop() } finally { questions.shutdown() }
     })
     const service = (runtime.adapter as unknown as { service: () => CodexProviderService }).service()
-    await signIn(issuer, auth, { subject: 'wire-user', email: 'wire@example.com' }, { method: 'chatgpt-new-account' })
+    // A route needs no ChatGPT sign-in: the entry runs on the key alone.
+    if (!options.routeKey) await signIn(issuer, auth, { subject: 'wire-user', email: 'wire@example.com' }, { method: 'chatgpt-new-account' })
     const workspace = join(dir, 'work')
     mkdirSync(workspace, { recursive: true })
     const turn = (threadId: string, prompt: string, options: { model?: string; history?: string } = {}) => {
@@ -401,6 +409,30 @@ describe.skipIf(skip)('managed Codex on the wire (pinned binary, fake ChatGPT)',
     const input = body.input as Array<{ role?: string }>
     expect(input.some((item) => item.role === 'system')).toBe(false)
     expect({ keys: Object.keys(body).sort(), toolTypes: [...new Set(tools.map((tool) => tool.type))].sort(), encoding: request!.encoding ?? null, model: result.model }).toMatchSnapshot()
+  })
+
+  it('on a model route, a managed entry never signed in to ChatGPT runs on the key in its own config.toml', async () => {
+    const key = 'sk-managed-route-key-4321'
+    const { runtime, turn, launches } = await setup({ routeKey: key })
+    expect(await runtime.auth()).toMatchObject({ state: 'signed_in', credential: 'api_key', methodLabel: 'API key', account: { label: expect.stringContaining('127.0.0.1') } })
+    expect(runtime.configured()).toBe(true)
+    const { text } = await turn('wire-managed-route', 'Say hello.')
+    expect(text).toContain('Hello from the plan.')
+    // Mousse's own provider table, with the key from the token helper: no ChatGPT plan provider, and
+    // the key on no command line or environment.
+    const args = launches[0]!.args.join(' ')
+    expect(args).toContain(CUSTOM_MODEL_PROVIDER)
+    expect(args).not.toContain(MANAGED_MODEL_PROVIDER)
+    for (const override of MANAGED_OFFLINE_OVERRIDES) expect(args).toContain(override)
+    expect(JSON.stringify(launches[0]!.args) + JSON.stringify(launches[0]!.env ?? {})).not.toContain(key)
+    // The entry's own variables reach a managed Codex, except one that would pick another sign-in.
+    expect(launches[0]!.env?.MOUSSE_WIRE_MARK).toBe('kept')
+    expect(launches[0]!.env?.OPENAI_API_KEY).toBeUndefined()
+    expect(openai.responses()[0]?.authorization).toBe(`Bearer ${key}`)
+    // The ChatGPT issuer was never asked for a token.
+    expect(openai.responses().every((request) => request.authorization === `Bearer ${key}`)).toBe(true)
+    expect(await runtime.usage!(new AbortController().signal)).toMatchObject({ status: 'unavailable', message: expect.stringContaining('API key') })
+    expect(runtime.modelRoute?.()).toMatchObject({ kind: 'custom', table: 'mine', keyMasked: '•••• 4321' })
   })
 
   it('a thread restarts on a new process and resumes on the plan provider', async () => {
