@@ -9771,9 +9771,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** The owner's message could not start the chat: an error row says why. */
-  chatError(botId: string, code: string): void {
+  chatError(botId: string, code: string, activationId?: string): void {
     try {
-      this.chat.post({ botId, author: 'bot', kind: 'error', text: '', error: { text: failureText(code) }, lane: 'chat' })
+      this.chat.post({ botId, author: 'bot', kind: 'error', text: '', error: { text: failureText(code) }, lane: 'chat', activationId })
     } catch (error) {
       console.warn('a bot error could not be shown', { botId, error: error instanceof Error ? error.message : String(error) })
     }
