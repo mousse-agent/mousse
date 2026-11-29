@@ -201,7 +201,8 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
     return unsub
   }, [settingsOpen, refreshProviderData])
 
-  // External theme changes must reach the copy later saves start from.
+  // External theme changes must reach the copy later saves start from. So must the pill's: the tray's Show turns it on
+  // while Settings › Pill may be open.
   useEffect(() => {
     if (!settingsOpen) return
     return window.mousse.settings.onChanged?.((next) => {
@@ -209,7 +210,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
       setSettings((current) => {
         if (!current) return current
         const { theme, userTheme, userThemes } = next.appearance!
-        return { ...current, appearance: { ...current.appearance, theme, userTheme, userThemes } }
+        return { ...current, appearance: { ...current.appearance, theme, userTheme, userThemes }, pill: next.pill }
       })
     })
   }, [settingsOpen])
