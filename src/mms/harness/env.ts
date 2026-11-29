@@ -188,6 +188,11 @@ interface OwnedEnvRules {
    * A key matches itself and every key under it (`model_providers` covers `model_providers.x.env_key`).
    */
   reservedConfig?: readonly string[]
+  /**
+   * Words that make a `closed` name reserved too (`CODEX_AUTH_TOKEN`), so a name a later release adds
+   * for a token, a key or an address is refused without being listed first.
+   */
+  reservedWords?: readonly string[]
 }
 
 const CLAUDE_OWNED_ENV: OwnedEnvRules = {
@@ -223,9 +228,24 @@ const CODEX_OWNED_ENV: OwnedEnvRules = {
   closed: ['CODEX_*', 'OPENAI_*', 'CHATGPT_*', 'AZURE_*', 'AWS_*', ...(INHERITED_CREDENTIALS.codex ?? [])],
   // A certificate bundle for the network is not a credential, and a company network needs it.
   inherit: ['CODEX_CA_CERTIFICATE'],
-  reserved: ['CODEX_*', 'OPENAI_*', 'CHATGPT_*', 'AZURE_*', 'AWS_*', ...(INHERITED_CREDENTIALS.codex ?? [])],
+  // What the person cannot set, as for Claude: only the names that hold or move the sign-in. The rest
+  // of Codex's own variables (logging, MCP, sandbox and patch behaviour) are theirs to set. Names
+  // read from Codex 0.162.1's program file.
+  reserved: [
+    // The sign-in, its tokens and keys, and the credentials Codex hands to tools or its proxy.
+    ...(INHERITED_CREDENTIALS.codex ?? []),
+    'CODEX_AUTH', 'CODEX_CONNECTORS_TOKEN', 'CODEX_GUARDIAN_DECISIONS_API_KEY', 'CODEX_GITHUB_PERSONAL_ACCESS_TOKEN',
+    'CODEX_NETWORK_PROXY_BROKERED_CREDENTIALS', 'CODEX_NETWORK_PROXY_CREDENTIAL_BROKER_ACTIVE',
+    // Where a sign-in or a token is sent, and who Codex says it is.
+    'CODEX_APP_SERVER_LOGIN_ISSUER', 'CODEX_AGENT_IDENTITY_*', 'CODEX_INTERNAL_ORIGINATOR_OVERRIDE', 'CODEX_REFRESH_TOKEN_URL_OVERRIDE',
+    'CODEX_CLOUD_TASKS_*', 'CODEX_EXEC_SERVER_*', 'CODEX_URL',
+    // OpenAI's, ChatGPT's and the cloud providers' own names: keys, addresses, organizations and
+    // workload identities, any of which picks another account or route.
+    'OPENAI_*', 'CHATGPT_*', 'AZURE_*', 'AWS_*', 'GOOGLE_APPLICATION_CREDENTIALS'
+  ],
   // The sign-in file and the OS credential item are named after this folder, and the state database
   // stays in it, so one instance never reads or writes another account's files.
+  reservedWords: ['TOKEN', 'KEY', 'SECRET', 'PASSWORD', 'AUTH', 'CREDENTIAL', 'LOGIN', 'IDENTITY', 'ISSUER', 'ACCOUNT', '_URL'],
   fixed: (home) => ({ CODEX_HOME: home, CODEX_SQLITE_HOME: home }),
   // `-c` overrides win over the home's own config file. Where the sign-in is stored (the login
   // command runs without the entry's arguments, so it would store it another way), where state and
@@ -247,7 +267,10 @@ export function reservedEnvName(driver: HarnessDriverKind, name: string): { kind
   const fixed = Object.keys(rules.fixed('')).find((variable) => variable.toUpperCase() === name.toUpperCase())
   if (fixed) return { kind: 'home', variable: fixed }
   if (matchesVariable(rules.inherit, name)) return undefined
-  return matchesVariable(rules.reserved, name) ? { kind: 'credential', variable: name } : undefined
+  if (matchesVariable(rules.reserved, name)) return { kind: 'credential', variable: name }
+  const upper = name.toUpperCase()
+  const worded = rules.reservedWords?.some((word) => upper.includes(word)) === true && matchesVariable(rules.closed, name)
+  return worded ? { kind: 'credential', variable: name } : undefined
 }
 
 /**
