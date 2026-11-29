@@ -255,6 +255,33 @@ it('closes capture on pause, resumes on a new device stream, and reports a held 
   expect(await api.speech.claimMicrophone('dictation')).toHaveProperty('token')
 })
 
+it('holds the microphone through a cancelled resume until the pending stream closes', async () => {
+  const recorder = await startMeetingRecorder({ profileId, selection: choice })
+  await recorder.pause()
+  const entered = Promise.withResolvers<void>()
+  const opened = Promise.withResolvers<{ stream: object; stop: () => void }>()
+  const stopResumedStream = vi.fn()
+  speech.open.mockImplementationOnce(() => {
+    entered.resolve()
+    return opened.promise
+  })
+
+  const resumed = recorder.resume().catch(error => error)
+  await entered.promise
+  const cancelled = recorder.cancel()
+  try {
+    await tick()
+    expect(await api.speech.claimMicrophone('dictation')).toEqual({ holder: 'meeting' })
+    expect(stopResumedStream).not.toHaveBeenCalled()
+  } finally {
+    opened.resolve({ stream: {}, stop: stopResumedStream })
+    await cancelled
+  }
+  expect(await resumed).toBeInstanceOf(Error)
+  expect(stopResumedStream).toHaveBeenCalledOnce()
+  expect(await api.speech.claimMicrophone('dictation')).toHaveProperty('token')
+})
+
 it('limits provider uploads to one short WAV at a time', async () => {
   const selection = { source: 'provider', providerId: 'provider', modelId: 'whisper-1' } as const
   const recorder = await startMeetingRecorder({ profileId, selection })
