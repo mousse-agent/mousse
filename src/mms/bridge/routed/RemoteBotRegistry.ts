@@ -13,7 +13,8 @@ import type { BotMarksStore } from '../../bots/marks/BotMarksStore'
 import type { RemoteBotFiles } from './remoteBotFiles'
 import type { RemoteBotApplets } from './remoteBotApplets'
 import type { RemoteBotTellings } from './RemoteBotTellings'
-import type { BotLevel } from '../../../shared/net/local'
+import { isBotLevel, type BotLevel } from '../../../shared/net/local'
+import { computerProblemOfCode, type ComputerProblem } from '../../../shared/bridge/computerErrors'
 
 type Json = Record<string, unknown>
 const isRecord = (value: unknown): value is Json => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -95,6 +96,93 @@ export function nextFeed(state: FeedState, event: FeedEvent): FeedState {
   }
 }
 
+/** Why this computer's bot level on another computer could not be read there (`ComputerProblem`, or none it names). */
+export type GrantProblem = ComputerProblem | 'unknown'
+
+/**
+ * This computer's bot level on another computer, as the gate there lets it through, one state at a time (`nextGrant`
+ * is every move). What the window shows (`shownGrant`) is its level, or why it can't be read; never a guess.
+ * - `unknown`: not read since the computer was last reached (or it refused the feed).
+ * - `fed`: its feed carries it (`grant`) and sends it again as the gate there changes. Nothing is asked.
+ * - `asking`: a computer whose feed does not carry it was asked (`bridge.access.mine`, request `id`) for its feed's
+ *   level `trigger`, or after a refusal; `shown` is the level shown until it answers, `known` the level a refusal there
+ *   said, which stands if the ask fails.
+ * - `asked`: such a computer answered `level` (or its feed said Use, which needs no ask) for `trigger`.
+ * - `unreadable`: such a computer could not be asked, and `problem` says why.
+ * `trigger` is undefined once the feed (re)opened: its next snapshot asks again, as grants may have changed meanwhile.
+ */
+export type GrantState =
+  | { kind: 'unknown' }
+  | { kind: 'fed'; level: BotLevel }
+  | { kind: 'asking'; id: string; trigger?: string; shown?: BotLevel; known?: BotLevel }
+  | { kind: 'asked'; level: BotLevel; trigger?: string }
+  | { kind: 'unreadable'; problem: GrantProblem; trigger?: string }
+
+/**
+ * What moves it: `fed`, a feed snapshot that carries the level; `older`, one that does not, with the level it carries
+ * as `trigger` (`unknown` from a feed that carries neither); `answered` and `unanswered`, the ask `id` came back;
+ * `refusedFull`, a Full call was refused there for the bot level; `reopened`, the feed is (re)opening; `forgotten`, the
+ * computer is not reached, or refused the feed. An event that may start an ask carries the new ask's id (`ask`).
+ */
+export type GrantEvent =
+  | { type: 'fed'; level: BotLevel }
+  | { type: 'older'; trigger: string; ask: string }
+  | { type: 'answered'; id: string; level: BotLevel }
+  | { type: 'unanswered'; id: string; problem: GrantProblem }
+  | { type: 'refusedFull'; ask: string }
+  | { type: 'reopened' }
+  | { type: 'forgotten' }
+
+/** The level the window shows for a grant state, or why it can't be read. */
+export function shownGrant(state: GrantState): { level?: BotLevel; problem?: GrantProblem } {
+  switch (state.kind) {
+    case 'fed':
+    case 'asked':
+      return { level: state.level }
+    case 'asking':
+      return state.shown ? { level: state.shown } : {}
+    case 'unreadable':
+      return { problem: state.problem }
+    case 'unknown':
+      return {}
+  }
+}
+
+/** The one place a grant state changes. An answer to an ask that is no longer the one waiting changes nothing. */
+export function nextGrant(state: GrantState, event: GrantEvent): GrantState {
+  const trigger = (state: { trigger?: string }) => (state.trigger !== undefined ? { trigger: state.trigger } : {})
+  switch (event.type) {
+    case 'fed':
+      return { kind: 'fed', level: event.level }
+    case 'older': {
+      // Asked for this level already, and not since the feed reopened: nothing new to ask.
+      if (state.kind !== 'unknown' && state.kind !== 'fed' && state.trigger === event.trigger) return state
+      // Lowered to Use: shown at once, with nothing to ask.
+      if (event.trigger === 'use') return { kind: 'asked', level: 'use', trigger: event.trigger }
+      const shown = shownGrant(state).level
+      return { kind: 'asking', id: event.ask, trigger: event.trigger, ...(shown ? { shown } : {}) }
+    }
+    case 'answered':
+      return state.kind === 'asking' && state.id === event.id ? { kind: 'asked', level: event.level, ...trigger(state) } : state
+    case 'unanswered':
+      if (state.kind !== 'asking' || state.id !== event.id) return state
+      // A refusal there said Use: it stands.
+      if (state.known) return { kind: 'asked', level: state.known, ...trigger(state) }
+      return { kind: 'unreadable', problem: event.problem, ...trigger(state) }
+    case 'refusedFull':
+      // The feed sends the level again as the gate there changes: Use until its next snapshot, nothing asked.
+      if (state.kind === 'fed') return { kind: 'fed', level: 'use' }
+      return { kind: 'asking', id: event.ask, trigger: `refused:${event.ask}`, shown: 'use', known: 'use' }
+    case 'reopened': {
+      if (state.kind === 'unknown' || state.kind === 'fed') return state
+      const { trigger: _trigger, ...rest } = state
+      return rest
+    }
+    case 'forgotten':
+      return { kind: 'unknown' }
+  }
+}
+
 interface Computer {
   node: NodeId
   name: string
@@ -113,13 +201,8 @@ interface Computer {
   copyDropped?: boolean
   /** Its feed has caught up with the computer since it was last (re)opened: a snapshot now is a live change. */
   caught?: boolean
-  /**
-   * This computer's bot level there, as the gate there lets it through (`bridge.access.mine`); undefined until known.
-   * Asked again when the level its feed carries changes, and each time the feed is (re)opened.
-   */
-  level?: BotLevel
-  /** The feed's level the level above was asked for; undefined after the feed (re)opens. */
-  levelFor?: string
+  /** This computer's bot level there; changed only through `moveGrant`. */
+  grant: GrantState
 }
 
 /** What is still to be dropped of a computer's bots, after a drop that did not go through. */
@@ -300,17 +383,32 @@ export class RemoteBotRegistry {
    */
   computers(): Array<{ node: NodeId; name: string; level?: BotLevel; offline?: true }> {
     this.load()
-    return [...this.computersByNode.values()].map((c) => ({
-      node: c.node,
-      name: c.name,
-      ...(c.level ? { level: c.level } : {}),
-      ...(c.feed.kind === 'live' ? {} : { offline: true as const })
-    }))
+    return [...this.computersByNode.values()].map((c) => {
+      const level = shownGrant(c.grant).level
+      return {
+        node: c.node,
+        name: c.name,
+        ...(level ? { level } : {}),
+        ...(c.feed.kind === 'live' ? {} : { offline: true as const })
+      }
+    })
   }
 
   /** This computer's bot level on `node`, when known. */
   levelOn(node: NodeId): BotLevel | undefined {
-    return this.computersByNode.get(node)?.level
+    const c = this.computersByNode.get(node)
+    return c && shownGrant(c.grant).level
+  }
+
+  /** Why this computer's bot level on `node` could not be read there, while it can't. */
+  levelProblemOn(node: NodeId): GrantProblem | undefined {
+    const c = this.computersByNode.get(node)
+    return c && shownGrant(c.grant).problem
+  }
+
+  /** Where this computer's bot level on `node` stands, for the tests. */
+  grantOn(node: NodeId): GrantState | undefined {
+    return this.computersByNode.get(node)?.grant
   }
 
   /** The computers with a drop still to go through, for the tests. */
@@ -473,7 +571,7 @@ export class RemoteBotRegistry {
   private computerOf(ref: ComputerRef): Computer {
     let c = this.computersByNode.get(ref.node)
     if (!c) {
-      c = { node: ref.node, name: ref.name, bots: new Map(), feed: { kind: 'away' }, retryAt: 0, failures: 0 }
+      c = { node: ref.node, name: ref.name, bots: new Map(), feed: { kind: 'away' }, grant: { kind: 'unknown' }, retryAt: 0, failures: 0 }
       this.computersByNode.set(ref.node, c)
     }
     c.name = ref.name
@@ -595,15 +693,9 @@ export class RemoteBotRegistry {
     this.dropEverything(c)
     c.bots = new Map()
     // Nothing is set up there from here any more: it leaves New bot's Lives on, even with no bot listed.
-    this.forgetLevel(c)
+    this.moveGrant(c, { type: 'forgotten' }, true)
     this.backOff(c)
     this.changed()
-  }
-
-  /** This computer's level there is no longer known (the computer refused it, or is not reached): asked again on its next feed. */
-  private forgetLevel(c: Computer): void {
-    c.level = undefined
-    c.levelFor = undefined
   }
 
   private dropEverything(c: Computer): void {
@@ -651,7 +743,7 @@ export class RemoteBotRegistry {
   private unbase(c: Computer): void {
     c.caught = false
     // The level is asked again with the feed's next snapshot: grants may have changed meanwhile.
-    c.levelFor = undefined
+    this.moveGrant(c, { type: 'reopened' }, true)
     this.toTellings((tellings) => tellings.reconnecting(c.node))
   }
 
@@ -754,8 +846,7 @@ export class RemoteBotRegistry {
   private away(c: Computer): void {
     this.backOff(c)
     this.toTellings((tellings) => tellings.reconnecting(c.node))
-    const knew = c.level !== undefined
-    this.forgetLevel(c)
+    const knew = this.moveGrant(c, { type: 'forgotten' }, true)
     if (this.move(c, { type: 'unreached' }) || knew) this.changed()
   }
 
@@ -785,57 +876,64 @@ export class RemoteBotRegistry {
       })
       .slice(0, this.options.store.limits.feedRows)
     const level = value.level === 'use' || value.level === 'full' ? value.level : undefined
-    return { kind: 'mousse.bots', version: 1, bots, ...(level ? { level } : {}) }
+    const grant = isBotLevel(value.grant) ? value.grant : undefined
+    return { kind: 'mousse.bots', version: 1, bots, ...(level ? { level } : {}), ...(grant ? { grant } : {}) }
   }
 
   /**
-   * The level the feed carries is the device setting there; what the gate lets through can be lower (a grant without
-   * write is Use). So at Full the computer is asked (`bridge.access.mine`), in the background; at Use, or from an older
-   * computer whose feed says nothing and can't be asked, setup stays greyed. Never asked on a thread's or turn's start.
+   * This computer's bot level there, from a feed snapshot. A computer that carries it on its feed (`grant`) sends it
+   * again as it changes, so it is taken as it comes and nothing is asked. From an older computer the level its feed
+   * carries is only the device setting there, and the gate can let less through (a grant without write is Use): at Full
+   * the computer is asked (`bridge.access.mine`), in the background; at Use setup stays greyed. Never asked on a
+   * thread's or turn's start. The snapshot tells the windows itself.
    */
   private learnLevel(c: Computer, feed: BotsFeedSnapshot): void {
-    const key = feed.level ?? 'unknown'
-    if (c.levelFor === key) return
-    c.levelFor = key
-    if (feed.level === 'use') {
-      // Lowered to Use: the window greys its setup and drops the computer from Lives on now.
-      const was = c.level
-      c.level = 'use'
-      if (was !== 'use') this.changed()
-      return
-    }
-    this.askLevel(c, key, feed.level === 'full' ? 'use' : (c.level ?? 'use'))
+    if (feed.grant) this.moveGrant(c, { type: 'fed', level: feed.grant }, true)
+    else this.moveGrant(c, { type: 'older', trigger: feed.level ?? 'unknown', ask: newId('rpc') }, true)
   }
 
   /**
-   * A call this computer took for Full was refused there for its bot level (`bots_full_needed`): setup greys at once,
-   * and the level is asked again, as the grant may be what changed.
+   * A call this computer took for Full was refused there for its bot level (`bots_full_needed`): setup greys at once.
+   * A feed that carries the level sends it again as the gate there changes, so nothing is asked; from an older computer
+   * the level is asked again, as the grant may be what changed, and Use stands if that ask fails.
    */
   levelRefused(node: NodeId): void {
     const c = this.computersByNode.get(node)
-    if (!c) return
-    const was = c.level
-    c.level = 'use'
-    if (was !== 'use') this.changed()
-    const key = `refused:${newId('rpc')}`
-    c.levelFor = key
-    this.askLevel(c, key, 'use')
+    if (c) this.moveGrant(c, { type: 'refusedFull', ask: newId('rpc') })
   }
 
-  /** Asks the computer the level its gate lets through, in the background; `fallback` when it does not answer. */
-  private askLevel(c: Computer, key: string, fallback: BotLevel): void {
+  /**
+   * Moves this computer's level on `c` (`nextGrant`) and starts the ask a move into `asking` needs. Tells the windows
+   * when what they show changed, unless `quiet` (the caller tells them). True when what is shown changed.
+   */
+  private moveGrant(c: Computer, event: GrantEvent, quiet = false): boolean {
+    const was = c.grant
+    const next = nextGrant(was, event)
+    c.grant = next
+    if (next.kind === 'asking' && !(was.kind === 'asking' && was.id === next.id)) this.askLevel(c, next.id)
+    const before = shownGrant(was)
+    const after = shownGrant(next)
+    const changed = before.level !== after.level || before.problem !== after.problem
+    if (changed && !quiet) this.changed()
+    return changed
+  }
+
+  /** Asks the computer the level its gate lets through, in the background; its answer moves the ask `id` on. */
+  private askLevel(c: Computer, id: string): void {
     void (async () => {
-      let level: BotLevel = fallback
+      let event: GrantEvent
       try {
         const mine = await this.options.client(c.node).rpc('bridge.access.mine', {}, { id: newId('rpc'), deadlineMs: 15_000 })
         const bots = isRecord(mine) ? mine.bots : undefined
-        if (bots === 'off' || bots === 'use' || bots === 'full') level = bots
-      } catch {
-        // Not answered now: setup stays greyed until the feed is opened again.
+        // An answer without a bot level gives no bot access, as `bridge.access.there` reads it.
+        event = { type: 'answered', id, level: isBotLevel(bots) ? bots : 'off' }
+      } catch (error) {
+        const code = codeOf(error)
+        console.warn('[bots] cannot read this computer’s bot access there', { node: c.node, code })
+        event = { type: 'unanswered', id, problem: computerProblemOfCode(code) ?? 'unknown' }
       }
-      if (this.closed || this.computersByNode.get(c.node) !== c || c.levelFor !== key || c.level === level) return
-      c.level = level
-      this.changed()
+      if (this.closed || this.computersByNode.get(c.node) !== c) return
+      this.moveGrant(c, event)
     })()
   }
 
