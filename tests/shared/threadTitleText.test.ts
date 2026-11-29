@@ -1,6 +1,6 @@
 /**
  * Thread titles: the title model sees a small cleaned summary of the thread, never code, logs or tool
- * output, and its answer becomes a name that fits the sidebar (about 26 characters at its default width).
+ * output, and its answer becomes the name the sidebar shows, cut only when it runs on.
  */
 import { describe, expect, it } from 'vitest'
 import { formatChatReferences } from '../../src/shared/chatReferences'
@@ -9,6 +9,7 @@ import {
   cleanTitleText,
   fitTitle,
   heuristicTitle,
+  MODEL_TITLE_MAX_CHARS,
   normalizeTitle,
   replyGist,
   TITLE_MAX_CHARS,
@@ -161,10 +162,10 @@ describe('the model answer as a sidebar name', () => {
     expect(normalizeTitle('Help with bridge reconnect')).toBe('Bridge reconnect')
   })
 
-  it('fits the cap at a word, without a dangling stopword', () => {
-    const title = normalizeTitle('Investigating why the project groups in the sidebar vanish after restart')!
-    expect(titleLength(title)).toBeLessThanOrEqual(TITLE_MAX_CHARS)
-    expect(title).toBe('Investigating why the project groups')
+  it('cuts an answer that runs on at a word, without a dangling stopword', () => {
+    const title = normalizeTitle('Investigating why the project groups in the sidebar vanish after a restart of the app on Windows')!
+    expect(titleLength(title)).toBeLessThanOrEqual(MODEL_TITLE_MAX_CHARS)
+    expect(title).toBe('Investigating why the project groups in the sidebar vanish after a restart')
   })
 
   it('names nothing for UNTITLED or an empty answer', () => {

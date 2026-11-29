@@ -100,13 +100,21 @@ export function grokHeldPolicyProblem(heldHome: string, options: { systemDir?: s
  * the environment the entry's native launch would have: its `GROK_HOME`, when set, names the home the sign-in is in.
  */
 export function grokHeldEnv(env: NodeJS.ProcessEnv, heldHome: string, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
-  const home = variable(env, 'GROK_HOME')
-  // The home is a path on `platform`, which names where Grok runs: a Windows home is read as one wherever this runs.
-  const paths = platform === 'win32' ? win32 : posix
-  const authPath = variable(env, 'GROK_AUTH_PATH') ?? (home && paths.isAbsolute(home) ? paths.join(home, 'auth.json') : join(grokHome({}), 'auth.json'))
+  const authPath = grokAuthPath(env, platform)
   const held: NodeJS.ProcessEnv = { ...env }
   for (const name of Object.keys(held)) if (HELD_REPLACED.includes(platform === 'win32' ? name.toUpperCase() : name)) delete held[name]
   return withUserEnv(held, { ...GROK_HELD_SWITCHES, GROK_HOME: heldHome, GROK_AUTH_PATH: authPath, GROK_WORKTREE_INHERITS_MAIN_APPROVALS: 'false' }, platform)
+}
+
+/**
+ * The entry's own `auth.json`, as its native launch would read it (`env`: that launch's environment): `GROK_AUTH_PATH`,
+ * else the one in its `GROK_HOME` (a path on `platform`), else in `~/.grok`. Read in place by every launch on a home of Mousse's: never copied.
+ */
+export function grokAuthPath(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string {
+  const home = variable(env, 'GROK_HOME')
+  // The home is a path on `platform`, which names where Grok runs: a Windows home is read as one wherever this runs.
+  const paths = platform === 'win32' ? win32 : posix
+  return variable(env, 'GROK_AUTH_PATH') ?? (home && paths.isAbsolute(home) ? paths.join(home, 'auth.json') : join(grokHome({}), 'auth.json'))
 }
 
 function variable(env: NodeJS.ProcessEnv, name: string): string | undefined {

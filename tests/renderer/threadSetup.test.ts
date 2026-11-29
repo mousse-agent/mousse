@@ -64,6 +64,37 @@ describe("the sidebar's New thread while a send is starting the project's empty 
   })
 })
 
+describe('New thread while an empty thread holds a draft', () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  // In a project, and without one (New thread with no project remembered).
+  it.each([
+    ['in a project', 'p'],
+    ['without a project', undefined]
+  ])('opens a fresh chat %s instead of the drafted one, and reuses it again once the draft is discarded', async (_label, projectId) => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    const { usePendingThreadRows } = await import('../../src/renderer/lib/pendingThreadRows')
+    const { createAndSelectThread } = await import('../../src/renderer/lib/threadActions')
+    const drafted = { id: 'drafted', name: 'New Chat', projectId, createdAt: '', updatedAt: '', order: 0 } as never
+    useAppStore.setState({
+      profileId: 'default', threads: [drafted], activeThreadId: 'drafted', lastNewThreadProjectId: projectId ?? null,
+      projects: [{ id: 'p', name: 'p', path: '/p', createdAt: '', order: 0 }], composerDrafts: { drafted: 'half a question' }
+    })
+    usePendingThreadRows.setState({ rows: [], rowKeys: new Map() })
+    const create = vi.fn(async () => ({ ...(drafted as object), id: 'made' }))
+    vi.stubGlobal('window', { mousse: { threads: { create, select: vi.fn(async () => undefined) } } })
+    await createAndSelectThread()
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(useAppStore.getState().activeThreadId).toBe('made')
+    expect(useAppStore.getState().composerDrafts.drafted).toBe('half a question')
+
+    useAppStore.setState({ threads: [drafted], activeThreadId: null, composerDrafts: {} })
+    await createAndSelectThread()
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(useAppStore.getState().activeThreadId).toBe('drafted')
+  })
+})
+
 describe("the sidebar's New thread when the remembered model can no longer be used", () => {
   const opus = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' }
   afterEach(() => { vi.unstubAllGlobals() })
