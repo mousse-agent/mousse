@@ -124,6 +124,18 @@ describe('finishing a meeting with notes', () => {
     await waitForNotes(result.notesThreadId!)
   }, 60_000)
 
+  it('makes notes from an interrupted meeting through Finish', async () => {
+    const id = await recordMeeting()
+    await mms.stop()
+    await open()
+
+    expect(await call('meetings.get', { id })).toMatchObject({ state: 'interrupted', segments: transcript })
+    const result = await finish(id)
+    expect(result).toMatchObject({ state: 'done', notesThreadId: expect.any(String) })
+    expect(notesThreads()).toMatchObject([{ id: result.notesThreadId }])
+    await waitForNotes(result.notesThreadId!)
+  }, 60_000)
+
   it.each(['before send admission', 'between send admission and scheduling', 'after the notes reply'])('reuses the same thread after a restart %s', async (phase) => {
     const id = await recordMeeting()
     appendFileSync(join(temp.path, 'profiles', mms.profileId, 'meetings', id + '.jsonl'), '{"start":')
