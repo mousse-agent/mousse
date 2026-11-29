@@ -64,6 +64,8 @@ const LONG_METHODS = new Set([
 export interface RoutedClientDeps {
   /** An open session with `node`; throws `peer_offline` when there is none. */
   session(node: NodeId): BridgeClient
+  /** No session with `node` is ready yet, but one is coming up: a call waits a moment for it (`connectWaitMs`). */
+  connecting?(node: NodeId): boolean
   computer(node: NodeId): ComputerRef
   stager?: RoutedStager
   /**
@@ -231,7 +233,7 @@ export class RoutedClient {
    */
   async versionsOrRefusal(node: NodeId): Promise<Record<string, number> | undefined> {
     const computer = this.deps.computer(node)
-    const session = this.sessionOrOffline(node, computer)
+    const session = await this.sessionOrOffline(node, computer)
     return this.guard(node, session, computer, () => this.versions(node, session))
   }
 
@@ -250,7 +252,7 @@ export class RoutedClient {
     const row = ROUTED_METHODS[method]
     if (!row) throw new DomainRpcError('not_available_remotely', `${method} is not available from another computer.`)
     const computer = this.deps.computer(node)
-    const session = this.sessionOrOffline(node, computer)
+    const session = await this.sessionOrOffline(node, computer, options.signal)
     // An owner that runs an older Mousse knows a renamed row only by its old name.
     const renamed = ROUTED_RENAMED_METHODS[method]
     if (renamed) {
@@ -316,7 +318,7 @@ export class RoutedClient {
     request: { kind: RoutedStreamKind; threadId?: string; ptyId?: string }
   ): Promise<RoutedStreamOpened> {
     const computer = this.deps.computer(node)
-    const session = this.sessionOrOffline(node, computer)
+    const session = await this.sessionOrOffline(node, computer)
     const versions = await this.guard(node, session, computer, () => this.versions(node, session))
     if (versions?.['stream.open'] === undefined) throw computerOutdated(computer, 'stream.open')
     const reply = await this.guard(node, session, computer, () =>
@@ -350,11 +352,30 @@ export class RoutedClient {
     }
   }
 
-  private sessionOrOffline(node: NodeId, computer: ComputerRef): BridgeClient {
+  /** The session with `node` now, or what a person is told when there is none. */
+  private sessionNow(node: NodeId, computer: ComputerRef): BridgeClient {
     try {
       return this.deps.session(node)
     } catch (error) {
       throw translateNetError(error, computer, 'session') ?? error
+    }
+  }
+
+  /**
+   * The session with `node`. None ready yet but one coming up (the other computer is connected here, or this
+   * computer's connection is saying hello): it is waited for, at most `connectWaitMs`, instead of failing at once.
+   */
+  private async sessionOrOffline(node: NodeId, computer: ComputerRef, signal?: AbortSignal): Promise<BridgeClient> {
+    const giveUpAt = Date.now() + engineLimits().connectWaitMs
+    const wait = signal ? AbortSignal.any([this.deps.signal, signal]) : this.deps.signal
+    for (;;) {
+      try {
+        return this.deps.session(node)
+      } catch (error) {
+        if (!isLinkLoss(error) || !this.deps.connecting?.(node) || Date.now() >= giveUpAt || wait.aborted)
+          throw translateNetError(error, computer, 'session') ?? error
+      }
+      await this.sleep(RECONNECT_POLL_MS, wait).catch(() => undefined)
     }
   }
 
@@ -467,7 +488,8 @@ export class RoutedClient {
     const deadlineAt = Date.now() + deadlineMs
     const remaining = (): number => Math.max(engineLimits().resultWaitFloorMs, deadlineAt - Date.now())
     const signal = options.signal
-    let session = this.sessionOrOffline(node, computer)
+    // A bot call keeps failing at once when its computer is not reached (`BotRouter`); a thread's call waits a moment.
+    let session = wire.enveloped ? await this.sessionOrOffline(node, computer, signal) : this.sessionNow(node, computer)
     let afterLoss = false
     for (;;) {
       try {

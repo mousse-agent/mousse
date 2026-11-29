@@ -19,6 +19,11 @@ export interface EngineLimits {
   maxBlobBytes: number
   /** Longest deadline a caller may give a call. */
   maxCallDeadlineMs: number
+  /**
+   * How long a call or a stream open to another computer waits for its connection when none is ready yet but one is
+   * coming up (the other computer is connected here, or this computer's connection is saying hello).
+   */
+  connectWaitMs: number
   /** How long a pairing's client waits for `mousse.hello` to be answered. */
   helloDeadlineMs: number
   /** How long this computer waits for a pairing that just connected to say its version (`net.info`). */
@@ -220,6 +225,7 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   blobChunkBytes: BLOB_CHUNK_BYTES,
   maxBlobBytes: DEFAULT_MAX_BLOB_BYTES,
   maxCallDeadlineMs: 24 * 60 * 60_000,
+  connectWaitMs: 5_000,
   helloDeadlineMs: 15_000,
   peerInfoDeadlineMs: 10_000,
   cancelDeadlineMs: 15_000,
@@ -295,6 +301,7 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   blobChunkBytes: 'MOUSSE_NET_ENGINE_BLOB_CHUNK_BYTES',
   maxBlobBytes: 'MOUSSE_NET_ENGINE_MAX_BLOB_BYTES',
   maxCallDeadlineMs: 'MOUSSE_NET_ENGINE_MAX_CALL_DEADLINE_MS',
+  connectWaitMs: 'MOUSSE_NET_ENGINE_CONNECT_WAIT_MS',
   helloDeadlineMs: 'MOUSSE_NET_ENGINE_HELLO_DEADLINE_MS',
   peerInfoDeadlineMs: 'MOUSSE_NET_ENGINE_PEER_INFO_DEADLINE_MS',
   cancelDeadlineMs: 'MOUSSE_NET_ENGINE_CANCEL_DEADLINE_MS',
