@@ -52,6 +52,7 @@ const keys: Record<AgentDefinitionMethod, readonly string[]> = {
   'agentDefinitions.saveDraft': ['id', 'expectedDraftHash', 'runtimeKind', 'settings', 'systemPrompt', 'visual', 'flags'],
   'agentDefinitions.publish': ['id', 'expectedDraftHash'],
   'agentDefinitions.archive': ['id'],
+  'agentDefinitions.unarchive': ['id', 'enabled'],
   'agentDefinitions.duplicate': ['id'],
   'agentDefinitions.importBundle': ['bundle', 'conflict'],
   'agentDefinitions.exportBundle': ['id', 'revision'],
@@ -72,6 +73,7 @@ function validate(method: AgentDefinitionMethod, value: unknown): Params {
   if (p.runtimeKind !== undefined && !isAgentRuntimeKind(p.runtimeKind)) throw new DomainRpcError('invalid_params', 'Unsupported agent runtime')
   if (p.archived !== undefined && typeof p.archived !== 'boolean') throw new DomainRpcError('invalid_params', 'archived must be boolean')
   if (p.runtimeOnly !== undefined && typeof p.runtimeOnly !== 'boolean') throw new DomainRpcError('invalid_params', 'runtimeOnly must be boolean')
+  if (p.enabled !== undefined && typeof p.enabled !== 'boolean') throw new DomainRpcError('invalid_params', 'enabled must be boolean')
   if (p.flags !== undefined) {
     const flags = domainObject(p.flags, ['enabled', 'favorite'])
     if (Object.values(flags).some((flag) => typeof flag !== 'boolean')) throw new DomainRpcError('invalid_params', 'Agent flags must be boolean')
@@ -158,6 +160,7 @@ async function handle(method: AgentDefinitionMethod, p: Params, service: AgentDe
       })
     }
     case 'agentDefinitions.archive': return registry.archive(id)
+    case 'agentDefinitions.unarchive': return registry.unarchive(id, p.enabled as boolean | undefined)
     case 'agentDefinitions.duplicate': return registry.duplicate(id)
     case 'agentDefinitions.importBundle': return registry.importBundle(p.bundle as AgentExportBundle, { conflict: p.conflict as 'fail' | 'rename' | undefined })
     case 'agentDefinitions.exportBundle': return registry.exportBundle(id, revision)

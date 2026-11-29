@@ -18,7 +18,7 @@ export function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
 }
 
 /** Mono 16-bit PCM WAV of `samples` (-1..1), which every phone browser plays. */
-export function encodeWav(samples: Float32Array, sampleRate: number): Uint8Array {
+export function encodeWav(samples: Float32Array, sampleRate: number): Uint8Array<ArrayBuffer> {
   const dataBytes = samples.length * 2
   const buffer = new ArrayBuffer(44 + dataBytes)
   const view = new DataView(buffer)

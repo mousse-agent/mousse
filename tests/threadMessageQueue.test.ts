@@ -326,6 +326,23 @@ describe('ThreadMessageQueue domain', () => {
         .toEqual({ kind: 'agent', threadId: 'sender', runId: 'run-s' })
   })
 
+  // A bot's message waits in the queue as any agent's does, and runs with the bot it names and that bot's face.
+  const sender = { kind: 'agent' as const, threadId: 'bot-chat', runId: 'run-b', hops: 1 }
+  const far = { kind: 'agent' as const, from: { node: 'nod_far', thread: 'far-chat', run: 'run-f', title: 'Pip' }, hops: 1 }
+  const bot = { id: 'b1', name: 'Alpha' }
+  const botRows: Array<[string, Record<string, unknown>, Record<string, unknown> | undefined]> = [
+    ['a bot of this computer, with its face', { ...sender, bot: { ...bot, look: { colour: 'teal', accessory: 'crown', eyes: 'heart' } } }, { ...bot, look: { colour: 'teal', accessory: 'crown', eyes: 'heart' } }],
+    ['a bot of another computer, with its face', { ...far, bot: { ...bot, look: { colour: 'blue', accessory: 'cap' } } }, { ...bot, look: { colour: 'blue', accessory: 'cap' } }],
+    ['a bot stored before its face was kept', { ...sender, bot }, bot],
+    ['a face with values this build does not know, or more than a look holds', { ...sender, bot: { ...bot, look: { colour: 'plaid', accessory: 'crown', image: 'C:/Users/x/face.png' } } }, { ...bot, look: { colour: 'coral', accessory: 'crown' } }],
+    ['a face that is not a look', { ...sender, bot: { ...bot, look: 'teal' } }, bot],
+    ['a bot with no id', { ...sender, bot: { name: 'Alpha' } }, undefined]
+  ]
+  it.each(botRows)('keeps the bot an agent\'s message names through a save and load: %s', (_name, origin, expected) => {
+    const queued = enqueueMessage([], { threadId: 't1', content: 'x', source: 'mcp', origin: origin as never }).items
+    expect((normalizeQueuedMessages(JSON.parse(JSON.stringify(queued)), 't1')[0].origin as { bot?: unknown }).bot).toEqual(expected)
+  })
+
   it('reclaims only abandoned claims; protects live unaccepted owners', () => {
     let items = enqueueMessage([], { threadId: 't1', content: 'dead-owner' }).items
     items = enqueueMessage(items, { threadId: 't1', content: 'live-owner' }).items

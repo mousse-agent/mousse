@@ -1,7 +1,19 @@
 import { useEffect, useState } from 'react'
 import { Check, Copy, Trash2 } from '../../lib/icons'
 
-/** A trash icon; the first click turns it into a "Confirm remove" text button for a few seconds. */
+/** A trash icon that removes in one click. */
+export function RemoveButton({ label = 'Remove', disabled, onRemove }: { label?: string; disabled?: boolean; onRemove: () => void }) {
+  return (
+    <button type="button" className="settings-icon-btn danger" title={label} aria-label={label} disabled={disabled} onClick={onRemove}>
+      <Trash2 size={14} />
+    </button>
+  )
+}
+
+/**
+ * A trash icon; the first click turns it into a "Confirm remove" text button for a few seconds.
+ * Only for a secret or key value, which may exist nowhere else once removed.
+ */
 export function ConfirmRemoveButton({
   label = 'Remove',
   confirmLabel = 'Confirm remove',

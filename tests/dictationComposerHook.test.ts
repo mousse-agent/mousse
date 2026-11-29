@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   microphone: { stream: { id: 'mic' }, levels: {}, stop: vi.fn() },
   startLiveTranscription: vi.fn(),
   transcribeRecording: vi.fn(),
+  claimMicrophone: vi.fn(),
+  releaseMicrophone: vi.fn(),
   warmLocalEngine: vi.fn()
 }))
 vi.mock('../src/renderer/dictation/microphone', () => ({ openMicrophone: async () => mocks.microphone }))
@@ -60,6 +62,9 @@ beforeEach(async () => {
   mocks.startLiveTranscription.mockReset()
   mocks.transcribeRecording.mockReset()
   vi.stubGlobal('MediaRecorder', FakeRecorder)
+  mocks.claimMicrophone.mockReset().mockResolvedValue({ token: 1 })
+  mocks.releaseMicrophone.mockReset().mockResolvedValue(undefined)
+  vi.stubGlobal('mousse', { speech: { claimMicrophone: mocks.claimMicrophone, releaseMicrophone: mocks.releaseMicrophone } })
   Object.defineProperty(navigator, 'mediaDevices', { value: { getUserMedia: vi.fn() }, configurable: true })
   vi.spyOn(console, 'info').mockImplementation(() => undefined)
   vi.spyOn(console, 'warn').mockImplementation(() => undefined)
@@ -78,6 +83,15 @@ const select = (selection: Parameters<ReturnType<typeof useDictationStore.getSta
   useDictationStore.setState({ selection, selectionProfileId: 'profile' })
 
 describe('the composer microphone', () => {
+  it('shows which microphone use prevents dictation from starting', async () => {
+    select({ source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' })
+    mocks.claimMicrophone.mockResolvedValue({ holder: 'meeting' })
+    await act(async () => dictation.start())
+    expect(dictation.error?.message).toContain('meeting recording')
+    expect(mocks.startLiveTranscription).not.toHaveBeenCalled()
+    expect(mocks.releaseMicrophone).not.toHaveBeenCalled()
+  })
+
   it('transcribes a local model recording while it runs, without the recorder', async () => {
     select({ source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' })
     let captured!: () => void
@@ -95,8 +109,10 @@ describe('the composer microphone', () => {
     expect(transcripts).toEqual(['Hello there.'])
     // The microphone stays open until the audio up to the stop is in.
     expect(mocks.microphone.stop).not.toHaveBeenCalled()
+    expect(mocks.releaseMicrophone).not.toHaveBeenCalled()
     await act(async () => captured())
     expect(mocks.microphone.stop).toHaveBeenCalledTimes(1)
+    expect(mocks.releaseMicrophone).toHaveBeenCalledWith(1)
   })
 
   it('records and transcribes after the stop when live transcription cannot start', async () => {

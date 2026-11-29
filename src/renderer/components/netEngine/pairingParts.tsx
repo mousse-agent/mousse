@@ -1,5 +1,4 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import jsQR from 'jsqr'
 import type { NetEngineStatus } from '../../../shared/netEngine/local'
 import { ArrowLeft, CircleAlert, CircleCheck } from '../../lib/icons'
 import { qrSvgPath } from '../../lib/plusQr'
@@ -256,12 +255,15 @@ export function Scanner({
     let stream: MediaStream | undefined
     let timer: ReturnType<typeof setInterval> | undefined
     let stopped = false
-    void camera().then((opened) => {
+    // The decoder is only needed while scanning, so it stays out of the startup bundle.
+    const decoder = import('jsqr').then((module) => module.default)
+    void Promise.all([camera(), decoder.catch(() => undefined)]).then(([opened, jsQR]) => {
       if (stopped) {
         opened?.getTracks().forEach((track) => track.stop())
         return
       }
-      if (!opened || !video.current) {
+      if (!opened || !jsQR || !video.current) {
+        opened?.getTracks().forEach((track) => track.stop())
         setState('none')
         return
       }

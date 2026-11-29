@@ -2,7 +2,7 @@
 /**
  * What a person can do to a sidebar row: open an archived thread, rename by F2 or double-click, open the
  * row menu from a "…" button or the keyboard and move through it, archive with Undo, delete an archived thread after
- * its confirmation (a thread in use has no Delete), confirm a project's removal, and see every failure.
+ * its confirmation (a thread in use has no Delete), remove a project in one click, and see every failure.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -327,10 +327,10 @@ describe('the row menu', () => {
     expect(row(remote.id).textContent).toContain('Approval')
   })
 
-  it('opens on a project row from its "…" button, with Remove project…', () => {
+  it('opens on a project row from its "…" button, with Remove project', () => {
     show([thread('a', 'Fix tests')])
     click(host.querySelector('[aria-label="More actions for Mousse"]')!)
-    expect(menuLabels()).toEqual(['New thread', 'New thread from a pull request', 'Copy path', 'Pin', 'Rename', 'Change folder…', 'Change icon…', 'Git', 'Remove project…'])
+    expect(menuLabels()).toEqual(['New thread', 'New thread from a pull request', 'Copy path', 'Pin', 'Rename', 'Change folder…', 'Change icon…', 'Git', 'Remove project'])
   })
 
   it('Copy reference puts the thread\'s link on the clipboard and closes the menu', async () => {
@@ -436,16 +436,10 @@ describe('archive and delete', () => {
     expect(toast()).toBeNull()
   })
 
-  it('asks before removing a project, and removes it only on Remove', async () => {
+  it('removes a project in one click, with no dialog', async () => {
     show([thread('a', 'Fix tests')])
     click(host.querySelector('[aria-label="More actions for Mousse"]')!)
-    click(menuItem('Remove project…'))
-    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
-    expect(dialog.textContent).toContain('Mousse leaves the sidebar. Its folder and threads stay.')
-    // Outside the sidebar: a size container pins a fixed overlay inside itself, where the main view covers it.
-    expect(dialog.closest('.threads-sidebar')).toBeNull()
-    expect(projectsApi.remove).not.toHaveBeenCalled()
-    click(dialog.querySelector('[data-testid="remove-project-confirm"]')!)
+    click(menuItem('Remove project'))
     await flush()
     expect(projectsApi.remove).toHaveBeenCalledWith('p1')
     expect(document.querySelector('[role="dialog"]')).toBeNull()

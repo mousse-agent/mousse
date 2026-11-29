@@ -286,7 +286,12 @@ describe('bots.chat.send answers once the message is saved', () => {
     const { message } = await f.bots.service.chatAccept({ botId, text: 'Hello', clientRequestId: 'a1' })
     await flush()
     expect(chatOf(f, botId).find((row) => row.id === message.id)).toMatchObject({ author: 'owner', text: 'Hello' })
-    expect(chatOf(f, botId).at(-1)).toMatchObject({ author: 'bot', kind: 'error', error: { text: expect.stringContaining('the provider would not start') } })
+    expect(message.activationId).toBeTruthy()
+    const error = f.bots.service.chatList(botId).messages.at(-1)
+    expect(error).toMatchObject({
+      author: 'bot', kind: 'error', activationId: message.activationId,
+      error: { lane: 'chat', text: expect.stringContaining('the provider would not start') }
+    })
   })
 })
 

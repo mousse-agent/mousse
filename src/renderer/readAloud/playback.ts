@@ -65,7 +65,8 @@ type QueueClip = (play: (output: StreamOutput) => Promise<void>) => Promise<void
  */
 export async function playClipStream(
   options: SpeakOptions,
-  produce: (queueClip: QueueClip, signal: AbortSignal) => Promise<void>
+  produce: (queueClip: QueueClip, signal: AbortSignal) => Promise<void>,
+  engineFailure?: Promise<never>
 ): Promise<void> {
   const { pause, onLevels, onPlaying } = options
   const controller = new AbortController()
@@ -106,7 +107,9 @@ export async function playClipStream(
     void playing.catch(playbackFailed)
   }
   try {
-    await Promise.race([produce(queueClip, signal).then(() => playing), failed, aborted])
+    const settled = [produce(queueClip, signal).then(() => playing), failed, aborted]
+    if (engineFailure) settled.push(engineFailure)
+    await Promise.race(settled)
   } finally {
     signal.removeEventListener('abort', onAbort)
     controller.abort()

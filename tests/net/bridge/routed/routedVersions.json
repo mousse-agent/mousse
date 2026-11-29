@@ -454,11 +454,6 @@
     "digest": "3b66affe3ee20f84",
     "security": "6f4539c345ae2836"
   },
-  "providers.instances.allowKnownProblem": {
-    "version": 1,
-    "digest": "c00cdccf760b0f8a",
-    "security": "6f4539c345ae2836"
-  },
   "providers.instances.cancelInstall": {
     "version": 1,
     "digest": "08bb84fe4d7736d0",
@@ -752,6 +747,11 @@
   "routed.stage": {
     "version": 1,
     "digest": "2e60c015cf6b49d7",
+    "security": "72e89bafebed915a"
+  },
+  "routed.stage.open": {
+    "version": 1,
+    "digest": "1efe08b2dba3d886",
     "security": "72e89bafebed915a"
   },
   "routed.stage.part": {

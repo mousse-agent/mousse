@@ -5,6 +5,11 @@ export interface ServiceTrayActions {
   quitAndStop: () => void
 }
 
+interface PillTrayAction {
+  visible: boolean
+  toggle(): void
+}
+
 /** Platforms where closing the last window keeps the app in the notification area. */
 export function usesServiceTray(platform: NodeJS.Platform = process.platform): boolean {
   return platform === 'win32'
@@ -14,14 +19,19 @@ export function usesServiceTray(platform: NodeJS.Platform = process.platform): b
  * The notification-area icon that shows Mousse's background service is still
  * running after its windows close, with a way back in and a way to stop it.
  */
-export function createServiceTray(iconPath: string, actions: ServiceTrayActions): Tray {
+export function createServiceTray(iconPath: string, actions: ServiceTrayActions, pill?: PillTrayAction): Tray {
   const tray = new Tray(iconPath)
   tray.setToolTip('Mousse is running in the background')
+  updateServiceTrayMenu(tray, actions, pill)
+  tray.on('click', actions.open)
+  return tray
+}
+
+export function updateServiceTrayMenu(tray: Tray, actions: ServiceTrayActions, pill?: PillTrayAction): void {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Open Mousse', click: actions.open },
+    ...(pill ? [{ label: pill.visible ? 'Hide the pill' : 'Show the pill', click: pill.toggle }] : []),
     { type: 'separator' },
     { label: 'Quit Mousse and stop background work', click: actions.quitAndStop }
   ]))
-  tray.on('click', actions.open)
-  return tray
 }
