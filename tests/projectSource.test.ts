@@ -34,4 +34,11 @@ describe('where a project came from, to clone it on another computer', () => {
     expect(await projectSource('/p', git({ remotes: 'origin\thttps://gitlab.com/me/a (fetch)\n', head: 'main' }))).toEqual({ branch: 'main' })
     expect(await projectSource('/p', git({}))).toEqual({})
   })
+
+  it('fails when Git fails for another reason, so the window does not say "no GitHub remote"', async () => {
+    const untrusted: ExecutableRunner = async () => {
+      throw Object.assign(new Error('Command failed'), { stderr: "fatal: detected dubious ownership in repository at 'E:/code/app'\n" })
+    }
+    await expect(projectSource('/p', untrusted)).rejects.toMatchObject({ code: 'git_failed', message: expect.stringContaining('dubious ownership') })
+  })
 })

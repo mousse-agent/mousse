@@ -130,7 +130,7 @@ import { composerThreadActions } from '../lib/composerThreadActions'
 import { addPendingThreadRow, afterNextPaint, claimPendingThreadRow, dropPendingThreadRows, holdNewChat, isPendingRowId, pendingThreadRow, typedAfterSend, type PendingThreadRow } from '../lib/pendingThreadRows'
 import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, workspaceOnOtherComputer, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithPrivate } from '../lib/newThread'
 import { ComposerProjectPicker, ComposerThreadSettings, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
-import { addTargets, computersWithProject, draftLocalProject } from '../lib/addToMachine'
+import { addTargets, draftProjectPlaces, HERE } from '../lib/addToMachine'
 import { AddToMachineDialog } from './AddToMachineDialog'
 import { extractChatReferences, type ChatReference } from '../../shared/chatReferences'
 import { resolveChatReference, resolveChatReferences } from '../utils/chatLinks'
@@ -2149,21 +2149,33 @@ export function OrchestratorChat() {
     setComposerWorkspaceDraft(activeThreadId, workspaceOnDevice(workspace, projects, node))
   }
 
-  // The draft's project as this computer has it: the computer menu lists only the computers that have it too, and
-  // Add to machine puts it on another.
-  const draftProject = draftLocalProject(workspace, projects)
-  const projectComputers = useMemo(() => (draftProject ? computersWithProject(projects, draftProject.id) : undefined), [projects, draftProject])
-  const canAddToMachine = Boolean(projectComputers && addTargets(runOnDevices, projectComputers).length > 0)
+  // The draft's project and the computers that have it, wherever the draft runs: the computer menu lists this computer
+  // and those, and Add to machine puts it on any other, this computer included when it does not have it.
+  const { node: draftNode, projectId: draftProjectId, localProjectId: draftLocalId } = workspace
+  const places = useMemo(
+    () => draftProjectPlaces({ node: draftNode, projectId: draftProjectId, localProjectId: draftLocalId, worktreeEnabled: false }, projects),
+    [draftNode, draftProjectId, draftLocalId, projects]
+  )
+  const draftProject = places?.source
+  const projectComputers = places?.computers
+  const addHere = places && !places.here ? localName : undefined
+  const canAddToMachine = Boolean(places && addTargets(runOnDevices, places.computers, undefined, addHere).length > 0)
   const [addingToMachine, setAddingToMachine] = useState<{ projectId: string; threadId: string | null } | null>(null)
-  /** The project is on `node` now: the draft runs there, in it. */
-  const addedToMachine = (node: NodeId, project: Project) => {
+  /** The project is on `node` now (`HERE`: this computer): the draft runs there, in it. */
+  const addedToMachine = (node: string, project: Project) => {
     const request = addingToMachine
     setAddingToMachine(null)
     const state = useAppStore.getState()
     if (!request || state.profileId !== profileId) return
     if (!state.projects.some((entry) => entry.id === project.id)) state.setProjects([...state.projects, project])
     const draft = composerWorkspaceFor(state.composerWorkspaceDrafts[request.threadId ?? '__blank__'], state.threads.find((t) => t.id === request.threadId), state.projects)
-    setComposerWorkspaceDraft(request.threadId, { ...workspaceOnOtherComputer(draft, node, project.id), localProjectId: request.projectId })
+    if (node === HERE) {
+      setComposerWorkspaceDraft(request.threadId, { projectId: project.id, worktreeEnabled: Boolean(draft.worktreeEnabled), ...(draft.localOnly ? { localOnly: true } : {}) })
+      return
+    }
+    // The project here it was added from is remembered, so going back to this computer restores it.
+    const local = isQualifiedId(request.projectId) ? {} : { localProjectId: request.projectId }
+    setComposerWorkspaceDraft(request.threadId, { ...workspaceOnOtherComputer(draft, node as NodeId, project.id), ...local })
   }
 
   /** Asks the picked computer to open a folder; resolves with its refusal, if any. */
@@ -2387,6 +2399,7 @@ export function OrchestratorChat() {
             projects={projects}
             devices={runOnDevices}
             withProject={projectComputers}
+            {...(addHere ? { here: addHere } : {})}
             notSharing={notSharing}
             onAdded={addedToMachine}
             onClose={() => setAddingToMachine(null)}

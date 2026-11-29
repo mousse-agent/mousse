@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Project } from '../../src/shared/types'
 import type { Device } from '../../src/renderer/lib/netDevices'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -206,4 +206,78 @@ it("says when that computer's GitHub could not be checked, instead of checking f
   } finally {
     platform.mockImplementation(usual)
   }
+})
+
+describe('a project of another computer, from a computer without it', () => {
+  /** This laptop has no projects; the Mac mini has web-app. What this laptop answers itself: its GitHub, folders, a clone. */
+  const theirs = project(`${MAC}:web-app`, '/Users/me/dev/web-app', { node: MAC })
+  const laptopFolders: Record<string, unknown> = {
+    '': { path: null, parent: null, folders: [{ name: 'Home', path: '/home/me' }] },
+    '/home/me': { path: '/home/me', parent: '/home', folders: [{ name: 'code', path: '/home/me/code' }] },
+    '/home/me/code': { path: '/home/me/code', parent: '/home/me', folders: [] }
+  }
+  let read: () => Promise<unknown>
+  beforeEach(() => {
+    read = async () => ({ repository: 'acme/web-app', branch: 'main' })
+    platform.mockImplementation(async (method: string, params?: { node?: string; path?: string; projectId?: string }) => {
+      if (method === 'sourceControl.projectSource') return await read()
+      if (params?.node !== undefined) throw new Error(`unexpected ${method} on ${params.node}`)
+      if (method === 'sourceControl.status') return { providers: [{ id: 'github', name: 'GitHub', state: 'connected', account: 'me' }] }
+      if (method === 'folders.browse') {
+        const view = laptopFolders[params?.path ?? '']
+        if (!view) throw Object.assign(new Error('That folder does not exist on this computer.'), { code: 'not_found' })
+        return view
+      }
+      if (method === 'sourceControl.clone') return { project: project('cloned', '/home/me/code/web-app') }
+      throw new Error(`unexpected ${method}`)
+    })
+  })
+  afterEach(() => { platform.mockReset() })
+
+  const showTheirs = async (devices = [device(MAC, 'Mac mini')]) => {
+    const onAdded = vi.fn()
+    const props = { project: theirs, projects: [theirs, project('notes', '/home/me/code/notes')], withProject: new Set([MAC]), here: 'Laptop', onAdded, onClose: vi.fn() }
+    await act(async () => root.render(createElement(AddToMachineDialog, { ...props, devices })))
+    await settle()
+    return { onAdded, rerender: async (next: Device[]) => { await act(async () => root.render(createElement(AddToMachineDialog, { ...props, devices: next }))); await settle() } }
+  }
+
+  it('reads the project on the computer that has it, and clones it here; the composer gets this computer\'s project', async () => {
+    const { onAdded } = await showTheirs()
+    expect(platform).toHaveBeenCalledWith('sourceControl.projectSource', { projectId: `${MAC}:web-app` })
+    expect(labelled('Computer').textContent).toContain('Laptop')
+    expect(dialog().textContent).toContain('Clone into')
+    await click(button('Clone'))
+    expect(platform).toHaveBeenCalledWith('sourceControl.clone', { provider: 'github', repository: 'acme/web-app', path: '/home/me/code/web-app', branch: 'main' })
+    expect(onAdded).toHaveBeenCalledWith('', expect.objectContaining({ id: 'cloned' }))
+    expect(onAdded.mock.calls[0]![1].node).toBeUndefined()
+  })
+
+  it('says a failed read failed, with Retry, instead of "No GitHub remote"', async () => {
+    let answer: (value: unknown) => void = () => undefined
+    read = () => Promise.reject(Object.assign(new Error('Mac mini is not connected.'), { code: 'peer_offline' }))
+    await showTheirs()
+    expect(dialog().textContent).toContain('not connected')
+    expect(dialog().textContent).not.toContain('No GitHub remote')
+    expect(dialog().textContent).not.toContain('Clone into')
+    read = () => new Promise((resolve) => { answer = resolve })
+    await click(button('Retry'))
+    // While it reads again, the dialog says so.
+    expect(dialog().textContent).toContain('Reading the project on Mac mini')
+    await act(async () => answer({ repository: 'acme/web-app' }))
+    await settle()
+    expect(dialog().textContent).toContain('Clone into')
+  })
+})
+
+it('picks a computer that comes online while the dialog is open, without a click', async () => {
+  const onAdded = vi.fn()
+  const props = { project: local, projects: [local], withProject: new Set<string>(), onAdded, onClose: vi.fn() }
+  await act(async () => root.render(createElement(AddToMachineDialog, { ...props, devices: [device(MAC, 'Mac mini', { state: 'closed' })] })))
+  await settle()
+  expect(dialog().textContent).not.toContain('Clone into')
+  await act(async () => root.render(createElement(AddToMachineDialog, { ...props, devices: [device(MAC, 'Mac mini')] })))
+  await settle()
+  expect(labelled('Computer').textContent).toContain('Mac mini')
+  expect(dialog().textContent).toContain('Clone into')
 })

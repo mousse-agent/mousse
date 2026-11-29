@@ -829,6 +829,11 @@
     "digest": "a4b10ec84d73c4fe",
     "security": "f6de1278fc74cc34"
   },
+  "sourceControl.projectSource": {
+    "version": 1,
+    "digest": "0b514123a517746d",
+    "security": "d905ceded494b1b5"
+  },
   "sourceControl.repositories": {
     "version": 1,
     "digest": "d0865932a35a7c91",
