@@ -670,7 +670,7 @@ interface LiveDispatch {
  * that asks the owner, and none of the bot's own tools.
  */
 function subagentBotTools(row: BotActivationRow) {
-  return { escalate: false, consult: false, subagent: true, threads: 'all', profiler: true, tasks: true, subagents: turnRightsOf(row).subagents } as const
+  return { escalate: false, consult: false, subagent: true, threads: 'all', profiler: true, tasks: true, subagents: turnRightsOf(row).subagents, cards: true, bots: turnRightsOf(row).botSend } as const
 }
 
 /** What a compiled turn started with that a runtime opens once for the whole turn (`LiveDispatch.powers`). */
@@ -4559,8 +4559,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // The chat's own turns may run on a process kept warm between them, only while lane, turn kind and grant stay these.
       // The default switches change what it is offered without a new grant, so they are part of the key.
       ...(row.lane === 'chat' && input.role === 'activation' ? { warm: `chat:${input.role}:${input.grantDigest}${this.defaultsKey(row.botId)}` } : {}),
-      // Work its owner asked for in the chat: only its main turn may ask the owner to set up computer use.
-      ...(input.role === 'activation' && ownerRequestedWork(row, (id) => this.store.activation(id)) ? { ownerRequested: true } : {}),
       // The tool's level read as it is now, right before every MCP call is sent, whatever the turn started with: Asks
       // First turned on, or a tool that came to ask first, while the call connected stops it (`callForBot`).
       mcpHeldNow: (tool: import('../../../shared/bots/personal/authority').BotMcpTool) => this.mcpAsksFirstNow(row.botId, tool),
@@ -11933,6 +11931,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         row = turns.find((each) => each.threadId === threadId) ?? turns.find((each) => !each.threadId && chatSideOf(each) === side)
       }
       else if (thread.role === 'activation' && typeof thread.activation_id === 'string') row = this.store.activation(thread.activation_id)
+      // A subagent of the bot's work: the work it belongs to (`putThread` keeps it on the subagent's thread).
+      else if (typeof thread.activation_id === 'string' && this.store.threadRole(threadId) === 'subagent') row = this.store.activation(thread.activation_id)
       else {
         // A consult's context thread serves many activations, and a subagent's turn is kept as a consult's: the one whose
         // turn runs there now.
@@ -12367,8 +12367,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     const row = this.store.activation(activationId)
     if (!row || row.botId !== botId || ENDED_ACTIVATION_STATUSES.has(row.status)) throw new BotEngineError('activation_not_found', 'This work has ended.')
-    // A run may change its depth, never its model: only the owner names one, in the chat.
-    if (row.lane === 'run' && 'pick' in change) throw new BotEngineError('invalid_model', 'Only the owner can change this, in your chat.')
+    // A run may change its own depth and model for the rest of the run (`use_model` with `now`); the rows for good are the owner's.
     const definition = this.host.definitions.revision(botId, row.revision) ?? this.published(botId)
     const current: BotModelOverride = row.modelOverride ?? { mode: 'auto', depth: startDepthOf(definition.main, row) }
     if ('slots' in change) throw new BotEngineError('invalid_model', 'That is not a model choice.')
@@ -12932,27 +12931,6 @@ function noticeDeviceKey(row: Pick<BotActivationRow, 'trigger'>): string {
   return device ? JSON.stringify([device.node ?? null, device.limit, device.readOnly === true]) : ''
 }
 
-/**
- * Whether `row` is work its owner asked for in the chat (`BotAuthority.ownerRequested`): a work run the bot's own chat
- * turn started, that turn one its owner's message or tapped answer started, and not one another bot's message led to.
- * A schedule, a reminder's work (its `from` is the reminder's id), a run started by hand, a run whose stored start
- * reads as `unknown`, or an activation that can't be read is not.
- */
-export function ownerRequestedWork(
-  row: Pick<BotActivationRow, 'botId' | 'lane' | 'trigger'> & Partial<Pick<BotActivationRow, 'idempotencyKey' | 'provenance'>>,
-  activation: (id: string) => Pick<BotActivationRow, 'botId' | 'lane' | 'idempotencyKey' | 'trigger'> | undefined
-): boolean {
-  // Work, by the turn-kind table: a run whose stored start this build doesn't know reads as `unknown` and asks nobody.
-  if (turnRightsOf(row) !== BOT_TURN_KINDS.work || row.trigger.kind !== 'work') return false
-  let from: Pick<BotActivationRow, 'botId' | 'lane' | 'idempotencyKey' | 'trigger'> | undefined
-  try {
-    from = activation(row.trigger.from)
-  } catch {
-    return false
-  }
-  if (!from || from.botId !== row.botId || memoryLaneOf(from) !== 'chat') return false
-  return !(from.trigger.kind === 'manual' && from.trigger.fromBot)
-}
 
 /**
  * The chat turns no message of the owner's started that may still act on the owner's threads (#1359): the bot's first

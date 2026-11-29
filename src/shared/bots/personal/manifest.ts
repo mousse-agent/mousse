@@ -104,6 +104,8 @@ export const BOT_IMAGE_TOOL = 'make_image'
  * grantable. A bot's main turns get it in both lanes; never a consult.
  */
 export const BOT_APPLET_TOOL = 'publish_applet'
+/** Reading the stored source of an applet its thread shows (`read_applet`), to revise it: with `publish_applet`, always. */
+export const BOT_READ_APPLET_TOOL = 'read_applet'
 
 /**
  * Asking the owner a question with answers to tap (`question_ask`, issue #1123). It grants nothing (a "Yes" allows no
@@ -173,7 +175,7 @@ export const BOT_COMPUTER_TOOLS: readonly string[] = COMPUTER_TOOL_NAMES
 
 /**
  * The tool a bot's work asks its owner to set up computer use on this computer with (`computer_use_request`): under "use
- * the computer" too, and only in work its owner asked for in its chat (`compileBotThread`, `BotAuthority.ownerRequested`).
+ * the computer" too, in any of its work (`compileBotThread`).
  */
 export const BOT_COMPUTER_REQUEST_TOOL = COMPUTER_USE_REQUEST_TOOL
 
@@ -385,6 +387,7 @@ const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   BOT_RUNNING_TOOL,
   BOT_IMAGE_TOOL,
   BOT_APPLET_TOOL,
+  BOT_READ_APPLET_TOOL,
   BOT_QUESTION_TOOL,
   BOT_QUESTION_ANSWER_TOOL,
   BOT_QUESTION_WITHDRAW_TOOL,

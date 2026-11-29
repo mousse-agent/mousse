@@ -203,11 +203,17 @@ describe('set_depth and use_model', () => {
     expect(bots.models).toEqual([{ scope: 'now', choice: { depth: 'deep' } }])
   })
 
-  it('a run never switches its model, for now or for good', async () => {
+  it('a run picks its own model for the rest of the run, among the offered ones; the rows for good stay the owner\'s', async () => {
     const bots = fakeBots('run')
-    for (const scope of ['now', 'always'])
-      expect(await bots.call('use_model', { model: 'Opus', scope })).toMatchObject({ isError: true, text: expect.stringContaining('Only the owner') })
-    expect(bots.models).toEqual([])
+    expect((await bots.call('use_model', { model: 'GPT-5 mini', scope: 'now' })).value).toEqual({ ok: true, scope: 'now' })
+    expect(bots.models).toEqual([{ scope: 'now', choice: { pick: { instanceId: 'pi:openai', model: 'gpt-5-mini', credential: 'api_key' } } }])
+    // The same model on two entries: its entry decides.
+    expect(await bots.call('use_model', { model: 'Opus 4.6', scope: 'now' })).toMatchObject({ isError: true, text: expect.stringContaining('with its entry') })
+    expect((await bots.call('use_model', { model: 'Anthropic API Claude Opus 4.6', scope: 'now' })).value).toEqual({ ok: true, scope: 'now' })
+    expect(bots.models.at(-1)).toEqual({ scope: 'now', choice: { pick: { instanceId: 'pi:key', model: 'claude-opus-4-6', credential: 'api_key' } } })
+    expect(await bots.call('use_model', { model: 'Gemini', scope: 'now' })).toMatchObject({ isError: true, text: expect.stringContaining('No model offered here') })
+    expect(await bots.call('use_model', { model: 'GPT-5 mini', scope: 'always' })).toMatchObject({ isError: true, text: expect.stringContaining('Only the owner') })
+    expect(bots.models).toHaveLength(2)
   })
 
   it('use_model takes the model the owner named in full, on the entry each row is on, for the rows they said, with a chip (#673)', async () => {

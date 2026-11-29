@@ -17338,8 +17338,8 @@ export class OrchestratorService extends EventEmitter {
         stagedApplets.push(this.stageableApplet(session.threadId, session.messages, value, stagedApplets))
         return { queued: true, title: stagedApplets[stagedApplets.length - 1].title }
       } : undefined
-      // A bot's applets are in its activations' threads, which its turns have no list of: reading is for threads.
-      const onReadApplet = this.appletStore && !opts?.bot
+      // The applets this thread shows, a bot's thread's included.
+      const onReadApplet = this.appletStore
         ? (args: Record<string, unknown>) => this.readShownApplet(session.threadId, session.messages, args)
         : undefined
       const answeredAs = this.answeredAsPreamble && !opts?.bot ? this.threadStore?.getThread(session.threadId)?.answeredAs : undefined
