@@ -6,6 +6,7 @@ import { normalizeDriverPath } from '../../shared/computerUse'
  */
 
 import { isExpiryPreset } from '../../shared/threadExpiry'
+import type { ThreadAnsweredAsInput } from '../../shared/types'
 import { isKeyName, MAX_KEYS_PER_AUTOMATION } from '../../shared/automationKeys'
 import { parseTellMe, isThreadEventKind, THREAD_EVENT_KINDS, type ChatImageAttachment, type ChatMode, type ScheduledJobAgent, type ScheduledJobWorkspace, type TellMe, type ThreadEventKind } from '../../shared/types'
 import { PROVIDER_DRIVER_KINDS, type ModelOverride } from '../../shared/providerInstances'
@@ -320,6 +321,14 @@ export function asOptionalString(v: unknown, maxLen = MMS_PROTOCOL_MAX_TEXT_LENG
   if (typeof v !== 'string') throw invalidParams('expected string')
   if (v.length > maxLen) throw invalidParams(`string exceeds max length ${maxLen}`)
   return v
+}
+
+export function asThreadAnsweredAs(v: unknown): ThreadAnsweredAsInput | undefined {
+  if (v === undefined) return undefined
+  if (!isObject(v)) throw invalidParams('answeredAs must be an object')
+  if (v.kind !== 'quick_chat' && v.kind !== 'meeting_notes')
+    throw invalidParams('answeredAs.kind must be quick_chat or meeting_notes')
+  return { botId: asString(v.botId, 'answeredAs.botId', 256), kind: v.kind }
 }
 
 // Optional secret/token fields: the renderer always sends the full draft, so
