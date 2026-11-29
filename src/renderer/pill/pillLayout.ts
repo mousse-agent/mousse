@@ -97,3 +97,64 @@ export function menuPlacement(
     : Math.min(content.beadX + BEAD_INSET, Math.max(0, content.width - menuWidth))
   return { left, top }
 }
+
+/** Quick chat's composer and the reply toast above or below it: the mockup's 360 px. */
+export const COMPOSER_WIDTH = 360
+/**
+ * The composer is the drawn bead plus 2 px on each side, centred on the bead, so the face stays where it was at rest.
+ * That leaves this much of the bead's box around it, for its shadow.
+ */
+const COMPOSER_INSET = 6
+/** The bot composer's field grows to seven lines; past that it scrolls inside itself. */
+export const COMPOSER_MAX_HEIGHT = 176
+/** Between the composer and the toast. */
+export const PANEL_GAP = 8
+
+export function composerMinHeight(size: PillSize): number {
+  return beadDiameter(size) + 4
+}
+
+export function composerHeightOf(size: PillSize, wanted: number): number {
+  return Math.max(composerMinHeight(size), Math.min(Math.round(wanted), COMPOSER_MAX_HEIGHT))
+}
+
+/**
+ * Quick chat's one size request: the composer, and the toast when one shows. One line high with no toast it is the
+ * capsule's `composer` size. Taller, it asks for the `menu` layout: main keeps the bead where it is, grows the window
+ * up or down toward the side with more room and says which (`menuSide`), and grows it sideways away from the nearer
+ * edge, as the composer does. (Main's `toast` layout centres the window on the bead, which a composer that grows
+ * sideways from the bead does not fit.)
+ */
+export function quickChatSizeRequest({ size, composerHeight, toastHeight }: { size: PillSize; composerHeight: number; toastHeight: number }): PillSizeRequest {
+  const box = beadBox(size)
+  const height = composerHeightOf(size, composerHeight) + 2 * COMPOSER_INSET + (toastHeight > 0 ? PANEL_GAP + Math.ceil(toastHeight) : 0)
+  return { layout: height > box ? 'menu' : 'composer', width: COMPOSER_WIDTH + 2 * COMPOSER_INSET, height, beadSize: box }
+}
+
+/**
+ * Where Quick chat's parts sit in the window main returned. The composer's first line stays on the bead; more lines
+ * and the toast grow toward the side main chose, so with the bead near the bottom of the screen they rise above it.
+ */
+export function quickChatPlacement(content: PillContentBounds, size: PillSize, composerHeight: number, toastHeight: number): {
+  left: number
+  composerTop: number
+  toastTop: number
+} {
+  const box = beadBox(size)
+  const height = composerHeightOf(size, composerHeight)
+  const left = content.beadX > 0 ? content.beadX + box - COMPOSER_INSET - COMPOSER_WIDTH : content.beadX + COMPOSER_INSET
+  const above = content.menuSide === 'above'
+  const composerTop = above ? content.beadY + box - COMPOSER_INSET - height : content.beadY + COMPOSER_INSET
+  const toastTop = above ? composerTop - PANEL_GAP - toastHeight : composerTop + height + PANEL_GAP
+  return { left: Math.max(0, left), composerTop, toastTop }
+}
+
+/**
+ * A reply toast at rest, after Quick chat closed with a run going: the bead (or the hovered capsule), the gap and the
+ * toast, on the side with room, as a menu is (`menuPlacement` places it).
+ */
+export function restToastSizeRequest({ size, expanded, modeButtons, toastHeight }: { size: PillSize; expanded: boolean; modeButtons: number; toastHeight: number }): PillSizeRequest {
+  const box = beadBox(size)
+  const width = Math.max(COMPOSER_WIDTH, expanded ? capsuleWidth(size, modeButtons) : 0) + 2 * BEAD_INSET
+  return { layout: 'menu', width, height: box + MENU_GAP + Math.ceil(toastHeight) + BEAD_INSET, beadSize: box }
+}
