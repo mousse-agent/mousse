@@ -8,7 +8,7 @@ import type { Thread } from '../../src/shared/types'
 import type { AgentRunCommandResult, AgentSendResult, McpCallRequest } from '../../src/mms/run/mcp/appTools'
 import { AGENT_MESSAGE_END, agentMessage, agentMessageText } from '../../src/mms/run/mcp/appTools/agentMessage'
 import { agentMessageWords } from '../../src/shared/agentMessageWords'
-import { AGENT_QUEUE_MAX_PER_SENDER, AGENT_QUEUE_MAX_PER_THREAD, THREAD_RESULT_MAX_CHARS } from '../../src/mms/run/mcp/appTools/thread'
+import { THREAD_RESULT_MAX_CHARS } from '../../src/mms/run/mcp/appTools/thread'
 import type { RunPause } from '../../src/mms/run/types'
 import { appToolRegistry, appTurn, denied as refusalIn, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
@@ -367,8 +367,6 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
     // agents looking for the wrong cause).
     it.each([
       ['agent_hops_exceeded', /agent messages in a row/],
-      ['agent_queue_full_per_sender', new RegExp(`${AGENT_QUEUE_MAX_PER_SENDER} messages from your thread .*the most one thread may have`)],
-      ['agent_queue_full', new RegExp(`${AGENT_QUEUE_MAX_PER_THREAD} messages from agents .*from all agents together`)],
       ['duplicate_message', /same text .*same clientRequestId/]
     ])('a send refused by the limit %s is a conflict that names it and what to do', async (code, message) => {
       const { call, denied, answers } = await world()

@@ -67,56 +67,27 @@ describe('Settings > Agents > Access', () => {
 
   it('an older profile that stored a level and projects reads as the switches alone', () => {
     show({ level: 'read', projectIds: ['p2'], answerApprovals: true } as Partial<AccessSetting>)
-    expect(savedByDaemon()).toEqual({ answerApprovals: true, remoteSubagents: false, computerUse: true, computers: [], fromOtherDevices: false })
-  })
-
-  describe('answering approvals on other threads', () => {
-    const answerSwitch = () => host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Answer approvals on other threads"]')
-    const on = () => answerSwitch()!.getAttribute('aria-checked') === 'true'
-
-    it('is off for a profile that never touched it, with a clear warning', () => {
-      show()
-      expect(answerSwitch()).not.toBeNull()
-      expect(on()).toBe(false)
-      expect(normalizeAgentAccessSettings(getDefaultSettings().agentAccess).answerApprovals).toBe(false)
-      expect(text()).toContain('Use with care.')
-      expect(text()).toContain('within their own permission mode')
-      expect(text()).toContain('approve a command, a file change or a tool that another thread asked to run')
-      expect(text()).toContain('never its own thread')
-      expect(text()).toContain('Off by default')
-    })
-
-    it('saves the whole setting when switched, and the daemon reads it back', () => {
-      const { updates } = show({ computers: ['node-a'] })
-      click(answerSwitch()!)
-      expect(updates).toHaveBeenCalledTimes(1)
-      expect(updates).toHaveBeenCalledWith({ agentAccess: { answerApprovals: true, remoteSubagents: false, computerUse: true, computers: ['node-a'], fromOtherDevices: false } })
-      expect(on()).toBe(true)
-      expect(savedByDaemon()).toEqual({ answerApprovals: true, remoteSubagents: false, computerUse: true, computers: ['node-a'], fromOtherDevices: false })
-      click(answerSwitch()!)
-      expect(savedByDaemon().answerApprovals).toBe(false)
-    })
+    expect(savedByDaemon()).toEqual({ remoteSubagents: false, computerUse: true, computers: [], fromOtherDevices: false })
   })
 
   describe('let agents work on your other devices', () => {
     const remoteSwitch = () => host.querySelector<HTMLElement>('#agent-access-remote-subagents')
     const on = () => remoteSwitch()!.getAttribute('aria-checked') === 'true'
 
-    it('is off for a profile that never touched it, in its own Subagents group after Access', () => {
+    it('is off for a profile that never touched it, in the Subagents group', () => {
       show()
       expect(remoteSwitch()).not.toBeNull()
       expect(on()).toBe(false)
       expect(remoteSwitch()!.getAttribute('aria-label')).toBe('Let agents work on your other devices')
       expect(host.querySelector('label[for="agent-access-remote-subagents"]')?.textContent).toBe('Let agents work on your other devices')
       expect(remoteSwitch()!.closest('section.settings-group')?.querySelector('h3')?.textContent?.trim()).toBe('Subagents')
-      expect(host.querySelector('#agent-access-answer-approvals')!.closest('section.settings-group')?.querySelector('h3')?.textContent?.trim()).toBe('Access')
       expect(normalizeAgentAccessSettings(getDefaultSettings().agentAccess).remoteSubagents).toBe(false)
     })
 
     it('saves the whole setting when switched, under the key it always had, and says to pair computers when none are connected', () => {
-      const { updates } = show({ answerApprovals: true })
+      const { updates } = show({ computers: ['node-a'] })
       click(remoteSwitch()!)
-      expect(updates).toHaveBeenCalledWith({ agentAccess: { answerApprovals: true, remoteSubagents: true, computerUse: true, computers: [], fromOtherDevices: false } })
+      expect(updates).toHaveBeenCalledWith({ agentAccess: { remoteSubagents: true, computerUse: true, computers: ['node-a'], fromOtherDevices: false } })
       expect(savedByDaemon().remoteSubagents).toBe(true)
       expect(text()).toContain('Pair them in Settings → Devices')
     })
@@ -169,12 +140,12 @@ describe('Settings > Agents > Access', () => {
 
   it('keeps each rule in one line, with the exact terms one keyboard step away', () => {
     show()
-    const approvals = host.querySelector('#agent-access-answer-approvals')!.closest('.settings-item')!
-    const toggle = approvals.querySelector<HTMLButtonElement>('.settings-more-btn')!
+    const remote = host.querySelector('#agent-access-remote-subagents')!.closest('.settings-item')!
+    const toggle = remote.querySelector<HTMLButtonElement>('.settings-more-btn')!
     const body = document.getElementById(toggle.getAttribute('aria-controls')!)!
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(body.hidden).toBe(true)
-    expect(body.textContent).toContain('Requests the provider asks for itself')
+    expect(body.textContent).toContain('An agent can start a subagent on another of your computers')
     act(() => toggle.focus())
     click(toggle)
     expect(toggle.getAttribute('aria-expanded')).toBe('true')

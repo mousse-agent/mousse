@@ -390,7 +390,7 @@ describe('automation drafts', () => {
 describe('the automation tools', () => {
   const ctx = (threadId: string) => ({ caller: { threadId, runId: 'r1' }, turn: { threadId }, toolCallId: 'c1' }) as unknown as ToolCallContext
 
-  it('work for the manager's thread, an ordinary chat and a bot, and nowhere else', async () => {
+  it('work for the manager\'s thread, an ordinary chat and a bot, and nowhere else', async () => {
     const { drafts } = setup()
     const tools: AutomationToolHost = { drafts, isManagerThread: (id) => id === 'manager', botOf: (id) => (id === 'bot-thread' ? 'bot_1' : undefined), ordinaryThread: (id) => id === 'chat-1' }
     const list = automationTools({ automations: () => tools } as unknown as AppToolHost)

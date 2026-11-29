@@ -177,13 +177,13 @@ describe('a bot\'s thread tools ("use your threads")', () => {
 
   // Who the bot may reach, by each tool that names a thread: whether read, send, wait, stop and archive go ahead. Every thread the
   // list and search hide is refused by id, in the same words; an archived thread is read, waited on and stopped, and
-  // takes no new message. A thread in any project, or in none, is reached. Archive follows the Stop. A subagent below a
+  // a message to it is sent (the service unarchives it). A thread in any project, or in none, is reached. Archive follows the Stop. A subagent below a
   // thread the bot reaches is read and waited on, as an agent reads one (#1365), and never acted on: its parent manages it.
   const reach: Array<[string, string, { read: boolean; send: boolean; wait: boolean; stop: boolean; archive: boolean }]> = [
     ['an ordinary thread', 'mine', { read: true, send: true, wait: true, stop: true, archive: true }],
     ['a thread in another project', 'elsewhere', { read: true, send: true, wait: true, stop: true, archive: true }],
     ['a thread with no project', 'no-project', { read: true, send: true, wait: true, stop: true, archive: true }],
-    ['an archived thread', 'archived', { read: true, send: false, wait: true, stop: true, archive: true }],
+    ['an archived thread', 'archived', { read: true, send: true, wait: true, stop: true, archive: true }],
     ['its own chat thread', 'home', { read: false, send: false, wait: false, stop: false, archive: false }],
     ['another bot\'s thread', 'other-bot', { read: false, send: false, wait: false, stop: false, archive: false }],
     ['a private thread', 'private', { read: false, send: false, wait: false, stop: false, archive: false }],
@@ -340,26 +340,21 @@ describe('a bot\'s thread tools ("use your threads")', () => {
 
   // What a bot's thread_send does by the thread's state and what it asks for: it joins a running turn unless it asks to
   // queue; a running turn that can't take it (ended, not started, looser mode) gets a turn instead;
-  // a question waiting on the owner refuses it.
-  const joins: Array<[string, { running: boolean; args?: Record<string, unknown>; steer?: Record<string, unknown> }, 'steer' | 'send' | 'refused', string?]> = [
+  // a question waiting on the owner makes it wait in the queue behind it.
+  const joins: Array<[string, { running: boolean; args?: Record<string, unknown>; steer?: Record<string, unknown> }, 'steer' | 'send', string?]> = [
     ['a working thread: it joins the running turn', { running: true }, 'steer'],
     ['a working thread, queue: true: it waits behind the turn', { running: true, args: { queue: true } }, 'send'],
     ['an idle thread: it starts a turn', { running: false }, 'send'],
     ['the run ended meanwhile: it starts a turn', { running: true, steer: { status: 'ignored', reason: 'not_active', activeRunId: null, runStatus: 'completed' } }, 'send', 'run_not_active'],
     ['the run has not started its turn: it waits behind it', { running: true, steer: { status: 'rejected', reason: 'steer_target_not_ready' } }, 'send', 'steer_target_not_ready'],
     ['the run is looser than the bot\'s turn: it waits behind it', { running: true, steer: { status: 'ceiling_exceeded', callerMode: 'ask', targetMode: 'full' } }, 'send', 'ceiling_exceeded'],
-    ['a question waits on the owner: refused', { running: true, steer: { status: 'rejected', reason: 'questions_pending' } }, 'refused', 'questions_pending']
+    ['a question waits on the owner: it waits behind it', { running: true, steer: { status: 'rejected', reason: 'questions_pending' } }, 'send', 'questions_pending']
   ]
   it.each(joins)('a bot\'s message to %s', async (_name, input, outcome, conflict) => {
     const { text, host } = await world({ threads: 'all' })
     const run = input.running ? await fx!.runningRun('mine') : undefined
     host.steerRun = vi.fn(async (_threadId, runId) => (input.steer ?? { status: 'accepted', runId, sequence: 2, replayed: false }) as never)
     const result = await text('thread_send', { threadId: 'mine', content: 'Use staging instead.', ...input.args })
-    if (outcome === 'refused') {
-      expect(result).toMatchObject({ error: true, text: expect.stringContaining('waiting for the user to answer') })
-      expect(host.sendToThread).not.toHaveBeenCalled()
-      return
-    }
     expect(result.error).toBe(false)
     const body = JSON.parse(result.text)
     if (outcome === 'steer') {

@@ -233,17 +233,6 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     expect((startTurn.mock.calls.at(-1)![0] as Loose).agent).toMatchObject({ kind: 'agent', from: { node: t.callerNode, thread: 'sender-thread' } })
   }, 120_000)
 
-  it('holds a sender on another computer to the queue caps every agent has: three waiting per sender, counted by computer and thread', async () => {
-    const id = await launched()
-    vi.spyOn(t.owner.orchestrator, 'enqueueAndDrain').mockImplementation(((threadId: string, input: never, source: string, opts: never) =>
-      t.owner.orchestrator.enqueueForThread(threadId, input, source as never, opts)) as never)
-    for (const n of [1, 2, 3]) await call('queue.enqueue', { threadId: id, content: `task ${n}`, requestId: `cap-${n}`, agent: mark() })
-    expect(await refusal(call('queue.enqueue', { threadId: id, content: 'task 4', requestId: 'cap-4', agent: mark() }))).toBe('agent_queue_full_per_sender')
-    // Another thread on the same computer is another sender.
-    await call('queue.enqueue', { threadId: id, content: 'from elsewhere', requestId: 'cap-5', agent: mark({ thread: 'other-sender' }) })
-    expect(t.owner.orchestrator.listQueue(id)).toHaveLength(4)
-  }, 120_000)
-
   it('takes the larger hop count: its own count of agent runs in a row, not only what the caller says', async () => {
     standInForTurns()
     policy.set(t.callerNode, { agentReach: 'all' })
@@ -450,13 +439,9 @@ describe('a routed call marked as an agent\'s (issue #1160)', () => {
     expect(policy.get(t.callerNode).agentReach).toBe('none')
   }, 120_000)
 
-  it('refuses what a person could do: answering past a waiting question, a looser mode, a long body, the same words again', async () => {
+  it('refuses what a person could do: a looser mode, a long body, the same words again', async () => {
     standInForTurns()
     const id = await launched()
-    // A question waits for the person: the agent's message is refused, never delivered as an answer.
-    vi.spyOn(t.owner.questions, 'listPendingForThread').mockReturnValue([{}] as never)
-    expect(await refusal(call('orchestrator.send', { threadId: id, content: 'go', clientRequestId: 'w-1', agent: mark() }))).toBe('questions_pending')
-    vi.mocked(t.owner.questions.listPendingForThread).mockRestore()
     // A mode above the one the thread was held to when the agent started it.
     expect(await refusal(call('threads.setPermissionMode', { threadId: id, mode: 'full', agent: mark({ mode: 'full' }) }))).toBe('agent_mode_above_thread')
     await call('threads.setPermissionMode', { threadId: id, mode: 'ask', agent: mark() })

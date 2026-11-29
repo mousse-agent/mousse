@@ -882,14 +882,6 @@ describe('archiving a subagent that runs on another computer, and a thread there
   const service = (): RemoteSubagents => (t.caller.orchestrator as unknown as { remoteSubagents: RemoteSubagents }).remoteSubagents
   const archivedThere = (farThreadId: string): boolean => Boolean(t.owner.threads.getThread(farThreadId)?.archivedAt)
 
-  /** A launcher whose turn a person started: thread_archive needs one. */
-  async function personLauncher() {
-    const made = await launcher()
-    const real = (t.caller.orchestrator as unknown as Loose).runHoldsPerson.bind(t.caller.orchestrator)
-    vi.spyOn(t.caller.orchestrator as unknown as Loose, 'runHoldsPerson').mockImplementation(((caller: Loose) => caller.runId === made.runId || real(caller)) as never)
-    return made
-  }
-
   /** A subagent its parent started on the owner: its stand-in here, its task's run here, and its thread there. */
   async function farSubagent(tool: Awaited<ReturnType<typeof launcher>>['tool']) {
     vi.spyOn(t.caller.orchestrator as unknown as { effectsEnabled(): boolean }, 'effectsEnabled').mockReturnValue(true)
@@ -925,7 +917,7 @@ describe('archiving a subagent that runs on another computer, and a thread there
 
   it('thread_archive of a stand-in archives its thread there first, as the agent\'s, and here only once that computer took it; archived: false brings both back', async () => {
     standInForTurns()
-    const { tool } = await personLauncher()
+    const { tool } = await launcher()
     const sub = await farSubagent(tool)
     await finish(sub)
     const port = portOf()
@@ -955,7 +947,7 @@ describe('archiving a subagent that runs on another computer, and a thread there
 
   it('a stand-in archived here before while its thread there stayed open: thread_archive archives it there', async () => {
     standInForTurns()
-    const { tool } = await personLauncher()
+    const { tool } = await launcher()
     const sub = await farSubagent(tool)
     await finish(sub)
     t.caller.threads.setThreadArchived(sub.childThreadId, true)
@@ -968,7 +960,7 @@ describe('archiving a subagent that runs on another computer, and a thread there
 
   it('thread_archive of a stand-in whose thread there still works is refused, and nothing changes here', async () => {
     standInForTurns()
-    const { tool } = await personLauncher()
+    const { tool } = await launcher()
     const sub = await farSubagent(tool)
     await finish(sub)
     // A person there works in it now.
@@ -981,7 +973,7 @@ describe('archiving a subagent that runs on another computer, and a thread there
 
   it('thread_archive of a stand-in with that computer offline, or its answer lost, changes nothing and says so', async () => {
     standInForTurns()
-    const { tool } = await personLauncher()
+    const { tool } = await launcher()
     const sub = await farSubagent(tool)
     await finish(sub)
     const port = portOf()
@@ -1000,7 +992,7 @@ describe('archiving a subagent that runs on another computer, and a thread there
 
   it('a computer from before the marked archive: thread_archive of a stand-in or a qualified id is refused as outdated, with no change on either side', async () => {
     standInForTurns()
-    const { tool, launch } = await personLauncher()
+    const { tool, launch } = await launcher()
     const sub = await farSubagent(tool)
     await finish(sub)
     const launched = await launch()
@@ -1019,7 +1011,7 @@ describe('archiving a subagent that runs on another computer, and a thread there
 
   it('thread_archive with a qualified id: a launched thread there is archived and unarchived; a person\'s is outside the default reach; one still working is refused', async () => {
     standInForTurns()
-    const { tool, launch } = await personLauncher()
+    const { tool, launch } = await launcher()
     const launched = await launch()
     const archived = await tool('thread_archive', { threadId: launched.id })
     expect(archived.isError, archived.text).toBeUndefined()
@@ -1124,7 +1116,7 @@ describe('archiving a subagent that runs on another computer, and a thread there
 
   it('a lost answer, then a retry with the same clientRequestId: the first answer comes back, and nothing is archived there again', async () => {
     standInForTurns()
-    const { tool, launch } = await personLauncher()
+    const { tool, launch } = await launcher()
     const sub = await farSubagent(tool)
     await finish(sub)
     const launched = await launch()
@@ -1155,7 +1147,7 @@ describe('archiving a subagent that runs on another computer, and a thread there
 
   it('a person\'s Archive on its way there while an agent unarchives the stand-in: the unarchive goes after it, and both computers end unarchived', async () => {
     standInForTurns()
-    const { tool } = await personLauncher()
+    const { tool } = await launcher()
     const sub = await farSubagent(tool)
     await finish(sub)
     const port = portOf()

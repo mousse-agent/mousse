@@ -69,9 +69,9 @@ describe('Settings → Computer use', () => {
   it('saves a chosen driver file, and Automatic clears it, keeping the rest of the setting', async () => {
     bridge(found, found, '/opt/cua-driver')
     const base = getDefaultSettings()
-    const onUpdate = await show({ ...base, agentAccess: { ...base.agentAccess, answerApprovals: true } })
+    const onUpdate = await show({ ...base, agentAccess: { ...base.agentAccess, remoteSubagents: true } })
     await click(button('Choose…'))
-    expect(onUpdate).toHaveBeenLastCalledWith({ agentAccess: expect.objectContaining({ computerDriver: '/opt/cua-driver', answerApprovals: true, computerUse: true }) })
+    expect(onUpdate).toHaveBeenLastCalledWith({ agentAccess: expect.objectContaining({ computerDriver: '/opt/cua-driver', remoteSubagents: true, computerUse: true }) })
     const onClear = await show({ ...base, agentAccess: { ...base.agentAccess, computerDriver: '/opt/cua-driver' } })
     await click(button('Automatic'))
     expect(onClear).toHaveBeenLastCalledWith({ agentAccess: expect.objectContaining({ computerDriver: '' }) })

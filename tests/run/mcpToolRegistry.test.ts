@@ -353,19 +353,22 @@ describe('Mousse tool registry (SPEC §15.1)', () => {
   })
 
   describe('thread_fork and thread_merge_back (SPEC §16.2)', () => {
-    /** A finished child run on `child-1`, so `parent` has a lineage thread to fork. */
+    /** A finished child run on `child-1`, so `parent` has a lineage thread to fork; the host knows `child-1` and `stranger`. */
     const withFinishedChild = async () => {
-      const s = await setup()
+      const known = new Set(['child-1', 'stranger'])
+      const s = await setup({ threadMeta: (id) => (known.has(id) ? ({ id, name: `Thread ${id}`, projectId: 'p1' }) as Thread : undefined) })
       const child = await s.fx.delegate(s.run.runId, 'call-child')
       s.fx.finish(child.childRunId, 'child answer')
       return { ...s, child }
     }
 
-    it('thread_fork refuses a thread outside the caller lineage, creating nothing', async () => {
+    it('thread_fork forks a thread outside the caller lineage too; one it cannot read is refused, creating nothing', async () => {
       const open = await withFinishedChild()
-      await open.fx.runningRun('stranger')
-      expect(await refusalIn(open.registry.call('thread_fork', { sourceThreadId: 'stranger' }, open.ctx()))).toMatchObject({ code: 'mousse_scope_denied' })
+      open.fx.finish((await open.fx.runningRun('stranger')).runId, 'stranger answer')
+      expect(await refusalIn(open.registry.call('thread_fork', { sourceThreadId: 'nowhere' }, open.ctx()))).toMatchObject({ code: 'mousse_scope_denied' })
       expect([...open.fx.threads]).toEqual(['child-1'])
+      const forked = JSON.parse((await open.registry.call('thread_fork', { sourceThreadId: 'stranger' }, open.ctx())).text) as { threadId: string }
+      expect(open.fx.engine.delegations.getLineage(forked.threadId)).toMatchObject({ parentThreadId: 'stranger', relationship: 'fork' })
     })
 
     it('thread_fork forks a lineage thread, and a retry with the same clientRequestId returns the same fork', async () => {

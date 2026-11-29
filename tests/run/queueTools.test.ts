@@ -206,7 +206,7 @@ describe('the queue tools (SPEC §15.1)', () => {
   })
 
   describe('how a refusal reaches the agent', () => {
-    it('a stale queue or run is a conflict with the ids to read again; a limit of its access is a scope denial; a cap is a conflict', async () => {
+    it('a stale queue or run is a conflict with the ids to read again; a limit of its access is a scope denial; the hop limit is a conflict', async () => {
       const { call, denied, answer } = await world()
       const args = { itemId: 'i1', content: 'x', expectedRevision: 'rev-1' }
       answer.result = () => { throw new QueueConflictError('revision_mismatch', 'The queue changed since you read it.', { expectedRevision: 'rev-1', revision: 'rev-9' }) }
@@ -215,8 +215,6 @@ describe('the queue tools (SPEC §15.1)', () => {
       expect(await denied(call('queue_promote_to_steer', { itemId: 'i1', expectedRevision: 'rev-1', expectedRunId: 'r' }))).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'ceiling_exceeded', callerMode: 'ask', targetMode: 'full' } })
       answer.result = () => { throw new QueueAccessError('This message cannot be changed by another writer.') }
       expect(await denied(call('queue_edit', args))).toMatchObject({ code: 'mousse_scope_denied', message: expect.stringContaining('another writer') })
-      answer.result = () => { throw new DomainRpcError('agent_queue_full', 'full') }
-      expect(await denied(call('queue_edit', args))).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'agent_queue_full' } })
       answer.result = () => { throw new DomainRpcError('agent_hops_exceeded', 'hops') }
       expect(await denied(call('queue_enqueue', { content: 'x', threadId: 'target', expectedRevision: 'rev-1' }))).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'agent_hops_exceeded' } })
       // Anything else is a plain error result the agent can read.
