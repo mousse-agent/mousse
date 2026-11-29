@@ -1,6 +1,6 @@
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { CONTAINMENT_EVIDENCE, PI_RPC_EVIDENCE_ITEMS, PI_RPC_NO_SHELL_ITEMS, type ContainmentEvidence } from '../../src/mms/harness/compatibility'
+import { CONTAINMENT_EVIDENCE, PI_RPC_EVIDENCE_ITEMS, PI_RPC_NO_SHELL_ITEMS, type ContainmentEvidence } from '../../src/mms/harness/containmentEvidence'
 import { PI_RPC_CAPS, PI_RPC_EXACT_CAPS, PI_RPC_NO_SHELL_CAPS, piDriver, piRpcCaps, piRpcEvidenceLevel, type PiRpcDriverOptions } from '../../src/mms/harness/drivers/pi'
 import { piRuntimeVersion } from '../../src/mms/harness/drivers/pi/engines/rpc'
 import { checkPolicy } from '../../src/mms/harness/policy'

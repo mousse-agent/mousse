@@ -1223,6 +1223,14 @@ function withBotPack(preamble: string, pack?: string): string {
 }
 
 /**
+ * The Mousse tools a turn's preamble lists as usable now: none for a bot turn whose conversation already holds the same
+ * list (a later turn of its chat epoch), so the list is not sent again on every turn.
+ */
+function botUsableTools(names: string[], held?: (names: readonly string[]) => boolean): string[] | undefined {
+  return held?.(names) ? undefined : names
+}
+
+/**
  * A bot turn's steer as the turn's remote steer source: what the engine offers goes in as an agent's steer (it waits
  * for a running tool, then goes in at the runtime's next step), each entry kept with the token the engine took it under.
  */
@@ -5040,7 +5048,7 @@ export class OrchestratorService extends EventEmitter {
    */
   private async completeAppTurn(
     registered: AppToolTurn,
-    input: { browser?: AppToolTurn['browser']; onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; botInstructions?: string; botPreamble?: string; grants?: EffectiveAgentGrants }
+    input: { browser?: AppToolTurn['browser']; onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; grants?: EffectiveAgentGrants }
   ): Promise<TurnAppContext> {
     // The relay's listing and the running note read nothing the skills change: they are read side by side with them.
     // Only a profile with an MCP manager can relay; the others start the turn without waiting.
@@ -5115,7 +5123,7 @@ export class OrchestratorService extends EventEmitter {
           loadedSkills: turn.loadedSkills,
           modePrompt,
           appletCatalogue,
-          usableTools: mcpAttached ? this.usableAppTools(this.appToolTurns.get(turn.runId) ?? turn) : undefined,
+          usableTools: mcpAttached ? botUsableTools(this.usableAppTools(this.appToolTurns.get(turn.runId) ?? turn), input.botToolsHeld) : undefined,
           running
         }), input.botPreamble)
       })
@@ -17407,7 +17415,11 @@ export class OrchestratorService extends EventEmitter {
       const app = appTurn ? await this.completeAppTurn(appTurn.turn, { browser: browserExecution, onPublishApplet, onReadApplet,
         // What another thread's agent wrote is never read for `/skill` mentions: only a person invokes a skill.
         userContent: opts?.agent ? '' : userContent,
-        instanceId: instance.instanceId, model: selectedModel.model, approvals: opts?.bot ? 'never' : binding.policy.approvals, ...(opts?.bot?.instructions ? { botInstructions: opts.bot.instructions } : {}), ...(botPreamble ? { botPreamble } : {}) }) : undefined
+        instanceId: instance.instanceId, model: selectedModel.model, approvals: opts?.bot ? 'never' : binding.policy.approvals,
+        ...(opts?.bot?.instructions ? { botInstructions: opts.bot.instructions } : {}),
+        ...(botPreamble ? { botPreamble } : {}),
+        ...(opts?.bot?.usableToolsHeld ? { botToolsHeld: opts.bot.usableToolsHeld.bind(opts.bot) } : {})
+      }) : undefined
       turnTimingMark(session.threadId, 'appTurn')
       const adapterHost: AdapterHost = {
         tools: {

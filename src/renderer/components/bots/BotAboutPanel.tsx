@@ -283,7 +283,6 @@ function RunsOn({ name, state }: { name: string; state: RunsOnState }) {
           slots={slots}
           borrows
           {...(choices.named ? { named: choices.named } : {})}
-          {...(choices.notes ? { notes: choices.notes } : {})}
           {...(choices.imageProviders ? {
             image: {
               providers: choices.imageProviders,

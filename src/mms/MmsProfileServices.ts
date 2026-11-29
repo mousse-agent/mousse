@@ -991,7 +991,6 @@ export class MmsProfileServices {
       unavailableModelReason: (instanceId) => this.providerInstances.get(instanceId)?.driver === 'acp'
         ? 'This agent can run tools without asking Mousse.'
         : undefined,
-      runsOnNote: (instanceId) => harness.botRunsOnNote(instanceId),
       images: { options: () => botImages.options(), usage: (botId) => botImages.usage(botId) },
       // The name the side card and Devices show (macOS's Computer Name, Linux's pretty hostname), else the hostname.
       // The lookup starts with the bots below and answers in milliseconds; until then the hostname stands in.

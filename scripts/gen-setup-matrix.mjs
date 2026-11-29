@@ -42,7 +42,7 @@ export function renderSetupMatrix(data) {
     'Which agent setups Mousse has been tested with, for each operating system, where the agent comes from',
     'and how it signs in. "Tested" names the pull request whose description records the run; every other',
     'cell says why it is untested or not supported. See [agent-setup.md](agent-setup.md) for how each setup',
-    'works and [compatibility.md](compatibility.md) for the agent versions.',
+    'works.',
     '',
     '- **Source:** ' + Object.values(SOURCE_LABELS).join(', ') + '.',
     '- **Sign-in:** ' + Object.values(SIGN_IN_LABELS).join(', ') + '.',
