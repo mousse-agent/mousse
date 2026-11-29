@@ -675,7 +675,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     }))
   }, [threads, projectGroups, groupOf, hueByGroup])
   const botOptions = useMemo((): BotOption[] => {
-    const lastUsed = lastUsedBy(threads, (thread) => thread.startedByBot?.botId)
+    // A bot is used by the threads it starts and those answered as it (a Quick chat).
+    const lastUsed = lastUsedBy(threads, (thread) => thread.startedByBot?.botId || thread.answeredAs?.botId)
     return bots.map((bot) => ({ id: bot.id, name: bot.name, look: bot.look, lastUsed: lastUsed.get(bot.id) }))
   }, [threads, bots])
   const computerOptions = useMemo((): ComputerOption[] => {
