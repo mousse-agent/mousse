@@ -329,7 +329,7 @@ export class BotChatProjection {
         text: shown.text,
         chips: input.chips ?? [],
         askId: input.askId ?? null,
-        error: input.error ?? null,
+        error: input.error && input.lane ? { ...input.error, lane: input.lane } : input.error ?? null,
         activationId: input.activationId ?? null,
         attachments: shown.attachments.length ? shown.attachments : null,
         clientRequestId: input.clientRequestId ?? null,

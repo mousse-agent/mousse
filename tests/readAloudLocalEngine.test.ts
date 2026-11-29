@@ -313,6 +313,64 @@ it('voices the opening clause on its own and keeps the rest of the sentence conn
   await speaker.done
 })
 
+it('ends a streamed reply when Kokoro exits between synthesis jobs', async () => {
+  const { useReadAloudStore } = await import('../src/renderer/readAloud/readAloudStore')
+  const { startStreamingSpeaker } = await import('../src/renderer/voice/streamingSpeaker')
+  useReadAloudStore.getState().setSelection({ source: 'local', modelId: 'kokoro-82m', label: 'Kokoro' })
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  const settled = vi.fn()
+  void speaker.done.then(settled)
+  speaker.append('Here is the first sentence. Next')
+  await answerAll()
+  expect(FakeAudioContext.sources).toHaveLength(1)
+
+  ;(engines[0] as FakeSlot).fail()
+  await flush()
+  expect(settled).toHaveBeenCalledOnce()
+  expect(useReadAloudStore.getState().error?.message).toContain('voice engine stopped')
+  expect(FakeAudioContext.sources[0].stop).toHaveBeenCalledOnce()
+})
+
+it('keeps the slot through a five-minute gap between streamed sentences', async () => {
+  const { useReadAloudStore } = await import('../src/renderer/readAloud/readAloudStore')
+  const { startStreamingSpeaker } = await import('../src/renderer/voice/streamingSpeaker')
+  useReadAloudStore.getState().setSelection({ source: 'local', modelId: 'kokoro-82m', label: 'Kokoro' })
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  speaker.append('Here is the first sentence. Next')
+  await answerAll()
+  FakeAudioContext.sources[0].onended?.()
+  await vi.advanceTimersByTimeAsync(IDLE_MS)
+
+  speaker.append(' comes the second sentence.')
+  speaker.finish()
+  await answerAll()
+  expect(engines).toHaveLength(1)
+  expect(FakeAudioContext.sources).toHaveLength(2)
+  FakeAudioContext.sources[1].onended?.()
+  await speaker.done
+  expect(engines[0].terminated).toBe(1)
+})
+
+it('closes the stream-owned slot when the replacement reply ends', async () => {
+  const { useReadAloudStore } = await import('../src/renderer/readAloud/readAloudStore')
+  const { startStreamingSpeaker } = await import('../src/renderer/voice/streamingSpeaker')
+  useReadAloudStore.getState().setSelection({ source: 'local', modelId: 'kokoro-82m', label: 'Kokoro' })
+  const first = startStreamingSpeaker('first', 'thread')!
+  first.append('Here is the first sentence. Next')
+  await answerAll()
+  FakeAudioContext.sources[0].onended?.()
+
+  const replacement = startStreamingSpeaker('replacement', 'thread')!
+  replacement.append('A different reply. Next')
+  await answerAll()
+  await first.done
+  expect(engines).toHaveLength(1)
+  expect(FakeAudioContext.sources).toHaveLength(2)
+  replacement.abort()
+  await replacement.done
+  expect(engines[0].terminated).toBe(1)
+})
+
 describe('local read aloud keeps the model loaded between reads', () => {
   it('keeps the warm Read aloud slot when an empty streamed reply stops', async () => {
     await finishRead(startRead(SHORT))
