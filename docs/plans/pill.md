@@ -371,7 +371,8 @@ as too much memory (then option B of 4.3).
   covered (click-through with forwarding does not exist on Linux). The place is stored per screen layout in
   `settings.pill`, clamped to a visible screen on start.
 - **Focus** (rule 10). The window is not focusable at rest. Opening Quick chat makes it focusable and focuses it;
-  closing makes it unfocusable again, which gives focus back to the app behind.
+  closing makes it unfocusable again and returns focus where the system allows it. Electron can change an existing
+  window's focusability on Windows and macOS. Linux needs a typing fallback through Open Mousse until S1 is checked there.
 - **Lifetime.** While the pill window exists, closing the main window does not quit the GUI. `mainWindow` is cleared
   when the main window closes, and "is there a main window" replaces "is there any window" where main decides to
   make or show one (`activate` on macOS, `second-instance`, Open Mousse), so the main window comes back from the dock
