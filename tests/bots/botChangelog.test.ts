@@ -135,6 +135,12 @@ it('all memory wish instructions save telling wishes as owner memory', () => {
     expect(text).not.toContain('telling_set')
   }
 })
+// Every entry already shows the day it was saved, so no memory instruction asks the bot to write that day in.
+it('all memory save instructions leave today\'s date out and keep other dates in full', () => {
+  for (const text of [BOT_BASE_INSTRUCTIONS, BOT_MEMORY_PROTOCOL, BOT_MEMORY_TOOL_DEFINITIONS.memory_save.description]) {
+    expect(text).toContain("without today's date (each shows it); other dates in full")
+  }
+})
 
 it('C6 support rollback omits the switch-on advice and still delivers it after re-enabling', async () => {
   const undo = changelogUpTo(38)
@@ -277,16 +283,20 @@ it('E1 r2 existing bots learn the argument rule with entry 28', async () => {
 it.each([28, 29])('entry 30 supersedes the binding-only advice after seen entry %s', async seen => {
   existingBot()
   memory.write(() => memory.setState('ada', 'changelog_seen', seen))
-  const pack = await packs().chatPreamble({ botId: 'ada', activationId: 'service-reads-30' })
-  const binding = BOT_CHANGELOG.find(entry => entry.id === 29)!
-  const reads = BOT_CHANGELOG.find(entry => entry.id === 30)!
-  expect(reads.text).toContain('secret_fetch is now available')
-  expect(reads.text).toContain('replaces the earlier advice to keep working without a bound key')
-  expect(pack).toContain(reads.text)
-  if (seen === 28) {
-    expect(pack).toContain(binding.text)
-    expect(pack.indexOf(binding.text)).toBeLessThan(pack.indexOf(reads.text))
-  } else {
-    expect(pack).not.toContain(binding.text)
-  }
+  // The pack as it was at entry 40: later entries push 29 out of its window.
+  const undo = changelogUpTo(40)
+  try {
+    const pack = await packs().chatPreamble({ botId: 'ada', activationId: 'service-reads-30' })
+    const binding = BOT_CHANGELOG.find(entry => entry.id === 29)!
+    const reads = BOT_CHANGELOG.find(entry => entry.id === 30)!
+    expect(reads.text).toContain('secret_fetch is now available')
+    expect(reads.text).toContain('replaces the earlier advice to keep working without a bound key')
+    expect(pack).toContain(reads.text)
+    if (seen === 28) {
+      expect(pack).toContain(binding.text)
+      expect(pack.indexOf(binding.text)).toBeLessThan(pack.indexOf(reads.text))
+    } else {
+      expect(pack).not.toContain(binding.text)
+    }
+  } finally { undo() }
 })
