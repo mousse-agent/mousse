@@ -110,6 +110,17 @@
       "expiresAt": "2026-11-29T06:59:43.939Z"
     },
     {
+      "task": "sidebar-tab-switch-keeps-main-view",
+      "session": "Animatrix-c5e339",
+      "machine": "Animatrix",
+      "branch": "mousse/sidebar-tab-switch-keeps-main-view",
+      "paths": [
+        "src/renderer/stores/sidebarTabFollow.ts"
+      ],
+      "claimedAt": "2026-11-29T20:11:05.199Z",
+      "expiresAt": "2026-11-29T22:11:05.199Z"
+    },
+    {
       "task": "svg-phone-uploads",
       "session": "agibook-b5d10d",
       "machine": "agibook",
