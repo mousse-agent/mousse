@@ -3376,6 +3376,12 @@ export class MmsProfileServices {
         console.warn(`${what} failed`, error)
       }
     }
+    // The search index last, once the index has the final notices the thread databases' close sent.
+    try {
+      await this.threads.closeSearchIndex()
+    } catch (error) {
+      console.warn('thread search index close failed', error)
+    }
     // What this profile chose for worktrees is no longer Mousse's to act on through it.
     forgetWorktreeFolders(this.homeDir)
     this.forgetBranchNamer?.()
