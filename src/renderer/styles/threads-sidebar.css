@@ -761,6 +761,23 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 .threads-sidebar-card-status-paused { color: var(--warning); }
 .threads-sidebar-card-status-failed { color: var(--danger); }
 
+/* Not archived · npm test running: its agent's archive was kept. A long command is cut, never the row. */
+.threads-sidebar-card-status-kept {
+  flex-shrink: 1;
+  min-width: 0;
+  color: var(--warning);
+}
+
+.threads-sidebar-card-status-kept > svg {
+  flex-shrink: 0;
+}
+
+.threads-sidebar-card-status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .threads-sidebar-card-title {
   display: block;
   overflow: hidden;
@@ -941,6 +958,12 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
 .threads-sidebar-status-icon--failed {
   display: inline-flex;
   color: var(--danger);
+}
+
+/* A thread its agent asked to archive that stayed open: it still runs something. */
+.threads-sidebar-status-icon--kept {
+  display: inline-flex;
+  color: var(--warning);
 }
 
 /* A thread whose composer holds unsent text: a small pencil in the gap before its title, in a muted accent. */

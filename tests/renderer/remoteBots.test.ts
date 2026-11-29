@@ -282,11 +282,11 @@ describe('the chat of a bot of another computer', () => {
     expect(useBotsStore.getState().dialog).toBeNull()
     expect(useBotsStore.getState().memoryOpen).toEqual({ botId: 'n_laptop:b_inbox' })
     expect(document.querySelector('.bot-memory-text')?.textContent).toBe('Call the owner Sam.')
-    const actions = [...document.querySelectorAll<HTMLButtonElement>('.bot-memory-actions button')]
+    const actions = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] li button')]
     const greyed = actions.filter((item) => item.disabled)
-    expect(greyed.map((item) => [item.textContent, item.title])).toEqual([['Edit', 'Needs Full bot access on Laptop'], ['Forget', 'Needs Full bot access on Laptop']])
+    expect(greyed.map((item) => [item.getAttribute('aria-label'), item.title])).toEqual([['Edit', 'Needs Full bot access on Laptop'], ['Forget', 'Needs Full bot access on Laptop']])
     // Ask only quotes the entry in the composer here: it still works.
-    expect(actions.find((item) => item.textContent?.startsWith('Ask'))?.disabled).toBe(false)
+    expect(actions.find((item) => item.getAttribute('aria-label')?.startsWith('Ask'))?.disabled).toBe(false)
   })
 
   it('sends words and files to it by its qualified id, and none of this computer\'s threads', async () => {

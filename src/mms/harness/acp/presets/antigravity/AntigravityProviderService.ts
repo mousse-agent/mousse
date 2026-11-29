@@ -160,6 +160,8 @@ export class AntigravityProviderService {
   private feedReading?: Promise<NativeRelease | undefined>
   /** The user's own `agy` as last looked up, and when. */
   private userAgyFound?: { path: string | undefined; at: number }
+  /** The user's `agy` kept while its own update replaces the file (`holdExecutable`). */
+  private heldAgy?: { path: string | undefined }
   /** Versions of the user's `agy`, by executable fingerprint: one too old is passed over. */
   private readonly userAgyVersions = new Map<string, string | null>()
   /** The gateway's lookup of the user's `agy` (its login-shell PATH too), set by the driver. */
@@ -325,6 +327,7 @@ export class AntigravityProviderService {
    * up at most every `USER_AGY_TTL_MS`; its version is read once per executable, in the background.
    */
   private userAgy(): string | undefined {
+    if (this.heldAgy) return this.heldAgy.path
     const now = Date.now()
     if (!this.userAgyFound || now - this.userAgyFound.at > USER_AGY_TTL_MS) {
       // Under test only a lookup the test hands in runs: never this computer's own agy.
@@ -354,6 +357,23 @@ export class AntigravityProviderService {
     }
     const version = this.userAgyVersions.get(key)
     return version && compareVersions(version, NATIVE_MIN_VERSION) < 0 ? undefined : path
+  }
+
+  /**
+   * `agy update` is replacing the user's `agy` (`held`), or has ended. In between the file is missing
+   * for a moment: the `agy` found before keeps running, instead of an older install of Mousse's (and
+   * its sign-in) or Mousse's own download. Afterwards it is looked up again, and idle processes
+   * restart on the new one.
+   */
+  holdExecutable(held: boolean): void {
+    if (held) {
+      this.heldAgy ??= { path: this.userAgy() }
+      return
+    }
+    if (!this.heldAgy) return
+    this.heldAgy = undefined
+    this.userAgyFound = undefined
+    this.runtimeChanged()
   }
 
   /** Looks the user's `agy` up the way the gateway does, so both name the same executable. */
@@ -1029,7 +1049,7 @@ export class AntigravityProviderService {
 
   /** Installs the feed's release on its own when Mousse's install runs, is older, and nothing is running. */
   private updateWhenIdle(): void {
-    if (this.stopped || this.installing || this.acp.busy() || !this.updateAvailable()) return
+    if (this.stopped || this.heldAgy || this.installing || this.acp.busy() || !this.updateAvailable()) return
     void this.install().catch(() => undefined)
   }
 

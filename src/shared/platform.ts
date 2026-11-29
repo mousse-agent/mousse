@@ -49,6 +49,7 @@ export type PlatformRequestMethod = ChatMethod | ChatResourceMethod | WorkflowRu
   | 'mcp.create' | 'mcp.update' | 'mcp.read' | 'mcp.enable' | 'mcp.delete'
   | 'mcp.testConnection' | 'mcp.beginAuth' | 'mcp.cancelAuth' | 'mcp.revokeAuth'
   | 'orchestrator.sendAccepted' | 'runs.resumeNow' | 'runs.cancelPause' | 'threads.goal' | 'threads.setHidden' | 'threads.chainHold'
+  | 'threads.dismissArchiveKept'
 
 export type PlatformRequestErrorShape = import('./errors').AppErrorShape
 

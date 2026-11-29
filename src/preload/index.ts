@@ -22,6 +22,7 @@ import { UPDATE_IPC, type UpdateChannel, type UpdateState } from '../shared/upda
 import { REMOTE_UPDATE_IPC, type RemoteUpdateToast } from '../shared/remoteUpdates'
 import type { SubagentSummary, SubagentsUpdatedEvent } from '../shared/subagents'
 import type { ThreadBackgroundWork } from '../shared/backgroundWork'
+import type { ThreadArchiveRefusal } from '../shared/archiveBlockers'
 import type {
   Agent,
   BrowserBounds,
@@ -1104,6 +1105,9 @@ const api = {
     /** One image of a queued message that arrived without its bytes (a queue list sends large ones by name). */
     queueImage: (threadId: string, queueItemId: string, index: number): Promise<{ name: string; mimeType: string; data: string }> =>
       ipcRenderer.invoke('threads:queueImage', threadId, queueItemId, index),
+    /** A picture a reply of another computer's thread shows by its file's path (`src`, as the reply writes it). */
+    replyImage: (threadId: string, messageId: string, src: string): Promise<FileAsset> =>
+      ipcRenderer.invoke('threads:replyImage', threadId, messageId, src),
     /** Deletes an archived thread and its subagent threads for good; a thread that is not archived is refused. */
     delete: (threadId: string): Promise<void> => storageInvoke('threads:delete', threadId),
     rename: (threadId: string, name: string): Promise<Thread> =>
@@ -1150,9 +1154,12 @@ const api = {
       ipcRenderer.invoke('threads:applySettings', threadId, settings, ifRevision),
     setPermissionMode: (threadId: string, mode: PermissionMode): Promise<Thread> =>
       ipcRenderer.invoke('threads:setPermissionMode', threadId, mode),
-    /** Archives (`archived`) or unarchives the thread. */
-    archive: (threadId: string, archived: boolean): Promise<Thread> =>
-      ipcRenderer.invoke('threads:archive', threadId, archived),
+    /**
+     * Archives (`archived`) or unarchives the thread. An archive that would stop what the thread still runs is refused
+     * with what that is (`thread_busy`), unless `force` (Stop and archive).
+     */
+    archive: (threadId: string, archived: boolean, options?: { force?: boolean }): Promise<Thread | ThreadArchiveRefusal> =>
+      ipcRenderer.invoke('threads:archive', threadId, archived, options),
     /** When the thread archives itself (`Thread.expiresAt`); null: never. */
     setExpiry: (threadId: string, expiresAt: string | null, stopsRun?: boolean): Promise<Thread> =>
       ipcRenderer.invoke('threads:setExpiry', threadId, expiresAt, stopsRun),

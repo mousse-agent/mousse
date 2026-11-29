@@ -130,6 +130,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'thread.messages': 'view',
     'thread.changesSince': 'view',
     'thread.messageImage': 'view',
+    // A picture a reply shows by its file's path, read only when that reply names it.
+    'thread.replyImage': 'view',
     'orchestrator.isTurnActive': 'view',
     'orchestrator.contextUsage': 'view',
     'orchestrator.pendingQuestions': 'view',
@@ -183,6 +185,9 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'actions.getAffectedFiles': 'work',
     'review.files': 'work',
     'review.file': 'work',
+    // A file the thread's agent wrote, read from the owner's disk as it is now (and its repository's last commit):
+    // more than the transcript shows, so it follows the device's work access, as the Files and review reads do.
+    'review.turnFile': 'work',
     'git.status': 'work',
     'git.checkUpstream': 'work',
     'git.changes': 'work',
@@ -250,6 +255,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'threads.archive': 'work',
     // Legacy name of `threads.archive`, from a computer that runs an older Mousse.
     'threads.settle': 'work',
+    'threads.dismissArchiveKept': 'work',
     'threads.delete': 'work',
     'threads.regenerateTitle': 'work',
     'threads.setWorktreeEnabled': 'work',
@@ -269,6 +275,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'operations.abort': 'work',
     'operations.recover': 'work',
     'files.write': 'work',
+    'files.save': 'work',
     'publish.start': 'work',
     'git.checkout': 'work',
     'git.commit': 'work',

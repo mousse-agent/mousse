@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import { imagesNotSentLine, withAllImageBytes } from "../../../lib/messageImages";
 
 /**
  * Next steps offered on the last turn: Retry after an error, Continue after a
@@ -7,7 +8,10 @@ import { createContext, useContext } from "react";
 export type TurnActions = {
   /** Tooltip for Retry of the prompt with this message id; null when it cannot be sent again. */
   retryTitle: (promptId: string) => string | null;
-  /** Sends the prompt with this message id again. */
+  /**
+   * Sends the prompt with this message id again, with all its images: one known by name only is fetched first, and
+   * when one cannot be, nothing is sent and the reason names it.
+   */
   retry: (promptId: string) => void;
   /**
    * Sends `CONTINUE_INTERRUPTED_TEXT` to the thread after a stopped run. `failed` is called with the reason when the
@@ -37,7 +41,7 @@ export function useTurnActions(): TurnActions | null {
   return useContext(TurnActionsContext);
 }
 
-type RetryImage = { data?: string };
+type RetryImage = { name?: string; data?: string };
 
 /**
  * What Continue sends after a stopped run: it says the run was cut off, so the agent finishes that work instead of
@@ -58,6 +62,8 @@ export function createTurnActions<Image extends RetryImage>({
   forkFrom,
   editPrompt,
   continueRunOf,
+  fetchImage,
+  retryFailed,
 }: {
   prompt: (promptId: string) => { content: string; images?: Image[] } | undefined;
   send: (content: string, images?: Image[]) => void;
@@ -67,7 +73,16 @@ export function createTurnActions<Image extends RetryImage>({
   continueRunOf?: (runId: string, failed: (reason: string) => void) => void;
   forkFrom?: (turnId: string) => void;
   editPrompt?: TurnActions["editPrompt"];
+  /**
+   * Fetches image `index` of the prompt with this message id when it came by name only (an older or large image, a
+   * thread of another computer), so Retry sends it again. Without it, such an image cannot go out again.
+   */
+  fetchImage?: (promptId: string, index: number) => Promise<{ data: string }>;
+  /** Says why Retry sent nothing: an image of the prompt could not be fetched. */
+  retryFailed?: (reason: string) => void;
 }): TurnActions {
+  // Prompts whose images Retry is fetching: a second press meanwhile sends nothing more.
+  const retrying = new Set<string>();
   return {
     ...(forkFrom ? { forkFrom } : {}),
     ...(editPrompt ? { editPrompt } : {}),
@@ -75,16 +90,25 @@ export function createTurnActions<Image extends RetryImage>({
     retryTitle: (promptId) => {
       const message = prompt(promptId);
       if (!message || !(message.content || message.images?.length)) return null;
-      // An image of another computer's thread may be known by name only; it cannot go out again.
-      return message.images?.some((image) => !image.data)
-        ? "Retry (images not resent)"
-        : "Retry";
+      return "Retry";
     },
     retry: (promptId) => {
       const message = prompt(promptId);
       if (!message) return;
-      const images = message.images?.filter((image) => image.data);
-      send(message.content, images?.length ? images : undefined);
+      const images = message.images ?? [];
+      if (images.every((image) => image.data)) {
+        send(message.content, images.length ? images : undefined);
+        return;
+      }
+      if (retrying.has(promptId)) return;
+      retrying.add(promptId);
+      const fetch = (index: number) => (fetchImage ? fetchImage(promptId, index) : Promise.reject(new Error("No way to fetch the image.")));
+      void withAllImageBytes(images, fetch)
+        .then(({ images: whole, missing }) => {
+          if (missing.length) retryFailed?.(imagesNotSentLine(missing));
+          else send(message.content, whole);
+        })
+        .finally(() => retrying.delete(promptId));
     },
     continueRun: (failed) => (sendContinuation ? sendContinuation(CONTINUE_INTERRUPTED_TEXT, failed) : send(CONTINUE_INTERRUPTED_TEXT)),
   };

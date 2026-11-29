@@ -67,7 +67,10 @@ const SHOW_DELAY_MS = 380
 
 /**
  * Replaces the native title tooltip. The title is lifted off the element
- * while the pointer is over it so Windows never draws its own bubble.
+ * while the pointer is over it, and off every titled element around it, so
+ * Windows never draws its own bubble. A titled element inside another one
+ * (a badge in a list row) shows its own title, and the outer one's again
+ * once the pointer moves back onto it.
  * A click or a key press closes it until the pointer leaves, as the native
  * one does, so a button that changes under it (Send, Stop, Send) does not
  * bring it back.
@@ -76,6 +79,8 @@ export function AppTooltip() {
   const tipRef = useRef<HTMLDivElement>(null)
   const pendingRef = useRef<HTMLElement | null>(null)
   const hostRef = useRef<HTMLElement | null>(null)
+  /** The element the tooltip is for and every titled element around it, whose titles are lifted. */
+  const liftedRef = useRef<HTMLElement[]>([])
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** Closed by a click or a key; the title stays lifted until the pointer leaves. */
   const quietRef = useRef(false)
@@ -109,16 +114,20 @@ export function AppTooltip() {
       delete element.dataset.appTooltip
     }
 
-    const hide = () => {
-      clearTimer()
-      restore(pendingRef.current)
-      restore(hostRef.current)
-      pendingRef.current = null
-      hostRef.current = null
-      quietRef.current = false
+    const clearTip = () => {
       setText(null)
       setAnchor(null)
       setPlace(null)
+    }
+
+    const hide = () => {
+      clearTimer()
+      for (const element of liftedRef.current) restore(element)
+      liftedRef.current = []
+      pendingRef.current = null
+      hostRef.current = null
+      quietRef.current = false
+      clearTip()
     }
 
     const readTitle = (element: HTMLElement) => {
@@ -155,9 +164,7 @@ export function AppTooltip() {
       hostRef.current = current
       pendingRef.current = null
       quietRef.current = true
-      setText(null)
-      setAnchor(null)
-      setPlace(null)
+      clearTip()
     }
 
     const titledElement = (target: EventTarget | null) => {
@@ -167,9 +174,22 @@ export function AppTooltip() {
       return element
     }
 
+    /** The element and the titled elements around it: the native bubble would show the nearest title left on any of them. */
+    const titledChain = (element: HTMLElement) => {
+      const chain: HTMLElement[] = []
+      for (let at: HTMLElement | null = element; at; at = at.parentElement?.closest<HTMLElement>('[title], [data-app-tooltip]') ?? null) chain.push(at)
+      return chain
+    }
+
     const arm = (element: HTMLElement) => {
       clearTimer()
-      liftTitle(element)
+      hostRef.current = null
+      quietRef.current = false
+      clearTip()
+      const chain = titledChain(element)
+      for (const lifted of liftedRef.current) if (!chain.includes(lifted)) restore(lifted)
+      for (const titled of chain) liftTitle(titled)
+      liftedRef.current = chain
       pendingRef.current = element
       timerRef.current = setTimeout(() => {
         if (pendingRef.current === element) show(element)
@@ -178,18 +198,19 @@ export function AppTooltip() {
 
     const onOver = (event: PointerEvent) => {
       const current = hostRef.current ?? pendingRef.current
-      if (current && event.target instanceof Node && current.contains(event.target)) return
-      // The pointer is somewhere else, even when the way out of the element went unseen.
-      if (current) hide()
       const element = titledElement(event.target)
+      if (element && element === current) return
+      // The pointer is on another titled element (one inside the current one, or the one around it again), or
+      // somewhere else, even when the way out of the element went unseen.
       if (element) arm(element)
+      else if (current) hide()
     }
 
     const onOut = (event: PointerEvent) => {
-      const current = hostRef.current ?? pendingRef.current
-      if (!current) return
+      if (!liftedRef.current.length) return
       const next = event.relatedTarget
-      if (next instanceof Node && current.contains(next)) return
+      // Still inside: the pointerover that follows picks the element.
+      if (next instanceof Node && liftedRef.current.some((element) => element.contains(next))) return
       hide()
     }
 
@@ -201,7 +222,7 @@ export function AppTooltip() {
         hide()
         return
       }
-      liftTitle(element)
+      for (const titled of liftedRef.current) liftTitle(titled)
       if (hostRef.current === element && !quietRef.current) {
         const value = element.dataset.appTooltip?.trim()
         if (value) setText(value)

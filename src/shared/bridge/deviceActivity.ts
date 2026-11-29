@@ -244,6 +244,8 @@ const PHRASES: Record<string, Phrase> = {
   'threads.archive': ORGANIZE,
   // Legacy name of `threads.archive`, from an older Mousse.
   'threads.settle': ORGANIZE,
+  // Dismissing the notice of an archive the thread's agent asked for that was kept.
+  'threads.dismissArchiveKept': ORGANIZE,
   'threads.delete': DELETE,
   'threads.regenerateTitle': RENAME,
   'threads.clearContext': CONTEXT,
@@ -266,6 +268,7 @@ const PHRASES: Record<string, Phrase> = {
   'operations.abort': OPERATION,
   'operations.recover': OPERATION,
   'files.write': SAVE,
+  'files.save': SAVE,
   'publish.start': PUBLISH,
   'git.checkout': BRANCH,
   'git.commit': COMMIT,

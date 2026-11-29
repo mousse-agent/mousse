@@ -217,6 +217,11 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     id: 40,
     date: '2026-11-28',
     text: 'Message another of your owner\'s bots with thread_send, thread "bot:<name>" (the name bot_list gives) and the message as content (it was bot_send). It works as before: it shows in that bot\'s chat, and the same guards hold. A retry with the same clientRequestId sends it once. The old name still works too.'
+  },
+  {
+    id: 41,
+    date: '2026-11-29',
+    text: 'Each memory entry shows the day you saved it, so leave that day out of what you save; write other dates in full. Entries you already saved can stay as they are.'
   }
 ]
 

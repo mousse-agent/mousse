@@ -78,6 +78,39 @@ describe('the app tooltip', () => {
     expect(tooltip()).toBeNull()
   })
 
+  it('shows the title of a titled element inside another one, and the outer one again on the way back', () => {
+    // A bot's sidebar row names the bot; the computer badge in it says where the bot lives.
+    const row = document.createElement('button')
+    row.title = 'Helper'
+    const badge = document.createElement('span')
+    badge.title = 'Lives on Office PC'
+    const name = document.createElement('span')
+    row.append(name, badge)
+    document.body.append(row)
+    const move = (from: Element, to: Element) => act(() => {
+      from.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: to }))
+      to.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: from }))
+    })
+    const wait = () => act(() => { vi.advanceTimersByTime(400) })
+
+    fire(name, 'pointerover')
+    wait()
+    expect(tooltip()).toBe('Helper')
+    move(name, badge)
+    wait()
+    expect(tooltip()).toBe('Lives on Office PC')
+    // Neither title is left for the native bubble while the pointer is on the badge.
+    expect(badge.hasAttribute('title')).toBe(false)
+    expect(row.hasAttribute('title')).toBe(false)
+    move(badge, name)
+    expect(badge.getAttribute('title')).toBe('Lives on Office PC')
+    wait()
+    expect(tooltip()).toBe('Helper')
+    move(name, titleBar)
+    expect(tooltip()).toBeNull()
+    expect(row.getAttribute('title')).toBe('Helper')
+  })
+
   it('follows a title that changes while it shows', async () => {
     hoverSend()
     send.title = 'Queue'

@@ -50,7 +50,8 @@ import {
   type ProjectOpener,
 
   type ThreadsContextMenuTarget,
-  ThreadsTabMenu
+  ThreadsTabMenu,
+  UnsentChatMenu
 } from './ThreadsContextMenu'
 import { defaultEditor, loadLastEditorId, openLabel, splitEditors } from './sideCard/openInEditor'
 import { loadEditors, useEditorsStore } from '../stores/editorsStore'
@@ -152,6 +153,11 @@ function ThreadTitle({ name, fullTitle, provisional, onDoubleClick }: { name: st
 function UnsentChatTitle({ threadId }: { threadId: string }) {
   const title = useAppStore((s) => unsentChatTitle(s.composerDrafts[threadId]))
   return <ThreadTitle name={title} />
+}
+
+/** The same title as a card's text. */
+function UnsentChatText({ threadId }: { threadId: string }) {
+  return <>{useAppStore((s) => unsentChatTitle(s.composerDrafts[threadId]))}</>
 }
 
 interface SidebarRenameInputProps {
@@ -290,9 +296,10 @@ export function ThreadCardBody({
   statusWithAge = false,
   linkStatus,
   terseStatus = false,
-  lineShows = 'branch'
+  lineShows = 'branch',
+  unsent = false
 }: {
-  thread: Pick<Thread, 'name' | 'projectId' | 'updatedAt' | 'pinnedAt' | 'node' | 'offline' | 'notShared' | 'localOnly' | 'expiresAt' | 'expiryStopsRun' | 'setupFailure' | 'worktreeEnabled' | 'modelOverride'>
+  thread: Pick<Thread, 'name' | 'projectId' | 'updatedAt' | 'pinnedAt' | 'node' | 'offline' | 'notShared' | 'localOnly' | 'expiresAt' | 'expiryStopsRun' | 'setupFailure' | 'archiveKept' | 'worktreeEnabled' | 'modelOverride'>
   projectName?: string
   /** The thread's project, for its own icon in the mark. */
   project?: Project
@@ -328,6 +335,8 @@ export function ThreadCardBody({
   terseStatus?: boolean
   /** What its lower line names: the branch (the default), the computer, or both on two lines. */
   lineShows?: ThreadLineShows
+  /** A new chat not sent yet: titled by its draft, with the draft's mark in place of a status. */
+  unsent?: boolean
 }) {
   return (
     <>
@@ -344,7 +353,11 @@ export function ThreadCardBody({
           {thread.pinnedAt && <Pin size={11} strokeWidth={2} className="threads-sidebar-card-pin" aria-label="Pinned" />}
           {/* A thread slow to open shows its ring where the status sits, as a row does in its gutter. */}
           <ThreadOpeningMark threadId={threadId}>
-            <ThreadCardStatus threadId={threadId} activity={activity} live={liveActivity} awaitsApproval={awaitsApproval} updatedAt={thread.updatedAt} withAge={statusWithAge} setupFailed={thread.setupFailure?.reason} linkStatus={linkStatus} terse={terseStatus} />
+            {unsent ? (
+              <ThreadRowStatusIcon threadId={threadId} live={false} awaitsApproval={false} draft />
+            ) : (
+              <ThreadCardStatus threadId={threadId} activity={activity} live={liveActivity} awaitsApproval={awaitsApproval} updatedAt={thread.updatedAt} withAge={statusWithAge} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} linkStatus={linkStatus} terse={terseStatus} />
+            )}
           </ThreadOpeningMark>
           <ThreadModelIcon thread={thread} />
         </span>
@@ -353,10 +366,10 @@ export function ThreadCardBody({
         ) : isGeneratingTitle ? (
           <span className="threads-sidebar-skeleton" aria-label="Generating title" />
         ) : (
-          <span className="threads-sidebar-card-title" onDoubleClick={onStartRename} onMouseEnter={tooltipIfTruncated(fullTitle)}>
+          <span className="threads-sidebar-card-title" onDoubleClick={onStartRename} onMouseEnter={unsent ? undefined : tooltipIfTruncated(fullTitle)}>
             {thread.localOnly && <Lock size={11} strokeWidth={2} className="thread-private-icon" aria-label="Private" />}
             {thread.expiresAt && <ThreadExpiryIcon expiresAt={thread.expiresAt} size={11} />}
-            {thread.name}
+            {unsent ? <UnsentChatText threadId={threadId} /> : thread.name}
           </span>
         )}
         {preview && !isRenaming && !isGeneratingTitle && <ThreadReplyPreview text={preview} className="threads-sidebar-card-preview" />}
@@ -606,8 +619,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     () => sortSidebarThreads(unarchivedListThreads.filter((thread) => !thread.archivedAt && isThreadStarted(thread) && !agentThreadIds.has(thread.id))),
     [unarchivedListThreads, agentThreadIds]
   )
-  // Threads whose composer holds unsent text. A new chat not sent yet is listed in its project once it has some
-  // (Projects tab only; the Threads tab lists conversations).
+  // Threads whose composer holds unsent text. A new chat not sent yet is listed once it has some, in both tabs: in its
+  // project, and in the Threads tab where a chat sent from it would land.
   const draftedKey = useAppStore((s) => draftedThreadsKey(s.composerDrafts))
   const draftedIds = useMemo(() => draftedThreadIds(draftedKey), [draftedKey])
   const unsentChats = useMemo(
@@ -638,12 +651,13 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // While the filter narrows the list, the threads it keeps list in it, Needs me or not.
   const showNeedsMe = needsMe.length > 0 && availableThreads.length > 1 && !filtering
   // The Threads tab lists a thread in one place: while "Needs me" shows it, the list below leaves it out.
-  // Dragging still arranges `feedThreads`, so the thread comes back where it was.
+  // Dragging still arranges `feedThreads`, so the thread comes back where it was. Unsent new chats list after the
+  // pinned threads, where a new thread lands once sent; they are not part of the dragged order.
   const feedRows = useMemo(() => {
-    if (!showNeedsMe) return feedThreads
-    const waiting = new Set(needsMe.map((thread) => thread.id))
-    return feedThreads.filter((thread) => !waiting.has(thread.id))
-  }, [feedThreads, needsMe, showNeedsMe])
+    const waiting = new Set(showNeedsMe ? needsMe.map((thread) => thread.id) : [])
+    const listed = waiting.size ? feedThreads.filter((thread) => !waiting.has(thread.id)) : feedThreads
+    return filterArchived ? listed : withUnsentChats(listed, unsentChats)
+  }, [feedThreads, needsMe, showNeedsMe, filterArchived, unsentChats])
 
   const threadProjectColors = useThreadProjectColors()
   const hueByGroup = useMemo(
@@ -1037,6 +1051,25 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     setTabMenu(null)
     if (returnTo?.isConnected) returnTo.focus({ preventScroll: true })
   }
+  // An unsent new chat's menu: Discard draft. From the keyboard (the menu key) it opens below the row.
+  const [draftMenu, setDraftMenu] = useState<{ x: number; y: number; threadId: string; returnFocus: HTMLElement } | null>(null)
+  const openDraftMenu = (threadId: string, anchor: HTMLElement, at?: { x: number; y: number }) => {
+    const rect = anchor.getBoundingClientRect()
+    setDraftMenu({ x: at?.x ?? rect.left, y: at?.y ?? rect.bottom + 4, threadId, returnFocus: anchor })
+  }
+  const closeDraftMenu = () => {
+    const returnTo = draftMenu?.returnFocus
+    setDraftMenu(null)
+    if (returnTo?.isConnected) returnTo.focus({ preventScroll: true })
+  }
+  // The chat stays an empty thread, which the next New thread reuses; its row goes with its text.
+  const handleDiscardDraft = () => {
+    if (!draftMenu) return
+    const store = useAppStore.getState()
+    store.clearComposerDraft(draftMenu.threadId)
+    store.clearComposerReferences(draftMenu.threadId)
+    setDraftMenu(null)
+  }
   const handleHideAllBotThreads = () => {
     const ids = shownBotThreads.map((thread) => thread.id)
     closeTabMenu()
@@ -1266,14 +1299,17 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     plainThreadIds.has(threadId) && !supervisedWaits.has(threadId) && rolledUpActivity[threadId] === undefined && threadActivity[threadId] === storeActivity[threadId]
   /** A tree row's time (5m, until 3:40 PM), with a word only for what needs the person; its icon is in the gap. */
   const renderThreadStatus = (thread: Thread) => (
-    <ThreadCardStatus threadId={thread.id} activity={shownActivityOf(thread.id)} live={liveActivityOf(thread.id)} awaitsApproval={approvalThreads.has(thread.id)} updatedAt={thread.updatedAt} setupFailed={thread.setupFailure?.reason} terse icon={false} />
+    <ThreadCardStatus threadId={thread.id} activity={shownActivityOf(thread.id)} live={liveActivityOf(thread.id)} awaitsApproval={approvalThreads.has(thread.id)} updatedAt={thread.updatedAt} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} terse icon={false} />
   )
-  /** A tree row's status has words (Approval, Input, until 3:40 PM, Didn't start), so its row keeps a second line for them. */
+  /**
+   * A tree row's status has words (Approval, Input, until 3:40 PM, Didn't start, Not archived · npm test running), so its
+   * row keeps a second line for them.
+   */
   const wordyStatus = (thread: Thread) =>
-    !!thread.setupFailure || ['approval', 'question', 'paused'].includes(threadStatus(shownActivityOf(thread.id), approvalThreads.has(thread.id)))
+    !!thread.setupFailure || !!thread.archiveKept || ['approval', 'question', 'paused'].includes(threadStatus(shownActivityOf(thread.id), approvalThreads.has(thread.id)))
   /** What goes in the gap before a tree row's title: that it is read aloud, else its status, else its unsent draft. */
   const renderThreadMark = (thread: Thread, draft: boolean) => (speakingThreadId === thread.id ? <ThreadSpeechMark /> : (
-    <ThreadRowStatusIcon threadId={thread.id} activity={shownActivityOf(thread.id)} live={liveActivityOf(thread.id)} awaitsApproval={approvalThreads.has(thread.id)} setupFailed={thread.setupFailure?.reason} draft={draft} />
+    <ThreadRowStatusIcon threadId={thread.id} activity={shownActivityOf(thread.id)} live={liveActivityOf(thread.id)} awaitsApproval={approvalThreads.has(thread.id)} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} draft={draft} />
   ))
 
   useEffect(() => {
@@ -1495,6 +1531,11 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
         }}
 
         onKeyDown={(event) => {
+          if (unsentChat && !unmade && isMenuKey(event)) {
+            event.preventDefault()
+            openDraftMenu(thread.id, event.currentTarget)
+            return
+          }
           if (isRenaming || actionless) return
           if (event.key === 'F2') {
             event.preventDefault()
@@ -1509,7 +1550,14 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
           }
         }}
 
-        onContextMenu={(event) => (actionless ? event.preventDefault() : openContextMenu(event, menuTarget, inNeedsMe))}
+        onContextMenu={(event) => {
+          if (unsentChat && !unmade) {
+            event.preventDefault()
+            event.stopPropagation()
+            openDraftMenu(thread.id, event.currentTarget, { x: event.clientX, y: event.clientY })
+          } else if (actionless) event.preventDefault()
+          else openContextMenu(event, menuTarget, inNeedsMe)
+        }}
 
       >
 
@@ -1533,6 +1581,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
             onStartRename={renameFromTitle}
             pullRequests={pullRequests}
             lineShows={lineShows}
+            unsent={unsentChat}
           />
         ) : (
           <>
@@ -1784,12 +1833,12 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   }
 
   // Not while a menu is open or a row is renamed; gone with its thread.
-  const hoverCardShown = hoverCardId && !contextMenu && !tabMenu && !renaming ? threads.find((thread) => thread.id === hoverCardId) : undefined
+  const hoverCardShown = hoverCardId && !contextMenu && !tabMenu && !draftMenu && !renaming ? threads.find((thread) => thread.id === hoverCardId) : undefined
 
   return (
 
     // While a menu is open, the rows under the pointer do not light their actions (see threads-sidebar.css).
-    <aside ref={asideRef} data-mousse="sidebar" inert={warmOnly || undefined} className={`threads-sidebar${contextMenu || tabMenu ? ' menu-open' : ''}${className ? ` ${className}` : ''}`} style={{ width: threadsSidebarWidth }}>
+    <aside ref={asideRef} data-mousse="sidebar" inert={warmOnly || undefined} className={`threads-sidebar${contextMenu || tabMenu || draftMenu ? ' menu-open' : ''}${className ? ` ${className}` : ''}`} style={{ width: threadsSidebarWidth }}>
 
       <div className="threads-sidebar-tabs-row">
         <PillTabs
@@ -2106,7 +2155,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
             event.preventDefault()
             const rows = event.currentTarget.querySelectorAll('.threads-sidebar-thread-container')
             const bottom = rows[rows.length - 1]?.getBoundingClientRect().bottom
-            const last = [...feedRows].reverse().find((thread) => !unmadeRows.has(thread.id))
+            const last = [...feedRows].reverse().find((thread) => !unmadeRows.has(thread.id) && isThreadStarted(thread))
             if (last && bottom !== undefined && event.clientY > bottom && (rowDrop?.type !== 'thread' || rowDrop.id !== last.id || !rowDrop.after)) {
               setRowDrop({ type: 'thread', id: last.id, after: true })
             }
@@ -2118,7 +2167,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
           }}
         >
           {/* Cards render only while the tab shows (or is coming in), so a change to the list does not redraw a hidden copy of it. */}
-          {contentView !== 'threads' && sidebarView !== 'threads' ? null : feedThreads.length === 0 ? (
+          {contentView !== 'threads' && sidebarView !== 'threads' ? null : feedThreads.length === 0 && feedRows.length === 0 ? (
             <div className="threads-sidebar-empty">{filtering ? 'No matching threads' : 'No threads'}</div>
           ) : (
             <>
@@ -2239,6 +2288,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       )}
 
       {tabMenu && <ThreadsTabMenu x={tabMenu.x} y={tabMenu.y} onClose={closeTabMenu} onHideAllBotThreads={handleHideAllBotThreads} />}
+      {draftMenu && <UnsentChatMenu x={draftMenu.x} y={draftMenu.y} onClose={closeDraftMenu} onDiscard={handleDiscardDraft} />}
 
       {/* In the document's body: the sidebar is a size container, which pins a fixed overlay inside it, under the main view. */}
       {removingProject && createPortal(<Modal

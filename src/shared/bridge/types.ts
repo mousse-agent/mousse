@@ -95,6 +95,8 @@ export interface BridgeRemoteParams {
   'threads.archive': {
     threadId: string
     archived: boolean
+    /** Stop and archive: archives a thread that still runs something, stopping it, instead of refusing (`thread_busy`). */
+    force?: boolean
   }
   /** Legacy: `threads.archive` under its old name, still accepted from a phone or computer that runs an older Mousse. */
   'threads.settle': {

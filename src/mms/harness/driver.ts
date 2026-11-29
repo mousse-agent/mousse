@@ -20,6 +20,20 @@ import type { LatestVersionSource } from './latest'
 import type { SpendModelFacts } from './policy'
 import type { VendorMirror } from './vendorMirror'
 import type { OneShotRouteDecision, OneShotTransport } from './oneShot/route'
+import type { VendorSettingsView } from '../../shared/harness/vendorSettings'
+
+/** A CLI's own settings file (`HarnessDriver.settingsFile`). Every method throws `SettingsFileError` for a refusal it words. */
+export interface DriverSettingsFile {
+  /** The file an entry's processes read, from their launch environment; undefined when there is no one file. */
+  path(env: NodeJS.ProcessEnv, config: InstanceConfig): string | undefined
+  read(path: string, options: { shared: boolean; confirmed?: boolean }): VendorSettingsView
+  write(path: string, key: string, value: string | null, expectedRevision: string): void
+  /**
+   * Whether this change, once written, ends a model route an entry reading the file agreed to
+   * (removing the provider or its key): the gateway then clears that agreement.
+   */
+  endsRoute?(key: string, value: string | null): boolean
+}
 
 /**
  * A driver is a kind of runtime (Claude Code, Codex, Antigravity, the pi loop). The gateway asks
@@ -447,6 +461,11 @@ export interface DriverRuntime {
    * starts them again.
    */
   releaseExecutable?(): Promise<void>
+  /**
+   * Its owner's update is replacing the CLI's executable (`true`), or has ended (`false`). The file
+   * can be missing for a moment in between: the runtime keeps the executable it found until then.
+   */
+  holdExecutable?(held: boolean): void
   /** Codex: the model provider the entry runs on, or the one its config offers (`providers.instances.modelRoute`). */
   modelRoute?(): ModelRouteView
   /** Codex: the entry's model route was changed; every process and token on the old one ends. */
@@ -572,6 +591,12 @@ export interface HarnessDriver {
   readonly binaryBoundCaps?: boolean
   /** How the driver's instances sign in, for display; per entry when it depends on the entry's config (`methodLabelOf`). */
   readonly methodLabel?: string | ((config: InstanceConfig) => string)
+  /**
+   * The CLI's own settings file, which Settings → Providers shows and edits (Claude Code's
+   * `settings.json`, Codex's `config.toml`). The gateway finds the entry's launch environment and
+   * keeps the "also changes your terminal" consent; the driver knows the file and its format.
+   */
+  readonly settingsFile?: DriverSettingsFile
   /**
    * How the runtime's Mousse MCP calls are tied to the turn that made them (PR 2 §2): `per_call`
    * (every call carries the turn's token), `drained_turn` (the bearer is reused only after a turn
