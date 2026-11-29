@@ -122,14 +122,26 @@ describe('a thread answered as a bot in the sidebar', () => {
   // The tag: its words on the row, and the bot named in its tooltip.
   const tagOf = (id: string, line: string) => row(id)?.querySelector(`[title="${line}"]`)
   const labelled = (id: string) => /Quick chat|Meeting notes/.test(row(id)?.textContent ?? '')
+  // The text of an element without the parts that match `skip`.
+  const textWithout = (element: Element | null | undefined, skip: string) => {
+    const copy = element?.cloneNode(true) as Element | undefined
+    copy?.querySelectorAll(skip).forEach((part) => part.remove())
+    return copy?.textContent
+  }
+  // What shows on screen (no screen-reader-only text), and what a screen reader reads (nothing it is told to skip).
+  const shown = (element: Element | null | undefined) => textWithout(element, '.sr-only')
+  const spoken = (element: Element | null | undefined) => textWithout(element, '[aria-hidden="true"]')
   const listed = () => [...panel().querySelectorAll<HTMLElement>('button[data-thread-id]')].map((entry) => entry.dataset.threadId)
 
   it.each(['threads', 'projects'] as const)('carries a "Quick chat" or "Meeting notes" tag naming the bot in its tooltip, in the %s tab; an ordinary thread none', (view) => {
     show(view)
     // The Projects tab lists them under "No project", which opens on a click.
     if (view === 'projects') act(() => host.querySelector<HTMLElement>('.threads-sidebar-other-threads .threads-sidebar-project-toggle')!.click())
-    expect(tagOf('q1', 'Quick chat with Mousse')?.textContent).toBe('Quick chat')
-    expect(tagOf('n1', 'Meeting notes by Meeting notes')?.textContent).toBe('Meeting notes')
+    expect(shown(tagOf('q1', 'Quick chat with Mousse'))).toBe('Quick chat')
+    expect(shown(tagOf('n1', 'Meeting notes by Meeting notes'))).toBe('Meeting notes')
+    // A screen reader hears the bot's name as part of the row.
+    expect(spoken(row('q1'))).toContain('Quick chat with Mousse')
+    expect(spoken(row('n1'))).toContain('Meeting notes by Meeting notes')
     expect(row('p1')).not.toBeNull()
     expect(labelled('p1')).toBe(false)
   })
