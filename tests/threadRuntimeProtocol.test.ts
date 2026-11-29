@@ -185,9 +185,11 @@ describe('ThreadRuntime over the protocol', () => {
       command: `${process.platform === 'win32' ? '& ' : ''}${quote(process.execPath)} ${quote(script)}`
     })
     let since = { sequence: 0, chunks: [] as unknown[] }
+    // Until the marker is out: on Windows the terminal's first output is ConPTY's mode switches, before Node prints.
     await vi.waitFor(async () => {
       since = await c.request<typeof since>('pty.outputSince', { ptyId: created.ptyId, afterSequence: 0 })
       expect(since.sequence).toBeGreaterThan(0)
+      expect(JSON.stringify(since.chunks)).toContain('replay-marker-1')
     }, { timeout: 10_000 })
     expect(since.chunks.length).toBeGreaterThan(0)
     await c.close()
