@@ -28,6 +28,7 @@ vi.mock('electron', () => ({
 }))
 
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { dispatchMethod } from '../src/mms/protocol/handlers'
@@ -52,7 +53,7 @@ const folder = (name: string): string => {
 }
 
 beforeAll(() => {
-  registerGuiIpc({ guiMms: inert({ request, runWithSender: (_sender: unknown, run: () => unknown) => run() }), presentation: new PresentationState(), settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, () => null)
+  registerGuiIpc({ guiMms: inert({ request, runWithSender: (_sender: unknown, run: () => unknown) => run() }), presentation: new PresentationState(), settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, new WindowRoles())
 })
 
 beforeEach(() => {

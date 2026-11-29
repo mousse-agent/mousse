@@ -70,6 +70,7 @@ import { configureLinuxGraphics, configureLinuxVsync, configureLinuxWindowing, l
 import { addToSwitchList, KEEP_GPU_PROGRAMS_FEATURE } from '../shared/chromiumSwitches'
 import { watchKeepAwake } from './keepAwake'
 import { createServiceTray, usesServiceTray } from './serviceTray'
+import { WindowRoles } from './windows/windowRoles'
 import { attachPairLinks, PAIR_LINK_IPC } from './pairLink'
 
 function configureBrowserPopupPolicy(contents: WebContents, parent: BrowserWindow): void {
@@ -162,6 +163,7 @@ function startGuiApp(): void {
   addToSwitchList(app.commandLine, 'enable-features', KEEP_GPU_PROGRAMS_FEATURE)
   // Allows streamed byte-range video playback over `mousse-media://` without buffering files whole in RAM.
   protocol.registerSchemesAsPrivileged([MOUSSE_MEDIA_SCHEME_PRIVILEGES])
+  const windows = new WindowRoles()
   let mainWindow: BrowserWindow | null = null
   let guiMms: GuiMmsController | null = null
   let connectionLog: GuiConnectionLog | undefined
@@ -338,6 +340,7 @@ function startGuiApp(): void {
       }
     })
 
+    windows.register(mainWindow, 'main')
     mainWindow.on('close', () => console.info('[window] Main window close event'))
     attachLinuxWindowShape(mainWindow)
 
@@ -479,7 +482,7 @@ function startGuiApp(): void {
             devDropTurnEnd: !app.isPackaged && process.env.MOUSSE_DEV_DROP_TURN_END === '1',
             warmStart
           },
-          () => mainWindow
+          windows
         )
         ipcRegistered = true
       }

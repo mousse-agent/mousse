@@ -1,3 +1,4 @@
+import type { WindowRoles } from '../windows/windowRoles'
 import { ROLLOUT_METHOD_LIST } from '../../shared/updateRollout'
 import type { BotTelling } from '../../shared/bots/personal/telling'
 import { registerAppletIpc } from '../applets/registerAppletIpc'
@@ -514,7 +515,7 @@ export const REMOTE_PROVIDER_RESULTS: Readonly<Record<string, string>> = Object.
 
 export function registerGuiIpc(
   services: GuiIpcServices,
-  getWindow: () => BrowserWindow | null
+  windows: WindowRoles
 ): { syncDaemonTurnSnapshot: (snap: unknown) => void } {
   const {
     guiMms,
@@ -524,9 +525,10 @@ export function registerGuiIpc(
     repoRoot,
     warmStart
   } = services
+  const getMainWindow = (): BrowserWindow | null => windows.getMain()
   activeGuiMms = guiMms
-  registerLinuxWindowResizeIpc(getWindow)
-  registerAppletIpc(registerHandler, guiMms, () => [getWindow()])
+  registerLinuxWindowResizeIpc(getMainWindow)
+  registerAppletIpc(registerHandler, guiMms, () => [getMainWindow()])
   registerMemoryDiagnosticsIpc(registerHandler, guiMms, { acrylic: () => appearanceUsesAcrylic(normalizeAppearance(settings.get().appearance)) })
 
   const browserHost = (event: Electron.IpcMainInvokeEvent): AttachedBrowserHost => {
@@ -670,7 +672,7 @@ export function registerGuiIpc(
     threadId: string,
     kind: ThreadNotificationKind,
     activeThreadId: string | null,
-    targetWindow = getWindow(),
+    targetWindow = getMainWindow(),
     profileSettings = settings.get(),
     profileId = currentProfileKey()
   ): void => {
@@ -849,7 +851,7 @@ export function registerGuiIpc(
       body: `${device} opened an editor connection to this computer. It is the same as shell access, and you can turn it off for ${device} in Devices.`
     })
     notification.on('click', () => {
-      const win = getWindow()
+      const win = getMainWindow()
       if (win && !win.isDestroyed()) {
         if (win.isMinimized()) win.restore()
         win.show()
@@ -867,7 +869,7 @@ export function registerGuiIpc(
       body: `Let ${device}’s editor connect to this computer? Gives shell access.`
     })
     notification.on('click', () => {
-      const win = getWindow()
+      const win = getMainWindow()
       if (win && !win.isDestroyed()) {
         if (win.isMinimized()) win.restore()
         win.show()
@@ -887,7 +889,7 @@ export function registerGuiIpc(
         : `${device} opened a terminal on this computer.`
     })
     notification.on('click', () => {
-      const win = getWindow()
+      const win = getMainWindow()
       if (win && !win.isDestroyed()) {
         if (win.isMinimized()) win.restore()
         win.show()
@@ -905,7 +907,7 @@ export function registerGuiIpc(
       body: `${device} is working on this computer's threads${threadName ? ` (${threadName})` : ''}. Open Settings, Devices to limit what it can do.`
     })
     notification.on('click', () => {
-      const win = getWindow()
+      const win = getMainWindow()
       if (win && !win.isDestroyed()) {
         if (win.isMinimized()) win.restore()
         win.show()
@@ -923,7 +925,7 @@ export function registerGuiIpc(
       body: `${device} opened a folder${projectName ? ` (${projectName})` : ''} as a project on this computer. Open Settings, Devices to see what it did and to limit it.`
     })
     notification.on('click', () => {
-      const win = getWindow()
+      const win = getMainWindow()
       if (win && !win.isDestroyed()) {
         if (win.isMinimized()) win.restore()
         win.show()
@@ -1189,7 +1191,7 @@ export function registerGuiIpc(
       if (next) {
         try {
           settings.set(next)
-          applyWindowAccentBackground(getWindow(), next)
+          applyWindowAccentBackground(getMainWindow(), next)
         } catch {
           /* chrome mirror best-effort */
         }
@@ -1206,7 +1208,7 @@ export function registerGuiIpc(
       if (info?.kind === 'remote-project') notifyRemoteProject(device, typeof info.projectName === 'string' ? info.projectName : '')
     }
     if (event.type === 'ui.focus-intent') {
-      const win = getWindow()
+      const win = getMainWindow()
       if (win && !win.isDestroyed()) {
         if (win.isMinimized()) win.restore()
         win.show()
@@ -1931,7 +1933,7 @@ export function registerGuiIpc(
     void resnapshotBase('base')
   })
 
-  browserView.init(getWindow, (state) => broadcast('browser:state', state))
+  browserView.init(getMainWindow, (state) => broadcast('browser:state', state))
 
   // ── Orchestrator / queue (protocol) ──────────────────────────────────────
 
@@ -2250,7 +2252,7 @@ export function registerGuiIpc(
   // Settings → Storage → Worktree folder. The folder is picked here, with the system's folder picker, and checked by the daemon.
   registerStorageHandler('storage:worktreeFolder', async () => guiMms.request('storage.worktreeFolder', {}))
   registerStorageHandler('storage:chooseWorktreeFolder', async () => {
-    const win = getWindow()
+    const win = getMainWindow()
     const options: Electron.OpenDialogOptions = {
       title: 'Choose a folder for new worktrees',
       buttonLabel: 'Use this folder',
@@ -2280,7 +2282,7 @@ export function registerGuiIpc(
       path = expandFolderPath(target.path)
       if (create) await makeProjectFolder(path)
     } else {
-      const win = getWindow()
+      const win = getMainWindow()
       const result = win
         ? await dialog.showOpenDialog(win, { properties: ['openDirectory'] })
         : await dialog.showOpenDialog({ properties: ['openDirectory'] })
@@ -2316,7 +2318,7 @@ export function registerGuiIpc(
   })
   // Asks for the project's new folder, starting at its current one; null when cancelled.
   registerHandler('projects:changeFolder', async (_e, projectId: string, defaultPath?: unknown) => {
-    const win = getWindow()
+    const win = getMainWindow()
     const options: Electron.OpenDialogOptions = {
       title: 'Choose the project folder',
       properties: ['openDirectory'],
@@ -2363,7 +2365,7 @@ export function registerGuiIpc(
   })
   /** Settings → Computer use: the person picks a Cua Driver file; the page saves its path and the daemon checks it. */
   registerHandler('computerUse:chooseDriver', async () => {
-    const win = getWindow()
+    const win = getMainWindow()
     const options: Electron.OpenDialogOptions = {
       title: 'Choose Cua Driver',
       buttonLabel: 'Use this driver',
@@ -2375,7 +2377,7 @@ export function registerGuiIpc(
   })
   /** The icon file picker, starting in the project's folder. */
   registerHandler('projects:pickIcon', async (_e, defaultPath: unknown) => {
-    const win = getWindow()
+    const win = getMainWindow()
     const options: Electron.OpenDialogOptions = {
       title: 'Choose an icon',
       properties: ['openFile'],
@@ -2390,7 +2392,7 @@ export function registerGuiIpc(
   // window shows another one.
   registerHandler('appearance:chooseWallpaper', async (_e, profileId: unknown) => {
     const expectedProfileId = typeof profileId === 'string' ? profileId : guiMms.getWindowBinding()?.profileId
-    const win = getWindow()
+    const win = getMainWindow()
     const options: Electron.OpenDialogOptions = {
       title: 'Choose a wallpaper',
       properties: ['openFile'],
@@ -3288,7 +3290,7 @@ export function registerGuiIpc(
   // Mousse ID sign-in runs in the system browser and calls back over loopback.
   mousseIdCallbacks?.dispose()
   mousseIdCallbacks = new MousseIdCallbacks(() => {
-    const window = getWindow()
+    const window = getMainWindow()
     if (!window || window.isDestroyed()) return
     if (window.isMinimized()) window.restore()
     window.show()
@@ -3354,7 +3356,7 @@ export function registerGuiIpc(
   // What this profile's window showed last, read from disk at startup; it never waits for the service. The window's
   // preload asks once, synchronously, so its first frame already shows it. Only the main window's own page is answered.
   answerWarmStartView = (event) => {
-    const win = getWindow()
+    const win = getMainWindow()
     const fromWindow = Boolean(win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame?.parent === null)
     if (!fromWindow || !warmStart) {
       event.returnValue = null
@@ -3792,7 +3794,7 @@ export function registerGuiIpc(
   registerHandler('localFiles:open', async (_e, path: unknown) => openLocalPath(path))
   registerHandler('localFiles:showInFolder', async (_e, path: unknown) => { await showFileInFolder(path) })
   registerHandler('localFiles:saveCopy', async (event, path: unknown) =>
-    saveFileCopy(path, BrowserWindow.fromWebContents(event.sender) ?? getWindow(), app.getPath('downloads')))
+    saveFileCopy(path, BrowserWindow.fromWebContents(event.sender) ?? getMainWindow(), app.getPath('downloads')))
   // A file dragged out of the window into Finder, Explorer or another app (fileDrag.ts): the window names it, this
   // process checks that it belongs to the thread and starts the system's drag.
   registerHandler('files:startDrag', async (event, request: unknown) => startFileDrag(event.sender, request, {
@@ -3830,7 +3832,7 @@ export function registerGuiIpc(
   })
   // New project's Change: where new and cloned projects go.
   registerHandler('projects:chooseFolder', async () => {
-    const win = getWindow()
+    const win = getMainWindow()
     const options: Electron.OpenDialogOptions = {
       title: 'Choose where new projects go',
       buttonLabel: 'Use this folder',
@@ -3840,7 +3842,7 @@ export function registerGuiIpc(
     return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]
   })
   registerHandler('github:chooseCloneDestination', async () => {
-    const win = getWindow()
+    const win = getMainWindow()
     const options: Electron.OpenDialogOptions = {
       title: 'Choose an empty folder for the cloned repository',
       buttonLabel: 'Use this folder',
@@ -4182,7 +4184,7 @@ export function registerGuiIpc(
   })
   // A bot's "export your memory" ask and its chat's Attach pick here, with the system's pickers.
   registerHandler('dialog:pickFolder', async (event, request: unknown) => {
-    const win = BrowserWindow.fromWebContents(event.sender) ?? getWindow()
+    const win = BrowserWindow.fromWebContents(event.sender) ?? getMainWindow()
     const input = (request ?? {}) as { title?: unknown; buttonLabel?: unknown }
     const options: Electron.OpenDialogOptions = {
       ...(typeof input.title === 'string' ? { title: input.title } : {}),
@@ -4203,7 +4205,7 @@ export function registerGuiIpc(
   // A page in a browser without a window (a bot's, or a thread's) asks for files: this computer's own dialog
   // picks them, and the window's renderer gets a one-time token for them, never the paths.
   const browserFilesDeps = (event: Electron.IpcMainInvokeEvent): BrowserViewFilesDeps => {
-    const win = BrowserWindow.fromWebContents(event.sender) ?? getWindow()
+    const win = BrowserWindow.fromWebContents(event.sender) ?? getMainWindow()
     return {
       showOpenDialog: (options) => (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options)),
       stat: (path) => stat(path),
@@ -4217,7 +4219,7 @@ export function registerGuiIpc(
     request: ((method: string, params: unknown) => guiMms.request(method as never, params as never)) as BotBrowserWindowDeps['request']
   }))
   registerHandler('dialog:pickExecutable', async (event, request: unknown) => {
-    const win = BrowserWindow.fromWebContents(event.sender) ?? getWindow()
+    const win = BrowserWindow.fromWebContents(event.sender) ?? getMainWindow()
     return pickExecutable((options) => (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options)), request)
   })
   registerHandler('providers:openLoginUrl', async (_e, url: string) => {
@@ -4282,45 +4284,45 @@ export function registerGuiIpc(
     showAttentionCount(attentionCounts.set(sender.id, profile, value))
   })
   registerHandler('window:focusMain', () => {
-    const win = getWindow()
+    const win = getMainWindow()
     if (!win || win.isDestroyed()) return
     if (win.isMinimized()) win.restore()
     win.show()
     win.focus()
   })
   registerHandler('window:minimize', () => {
-    getWindow()?.minimize()
+    getMainWindow()?.minimize()
   })
   registerHandler('window:maximize', () => {
-    const win = getWindow()
+    const win = getMainWindow()
     if (!win) return
     toggleWindowZoom(win, settings)
   })
   registerHandler('window:dragStart', (_e, point: WindowDragPoint) => {
-    const win = getWindow()
+    const win = getMainWindow()
     if (!win) return
     beginWindowDrag(win, settings, point)
   })
   registerHandler('window:dragMove', (_e, point: WindowDragPoint) => {
-    const win = getWindow()
+    const win = getMainWindow()
     if (!win) return
     updateWindowDrag(win, settings, point)
   })
   registerHandler('window:dragEnd', () => {
-    const win = getWindow()
+    const win = getMainWindow()
     if (!win) return
     endWindowDrag(win, settings)
   })
   registerHandler('window:close', () => {
     console.info('[window] Close requested by caption control')
-    getWindow()?.close()
+    getMainWindow()?.close()
   })
   registerHandler('window:isMaximized', () => {
-    const win = getWindow()
+    const win = getMainWindow()
     return win ? isWindowZoomed(win) : false
   })
   registerHandler('clipboard:showCopyMenu', (_e, x: number, y: number, text: string) => {
-    showCopyMenu(getWindow, x, y, text)
+    showCopyMenu(getMainWindow, x, y, text)
   })
   registerHandler('clipboard:writeImage', (_e, png: unknown) => { writePngToClipboard(png) })
   registerHandler('zoom:pageKeyboard', (event, on: unknown) => { setPageKeyboard(event.sender.id, on === true) })

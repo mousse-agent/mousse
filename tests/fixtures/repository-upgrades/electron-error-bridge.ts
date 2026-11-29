@@ -3,6 +3,7 @@ import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { GuiMmsController } from '../../../src/main/mms/GuiMmsController'
 import { registerGuiIpc } from '../../../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../../../src/main/windows/windowRoles'
 import { PresentationState } from '../../../src/main/mms/PresentationState'
 import { getDefaultSettings } from '../../../src/shared/settings'
 
@@ -25,7 +26,7 @@ async function run() {
   // Only IPC transport is under test. Local file/browser/window operations are
   // never invoked; their host services remain inert in this disposable app.
   registerGuiIpc({ guiMms, presentation: new PresentationState(), settings: { get: () => defaults } as never,
-    browserView: { init: () => {} } as never, repoRoot: config.home }, () => win)
+    browserView: { init: () => {} } as never, repoRoot: config.home }, new WindowRoles(win))
   try {
     await guiMms.start()
     await guiMms.prepareWindow(win.webContents)
