@@ -120,6 +120,20 @@
       "expiresAt": "2026-11-29T22:35:46.358Z"
     },
     {
+      "task": "issue-565-window-roles",
+      "session": "Aeonix-c31bcc",
+      "machine": "Aeonix",
+      "branch": "issue-565-window-roles",
+      "paths": [
+        "src/main/index.ts",
+        "src/main/ipc/registerGuiIpc.ts",
+        "src/main/windows/windowRoles.ts",
+        "docs/plans/pill.md"
+      ],
+      "claimedAt": "2026-11-29T20:35:53.128Z",
+      "expiresAt": "2026-11-29T22:35:53.128Z"
+    },
+    {
       "task": "mac-self-update",
       "session": "Animatrix-72cfe2",
       "machine": "Animatrix",
