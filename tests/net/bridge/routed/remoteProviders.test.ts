@@ -340,4 +340,46 @@ describe("Settings → Providers of another computer", () => {
     expect(read.events).toEqual([{ seq: expect.any(Number), kind: 'changed' }])
     expect((await events(read.cursor)).events).toEqual([])
   }, 60_000)
+
+  it("reads a Codex entry's model provider from the other computer's own config.toml without its key, and agrees to it there", async () => {
+    const offer = { table: 'mine', name: 'Mine', baseUrl: 'https://llm.example.com/v1', host: 'llm.example.com', keyMasked: '•••• 9z8y' }
+    const running = { kind: 'custom' as const, table: 'mine', name: 'Mine', host: 'llm.example.com', keyMasked: '•••• 9z8y' }
+    const read = vi.spyOn(owner().instances, 'modelRoute').mockReturnValue({ kind: 'chatgpt', offer })
+    const agreed = vi.spyOn(owner().instances, 'setModelRoute').mockResolvedValue(running)
+    const callerRead = vi.spyOn(t.caller.harness!.instances, 'modelRoute')
+
+    const shown = await t.dispatch('providers.instances.modelRoute', { node: t.node, instanceId: 'codex' })
+    expect(read).toHaveBeenCalledWith('codex')
+    expect(callerRead).not.toHaveBeenCalled()
+    expect(shown.route).toEqual({ kind: 'chatgpt', offer: { table: 'mine', name: 'Mine', baseUrl: offer.baseUrl, host: 'llm.example.com' } })
+
+    const route = { table: 'mine', baseUrl: offer.baseUrl }
+    const changed = await t.dispatch('providers.instances.setModelRoute', { node: t.node, instanceId: 'codex', route })
+    expect(agreed).toHaveBeenCalledWith({ instanceId: 'codex', route })
+    expect(changed.route).toEqual({ kind: 'custom', table: 'mine', name: 'Mine', host: 'llm.example.com' })
+    // Not a single character of the key, masked or not, crosses to this computer.
+    expect(JSON.stringify([shown, changed])).not.toContain('9z8y')
+  }, 60_000)
+
+  it("lets a computer the other one keeps to viewing read a Codex entry's model provider there, never agree to one", async () => {
+    vi.spyOn(owner().instances, 'modelRoute').mockReturnValue({ kind: 'chatgpt' })
+    const agreed = vi.spyOn(owner().instances, 'setModelRoute').mockResolvedValue({ kind: 'chatgpt' })
+    await t.owner.net.request('bridge.policy', { node: t.callerNode, work: false })
+    try {
+      expect((await t.dispatch('providers.instances.modelRoute', { node: t.node, instanceId: 'codex' })).route).toEqual({ kind: 'chatgpt' })
+      await t.refused(t.dispatch('providers.instances.setModelRoute', { node: t.node, instanceId: 'codex', route: null }))
+      expect(agreed).not.toHaveBeenCalled()
+    } finally {
+      await t.owner.net.request('bridge.policy', { node: t.callerNode, work: true })
+    }
+  }, 60_000)
+
+  it('names the config.toml each Codex setup would read on the other computer, asked of that computer', async () => {
+    const file = { path: '/home/owner/.mousse/harness/codex_codex-2/home/config.toml', shared: false }
+    const asked = vi.spyOn(owner().instances, 'addPreview').mockReturnValue({ settingsFile: file })
+    const config = { displayName: 'Codex', setup: 'managed' }
+    const reply = await t.dispatch('providers.instances.addPreview', { node: t.node, driver: 'codex', config })
+    expect(asked).toHaveBeenCalledWith({ driver: 'codex', config })
+    expect(reply).toEqual({ settingsFile: file })
+  }, 60_000)
 })

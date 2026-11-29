@@ -1,7 +1,9 @@
 import { createContext, useContext } from 'react'
 import type { InstanceSnapshot, ModelRefreshResult } from '../../shared/harness/status'
+import type { ModelRouteView, SetModelRouteInput } from '../../shared/harness/modelRoute'
 import type {
   AddInstanceInput,
+  AddPreview,
   InstanceConfigPatch,
   ModelPrefsPatch,
   ProviderAddOption,
@@ -39,6 +41,12 @@ export interface ProvidersApi {
     refreshModels(instanceId: string): Promise<InstanceSnapshot>
     refreshAllModels(): Promise<ModelRefreshResult[]>
     setModelPrefs(instanceId: string, patch: ModelPrefsPatch): Promise<InstanceSnapshot>
+    /** A Codex entry's model provider, read from that computer's config.toml; another computer's comes without the key. */
+    modelRoute(instanceId: string): Promise<ModelRouteView | null>
+    /** Agrees there to the offer as it was read, or `route: null` for ChatGPT again. */
+    setModelRoute(input: SetModelRouteInput): Promise<ModelRouteView>
+    /** The settings file an entry added with `input` would read there, before it is added. */
+    addPreview(input: Pick<AddInstanceInput, 'driver' | 'config'>): Promise<AddPreview>
   }
   /** Model servers running on that computer (Add provider → Local models). Detection runs only when called. */
   local: {
@@ -103,7 +111,10 @@ export function providersApi(node?: string): ProvidersApi {
       recheck: (instanceId) => call('instances.recheck', { instanceId }),
       refreshModels: (instanceId) => call('instances.refreshModels', { instanceId }),
       refreshAllModels: () => call('instances.refreshAllModels'),
-      setModelPrefs: (instanceId, patch) => call('instances.setModelPrefs', { instanceId, patch })
+      setModelPrefs: (instanceId, patch) => call('instances.setModelPrefs', { instanceId, patch }),
+      modelRoute: (instanceId) => call('instances.modelRoute', { instanceId }),
+      setModelRoute: ({ instanceId, route }) => call('instances.setModelRoute', { instanceId, route }),
+      addPreview: ({ driver, config }) => call('instances.addPreview', { driver, ...(config ? { config } : {}) })
     },
     // Found on that computer's own loopback; a server's key goes there in `connect` and nowhere else.
     local: {

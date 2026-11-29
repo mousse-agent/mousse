@@ -123,6 +123,7 @@ import { messageRows, textOffsetProblem } from '../run/mcp/appTools/messageRows'
 import { THREAD_RESULT_MAX_CHARS } from '../run/mcp/appTools/thread'
 import { buildRemovedSubagentView, buildSubagentView } from '../run/delegation/subagentView'
 import { connectionIsLocal, listedProjectsFor, listedThreadsFor } from './threadVisibility'
+import { routeSummary } from '../../shared/harness/modelRoute'
 import { localOnlyThreadIds, threadFolderIsLocalOnly } from '../data/localOnlyThreads'
 import { threadFolderExpired } from '../data/expiredThreads'
 import { isLocalOnlyThread, isSideChatThread } from '../../shared/threadLineage'
@@ -2141,6 +2142,17 @@ function refuseAboveDeviceLimit(ctx: HandlerContext, job: ScheduledJob | undefin
 /** An automation of another computer () that reached this one's store (routing is off): never acted on here. */
 function refuseOtherComputersJob(id: string): void {
   if (parseQualifiedId(id)) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on working on threads of your other computers in Settings, Devices.', { id })
+}
+
+/**
+ * Who may call a provider row that reads or agrees to something of this computer's own files: a window here (false),
+ * or another of the user's computers through its routed row, admitted by this computer's checks for that device
+ * (true). Any other client is refused with `message`.
+ */
+function routedProviderCaller(ctx: HandlerContext, message: string): boolean {
+  if (connectionIsLocal(ctx.connection)) return false
+  if (ctx.connection?.clientType === 'bridge' && ctx.connection.bridgeCaller) return true
+  throw new DomainRpcError('forbidden', message)
 }
 
 /** The profile services the scheduled-job checks read (model, mode and workspace of a job). */
@@ -4732,6 +4744,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const { snapshot, existed } = await harnessGateway(ctx).instances.addInstance(asAddInstanceInput(params))
       return { snapshot, ...(existed ? { existed: true } : {}) }
     }
+    case 'providers.instances.addPreview': {
+      const { driver, config } = asAddInstanceInput(params)
+      return harnessGateway(ctx).instances.addPreview({ driver, ...(config ? { config } : {}) })
+    }
     case 'providers.instances.setSecret': {
       const p = isObject(params) ? params : {}
       const instanceId = asInstanceId(p.instanceId)
@@ -4820,20 +4836,22 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         })
       }
     }
-    // A Codex entry's model provider (docs/plans/codex-own-provider.md): read from and agreed to on
-    // its own computer only, like the settings file it comes from. The key is only ever masked.
+    // A Codex entry's model provider (docs/plans/codex-own-provider.md): a window here, or another of the user's computers through its routed row (which
+    // this computer admitted with its own checks for that device). The other computer reads a summary without the key.
     case 'providers.instances.modelRoute': {
-      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', "A provider's model provider is read on its own computer")
+      const routed = routedProviderCaller(ctx, "A provider's model provider is read on its own computer")
       const p = isObject(params) ? params : {}
-      return { route: harnessGateway(ctx).instances.modelRoute(asInstanceId(p.instanceId)) ?? null }
+      const route = harnessGateway(ctx).instances.modelRoute(asInstanceId(p.instanceId))
+      return { route: route ? (routed ? routeSummary(route) : route) : null }
     }
     case 'providers.instances.setModelRoute': {
-      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', "A provider's model provider is chosen on its own computer")
+      const routed = routedProviderCaller(ctx, "A provider's model provider is chosen on its own computer")
       const p = isObject(params) ? params : {}
       const raw = p.route
       if (raw !== null && !isObject(raw)) throw new DomainRpcError('invalid_params', 'route must be an object or null')
       const route = raw === null ? null : { table: asString(raw.table, 'route.table', 256), baseUrl: asString(raw.baseUrl, 'route.baseUrl', 2048) }
-      return { route: await harnessGateway(ctx).instances.setModelRoute({ instanceId: asInstanceId(p.instanceId), route }) }
+      const view = await harnessGateway(ctx).instances.setModelRoute({ instanceId: asInstanceId(p.instanceId), route })
+      return { route: routed ? routeSummary(view) : view }
     }
     case 'providers.instances.refreshModels': {
       const p = isObject(params) ? params : {}

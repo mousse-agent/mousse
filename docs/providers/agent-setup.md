@@ -241,9 +241,12 @@ with it, see [Claude's client name](claude-native-proxy.md).
 
 ## Codex, a second account
 
-- Add provider → Codex → Use my Codex CLI, once the user's own Codex is added, adds
-  another account on the same `codex` with a home of its own. (A managed entry, which downloads its
-  own Codex and signs in with ChatGPT inside Mousse, is a separate setup and is unchanged.) An
+- Add provider → Codex → Configure manually offers one Codex setup with two choices: **Use my
+  existing Codex setup** and **Set up a separate Codex in Mousse** (a managed entry, which downloads
+  its own Codex and signs in with ChatGPT inside Mousse). Each names the `config.toml` it would read
+  on the computer the page shows, as that computer answers `providers.instances.addPreview`.
+- Use my existing Codex setup, once the user's own Codex is added, adds
+  another account on the same `codex` with a home of its own. An
   added entry may also be put on the user's own home; it then runs as the built-in does, with the
   terminal sign-in.
 - An added entry with its own home runs every process (status, chats, sign-in, sign-out) with

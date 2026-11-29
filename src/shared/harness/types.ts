@@ -588,6 +588,15 @@ export interface AddInstanceInput {
   signIn?: 'ambient'
 }
 
+/**
+ * `providers.instances.addPreview`: what an entry added with `{ driver, config }` would read on its computer, before
+ * it is added. `settingsFile` is the agent's own settings file there (Codex's config.toml), `shared` when the user's
+ * terminal CLI reads it too; absent for an agent without one.
+ */
+export interface AddPreview {
+  settingsFile?: { path: string; shared: boolean }
+}
+
 /** How an Add option signs in once added: a pasted key, a browser sign-in, or the environment's credentials. */
 export type AddOptionMethod = 'api_key' | 'oauth' | 'ambient'
 

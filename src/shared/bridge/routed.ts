@@ -828,7 +828,7 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // there. A key or a pasted sign-in answer travels in this call only and is saved on the owner; the caller keeps
   // nothing of it. The caller's page reads with `providers.events` what happened to the operations it started
   // (progress, sign-in prompts) and whether the entries changed: answered from memory, never written to disk on either
-  // computer. A provider's own settings file and moving an entry stay with a window of the computer itself. Checking an
+  // computer. Editing a provider's own settings file and moving an entry stay with a window of the computer itself. Checking an
   // entry again keeps nothing in the ledger but starts its agent, so it needs the work grant (`METHOD_ACCESS`); what
   // picks the program an agent runs, or removes its install, needs terminal access too (`choosesProgram`).
   'providers.events': read('computer', ['after']),
@@ -850,6 +850,13 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'providers.instances.refreshModels': write('computer', ['instanceId'], { required: ['instanceId'] }),
   'providers.instances.refreshAllModels': write('computer', []),
   'providers.instances.setModelPrefs': write('computer', ['instanceId', 'patch'], { required: ['instanceId', 'patch'] }),
+  // A Codex entry's model provider, read from that computer's own config.toml: the owner answers a summary (the table,
+  // its name and host) and never the key, not even masked. Agreeing names the offer exactly as that computer read it
+  // (its table and base URL), or `null` for ChatGPT; the key stays in that computer's file.
+  'providers.instances.modelRoute': read('computer', ['instanceId'], { required: ['instanceId'] }),
+  'providers.instances.setModelRoute': write('computer', ['instanceId', 'route'], { required: ['instanceId'] }),
+  // The settings file a new entry would read there, before Add: the Codex setup choice names it.
+  'providers.instances.addPreview': read('computer', ['driver', 'config'], { required: ['driver'] }),
   // Local model servers of that computer, found on its own loopback; a server's key travels in `connect` only.
   'providers.local.detect': read('computer', []),
   'providers.local.connect': write('computer', ['address', 'apiKey', 'allowCleartext'], { required: ['address'] }),
@@ -1331,7 +1338,7 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'The inbox (runs, Needs you and Tuning notes) is kept by the computer that runs the automations, and read and changed there.'
   },
   {
-    methods: ['providers.instances.vendorSettings', 'providers.instances.setVendorSetting', 'providers.instances.modelRoute', 'providers.instances.setModelRoute', 'providers.instances.move'],
+    methods: ['providers.instances.vendorSettings', 'providers.instances.setVendorSetting', 'providers.instances.move'],
     reason:
       "A provider's own settings file is read and changed from a window of its computer only, and so is moving an entry, which can copy a saved key."
   },

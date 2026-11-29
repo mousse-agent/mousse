@@ -1,6 +1,7 @@
 import type { InstanceSnapshot, ModelRefreshResult, ProviderSnapshotsEvent } from '../../shared/harness/status'
 import type {
   AddInstanceInput,
+  AddPreview,
   BinaryFingerprint,
   BindPolicy,
   CustomModel,
@@ -501,6 +502,8 @@ export interface HarnessInstances {
    * Mousse manages, and when the file no longer offers what was agreed to.
    */
   setModelRoute(input: SetModelRouteInput): Promise<ModelRouteView>
+  /** The settings file an entry added with `input` would read, before it is added (the Add dialog's setup choice). */
+  addPreview(input: Pick<AddInstanceInput, 'driver' | 'config'>): AddPreview
   refreshModels(instanceId: string): Promise<InstanceSnapshot>
   /**
    * Refreshes the model list of every enabled instance (Settings → Providers → "Refresh models"),
@@ -1065,6 +1068,7 @@ export class Harness implements HarnessGateway {
       setVendorSetting: (input) => this.setVendorSetting(input),
       modelRoute: (instanceId) => this.record(instanceId, { allowDisabled: true }).runtime.modelRoute?.(),
       setModelRoute: (input) => this.setModelRoute(input),
+      addPreview: (input) => this.addPreview(input),
       refreshModels: (instanceId) => this.refreshModels(instanceId),
       refreshAllModels: () => this.refreshAllModels(),
       move: (fromInstanceId, toInstanceId, options) => this.move(fromInstanceId, toInstanceId, options),
@@ -2469,7 +2473,7 @@ export class Harness implements HarnessGateway {
     const builtIn = isBuiltInInstance(instanceId, entry.driver)
     const stateDir = instanceStateDir(this.options.profileHome, instanceId)
     const revision = this.counters.get(instanceId).configRevision
-    const home = alwaysPrivate(driver, config) || (config.home === 'private' && !builtIn) ? join(stateDir, 'home') : undefined
+    const home = this.homeFor(driver, config, instanceId)
     // The entry's telemetry switch: set last on every process it starts (Settings → Providers).
     const enforced = telemetryEnforced(driver, config, home)
     const env = instanceEnv({
@@ -3051,8 +3055,7 @@ export class Harness implements HarnessGateway {
   private vendorSettingsTarget(record: InstanceRecord): VendorSettingsTarget | undefined {
     const file = record.driver.settingsFile
     if (!file) return undefined
-    const env = record.env.home ? ownedLaunchEnv(record.entry.driver, record.env, record.config.env) : { ...record.env.env, ...(record.config.env ?? {}) }
-    const path = file.path(env, record.config)
+    const path = file.path(launchEnvOf(record.entry.driver, record.env, record.config), record.config)
     return path ? { path, shared: !record.env.home, file } : undefined
   }
 
@@ -3220,28 +3223,16 @@ export class Harness implements HarnessGateway {
   // -- Mutations --------------------------------------------------------------------------------
 
   /**
-   * Adds an entry; an explicit add, so a removed (tombstoned) id comes back with a fresh entry. A
-   * driver with fixed ids (`instanceIdFor`) returns an existing entry unchanged (`existed`).
-   * `internal.profile` is the entry's profile, which only Mousse sets (the bot runner); no client passes one.
+   * Where `add` would put a new entry of `driver` (one without a fixed id): its id and the config it would store.
+   * Throws what `add` would refuse with. `add` and the Add dialog's preview (`addPreview`) both use it, so the
+   * settings file the dialog names is the one the entry will read.
    */
-  private async add(input: AddInstanceInput, internal: Pick<InstanceConfig, 'profile'> = {}): Promise<{ snapshot: InstanceSnapshot; existed: boolean }> {
-    const driver = this.drivers.get(input.driver)
-    if (!driver) return harnessFail('unsupported', `Mousse cannot add a ${input.driver} instance.`)
-    const patch = input.config ?? {}
-    if (input.signIn === 'ambient') {
-      // Cloud credentials are checked before anything is written: a failed check adds no entry.
-      if (!driver.instanceIdFor || !driver.verifyAmbient) return harnessFail('unsupported', `${driver.label} has no cloud credentials to check.`)
-      const instanceId = driver.instanceIdFor(patch)
-      await this.removing.get(instanceId)
-      // Read before the check: the credential it saves seeds the entry on the next read.
-      const existed = Object.prototype.hasOwnProperty.call(this.instanceMap.list(), instanceId)
-      const verified = await driver.verifyAmbient(patch)
-      if (!verified.success) return harnessFail('signed_out', verified.error || 'Could not verify the credentials.', instanceId)
-      await this.addFixed(driver, patch, false)
-      await this.credentialsChanged(instanceId, { refreshModels: true })
-      return { snapshot: this.snapshot(instanceId, { kind: 'device' }), existed }
-    }
-    if (driver.instanceIdFor) return this.addFixed(driver, patch)
+  private planAdd(
+    driver: HarnessDriver,
+    patch: InstanceConfigPatch,
+    slug: string | undefined,
+    internal: Pick<InstanceConfig, 'profile'> = {}
+  ): { instanceId: string; config: Record<string, unknown> } {
     if (patch.provider !== undefined) return harnessFail('unsupported', `${driver.label} takes no model provider.`)
     const entries = this.instanceMap.list()
     const hasOne = Object.values(entries).some((entry) => entry.driver === driver.kind)
@@ -3267,13 +3258,12 @@ export class Harness implements HarnessGateway {
       }
       // An id whose state directory is still on disk (a removal that could not delete it) is taken.
       const taken = new Set(Object.keys(entries))
-      instanceId = addedInstanceId(driver.kind, named.displayName ?? undefined, taken, input.slug)
+      instanceId = addedInstanceId(driver.kind, named.displayName ?? undefined, taken, slug)
       while (existsSync(instanceStateDir(this.options.profileHome, instanceId))) {
         taken.add(instanceId)
-        instanceId = addedInstanceId(driver.kind, named.displayName ?? undefined, taken, input.slug)
+        instanceId = addedInstanceId(driver.kind, named.displayName ?? undefined, taken, slug)
       }
     }
-    await this.removing.get(instanceId)
     const config = useOwnSetup
       ? this.applyConfigPatch({}, {
           ...(patch.displayName ? { displayName: patch.displayName } : {}),
@@ -3284,6 +3274,57 @@ export class Harness implements HarnessGateway {
         }, driver)
       : this.applyConfigPatch({ home: driver.privateHome && rule !== 'forbidden' ? 'private' : 'default' }, named, driver)
     if (internal.profile && !useOwnSetup && config.home === 'private') config.profile = internal.profile
+    return { instanceId, config }
+  }
+
+  /**
+   * The settings file a new entry of `input.driver` would read (`HarnessDriver.settingsFile`), before it is added:
+   * found as `add` would place it and as `vendorSettingsTarget` reads it. Nothing is written or started. Undefined
+   * for a driver without one, or one whose entries have fixed ids.
+   */
+  private addPreview(input: Pick<AddInstanceInput, 'driver' | 'config'>): AddPreview {
+    const driver = this.drivers.get(input.driver)
+    if (!driver) return harnessFail('unsupported', `Mousse cannot add a ${input.driver} instance.`)
+    if (!driver.settingsFile || driver.instanceIdFor) return {}
+    const { instanceId, config: stored } = this.planAdd(driver, input.config ?? {}, undefined)
+    const config = driver.decodeConfig(stored, instanceId)
+    const home = this.homeFor(driver, config, instanceId)
+    const env = instanceEnv({ instanceId, driver: driver.kind, configRevision: 0, ...(home ? { home } : {}), searchPath: this.searchPath })
+    const path = driver.settingsFile.path(launchEnvOf(driver.kind, env, config), config)
+    return path ? { settingsFile: { path, shared: !home } } : {}
+  }
+
+  /** The private home an entry runs in, or undefined for the user's own. */
+  private homeFor(driver: HarnessDriver, config: InstanceConfig, instanceId: string): string | undefined {
+    const builtIn = isBuiltInInstance(instanceId, driver.kind)
+    return alwaysPrivate(driver, config) || (config.home === 'private' && !builtIn) ? join(instanceStateDir(this.options.profileHome, instanceId), 'home') : undefined
+  }
+
+  /**
+   * Adds an entry; an explicit add, so a removed (tombstoned) id comes back with a fresh entry. A
+   * driver with fixed ids (`instanceIdFor`) returns an existing entry unchanged (`existed`).
+   * `internal.profile` is the entry's profile, which only Mousse sets (the bot runner); no client passes one.
+   */
+  private async add(input: AddInstanceInput, internal: Pick<InstanceConfig, 'profile'> = {}): Promise<{ snapshot: InstanceSnapshot; existed: boolean }> {
+    const driver = this.drivers.get(input.driver)
+    if (!driver) return harnessFail('unsupported', `Mousse cannot add a ${input.driver} instance.`)
+    const patch = input.config ?? {}
+    if (input.signIn === 'ambient') {
+      // Cloud credentials are checked before anything is written: a failed check adds no entry.
+      if (!driver.instanceIdFor || !driver.verifyAmbient) return harnessFail('unsupported', `${driver.label} has no cloud credentials to check.`)
+      const instanceId = driver.instanceIdFor(patch)
+      await this.removing.get(instanceId)
+      // Read before the check: the credential it saves seeds the entry on the next read.
+      const existed = Object.prototype.hasOwnProperty.call(this.instanceMap.list(), instanceId)
+      const verified = await driver.verifyAmbient(patch)
+      if (!verified.success) return harnessFail('signed_out', verified.error || 'Could not verify the credentials.', instanceId)
+      await this.addFixed(driver, patch, false)
+      await this.credentialsChanged(instanceId, { refreshModels: true })
+      return { snapshot: this.snapshot(instanceId, { kind: 'device' }), existed }
+    }
+    if (driver.instanceIdFor) return this.addFixed(driver, patch)
+    const { instanceId, config } = this.planAdd(driver, patch, input.slug, internal)
+    await this.removing.get(instanceId)
     const entry: ProviderInstanceConfig = { driver: driver.kind, enabled: true, config }
     // An instance with a vendor mirror starts signed in, takes the launch settings its vendor file
     // still holds (a re-added built-in keeps them, as the seed does) unless the add set them, and
@@ -4637,6 +4678,11 @@ export class Harness implements HarnessGateway {
 /** The driver keeps every instance in a Mousse-owned home (for some configs, e.g. Pi's RPC engine). */
 function alwaysPrivate(driver: HarnessDriver, config: InstanceConfig): boolean {
   return typeof driver.alwaysPrivateHome === 'function' ? driver.alwaysPrivateHome(config) : driver.alwaysPrivateHome === true
+}
+
+/** The environment an entry's processes start with: its own home's, else the user's with the entry's variables. */
+function launchEnvOf(driver: HarnessDriverKind, env: InstanceEnv, config: InstanceConfig): NodeJS.ProcessEnv {
+  return env.home ? ownedLaunchEnv(driver, env, config.env) : { ...env.env, ...(config.env ?? {}) }
 }
 
 /** Driver, revision and home: a change in any builds a new runtime (and a new epoch). */
