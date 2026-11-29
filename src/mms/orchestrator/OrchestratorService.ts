@@ -17352,10 +17352,12 @@ export class OrchestratorService extends EventEmitter {
         : undefined
       const answeredAs = this.answeredAsPreamble && !opts?.bot ? this.threadStore?.getThread(session.threadId)?.answeredAs : undefined
       // A provider continuation already has its own prompt. Other turns without a known initiating caller
-      // (e.g. a goal or a usage-limit resume) never pick up the bot's kept memories.
+      // (e.g. a schedule, goal, wake or usage-limit resume) never pick up the bot's kept memories.
       const reader = opts?.sentFrom?.node
+      const source = opts?.source
+      const automatic = source === GOAL_SOURCE || source === 'schedule' || source === 'wake'
       const botPack = answeredAs && displayUserMessage && !reuseLastUser && !turnInput.continuation &&
-        opts?.source !== GOAL_SOURCE && (opts?.source !== 'remote' || reader)
+        !automatic && (source !== 'remote' || reader)
         ? this.answeredAsPreamble?.(answeredAs.botId, reader)
         : undefined
       // Native runtimes may have kept the earlier preamble. Rebuild from the ordinary thread history
@@ -20109,6 +20111,7 @@ export class OrchestratorService extends EventEmitter {
       const workflow = await this.admitBackgroundWorkflowTurn({
         content,
         source: 'remote',
+        sentFrom: opts?.sentFrom,
         threadId,
         signal,
         session,
@@ -20197,6 +20200,7 @@ export class OrchestratorService extends EventEmitter {
   private async admitBackgroundWorkflowTurn(input: {
     content: string
     source: 'remote' | 'schedule'
+    sentFrom?: Thread['sentFrom']
     requestId?: string
     threadId?: string
     signal: AbortSignal
@@ -20234,6 +20238,8 @@ export class OrchestratorService extends EventEmitter {
         true,
         {
           suppressAutoQueueDrain: true,
+          source: input.source,
+          sentFrom: input.sentFrom,
           externalSignal: input.signal,
           admissionHeld: input.admissionHeld,
           onUserInputAccepted: input.onUserInputAccepted
