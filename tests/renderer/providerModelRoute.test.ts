@@ -94,6 +94,7 @@ describe("a Codex entry's model provider", () => {
     await mount({ ...entry, config: { home: 'private', args: [], env: {}, setup: 'managed' } } as InstanceSnapshot)
     const sections = [...host.querySelectorAll('h3, h4, [role="heading"]')].map((heading) => heading.textContent)
     expect(sections).toContain('Environment')
+    expect(host.querySelector('button[aria-label="Add variable"]')).not.toBeNull()
     expect(sections).not.toContain('Runtime')
   })
 })
