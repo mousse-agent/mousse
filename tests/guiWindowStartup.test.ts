@@ -10,7 +10,9 @@ const startup = vi.hoisted(() => {
     pending, ready, ipc: false, chrome: false, windows: [] as Array<any>, controller: null as any, controllers: [] as Array<any>, ipcDeps: null as any, failLoads: 0, switches, featuresWhenReady: undefined as string | undefined,
     // The notification-area icon main makes on Windows.
     tray: { enabled: false, made: [] as Array<{ destroyed: boolean; template: Array<{ label?: string; click?: () => void }> }> },
-    stopServiceForQuit: null as any
+    stopServiceForQuit: null as any,
+    readSettings: undefined as (() => Promise<unknown>) | undefined,
+    registerShortcut: vi.fn(() => true), unregisterShortcuts: vi.fn()
   }
 })
 
@@ -29,7 +31,8 @@ vi.mock('electron', async () => {
   })
   class BrowserWindow extends EventEmitter {
     readonly #webContents = Object.assign(new EventEmitter(), {
-      id: 123, setWindowOpenHandler: vi.fn(), isDestroyed: () => false
+      id: 123, setWindowOpenHandler: vi.fn(), isDestroyed: () => false,
+      send: vi.fn(), isLoadingMainFrame: () => false
     })
     // As in Electron: a destroyed window's webContents cannot be read, also not in its own `closed`.
     get webContents() {
@@ -49,18 +52,24 @@ vi.mock('electron', async () => {
       expect(startup.chrome).toBe(true)
       expect(url).not.toMatch(/^data:/)
       this.emit('ready-to-show')
+      this.#webContents.emit('did-finish-load')
     })
     readonly loadFile = vi.fn(async () => {
       if (startup.failLoads > 0) { startup.failLoads--; throw new Error('load failed') }
       expect(startup.ipc).toBe(true)
       expect(startup.chrome).toBe(true)
       this.emit('ready-to-show')
+      this.#webContents.emit('did-finish-load')
     })
     readonly show = vi.fn()
+    readonly showInactive = vi.fn()
     readonly focus = vi.fn()
     // Linux window shaping reads bounds and state on attach.
     readonly getBounds = () => ({ x: 0, y: 0, width: 1200, height: 800 })
     readonly setShape = vi.fn()
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    removeMenu() {}
     isMaximized() { return false }
     isMinimized() { return false }
     isFullScreen() { return false }
@@ -78,9 +87,14 @@ vi.mock('electron', async () => {
     on() {}
     destroy() { this.destroyed = true }
   }
+  const workArea = { x: 0, y: 0, width: 1200, height: 800 }
   return {
     app, BrowserWindow, Tray, Menu: { buildFromTemplate: (template: unknown) => ({ template }) }, ipcMain: Object.assign(new EventEmitter(), { handle: vi.fn(), removeHandler: vi.fn() }),
     nativeTheme: { shouldUseDarkColors: true },
+    screen: Object.assign(new EventEmitter(), {
+      getAllDisplays: () => [{ bounds: workArea, workArea, scaleFactor: 1 }], getPrimaryDisplay: () => ({ workArea })
+    }),
+    globalShortcut: { register: startup.registerShortcut, unregisterAll: startup.unregisterShortcuts },
     powerSaveBlocker: { start: () => 0, stop: () => undefined },
     dialog: { showErrorBox: vi.fn() }, shell: { openExternal: vi.fn() },
     protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn() },
@@ -98,7 +112,8 @@ vi.mock('../src/mms/settings/SettingsStore', async () => {
 vi.mock('../src/main/mms/GuiMmsController', () => ({ GuiMmsController: class {
   start = vi.fn(() => startup.pending)
   prepareWindow = vi.fn(() => startup.pending)
-  request = vi.fn(async () => ({ settings: {} }))
+  request = vi.fn(async () => startup.readSettings?.() ?? { settings: {} })
+  stop = vi.fn(async () => {})
   on = vi.fn()
   setAttachedBrowserHost = vi.fn()
   setConnectionLog = vi.fn()
@@ -219,4 +234,39 @@ it('recreates the main window through the pill’s Open Mousse callback', async 
   expect(startup.windows.filter(window => !window.isDestroyed())).toEqual([reopened])
   expect(reopened).not.toBe(original)
   expect(reopened.show).toHaveBeenCalled()
+})
+
+it('delivers a second launch to the pill once settings arrive, leaves the main window alone, and unregisters on quit', async () => {
+  vi.resetModules()
+  startup.windows.length = 0
+  startup.tray.enabled = false
+  startup.registerShortcut.mockClear()
+  startup.unregisterShortcuts.mockClear()
+  const { app } = await import('electron') as unknown as { app: import('node:events').EventEmitter }
+  app.removeAllListeners('second-instance')
+  app.removeAllListeners('before-quit')
+  const snapshot = Promise.withResolvers<unknown>()
+  startup.readSettings = () => snapshot.promise
+  vi.stubEnv('XDG_SESSION_TYPE', 'x11')
+  vi.stubEnv('WAYLAND_DISPLAY', undefined)
+  try {
+    await import('../src/main/index')
+    await vi.waitFor(() => expect(startup.controller.request).toHaveBeenCalledWith('settings.get'))
+    const main = startup.windows[0]
+    app.emit('second-instance', {}, ['mousse', '--pill=quick-chat'])
+    expect(main.focus).not.toHaveBeenCalled()
+    expect(startup.windows).toHaveLength(1)
+    snapshot.resolve({ settings: { pill: { enabled: true } } })
+    await vi.waitFor(() => expect(startup.windows).toHaveLength(2))
+    const pill = startup.windows[1]
+    expect(pill.webContents.send).toHaveBeenCalledExactlyOnceWith('pill:action', 'quick-chat')
+    expect(main.webContents.send).not.toHaveBeenCalledWith('pill:action', 'quick-chat')
+    expect(pill.focus).not.toHaveBeenCalled()
+    expect(startup.registerShortcut).toHaveBeenCalledTimes(4)
+    app.emit('before-quit', { preventDefault: vi.fn() })
+    expect(startup.unregisterShortcuts).toHaveBeenCalledOnce()
+  } finally {
+    vi.unstubAllEnvs()
+    startup.readSettings = undefined
+  }
 })
