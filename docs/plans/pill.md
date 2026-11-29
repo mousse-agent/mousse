@@ -194,8 +194,7 @@ Read at `e067e95b9`; file and line references are from that commit.
 - Missing entirely: end-of-turn detection, speaking text that is still arriving, interrupting by voice, choosing an
   audio device, capturing the computer's audio, recordings longer than a message (the provider path caps at 2.2 MB,
   `src/shared/dictation.ts:421`).
-- `SharedArrayBuffer` is switched on for the main window only (`index.ts:336`), so speech-to-text in another window
-  would run on one thread.
+- The main window and the pill (B1) both enable `SharedArrayBuffer` for multithreaded speech-to-text.
 
 **Composers**
 
@@ -525,7 +524,8 @@ as too much memory (then option B of 4.3).
 
 ### 6.6 Meeting notes
 
-- **The record** (`src/mms/meetings/`, daemon): `meetings.start`, `.append`, `.pause`, `.finish`, `.get`, `.list`. A
+- **The record** (`src/mms/meetings/`, daemon): `meetings.start`, `.append`, `.pause`, `.resume`, `.transcribe`,
+  `.interrupt`, `.finish`, `.get`, `.list`. A
   meeting has an id, times, its sources, its state (recording, paused, transcribing, done, interrupted), a
   transcript file that grows by segments (`{ start, end, source, text }`) and, once made, its notes thread.
   `MmsProfileServices` recovers interrupted meetings when each profile starts. The Bridge table classifies these
