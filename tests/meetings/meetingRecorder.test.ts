@@ -258,6 +258,20 @@ it('limits provider uploads to one short WAV at a time', async () => {
   expect(speech.transcribe).not.toHaveBeenCalled()
 })
 
+it.each(['stop', 'pause'] as const)('transcribes the short tail after a forced cut on %s', async action => {
+  const recorder = await startMeetingRecorder({ profileId, selection: choice })
+  receive!(new Float32Array(MEETING_CHUNK_SECONDS * rate).fill(0.25))
+  await recorder[action]()
+  await tick()
+  const { segments } = await api.meetings.get(profileId, recorder.snapshot.record.id)
+  expect(segments).toHaveLength(2)
+  expect(segments[1].start).toBe(segments[0].end)
+  expect(segments[1].end - segments[1].start).toBeLessThan(100)
+  expect(segments[1].end).toBe(MEETING_CHUNK_SECONDS * 1000)
+  expect(speech.transcribe.mock.calls[1][1]).toHaveLength(rate / 10)
+  if (action === 'pause') await recorder.cancel()
+})
+
 it('discards waiting audio on renderer crash and interrupts the record', async () => {
   const claim = await api.speech.claimMicrophone('meeting')
   if (!('token' in claim)) throw new Error('Expected the microphone')

@@ -227,7 +227,7 @@ class ActiveMeetingRecorder implements MeetingRecorder {
   private queue(samples: Float32Array): void {
     const start = this.cursor
     this.cursor += 1000 * samples.length / MEETING_SAMPLE_RATE
-    if (samples.length < MIN_SAMPLES || isSilent(samples)) return
+    if (isSilent(samples)) return
     const chunk = { start, end: this.cursor, source: this.source.label, samples }
     this.total++
     if (!this.processing && this.head === this.tail) {
@@ -290,6 +290,9 @@ class ActiveMeetingRecorder implements MeetingRecorder {
   }
 
   private async recognize(selection: DictationSelection, samples: Float32Array): Promise<string> {
+    // Pad a short tail for the recognizer. The transcript times still describe the recorded samples.
+    const audio = samples.length < MIN_SAMPLES ? new Float32Array(MIN_SAMPLES) : samples
+    if (audio !== samples) audio.set(samples)
     let timer: ReturnType<typeof setTimeout> | undefined
     const deadline = new Promise<never>((_resolve, reject) => {
       this.cancelRecognition = reject
@@ -297,13 +300,14 @@ class ActiveMeetingRecorder implements MeetingRecorder {
     })
     try {
       const work = selection.source === 'local'
-        ? this.localEngine!.transcribeLocalSamples(selection.modelId, samples)
+        ? this.localEngine!.transcribeLocalSamples(selection.modelId, audio)
         : transcribeWithProvider(selection.providerId, selection.modelId,
-            new Blob([encodeWav(samples, MEETING_SAMPLE_RATE)], { type: 'audio/wav' }))
+            new Blob([encodeWav(audio, MEETING_SAMPLE_RATE)], { type: 'audio/wav' }))
       return await Promise.race([work, deadline])
     } finally {
       clearTimeout(timer)
       this.cancelRecognition = undefined
+      if (audio !== samples) audio.fill(0)
     }
   }
 
