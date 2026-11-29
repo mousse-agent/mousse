@@ -24,8 +24,8 @@ import { activeAccountsLabel, UsageAccountsView } from './UsageAccountsView'
 import { UsageResetsChip } from './UsageResetsChip'
 import { soonestCredit, UsageResetButton, UsageResetConfirm, type ResetFlow } from './UsageResetAction'
 import type { UsageRowActions } from './UsageRowMenu'
-import { Modal } from './ui/Modal'
 import { showToast } from './ui/Toast'
+import { runWithToast } from '../lib/actionToast'
 import { readHiddenUsage, writeHiddenUsage } from '../lib/usageHidden'
 import { onProviderSignInChanged } from '../lib/providerSnapshots'
 import { usageInstanceId } from '../lib/usageSections'
@@ -210,9 +210,6 @@ export interface SubscriptionUsageViewProps {
   /** Providers hidden from this page (Other usage and Needs attention rows), and what their "…" menu does. */
   hidden?: ReadonlySet<string>
   rowActions?: UsageRowActions
-  /** The provider Disable is asking about, and the answer. */
-  disableAsk?: ProviderUsage | null
-  onDisableAnswer?: (confirmed: boolean) => void
   /** Usage history over time. With it the page has two tabs: History shows it, Limits the limits. */
   history?: ReactNode
   /** The 5-hour and weekly limits over time, at the top of the Limits tab. */
@@ -221,7 +218,7 @@ export interface SubscriptionUsageViewProps {
   onTab?: (tab: UsageTab) => void
 }
 
-export function SubscriptionUsageView({ usage, loading, failed, now, computers, selected, onSelect, remote, onRefresh, onRefreshProvider, refreshingIds, onManage, onSaveProxyKey, onClearProxyKey, loadingIds, onReconnect, hidden, rowActions, disableAsk, onDisableAnswer, onUseReset, history, limitTrends, tab = 'history', onTab }: SubscriptionUsageViewProps) {
+export function SubscriptionUsageView({ usage, loading, failed, now, computers, selected, onSelect, remote, onRefresh, onRefreshProvider, refreshingIds, onManage, onSaveProxyKey, onClearProxyKey, loadingIds, onReconnect, hidden, rowActions, onUseReset, history, limitTrends, tab = 'history', onTab }: SubscriptionUsageViewProps) {
   // One provider read again when the page can, else all of them.
   const refreshOne = useCallback((providerId: string) => (onRefreshProvider ? onRefreshProvider(providerId) : onRefresh()), [onRefreshProvider, onRefresh])
   const [showHidden, setShowHidden] = useState(false)
@@ -381,20 +378,6 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
           {attention.length > 0 && <UsageCollapsibleSection id="usage-attention" title="Needs attention" count={attention.length} open={attentionOpen} onToggle={toggleAttention} dimmed>
             {attention.map((row) => listRow('attention', row))}
           </UsageCollapsibleSection>}
-          {disableAsk && onDisableAnswer && <Modal
-            open
-            title={`Disable ${disableAsk.label}?`}
-            hideTitle
-            className="git-discard-dialog"
-            onClose={() => onDisableAnswer(false)}
-            footer={<>
-              <button type="button" className="btn" onClick={() => onDisableAnswer(false)}>Cancel</button>
-              <button type="button" className="btn btn-danger" data-testid="usage-disable-confirm" onClick={() => onDisableAnswer(true)}>Disable</button>
-            </>}
-          >
-            <p className="git-discard-lead">Disable {disableAsk.label}?</p>
-            <p className="git-discard-detail">It won&apos;t be offered for new threads. You can turn it back on in Settings.</p>
-          </Modal>}
           {hiddenCount > 0 && <p className="usage-hidden-footer settings-muted" data-testid="usage-hidden-footer">
             {hiddenCount} hidden · <button type="button" className="usage-text-btn" data-testid="usage-hidden-toggle" onClick={() => setShowHidden((value) => !value)}>{showHidden ? 'Hide' : 'Show'}</button>
           </p>}
@@ -540,21 +523,24 @@ export function SubscriptionUsagePage({ onClose }: { onClose: () => void }) {
       return next
     })
   }, [profileId])
-  const [disableAsk, setDisableAsk] = useState<ProviderUsage | null>(null)
-  const disable = async (provider: ProviderUsage) => {
-    setDisableAsk(null)
-    // The same switch as Settings → Providers: off on this computer; existing threads stay as they are.
-    await window.mousse.providers.instances.setEnabled(usageInstanceId(provider), false)
-    void loadUsage()
-  }
+  // The same switch as Settings → Providers: off on this computer at once, with Undo; existing threads stay as they are.
+  const disable = useCallback(async (provider: ProviderUsage) => {
+    const instanceId = usageInstanceId(provider)
+    const setEnabled = (enabled: boolean) => runWithToast(enabled ? 'enable' : 'disable', async () => {
+      await window.mousse.providers.instances.setEnabled(instanceId, enabled)
+      void loadUsage()
+    })
+    if (!await setEnabled(false)) return
+    showToast({ message: `Disabled ${provider.label}`, key: `usage-disabled:${instanceId}`, action: { label: 'Undo', run: () => void setEnabled(true) } })
+  }, [loadUsage])
   const rowActions = useMemo<UsageRowActions>(() => ({
     onHide: (provider) => {
       changeHidden((next) => next.add(provider.id))
       showToast({ message: 'Hidden', key: 'usage-hidden', action: { label: 'Undo', run: () => changeHidden((next) => next.delete(provider.id)) } })
     },
     onUnhide: (provider) => changeHidden((next) => next.delete(provider.id)),
-    onDisable: (provider) => setDisableAsk(provider)
-  }), [changeHidden])
+    onDisable: (provider) => void disable(provider)
+  }), [changeHidden, disable])
   const closeRef = useRef(onClose)
   closeRef.current = onClose
   const refresh = useCallback(() => void loadUsage(), [loadUsage])
@@ -589,8 +575,6 @@ export function SubscriptionUsagePage({ onClose }: { onClose: () => void }) {
     hidden={hidden}
     rowActions={rowActions}
     onUseReset={useReset}
-    disableAsk={disableAsk}
-    onDisableAnswer={(confirmed) => (confirmed && disableAsk ? void disable(disableAsk) : setDisableAsk(null))}
     history={<UsageHistorySection
       {...(linked ? { devices: { selfName, others }, device: effective, onDevice: pickComputer } : {})}
     />}

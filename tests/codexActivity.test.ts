@@ -27,7 +27,6 @@ import { ACTIVITY_DIFF_CAP_BYTES, diffSides, ACTIVITY_OUTPUT_CAP_BYTES, type Age
 import type { ChatMessage } from '../src/shared/types'
 import type { StreamingLlmToolEvent } from '../src/mms/harness/turnEvents'
 import { CODEX_CAPS } from '../src/mms/harness/drivers/codex'
-import { CODEX_BOT_CHECKED_VERSIONS } from '../src/mms/harness/vendors/codex/childPolicy'
 import { holdControl } from './support/steerHoldControl'
 
 const item = (value: Record<string, unknown>): ThreadItem => value as unknown as ThreadItem
@@ -489,10 +488,10 @@ describe('Codex activity against a scripted app-server', () => {
     ["a bot's turn (subagents off) is not held for it", true, false]
   ] as const)('the process lists helper trees: %s', async (_name, bot, reads) => {
     const s = server({
-      // A process that lists helper trees, a Codex version a bot's turn runs on, and an owner config with nothing in it.
+      // A process that lists helper trees, and an owner config with nothing in it.
       respond: (message) =>
         message.method === 'thread/list' && (message.params as Record<string, unknown>).parentThreadId ? { error: { code: -32602, message: 'parentThreadId and ancestorThreadId are mutually exclusive' } }
-        : message.method === 'initialize' ? { result: { userAgent: `codex_cli_rs/${CODEX_BOT_CHECKED_VERSIONS[0]}`, codexHome: '/h/.codex', platformFamily: 'unix', platformOs: 'macos' } }
+        : message.method === 'initialize' ? { result: { userAgent: 'codex_cli_rs/0.170.0', codexHome: '/h/.codex', platformFamily: 'unix', platformOs: 'macos' } }
         : message.method === 'config/read' ? { result: { config: { mcp_servers: {}, features: {} }, layers: [] } }
         : undefined,
       onTurnStart: (send) => setImmediate(() => send(turnDone(PARENT, 'turn-1')))

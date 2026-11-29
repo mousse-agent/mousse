@@ -95,7 +95,7 @@ describe('the title bar panel button', () => {
   })
 
   it('is not offered on a bot page, where there is no panel, and its shortcut changes nothing', async () => {
-    useAppStore.getState().setThreadsSidebarView('chats')
+    useAppStore.getState().setSidebarMode('chats')
     useChatsStore.setState({ activeBotId: 'bot-1' })
     act(() => root.render(createElement(App)))
     await settle()

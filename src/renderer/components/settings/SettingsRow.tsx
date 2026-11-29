@@ -99,7 +99,8 @@ export function SettingsRow({
   children,
   ...rest
 }: {
-  title: ReactNode
+  /** Absent when the description alone says what the row is. */
+  title?: ReactNode
   /** A glyph that identifies the item (an avatar, a device kind), left of the text. */
   leading?: ReactNode
   /** Where a settings search result lands (lib/settingsSearch.ts): Enter focuses the row's control. */
@@ -126,7 +127,7 @@ export function SettingsRow({
   if (indent) classes.push('indent')
   if (children) classes.push('has-body')
   if (className) classes.push(className)
-  const titleElement = htmlFor ? (
+  const titleElement = title == null ? null : htmlFor ? (
     <label htmlFor={htmlFor} id={titleId} className="settings-item-title">{title}</label>
   ) : (
     <span id={titleId} className="settings-item-title">{title}</span>

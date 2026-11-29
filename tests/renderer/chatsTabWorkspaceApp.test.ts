@@ -24,7 +24,7 @@ vi.mock('../../src/renderer/components/ui/Toast', async (importOriginal) => ({ .
 vi.mock('../../src/renderer/components/AutomationsPage', () => ({ AutomationsPage: () => null }))
 vi.mock('../../src/renderer/components/ThreadsSidebar', () => ({ ThreadsSidebar: stub('threads-sidebar') }))
 vi.mock('../../src/renderer/components/OrchestratorChat', () => ({ OrchestratorChat: stub('conversation') }))
-vi.mock('../../src/renderer/components/chats/ChatWorkspace', () => ({ ChatWorkspace: stub('chats') }))
+vi.mock('../../src/renderer/components/chats/ChatWorkspace', () => ({ ChatWorkspace: stub('chats'), ChatDialogsHost: stub('chat-dialogs') }))
 vi.mock('../../src/renderer/components/MainViewTabs', () => ({ MainViewTabs: () => null }))
 vi.mock('../../src/renderer/components/MainViewPanel', () => ({ MainViewPanel: stub('panel-area') }))
 vi.mock('../../src/renderer/components/sideCard/ThreadSideCard', () => ({ ThreadSideCard: () => null }))
@@ -69,6 +69,8 @@ function bridge(git?: {
 
 const { default: App } = await import('../../src/renderer/App')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
+const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
+const { useBotsStore } = await import('../../src/renderer/stores/botsStore')
 
 let host: HTMLDivElement
 let root: Root
@@ -84,8 +86,8 @@ beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   ;(window as unknown as { mousse: unknown }).mousse = bridge()
   useAppStore.setState({ profileReady: true, workspaceReady: true, threadsSidebarView: 'threads', threads: [], activeThreadId: null })
-  // The window opens on the Chats tab, as it was left.
-  useAppStore.getState().setThreadsSidebarView('chats')
+  // The window opens on a bot's chat with the Chats tab, as it was left.
+  useAppStore.getState().setSidebarMode('chats')
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -116,6 +118,25 @@ describe('the window under the Chats tab', () => {
     expect(useAppStore.getState()).toMatchObject({ activeThreadId: 't-notified', threadsSidebarView: 'threads', sidebarMode: 'projects' })
     expect(conversationShown()).toBe(true)
     expect(shown('chats')).toBe(false)
+  })
+})
+
+describe('a dialog opened from the Chats tab beside a thread', () => {
+  // The Chats tab can show beside a thread; its New group and a bot's Rename, Change look and Delete still open.
+  const opens: Array<[string, () => void, () => void]> = [
+    ['New group', () => useChatsStore.setState({ newChatOpen: true, newChatKind: 'group' }), () => useChatsStore.setState({ newChatOpen: false })],
+    ["a bot's Rename", () => useBotsStore.setState({ dialog: { kind: 'rename', botId: 'b1' } }), () => useBotsStore.setState({ dialog: null })]
+  ]
+  it.each(opens)('%s shows while the thread stays on screen', async (_name, open, close) => {
+    act(() => useAppStore.setState({ sidebarMode: 'projects', threadsSidebarView: 'chats' }))
+    act(() => root.render(createElement(App)))
+    await settle()
+    expect(shown('chat-dialogs')).toBe(false)
+    act(open)
+    await settle()
+    expect(shown('chat-dialogs')).toBe(true)
+    expect(conversationShown()).toBe(true)
+    act(close)
   })
 })
 

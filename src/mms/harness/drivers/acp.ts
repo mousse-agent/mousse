@@ -198,8 +198,6 @@ export function acpDriver(options: AcpDriverOptions = {}): HarnessDriver {
     label: preset.label,
     // Never searched on PATH by name: the instance's command is its executable.
     binaryNames: [],
-    ...(preset.testedVersions ? { testedVersions: preset.testedVersions } : {}),
-    ...(preset.knownBroken?.length ? { knownBroken: preset.knownBroken } : {}),
     multiInstance: true,
     privateHome: false,
     // Registry agents only; a local command's runtime offers no install.

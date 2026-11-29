@@ -16,6 +16,7 @@ vi.mock('electron', () => ({
 }))
 vi.mock('../src/main/notifications/completionSound', () => ({ playThreadCompletionSound: vi.fn() }))
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 const inert = (base: object = {}): any => new Proxy(base, { get: (t, k) => k in t ? (t as any)[k] : () => undefined })
 beforeAll(() => {
@@ -23,7 +24,7 @@ beforeAll(() => {
   h.windows.push(window)
   const guiMms = inert({ runWithSender: (_sender: unknown, run: () => unknown) => run(), request: async () => ({}), on: (e: string, f: Function) => h.events.set(e, f), getWindowBindingForSender: () => ({ profileId: 'p' }), tellsForSender: () => true })
   const on = { system: true, sound: false }
-  registerGuiIpc({ guiMms, presentation: new PresentationState(), settings: inert({ get: () => ({ notifications: { events: { completed: on, question: on, idle: on } } }) }), browserView: inert(), repoRoot: '' } as GuiIpcServices, () => window as any)
+  registerGuiIpc({ guiMms, presentation: new PresentationState(), settings: inert({ get: () => ({ notifications: { events: { completed: on, question: on, idle: on } } }) }), browserView: inert(), repoRoot: '' } as GuiIpcServices, new WindowRoles(window as any))
 })
 
 let sequence = 0

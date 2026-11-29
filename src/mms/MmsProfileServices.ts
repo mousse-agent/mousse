@@ -159,6 +159,7 @@ import type { BotRouterPort } from './protocol/botRouterPort'
 import type { RoutedTerminalsPort } from './protocol/routedTerminalsPort'
 import type { EditorAsksPort } from './protocol/editorAsksPort'
 import type { BotReachPort } from './protocol/botReachPort'
+import type { OtherComputersBotsPort } from './protocol/otherComputersBotsPort'
 import { BotDeviceAccessStore } from './bots/definitions/BotDeviceAccessStore'
 import { BotMarksStore } from './bots/marks/BotMarksStore'
 import type { RemoteListsPort } from './protocol/remoteListsPort'
@@ -363,6 +364,11 @@ export class MmsProfileServices {
   editorAsks?: EditorAsksPort
   /** Which of the owner's devices reach which bot here (each device's switch, each bot's Devices), set while Bridge is on. */
   botReach?: BotReachPort
+  /**
+   * The bots of the owner's other computers, for the bots of this one (`bot_list`, `bot_send`): what this computer
+   * keeps of their feeds, and a message sent to their computer. Set by the Bridge service with `botRouter`.
+   */
+  otherComputersBots?: OtherComputersBotsPort
   /**
    * The threads, projects and statuses of the user's other computers, merged into this computer's lists
    * for windows. Set and cleared with `threadRouter`; empty while routing is off.
@@ -930,6 +936,7 @@ export class MmsProfileServices {
       schedulesChanged: () => { this.scheduled?.wake() },
       // A device's limit now, for a turn held to it; while Bridge is off it can't be read, and the saved limit holds.
       deviceLimit: (botId, node) => this.botReach?.turnLimit?.(botId, node),
+      otherComputersBots: () => this.otherComputersBots,
       // The shared store, through the book made once the scheduler exists below (nothing reads it before that).
       schedules: {
         list: (botId) => this.botSchedules?.list(botId) ?? [],
@@ -983,7 +990,6 @@ export class MmsProfileServices {
       unavailableModelReason: (instanceId) => this.providerInstances.get(instanceId)?.driver === 'acp'
         ? 'This agent can run tools without asking Mousse.'
         : undefined,
-      runsOnNote: (instanceId) => harness.botRunsOnNote(instanceId),
       images: { options: () => botImages.options(), usage: (botId) => botImages.usage(botId) },
       // The name the side card and Devices show (macOS's Computer Name, Linux's pretty hostname), else the hostname.
       // The lookup starts with the bots below and answers in milliseconds; until then the hostname stands in.

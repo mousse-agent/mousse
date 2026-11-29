@@ -85,8 +85,8 @@ import { isUsageLimitFailure, resetFromSnapshot, trimResetCredits } from './rate
 import { appLimitError, isAppLimitText, usageLimitError } from '../../../orchestrator/providerErrors'
 import { normalizePermissionMode, permissionModeAllows, type PermissionMode } from '../../../../shared/permissionMode'
 import { PERMISSION_KEYS } from '../../../../shared/permissionKeys'
-import { CODEX_BOT_CHECKED_VERSIONS, CODEX_BOT_FEATURES_REFUSED, type CodexBotSandbox, codexBotSandbox, codexBotSandboxConfig, codexBotWebOff, codexPackageOf, codexTurnPolicy } from './childPolicy'
-import { CODEX_BOT_SETUP_UNREADABLE_TEXT, codexBotMcpCollisionText, codexBotSettingText, codexBotVersionRefusal, codexVersionOf } from '../../../../shared/harness/codexBotVersion'
+import { CODEX_BOT_FEATURES_REFUSED, type CodexBotSandbox, codexBotSandbox, codexBotSandboxConfig, codexBotWebOff, codexPackageOf, codexTurnPolicy } from './childPolicy'
+import { CODEX_BOT_SETUP_UNREADABLE_TEXT, codexBotMcpCollisionText, codexBotSettingText } from '../../../../shared/harness/codexBotRefusals'
 import { STOP_GRACE_MS, listProcesses, stopCommandProcesses } from '../../stopProcesses'
 import { DEFAULT_TREE_TIMING, HelperTree, RpcRefused, ThreadStatuses, TreeOff, isWakeUp, type TreePorts, type TreeTiming } from './helperTree'
 import {
@@ -1386,8 +1386,6 @@ export class CodexProviderService {
   private readonly orphans = new Set<NativeHelpers>()
   /** The Codex package each app-server process runs (`codexPackageOf`), for a bot's profile. */
   private readonly packages = new WeakMap<CodexConnection, string | undefined>()
-  /** The Codex version each process reported at `initialize` (`codexVersionOf`): a bot's turn runs only on a checked one. */
-  private readonly versions = new WeakMap<CodexConnection, string | undefined>()
   /** When each app-server was spawned and how long its spawn and `initialize` took (`CodexTurnTiming`). */
   private readonly launchTimes = new WeakMap<CodexConnection, CodexLaunchTiming>()
   private readonly loaded = new Map<string, LoadedCodexThread>()
@@ -2922,10 +2920,9 @@ export class CodexProviderService {
         capabilities: { experimentalApi: true, requestAttestation: false }
       })
     })
-      .then((result) => {
+      .then(() => {
         launchTiming.initializeMs = performance.now() - initializeAt
         logMeasurement(`[codex-process] ${JSON.stringify({ pid: process.pid ?? null, spawnMs: Math.round(launchTiming.spawnMs), initializeMs: Math.round(launchTiming.initializeMs) })}`)
-        this.versions.set(conn, codexVersionOf(result?.userAgent))
         conn.notify('initialized')
         return conn
       })
@@ -3844,10 +3841,6 @@ export class CodexProviderService {
     const botSandbox = input.bot ? codexBotSandbox(input.bot, { codexPackage: this.packages.get(conn) }) : undefined
     if (input.bot) {
       const refuse = (message: string): AppError => new AppError({ code: 'policy_unenforceable', message, errorInfo: { category: 'unavailable', retryable: false } })
-      // Only a Codex whose tools were accounted for runs a bot (`CODEX_BOT_CHECKED_VERSIONS`): it ignores a feature name it
-      // doesn't know, so a tool a newer one added would reach the bot. The owner's own threads run on any version.
-      const unchecked = codexBotVersionRefusal(this.versions.get(conn), CODEX_BOT_CHECKED_VERSIONS)
-      if (unchecked) throw refuse(unchecked)
       const setup = await readCodexUserSetup(conn, cwd)
       signal.throwIfAborted()
       // The owner's own Codex config can't be read: neither its MCP servers nor its process-wide features can be checked.

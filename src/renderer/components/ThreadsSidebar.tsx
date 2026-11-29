@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { createPortal, flushSync } from 'react-dom'
+import { flushSync } from 'react-dom'
 
 import { expiresAtAfter } from '../../shared/threadExpiry'
 import type { CSSProperties, KeyboardEvent } from 'react'
@@ -21,15 +21,14 @@ import { useSidebarOpenStore } from '../lib/sidebarOpen'
 import { useSidebarShowMoreStore } from '../lib/sidebarShowMore'
 import { setReferenceDragData } from '../../shared/chatReferences'
 import { useAppStore } from '../stores/appStore'
-import { workspaceModeFor, type SidebarTab } from '../stores/sidebarTabAgreement'
-import { confirmNavigation } from '../services/navigationGuards'
+import type { SidebarTab } from '../stores/sidebarTabFollow'
 import { useChatsStore } from '../stores/chatsStore'
 import { archiveThread, setThreadArchived, createAndSelectNoProjectThread, createAndSelectProjectThread, hideThreads, selectThread } from '../lib/threadActions'
+import { useShownBotThread } from '../lib/botThread'
 import { draftedThreadIds, draftedThreadsKey, unsentChatTitle, withUnsentChats } from '../lib/sidebarDrafts'
 import { dropPendingThreadRows, isPendingRowId, pruneRowKeys, servedPendingRows, usePendingThreadRows, withPendingRows } from '../lib/pendingThreadRows'
 import { runWithToast } from '../lib/actionToast'
 import { copyThreadReference } from '../lib/threadReference'
-import { Modal } from './ui/Modal'
 import { PillTabs, type PillTab } from './ui/PillTabs'
 import { ChatsSidebar } from './chats/ChatsSidebar'
 import { ProfileSwitcher } from './profiles/ProfileSwitcher'
@@ -393,7 +392,11 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const agentThreadIds = useMemo(() => new Set(agentChats.map((chat) => chat.threadId)), [agentChats])
 
   // A thread being opened is highlighted from the click on, while the chat still shows the one before (`openingThreadId`).
-  const storeActiveThreadId = useAppStore((s) => s.openingThreadId ?? s.activeThreadId)
+  // Only a thread on screen is: the list looked at from a bot's chat marks none, unless that chat shows the thread.
+  const selectedThreadId = useAppStore((s) => s.openingThreadId ?? s.activeThreadId)
+  const threadWorkspace = useAppStore((s) => s.sidebarMode === 'projects')
+  const shownBotThread = useShownBotThread()
+  const storeActiveThreadId = threadWorkspace || shownBotThread ? selectedThreadId : null
   const speakingThreadId = useSpeakingThreadId()
 
   // The activity the list is drawn from. A push that only swaps Working and Waiting on a plain thread keeps the one
@@ -454,13 +457,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const [pullRequestProject, setPullRequestProject] = useState<{ id: string; name: string } | null>(null)
 
   const sidebarView = useAppStore((s) => s.threadsSidebarView)
-  const workspaceMode = useAppStore((s) => s.sidebarMode)
-  const setSidebarView = async (view: SidebarView) => {
-    const state = useAppStore.getState()
-    if (state.sidebarMode !== workspaceModeFor(view) && !await confirmNavigation()) return
-    // The workspace follows the tab (`agreeWithTab`).
-    useAppStore.getState().setThreadsSidebarView(view)
-  }
+  // A tab only swaps the list: the workspace beside the sidebar stays as it is until a row is opened
+  // (`tabFollowsWorkspace`).
+  const setSidebarView = (view: SidebarView) => useAppStore.getState().setThreadsSidebarView(view)
 
   // Tab switch motion (sidebar-view-motion.css). The content follows the tabs at once: the new view shows in
   // the click's own update and settles in with a short lift as its panel unhides. With motion off (the setting,
@@ -513,8 +512,6 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
   } | null>(null)
 
-  // The project whose "Remove project…" confirmation is open.
-  const [removingProject, setRemovingProject] = useState<ThreadsContextMenuTarget | null>(null)
 
   const [renaming, setRenaming] = useState<RenamingTarget | null>(null)
   // The thread whose card shows beside the row the pointer rests on (`ThreadHoverCard`), and that row.
@@ -1257,14 +1254,14 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     void runWithToast('change the folder', () => window.mousse.projects.changeFolder(target.id, target.path))
   }
 
-  // Only an archived thread of this computer is deleted, after its confirmation; a project asks first too.
+  // Only an archived thread of this computer is deleted, after its confirmation; a project is removed at once.
   const handleRemove = () => {
     if (!contextMenu) return
     const { target } = contextMenu
     closeContextMenu()
     if (target.type === 'thread') {
       if (target.archived && !target.node) askDelete({ kind: 'one', thread: { id: target.id, name: target.name } })
-    } else setRemovingProject(target)
+    } else removeProject(target.id)
   }
 
   // From an archived row's menu: every archived thread of this computer, after the same confirmation.
@@ -1273,10 +1270,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     askDelete(clearAllRequest(archivedThreads.map((thread) => ({ id: thread.id, name: thread.name, ...(thread.node ? { node: thread.node } : {}) }))))
   }
 
-  const confirmRemoveProject = () => {
-    if (!removingProject) return
-    const projectId = removingProject.id
-    setRemovingProject(null)
+  // Its folder and threads stay; only the sidebar entry goes.
+  const removeProject = (projectId: string) => {
     void runWithToast('remove the project', () => window.mousse.projects.remove(projectId), { retry: true })
   }
 
@@ -1847,7 +1842,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
           tabs={SIDEBAR_TABS}
           value={sidebarView === 'chats' ? 'chats' : 'threads'}
           // Threads comes back in the view used last.
-          onSelect={(tab) => void setSidebarView(tab === 'chats' ? 'chats' : useAppStore.getState().lastThreadListView)}
+          onSelect={(tab) => setSidebarView(tab === 'chats' ? 'chats' : useAppStore.getState().lastThreadListView)}
           onTabContextMenu={openTabMenu}
           ariaLabel="Sidebar"
           idPrefix={tabsId}
@@ -1855,7 +1850,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       </div>
 
       {contentView !== 'chats' && (
-        <ThreadFilterBar view={contentView} projects={projectOptions} bots={botOptions} computers={computerOptions} onSwapView={() => void setSidebarView(contentView === 'projects' ? 'threads' : 'projects')} />
+        <ThreadFilterBar view={contentView} projects={projectOptions} bots={botOptions} computers={computerOptions} onSwapView={() => setSidebarView(contentView === 'projects' ? 'threads' : 'projects')} />
       )}
 
       <div ref={scrollRef} className="threads-sidebar-scroll" data-view={contentView} data-fill={footerHidden || undefined} data-more-below={moreBelow || undefined}>
@@ -2000,7 +1995,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
                           openMenuBelow(event.currentTarget, menuTarget)
                         } else if (event.key === 'Delete') {
                           event.preventDefault()
-                          setRemovingProject(menuTarget)
+                          removeProject(menuTarget.id)
                         }
                       }}
 
@@ -2291,22 +2286,6 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
 
       {tabMenu && <ThreadsTabMenu x={tabMenu.x} y={tabMenu.y} onClose={closeTabMenu} onHideAllBotThreads={handleHideAllBotThreads} />}
       {draftMenu && <UnsentChatMenu x={draftMenu.x} y={draftMenu.y} onClose={closeDraftMenu} onDiscard={handleDiscardDraft} />}
-
-      {/* In the document's body: the sidebar is a size container, which pins a fixed overlay inside it, under the main view. */}
-      {removingProject && createPortal(<Modal
-        open
-        title="Remove project"
-        onClose={() => setRemovingProject(null)}
-        footer={<>
-          <button type="button" className="settings-btn" onClick={() => setRemovingProject(null)}>Cancel</button>
-          <button type="button" className="settings-btn" data-testid="remove-project-confirm" onClick={confirmRemoveProject}>Remove</button>
-        </>}
-      >
-        <p className="threads-sidebar-remove-project">
-          {removingProject.computerName ? `${removingProject.name} on ${removingProject.computerName}` : removingProject.name} leaves the sidebar. Its folder and threads stay.
-          {removingProject.alsoOn?.length ? ` ${removingProject.alsoOn.join(' and ')} keep${removingProject.alsoOn.length === 1 ? 's' : ''} theirs.` : ''}
-        </p>
-      </Modal>, document.body)}
 
       {pullRequestProject && (
         <StartFromPullRequestDialog

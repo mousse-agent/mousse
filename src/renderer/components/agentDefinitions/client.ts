@@ -83,6 +83,8 @@ export interface AgentDefinitionsClient {
     expectedDraftHash: string
   }): Promise<AgentPublishedRevision>
   archive(query: { profileId: string; id: string }): Promise<AgentDefinitionRecord>
+  /** Undo of Archive: `enabled` as it was before. */
+  unarchive?(query: { profileId: string; id: string; enabled?: boolean }): Promise<AgentDefinitionRecord>
   duplicate(query: { profileId: string; id: string }): Promise<AgentDefinitionRecord>
   importBundle(query: {
     profileId: string

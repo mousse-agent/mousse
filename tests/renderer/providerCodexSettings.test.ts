@@ -20,7 +20,6 @@ const view = (patch: Partial<VendorSettingsView> = {}): VendorSettingsView => ({
   vendor: 'Codex',
   path: PATH,
   shared: true,
-  confirmed: false,
   exists: true,
   revision: 'r1',
   entries: [
@@ -35,7 +34,7 @@ const view = (patch: Partial<VendorSettingsView> = {}): VendorSettingsView => ({
 })
 
 const noop = async () => {}
-const actions = { configure: noop, enable: noop, install: noop, cancelInstall: noop, update: noop, signIn: noop, signOut: noop, recheck: noop, allowKnownProblem: noop, removeInstall: async () => ({ removed: true }) } as unknown as InstanceActions
+const actions = { configure: noop, enable: noop, install: noop, cancelInstall: noop, update: noop, signIn: noop, signOut: noop, recheck: noop, removeInstall: async () => ({ removed: true }) } as unknown as InstanceActions
 
 describe("a Codex entry's Codex settings", () => {
   let host: HTMLDivElement
@@ -53,12 +52,11 @@ describe("a Codex entry's Codex settings", () => {
     await act(async () => item.click())
     await settle()
   }
-  const button = (text: string) => [...document.body.querySelectorAll('button')].find((item) => item.textContent === text)
 
   beforeEach(() => {
     ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
     vendorSettings = vi.fn(async () => view())
-    setVendorSetting = vi.fn(async () => view({ confirmed: true, revision: 'r2' }))
+    setVendorSetting = vi.fn(async () => view({ revision: 'r2' }))
     ;(window as unknown as { mousse: unknown }).mousse = {
       platform: 'linux',
       dialog: { pickExecutable: async () => null },
@@ -73,21 +71,19 @@ describe("a Codex entry's Codex settings", () => {
     host.remove()
   })
 
-  it('is titled for Codex and saves a choice after asking once about the terminal', async () => {
+  it('is titled for Codex and saves a choice at once', async () => {
     act(() => root.render(createElement(AgentEditor, { snapshot: entry, status: describeStatus(entry), actions, onSaveModelPrefs: noop, onRefreshModels: noop })))
     await settle()
     expect(host.textContent).toContain('Codex settings')
     expect(host.textContent).not.toContain('Claude')
     await pick('Sandbox', 'workspace-write')
-    expect(document.body.textContent).toContain('This also changes Codex in your terminal.')
-    expect(setVendorSetting).not.toHaveBeenCalled()
-    await act(async () => button('Change it')!.click())
     await settle()
-    expect(setVendorSetting).toHaveBeenCalledWith({ instanceId: 'codex', key: 'sandbox_mode', value: 'workspace-write', expectedRevision: 'r1', confirmShared: true })
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+    expect(setVendorSetting).toHaveBeenCalledWith({ instanceId: 'codex', key: 'sandbox_mode', value: 'workspace-write', expectedRevision: 'r1' })
   })
 
   it('adds a setting with fixed values as a choice, and checks a base URL before sending it', async () => {
-    vendorSettings.mockImplementation(async () => view({ confirmed: true }))
+    vendorSettings.mockImplementation(async () => view())
     act(() => root.render(createElement(AgentEditor, { snapshot: entry, status: describeStatus(entry), actions, onSaveModelPrefs: noop, onRefreshModels: noop })))
     await settle()
     await pick('Add setting', 'Reasoning effort')

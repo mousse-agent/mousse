@@ -2,11 +2,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { estimateTokens } from '../../../src/shared/bots/personal/memory'
 import { createBotMemoryAdmin } from '../../../src/mms/bots/memory/admin'
 import { createBotJournal } from '../../../src/mms/bots/memory/capture'
-import { BOT_EPOCH_PROTOCOL_LINE, BOT_MEMORY_PROTOCOL, CHAT_EPOCH_KEY, createBotContextProvider } from '../../../src/mms/bots/memory/contextPack'
+import { BOT_EPOCH_PROTOCOL_LINE, BOT_MEMORY_PROTOCOL, CHAT_EPOCH_KEY, createBotContextProvider, SITUATION_UPDATE_HEADING, type BotSituation } from '../../../src/mms/bots/memory/contextPack'
 import { BOT_CHAT_EPOCH_MARKS, chatEpochEnd, contextBudget, type BotChatDigestState, type BotChatEpoch, type BotChatEpochEnd, type BotChatEpochVerdict } from '../../../src/mms/bots/memory/contextBudget'
 import type { BotTurnUsageRow } from '../../../src/mms/bots/store/BotStore'
 import { BOT_CHANGELOG_LATEST } from '../../../src/mms/bots/changelog'
-import { disposeFixtures, HOUR, memoryFixture, type MemoryFixture } from './memoryFixture'
+import { disposeFixtures, HOUR, later, memoryFixture, type MemoryFixture } from './memoryFixture'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { BOT_REPORT_MAX_CHARS, LEDGER_CHANGES_HEADING, LEDGER_HEADING, type BotJob } from '../../../src/shared/bots/personal/jobs'
 
 /**
@@ -20,12 +23,12 @@ afterEach(disposeFixtures)
 
 const SEL = { instanceId: 'claude', model: 'claude-opus' }
 
-function setup(jobs?: BotJob[]) {
+function setup(jobs?: BotJob[], more: Partial<Parameters<typeof createBotContextProvider>[0]> = {}) {
   const fx = memoryFixture()
   fx.store.write(() => fx.store.setState('ada', 'changelog_seen', BOT_CHANGELOG_LATEST))
   const journal = createBotJournal({ store: fx.store, readThread: () => ({ messages: [] }), listThreads: () => [] })
   const ledger = jobs ? { jobs: (_botId: string, limit: number, since?: string) => jobs.filter((job) => !since || job.updatedAt > since).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, limit) } : {}
-  const packs = createBotContextProvider({ store: fx.store, journal, ...ledger })
+  const packs = createBotContextProvider({ store: fx.store, journal, ...ledger, ...more })
   const turn = (activationId: string, keep: BotChatEpochEnd | undefined = undefined, start = true) =>
     packs.chatContext({ botId: 'ada', activationId, start, selection: SEL, keep: () => keep })
   const settle = (activationId: string, endedBy: 'settled' | 'failed' | 'stopped' | 'wall' = 'settled') =>
@@ -75,6 +78,83 @@ describe('the ledger in the chat (docs/plans/bot-context.md §16)', () => {
   })
 })
 
+describe('the situation in a running epoch', () => {
+  /** The facts a later turn compares, each changed on its own: what changed is sent, what did not is not, what went says so. */
+  function situationSetup() {
+    const folder = mkdtempSync(join(tmpdir(), 'bot-files-'))
+    writeFileSync(join(folder, 'notes.md'), 'x')
+    const facts: BotSituation = {
+      schedules: [{ label: 'every day · 04:00', nextAt: '2026-11-08T04:00:00.000Z' }],
+      reminders: [{ dueAt: '2026-11-07T18:00:00.000Z', text: 'Call the plumber' }],
+      work: [{ workId: 'w1', title: 'Book the flat', status: 'running', startedAt: '2026-11-07T09:58:00.000Z' }]
+    }
+    const s = setup(undefined, { situation: () => facts, filesFolder: () => folder })
+    return { ...s, facts, folder, cleanup: () => rmSync(folder, { recursive: true, force: true }) }
+  }
+
+  it('a later turn reads only the facts that changed, always with the time; a fact that is gone says so', async () => {
+    const { fx, turn, settle, facts, folder, cleanup } = situationSetup()
+    try {
+      const first = await turn('a1')
+      for (const fact of ['Schedules: every day', 'Reminders: ', 'Your work now: Book the flat', 'Files: ', '"notes.md"']) expect(first.text).toContain(fact)
+      await settle('a1')
+      // Three minutes on, nothing changed but the clock: the work's "started … ago" moved, which is no change.
+      later(fx, 3 * 60_000)
+      const second = await turn('a2')
+      expect(second.text).toContain(SITUATION_UPDATE_HEADING)
+      expect(second.text).toContain('Now: ')
+      for (const held of ['Schedules:', 'Reminders:', 'Your work now:', 'Files:', 'notes.md']) expect(second.text).not.toContain(held)
+      await settle('a2')
+      // The work ended, the reminder went, the schedule moved and a file was written.
+      facts.work = []
+      facts.reminders = []
+      facts.schedules = [{ label: 'every day · 04:00', nextAt: '2026-11-09T04:00:00.000Z' }]
+      writeFileSync(join(folder, 'flat.pdf'), 'y')
+      const third = await turn('a3')
+      for (const fact of ['Your work now: nothing running.', 'Reminders: none now.', 'Schedules: every day · 04:00 (next', '"flat.pdf"']) expect(third.text).toContain(fact)
+      await settle('a3')
+      // A fold: the new epoch's base reads the whole situation again.
+      const fold = await turn('a4', 'full')
+      expect(fold.fresh).toBe(true)
+      for (const fact of ['Situation:\n', 'Schedules: every day', 'Your work now: nothing running.', 'Files: ']) expect(fold.text).toContain(fact)
+      expect(fold.text).not.toContain(SITUATION_UPDATE_HEADING)
+    } finally { cleanup() }
+  })
+
+  it('an epoch kept before its situation was tracked reads the whole situation once', async () => {
+    const { fx, turn, settle, epoch, cleanup } = situationSetup()
+    try {
+      await turn('a1')
+      await settle('a1')
+      const { situation: _situation, ...older } = epoch()!
+      fx.store.write(() => fx.store.setState('ada', CHAT_EPOCH_KEY, older))
+      expect((await turn('a2')).text).toContain('Schedules: every day')
+      await settle('a2')
+      expect((await turn('a3')).text).not.toContain('Schedules:')
+    } finally { cleanup() }
+  })
+})
+
+describe('the list of Mousse tools in a running epoch', () => {
+  it('the conversation holds the list the epoch recorded; a different list, or a new epoch, holds none', async () => {
+    const { packs, turn, settle, epoch } = setup()
+    const first = await turn('a1')
+    const tools = packs.epochTools('ada', first.epochId)!
+    expect(tools.held).toBeUndefined()
+    tools.hold('list-1')
+    await settle('a1')
+    const second = await turn('a2')
+    expect(packs.epochTools('ada', second.epochId)?.held).toBe('list-1')
+    await settle('a2')
+    const fold = await turn('a3', 'full')
+    expect(packs.epochTools('ada', fold.epochId)?.held).toBeUndefined()
+    // The epoch it was asked for ended: nothing is recorded on the new one.
+    tools.hold('list-2')
+    expect(epoch()?.tools).toBeUndefined()
+    expect(packs.epochTools('ada', first.epochId)).toBeUndefined()
+  })
+})
+
 describe('a running epoch', () => {
   it('sends only what its conversation does not hold: work\'s report, not the chat\'s own rows nor the owner\'s new message', async () => {
     const { fx, turn, settle } = setup()
@@ -96,7 +176,7 @@ describe('a running epoch', () => {
     const third = await turn('a3')
     expect(third.text).not.toContain('New in the chat')
     expect(third.text).not.toContain('Work report')
-    expect(third.text).toContain('Situation:')
+    expect(third.text).toContain(SITUATION_UPDATE_HEADING)
   })
 
   it('carries the memory again only when it changed outside the conversation', async () => {
