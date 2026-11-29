@@ -106,14 +106,15 @@ async function startVoiceChat() {
 }
 
 describe('a spoken turn in a thread', () => {
-  it('goes through Send as an ordinary message to the thread on screen', async () => {
+  it('goes through Send as an ordinary message to the thread on screen, marked spoken', async () => {
     orchestrator.sendToThread = vi.fn(async () => ({ message: '', actions: [] }))
     const target = await startVoiceChat()
-    await act(async () => { await target.send('turn on the hall lights') })
+    await act(async () => { await target.send('turn on the hall lights', { spoken: true }) })
     expect(orchestrator.sendToThread).toHaveBeenCalledTimes(1)
-    const [threadId, request] = (orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls[0] as [string, { content: string }]
+    const [threadId, request] = (orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls[0] as [string, { content: string; spoken?: boolean }]
     expect(threadId).toBe('thread-a')
     expect(request.content).toBe('turn on the hall lights')
+    expect(request.spoken).toBe(true)
     expect(composer().value).toBe('')
   })
 
