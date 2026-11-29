@@ -158,7 +158,7 @@ describe.skipIf(!chrome.ok)('M01 browser automation against managed Chrome', () 
     expect(refreshedSession?.controlLeaseId).toBe(manager.list(owner)[0].controlLeaseId)
   }, 120_000)
 
-  it('propagates cancellation, and a turn's browser calls have no count cap', async () => {
+  it('propagates cancellation, and a turn\'s browser calls have no count cap', async () => {
     const brokerBundle = await createIsolatedBroker()
     managers.push(brokerBundle.broker)
     const manager = new BrowserSessionManager({ profileId: PROFILE_ID, profileRoot: brokerBundle.roots.profileRoot, broker: brokerBundle.broker })
