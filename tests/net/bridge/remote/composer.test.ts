@@ -163,6 +163,27 @@ describe('remote composer methods', () => {
     bad('attachments.stage', { ...chunk, data: 'A'.repeat(48 * 1024 + 4) })
   })
 
+  it('passes a send on as the verified owner only for a v1 caller, never for an engine pairing', async () => {
+    const verified: Array<boolean | undefined> = []
+    const backend: RemoteBackendPort = {
+      execute: async (method, params) => ({ method, params }),
+      snapshot: () => ({}),
+      run: async (_threadId, _content, control) => {
+        control.onAccepted()
+        verified.push(control.verifiedOwner)
+        return { text: 'done', silent: false }
+      }
+    }
+    const api = new RemoteApi(backend, clock)
+    resources.push(() => api.close())
+    // A v1 caller reaches the handler only after the dispatcher verified it as the owner in the signed roster.
+    await call(api, 'orchestrator.send', { threadId: 't', content: 'from my phone' })
+    // An engine pairing is not on this method's allowlist; if it ever reached it, it would not be the person.
+    const engine = { source: 'engine', node: newId('node') as NodeId, user: phone.user, role: 'owner', grant: 'g', endpoint: 'e' }
+    await call(api, 'orchestrator.send', { threadId: 't2', content: 'from a pairing' }, engine as unknown as typeof phone)
+    expect(verified).toEqual([true, false])
+  })
+
   it('assembles staged images for the caller that staged them and consumes them on send', async () => {
     const runs: Array<{ content: string; extras: unknown }> = []
     const backend: RemoteBackendPort = {

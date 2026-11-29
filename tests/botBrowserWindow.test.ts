@@ -66,7 +66,6 @@ function host() {
         return state
       },
       windowWait: async (_context: unknown, input: { after: number }) => (input.after !== serial ? { open, serial } : change.promise),
-      retireViewerBudget: () => undefined,
       close: async () => { record.lifecycle = 'closed' }
     },
     tools: { invoke: async () => ({ ok: true, value: { session: { id: 'sess_1' }, observation: { tabId: 'tab_1' } } }) },

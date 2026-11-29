@@ -9,7 +9,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BrowserPanel } from '../../src/renderer/components/BrowserPanel'
 import { useAppStore } from '../../src/renderer/stores/appStore'
-import type { BrowserAccessState } from '../../src/shared/browser/access'
+import type { BrowserTabRequests } from '../../src/shared/browser/tabRequests'
 import type { AttachedTabActivity } from '../../src/shared/browser/attached'
 import type { InAppBrowserActivity, InAppBrowserState, InAppBrowserTabCommand } from '../../src/shared/browser/inApp'
 
@@ -18,7 +18,7 @@ globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {
 
 let root: Root
 let host: HTMLElement
-let access: BrowserAccessState
+let access: BrowserTabRequests
 let request: ReturnType<typeof vi.fn>
 let emit: (state: InAppBrowserState) => void
 let command: (command: InAppBrowserTabCommand) => void
@@ -27,7 +27,7 @@ let resumeAgent: ReturnType<typeof vi.fn>
 let tabId: string
 
 beforeEach(() => {
-  access = { allowed: false, pending: [] }
+  access = { tabRequests: [] }
   reported = []
   resumeAgent = vi.fn(async () => {})
   request = vi.fn(async () => access)
@@ -66,17 +66,16 @@ const shield = () => host.querySelector<HTMLElement>('.browser-agent-shield')
 const toolbar = () => host.querySelector<HTMLElement>('.browser-toolbar')!
 
 describe('a thread agent in the in-app browser', () => {
-  it('needs nothing allowed: no switch, no consent panel, and no access request from the toolbar', async () => {
+  it('needs nothing allowed: no switch and no consent panel', async () => {
     await show()
     expect(host.querySelector('[role="switch"]')).toBeNull()
     expect(host.querySelector('[aria-label="Agent browser access request"]')).toBeNull()
     expect(host.querySelector('[data-mousse-decision]')).toBeNull()
     expect(host.querySelector('[inert]')).toBeNull()
-    expect(request.mock.calls.map(([method]) => method)).not.toContain('browser.access.set')
   })
 
-  it('opens the tab an agent waits for while group-chat consent is off', async () => {
-    access = { allowed: false, pending: [], tabRequests: [{ requestId: 'request_1', threadId: 'thread_b' }] }
+  it('opens the tab an agent waits for', async () => {
+    access = { tabRequests: [{ requestId: 'request_1', threadId: 'thread_b' }] }
     await show()
     expect(useAppStore.getState().browserTabs.map((tab) => tab.ownerThreadId)).toEqual(['thread_a', 'thread_b'])
   })
@@ -165,7 +164,7 @@ describe('who is using the tab', () => {
   })
 
   it('registers a tab it opened for an agent as one agents may close, and the person\'s own tab as not', async () => {
-    access = { allowed: false, pending: [], tabRequests: [{ requestId: 'request_1', threadId: 'thread_a' }] }
+    access = { tabRequests: [{ requestId: 'request_1', threadId: 'thread_a' }] }
     await show()
     const agentTab = useAppStore.getState().browserTabs.find((tab) => tab.id !== tabId)!.id
     const registerTab = (window as unknown as { mousse: { inAppBrowser: { registerTab: ReturnType<typeof vi.fn> } } }).mousse.inAppBrowser.registerTab

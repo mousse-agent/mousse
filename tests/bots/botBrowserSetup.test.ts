@@ -31,8 +31,7 @@ function fakeService(): { service: BotBrowserService; opened: string[] } {
       }
     },
     sessions: {
-      trustedSessionScope: () => { if (!record) throw new Error('none'); return { threadId: 'home', record } },
-      retireViewerBudget: () => {}
+      trustedSessionScope: () => { if (!record) throw new Error('none'); return { threadId: 'home', record } }
     },
     artifacts: {},
     workspaceDataDir: () => '/nonexistent'

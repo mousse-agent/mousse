@@ -150,6 +150,16 @@ export function scheduledReceiptId(jobId: string, occurrenceKey: string): string
   return 'schedule:' + jobId + ':' + occurrenceKey
 }
 
+/**
+ * Whether a `schedule` run's receipt (`scheduledReceiptId`) is a webhook delivery's (`webhookOccurrenceKey`): webhooks
+ * arrive as `schedule` runs too, and only the occurrence tells them apart. A receipt that is not a scheduled one counts
+ * as a webhook's, which only ever grants less.
+ */
+export function scheduledReceiptIsWebhook(clientRequestId: string | null | undefined): boolean {
+  if (!clientRequestId?.startsWith('schedule:')) return true
+  return clientRequestId.includes(':' + WEBHOOK_OCCURRENCE_PREFIX)
+}
+
 /** The occurrence outcome a terminal Run Engine run maps to. */
 export function occurrenceResultOfRun(run: Pick<ScheduledRunView, 'status' | 'error' | 'usageLimitUntil'>): ScheduledOccurrenceResult {
   switch (run.status) {

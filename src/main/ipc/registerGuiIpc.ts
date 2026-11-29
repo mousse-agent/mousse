@@ -97,7 +97,7 @@ import type { PlatformRequestMethod, PlatformResponse } from '../../shared/platf
 import { WORKFLOW_RUN_METHODS } from '../../shared/workflowRunPlatform'
 import { BROWSER_GUI_METHODS } from '../../shared/browser/host'
 import { BROWSER_VIEW_METHODS } from '../../shared/browser/threadView'
-import { BROWSER_ACCESS_METHODS } from '../../shared/browser/access'
+import { BROWSER_TAB_REQUEST_METHODS } from '../../shared/browser/tabRequests'
 import { BROWSER_SETUP_METHODS } from '../../shared/browser/setup'
 import {
   appearanceUsesAcrylic,
@@ -307,7 +307,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...BUG_REPORT_METHODS,
   ...SPACE_ARCHIVE_METHODS,
   ...SPEECH_HOST_METHODS,
-  ...BROWSER_ACCESS_METHODS,
+  ...BROWSER_TAB_REQUEST_METHODS,
   ...BROWSER_GUI_METHODS,
   ...BROWSER_VIEW_METHODS,
   ...BROWSER_SETUP_METHODS,

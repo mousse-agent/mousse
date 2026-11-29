@@ -158,7 +158,7 @@ describe.skipIf(!chrome.ok)('M01 browser automation against managed Chrome', () 
     expect(refreshedSession?.controlLeaseId).toBe(manager.list(owner)[0].controlLeaseId)
   }, 120_000)
 
-  it('propagates cancellation and enforces the immutable tool-call budget', async () => {
+  it('propagates cancellation, and a turn's browser calls have no count cap', async () => {
     const brokerBundle = await createIsolatedBroker()
     managers.push(brokerBundle.broker)
     const manager = new BrowserSessionManager({ profileId: PROFILE_ID, profileRoot: brokerBundle.roots.profileRoot, broker: brokerBundle.broker })
@@ -175,13 +175,13 @@ describe.skipIf(!chrome.ok)('M01 browser automation against managed Chrome', () 
     expect(cancelled.ok).toBe(false)
     expect(cancelled.ok ? '' : cancelled.error.code).toBe('cancelled')
 
+    // A policy's call count is no per-turn browser cap: a second call in the same turn runs.
     const limitedPolicy = policy(PROFILE_ID, 1)
     const limited = { ...owner, execution: { ...owner.execution, turnId: 'limited-turn', policySnapshotId: limitedPolicy.id }, policy: limitedPolicy }
     const second = await tools.invoke('browser_open', { url: `${origin}/form.html` }, limited)
     expect(second.ok).toBe(true)
-    const overBudget = await tools.invoke('browser_observe', { sessionId: (second.ok ? second.value.session as BrowserSessionRecord : undefined)!.id }, limited)
-    expect(overBudget.ok).toBe(false)
-    expect(overBudget.ok ? '' : overBudget.error.code).toBe('policy_denied')
+    const again = await tools.invoke('browser_observe', { sessionId: (second.ok ? second.value.session as BrowserSessionRecord : undefined)!.id }, limited)
+    expect(again.ok).toBe(true)
   }, 120_000)
 })
 

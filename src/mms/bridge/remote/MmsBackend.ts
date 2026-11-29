@@ -723,6 +723,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         drainSteer: control.drainSteer,
         onUserInputAccepted: control.onAccepted,
         ...(control.caller ? { sentFrom: { node: control.caller } } : {}),
+        ...(control.verifiedOwner === true ? { verifiedOwner: true as const } : {}),
         ...(extras.mode !== undefined ? { mode: extras.mode } : {}),
         ...(extras.images?.length ? { images: extras.images } : {})
       })
