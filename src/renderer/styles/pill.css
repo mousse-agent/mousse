@@ -11,9 +11,10 @@
  * - The menus: the threads context menu with the Threads filter's check column and 16 px bot faces.
  */
 
-.pill-page,
-.pill-page body,
-.pill-page #root {
+/* The window is transparent around what the pill draws. `:root` outranks the themes' `html[data-theme] body`. */
+:root.pill-page,
+:root.pill-page body,
+:root.pill-page #root {
   width: 100%;
   height: 100%;
   margin: 0;
