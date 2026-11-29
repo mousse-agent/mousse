@@ -17,6 +17,22 @@
       "expiresAt": "2026-11-29T23:31:51.482Z"
     },
     {
+      "task": "agent-tools-open-caps",
+      "session": "Animatrix-2b71da",
+      "machine": "Animatrix",
+      "branch": "agent-tools-open-caps",
+      "paths": [
+        "src/mms/monitors",
+        "src/mms/run/mcp/appTools/quickActions.ts",
+        "src/shared/diagnostics/profiler.ts",
+        "src/renderer/components/settings/LabsSettings.tsx",
+        "src/mms/bots/activation/turnKinds.ts",
+        "src/mms/platform/MmsWorkflowAgents.ts"
+      ],
+      "claimedAt": "2026-11-29T21:38:17.359Z",
+      "expiresAt": "2026-11-29T23:38:17.359Z"
+    },
+    {
       "task": "bot-grant-on-feed",
       "session": "Animatrix-f7682c",
       "machine": "Animatrix",
@@ -300,21 +316,6 @@
       ],
       "claimedAt": "2026-11-29T20:29:47.309Z",
       "expiresAt": "2026-11-29T22:29:47.309Z"
-    },
-    {
-      "task": "mousse/remote-computer-speech-settings-and-tts-stt-routing",
-      "session": "Aeonix-1497f3",
-      "machine": "Aeonix",
-      "branch": "mousse/remote-computer-speech-settings-and-tts-stt-routing",
-      "paths": [
-        "src/shared/speechRelay.ts",
-        "src/mms/bridge/remote/speech.ts",
-        "src/mms/speech",
-        "src/renderer/speech",
-        "src/renderer/speechRelay"
-      ],
-      "claimedAt": "2026-11-28T19:38:07.004Z",
-      "expiresAt": "2026-11-28T21:38:07.004Z"
     },
     {
       "task": "one-click-actions",
