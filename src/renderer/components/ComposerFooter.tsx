@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowTurnForward, ArrowUp, Check, Layers, Loader2, Mic, Paperclip, Square, X, Zap } from '../lib/icons'
+import { ArrowTurnForward, ArrowUp, AudioWave, Check, Layers, Loader2, Mic, Paperclip, Square, X, Zap } from '../lib/icons'
 import type { AudioLevels } from '../speech/audioLevels'
 import { SpeechHistoryWave } from '../speech/SpeechHistoryWave'
 import { providerInstanceBadges, showsContextGauge, type ProviderWithStatus } from '../lib/providerSnapshots'
@@ -130,6 +130,11 @@ export interface ComposerFooterProps {
   recordingDuration?: number
   /** Loudness of the recording, for its wave. */
   recordingLevels?: AudioLevels | null
+  /**
+   * Offers Voice chat in the send slot. The caller passes it only while the box is empty; it shows while there is
+   * nothing to send and no run, where the disabled Send would be.
+   */
+  onStartVoiceChat?: () => void
   /** When true, file attach stays enabled during an active turn (queued sends). */
   allowAttachWhileLoading?: boolean
   /** The thread's permission mode and how to change it; hidden while a run is active or stoppable, and absent without it or `run`. */
@@ -415,6 +420,7 @@ export function ComposerFooter({
   onCancelRecording,
   recordingDuration = 0,
   recordingLevels = null,
+  onStartVoiceChat,
   allowAttachWhileLoading = false,
   permission,
   sendLabel,
@@ -448,6 +454,8 @@ export function ComposerFooter({
   // The send slot is Send, Queue, Stop or Stop recording. While a run goes and the box has text, Stop
   // sits left of it, so Queue and Stop are both one click and the slot never moves.
   const stopInSlot = stoppable && !canSend && !sendBlocked
+  // With nothing to send and no run, Voice chat takes the disabled Send's place. Typing brings Send back.
+  const voiceInSlot = Boolean(onStartVoiceChat) && !canSend && !loading && !stoppable && !sendBlocked
   const stopButton = (className: string) => (
     <button type="button" className={className} title={stopTitle} aria-label="Stop run" onClick={onStop} disabled={disabled}>
       <Square size={14} strokeWidth={2} fill="currentColor" />
@@ -563,6 +571,17 @@ export function ComposerFooter({
 
         {stopInSlot ? (
           stopButton('composer-action-btn composer-action-btn-stop')
+        ) : voiceInSlot ? (
+          <button
+            type="button"
+            className="composer-action-btn composer-voice-btn"
+            title="Voice chat"
+            aria-label="Voice chat"
+            onClick={onStartVoiceChat}
+            disabled={disabled}
+          >
+            <AudioWave size={16} strokeWidth={2} />
+          </button>
         ) : (
           <button
             type="button"
