@@ -9,7 +9,8 @@ import { RemoteUpdateAgent, type AgentService } from './remoteUpdateAgent'
 import { getAppIconPath } from '../appIcon'
 import { installAppImage, startAfterExit } from './appImageInstall'
 import { DesktopUpdater, type UpdaterBackend } from './DesktopUpdater'
-import { isDownloadCached, reportInstallerLaunch } from './electronUpdaterAdapters'
+import { isDownloadCached, reportInstallerLaunch, stageMacUpdateOnDownload } from './electronUpdaterAdapters'
+import { teamSignedMacApp } from '../../mms/providers/secretCodec'
 import { LAUNCHER_ICON_SIZES, launcherIconName, syncLinuxLauncher, type LauncherIcon } from './linuxLauncher'
 import { updaterRecordFile } from './updaterRecord'
 import { selfUpdateReporter } from '../../mms/updates/selfUpdateReport'
@@ -17,11 +18,16 @@ import { selfUpdateReporter } from '../../mms/updates/selfUpdateReport'
 const REPOSITORY_URL = 'https://github.com/mousse-agent/mousse'
 
 /** Why this build cannot update itself, or undefined when it can. */
-export function updatesDisabledReason(env: NodeJS.ProcessEnv = process.env): string | undefined {
+export function updatesDisabledReason(
+  env: NodeJS.ProcessEnv = process.env,
+  teamSigned: () => boolean = teamSignedMacApp
+): string | undefined {
   if (env.MOUSSE_DISABLE_UPDATES === '1') return 'Updates are turned off by MOUSSE_DISABLE_UPDATES.'
-  if (process.platform === 'darwin') return 'Updates on macOS need a signed build.'
   // MOUSSE_UPDATE_FEED_URL points a development build at a local feed (docs/releases.md).
   if (!app.isPackaged && !env.MOUSSE_UPDATE_FEED_URL) return 'Updates run in installed builds only.'
+  // macOS installs an update only when it is signed by the same team as the running app, which ad-hoc builds
+  // (forks, or a release built without the Developer ID certificate) are not.
+  if (process.platform === 'darwin' && !teamSigned()) return 'Updates on macOS need a signed build.'
   if (process.platform === 'linux' && app.isPackaged && !env.APPIMAGE) {
     return 'On Linux, updates work when Mousse runs from its AppImage.'
   }
@@ -45,6 +51,7 @@ async function loadElectronUpdater(): Promise<UpdaterBackend> {
     }
   }
   if (process.platform === 'linux' && process.env.APPIMAGE) replaceAppImageInstall(autoUpdater)
+  else if (process.platform === 'darwin') stageMacUpdateOnDownload(autoUpdater)
   else reportInstallerLaunch(autoUpdater)
   const backend = autoUpdater as unknown as UpdaterBackend
   backend.isDownloadCached = (version) => isDownloadCached(autoUpdater, version)

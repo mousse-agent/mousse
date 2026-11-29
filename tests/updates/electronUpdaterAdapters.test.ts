@@ -1,8 +1,9 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import { isDownloadCached, reportInstallerLaunch } from '../../src/main/updates/electronUpdaterAdapters'
+import { EventEmitter } from 'node:events'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { isDownloadCached, reportInstallerLaunch, stageMacUpdateOnDownload } from '../../src/main/updates/electronUpdaterAdapters'
 import type { UpdaterBackend } from '../../src/main/updates/DesktopUpdater'
 
 /** electron-updater's BaseUpdater install path, as in 6.x: a second call is ignored until the first one clears. */
@@ -21,7 +22,57 @@ class FakeBaseUpdater {
   }
 }
 
+/**
+ * electron-updater's MacUpdater, as in 6.x with autoInstallOnAppQuit off: the download ends by serving the zip to
+ * Squirrel.Mac, which takes it only on checkForUpdates; quitAndInstall quits at once only after Squirrel has it.
+ */
+class FakeMacUpdater {
+  nativeUpdater = Object.assign(new EventEmitter(), { checks: 0, checkForUpdates: () => void this.nativeUpdater.checks++ })
+  squirrelDownloadedUpdate = false
+  quitNow = 0
+  waitedForSquirrel = 0
+  constructor() {
+    this.nativeUpdater.on('update-downloaded', () => (this.squirrelDownloadedUpdate = true))
+  }
+  async downloadUpdate(): Promise<string[]> {
+    return ['/cache/Mousse-1.0.0-arm64-mac.zip']
+  }
+  quitAndInstall(): void {
+    if (this.squirrelDownloadedUpdate) this.quitNow++
+    else this.waitedForSquirrel++
+  }
+}
+
 describe('electron-updater adapters', () => {
+  it('on macOS, a download ends once Squirrel has the update, so the install quits at once', async () => {
+    const updater = new FakeMacUpdater()
+    stageMacUpdateOnDownload(updater)
+    let done = false
+    const download = updater.downloadUpdate().then((files) => ((done = true), files))
+    await vi.waitFor(() => expect(updater.nativeUpdater.checks).toBe(1))
+    expect(done).toBe(false)
+    updater.nativeUpdater.emit('update-downloaded')
+    await expect(download).resolves.toEqual(['/cache/Mousse-1.0.0-arm64-mac.zip'])
+    updater.quitAndInstall()
+    expect(updater).toMatchObject({ quitNow: 1, waitedForSquirrel: 0 })
+  })
+
+  it('on macOS, an update Squirrel refuses fails the download with its reason', async () => {
+    const updater = new FakeMacUpdater()
+    stageMacUpdateOnDownload(updater)
+    const download = updater.downloadUpdate()
+    await vi.waitFor(() => expect(updater.nativeUpdater.checks).toBe(1))
+    updater.nativeUpdater.emit('error', new Error('Code signature did not match'))
+    await expect(download).rejects.toThrow('Code signature did not match')
+    expect(updater.nativeUpdater.listenerCount('error')).toBe(0)
+  })
+
+  it('on macOS, a Squirrel that never answers fails the download', async () => {
+    const updater = new FakeMacUpdater()
+    stageMacUpdateOnDownload(updater, 10)
+    await expect(updater.downloadUpdate()).rejects.toThrow('macOS did not finish preparing the update')
+  })
+
   const dirs: string[] = []
   afterEach(() => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })

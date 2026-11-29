@@ -25,6 +25,55 @@ export function reportInstallerLaunch(autoUpdater: object): void {
   }
 }
 
+/** How long Squirrel.Mac may take to unpack and check a downloaded macOS update. */
+export const MAC_STAGE_TIMEOUT_MS = 10 * 60_000
+
+interface SquirrelMac {
+  checkForUpdates(): void
+  once(event: 'update-downloaded', listener: () => void): unknown
+  once(event: 'error', listener: (error: Error) => void): unknown
+  removeListener(event: 'update-downloaded' | 'error', listener: (...args: never[]) => void): unknown
+}
+
+/**
+ * electron-updater on macOS hands the downloaded zip to Squirrel.Mac only once the install starts. Squirrel then
+ * unpacks the new app and checks its signature before Mousse quits, which can outlast the install's quit deadline,
+ * and a refusal (another signer, Mousse running from a read-only disk image) arrives after the install was reported
+ * started. This has Squirrel take the update as the last step of the download instead: a finished download installs
+ * at once, and a refused update fails the download with Squirrel's reason.
+ */
+export function stageMacUpdateOnDownload(autoUpdater: object, timeoutMs = MAC_STAGE_TIMEOUT_MS): void {
+  const updater = autoUpdater as unknown as { downloadUpdate?: () => Promise<unknown>; nativeUpdater?: SquirrelMac }
+  const native = updater.nativeUpdater
+  if (!native || typeof updater.downloadUpdate !== 'function') return
+  const download = updater.downloadUpdate.bind(autoUpdater)
+  updater.downloadUpdate = async () => {
+    // electron-updater serves the zip to Squirrel from a local server it starts when the download finishes.
+    const files = await download()
+    await new Promise<void>((resolve, reject) => {
+      const settle = (error?: Error): void => {
+        clearTimeout(timer)
+        native.removeListener('update-downloaded', staged)
+        native.removeListener('error', failed)
+        if (error) reject(error)
+        else resolve()
+      }
+      const staged = (): void => settle()
+      const failed = (error: Error): void => settle(error)
+      const timer = setTimeout(() => settle(new Error('macOS did not finish preparing the update. Try again.')), timeoutMs)
+      timer.unref?.()
+      native.once('update-downloaded', staged)
+      native.once('error', failed)
+      try {
+        native.checkForUpdates()
+      } catch (error) {
+        settle(error instanceof Error ? error : new Error(String(error)))
+      }
+    })
+    return files
+  }
+}
+
 /**
  * Whether electron-updater's download folder still holds the installer of `version` (every installer's name carries
  * its version, such as `Mousse.Setup.<version>.exe`). Downloading it again then only checks its hash.
