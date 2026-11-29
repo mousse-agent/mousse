@@ -20,9 +20,10 @@ function isMeetingRecord(value: unknown, id: string): value is MeetingRecord {
     new Set(record.sources).size === record.sources.length
 }
 
-/** Owned by one daemon profile. Each operation runs synchronously, so appends and state changes cannot interleave. */
+/** Owned by one daemon profile. Record changes are synchronous, so appends and state changes cannot interleave. */
 export class MeetingStore {
   private readonly directory: string
+  private readonly finishingNotes = new Map<string, Promise<MeetingRecord>>()
 
   constructor(private readonly profileHome: string) {
     this.directory = join(profileHome, 'meetings')
@@ -99,6 +100,20 @@ export class MeetingStore {
     const record = this.read(id)
     if (record.state === 'done') return record
     return this.save({ ...record, state: 'done', finishedAt: new Date().toISOString() })
+  }
+
+  async finishWithNotes(id: string, makeNotes: (record: MeetingRecord) => Promise<string>): Promise<MeetingRecord> {
+    const pending = this.finishingNotes.get(id)
+    if (pending) return pending
+    const record = this.finish(id)
+    if (record.notesThreadId) return record
+    const finish = makeNotes(record).then(notesThreadId => this.save({ ...record, notesThreadId }))
+    this.finishingNotes.set(id, finish)
+    try {
+      return await finish
+    } finally {
+      this.finishingNotes.delete(id)
+    }
   }
 
   get(id: string): MeetingDetail {
