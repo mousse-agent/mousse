@@ -158,18 +158,22 @@ afterEach(async () => {
   await temp.close()
 })
 
-it('checks for output without asking to capture and records only You when there is no output', async () => {
+it.each([
+  { selection: 'computer audio only', sources: ['computerAudio'] },
+  { selection: 'both sources', sources: ['microphone', 'computerAudio'] }
+] as const)('refuses Start if output disappears after confirming $selection', async ({ sources }) => {
+  expect(await systemAudioAvailability()).toMatchObject({ available: true })
   mediaDevices.enumerateDevices.mockResolvedValue([{ kind: 'audioinput' }])
   const availability = await systemAudioAvailability()
   expect(availability).toMatchObject({ available: false, reason: expect.stringContaining('output') })
+  const error = await startMeetingRecorder({ profileId, selection: choice, sources }).then(async recorder => {
+    await recorder.cancel()
+    return undefined
+  }, error => error)
+  expect(error).toMatchObject({ message: availability.reason })
   expect(speech.open).not.toHaveBeenCalled()
-  expect(displayRequest(pill.mainFrame)).toBeNull()
-
-  const recorder = await startMeetingRecorder({ profileId, selection: choice, sources: ['microphone', 'computerAudio'] })
-  expect(recorder.snapshot.record.sources).toEqual(['microphone'])
-  expect(recorder.snapshot.computerAudioUnavailableReason).toBe(availability.reason)
   expect(mediaDevices.getDisplayMedia).not.toHaveBeenCalled()
-  await recorder.cancel()
+  expect(await api.meetings.list(profileId)).toEqual([])
 })
 
 it('grants audio once to the active pill frame and revokes the grant when it navigates', async () => {
@@ -195,6 +199,7 @@ it('grants audio once to the active pill frame and revokes the grant when it nav
 })
 
 it('reads both tracks in chronological order even when the later piece is ready first', async () => {
+  vi.useFakeTimers({ toFake: ['performance'] })
   let release!: () => void
   const held = new Promise<void>(resolve => { release = resolve })
   speech.transcribe.mockImplementation(async (_model, samples) => {
@@ -241,6 +246,54 @@ it('closes loopback at Pause, reopens it at Resume, and closes it at Cancel', as
   expect(receiveComputer).toBeUndefined()
   expect(displayRequest(pill.mainFrame)).toBeNull()
 })
+
+it('timestamps a late-opening microphone after computer audio already captured', async () => {
+  vi.useFakeTimers({ toFake: ['performance'] })
+  let openMic!: () => void
+  speech.open.mockImplementationOnce(() => new Promise(resolve => {
+    openMic = () => resolve({ stream: {}, stop: speech.stop })
+  }))
+  const starting = startMeetingRecorder({ profileId, selection: choice, sources: ['microphone', 'computerAudio'] })
+  await tick()
+  for (let i = 0; i < 2; i++) {
+    receiveComputer!(new Float32Array(4 * rate).fill(0.25))
+    receiveComputer!(new Float32Array(rate / 2))
+    vi.advanceTimersByTime(4500)
+  }
+  openMic()
+  const recorder = await starting
+  receive!(clip)
+  const { id } = await recorder.stop()
+  const { segments } = await api.meetings.get(profileId, id)
+  expect(segments.map(s => s.source)).toEqual(['Others', 'Others', 'You'])
+  expect(segments[2].start).toBe(9000)
+})
+
+it.each(['fails preflight', 'fails to reopen'] as const)(
+  'resumes with the microphone when computer audio %s', async failure => {
+    const onChange = vi.fn<(snapshot: MeetingRecorderSnapshot) => void>()
+    const recorder = await startMeetingRecorder({ profileId, selection: choice, sources: ['microphone', 'computerAudio'], onChange })
+    receiveComputer!(clip)
+    await recorder.pause()
+    if (failure === 'fails preflight') mediaDevices.enumerateDevices.mockResolvedValue([])
+    else mediaDevices.getDisplayMedia.mockImplementationOnce(async () => {
+      expect(displayRequest(pill.mainFrame)).toEqual({ audio: 'loopback' })
+      throw new Error('Output disconnected')
+    })
+    await recorder.resume()
+    expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({
+      record: expect.objectContaining({ state: 'recording' }),
+      computerAudioUnavailableReason: expect.stringMatching(/computer audio stopped/i),
+      error: undefined
+    }))
+    expect(mediaDevices.getDisplayMedia).toHaveBeenCalledTimes(failure === 'fails to reopen' ? 2 : 1)
+    expect(displayRequest(pill.mainFrame)).toBeNull()
+    expect(receiveComputer).toBeUndefined()
+    receive!(clip)
+    const { id } = await recorder.stop()
+    expect((await api.meetings.get(profileId, id)).segments.map(s => s.source)).toEqual(['Others', 'You'])
+  }
+)
 
 it('closes both tracks and interrupts the record when the pill page closes', async () => {
   const recorder = await startMeetingRecorder({ profileId, selection: choice, sources: ['microphone', 'computerAudio'] })
@@ -339,11 +392,11 @@ it('drains ten minutes of audio in order while keeping only one piece in transcr
   const { segments } = await api.meetings.get(profileId, id)
   expect(receivedPcm.digest('hex')).toBe(sentPcm.digest('hex'))
   expect(segments).toHaveLength(transcripts)
-  expect(segments[0].start).toBe(0)
-  expect(segments.at(-1)?.end).toBe(600_000)
+  expect(segments.at(-1)!.end - segments[0].start).toBeCloseTo(600_000)
   for (const [i, segment] of segments.entries()) {
-    expect(segment).toMatchObject({ source: 'You', text: `Piece ${i + 1}`, start: segments[i - 1]?.end ?? 0 })
-    expect(segment.end - segment.start).toBeLessThanOrEqual(MEETING_CHUNK_SECONDS * 1000)
+    expect(segment).toMatchObject({ source: 'You', text: `Piece ${i + 1}` })
+    if (i > 0) expect(segment.start).toBe(segments[i - 1].end)
+    expect(Math.round(segment.end - segment.start)).toBeLessThanOrEqual(MEETING_CHUNK_SECONDS * 1000)
   }
   expect(changes.filter(s => s.record.state === 'transcribing').map(s => s.progress.completed))
     .toEqual(Array.from({ length: transcripts + 1 }, (_, i) => i))
@@ -447,7 +500,7 @@ it.each(['stop', 'pause'] as const)('transcribes the short tail after a forced c
   expect(segments).toHaveLength(2)
   expect(segments[1].start).toBe(segments[0].end)
   expect(segments[1].end - segments[1].start).toBeLessThan(100)
-  expect(segments[1].end).toBe(MEETING_CHUNK_SECONDS * 1000)
+  expect(segments[1].end - segments[0].start).toBeCloseTo(MEETING_CHUNK_SECONDS * 1000)
   expect(speech.transcribe.mock.calls[1][1]).toHaveLength(rate / 10)
   if (action === 'pause') await recorder.cancel()
 })
