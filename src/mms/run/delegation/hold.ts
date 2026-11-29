@@ -197,16 +197,23 @@ export function isResultRun(run: RunRecord, ownRunId: string): boolean {
  * The run whose result `delegation` publishes, or null: the latest result run of its own part of the thread, from its
  * own run up to the next task's run. Fifteen tasks queued into one subagent each publish the answer to their own
  * message, never the last one's. A task whose runs started subagents of their own keeps the thread's latest result run
- * (issue #142): the turn that reads their results, after later tasks' runs, is how that task ends.
+ * (issue #142): the turn that reads their results, after later tasks' runs, is how that task ends. So does a task
+ * whose thread was woken once the next task's run was made (`WAKE_SOURCES`): work it left running (a Claude
+ * background helper, a monitor, a background command) told the subagent it ended, and the turn that answers that
+ * notice, even one Claude folded into the next task's turn, is how the task ends.
  */
 export function latestResultRun(store: RunStore, delegation: Pick<DelegationRecord, 'childThreadId' | 'childRunId'>): RunRecord | null {
   const runs = store.listRuns(delegation.childThreadId)
   const own = runs.find((run) => run.runId === delegation.childRunId)
   const nextTask = own ? nextTaskOrdinal(store, delegation.childThreadId, own.ordinal) : undefined
   const part = own && nextTask !== undefined ? runs.filter((run) => run.ordinal >= own.ordinal && run.ordinal < nextTask) : undefined
-  const scope = part && !startedSubagents(store, delegation.childThreadId, part) ? part : runs
+  const wokenLater = nextTask !== undefined && runs.some((run) => run.ordinal > nextTask && WAKE_SOURCES.has(run.source))
+  const scope = part && !wokenLater && !startedSubagents(store, delegation.childThreadId, part) ? part : runs
   return scope.find((run) => isResultRun(run, delegation.childRunId)) ?? null
 }
+
+/** Sources of the runs that answer a notice the subagent was woken for, whether the run happened or was folded into a live turn. */
+const WAKE_SOURCES: ReadonlySet<string> = new Set(['wake', 'provider-continuation'])
 
 /** The ordinal of the first run of `threadId` after `ordinal` that is a task's own run, if any. */
 function nextTaskOrdinal(store: RunStore, threadId: string, ordinal: number): number | undefined {
