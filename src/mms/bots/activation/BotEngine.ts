@@ -3299,6 +3299,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const remainingMs = BOT_TURN_WINDOW_MS
     const scratch = row.scratch ?? join(this.store.directory, 'scratch', row.id)
     const rights = turnRightsOf(row)
+    // A start no build names (a newer build's row, or a provenance on the wrong lane): what it may do is not known, so it
+    // does not run, and the chat or the run's end says what could not be read. It is never run with fewer rights instead.
+    if (rights === BOT_TURN_KINDS.unknown) return this.block(row, 'bot_turn_unreadable', unreadableStart(row))
     const compileWith = (manifest: BotManifest, digest: string) => compileBotThread({
       grant: manifest,
       digest,
@@ -12878,6 +12881,15 @@ function provenanceOf(row: Pick<BotActivationRow, 'lane'> & Partial<Pick<BotActi
   return row.provenance ?? deriveBotProvenance({ lane: row.lane, idempotencyKey: row.idempotencyKey ?? '', ...(row.trigger ? { trigger: row.trigger } : {}) })
 }
 
+/**
+ * What a turn whose start no build names is refused with (`bot_turn_unreadable`): what Mousse read of its start, and that
+ * it did not run.
+ */
+function unreadableStart(row: Pick<BotActivationRow, 'lane' | 'idempotencyKey' | 'provenance' | 'trigger'>): string {
+  const provenance = row.provenance && row.provenance !== 'unknown' ? `, whose start reads as ${row.provenance}` : ''
+  return `Mousse couldn't read what started this ${row.lane === 'run' ? 'run' : 'chat turn'} (key "${row.idempotencyKey}", trigger ${row.trigger.kind}${provenance}), so it did not run: a newer version of Mousse may have written it.`
+}
+
 /** What the activation may do, by what started it: its row of `BOT_TURN_KINDS`. */
 export function turnRightsOf(row: Pick<BotActivationRow, 'lane'> & Partial<Pick<BotActivationRow, 'idempotencyKey' | 'provenance' | 'trigger'>>): BotTurnRights {
   return turnRights(row.lane, provenanceOf(row))
@@ -13178,6 +13190,7 @@ const BARE_CODE = /^[a-z][a-z0-9_.-]*$/i
 /** Mousse's own failures, by code, each with its fixed line. */
 const FAILURE_LINES: Readonly<Record<string, string>> = {
   bot_grant_revoked: 'My permissions changed, so I stopped.',
+  bot_turn_unreadable: 'Mousse couldn\'t read what started this turn (a newer version may have written it), so I didn\'t run it. Send your message again.',
   bot_context_failed: 'I couldn\'t read my notes, so I stopped. Try again.',
   bot_context_not_cleared: 'I couldn\'t start fresh, so I stopped. Try again.',
   bot_home_trashed: 'My chat is in the trash. Restore it to keep going.',

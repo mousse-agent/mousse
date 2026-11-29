@@ -302,6 +302,29 @@ describe('approval_respond end to end (SPEC §15.1)', () => {
       expect(w.d.questions.settle(command.requestId, { permission: 'reject' }, USER)).toEqual({ ok: true, decision: 'reject' })
     })
 
+    it('an agent whose run\'s mode cannot be read is refused saying so, never answered as Ask, and the request stays for the user', async () => {
+      const seen: { response?: Rpc } = {}
+      const ids: { edit?: string } = {}
+      const w = world(async (input, mcp) => {
+        if (input.threadId !== w.agent.id) return 'noop'
+        seen.response = await respond(mcp!, w.other.id, ids.edit!, 'reject', 'edit-unreadable')
+        return 'done'
+      })
+      const orch = w.d.orch as unknown as { readRunPermissionMode(runId: string): PermissionMode | undefined }
+      const read = orch.readRunPermissionMode.bind(orch)
+      // The agent's own run's binding cannot be read; every other run reads as before.
+      vi.spyOn(orch, 'readRunPermissionMode').mockImplementation((runId) => (w.d.engine.getRun(runId)?.threadId === w.agent.id ? undefined : read(runId)))
+      await w.attach()
+      const edit = w.ask(w.other.id, 'edit', 'edit a file')
+      ids.edit = edit.requestId
+      await w.go(w.agent.id)
+      const refused = outcome(seen.response!)
+      expect(refused.refusal).toMatchObject({ code: 'mousse_unreadable', refused: { code: 'unavailable' } })
+      expect(refused.text).toMatch(/permission mode of your run .* could not be read/)
+      expect(w.row(edit.requestId).status).toBe('pending')
+      expect(edit.outcome.calls).toBe(0)
+    })
+
     it('never "always for this thread": refused before the call and, if it got through, by the rule; no rule is made and the request stays', async () => {
       const seen: Record<string, unknown> = {}
       const ids: { requestId?: string } = {}

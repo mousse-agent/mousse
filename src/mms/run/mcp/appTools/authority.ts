@@ -198,7 +198,10 @@ export interface AuthorityInputs {
   turn: AppToolTurn
   /** 1. Lineage: the thread is a read-only (`shared`) delegated child. */
   readOnly: boolean
-  /** 3. The permission mode the run enforces, read only when a call would ask; unknown is Ask (it fails closed). */
+  /**
+   * 3. The permission mode the run enforces, read only when a call would ask. Undefined: it could not be read, and the
+   * call is refused with `mousse_unreadable` saying so (never run as Ask or any other mode).
+   */
   permissionMode(): PermissionMode | undefined
   /**
    * 4. Provenance: the run's task tree is rooted in a webhook delivery, read only for a `WEBHOOK_ROOTED_REFUSED` tool. A
@@ -268,7 +271,9 @@ export function compileTool(tool: MousseTool, inputs: AuthorityInputs): Compiled
       // A definition run is held to its own grants; a bot's call of a tool its grant answers asks nobody: the grant is its
       // owner's answer.
       if (!needs.asksFirst || turn.definition || (turn.bot && needs.botAnswers === 'grant')) return undefined
-      const mode = inputs.permissionMode() ?? 'ask'
+      const mode = inputs.permissionMode()
+      if (mode === undefined)
+        throw new McpToolError('mousse_unreadable', `${tool.name} was not run: this run's permission mode could not be read, so whether it may run without asking is not known. Try again; if it keeps failing, the run's record is damaged.`)
       const asks = needs.asksFirst(args, turn)
       if (asks === 'full' ? mode === 'full' : permissionModeAllows(mode, 'edit')) return undefined
       return { needs: asks, unattended: turn.approvals === 'never' }

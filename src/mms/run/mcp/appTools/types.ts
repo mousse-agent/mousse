@@ -381,6 +381,8 @@ export type McpToolErrorCode =
   | 'mousse_read_only'
   | 'mousse_conflict'
   | 'mousse_unknown_tool'
+  /** What the call's authority depends on could not be read (its run's permission mode): it is refused, never narrowed or widened. */
+  | 'mousse_unreadable'
 
 /**
  * A refusal a tool throws. The registry and the MCP server turn it into an error result in the refusal shape

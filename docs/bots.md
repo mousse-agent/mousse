@@ -664,7 +664,7 @@ Why each "no" stays:
 - **`work_start` in a run.** Work does its job itself, splitting it among subagents; it hands nothing on. A run's reminder therefore says its text and carries no work.
 - **Subagents in the chat.** The chat hands long jobs to work.
 - **A run started by hand.** Nobody asked it to ask, wait or message other bots, and nobody waits on its report.
-- **A start no build names.** A row a newer build wrote, or a provenance on the wrong lane: it may only read and answer, until a build names it in the table.
+- **A start no build names.** A row a newer build wrote, or a provenance on the wrong lane: what it may do is not known, so its turn does not run. It is refused with `bot_turn_unreadable`, which names its key, trigger and lane; a chat turn shows "Mousse couldn't read what started this turn…", and a run ends failed. It never runs with fewer rights instead.
 
 Consults and subagents compile their own narrowed tools and never read the table. A held call's result (`action_result`) acts on the owner's threads only as far as the chat turn that held the call could, and to its device's limit: its trigger carries that turn's `threadsReadOnly` and the device it acted for (`owner`, from `deviceOf`, so a schedule's or work's device too) (`threadsActOf`, `ownerTurn`).
 

@@ -135,7 +135,8 @@ const LEGACY_CODES: Readonly<Record<string, RefusalCode>> = {
   mousse_scope_denied: 'scope_denied',
   mousse_read_only: 'read_only',
   mousse_conflict: 'conflict',
-  mousse_unknown_tool: 'unknown_tool'
+  mousse_unknown_tool: 'unknown_tool',
+  mousse_unreadable: 'unavailable'
 }
 
 /** Conflicts that clear by themselves: the same call may succeed later. */
