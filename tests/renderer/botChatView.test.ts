@@ -7,7 +7,7 @@ import { clearPrivateBotDrafts } from '../../src/renderer/components/bots/privat
  * (text, emoji, attach by button, drop or paste, dictation, and send or Stop); and the one menu with About, Rename,
  * Change look, Pause and Delete.
  */
-import { act, createElement } from 'react'
+import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { rollUpChips } from '../../src/shared/bots/personal/chips'
@@ -51,7 +51,9 @@ vi.mock('../../src/renderer/lib/threadActions', async (importOriginal) => {
   }
 })
 
-const { ChatWorkspace } = await import('../../src/renderer/components/chats/ChatWorkspace')
+const { ChatDialogsHost, ChatWorkspace: ChatPane } = await import('../../src/renderer/components/chats/ChatWorkspace')
+// The chat pane with the dialogs App keeps beside it.
+const ChatWorkspace = () => createElement(Fragment, null, createElement(ChatPane), createElement(ChatDialogsHost))
 const { useChatsStore, OPEN_BOT_HOLD_MS } = await import('../../src/renderer/stores/chatsStore')
 const { ChatsSidebar } = await import('../../src/renderer/components/chats/ChatsSidebar')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
