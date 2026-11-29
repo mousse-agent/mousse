@@ -47,6 +47,11 @@ interface ReadAloudState {
   pending: PendingRead | null
   syncProfile: (profileId: string) => void
   toggle: (key: string, markdown: string, options?: ReadAloudOptions) => void
+  startStreaming: (
+    key: string,
+    threadId: string | null,
+    speak: (selection: ReadAloudSelection, options: SpeakOptions) => Promise<void>
+  ) => StreamingRead | null
   stop: () => void
   /** Pauses or resumes the message that is playing. */
   togglePause: () => void
@@ -55,6 +60,12 @@ interface ReadAloudState {
   confirmPicker: (selection: ReadAloudSelection) => void
   setSelection: (selection: ReadAloudSelection | null) => void
   deleteLocalModel: (modelId: LocalTtsModelId) => Promise<LocalTtsModelStatus>
+}
+
+interface StreamingRead {
+  signal: AbortSignal
+  abort: () => void
+  done: Promise<void>
 }
 
 const ERROR_VISIBLE_MS = 6000
@@ -151,6 +162,45 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
         return
       }
       start(read, selection)
+    },
+
+    startStreaming: (key, threadId, speak) => {
+      get().syncProfile(useAppStore.getState().profileId)
+      endSession()
+      const { selection } = get()
+      if (!selection) {
+        get().openPicker()
+        return null
+      }
+
+      const mine = { id: ++lastSessionId, controller: new AbortController(), pause: new PauseGate() }
+      const signal = mine.controller.signal
+      const abort = (): void => {
+        if (session === mine) endSession()
+      }
+      session = mine
+      set({ activeKey: key, threadId, status: 'loading', error: null })
+      const options: SpeakOptions = {
+        signal,
+        voice: voiceFor(currentSpeechPreferences(), selection),
+        speed: () => currentSpeechPreferences().speed,
+        pause: mine.pause,
+        onPlaying: () => {
+          if (session === mine) set({ status: mine.pause.paused ? 'paused' : 'playing' })
+        },
+        onLevels: (levels) => {
+          if (session === mine) set({ levels })
+        }
+      }
+      const done = Promise.resolve()
+        .then(() => {
+          if (!signal.aborted) return speak(selection, options)
+        })
+        .catch((error: unknown) => {
+          if (session === mine) showError(key, ipcErrorMessage(error) || 'Read aloud failed')
+        })
+        .finally(abort)
+      return { signal, abort, done }
     },
 
     stop: endSession,
