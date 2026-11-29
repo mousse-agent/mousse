@@ -603,10 +603,10 @@ export function registerGuiIpc(
   const windowPresentations = new Map<number, PresentationState>()
   const windowSettings = new Map<number, MousseSettings>()
   // The application menu and the key gate show the shortcuts of the profile this window is bound to.
-  const rememberWindowSettings = (senderId: number, next: MousseSettings): void => {
+  const rememberWindowSettings = (senderId: number, next: MousseSettings, updateMenu = true): void => {
     windowSettings.set(senderId, next)
     shortcutsByWindow.set(senderId, next.shortcuts ?? {})
-    refreshApplicationMenu(next.shortcuts)
+    if (updateMenu) refreshApplicationMenu(next.shortcuts)
   }
   const currentPresentation = (): PresentationState => {
     const senderId = guiMms.getCurrentSenderId()
@@ -996,24 +996,37 @@ export function registerGuiIpc(
   }
 
   /** Update per-profile live state for a window session before bridging it. Returns true when already broadcast. */
+  // A pill connection can receive an activity transition before the main connection. Keep its activity separate so it
+  // cannot consume the transition the main window uses to tell the person a turn ended or needs them.
+  const pillActivity = new WeakMap<BrowserWindow, { profileId: string; tracker: ThreadActivityTracker }>()
+  const activityForWindow = (win: BrowserWindow, profileId: string): ThreadActivityTracker => {
+    if (windows.roleOf(win) !== 'pill') return activityTrackerFor(profileId)
+    const held = pillActivity.get(win)
+    if (held?.profileId === profileId) return held.tracker
+    const tracker = new ThreadActivityTracker()
+    pillActivity.set(win, { profileId, tracker })
+    return tracker
+  }
+
   const routeWindowState = (
     event: ProtocolEvent,
     profileId: string,
     target: (channel: string, data: unknown) => void,
+    tracker: ThreadActivityTracker,
     instance?: string
   ): boolean => {
-    const tracker = activityTrackerFor(profileId)
     const order = orderFor(profileId)
     if (event.type === 'activity' || event.type === 'activity.snapshot') {
+      const sharedActivity = tracker === activityTrackerFor(profileId)
       const data = event.data as { state?: ThreadActivityState; activity?: ThreadActivitySnapshot } | null
       if (event.type === 'activity' && event.threadId && data?.state) {
         tracker.setState(event.threadId, data.state)
-        order.noteUpdate('activity', instance, event.sequence, event.threadId)
+        if (sharedActivity) order.noteUpdate('activity', instance, event.sequence, event.threadId)
         target('threads:activity', tracker.getSnapshot())
       }
       if (data?.activity && typeof data.activity === 'object' && !Array.isArray(data.activity)) {
         tracker.reconcileSnapshot(data.activity)
-        order.noteUpdate('activity', instance, event.sequence)
+        if (sharedActivity) order.noteUpdate('activity', instance, event.sequence)
         target('threads:activity', tracker.getSnapshot())
       }
       return true
@@ -1293,16 +1306,17 @@ export function registerGuiIpc(
     if (!event.threadId || event.threadId === senderPresentation.getActiveThreadId()) {
       queueMicrotask(() => noteShown(senderId))
     }
+    const isMain = windows.roleOf(win) === 'main'
     const target = (channel: string, data: unknown): void => {
       if (win.isDestroyed()) return
-      warmStart?.observe(binding.profileId, channel, data)
+      if (isMain) warmStart?.observe(binding.profileId, channel, data)
       win.webContents.send(channel, data)
     }
-    const tracker = activityTrackerFor(binding.profileId)
+    const tracker = activityForWindow(win, binding.profileId)
     const previousActivity = event.type === 'activity' && event.threadId
       ? tracker.getState(event.threadId)
       : undefined
-    const routedState = routeWindowState(event, binding.profileId, target, instance)
+    const routedState = routeWindowState(event, binding.profileId, target, tracker, instance)
     // A thread that finishes while a focused window shows it was seen as it finished.
     if (event.type === 'activity' || event.type === 'activity.snapshot') reportSeenIfDone(win)
     if (event.type === 'threads.updated') notificationThreads.note(binding.profileId, event.data)
@@ -1318,7 +1332,7 @@ export function registerGuiIpc(
         (threadId) => !notificationThreads.isUnwatchedTranscriptThread(binding.profileId, threadId)
       )
     }
-    if (event.type === 'activity' && event.threadId) {
+    if (isMain && event.type === 'activity' && event.threadId) {
       const state = (event.data as { state?: ThreadActivityState } | null)?.state
       // Working → Waiting is still the same work cycle; only its end notifies. A scheduled occurrence's end is the
       // automation's to announce (`scheduled.runEnded`, as its Tell me says), unless it stopped to ask.
@@ -1340,16 +1354,18 @@ export function registerGuiIpc(
         )
       }
     }
-    if (event.type === 'bots.tell' && !replay) notifyTelling(event.data as BotTelling, win, windowSettings.get(senderId) ?? settings.get(), binding.profileId, event.sequence, instance)
-    if (event.type === 'bots.message' && !replay && !guiMms.tellsForSender?.(senderId)) notifyBot(event.data, win, windowSettings.get(senderId) ?? settings.get(), binding.profileId)
-    if (event.type === 'scheduled.runEnded' && !replay) notifyAutomationRun(event.data, win, presentationForSender(senderId).getActiveThreadId(), windowSettings.get(senderId) ?? settings.get())
+    if (isMain && !replay) {
+      if (event.type === 'bots.tell') notifyTelling(event.data as BotTelling, win, windowSettings.get(senderId) ?? settings.get(), binding.profileId, event.sequence, instance)
+      if (event.type === 'bots.message' && !guiMms.tellsForSender?.(senderId)) notifyBot(event.data, win, windowSettings.get(senderId) ?? settings.get(), binding.profileId)
+      if (event.type === 'scheduled.runEnded') notifyAutomationRun(event.data, win, senderPresentation.getActiveThreadId(), windowSettings.get(senderId) ?? settings.get())
+    }
     if (event.type === 'questions.pending' && event.threadId && isThreadActivityActive(tracker.getState(event.threadId))) {
       // A question asked without waiting leaves the thread working: the person is told, and the agent carries on.
       if ((event.data as { wait?: unknown } | null)?.wait !== false) {
         tracker.setState(event.threadId, 'awaiting_input')
         target('threads:activity', tracker.getSnapshot())
       }
-      if (!replay && !supervisedWait(event.data)) notifyThread(
+      if (isMain && !replay && !supervisedWait(event.data)) notifyThread(
         event.threadId,
         'question',
         presentationForSender(senderId).getActiveThreadId(),
@@ -1361,8 +1377,8 @@ export function registerGuiIpc(
     if (event.type === 'settings.changed') {
       const next = (event.data as { settings?: MousseSettings } | null)?.settings
       if (next) {
-        rememberWindowSettings(senderId, next)
-        if (binding.profileId === guiMms.getBaseBinding()?.profileId) {
+        rememberWindowSettings(senderId, next, isMain)
+        if (isMain && binding.profileId === guiMms.getBaseBinding()?.profileId) {
           try {
             settings.set(next)
           } catch {
@@ -1372,7 +1388,7 @@ export function registerGuiIpc(
         applyWindowAccentBackground(win, next)
       }
     }
-    if (event.type === 'ui.focus-intent') {
+    if (isMain && event.type === 'ui.focus-intent') {
       if (win.isMinimized()) win.restore()
       win.show()
       win.focus()
