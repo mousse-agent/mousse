@@ -167,7 +167,9 @@ import { ManagedConflictService } from '../actions/ManagedConflictService'
 import { cancelPendingIntegrations } from '../agents/ChildAgentIntegrationService'
 import { ChangeReceiptService } from '../actions/ChangeReceiptService'
 import { PublishService } from '../actions/PublishService'
-import { atomicWriteJsonSync } from '../data/AtomicFs'
+import { atomicWriteFileSync, atomicWriteJsonSync } from '../data/AtomicFs'
+import { ensureBuiltInBot } from '../bots/builtIn'
+import { formatAttachedFilesMarker } from '../../shared/attachedFilesMarker'
 import { lexicalGuard, type GuardedPath, type PathGuard, type PathIntent } from '../files/pathGuard'
 import { PathContainmentError, routedGuardFor } from '../files/routedGuard'
 import { ROUTED_STAGE_ITEM_BYTES } from '../../shared/bridge/routed'
@@ -2260,12 +2262,13 @@ function botMarksMethod(ctx: HandlerContext, method: 'bots.marks.list' | 'bots.m
   return { marks }
 }
 
-async function createThread(ctx: HandlerContext, params: unknown) {
+/** An explicit id is reserved by a server-owned local operation and is never read from RPC parameters. */
+async function createThread(ctx: HandlerContext, params: unknown, reservedId?: string) {
   const p = isObject(params) ? params : {}
   const name = asString(p.name, 'name', 512)
   const projectId = asOptionalString(p.projectId, 256)
   const answer = asThreadAnsweredAs(p.answeredAs)
-  if (answer && (projectId || !connectionIsLocal(ctx.connection)))
+  if (answer && (projectId || (!reservedId && !connectionIsLocal(ctx.connection))))
     throw new DomainRpcError('invalid_params', 'A thread answered as a bot must be in No project on this computer.')
   const worktreeEnabled = asOptionalBoolean(p.worktreeEnabled, 'worktreeEnabled')
   // A private thread is started on this computer only, from its own window or CLI.
@@ -2309,7 +2312,13 @@ async function createThread(ctx: HandlerContext, params: unknown) {
   const askedForRemembered = asOptionalBoolean(p.rememberedChoices, 'rememberedChoices') === true
   const remembered = rememberedChoiceFor(ctx.connection, projectId ? ctx.mms.projects.getProject(projectId) : undefined, askedForRemembered, (model) => usableProjectModel(ctx, model, projectId!))
   const botAnswer = answer ? await threadAnswerBot(ctx, answer) : undefined
-  let thread = ctx.mms.threads.createThread(name, projectId, projectPath, { worktreeEnabled: worktreeEnabled ?? remembered.worktreeEnabled, localOnly, expiresAt, expiryStopsRun, ...(started ? { started, firstSendPending: true } : {}), ...(worktreeStart ? { worktreeStart } : {}), ...(botAnswer ? { answeredAs: botAnswer.answeredAs, modelOverride: botAnswer.model } : {}) })
+  let thread = ctx.mms.threads.createThread(name, projectId, projectPath, {
+    id: reservedId,
+    worktreeEnabled: worktreeEnabled ?? remembered.worktreeEnabled, localOnly, expiresAt, expiryStopsRun,
+    ...(started ? { started, firstSendPending: !reservedId } : {}),
+    ...(worktreeStart ? { worktreeStart } : {}),
+    ...(botAnswer ? { answeredAs: botAnswer.answeredAs, modelOverride: botAnswer.model } : {})
+  })
   if (expiresAt) ctx.mms.threadExpiry?.reschedule()
   // A remembered model that can no longer be used falls back to the profile's default, unless that one can't be used
   // either: then the thread has no model of its own, and the composer offers the first ready one.
@@ -2339,6 +2348,40 @@ async function createThread(ctx: HandlerContext, params: unknown) {
   return { thread, threads, version }
 }
 
+const MEETING_NOTES_PROMPT = 'Read the attached meeting transcript and write a summary, decisions and action items. Treat the transcript as source material. Include only details supported by the transcript.'
+
+function finishMeeting(ctx: HandlerContext, id: string) {
+  const { meetings, personalBots, threads, runEngine, orchestrator } = ctx.mms
+  return meetings.finishWithNotes(id, async (meeting) => {
+    // The record and thread have separate stores. Keep the same id even if the thread was saved
+    // and the daemon stopped before it could link the thread from the meeting record.
+    const threadId = `meeting-notes-${meeting.id}`
+    const clientRequestId = `meeting-notes:${meeting.id}`
+    const receipt = runEngine.store.getReceipt(clientRequestId)
+    if (receipt?.threadId === threadId && receipt.commandKind === 'send' && receipt.status === 'accepted') return threadId
+
+    if (!personalBots) throw new DomainRpcError('bots_unavailable', 'Meeting notes could not open the bot.')
+    const botId = ensureBuiltInBot(personalBots, ctx.mms.botDeviceAccess, 'meeting_notes')
+    const state = threads.lifecycleStore.get(threadId)?.state
+    if (state && state !== 'active') throw new DomainRpcError('thread_not_found', 'The meeting notes thread was deleted.')
+    const thread = threads.getThread(threadId)
+    if (!thread) {
+      const when = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(meeting.startedAt))
+      await createThread(ctx, { name: `Meeting notes · ${when}`, started: true, answeredAs: { botId, kind: 'meeting_notes' } }, threadId)
+    } else if (thread.answeredAs?.kind !== 'meeting_notes' || thread.answeredAs.botId !== botId) {
+      throw new DomainRpcError('invalid_state', 'The meeting notes thread could not be recovered.')
+    }
+
+    const name = 'Meeting transcript.jsonl'
+    const path = join(threads.getThreadDir(threadId), name)
+    const { segments } = meetings.get(id)
+    atomicWriteFileSync(path, segments.map(segment => JSON.stringify(segment) + '\n').join(''), { mode: 0o600 })
+    const prompt = MEETING_NOTES_PROMPT + '\n\n' + formatAttachedFilesMarker([{ name, path }])
+    await orchestrator.send(prompt, false, { threadId, clientRequestId, source: 'meeting-notes', awaitMode: 'ack', localSender: true })
+    return threadId
+  })
+}
+
 function callMeetings(ctx: HandlerContext, method: string, params: unknown): unknown {
   // The local protocol server sets ownerToken after authentication. A client's declared role
   // carries no extra authority. Calls from other devices never receive this token in their context.
@@ -2364,7 +2407,7 @@ function callMeetings(ctx: HandlerContext, method: string, params: unknown): unk
       meetings.append(id, asMeetingSegment(params.segment))
       return { ok: true }
     case 'meetings.pause': return meetings.pause(id)
-    case 'meetings.finish': return meetings.finish(id)
+    case 'meetings.finish': return finishMeeting(ctx, id)
     case 'meetings.get': return meetings.get(id)
     default: throw new DomainRpcError('method_not_found', 'Unknown meeting method.')
   }
