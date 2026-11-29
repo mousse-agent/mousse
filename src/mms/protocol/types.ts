@@ -474,7 +474,6 @@ export const PROTOCOL_METHODS = [
   'providers.instances.signIn',
   'providers.instances.respondSignIn',
   'providers.instances.signOut',
-  'providers.instances.allowKnownProblem',
   'providers.instances.recheck',
   'providers.instances.vendorSettings',
   'providers.instances.setVendorSetting',

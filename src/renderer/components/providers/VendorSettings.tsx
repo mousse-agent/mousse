@@ -3,17 +3,14 @@ import type { InstanceSnapshot } from '../../../shared/harness/status'
 import { VENDOR_SETTINGS_CHANGED, type VendorSettingEntry, type VendorSettingsView } from '../../../shared/harness/vendorSettings'
 import { X } from '../../lib/icons'
 import { SettingsRow } from '../settings/SettingsRow'
-import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
 import { EditorSection, FieldWithAction, errorText, useAsyncAction } from './parts'
 
 /**
  * The provider's own settings file (Claude Code's `settings.json`, Codex's `config.toml`): the
  * settings Mousse knows found in the file, editable in place, plus "Add setting" for the others.
- * A setting with a fixed set of values is a choice. Secrets arrive masked and are only ever replaced or removed. A file the
- * terminal shares is changed only after the user agrees, once per file; the service keeps that
- * answer (`confirmed`) and refuses an edit without it. An edit made on a file that changed on disk
- * since it was read is refused too, and the section offers to read it again.
+ * A setting with a fixed set of values is a choice. Secrets arrive masked and are only ever replaced or removed. An edit
+ * made on a file that changed on disk since it was read is refused, and the section offers to read it again.
  */
 
 /** What the page refuses before asking the service (which checks again). */
@@ -184,7 +181,6 @@ export function VendorSettingsSection({ snapshot }: { snapshot: InstanceSnapshot
   const [view, setView] = useState<VendorSettingsView | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [adding, setAdding] = useState<string | null>(null)
-  const [ask, setAsk] = useState<{ resolve: () => void; reject: (error: Error) => void } | null>(null)
   const [stale, setStale] = useState(false)
   const [reloads, setReloads] = useState(0)
   const viewRef = useRef(view)
@@ -201,14 +197,11 @@ export function VendorSettingsSection({ snapshot }: { snapshot: InstanceSnapshot
     return () => { cancelled = true }
   }, [supported, instances, instanceId, revision, reloads])
 
-  /** A shared file asks once before its first change; the service refuses one without the say-so. */
   const save = useCallback<Save>(async (key, value) => {
     const current = viewRef.current
     if (!current?.revision) return
-    const needsAgreement = current.shared && !current.confirmed
-    if (needsAgreement) await new Promise<void>((resolve, reject) => setAsk({ resolve, reject }))
     try {
-      const next = await instances!.setVendorSetting({ instanceId, key, value, expectedRevision: current.revision, ...(needsAgreement ? { confirmShared: true } : {}) })
+      const next = await instances!.setVendorSetting({ instanceId, key, value, expectedRevision: current.revision })
       setView(next)
       setAdding(null)
     } catch (error) {
@@ -251,21 +244,6 @@ export function VendorSettingsSection({ snapshot }: { snapshot: InstanceSnapshot
           {view!.entries.map((entry) => <SettingRow key={`${reloads}:${entry.key}`} entry={entry} save={save} />)}
           {draftEntry && <SettingRow key={`new:${draftEntry.key}`} entry={draftEntry} save={save} adding onDiscard={() => setAdding(null)} />}
         </>
-      )}
-      {ask && (
-        <Modal
-          open
-          title={`Change ${vendor} in your terminal too?`}
-          onClose={() => { ask.reject(new Error('Not changed.')); setAsk(null) }}
-          footer={
-            <>
-              <button type="button" className="btn" onClick={() => { ask.reject(new Error('Not changed.')); setAsk(null) }}>Cancel</button>
-              <button type="button" className="btn btn-primary" onClick={() => { ask.resolve(); setAsk(null) }}>Change it</button>
-            </>
-          }
-        >
-          <p className="prov-wizard-panel">This also changes {vendor} in your terminal.</p>
-        </Modal>
       )}
     </EditorSection>
   )

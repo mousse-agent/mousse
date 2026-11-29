@@ -185,6 +185,7 @@ import type {
   ScheduledWebhookGrant,
   ThreadActivitySnapshot,
   Thread,
+  ThreadAnsweredAsInput,
   ThreadSearchResponse,
   ThreadActivityState,
   TurnState,
@@ -311,11 +312,11 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...BROWSER_SETUP_METHODS,
   ...WORKFLOW_RUN_METHODS,
   'workflows.list', 'workflows.get', 'workflows.getRevision', 'workflows.create',
-  'workflows.saveDraft', 'workflows.publish', 'workflows.archive',
+  'workflows.saveDraft', 'workflows.publish', 'workflows.archive', 'workflows.unarchive',
   'workflows.duplicate', 'workflows.importBundle', 'workflows.exportBundle',
   'workflows.validate', 'workflows.listRevisions', 'workflows.restoreRevision',
   'agentDefinitions.list', 'agentDefinitions.get', 'agentDefinitions.create',
-  'agentDefinitions.saveDraft', 'agentDefinitions.publish', 'agentDefinitions.archive',
+  'agentDefinitions.saveDraft', 'agentDefinitions.publish', 'agentDefinitions.archive', 'agentDefinitions.unarchive',
   'agentDefinitions.duplicate', 'agentDefinitions.importBundle',
   'agentDefinitions.exportBundle', 'agentDefinitions.validate', 'agentDefinitions.tryRun',
   'agentDefinitions.tryRunPending', 'agentDefinitions.tryRunAnswer',
@@ -511,7 +512,6 @@ export const REMOTE_PROVIDER_RESULTS: Readonly<Record<string, string>> = Object.
   'providers.instances.signIn': 'operation',
   'providers.instances.respondSignIn': 'ok',
   'providers.instances.signOut': 'snapshot',
-  'providers.instances.allowKnownProblem': 'snapshot',
   'providers.instances.recheck': 'snapshot',
   'providers.instances.refreshModels': 'snapshot',
   'providers.instances.refreshAllModels': 'results',
@@ -2738,13 +2738,14 @@ export function registerGuiIpc(
   }
 
   /** `opts.node`: create the chat on another of the user's computers; the daemon sends the call there. */
-  const createParams = (name: string | undefined, projectId: string | undefined, opts: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> } | undefined) => ({
+  const createParams = (name: string | undefined, projectId: string | undefined, opts: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> } | undefined) => ({
     name: name?.trim() || 'New Chat',
     projectId,
     ...(typeof opts?.worktreeEnabled === 'boolean' ? { worktreeEnabled: opts.worktreeEnabled } : {}),
     ...(typeof opts?.node === 'string' && opts.node ? { node: opts.node } : {}),
     // A private thread stays on this computer; the daemon refuses one sent to another computer.
     ...(opts?.localOnly === true ? { localOnly: true } : {}),
+    ...(opts?.answeredAs !== undefined ? { answeredAs: opts.answeredAs } : {}),
     ...(typeof opts?.expiresAt === 'string' ? { expiresAt: opts.expiresAt, ...(opts.expiryStopsRun === true ? { expiryStopsRun: true } : {}) } : {}),
     // A new worktree started from another branch, on this computer or another (one too old to take it refuses the create).
     ...(typeof opts?.baseBranch === 'string' && opts.baseBranch ? { baseBranch: opts.baseBranch } : {}),
@@ -2759,7 +2760,7 @@ export function registerGuiIpc(
     ...(opts?.started === true && !opts.node ? { started: true } : {})
   })
 
-  registerHandler('threads:create', async (_e, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
+  registerHandler('threads:create', async (_e, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
     const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>(
       'threads.create',
       createParams(name, projectId, opts)
@@ -2771,7 +2772,7 @@ export function registerGuiIpc(
 
   registerHandler(
     'threads:createAndSelect',
-    async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
+    async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
       assertCanSelectThread(event.sender.id)
       const res = await guiMms.request<{ thread: { id: string }; threads: unknown[] }>(
         'threads.create',
@@ -4253,7 +4254,6 @@ export function registerGuiIpc(
   const setInstanceVendorSetting = instanceCommand('providers.instances.setVendorSetting', 'settings')
   const instanceModelRoute = instanceCommand('providers.instances.modelRoute', 'route')
   const setInstanceModelRoute = instanceCommand('providers.instances.setModelRoute', 'route')
-  const allowKnownProblem = instanceCommand('providers.instances.allowKnownProblem', 'snapshot')
   const moveInstance = instanceCommand('providers.instances.move', 'result')
   const removeInstanceInstall = instanceCommand('providers.instances.removeInstall', 'result')
   const searchRegistry = instanceCommand('providers.registry.search', 'agents')
@@ -4290,8 +4290,7 @@ export function registerGuiIpc(
       instanceId: input?.instanceId,
       key: input?.key,
       value: input?.value,
-      expectedRevision: input?.expectedRevision,
-      ...(input?.confirmShared === true ? { confirmShared: true } : {})
+      expectedRevision: input?.expectedRevision
     }))
   // A Codex entry's model provider, on this computer's service only; the key comes back masked.
   registerHandler('providers:instances:modelRoute', async (_e, instanceId: string) => instanceModelRoute({ instanceId }))
@@ -4300,8 +4299,6 @@ export function registerGuiIpc(
       instanceId: input?.instanceId,
       route: input?.route ? { table: input.route.table, baseUrl: input.route.baseUrl } : null
     }))
-  registerHandler('providers:instances:allowKnownProblem', async (_e, instanceId: string, version: string) =>
-    allowKnownProblem({ instanceId, version }))
   registerHandler('providers:instances:move', async (_e, instanceId: string, toInstanceId: string, options?: { copyKey?: boolean }) =>
     moveInstance({ instanceId, toInstanceId, copyKey: options?.copyKey === true }))
   registerHandler('providers:instances:removeInstall', async (_e, instanceId: string, force: unknown) =>

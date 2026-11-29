@@ -61,6 +61,8 @@ describe('the bot method table', () => {
       'bots.applets.state.save': 'use',
       'bots.memory.list': 'use',
       'bots.chat.send': 'use',
+      // A message from a bot of the owner's on the calling computer: a message to the bot, as chat is.
+      'bots.botMessage.send': 'use',
       'bots.chat.stop': 'use',
       'bots.work.stop': 'use',
       'bots.chat.markRead': 'use',

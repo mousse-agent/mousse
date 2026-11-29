@@ -10,11 +10,17 @@ import {
   ComposerNoticeStore,
   type ComposerNoticeProps
 } from '../../src/renderer/components/ComposerNotice'
-import { PendingChangesNotice, discardDialogText } from '../../src/renderer/components/PendingChangesNotice'
+import { PendingChangesNotice } from '../../src/renderer/components/PendingChangesNotice'
 import { ServiceLostNotice } from '../../src/renderer/components/ServiceLostNotice'
 import type { PendingChangesDetails } from '../../src/shared/workspace'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const toasts: Array<{ message?: string; detail?: string }> = []
+vi.mock('../../src/renderer/components/ui/Toast', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/renderer/components/ui/Toast')>()),
+  showToast: (input: (typeof toasts)[number]) => { toasts.push(input); return toasts.length }
+}))
 
 let root: Root
 let host: HTMLElement
@@ -203,31 +209,20 @@ describe('the background service notice', () => {
 
 describe('Discard from a notice', () => {
   const details: PendingChangesDetails = { label: 'Thread workspace', path: '/w', files: ['a.ts', 'b.ts', 'c.ts'], count: 3, conflict: true, operation: 'merge', discard: true }
-  const dialog = () => document.body.querySelector<HTMLElement>('[role="dialog"]')
 
-  it('says what goes and how to get it back, in a title and one line', () => {
-    expect(discardDialogText(details)).toEqual({ title: 'Discard 3 changed files?', line: 'A copy stays in Git while Undo can reach it. The unfinished merge ends too.' })
-    expect(discardDialogText({ ...details, count: 1, operation: undefined })).toEqual({ title: 'Discard 1 changed file?', line: 'A copy stays in Git while Undo can reach it.' })
-  })
-
-  it('asks in an app dialog; Cancel discards nothing, Discard drops the changes and retries', async () => {
-    const discardPendingChanges = vi.fn(async () => ({ backupRef: 'refs/x', notice: '' }))
+  it('Discard drops the changes in one click, says a copy is kept, and retries', async () => {
+    toasts.length = 0
+    const notice = 'A copy is kept for 7 days as refs/x. To bring a file back exactly as it was, run in /w: git restore --source=refs/x -- a.ts.'
+    const discardPendingChanges = vi.fn(async () => ({ backupRef: 'refs/x', notice }))
     ;(window as unknown as { mousse: unknown }).mousse = { workspace: { discardPendingChanges } }
     const onResolved = vi.fn()
     render(createElement(PendingChangesNotice, { key: 'changes', threadId: 't1', message: 'Thread workspace /w has a merge in progress.', details, onResolved }))
     expect(title()).toBe('Thread workspace /w has a merge in progress.')
-    expect(dialog()).toBeNull()
 
-    click(byName(host, 'Discard'))
-    expect(dialog()!.textContent).toContain('Discard 3 changed files?')
-    click(byName(dialog()!, 'Cancel'))
-    expect(dialog()).toBeNull()
-    expect(discardPendingChanges).not.toHaveBeenCalled()
-
-    click(byName(host, 'Discard'))
-    await act(async () => { byName(dialog()!, 'Discard')!.click(); await Promise.resolve() })
-    expect(dialog()).toBeNull()
+    await act(async () => { byName(host, 'Discard')!.click(); await Promise.resolve() })
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull()
     expect(discardPendingChanges).toHaveBeenCalledExactlyOnceWith('t1')
+    expect(toasts.at(-1)).toEqual({ message: 'Discarded · copy kept', detail: notice })
     expect(onResolved).toHaveBeenCalledTimes(1)
   })
 
@@ -236,8 +231,7 @@ describe('Discard from a notice', () => {
     ;(window as unknown as { mousse: unknown }).mousse = { workspace: { discardPendingChanges } }
     const onResolved = vi.fn()
     render(createElement(PendingChangesNotice, { key: 'changes', threadId: 't1', message: 'Conflict.', details, onResolved }))
-    click(byName(host, 'Discard'))
-    await act(async () => { byName(dialog()!, 'Discard')!.click(); await Promise.resolve() })
+    await act(async () => { byName(host, 'Discard')!.click(); await Promise.resolve() })
     expect(title()).toBe('a.ts changed while discarding. It was left as it is.')
     expect(byName(host, 'Discard')).toBeDefined()
     expect(onResolved).not.toHaveBeenCalled()

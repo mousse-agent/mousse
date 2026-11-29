@@ -225,8 +225,8 @@ Read at `e067e95b9`; file and line references are from that commit.
   linked device (`BotDeviceAccessStore.ts:128-146`, `MmsProfileServices.ts:397-407`).
 - A bot with no grant row has its starter permissions approved by the owner's first chat message
   (`approveStarterIfNeeded`, `BotEngine.ts:1925`).
-- A bot's name on a thread is hidden from devices outside the bot's reach by `withHiddenBots`
-  (`src/mms/bots/botReach.ts:150-176`), which knows only `startedByBot`.
+- At this baseline, `withHiddenBots` in `src/mms/bridge/remote/botReach.ts` hides the `startedByBot` name from
+  devices outside the bot's Reach.
 
 **The root of it:** speech is built into one composer of one window, and a bot can be talked to only in its own
 chat. The pill needs a second window, speech that is not tied to a composer, and a way for a bot to answer in an
@@ -429,14 +429,15 @@ as too much memory (then option B of 4.3).
   send from the main window, archive it.
 - The GUI passes the field through: `createParams` in `registerGuiIpc.ts:2598-2617` forwards only fields it knows,
   so it and the preload's `threads.create` gain `answeredAs`.
-- On each turn of such a thread, the orchestrator adds a short pack, the bot's name, role and what it remembers, to
+- On a turn started by this computer's GUI or CLI or by a device within the bot's Reach, the orchestrator adds a short pack, the bot's name, role and what it remembers, to
   the turn's preamble through the seam bot turns already use (`botPreamble` and `withBotPack`,
   `OrchestratorService.ts:1218, 5056-5062`). The pack comes from a new pure builder in the bot code. It cannot reuse
   `instructionsOf`, which describes bot tools this thread does not have (`BotEngine.ts:3701`), or the chat's memory
   pack, which needs an activation and an epoch (`contextPack.ts:195-206`): it reads the bot's definition and its kept
-  memories and changes nothing. If the bot is gone, the pack is left out and the thread carries on.
-- `withHiddenBots` (`botReach.ts`) hides `answeredAs` from a device outside the bot's reach, as it hides
-  `startedByBot`.
+  memories and changes nothing. A sender without Reach or a known identity gets ordinary thread history, as does a turn after the bot is deleted. Steering requires the same access to the bot.
+- `withHiddenBots` (`botReach.ts`) hides `answeredAs` from a device outside the bot's Reach, as it hides
+  `startedByBot`. Shared streams and cached mutation replies omit `answeredAs` because they can be replayed to a
+  reader whose Reach has changed.
 - When the first turn of such a thread ends, the bot's journal gets one entry: the kind, the thread's title and its
   link.
 - Nothing else about bots changes. In particular rule 4.

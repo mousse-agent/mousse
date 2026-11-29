@@ -594,11 +594,11 @@ describe('the Projects tree', () => {
     expect(document.querySelector('.ui-toast [data-action="undo"]')).toBeNull()
   })
 
-  it('asks before removing a project on Delete', () => {
+  it('removes a project on Delete, with no dialog', () => {
     show([thread('a', 'Fix tests')])
     projectRow().focus()
     key(projectRow(), { key: 'Delete' })
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Mousse leaves the sidebar.')
-    expect(projectsApi.remove).not.toHaveBeenCalled()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(projectsApi.remove).toHaveBeenCalledWith('p1')
   })
 })

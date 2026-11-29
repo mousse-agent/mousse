@@ -9,7 +9,7 @@ import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifes
 import type { BotShownRows, BotsPersonalV2Result } from '../../../shared/bots/personal/methods'
 import { botFaceState, botsClient, useBotsStore } from '../../stores/botsStore'
 import { Switch } from '../settings/SettingsRow'
-import { ConfirmRemoveButton } from '../settings/IconButtons'
+import { RemoveButton } from '../settings/IconButtons'
 import { useAppStore } from '../../stores/appStore'
 import { errorText } from '../../services/personalBotsClient'
 import { BotComputerSelect, BotModelRows, BotModelSelect } from './BotRunsOn'
@@ -283,7 +283,6 @@ function RunsOn({ name, state }: { name: string; state: RunsOnState }) {
           slots={slots}
           borrows
           {...(choices.named ? { named: choices.named } : {})}
-          {...(choices.notes ? { notes: choices.notes } : {})}
           {...(choices.imageProviders ? {
             image: {
               providers: choices.imageProviders,
@@ -509,7 +508,7 @@ export function BotAboutPanel({ bot, inPanel = false }: { bot: BotSummary; inPan
                 {...(item.note ? { desc: item.note } : {})}
                 {...(off ? { status: { text: off, tone: 'warn' as const } } : {})}>
                 {item.enabled !== undefined && <span title={item.note}><Switch label={item.title} checked={item.enabled} onChange={(enabled) => void store().setPermission(bot.id, item.id, enabled)} /></span>}
-                {item.builtIn || item.fromFullTrust ? null : <ConfirmRemoveButton label={`Remove ${item.title}`} onRemove={() => void store().revokePermission(bot.id, item.id)} />}
+                {item.builtIn || item.fromFullTrust ? null : <RemoveButton label={`Remove ${item.title}`} onRemove={() => void store().revokePermission(bot.id, item.id)} />}
               </Row>
             })}
           </div>
@@ -529,7 +528,7 @@ export function BotAboutPanel({ bot, inPanel = false }: { bot: BotSummary; inPan
               </>}>
               {/* A bot of another computer runs its automations there: this computer's Automations doesn't list them. */}
               {!bot.lives && <button type="button" className="settings-icon-btn" aria-label={`Open ${run.name ?? run.label} in Automations`} title="Open in Automations" onClick={() => useAppStore.getState().setScheduledOpen(true)}><ExternalLink size={14} /></button>}
-              <ConfirmRemoveButton label={`Remove ${run.name ?? run.label}`} onRemove={() => void store().removeSchedule(bot.id, run.id)} />
+              <RemoveButton label={`Remove ${run.name ?? run.label}`} onRemove={() => void store().removeSchedule(bot.id, run.id)} />
             </Row>)}
           </div>
           : <p className="bot-about-empty">{detail ? 'Only when you message it. Ask it to run on a schedule.' : 'Loading…'}</p>}
@@ -540,7 +539,7 @@ export function BotAboutPanel({ bot, inPanel = false }: { bot: BotSummary; inPan
           <div className="settings-group-rows bot-about-surface">
             {reminders.map((reminder) => <Row key={reminder.id} icon={reminder.wake !== undefined ? Clock : Bell} title={<span className="bot-about-clamp">{reminder.text}</span>} titleTip={reminder.text}
               desc={<span title={reminder.wake ? `Gives up: ${reminderWhenText(reminder.dueAt)}` : undefined}>{reminderWhenLine(reminder)}</span>}>
-              <ConfirmRemoveButton label={`Cancel reminder: ${reminder.text}`} confirmLabel="Confirm cancel" onRemove={() => void store().cancelReminder(bot.id, reminder.id)} />
+              <RemoveButton label={`Cancel reminder: ${reminder.text}`} onRemove={() => void store().cancelReminder(bot.id, reminder.id)} />
             </Row>)}
           </div>
         </Fold>

@@ -17,6 +17,7 @@ export const ENGINE_OWNER_METHODS: ReadonlySet<string> = new Set([
   routedNetMethod('stream.close'),
   routedNetMethod('page'),
   routedNetMethod('stage'),
+  routedNetMethod('stage.open'),
   routedNetMethod('stage.part'),
   'bridge.artifacts.open',
   'net.info',

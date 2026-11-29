@@ -3021,6 +3021,14 @@ export class BotStore {
     return this.get("SELECT 1 AS hit FROM bot_messages WHERE bot_id = ? AND substr(id, 1, 10) = 'bm_botmsg_' AND text = ? AND seq > ? LIMIT 1", botId, text, afterSeq) !== undefined
   }
 
+  /**
+   * Whether bot `botId`'s chat got a message from another bot reading exactly `text` at or after `at` (ISO): the repeat
+   * guard for a message from a bot of another computer, whose owner's last word is a time there.
+   */
+  botMessageRowSince(botId: string, text: string, at: string): boolean {
+    return this.get("SELECT 1 AS hit FROM bot_messages WHERE bot_id = ? AND substr(id, 1, 10) = 'bm_botmsg_' AND text = ? AND at >= ? LIMIT 1", botId, text, at) !== undefined
+  }
+
   /** Every bot's waiting wakes on an event that has not happened yet, oldest first. */
   waitingEventWakes(): BotReminderRow[] {
     return this.all("SELECT * FROM bot_reminders WHERE status = 'waiting' AND wake = 1 AND event_json IS NOT NULL AND fired_json IS NULL ORDER BY created_at, id").map(reminderOf)

@@ -1,20 +1,15 @@
-import { confirmNavigation } from '../services/navigationGuards'
 import { useAppStore } from '../stores/appStore'
-import { workspaceModeFor } from '../stores/sidebarTabAgreement'
 import { useThreadFilterStore } from '../stores/threadFilterStore'
 
 /**
  * A bot's "See all": the sidebar opens on its Threads tab, filtered to the threads the bot started (hidden ones too).
- * Archived, opened there, keeps the same filter. Leaving the open view asks first, as the tab does.
+ * Archived, opened there, keeps the same filter. Like the tab, it leaves the workspace beside the sidebar as it is.
  */
-export async function showBotThreads(botId: string): Promise<boolean> {
-  const state = useAppStore.getState()
-  if (state.sidebarMode !== workspaceModeFor('threads') && !await confirmNavigation()) return false
+export function showBotThreads(botId: string): void {
   useThreadFilterStore.getState().showBot(botId)
   const app = useAppStore.getState()
   app.setThreadsSidebarView('threads')
   if (!app.threadsSidebarOpen) app.setThreadsSidebarOpen(true)
-  return true
 }
 
 /** How many threads a bot started that are not archived: the count on its "See all". Subagents are not counted. */
