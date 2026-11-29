@@ -1,0 +1,200 @@
+{
+ "inbox-idle": {
+  "frames": 60,
+  "secs": 6,
+  "look": {
+   "colour": "teal",
+   "accessory": "glasses"
+  },
+  "state": "idle",
+  "view": "head"
+ },
+ "inbox-working": {
+  "frames": 46,
+  "secs": 3.8,
+  "look": {
+   "colour": "teal",
+   "accessory": "glasses"
+  },
+  "state": "working",
+  "view": "head"
+ },
+ "inbox-needs_you": {
+  "frames": 36,
+  "secs": 3,
+  "look": {
+   "colour": "teal",
+   "accessory": "glasses"
+  },
+  "state": "needs_you",
+  "view": "head"
+ },
+ "inbox-happy": {
+  "frames": 36,
+  "secs": 3,
+  "look": {
+   "colour": "teal",
+   "accessory": "glasses"
+  },
+  "state": "happy",
+  "view": "head"
+ },
+ "inbox-stuck": {
+  "frames": 54,
+  "secs": 4.5,
+  "look": {
+   "colour": "teal",
+   "accessory": "glasses"
+  },
+  "state": "stuck",
+  "view": "head"
+ },
+ "inbox-paused": {
+  "frames": 31,
+  "secs": 3.93,
+  "look": {
+   "colour": "teal",
+   "accessory": "glasses"
+  },
+  "state": "paused",
+  "view": "head"
+ },
+ "inbox-listening": {
+  "frames": 38,
+  "secs": 3.2,
+  "look": {
+   "colour": "teal",
+   "accessory": "glasses"
+  },
+  "state": "listening",
+  "view": "head"
+ },
+ "inbox-thinking": {
+  "frames": 48,
+  "secs": 4,
+  "look": {
+   "colour": "teal",
+   "accessory": "glasses"
+  },
+  "state": "thinking",
+  "view": "head"
+ },
+ "inbox-speaking": {
+  "frames": 67,
+  "secs": 5.6,
+  "look": {
+   "colour": "teal",
+   "accessory": "glasses"
+  },
+  "state": "speaking",
+  "view": "head"
+ },
+ "chef-idle": {
+  "frames": 60,
+  "secs": 6,
+  "look": {
+   "colour": "orange",
+   "accessory": "chef_hat",
+   "kind": "mousse",
+   "eyes": "code"
+  },
+  "state": "idle",
+  "view": "head"
+ },
+ "chef-working": {
+  "frames": 46,
+  "secs": 3.8,
+  "look": {
+   "colour": "orange",
+   "accessory": "chef_hat",
+   "kind": "mousse",
+   "eyes": "code"
+  },
+  "state": "working",
+  "view": "head"
+ },
+ "chef-needs_you": {
+  "frames": 36,
+  "secs": 3,
+  "look": {
+   "colour": "orange",
+   "accessory": "chef_hat",
+   "kind": "mousse",
+   "eyes": "code"
+  },
+  "state": "needs_you",
+  "view": "head"
+ },
+ "chef-happy": {
+  "frames": 36,
+  "secs": 3,
+  "look": {
+   "colour": "orange",
+   "accessory": "chef_hat",
+   "kind": "mousse",
+   "eyes": "code"
+  },
+  "state": "happy",
+  "view": "head"
+ },
+ "chef-stuck": {
+  "frames": 54,
+  "secs": 4.5,
+  "look": {
+   "colour": "orange",
+   "accessory": "chef_hat",
+   "kind": "mousse",
+   "eyes": "code"
+  },
+  "state": "stuck",
+  "view": "head"
+ },
+ "chef-paused": {
+  "frames": 31,
+  "secs": 3.93,
+  "look": {
+   "colour": "orange",
+   "accessory": "chef_hat",
+   "kind": "mousse",
+   "eyes": "code"
+  },
+  "state": "paused",
+  "view": "head"
+ },
+ "chef-listening": {
+  "frames": 38,
+  "secs": 3.2,
+  "look": {
+   "colour": "orange",
+   "accessory": "chef_hat",
+   "kind": "mousse",
+   "eyes": "code"
+  },
+  "state": "listening",
+  "view": "head"
+ },
+ "chef-thinking": {
+  "frames": 48,
+  "secs": 4,
+  "look": {
+   "colour": "orange",
+   "accessory": "chef_hat",
+   "kind": "mousse",
+   "eyes": "code"
+  },
+  "state": "thinking",
+  "view": "head"
+ },
+ "chef-speaking": {
+  "frames": 67,
+  "secs": 5.6,
+  "look": {
+   "colour": "orange",
+   "accessory": "chef_hat",
+   "kind": "mousse",
+   "eyes": "code"
+  },
+  "state": "speaking",
+  "view": "head"
+ }
+}
