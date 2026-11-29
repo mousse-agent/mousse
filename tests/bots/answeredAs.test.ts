@@ -97,6 +97,7 @@ describe('threads answered as a bot', () => {
 
     const send = (n: number) => mms.orchestrator.send({ content: `Question ${n}`, mode: 'agent' }, false, { threadId: thread.id, clientRequestId: `question-${n}` })
     const journal = () => memory.journal(bot.id).filter((row) => row.threadId === thread.id)
+    await mms.runEngine.runLocalAction({ threadId: thread.id, source: 'clear' }, async () => undefined)
     expect(journal()).toHaveLength(0)
     await send(1)
     expect(vendor.inputs[0].model).toBe(TALK.model)

@@ -1213,7 +1213,8 @@ export class MmsProfileServices {
       if (answerMemory && run.startedAt && run.source !== 'bot') {
         try {
           const thread = this.threads.getThread(run.threadId)
-          if (thread?.answeredAs && this.threadAnswerBot(thread.answeredAs.botId))
+          // Local actions such as Clear also finish runs, but do not bind a provider turn.
+          if (thread?.answeredAs && this.runEngine.bindingForRun(run.runId) && this.threadAnswerBot(thread.answeredAs.botId))
             answerMemory.append(answeredAsJournalRow(thread, thread.answeredAs))
         } catch (error) {
           console.warn('A thread answered as a bot could not be journaled', { threadId: run.threadId, error: error instanceof Error ? error.message : String(error) })
