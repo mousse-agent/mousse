@@ -5,7 +5,7 @@
  * repository's filters. An owner from before these rows says to update it.
  */
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -78,6 +78,17 @@ describe("Trust this repository's Git settings on a project of another computer"
     expect(trusted).toHaveBeenCalledWith(project.id)
     // This computer's own projects are untouched.
     expect(t.caller.projects.listProjects().map((entry) => entry.id)).not.toContain(project.id)
+  }, 60_000)
+
+  it('says why when that project is not in a Git repository, as a refusal and not "may have happened"', async () => {
+    await t.owner.net.request('bridge.policy', { node: t.callerNode, terminal: true })
+    const plain = join(folder, `plain-${Math.random().toString(36).slice(2, 8)}`)
+    mkdirSync(plain)
+    const project = t.owner.projects.openProject(plain)
+    const failed = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const refusal = await t.refused(t.dispatch('projects.trustGitSettings', { projectId: t.qualified(project.id) }))
+    expect(refusal).toMatchObject({ code: 'not_a_repository', message: 'This project is not in a Git repository.' })
+    expect(failed).not.toHaveBeenCalledWith('Routed request failed', expect.anything())
   }, 60_000)
 })
 
