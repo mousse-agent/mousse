@@ -15,15 +15,15 @@ import { remoteSubagentParentId } from '../../shared/threadLineage'
  * Top of a thread one of the owner's bots started ("use your threads"): one short line, "Started by <bot>", whose name
  * opens the bot's chat. A bot that was deleted keeps its name there, marked "(deleted)", with nothing to open. A bot of
  * another computer is named with it ("on <computer>"). A thread the bot keeps out of the sidebar adds "Hidden" and Show in
- * sidebar (`onShow`).
+ * sidebar (`onShow`). A thread answered as a bot puts its own words before the name (`lead`: "Quick chat with").
  */
-export function ThreadStartedByBarView({ name, onOpenBot, deleted = false, computer, onShow }: { name: string; onOpenBot?: () => void; deleted?: boolean; computer?: string; onShow?: () => Promise<unknown> }) {
+export function ThreadStartedByBarView({ name, lead = 'Started by', onOpenBot, deleted = false, computer, onShow }: { name: string; lead?: string; onOpenBot?: () => void; deleted?: boolean; computer?: string; onShow?: () => Promise<unknown> }) {
   const [showing, setShowing] = useState(false)
   return (
     <div className="thread-computer-bar thread-started-by" role="note">
       <Bot size={12} strokeWidth={2} aria-hidden="true" />
       <span className="thread-computer-bar-text">
-        Started by {onOpenBot ? <button type="button" className="thread-started-by-name" title={`Open ${name}'s chat`} onClick={onOpenBot}>{name}</button> : name}{deleted ? ' (deleted)' : ''}{computer ? ` on ${computer}` : ''}
+        {lead} {onOpenBot ? <button type="button" className="thread-started-by-name" title={`Open ${name}'s chat`} onClick={onOpenBot}>{name}</button> : name}{deleted ? ' (deleted)' : ''}{computer ? ` on ${computer}` : ''}
         {onShow && <> · <span title={deleted ? 'Not in your sidebar' : `Not in your sidebar. ${name}'s chat lists it.`}>Hidden</span></>}
       </span>
       {onShow && <button type="button" className="thread-started-by-name thread-started-by-show" disabled={showing}
