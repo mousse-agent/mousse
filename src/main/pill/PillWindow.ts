@@ -43,7 +43,7 @@ export class PillWindow {
       minimizable: false,
       maximizable: false,
       fullscreenable: false,
-      focusable: false,
+      focusable: process.platform === 'linux',
       webPreferences: {
         preload: join(__dirname, '../preload/index.mjs'),
         contextIsolation: true,
@@ -101,27 +101,27 @@ export class PillWindow {
 
   focusForTyping(typing: boolean): boolean {
     // Electron only supports changing focusability on Windows and macOS.
-    if (process.platform === 'linux') return !typing
+    const canChangeFocusability = process.platform !== 'linux'
     const win = this.window
     if (typing) {
-      if (!win.isFocused()) {
+      if (canChangeFocusability && !win.isFocused()) {
         const previous = BrowserWindow.getFocusedWindow()
         const restoreForeground = process.platform === 'win32' ? rememberWindowsForeground() : undefined
         this.restoreFocus = () => {
           if (!restoreForeground?.() && previous && !previous.isDestroyed()) previous.focus()
         }
       }
-      win.setFocusable(true)
+      if (canChangeFocusability) win.setFocusable(true)
       win.focus()
       return win.isFocused()
     }
     if (win.isFocused()) this.restoreFocus?.()
     this.restoreFocus = undefined
-    // On Windows blur() can leave the same window focused. Hiding it first
-    // lets the system activate another window before we show the bead again.
+    // Hiding a pill that still has focus lets the system activate another
+    // window before the bead comes back without activating.
     const needsHide = win.isFocused()
     if (needsHide) win.hide()
-    win.setFocusable(false)
+    if (canChangeFocusability) win.setFocusable(false)
     if (needsHide) win.showInactive()
     return true
   }
