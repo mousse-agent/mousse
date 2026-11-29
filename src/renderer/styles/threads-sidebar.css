@@ -802,15 +802,16 @@ html[data-theme='high-contrast'] .threads-sidebar-thread.threads-sidebar-card.pr
   transform: none;
 }
 
-/* On a card the actions take the status's place: the status (and age) fades out as they fade in, over the same
+/* On a card the actions take the status and model logo's place: they fade out as the actions fade in, over the same
    150ms, and back when the pointer leaves. Archived cards too, which light their status on hover. */
 .threads-sidebar-card-status,
-.threads-sidebar-card-age {
+.threads-sidebar-card-age,
+.threads-sidebar-card-meta > .threads-sidebar-model-icon {
   transition: opacity 150ms ease;
 }
 
-.app .threads-sidebar:not(.menu-open) .threads-sidebar-thread-container:has(> .threads-sidebar-thread-actions):is(:hover, :has(:focus-visible)) > .threads-sidebar-thread.threads-sidebar-card :is(.threads-sidebar-card-status, .threads-sidebar-card-age),
-.app .threads-sidebar-thread-container:has(> .threads-sidebar-thread-actions [aria-expanded='true']) > .threads-sidebar-thread.threads-sidebar-card :is(.threads-sidebar-card-status, .threads-sidebar-card-age) {
+.app .threads-sidebar:not(.menu-open) .threads-sidebar-thread-container:has(> .threads-sidebar-thread-actions):is(:hover, :has(:focus-visible)) > .threads-sidebar-thread.threads-sidebar-card :is(.threads-sidebar-card-status, .threads-sidebar-card-age, .threads-sidebar-model-icon),
+.app .threads-sidebar-thread-container:has(> .threads-sidebar-thread-actions [aria-expanded='true']) > .threads-sidebar-thread.threads-sidebar-card :is(.threads-sidebar-card-status, .threads-sidebar-card-age, .threads-sidebar-model-icon) {
   opacity: 0;
 }
 

@@ -104,7 +104,6 @@ import { providerRetryText, type ProviderRetries, type ProviderRetryState } from
 import { CONTINUE_TEXT, MANUAL_CONTINUE_TEXT, pausedLine } from '../run/pauseText'
 import { currentStopGeneration, runStopGeneration } from '../run/stopGeneration'
 import { buildSubagentView } from '../run/delegation/subagentView'
-import { correctionsStartingWith, reviseTree, type TreeRevision } from '../run/delegation/treeCorrection'
 import { resolveSubagent, subagentsTitled, type SubagentAddressSources } from '../run/delegation/subagentAddress'
 import { reservedAddressTitle } from '../run/addressing'
 import { cancelRequestKey, delegationRequestKey, followUpRequestKey } from '../run/delegation/policy'
@@ -270,7 +269,6 @@ import {
 } from '../../shared/permissionMode'
 import { describeApprovalRefusal, startedByPerson, type Answerer } from '../run/approvalRights'
 import { describeApproval, formatApprovalDecisions } from '../run/approvalNote'
-import { FENCED_FEEDBACK } from '../run/delegation/approvalFence'
 import { agentNoteOf, type ApprovalRecord, type ApprovalRule, type ContinuationDue } from '../run/ThreadApprovals'
 import { allowsOrchestrationActions, buildModeChangeNotice, chatModeEquals, getChatModeLabel, getLastUserChatMode, normalizeChatMode } from '../../shared/chatMode'
 import { AgentRegistry } from '../agents/AgentRegistry'
@@ -5387,7 +5385,7 @@ export class OrchestratorService extends EventEmitter {
     const settled = this.questions.settle(requestId, answers, answerer)
     if (settled.ok) {
       this.showApprovalAnswer(threadId, actor, settled.decision ?? 'reject', requestId, answers, supervising?.name)
-      return { ok: true, decision: settled.decision ?? 'reject', replayed: false, ...(settled.fenced ? { fenced: true as const } : {}) }
+      return { ok: true, decision: settled.decision ?? 'reject', replayed: false }
     }
     switch (settled.reason) {
       case 'already_answered': {
@@ -5395,7 +5393,7 @@ export class OrchestratorService extends EventEmitter {
         // The same call, retried: this agent's own answer, found again (the thread and the call id together, since
         // the call id of a retry carries no caller).
         if (by?.kind === 'agent' && by.threadId === actor.threadId && by.toolCallId === actor.toolCallId && settled.decision)
-          return { ok: true, decision: settled.decision, replayed: true, ...(asking?.feedback === FENCED_FEEDBACK ? { fenced: true as const } : {}) }
+          return { ok: true, decision: settled.decision, replayed: true }
         return { ok: false, reason: 'already_answered', ...(by ? { answeredBy: by } : {}), ...(settled.decision ? { decision: settled.decision } : {}) }
       }
       case 'cancelled':
@@ -6747,30 +6745,6 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * "Also tell subagents" (docs/plans/tool-api.md §2.5): the person's correction of a thread, which they steered or sent
-   * it, reaches its live subagents at every depth as a tree instruction revision, with a delivery record for each. The
-   * relayed note carries none of the person's authority. A retry with the same `clientRequestId` returns the first record.
-   */
-  async correctSubagents(threadId: string, text: string, clientRequestId: string): Promise<TreeRevision> {
-    const engine = this.requireRunEngine()
-    if (!text.trim()) throw new Error('A correction needs its text.')
-    const { revision } = await reviseTree(engine, {
-      threadId,
-      text,
-      clientRequestId,
-      titleOf: (id) => this.titleOf(id) ?? null,
-      strategyOf: (id) => {
-        const caps = this.capabilitiesForThread(id)
-        return caps ? steerStrategy(caps, engine.getActiveRun(id)) : null
-      },
-      waitsOnPerson: (id) => this.questions.listPendingForThread(id).length > 0 || engine.approvals.listPending(id).length > 0
-    })
-    // The approvals it fenced show "correction arrived" (§2.5).
-    this.questions.correctionArrived(revision.deliveries.map((entry) => entry.threadId))
-    return revision
-  }
-
-  /**
    * A person who writes in an archived thread wants it back: it is unarchived through the app's own Unarchive
    * (`archiveThread`) before their message or steer runs: from a window, their phone or the CLI. A thread whose expiry
    * passed stays archived; its send is refused. Agents and bots never come here (`thread_archived`).
@@ -7581,13 +7555,7 @@ export class OrchestratorService extends EventEmitter {
     if (entry) entry.started = true
     // The in-memory payload keeps image data the durable payload omits. Without it the sender is
     // gone (another orchestrator instance), so this executor does not inherit its admission.
-    const held = entry?.payload ?? { ...stored, admissionHeld: false }
-    // A person's correction that reached this subagent before its turn started ends its first message (§2.5).
-    const corrections = this.runEngine ? correctionsStartingWith(this.runEngine.store, effect.effectId) : []
-    const corrected = (content: string): string => [content, ...corrections].join('\n\n')
-    const payload = corrections.length
-      ? { ...held, input: typeof held.input === 'string' ? corrected(held.input) : { ...held.input, content: corrected(held.input.content) } }
-      : held
+    const payload = entry?.payload ?? { ...stored, admissionHeld: false }
     try {
       const session = this.getOrCreateSession(payload.threadId)
       if (payload.sharedWorkspace && !session.sharedWorkspace) session.sharedWorkspace = payload.sharedWorkspace
@@ -10200,8 +10168,7 @@ export class OrchestratorService extends EventEmitter {
     }
     // As in the GUI: the model gets the answers as the tool result; the transcript shows what was said.
     this.recordQuestionResponseMessage(target.childThreadId, formatQuestionAnswersMessage(pending.questions, input.answers), describeQuestionAnswers(pending.questions, input.answers))
-    // A correction reached the subagent after it asked: the allow released nothing, and it asks again if still needed.
-    return { answered: true as const, subagent: target.title, childThreadId: target.childThreadId, requestId: input.requestId, ...(settled.fenced ? { outcome: 'fenced' as const } : {}) }
+    return { answered: true as const, subagent: target.title, childThreadId: target.childThreadId, requestId: input.requestId }
   }
 
   private ownedDelegation(parentThreadId: string, delegationId: string): DelegationRecord {

@@ -1178,11 +1178,6 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'A goal is set and changed from the desktop composer of the computer that runs the thread (issue #1207).'
   },
   {
-    methods: ['orchestrator.correctSubagents'],
-    reason:
-      'Also tell subagents is sent by a person at a window or the CLI of the computer that runs the thread; the composer of another computer does not offer it (#1959).'
-  },
-  {
     methods: ['threads.focus'],
     reason:
       'A window asks its own daemon to keep a thread of another computer in view; the router answers it.'
