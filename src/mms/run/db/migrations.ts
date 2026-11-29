@@ -833,11 +833,9 @@ CREATE INDEX delegations_child_run ON delegations(child_run_id);
 `
   },
   {
-    // Tree instruction revisions (docs/plans/tool-api.md §2.5): a person's correction to a thread, or to a bot's work,
-    // that was relayed to its live subagents at every depth. `run_id` is the thread's run the correction reached (NULL
-    // when none ran). `deliveries` is the record for each subagent (JSON): its thread, title and where the correction
-    // stands (delivered, pending or not sent, and why); `title` is the thread's when it was corrected. A subagent a run older than the revision starts later inherits
-    // it and is added. Kept so a pending approval can be fenced against the revision it predates.
+    // Tree instruction revisions: a person's correction to a thread, relayed to its live subagents ("Also tell
+    // subagents"). That feature was removed (docs/plans/tool-api.md §2.5); nothing writes or reads this table now. The
+    // migration stays because profiles already ran it.
     version: 30,
     sql: `
 CREATE TABLE tree_revisions(
