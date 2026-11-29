@@ -8,7 +8,7 @@ import { pageChangePath, writePageChange, removePageChange } from '../pageChange
 import { PageChecks, pageSetting, type PageSetting } from '../pageChecks'
 import { WORK_WAIT_RULES, workWaitInput, workWaitRule, workReadiness, workWaitLine, parkedNeedsOwner, type WorkWaitLookups, type WorkWaitFacts, type WorkWaitReason } from './workWaiting'
 import { BOT_RELAY_OWNER_ONLY_TEXT, BOT_TURN_KINDS, turnRefusals, turnRights, type BotTurnRights } from './turnKinds'
-import { chatSideOf, fastNotice, noticeClass, unattendedChatTurn, type ChatSide, type NoticeClass } from './unattended'
+import { chatSideOf, fastNotice, noticeClass, unattendedChatTurn, type ChatSide } from './unattended'
 import { BOT_CHAT_ACTION_MS, BotActions, BotActionChanged, actionContinuation, removeHiddenArguments, botAsksFirst, maskedActionData, readableActionTitle, type ActionRow } from '../actions/BotActions'
 import { callForBot, type BotMcp } from '../mcp/BotMcp'
 import { BotTellings } from '../chat/BotTellings'
@@ -41,7 +41,7 @@ import { BOT_HELD_POWER_TEXT, subagentHold, type BotHeldPower, type BotRuntimeHo
 import type { BotAuthority, BotCheck, BotCheckDenied, BotMcpTool, BotSubagents, BotSubagentView, BotThreadRole, BotThreads, NormalisedCall, WallReason } from '../../../shared/bots/personal/authority'
 import { launchedActive, type BotChatMessage, type BotChip, type BotError, type BotLaunchedThread, type BotPermissionItem } from '../../../shared/bots/personal/chat'
 import { jobAskerOf, jobStateOf, jobStep, resultLine, type JobThreadView } from '../jobs'
-import { BOT_JOB_ENDED, jobLine, jobNoticeInput, jobNoticeLabel, noticeAsData, OWNER_TURN_NOTICES_HEADING, relatedJobsLine, THREAD_MESSAGE_KEY_PREFIX, threadMessageInput, threadMessageLabel, type BotJob, type BotJobState } from '../../../shared/bots/personal/jobs'
+import { BOT_JOB_ENDED, jobLine, jobNoticeInput, jobNoticeLabel, relatedJobsLine, THREAD_MESSAGE_KEY_PREFIX, threadMessageInput, threadMessageLabel, type BotJob, type BotJobState } from '../../../shared/bots/personal/jobs'
 import { threadLink } from '../../../shared/threadLink'
 import { isStricter, narrowPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
 import {
@@ -344,10 +344,6 @@ export interface BotEngineHost {
   /** Monotonic milliseconds, for measured active time (default: `performance.now`). */
   monotonic?(): number
   setTimer?(fn: () => void, ms: number): { clear(): void }
-  /** How long notices wait for more after the newest before one turn takes them in (default `NOTICE_SETTLE_MS`). */
-  noticeSettleMs?: number
-  /** The longest the oldest notice waits while more keep arriving (default `NOTICE_SETTLE_MAX_MS`). */
-  noticeSettleMaxMs?: number
 
   // -- Bot Phase 1 seams (docs/plans/bot-architecture.md §7.1); each is optional so a package can land alone.
 
@@ -552,18 +548,12 @@ const REMINDER_LATE_MS = 2 * 60_000
 const HOUR_MS = 60 * 60_000
 /** How long a dispatch's reply waits for the executor's final message before it is posted without it. */
 const REPLY_WAIT_MS = 5_000
-/**
- * Notices (`unattendedChatTurn`: wake-ups, a thread's notice or message, another bot's message) wait this long after
- * the newest of their kind before one chat turn takes them all in, so a burst (threads finishing one after another)
- * reaches the bot as one input.
- */
-export const NOTICE_SETTLE_MS = 4_000
 /** How long an internet check started as the owner wrote (`prefetchChatChecks`) answers their turn's own: as long as a check's round is kept (`PROBE_CACHE_MS`). */
 export const CHAT_CHECK_KEPT_MS = 5_000
-/** The longest the oldest notice waits while more keep arriving. */
-export const NOTICE_SETTLE_MAX_MS = 30_000
 /** Most characters of notices one turn takes in, whole notices oldest first; the rest start the next turn at once. */
 export const NOTICE_BATCH_MAX_CHARS = 24_000
+/** What a running notice turn is told with the notices that came while it ran (`noticesToSteer`). */
+export const NOTICES_CAME_STEER = '[Mousse] More notices came while you worked on this. Take them in with this turn.'
 /** Retries on another model after usage limits, per activation. */
 const MAX_USAGE_RETRIES = 2
 /** The end reason and stuck-error code of a picked model that can't run (#673). */
@@ -641,7 +631,7 @@ interface LiveDispatch {
    * What the turn took (`BotTurnSteer.take`) and has not read yet, by token: the notes, the compaction it re-gives for,
    * and the subagents whose end it tells (by thread).
    */
-  steering: Map<string, { ids: number[]; regiveFor?: number; subagents?: string[] }>
+  steering: Map<string, { ids: number[]; regiveFor?: number; subagents?: string[]; notices?: string[] }>
   steerSeq: number
   /** Compactions of the turn's context the runtime reported, and the last one whose pack and brief the model read. */
   compactions: number
@@ -913,6 +903,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * they may be repeats. Delivery is at least once, usually once.
    */
   private readonly offeredNotes = new Map<string, Set<number>>()
+  /**
+   * Per notice turn, the queued notices offered to it at its next step (`steerNext`) and not yet confirmed read or handed
+   * back: no other turn takes them meanwhile (`noticesTaken`). Once read they are its merged notices (`addMergedNotices`);
+   * handed back, or never confirmed before the turn ended, they stay queued and go as the next batch. In memory only.
+   */
+  private readonly offeredNotices = new Map<string, Set<string>>()
   /** Replies whose final message the executor still delivers, by `<activationId>:<n>`. */
   /** Present only after a main authority was prepared here; absent after restart means unknown. */
   private readonly deliveryWarnings = new Set<string>()
@@ -1019,15 +1015,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private readonly subagentHeld = new Map<string, { manifest: BotManifest; selection: ProviderSelection }>()
   /** Each work's `subagent_wait` calls waiting for one of its subagents to end. */
   private readonly subagentWaiters = new Map<string, Set<() => void>>()
-  /** Each bot's next look at notices that wait to settle (`nextChat`). */
-  private readonly settleTimers = new Map<string, { clear(): void }>()
   /** Per bot, the internet check started as its owner wrote (`prefetchChatChecks`), until a chat turn's first check takes it. */
   private readonly chatChecks = new Map<string, { instanceId: string; at: number; online: Promise<boolean> }>()
-  /**
-   * Notice classes of a bot (`<botId>:<class>`) whose last batch was cut at `NOTICE_BATCH_MAX_CHARS`: what stayed queued
-   * starts at once. In memory only: after a restart it settles from when it was queued.
-   */
-  private readonly noticeOverflow = new Set<string>()
   /** Per work, the subagents still running when its turn reported (`settle`): its own end stopped them. */
   private readonly reportStops = new Map<string, { mainN: number; runs: Set<string> }>()
   /** The chip a report carries for the subagents it stopped, by `<activationId>:<n>` of its dispatch (`postReply`). */
@@ -2411,16 +2400,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           return live?.botId === botId && live.lane === 'chat' && chatSideOf(live) === side && ENDED_ACTIVATION_STATUSES.has(live.status)
         })
         if (held) continue
-        let settles: number | undefined
         const next = this.store.db.transaction((): BotActivationRow | undefined => {
           if (!this.slotFree(botId, 'chat', side)) return undefined
-          const { row, at } = this.nextChat(botId, side)
-          settles = at
+          const row = this.nextChat(botId, side)
           if (!row) return undefined
           this.store.moveActivation(row.id, ['queued'], 'running')
           return this.store.activation(row.id)!
         })
-        if (settles !== undefined) this.pumpAt(botId, settles)
         if (next) started.push(this.startActivation(next))
       }
     }
@@ -2431,96 +2417,52 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /**
    * The next turn of one side of the chat lane (`ChatSide`), inside the pump's transaction. The owner's side: the oldest
    * owner's turn (`ownerChatTurn`), then any other that is not a notice (a question's default, a tap). The notices' side:
-   * the oldest notice of a class whose notices settled (`NOTICE_SETTLE_MS` after the newest, `NOTICE_SETTLE_MAX_MS` after
-   * the oldest), one with a fast notice first; `at`: when the notices that wait settle, when none may start yet. Times
-   * come from `createdAt`, so a restart keeps them.
+   * a notice at once, with nothing to wait for (`fastNotice`, a thread the bot started waits on it, first; then the
+   * oldest). Those that come while its turn runs reach it at its next step (`steerNext`), or go as one batch next.
    */
-  private nextChat(botId: string, side: ChatSide): { row?: BotActivationRow; at?: number } {
+  private nextChat(botId: string, side: ChatSide): BotActivationRow | undefined {
     // A held call's result turn waits for Resume while the bot is paused (Resume pumps the chat again).
     const paused = Boolean(this.store.registry(botId)?.pausedReason)
     const queued = this.store.laneActivations(botId, 'chat', ['queued']).filter((row) => !(paused && provenanceOf(row) === 'action_result'))
-    if (side === 'owner') {
-      const first = queued.find(ownerChatTurn) ?? queued.find((row) => !unattendedChatTurn(row))
-      return first ? { row: first } : {}
-    }
-    const now = this.now()
-    // A notice a turn already took in (the owner's beside it, or one before) is answered there, never twice.
-    const taken = this.store.takenNotices(botId)
-    const free = queued.filter((row) => !taken.has(row.id))
-    const settle = this.host.noticeSettleMs ?? NOTICE_SETTLE_MS
-    const max = Math.max(settle, this.host.noticeSettleMaxMs ?? NOTICE_SETTLE_MAX_MS)
-    const at = (iso: string) => { const ms = Date.parse(iso); return Number.isFinite(ms) ? ms : 0 }
-    let pick: { row: BotActivationRow; fast: boolean } | undefined
-    let settles: number | undefined
-    for (const kind of ['acting', 'botmsg'] as const) {
-      const notices = free.filter((row) => noticeClass(row) === kind)
-      if (!notices.length) continue
-      const fast = notices.some(fastNotice) || this.noticeOverflow.has(`${botId}:${kind}`)
-      const due = fast ? -Infinity : Math.min(at(notices.at(-1)!.createdAt) + settle, at(notices[0]!.createdAt) + max)
-      if (due > now) { settles = Math.min(settles ?? Infinity, due); continue }
-      const row = notices[0]!
-      if (!pick || (fast && !pick.fast) || (fast === pick.fast && at(row.createdAt) < at(pick.row.createdAt))) pick = { row, fast }
-    }
-    if (pick) {
-      this.noticeOverflow.delete(`${botId}:${noticeClass(pick.row)}`)
-      return { row: pick.row }
-    }
-    return settles !== undefined ? { at: settles } : {}
-  }
-
-  /** The bot's chat lane looks again at `at` (when notices that wait settle), one timer per bot. */
-  private pumpAt(botId: string, at: number): void {
-    if (this.closed) return
-    this.settleTimers.get(botId)?.clear()
-    const timer = (this.host.setTimer ?? defaultTimer)(() => {
-      if (this.settleTimers.get(botId) === timer) this.settleTimers.delete(botId)
-      this.pumpLater(botId)
-    }, Math.max(0, at - this.now()))
-    this.settleTimers.set(botId, timer)
+    if (side === 'owner') return queued.find(ownerChatTurn) ?? queued.find((row) => !unattendedChatTurn(row))
+    // A notice a turn already took in or was offered (a notice turn's batch, or its next step) is answered there, never twice.
+    const taken = this.noticesTaken(botId)
+    const free = queued.filter((row) => noticeClass(row) !== undefined && !taken.has(row.id))
+    return free.find(fastNotice) ?? free[0]
   }
 
   /**
-   * What a chat turn takes in with its own input, inside the transaction that writes its first dispatch: the notices
-   * that wait in the lane, so a burst is one input and an owner's reply is never stale. A notice turn takes the other
-   * queued notices of its class (`noticeClass`) after its own, oldest first; an owner's turn on this computer's limit
-   * takes the acting ones as data after their words (`noticeAsData`); another device's turn (`owner.limit`) and any
-   * other turn take none. Whole notices up to `NOTICE_BATCH_MAX_CHARS`; the rest start the next turn at once. After the
-   * job notices of each request, one line says which of its other jobs still go (`relatedJobsLine`).
-   * The notices taken stay queued: they end `merged` when this turn ends done (`BotStore.moveActivation`), else they
-   * run after it as they were. Only notices held to the same device (`noticeDeviceKey`) are taken together, so a turn
-   * never acts wider than a notice in it could: one held to another device runs as a turn of its own.
+   * What a notice turn takes in with its own input, inside the transaction that writes its first dispatch: the other
+   * queued notices of its class (`noticeClass`) that no turn has (`noticesTaken`), after its own, oldest first, so what
+   * came while the notices' side was busy is one input. Whole notices up to `NOTICE_BATCH_MAX_CHARS`; the rest go as the
+   * next batch. After the job notices of each request, one line says which of its other jobs still go
+   * (`relatedJobsLine`). The notices taken stay queued: they end `merged` when this turn ends done
+   * (`BotStore.moveActivation`), else they run after it as they were. Only notices held to the same device
+   * (`noticeDeviceKey`) are taken together, so a turn never acts wider than a notice in it could: one held to another
+   * device runs as a turn of its own. An owner's turn takes none: it answers only its owner, at once, and what the notices'
+   * turns post reaches its next turn as new chat rows.
    */
-  private noticeBatchInTx(row: BotActivationRow): { input: string; after?: string; merged: string[] } | undefined {
+  private noticeBatchInTx(row: BotActivationRow): { input: string; merged: string[] } | undefined {
     const kind = noticeClass(row)
-    const owner = !kind && ownerChatTurn(row) && row.trigger.kind === 'manual' && !row.trigger.owner?.limit
-    if (!kind && !owner) return undefined
-    const want: NoticeClass = kind ?? 'acting'
-    // The owner's own turn on this computer is held to no device: it takes only notices held to none.
-    const device = kind ? noticeDeviceKey(row) : ''
-    const taken = this.store.takenNotices(row.botId)
-    const waiting = this.store.laneActivations(row.botId, 'chat', ['queued']).filter((other) => other.id !== row.id && !taken.has(other.id) && noticeClass(other) === want && noticeDeviceKey(other) === device)
-    const blocks: Array<{ row: BotActivationRow; text: string }> = kind ? [{ row, text: row.trigger.input }] : []
-    let total = kind ? row.trigger.input.length : 0
+    if (!kind) return undefined
+    const device = noticeDeviceKey(row)
+    const taken = this.noticesTaken(row.botId)
+    const waiting = this.store.laneActivations(row.botId, 'chat', ['queued']).filter((other) => other.id !== row.id && !taken.has(other.id) && noticeClass(other) === kind && noticeDeviceKey(other) === device)
+    const blocks: Array<{ row: BotActivationRow; text: string }> = [{ row, text: row.trigger.input }]
+    let total = row.trigger.input.length
     for (const other of waiting) {
-      const text = kind ? other.trigger.input : noticeAsData(other.trigger.input)
-      if (total + text.length > NOTICE_BATCH_MAX_CHARS) {
-        this.noticeOverflow.add(`${row.botId}:${want}`)
-        break
-      }
-      total += text.length
-      blocks.push({ row: other, text })
+      if (total + other.trigger.input.length > NOTICE_BATCH_MAX_CHARS) break
+      total += other.trigger.input.length
+      blocks.push({ row: other, text: other.trigger.input })
     }
     // The related-jobs lines and the breaks between notices count too: the notices that no longer fit with them wait
     // for the next turn, as those past the cap above do.
     let text = this.withRelatedJobs(row.botId, blocks)
-    while (text.length > NOTICE_BATCH_MAX_CHARS && blocks.length > (kind ? 1 : 0)) {
+    while (text.length > NOTICE_BATCH_MAX_CHARS && blocks.length > 1) {
       blocks.pop()
-      this.noticeOverflow.add(`${row.botId}:${want}`)
       text = this.withRelatedJobs(row.botId, blocks)
     }
-    const merged = blocks.filter((block) => block.row.id !== row.id).map((block) => block.row.id)
-    if (!kind && !merged.length) return undefined
-    return kind ? { input: text, merged } : { input: row.trigger.input, after: `${OWNER_TURN_NOTICES_HEADING}\n\n${text}`, merged }
+    return { input: text, merged: blocks.slice(1).map((block) => block.row.id) }
   }
 
   /**
@@ -2641,7 +2583,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           const capped = row.trigger.kind === 'schedule' && (row.trigger.missed?.count ?? 0) >= MISSED_OCCURRENCES_CAP
           const late = row.trigger.kind === 'schedule' && row.trigger.missed
             ? `\n\nThis run was due at ${scheduledDueTime(row.trigger.occurrenceAt, this.now())}; this computer was off or asleep${skipped ? `, and ${capped ? 'over ' : ''}${skipped} ${skipped === 1 ? 'run was' : 'runs were'} skipped` : ''}.` : ''
-          const text = row.lane === 'run' ? `${row.trigger.input}${late}${notes ? `\n\n${notes.text}` : ''}\n\n${BOT_RUN_REPORT_LINE}` : `${batch?.input ?? row.trigger.input}${notes ? `\n\n${notes.text}` : ''}${batch?.after ? `\n\n${batch.after}` : ''}`
+          const text = row.lane === 'run' ? `${row.trigger.input}${late}${notes ? `\n\n${notes.text}` : ''}\n\n${BOT_RUN_REPORT_LINE}` : `${batch?.input ?? row.trigger.input}${notes ? `\n\n${notes.text}` : ''}`
           this.store.insertDispatch({ activationId: row.id, n: 1, kind: 'start', clientRequestId, threadId, prompt: { text, ...(notes && row.trigger.kind === 'work' ? { workDelivery: { answers: [], notes: notes.ids } } : {}), ...(batch?.merged.length ? { merged: batch.merged } : {}) }, policyDigest: row.grantDigest })
           if (row.lane === 'run') this.journalInTx({
             botId: row.botId, kind: 'run_start', lane: 'run', activationId: row.id, threadId, sourceKey: `act:${row.id}:start`, who: 'mousse',
@@ -3577,7 +3519,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const next = live ? this.steerNext(row, live) : undefined
         if (!live || !next) return undefined
         const token = `${row.id}:d${n}:s${++live.steerSeq}`
-        live.steering.set(token, { ids: next.ids, ...(next.regiveFor !== undefined ? { regiveFor: next.regiveFor } : {}), ...(next.subagents?.length ? { subagents: next.subagents } : {}) })
+        live.steering.set(token, { ids: next.ids, ...(next.regiveFor !== undefined ? { regiveFor: next.regiveFor } : {}), ...(next.subagents?.length ? { subagents: next.subagents } : {}), ...(next.notices?.length ? { notices: next.notices } : {}) })
+        if (next.notices?.length) {
+          const offered = this.offeredNotices.get(row.id) ?? new Set<string>()
+          for (const id of next.notices) offered.add(id)
+          this.offeredNotices.set(row.id, offered)
+        }
         if (next.ids.length) {
           const offered = this.offeredNotes.get(row.id) ?? new Set<number>()
           for (const id of next.ids) offered.add(id)
@@ -3593,6 +3540,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (taken.regiveFor !== undefined) live.regiven = Math.max(live.regiven, taken.regiveFor)
         // The work took in that these subagents ended: told once its turn settles (`subagentsRead`), not again before.
         for (const childRunId of taken.subagents ?? []) live.subagentsRead.add(childRunId)
+        // The notice turn read the notices that came while it ran: they are its own now, and end merged with it.
+        if (taken.notices?.length) {
+          this.noticesNotOffered(row.id, taken.notices)
+          try {
+            this.store.addMergedNotices(row.id, taken.notices)
+          } catch (error) {
+            console.warn('notices a notice turn read could not be recorded with it', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
+          }
+          this.changed({ botId: row.botId, activationId: row.id })
+        }
         if (!taken.ids.length) return
         if (row.lane === 'chat') this.steeredChats.set(row.id, n)
         this.notOffered(row.id, taken.ids)
@@ -3607,7 +3564,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const live = ownLive()
         // The runtime says the turn never had it: it is no repeat when it goes again.
         this.notOffered(row.id, live?.steering.get(token)?.ids ?? [])
+        // Notices it never had stay queued, for the next batch.
+        const notices = live?.steering.get(token)?.notices ?? []
         live?.steering.delete(token)
+        if (notices.length) {
+          this.noticesNotOffered(row.id, notices)
+          this.pumpLater(row.botId)
+        }
       },
       compacted: () => {
         const live = liveNow()
@@ -3625,6 +3588,24 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
+  /** Notices no longer offered to a notice turn's next step: read, or handed back unread. */
+  private noticesNotOffered(activationId: string, ids: readonly string[]): void {
+    const offered = this.offeredNotices.get(activationId)
+    if (!offered) return
+    for (const id of ids) offered.delete(id)
+    if (!offered.size) this.offeredNotices.delete(activationId)
+  }
+
+  /**
+   * The queued notices of `botId` a turn has: taken in by a chat turn that has not ended (`BotStore.takenNotices`), or
+   * offered to a running notice turn's next step (`offeredNotices`). No other turn takes them.
+   */
+  private noticesTaken(botId: string): Set<string> {
+    const taken = this.store.takenNotices(botId)
+    for (const [activationId, ids] of this.offeredNotices) if (this.store.activation(activationId)?.botId === botId) for (const id of ids) taken.add(id)
+    return taken
+  }
+
   /** Notes no longer in doubt: read, or handed back unread. */
   private notOffered(activationId: string, ids: readonly number[]): void {
     const offered = this.offeredNotes.get(activationId)
@@ -3635,10 +3616,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * What goes into the live turn next, if anything: the pack and brief again when a compaction since the last re-give
-   * has not been answered (once per compaction, several in a row given once), then the owner's notes not taken yet. Notes
-   * wait for the dispatch's end with under 30 seconds of its window left, as they did before.
+   * has not been answered (once per compaction, several in a row given once), then the owner's notes not taken yet, and
+   * for a notice turn the notices that came while it ran (`noticesToSteer`). Notes and notices wait for the dispatch's
+   * end with under 30 seconds of its window left, as they did before.
    */
-  private steerNext(row: BotActivationRow, live: LiveDispatch): { text: string; ids: number[]; regiveFor?: number; subagents?: string[] } | undefined {
+  private steerNext(row: BotActivationRow, live: LiveDispatch): { text: string; ids: number[]; regiveFor?: number; subagents?: string[]; notices?: string[] } | undefined {
     const outstanding = [...live.steering.values()]
     const taken = new Set(outstanding.flatMap((entry) => entry.ids))
     const regive = live.compactions > live.regiven && !outstanding.some((entry) => entry.regiveFor !== undefined) ? this.regiveText(row) : undefined
@@ -3650,10 +3632,37 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const told = new Set([...outstanding.flatMap((entry) => entry.subagents ?? []), ...live.subagentsRead])
     const own = row.lane === 'run' ? new Set(this.subagentRecords(row.id, null).map((record) => record.threadId)) : undefined
     const ended = own ? this.untoldSubagents(row.id).filter((entry) => !told.has(entry.childRunId) && own.has(entry.threadId)) : []
-    if (!regive && !notes.length && !ended.length) return undefined
+    const notices = live.deadline - this.now() >= 2 * ACTIVE_TIME_CHUNK_MS ? this.noticesToSteer(row) : undefined
+    if (!regive && !notes.length && !ended.length && !notices) return undefined
     const noteText = row.lane === 'chat' ? chatSteerText(notes.map((note) => note.text)) : noteSteerText(notes.map((note) => ({ text: note.text, fromOwner: !botAuthoredNote(note.fromMessage) })))
-    const parts = [...(regive ? [regive] : []), ...(notes.length ? [noteText] : []), ...ended.map(subagentNoticeText)]
-    return { text: parts.join('\n\n'), ids: notes.map((note) => note.id), ...(regive ? { regiveFor: live.compactions } : {}), ...(ended.length ? { subagents: ended.map((entry) => entry.childRunId) } : {}) }
+    const parts = [...(regive ? [regive] : []), ...(notes.length ? [noteText] : []), ...ended.map(subagentNoticeText), ...(notices ? [notices.text] : [])]
+    return { text: parts.join('\n\n'), ids: notes.map((note) => note.id), ...(regive ? { regiveFor: live.compactions } : {}), ...(ended.length ? { subagents: ended.map((entry) => entry.childRunId) } : {}), ...(notices ? { notices: notices.ids } : {}) }
+  }
+
+  /**
+   * The notices a running notice turn takes in at its next step: those of its class (`noticeClass`) and device
+   * (`noticeDeviceKey`) that came while it ran and no turn has (`noticesTaken`), oldest first, whole, up to
+   * `NOTICE_BATCH_MAX_CHARS` with their related-jobs lines (`withRelatedJobs`). The rest go as the next batch.
+   */
+  private noticesToSteer(row: BotActivationRow): { text: string; ids: string[] } | undefined {
+    const kind = noticeClass(row)
+    if (!kind) return undefined
+    const device = noticeDeviceKey(row)
+    const taken = this.noticesTaken(row.botId)
+    const waiting = this.store.laneActivations(row.botId, 'chat', ['queued']).filter((other) => !taken.has(other.id) && noticeClass(other) === kind && noticeDeviceKey(other) === device)
+    const blocks: Array<{ row: BotActivationRow; text: string }> = []
+    let total = 0
+    for (const other of waiting) {
+      if (total + other.trigger.input.length > NOTICE_BATCH_MAX_CHARS) break
+      total += other.trigger.input.length
+      blocks.push({ row: other, text: other.trigger.input })
+    }
+    let text = this.withRelatedJobs(row.botId, blocks)
+    while (blocks.length && text.length > NOTICE_BATCH_MAX_CHARS) {
+      blocks.pop()
+      text = this.withRelatedJobs(row.botId, blocks)
+    }
+    return blocks.length ? { text: `${NOTICES_CAME_STEER}\n\n${text}`, ids: blocks.map((block) => block.row.id) } : undefined
   }
 
   /**
@@ -8333,6 +8342,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.liveRuns.delete(payload.runId)
     if (live) {
       this.live.delete(row.id)
+      // Notices offered to its next step and never confirmed read stay queued: they go as the next batch.
+      this.offeredNotices.delete(row.id)
       live.timer?.clear()
       live.watch?.clear()
       live.controller.abort(new Error('dispatch_ended'))
@@ -8640,6 +8651,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private cleanup(row: BotActivationRow): void {
     if (!ENDED_ACTIVATION_STATUSES.has(row.status)) return
     this.fileReads.delete(row.id)
+    this.offeredNotices.delete(row.id)
     // A chat turn's card outlives it: the mark of a call its runtime counted stays until the call is sent or settles.
     this.pruneSelfCountedHolds(row.id)
     this.postChatDraft(row)
@@ -9448,7 +9460,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     let refused: BotEngineError | undefined
     const started = this.store.db.transaction(() => {
       if (!this.store.moveJob(job.id, job.state, state, { ...(line ? { line } : {}), notice: true })) return undefined
-      // A thread that waits on a person is fast: its turn starts without waiting for other notices to settle.
+      // A thread that waits on a person is fast: its turn starts before other notices that wait.
       // Held to the device the turn that started the thread was held to, as that turn was.
       if (!paused) refused = this.queueChatInTx(job.botId, `job:${job.id}:${activationId}`, input, activationId, this.jobDevice(job), { fast: state === 'needs_input' })
       // Nothing shows in the chat: the notice is the bot's to act on, and only what it says reaches the owner.
@@ -12492,8 +12504,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.expiryTimers.clear()
     for (const timer of this.offlineTimers.values()) timer.clear()
     this.offlineTimers.clear()
-    for (const timer of this.settleTimers.values()) timer.clear()
-    this.settleTimers.clear()
     for (const reply of this.pendingReplies.values()) reply.timer.clear()
     this.pendingReplies.clear()
     this.closed = true

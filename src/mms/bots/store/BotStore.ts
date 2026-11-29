@@ -1930,7 +1930,7 @@ export class BotStore {
 
   /**
    * The queued notices a chat turn of `botId` that has not ended took in (`BotDispatchRow.prompt.merged`): they stay
-   * queued while it goes on, and no other turn takes them meanwhile (the owner's and the notices' turns run side by side).
+   * queued while it goes on, and no other turn takes them meanwhile.
    */
   takenNotices(botId: string): Set<string> {
     const rows = this.all(`SELECT d.prompt_json FROM bot_dispatches d JOIN bot_activations a ON a.id = d.activation_id
@@ -1939,6 +1939,18 @@ export class BotStore {
       const merged = (JSON.parse(String(row.prompt_json)) as { merged?: unknown }).merged
       return Array.isArray(merged) ? merged.filter((id): id is string => typeof id === 'string') : []
     }))
+  }
+
+  /**
+   * Notices a running notice turn read at a step (`BotEngine.noticesToSteer`) join the ones its first dispatch took in
+   * (`BotDispatchRow.prompt.merged`): they end `merged` with it when it ends done, and run after it as they were when not.
+   */
+  addMergedNotices(activationId: string, ids: readonly string[]): void {
+    const row = this.get('SELECT prompt_json FROM bot_dispatches WHERE activation_id = ? AND n = 1', activationId)
+    if (!row) return
+    const prompt = JSON.parse(String(row.prompt_json)) as { merged?: string[] }
+    const merged = [...new Set([...(prompt.merged ?? []), ...ids])]
+    this.run('UPDATE bot_dispatches SET prompt_json = ? WHERE activation_id = ? AND n = 1', JSON.stringify({ ...prompt, merged }), activationId)
   }
 
   dispatches(activationId: string): BotDispatchRow[] {

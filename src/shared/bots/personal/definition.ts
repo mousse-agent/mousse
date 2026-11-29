@@ -379,8 +379,8 @@ export function deviceToSave(owner: BotOwnerTurn | undefined): SavedDevice | und
 export type BotActivationTrigger =
   /**
    * `fromBot`: the turn was started by a message from another of the owner's bots (`bot_send`), never by the owner: who
-   * sent it and which turn in a row without the owner it is. `fast`: a notice that starts without waiting for others to
-   * settle (a thread the bot started waits on it, `NOTICE_SETTLE_MS`). `threadsReadOnly`: a held call's result
+   * sent it and which turn in a row without the owner it is. `fast`: a notice that starts before others that wait (a
+   * thread the bot started waits on it, `fastNotice`). `threadsReadOnly`: a held call's result
    * (`action_result`) whose call a turn held that could only read the owner's threads: its own turn reads them only too.
    */
   | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true }

@@ -37,7 +37,7 @@ export function noticeClass(row: Pick<BotActivationRow, 'lane' | 'idempotencyKey
   return row.idempotencyKey.startsWith('botmsg:') ? 'botmsg' : 'acting'
 }
 
-/** A notice that starts at once, without waiting for others to settle: a thread the bot started waits on it. */
+/** A notice that starts before the others that wait: a thread the bot started waits on it. */
 export function fastNotice(row: Pick<BotActivationRow, 'trigger'>): boolean {
   return row.trigger.kind === 'manual' && row.trigger.fast === true
 }
