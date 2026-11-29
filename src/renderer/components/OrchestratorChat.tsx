@@ -28,7 +28,7 @@ import { DEFAULT_CHAT_MODE } from '../../shared/types'
 import { fileWorkspaceScope } from '../stores/filesStore'
 import { useThreadBrowserStore } from '../stores/threadBrowserStore'
 import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, permissionCeilingOf, type PermissionMode } from '../../shared/permissionMode'
-import { removeInlineSkillToken } from '../../shared/composerCommands'
+import { removeInlineSkillToken, type ComposerSkill } from '../../shared/composerCommands'
 import { runSlashCommand, type SlashCommandEnv } from '../lib/slashCommands'
 import type { SkillDescriptor } from '../../shared/integrations'
 import { isThreadActivityActive, isTurnActivePhase, isTurnStoppable, type TurnPhase } from '../../shared/types'
@@ -92,11 +92,11 @@ import {
 } from '../chat/components/agent-elements/tools/quick-action-approval'
 import '../chat/components/agent-elements/agent-ui.css'
 import type { NodeId } from '../../shared/net'
-import { isQualifiedId, qualifyId } from '../../shared/threadRef'
+import { isQualifiedId, parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { composerCreatesThread, prepareComposerThread } from '../lib/createComposerThread'
 import { openingThreadForSend } from '../lib/threadActions'
-import { boundSendRefusal, errorCodeOf, needsSetup, sendIsFirst, setupRefusalLine, type ThreadSetup } from '../lib/threadSetup'
-import { openRemoteProject, refreshRemoteComposerOptions, remoteErrorMessage, remotePermissionCeiling, remotePermissionView, workspaceOnDevice } from '../lib/remoteComputers'
+import { boundSendRefusal, errorCodeOf, needsSetup, sameModel, sendIsFirst, setupRefusalLine, type ThreadSetup } from '../lib/threadSetup'
+import { openRemoteProject, referenceRefusal, refreshRemoteComposerOptions, remoteErrorMessage, remotePermissionCeiling, remotePermissionView, workspaceOnDevice } from '../lib/remoteComputers'
 import { UNKNOWN_COMPUTER_NAME, useComputer } from '../lib/computers'
 import { useRemoteComposerOptions, useRunOnDevices } from '../hooks/useRunOnDevices'
 import { localProjectsOf } from '../hooks/useLocalProjects'
@@ -112,7 +112,7 @@ import { isOutcomeUncertain, settleUncertainSend } from '../lib/uncertainSend'
 import { SendRetryIds, type SendRetry } from '../lib/sendRetryIds'
 import { composerAutoModel, composerSelection, fallbackModel, onProviderListingsChanged, pickerListsModel, pickerOffers, pickerIdFor, pickerProviders, projectScope, useProviderSnapshots, type PickerSelection } from '../lib/providerSnapshots'
 import { compactNowFailureLine, errorText, isRequestTimeout, readableError, sendErrorLine } from '../lib/errorText'
-import { openSettingsSection } from '../lib/settingsNavigation'
+import { openProvidersOf, openSettingsSection } from '../lib/settingsNavigation'
 import { showToast } from './ui/Toast'
 import { editablePrompt, PromptUndoNotice } from './PromptUndoControls'
 import { invalidateThreadActionHistory, readThreadActionHistory } from '../utils/threadActionHistory'
@@ -172,6 +172,7 @@ const EMPTY_CONTEXT_USAGE: ContextUsageSnapshot = {
 const EMPTY_BROWSER_ELEMENTS: BrowserElementAttachment[] = []
 const EMPTY_REFERENCES: ChatReference[] = []
 const NO_ATTACHED_FILES: AttachedFile[] = []
+const NO_SKILLS: ComposerSkill[] = []
 const NO_VOICE_MESSAGES: VoiceMessage[] = []
 
 /** Composer media (files/voice) cannot go in the persisted workspace store — File/Blob + object URLs. */
@@ -215,18 +216,6 @@ function keepCatalog(current: LlmProviderOption[], next: LlmProviderOption[]): L
  */
 function chatTurnPhase(phase: TurnPhase | undefined): TurnPhase | undefined {
   return phase === 'thinking' || phase === 'tool_running' || phase === 'finalizing' ? 'streaming' : phase
-}
-
-/** The thread's model is exactly the wanted one: the same account, model and reasoning level. */
-function sameModel(
-  has: { instanceId?: string; llmProvider: string; model: string; effort?: string } | undefined,
-  wanted: { instanceId?: string; llmProvider: string; model: string; effort?: string }
-): boolean {
-  return !!has &&
-    (has.instanceId ?? '') === (wanted.instanceId ?? '') &&
-    has.llmProvider === wanted.llmProvider &&
-    has.model === wanted.model &&
-    (has.effort ?? '') === (wanted.effort ?? '')
 }
 
 /**
@@ -391,7 +380,12 @@ export function OrchestratorChat() {
   // computer's models, not this one's.
   const remoteDraft = newChat && Boolean(workspace.node)
   const remoteNode = (remoteDraft ? workspace.node : activeThread?.node) as NodeId | undefined
-  const remoteOptions = useRemoteComposerOptions(remoteNode)
+  // A thread there also offers its project's skills: one of its chats, or the empty one a new chat there was given while
+  // the send will still use it. A new chat whose project changed since is read without it, so the old project's skills
+  // are not offered for a thread that will not have them.
+  const remoteThreadId = remoteNode && activeThread && (activeThread.node ?? undefined) === remoteNode && !createsThread ? parseQualifiedId(activeThread.id)?.id : undefined
+  const remoteOptions = useRemoteComposerOptions(remoteNode, remoteThreadId)
+  const computerName = useCallback((node: NodeId) => runOnDevices.find((device) => device.node === node)?.name ?? UNKNOWN_COMPUTER_NAME, [runOnDevices])
   const { snapshots: providerSnapshots } = useProviderSnapshots(projectScope(remoteNode ? undefined : workspace.projectId))
   const providers = useMemo(
     () => remoteNode ? pickerProviders(undefined, remoteOptions.providers) : pickerProviders(providerSnapshots, catalog),
@@ -452,7 +446,10 @@ export function OrchestratorChat() {
     setSelectedInstanceId(autoModel.instanceId)
     setSelectedModelId(autoModel.model)
   }, [autoModel, selectedLlmProvider, selectedInstanceId, selectedModelId])
-  const [enabledSkills, setEnabledSkills] = useState<SkillDescriptor[]>([])
+  const [localSkills, setLocalSkills] = useState<SkillDescriptor[]>([])
+  // A chat that runs on another computer offers that computer's skills, which its turn loads, and never this one's: a
+  // skill it does not have would be left out of the turn without a word.
+  const enabledSkills: ComposerSkill[] = remoteNode ? remoteOptions.skills ?? NO_SKILLS : localSkills
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
   // Pasted/dropped files and voice notes are kept per-thread in memory (not the
   // shared React state that used to leak screenshots into every other chat).
@@ -561,12 +558,15 @@ export function OrchestratorChat() {
       const refused = pastedThreadRefusal(reference.threadId)
       if (refused) throw new Error(refused)
     }
+    // A chat takes only the files and projects of the computer it runs on: a path of another one means nothing to its agent.
+    const foreign = referenceRefusal(reference, remoteNode, computerName)
+    if (foreign) throw new Error(foreign)
     const resolved = await resolveChatReference(reference)
     const state = useAppStore.getState()
     if (state.profileId !== expectedProfile || state.activeThreadId !== expectedThread) return
     state.addComposerReference(expectedThread, resolved)
     setSendError(null)
-  }, [pastedThreadRefusal])
+  }, [pastedThreadRefusal, remoteNode, computerName])
   const sendIds = useRef(new SendRetryIds<string>())
   // Prompts sent here and still on their way, by thread (their send answers when the turn ends). A message sent
   // meanwhile is queued behind them, even before the thread reports the turn running.
@@ -929,7 +929,7 @@ export function OrchestratorChat() {
 
     const skillsSnapshot = await skillsRequest
     const enabled = new Set(settings.integrations.skills.enabledSkills)
-    setEnabledSkills(
+    setLocalSkills(
       skillsSnapshot.skills.filter(
         (skill) =>
           skill.isActive !== false &&
@@ -1545,7 +1545,8 @@ export function OrchestratorChat() {
     openUsage: () => window.dispatchEvent(new Event('mousse:open-usage')),
     stop: handleStop,
     steer: (text) => window.mousse.orchestrator.steer(text, activeThreadId ?? undefined),
-    newThread: async (title) => { await window.mousse.threads.createAndSelect(title) },
+    // On the computer the chat runs on, as a new chat there.
+    newThread: async (title) => { await window.mousse.threads.createAndSelect(title, undefined, remoteNode ? { node: remoteNode } : undefined) },
     clearContext: async (threadId) => { await window.mousse.threads.clearContext(threadId) },
     // A compaction that got no answer in time may still be running; its row in the conversation says how it ends.
     compact: async (threadId, focus) => {
@@ -1580,6 +1581,13 @@ export function OrchestratorChat() {
     const sentFiles = inlinePastes.length ? attachedFiles.filter((attached) => !inlinePastes.includes(attached)) : attachedFiles
     if (remoteNode && fileAttachments(sentFiles).length) {
       setSendError(REMOTE_FILES_REFUSAL)
+      return
+    }
+    // A file or project of another computer than the one the chat runs on, added before the new chat was moved, goes
+    // nowhere its agent can open: refused as when it is added.
+    const foreignReference = references.map((reference) => referenceRefusal(reference, remoteNode, computerName)).find(Boolean)
+    if (foreignReference) {
+      setSendError(foreignReference)
       return
     }
     const startingBlank = newChat
@@ -2422,9 +2430,10 @@ export function OrchestratorChat() {
                 modelMenuOpen,
                 onModelMenuOpenChange: setModelMenuOpen,
                 onModelSelect: (providerId, modelId) => void handleModelSelect(providerId, modelId),
-                onOpenSettings: () => openSettingsSection('providers'),
+                // The models of a chat that runs on another computer are set up there, as is where it compacts.
+                onOpenSettings: () => (remoteNode ? openProvidersOf(remoteNode) : openSettingsSection('providers')),
                 contextUsage,
-                contextCompactionSetting,
+                contextCompactionSetting: remoteNode ? remoteOptions.context : contextCompactionSetting,
                 contextOpen,
                 onContextOpenChange: setContextOpen,
                 ...(!newChat && activeThreadId && !subagentsWorking ? { onCompactNow: handleCompactNow } : {}),

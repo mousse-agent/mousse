@@ -12,7 +12,7 @@ import { NO_COMPUTERS, useComputersStore } from '../../src/renderer/lib/computer
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { InstanceSnapshot } from '../../src/shared/harness/status'
 import type { ProviderEventEntry, ProviderOperationEvent } from '../../src/shared/harness/types'
-import { openAddProvider, openProvider } from '../../src/renderer/lib/settingsNavigation'
+import { openAddProvider, openProvider, openProvidersOf, openSettingsSection } from '../../src/renderer/lib/settingsNavigation'
 import { watchPendingSignIn } from '../../src/renderer/lib/providerSnapshots'
 import { getDefaultSettings } from '../../src/shared/settings'
 import { snapshot } from '../providerSnapshotFixture'
@@ -187,6 +187,24 @@ describe('Settings → Providers of another computer', () => {
     expect(computerMenu()?.textContent).toContain('This device')
     expect(document.body.querySelector('[role="dialog"]')).not.toBeNull()
     expect(remote.mock.calls.slice(before).some((call) => call[1] === 'providers.catalog.addOptions')).toBe(false)
+  })
+
+  it("opens on the computer a chat runs on from its model picker's Add provider, before or while the page is shown", async () => {
+    // Asked before the page is shown (Settings was closed).
+    openProvidersOf(MAC)
+    await mount()
+    expect(computerMenu()?.textContent).toContain('Mac mini')
+    expect(text()).toContain('Work Claude')
+    expect(text()).not.toContain('Claude Code')
+    // Any other link goes back to this computer, and the request was used up.
+    await act(async () => openSettingsSection('providers'))
+    await settle()
+    expect(computerMenu()?.textContent).toContain('This device')
+    // Asked while the page is shown.
+    await act(async () => openProvidersOf(MAC))
+    await settle()
+    expect(computerMenu()?.textContent).toContain('Mac mini')
+    expect(text()).toContain('Work Claude')
   })
 
   it('cancels a sign-in still running on the other computer when another computer is chosen', async () => {
