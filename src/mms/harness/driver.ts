@@ -447,6 +447,11 @@ export interface DriverRuntime {
    * starts them again.
    */
   releaseExecutable?(): Promise<void>
+  /**
+   * Its owner's update is replacing the CLI's executable (`true`), or has ended (`false`). The file
+   * can be missing for a moment in between: the runtime keeps the executable it found until then.
+   */
+  holdExecutable?(held: boolean): void
   /** Codex: the model provider the entry runs on, or the one its config offers (`providers.instances.modelRoute`). */
   modelRoute?(): ModelRouteView
   /** Codex: the entry's model route was changed; every process and token on the old one ends. */

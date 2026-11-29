@@ -154,6 +154,7 @@ export function antigravityDriver(options: {
           onProgress({ message, ...(fraction !== undefined ? { fraction } : {}), ...(bytes ?? {}) }))),
         cancelInstall: () => service.cancelInstall(),
         installState: () => service.installState(),
+        holdExecutable: (held) => service.holdExecutable(held),
         // Mousse's own install, while it is what runs; the user's own `agy` is found as on PATH.
         managed: () => service.managedRuntime(),
         validateOverride: (path) => void manualAntigravityRuntime(path),
