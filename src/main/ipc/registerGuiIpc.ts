@@ -48,7 +48,7 @@ import { randomUUID } from 'node:crypto'
 import type { WarmStartCache } from '../warmStartCache'
 import type { ProfilePublicDto } from '../../shared/profiles/types'
 import type { GuiMmsController, ReadOrder, ThreadSnapshotResult } from '../mms/GuiMmsController'
-import { updateOrders, type UpdateKind } from '../mms/updateOrder'
+import { UpdateOrder, updateOrders, type UpdateKind } from '../mms/updateOrder'
 import { PresentationState } from '../mms/PresentationState'
 import { bootstrapPresentation } from '../mms/bootstrapPresentation'
 import { coalescedRunner } from '../mms/coalescedRunner'
@@ -995,43 +995,43 @@ export function registerGuiIpc(
     return senderId === null ? orderOfAnswer(answer, guiMms.hello?.instanceId, threadId) : orderOfAnswer(answer, guiMms.instanceForSender?.(senderId), threadId)
   }
 
-  /** Update per-profile live state for a window session before bridging it. Returns true when already broadcast. */
-  // A pill connection can receive an activity transition before the main connection. Keep its activity separate so it
-  // cannot consume the transition the main window uses to tell the person a turn ended or needs them.
-  const pillActivity = new WeakMap<BrowserWindow, { profileId: string; tracker: ThreadActivityTracker }>()
-  const activityForWindow = (win: BrowserWindow, profileId: string): ThreadActivityTracker => {
-    if (windows.roleOf(win) !== 'pill') return activityTrackerFor(profileId)
+  // Pill events and reads can see a transition before the main connection. Keep their activity and read order separate
+  // so they cannot consume the transition the main window uses to tell the person a turn ended or needs them.
+  const pillActivity = new WeakMap<BrowserWindow, { profileId: string; tracker: ThreadActivityTracker; order: UpdateOrder }>()
+  const activityForWindow = (win: BrowserWindow | undefined, profileId: string) => {
+    if (!win || windows.roleOf(win) !== 'pill') return { tracker: activityTrackerFor(profileId), order: orderFor(profileId) }
     const held = pillActivity.get(win)
-    if (held?.profileId === profileId) return held.tracker
-    const tracker = new ThreadActivityTracker()
-    pillActivity.set(win, { profileId, tracker })
-    return tracker
+    if (held?.profileId === profileId) return held
+    const activity = { profileId, tracker: new ThreadActivityTracker(), order: new UpdateOrder() }
+    pillActivity.set(win, activity)
+    return activity
   }
 
+  /** Update live state for a window session before bridging it. Returns true when already sent. */
   const routeWindowState = (
     event: ProtocolEvent,
     profileId: string,
     target: (channel: string, data: unknown) => void,
-    tracker: ThreadActivityTracker,
+    activity: ReturnType<typeof activityForWindow>,
     instance?: string
   ): boolean => {
-    const order = orderFor(profileId)
     if (event.type === 'activity' || event.type === 'activity.snapshot') {
-      const sharedActivity = tracker === activityTrackerFor(profileId)
+      const { tracker, order } = activity
       const data = event.data as { state?: ThreadActivityState; activity?: ThreadActivitySnapshot } | null
       if (event.type === 'activity' && event.threadId && data?.state) {
         tracker.setState(event.threadId, data.state)
-        if (sharedActivity) order.noteUpdate('activity', instance, event.sequence, event.threadId)
+        order.noteUpdate('activity', instance, event.sequence, event.threadId)
         target('threads:activity', tracker.getSnapshot())
       }
       if (data?.activity && typeof data.activity === 'object' && !Array.isArray(data.activity)) {
         tracker.reconcileSnapshot(data.activity)
-        if (sharedActivity) order.noteUpdate('activity', instance, event.sequence)
+        order.noteUpdate('activity', instance, event.sequence)
         target('threads:activity', tracker.getSnapshot())
       }
       return true
     }
     if (event.type === 'turn.state' || event.type === 'turn.snapshot' || event.type === 'turns.state' || event.type === 'turns.snapshot') {
+      const order = orderFor(profileId)
       const raw = event.data as (TurnState & { state?: TurnState; snapshot?: TurnStateSnapshot; turns?: TurnStateSnapshot }) | null
       const state = raw?.state ?? raw
       const snapshot = raw?.snapshot ?? raw?.turns ?? (event.type === 'turn.state' ? undefined : raw as unknown as TurnStateSnapshot)
@@ -1312,11 +1312,12 @@ export function registerGuiIpc(
       if (isMain) warmStart?.observe(binding.profileId, channel, data)
       win.webContents.send(channel, data)
     }
-    const tracker = activityForWindow(win, binding.profileId)
+    const activity = activityForWindow(win, binding.profileId)
+    const { tracker } = activity
     const previousActivity = event.type === 'activity' && event.threadId
       ? tracker.getState(event.threadId)
       : undefined
-    const routedState = routeWindowState(event, binding.profileId, target, tracker, instance)
+    const routedState = routeWindowState(event, binding.profileId, target, activity, instance)
     // A thread that finishes while a focused window shows it was seen as it finished.
     if (event.type === 'activity' || event.type === 'activity.snapshot') reportSeenIfDone(win)
     if (event.type === 'threads.updated') notificationThreads.note(binding.profileId, event.data)
@@ -1473,7 +1474,7 @@ export function registerGuiIpc(
     const threadId = presentationForSender(senderId).getActiveThreadId()
     const active = Boolean(threadId) && (
       isTurnStoppable(turnStateMapFor(binding.profileId).get(threadId!)) ||
-      isThreadActivityActive(activityTrackerFor(binding.profileId).getState(threadId!))
+      isThreadActivityActive(activityForWindow(windowBySender(senderId), binding.profileId).tracker.getState(threadId!))
     )
     quietWatch.setShown(senderId, threadId, active)
   }
@@ -1488,11 +1489,11 @@ export function registerGuiIpc(
    * Every thread's status from the service, through the window's connection. A thread main applied a newer status
    * update about (sent after the service read, arrived before its answer) keeps it (#1042). Returns how many moved.
    */
-  const readStatuses = async (senderId: number, profileId: string, clearsGap: boolean): Promise<number> => {
-    const tracker = activityTrackerFor(profileId)
+  const readStatuses = async (win: BrowserWindow, profileId: string, clearsGap: boolean): Promise<number> => {
+    const { tracker, order } = activityForWindow(win, profileId)
     const before = tracker.getSnapshot()
-    const answer = await guiMms.activityForSender(senderId, clearsGap)
-    tracker.reconcileSnapshot(answer.activity, (threadId) => !answerApplies(profileId, 'activity', answer, threadId))
+    const answer = await guiMms.activityForSender(win.webContents.id, clearsGap)
+    tracker.reconcileSnapshot(answer.activity, (threadId) => !order.mayApply('activity', answer, threadId))
     const after = tracker.getSnapshot()
     return new Set([...Object.keys(before), ...Object.keys(after)].filter((id) => before[id] !== after[id])).size
   }
@@ -1570,7 +1571,7 @@ export function registerGuiIpc(
       warmStart?.observe(profileId, channel, data)
       win.webContents.send(channel, data)
     }
-    const tracker = activityTrackerFor(profileId)
+    const { tracker } = activityForWindow(win, profileId)
     const activityBefore = activeId ? tracker.getState(activeId) ?? 'idle' : undefined
     const turnBefore = activeId ? turnStateMapFor(profileId).get(activeId) : undefined
     const changed: string[] = []
@@ -1579,7 +1580,7 @@ export function registerGuiIpc(
     // The missed events may have changed any thread's status (a turn ended, the service restarted): read them all
     // again, so the sidebar's Working and Done marks are the service's.
     try {
-      const moved = await readStatuses(senderId, profileId, !activeId || threadWaits)
+      const moved = await readStatuses(win, profileId, !activeId || threadWaits)
       if (moved) changed.push(`activity:${moved}`)
       target('threads:activity', tracker.getSnapshot())
     } catch (error) {
@@ -1720,14 +1721,15 @@ export function registerGuiIpc(
         return
       }
       const activeId = presentationForSender(senderId).getActiveThreadId()
+      const { tracker, order } = activityForWindow(win, binding.profileId)
       const answersGap = reasons.includes('gap')
       if (activeId && computerWait.waiting(senderId, activeId)) {
         // The shown thread's computer cannot be reached and its own wait reads it again. A gap reads every thread's
         // status, which answers the gap flag: the flag a failed read left would otherwise ask again on every update.
         if (answersGap) {
           try {
-            await readStatuses(senderId, binding.profileId, true)
-            if (!win.isDestroyed()) win.webContents.send('threads:activity', activityTrackerFor(binding.profileId).getSnapshot())
+            await readStatuses(win, binding.profileId, true)
+            if (!win.isDestroyed()) win.webContents.send('threads:activity', tracker.getSnapshot())
           } catch (error) {
             linkLog.write('check.failed', { window: senderId, reasons, read: 'activity', error: describeLinkError(error) })
           }
@@ -1749,28 +1751,28 @@ export function registerGuiIpc(
       if (answersGap) {
         // Every thread's status is small to read: after a gap the sidebar's marks are the service's again.
         try {
-          await readStatuses(senderId, binding.profileId, false)
-          if (!win.isDestroyed()) win.webContents.send('threads:activity', activityTrackerFor(binding.profileId).getSnapshot())
+          await readStatuses(win, binding.profileId, false)
+          if (!win.isDestroyed()) win.webContents.send('threads:activity', tracker.getSnapshot())
         } catch (error) {
           linkLog.write('check.failed', { window: senderId, reasons, read: 'activity', error: describeLinkError(error) })
         }
       }
       const status = await statusRead
       const held = turnStateMapFor(binding.profileId).get(activeId)
-      const shownActive = isTurnStoppable(held) || isThreadActivityActive(activityTrackerFor(binding.profileId).getState(activeId))
+      const shownActive = isTurnStoppable(held) || isThreadActivityActive(tracker.getState(activeId))
       const serviceActive = status.turnState
         ? isTurnStoppable(status.turnState)
         : status.activeTurn.active || status.activeTurn.running
       // What main applied after the service read wins over the answer: the window is not behind on it.
       const turnCurrent = !answerApplies(binding.profileId, 'turn', status, activeId)
-      const statusCurrent = !answerApplies(binding.profileId, 'activity', status, activeId)
+      const statusCurrent = !order.mayApply('activity', status, activeId)
       const behind: string[] = []
       if (!turnCurrent && (status.turnState ? turnBehind(held, status.turnState, status.turnHeld) : isTurnStoppable(held) !== serviceActive)) behind.push('turn-differs')
       if (!turnCurrent && !statusCurrent && shownActive && !serviceActive && status.activity !== undefined && !isThreadActivityActive(status.activity as ThreadActivityState)) behind.push('ended')
       if (!behind.length) {
         // The thread's activity tells a turn that is running, or a finished turn whose thread still works (its
         // subagents, a checkpoint), from a window that shows Working the service does not.
-        if (reasons.includes('quiet')) linkLog.write('check.running', { window: senderId, thread: activeId, reasons, phase: status.turnState?.phase ?? null, activity: status.activity ?? null, shown: activityTrackerFor(binding.profileId).getState(activeId) ?? 'idle', newer: turnCurrent || undefined })
+        if (reasons.includes('quiet')) linkLog.write('check.running', { window: senderId, thread: activeId, reasons, phase: status.turnState?.phase ?? null, activity: status.activity ?? null, shown: tracker.getState(activeId) ?? 'idle', newer: turnCurrent || undefined })
         return
       }
       linkLog.write('check.behind', { window: senderId, thread: activeId, reasons, found: behind, shown: held?.phase ?? null, service: status.turnState?.phase ?? null })
@@ -1823,6 +1825,8 @@ export function registerGuiIpc(
   // A window subscribed to its profile's updates: a counter that started again voids the numbers held for it.
   guiMms.on('window-subscribed', ({ senderId, profileId, instance, sequence, how }: { senderId: number; profileId: string; instance?: string; sequence: number; how?: string }) => {
     orderFor(profileId).subscribed(instance, sequence)
+    const win = windowBySender(senderId)
+    if (win && windows.roleOf(win) === 'pill') activityForWindow(win, profileId).order.subscribed(instance, sequence)
     // A window's first connection: the window reads everything as it starts, so a catch-up asked before it had one
     // (the service came up after the window) has nothing to add.
     if (how === 'opened') {
@@ -2482,20 +2486,22 @@ export function registerGuiIpc(
   // A window reads what every thread is doing from the service when it opens. The events it replays on connecting
   // are the service's last 512 (less when they are large), so after a long reply they hold no status at all, and the
   // sidebar showed no Done, Working or Input icon until some thread's status changed.
-  registerHandler('threads:activity', async () => {
+  registerHandler('threads:activity', async (event) => {
     const profileId = currentProfileKey()
-    const tracker = activityTrackerFor(profileId)
+    const { tracker, order } = activityForWindow(windowBySender(event.sender.id), profileId)
     try {
       const result = await guiMms.request<{ activity?: ThreadActivitySnapshot; revision?: number }>('activity.snapshot')
-      const order = orderInWindow(result)
+      const readOrder = orderInWindow(result)
       if (result?.activity && typeof result.activity === 'object' && !Array.isArray(result.activity)) {
-        tracker.reconcileSnapshot(result.activity, (threadId) => !answerApplies(profileId, 'activity', order, threadId))
+        tracker.reconcileSnapshot(result.activity, (threadId) => Boolean(readOrder && !order.mayApply('activity', readOrder, threadId)))
       }
     } catch (error) {
       console.warn('thread statuses could not be read; showing the last ones received', error)
     }
     const snapshot = tracker.getSnapshot()
-    warmStart?.observe(guiMms.getWindowBinding()?.profileId, 'threads:activity', snapshot)
+    if (getMainWindow()?.webContents.id === event.sender.id) {
+      warmStart?.observe(guiMms.getWindowBinding()?.profileId, 'threads:activity', snapshot)
+    }
     return snapshot
   })
 
