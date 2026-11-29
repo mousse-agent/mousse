@@ -2767,7 +2767,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
-  /** The bot's home thread (`bot:<id>`), made once: the chat lane's thread and the owner of its runs. */
   /**
    * A bot's execution thread. A bot that moved away from this computer left its threads archived under their keys; moved
    * back, the same keys come again (its home, a context generation counted from zero), so an archived one is brought
@@ -2782,6 +2781,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
+  /** The bot's home thread (`bot:<id>`), made once: the chat lane's thread and the owner of its runs. */
   ensureHome(botId: string, name: string): string {
     const home = this.ensureBotThread(`bot:${botId}`, name.slice(0, 120))
     this.putThread({ threadId: home.id, botId, role: 'home', key: 'home' })
