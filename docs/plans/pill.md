@@ -524,6 +524,8 @@ as too much memory (then option B of 4.3).
 - **The record** (`src/mms/meetings/`, daemon): `meetings.start`, `.append`, `.pause`, `.finish`, `.get`, `.list`. A
   meeting has an id, times, its sources, its state (recording, paused, transcribing, done, interrupted), a
   transcript file that grows by segments (`{ start, end, source, text }`) and, once made, its notes thread.
+  `MmsProfileServices` recovers interrupted meetings when each profile starts. The Bridge table classifies these
+  methods as local, and only a window on the recording computer can call them.
 - **The recorder** (`src/renderer/meeting/`, in the pill's page): each source is cut at pauses into pieces of at most
   30 s and transcribed in order by the existing speech-to-text worker; each piece's text is appended to the daemon as
   soon as it exists. If transcription falls behind, sound waits in a temporary file under the profile, deleted once
