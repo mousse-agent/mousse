@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { PendingUserQuestions, ThreadActivitySnapshot } from '../../shared/types'
+import { isQualifiedId } from '../../shared/threadRef'
 import { useAppStore } from '../stores/appStore'
 import { permissionRequestOptions } from '../chat/components/agent-elements/tools/permission-request'
 
@@ -17,6 +18,26 @@ function awaitingKey(activity: ThreadActivitySnapshot): string {
     .filter((threadId) => activity[threadId] === 'awaiting_input')
     .sort()
     .join('\n')
+}
+
+type PendingRead = (threadId?: string) => Promise<PendingUserQuestions[]>
+
+/**
+ * Which of the waiting threads (`key`) wait for an approval. This computer's are read at once; a thread of another
+ * computer is read there, on its own: this computer does not hold its requests. A read that fails leaves its threads
+ * out (an older daemon, a computer gone offline), so they keep saying "Input".
+ */
+export async function readThreadsAwaitingApproval(key: string, read: PendingRead): Promise<Set<string>> {
+  const remote = key.split('\n').filter(isQualifiedId)
+  const reads = await Promise.allSettled([
+    read().then((pending) => threadsAwaitingApproval(pending ?? [])),
+    ...remote.map((threadId) =>
+      read(threadId).then((pending) => new Set((pending ?? []).some((entry) => permissionRequestOptions(entry)) ? [threadId] : []))
+    )
+  ])
+  const out = new Set<string>()
+  for (const result of reads) if (result.status === 'fulfilled') for (const threadId of result.value) out.add(threadId)
+  return out
 }
 
 /**
@@ -48,13 +69,9 @@ export function useThreadsAwaitingApproval(): ReadonlySet<string> {
     }
     if (!read) return
     let live = true
-    void read()
-      .then((pending) => {
-        if (live) setThreads(threadsAwaitingApproval(pending ?? []))
-      })
-      .catch(() => {
-        // An older daemon: waiting threads keep saying "Input".
-      })
+    void readThreadsAwaitingApproval(key, read).then((next) => {
+      if (live) setThreads(next)
+    })
     return () => {
       live = false
     }

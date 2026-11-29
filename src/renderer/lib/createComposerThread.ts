@@ -82,16 +82,26 @@ export async function prepareComposerThread(deps: {
   if (!deps.stillVisible()) return null
   const { thread, workspace } = deps
   const enabled = Boolean(workspace.projectId && workspace.worktreeEnabled)
-  // The expiry counts from now, when the chat is created; a chat on another computer has none (it is set there).
-  const expiresAt = workspace.expiryMs !== undefined && !workspace.node ? new Date((deps.now?.() ?? Date.now()) + workspace.expiryMs).toISOString() : undefined
-  const expiry = expiresAt ? { expiresAt, ...(workspace.expiryStopsRun ? { expiryStopsRun: true } : {}) } : {}
+  // The expiry counts from now, when the chat is created.
+  const expiresAt = workspace.expiryMs !== undefined ? new Date((deps.now?.() ?? Date.now()) + workspace.expiryMs).toISOString() : undefined
+  const expiry = expiresAt && !workspace.node ? { expiresAt, ...(workspace.expiryStopsRun ? { expiryStopsRun: true } : {}) } : {}
+  // Another computer’s `threads.create` takes no expiry: it is set there right after (`threads.setExpiry`). The chat is
+  // kept if that fails, so its message is still sent; the bar above it then offers the expiry again.
+  const expireThere = async (created: Thread): Promise<Thread> => {
+    if (!expiresAt || !workspace.node || !deps.setExpiry) return created
+    try {
+      return await deps.setExpiry(created.id, expiresAt, workspace.expiryStopsRun === true)
+    } catch (error) {
+      console.warn("The new chat’s expiry could not be set on its computer", error)
+      return created
+    }
+  }
   const baseBranch = composerBaseBranch(workspace)
   const pickedOnCreate: Array<'model' | 'permissionMode' | 'worktreeEnabled'> = [...(deps.picked ?? []), ...(workspace.worktreePicked ? ['worktreeEnabled' as const] : [])]
   const createThread = () =>
     createComposerThread({
       ...deps,
-      create: () =>
-        deps.create(workspace.projectId, {
+      create: async () => expireThere(await deps.create(workspace.projectId, {
           worktreeEnabled: enabled,
           ...(deps.started ? { started: true } : {}),
           ...(workspace.localOnly ? { localOnly: true } : workspace.node ? { node: workspace.node } : {}),
@@ -101,7 +111,7 @@ export async function prepareComposerThread(deps: {
           ...(!workspace.node && deps.shown?.permissionMode ? { permissionMode: deps.shown.permissionMode } : {}),
           ...(pickedOnCreate.length && !workspace.node ? { picked: pickedOnCreate } : {}),
           ...(deps.rememberedChoices && !workspace.node ? { rememberedChoices: true } : {})
-        })
+        }))
     })
   if (!thread || composerCreatesThread(thread, workspace)) return createThread()
   // An unset choice is recorded too, so the thread keeps the one it was sent with. A pick is sent even when the composer

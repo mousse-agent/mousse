@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { SecretRequestView } from '../../shared/secretRequests'
+import { isQualifiedId } from '../../shared/threadRef'
 import type { SecretsClient } from '../services/secretsClient'
 
 /**
@@ -12,7 +13,8 @@ export function usePendingSecretRequests(threadId: string | null | undefined, cl
   const refresh = useCallback(() => setGeneration((value) => value + 1), [])
 
   useEffect(() => {
-    if (!threadId) {
+    // Another computer's thread: its cards are answered there (`useSecretRequestsElsewhere`), never read here.
+    if (!threadId || isQualifiedId(threadId)) {
       setRequests([])
       return
     }

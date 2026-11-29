@@ -388,9 +388,12 @@ const api = {
     /** The thread's saved approval requests, oldest first, with the answers they got. */
     approvalRequests: (threadId: string): Promise<ThreadApprovalRequest[]> =>
       ipcRenderer.invoke('orchestrator:approvalRequests', threadId),
-    /** Every thread's waiting questions and approval requests. */
-    pendingQuestions: (): Promise<PendingUserQuestions[]> =>
-      ipcRenderer.invoke('orchestrator:pendingQuestions'),
+    /**
+     * Every thread's waiting questions and approval requests on this computer, or, given a thread, that thread's own:
+     * a thread of another computer is read there.
+     */
+    pendingQuestions: (threadId?: string): Promise<PendingUserQuestions[]> =>
+      ipcRenderer.invoke('orchestrator:pendingQuestions', threadId),
     abort: (threadId?: string): Promise<boolean> =>
       ipcRenderer.invoke('orchestrator:abort', threadId),
     /** `true`: the running turn takes it. `'queued'`: queued at the end. `'uncertain'`: reply lost. `{ refused: true }`: refused before running. */

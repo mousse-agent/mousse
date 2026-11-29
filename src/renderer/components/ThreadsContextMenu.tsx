@@ -51,7 +51,7 @@ export interface ThreadsContextMenuTarget {
   path?: string
   /** Threads only: when it archives itself (`Thread.expiresAt`). */
   expiresAt?: string
-  /** Threads only: its expiry can be set here (a thread of this computer that is not a subagent). */
+  /** Threads only: its expiry can be set here (any thread that is not a subagent, wherever it runs). */
   canExpire?: boolean
   /** Threads only: at expiry a running turn is stopped (`Thread.expiryStopsRun`); kept when the time changes. */
   expiryStopsRun?: boolean

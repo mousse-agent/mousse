@@ -42,7 +42,8 @@ const threadsApi = {
   archive: vi.fn(async () => undefined),
   rename: vi.fn(async () => undefined),
   delete: vi.fn(async () => undefined),
-  regenerateTitle: vi.fn(async () => undefined)
+  regenerateTitle: vi.fn(async () => undefined),
+  setExpiry: vi.fn(async () => undefined)
 }
 const projectsApi = {
   pin: vi.fn(async () => undefined),
@@ -54,10 +55,11 @@ const projectsApi = {
 }
 
 /** Every other preload call the sidebar's neighbours make: subscriptions return an unsubscribe, the rest resolve empty. */
-function preload(): unknown {
+function preload(groups: Record<string, Record<string, unknown>> = {}): unknown {
   const call = (name: string) => (name.startsWith('on') ? () => () => {} : async () => undefined)
   const group = (known: Record<string, unknown> = {}) => new Proxy(known, { get: (target, key: string) => target[key] ?? call(key) })
-  return new Proxy({ platform: 'win32', threads: group(threadsApi), projects: group(projectsApi), git: {} } as Record<string, unknown>, {
+  const known = Object.fromEntries(Object.entries(groups).map(([name, calls]) => [name, group(calls)]))
+  return new Proxy({ platform: 'win32', threads: group(threadsApi), projects: group(projectsApi), git: {}, ...known } as Record<string, unknown>, {
     get: (target, key: string) => target[key] ?? group()
   })
 }
@@ -242,6 +244,49 @@ describe('the row menu', () => {
     key(document.activeElement!, { key: 'Escape' })
     expect(menu()).toBeNull()
     expect(document.activeElement).toBe(row('a'))
+  })
+
+  it('offers Archive after on a thread of another computer, and sets it on that thread', async () => {
+    const node = 'nod_0123456789abcdefghjkmnpqrs'
+    const there = { ...project(`${node}:p2`, 'Mousse'), node }
+    const remote = thread(`${node}:t9`, 'Remote work', { node, projectId: there.id })
+    useAppStore.setState({ projects: [there], threads: [remote], threadActivity: {}, activeThreadId: null, threadsSidebarView: 'projects', sidebarMode: 'projects' })
+    act(() => root.render(createElement('div', null, createElement(ThreadsSidebar), createElement(ToastHost))))
+    openProject()
+    click(host.querySelector('[aria-label="More actions for Remote work"]')!)
+    expect(menuLabels()).toContain('Archive after')
+    click(menuItem('Archive after'))
+    click(menuItem('After 1 hour'))
+    await flush()
+    expect(threadsApi.setExpiry).toHaveBeenCalledWith(remote.id, expect.any(String), false)
+    const expiresAt = Date.parse((threadsApi.setExpiry.mock.calls[0] as unknown as [string, string])[1])
+    expect(expiresAt - Date.now()).toBeGreaterThan(59 * 60 * 1000)
+  })
+
+  it('says Approval on a thread of another computer that waits on one, read from that computer', async () => {
+    const node = 'nod_0123456789abcdefghjkmnpqrs'
+    const there = { ...project(`${node}:p2`, 'Mousse'), node }
+    const approving = thread(`${node}:t1`, 'Needs a yes', { node, projectId: there.id })
+    const asking = thread(`${node}:t2`, 'Has a question', { node, projectId: there.id })
+    const options = (approval: boolean) => approval
+      ? [{ id: 'allow', label: 'Allow once', decision: 'allow', scope: 'once' }, { id: 'reject', label: 'Reject', decision: 'reject' }]
+      : [{ id: 'a', label: 'Blue' }, { id: 'b', label: 'Green' }]
+    const pendingQuestions = vi.fn(async (threadId?: string) =>
+      threadId ? [{ requestId: 'r-' + threadId, threadId, questions: [{ id: 'q', prompt: '?', options: options(threadId === approving.id) }] }] : [])
+    ;(window as unknown as { mousse: unknown }).mousse = preload({ orchestrator: { pendingQuestions } })
+    useAppStore.setState({
+      projects: [there], threads: [approving, asking], activeThreadId: null, threadsSidebarView: 'projects', sidebarMode: 'projects',
+      threadActivity: { [approving.id]: 'awaiting_input', [asking.id]: 'awaiting_input' }
+    })
+    act(() => root.render(createElement(ThreadsSidebar)))
+    openProject()
+    await flush()
+    // This computer holds none of their requests: each is read from the computer that runs it.
+    expect(pendingQuestions).toHaveBeenCalledWith(approving.id)
+    expect(pendingQuestions).toHaveBeenCalledWith(asking.id)
+    expect(row(approving.id).textContent).toContain('Approval')
+    expect(row(asking.id).textContent).not.toContain('Approval')
+    expect(row(asking.id).textContent).toContain('Input')
   })
 
   it('opens on a project row from its "…" button, with Remove project…', () => {

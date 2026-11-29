@@ -1422,7 +1422,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       type: 'thread', id: thread.id, name: thread.name, pinned: Boolean(thread.pinnedAt), archived: isArchived,
       ...(thread.node ? { node: thread.node, computerName: nameOfComputer(thread.node) } : {}),
       ...(thread.expiresAt ? { expiresAt: thread.expiresAt, ...(thread.expiryStopsRun ? { expiryStopsRun: true } : {}) } : {}),
-      canExpire: !thread.node && !thread.lineage
+      canExpire: !thread.lineage
     }
     const menuKey = `thread:${thread.id}${inNeedsMe ? ':needs-me' : ''}`
     // The tooltip of a title that does not fit. The project is the row's parent or on the card; a row names its
