@@ -85,7 +85,7 @@ function useSetupFiles(choice: Extract<AddChoice, { kind: 'new' }> | undefined, 
     // The key names everything the asks depend on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
-  return answered?.key === key ? answered.files : { kind: 'asking' }
+  return answered && answered.key === key ? answered.files : { kind: 'asking' }
 }
 
 /** "Reads ~/.codex/config.toml", and on another computer "… on Laptop". */
