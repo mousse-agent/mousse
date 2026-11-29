@@ -31,6 +31,7 @@ vi.mock('electron', () => ({
 }))
 
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import type { ProtocolEvent } from '../src/mms/protocol/types'
 import type { ChatMessage, ThreadActivitySnapshot, TurnState } from '../src/shared/types'
@@ -179,7 +180,7 @@ beforeAll(async () => {
     browserView: inert(),
     repoRoot: '',
     connectionLog
-  } as unknown as GuiIpcServices, () => null)
+  } as unknown as GuiIpcServices, new WindowRoles())
   await handlers.get('threads:select')!({ sender: { id: WINDOW } }, 't1')
 })
 afterAll(() => {

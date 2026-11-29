@@ -95,6 +95,7 @@ function splitSettings(full: MousseSettings): {
       appearance: full.appearance,
       notifications: full.notifications,
       shortcuts: full.shortcuts,
+      ...(full.pill ? { pill: full.pill } : {}),
       permissions: full.permissions,
       context: full.context,
       agentAccess: full.agentAccess,
@@ -600,16 +601,22 @@ export class MousseConfigStore {
 
   /** Apply a MousseSettingsUpdate-shaped patch across settings/providers/agents sections. */
   applySettingsPatch(partial: Partial<MousseSettings>): void {
-    if (partial.shortcuts) {
+    const pillShortcuts = partial.pill?.shortcuts
+    if (partial.shortcuts || pillShortcuts) {
       // Replaced, not merged: a merge cannot remove a key, and resetting a shortcut removes its entry.
       this.assertPersonalMutation('settings')
-      this.conf.settings = { ...this.conf.settings, shortcuts: structuredClone(partial.shortcuts) }
+      this.conf.settings = {
+        ...this.conf.settings,
+        ...(partial.shortcuts ? { shortcuts: structuredClone(partial.shortcuts) } : {}),
+        ...(pillShortcuts ? { pill: { ...this.conf.settings.pill, shortcuts: structuredClone(pillShortcuts) } } : {})
+      }
     }
     if (
       partial.profile ||
       partial.appearance ||
       partial.notifications ||
       partial.shortcuts ||
+      partial.pill ||
       partial.permissions ||
       partial.context ||
       partial.agentAccess ||
@@ -623,6 +630,7 @@ export class MousseConfigStore {
       partial.botModel
     ) {
       this.updateSettingsSection({
+        ...(partial.pill ? { pill: partial.pill } : {}),
         ...(partial.context ? { context: partial.context as MousseSettingsSection['context'] } : {}),
         ...(partial.agentAccess ? { agentAccess: partial.agentAccess as MousseSettingsSection['agentAccess'] } : {}),
         ...(partial.runs ? { runs: partial.runs as MousseSettingsSection['runs'] } : {}),

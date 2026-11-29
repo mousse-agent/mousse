@@ -21,6 +21,14 @@ vi.mock('../../src/renderer/components/chats/OpenNetworkChatDialog', () => ({ Op
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 // The composer's microphone pulls in audio worklets jsdom does not have; these tests never record.
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
+// A voice that plays until it is stopped.
+vi.mock('../../src/renderer/readAloud/providerEngine', async (original) => ({
+  ...(await original<typeof import('../../src/renderer/readAloud/providerEngine')>()),
+  speakWithProvider: (_provider: string, _model: string, _text: string, options: { signal: AbortSignal; onPlaying?: () => void }) => {
+    options.onPlaying?.()
+    return new Promise<void>((resolve) => options.signal.addEventListener('abort', () => resolve()))
+  }
+}))
 vi.mock('../../src/renderer/components/editors/MarkdownPreview', async () => {
   const { createElement: h } = await import('react')
   return { MarkdownPreview: ({ value, className }: { value: string; className?: string }) => h('div', { className }, value) }
@@ -223,6 +231,35 @@ describe('the Bots section', () => {
     await act(async () => { fake.emit.changed('a') })
     await act(async () => {})
     expect(button('Message Inbox helper')!.querySelector('.bot-face')?.getAttribute('data-state')).toBe('happy')
+  })
+})
+
+describe('reading aloud', () => {
+  it('a reading started in a bot’s chat shows Pause and Stop on that bot’s row and on no thread, and Stop there ends it', async () => {
+    const { useReadAloudStore } = await import('../../src/renderer/readAloud/readAloudStore')
+    const threadBefore = useAppStore.getState().activeThreadId
+    // Opening a bot leaves the thread chosen last selected; the reading is not that thread's.
+    useAppStore.setState({ activeThreadId: 'thread-chosen-last' })
+    useReadAloudStore.setState({ selectionProfileId: useAppStore.getState().profileId, selection: { source: 'provider', providerId: 'openai', modelId: 'tts-1', label: 'Alloy' } })
+    try {
+      fake.chats.a = [message(1, { text: 'Good morning.' })]
+      await show([summary('a', { name: 'Inbox helper' }), summary('b', { name: 'Garden' })])
+      await click(button('Message Inbox helper'))
+      // The row and the controls beside it, as the person sees them together.
+      const row = (name: string) => button(`Message ${name}`)!.parentElement!
+      expect(row('Inbox helper').querySelector('[aria-label="Stop reading aloud"]')).toBeNull()
+      await click(host.querySelector('.chat-transcript button[aria-label="Read aloud"]'))
+      expect(row('Inbox helper').querySelector('[aria-label="Pause reading aloud"]')).not.toBeNull()
+      expect(row('Garden').querySelector('[aria-label="Stop reading aloud"]')).toBeNull()
+      expect(useReadAloudStore.getState()).toMatchObject({ status: 'playing', botId: 'a', threadId: null })
+      await click(row('Inbox helper').querySelector('[aria-label="Stop reading aloud"]'))
+      expect(useReadAloudStore.getState()).toMatchObject({ status: 'idle', activeKey: null, botId: null })
+      expect(row('Inbox helper').querySelector('[aria-label="Stop reading aloud"]')).toBeNull()
+    } finally {
+      useReadAloudStore.getState().stop()
+      useReadAloudStore.setState({ selection: null, selectionProfileId: null })
+      useAppStore.setState({ activeThreadId: threadBefore })
+    }
   })
 })
 
