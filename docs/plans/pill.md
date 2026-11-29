@@ -306,10 +306,8 @@ with headphones and a tap interrupts otherwise.
 | B. Type it key by key | No clipboard use. | Slow for long text; breaks with input methods. |
 | C. Clipboard only | Needs nothing. | The person must paste by hand. |
 
-**A, with C as the floor** (rule 9). Pressing keys needs native code, which Mousse does not have: there is no Node
-addon, only helper programs in `native/`. Spike S6 picks between a small Rust helper (`native/input-helper`, built
-and shipped like `voice-engine`) and the computer-use driver's own typing, by this rule: the driver is used only if it
-is already installed and types on all three systems; otherwise the helper.
+**A, with C as the floor** (rule 9). S6 chose the bundled Rust helper (`native/input-helper`, built and shipped like
+`voice-engine`) because Cua Driver is installed separately from Mousse.
 
 ### 4.6 The chosen design against section 3
 
@@ -518,6 +516,9 @@ as too much memory (then option B of 4.3).
   - Windows: needs nothing; an elevated window refuses.
   - Linux X11: XTest.
   - Linux Wayland session: keys from Xwayland do not reach Wayland apps. Clipboard only in the first version.
+
+  Clipboard restoration is skipped for protected data and formats Electron cannot restore. The result includes a
+  copy of the transcript for the toast because sending Paste cannot confirm the other app read the clipboard.
 
 ### 6.6 Meeting notes
 
