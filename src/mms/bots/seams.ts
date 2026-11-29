@@ -1,3 +1,4 @@
+import type { OtherComputerBotsStatus } from '../../shared/bots/personal/botMessages'
 import type { BotChatContext, BotChatContextInput } from './memory/contextPack'
 import type { BotChatEpochEnd } from './memory/contextBudget'
 import type { BotChip } from '../../shared/bots/personal/chat'
@@ -160,8 +161,13 @@ export interface BotToolHost {
    * owner asked for. `send` throws, with why in words for the bot, when the message can't go. Absent: none here.
    */
   bots?: {
-    /** `botId`: what an address (`bot:<name>`) records, so a retry reaches the same bot after a rename; never shown to a bot. */
-    list(botId: string): Array<{ botId: string; name: string; does: string; paused?: true }>
+    /**
+     * `botId`: what an address (`bot:<name>`) records, so a retry reaches the same bot after a rename; never shown to a
+     * bot. A bot of another computer (`computer`) is named by its qualified id, and is `offline` while that computer is.
+     */
+    list(botId: string): Array<{ botId: string; name: string; does: string; paused?: true; computer?: string; offline?: true }>
+    /** The owner's other computers whose bots can't be messaged now, and why (`bot_list`). Absent: none are known. */
+    elsewhere?(): Array<{ computer: string; status: OtherComputerBotsStatus; note: string }>
     /**
      * `held`: past its chain's limit, it waits for the owner's Continue or Stop (issue #1443). `to` is the bot's name or
      * id. `requestKey`: the call's key; a send under a key the sender used before returns what that one did
