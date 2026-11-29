@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import * as ort from 'onnxruntime-web'
-import { describe, expect, it } from 'vitest'
-import { TurnDetector, type TurnDetectorEvent } from '../src/renderer/voice/turnDetector'
+import { describe, expect, it, vi } from 'vitest'
+import { startTurnDetector, TurnDetector, type TurnDetectorEvent } from '../src/renderer/voice/turnDetector'
 import { createVoiceActivityModel, VAD_SAMPLE_RATE } from '../src/renderer/voice/vad'
 
 const model = readFileSync(new URL('../src/renderer/voice/models/silero_vad.onnx', import.meta.url))
@@ -41,6 +41,25 @@ async function detect(...clips: Float32Array[]): Promise<TurnDetectorEvent[]> {
 }
 
 describe('voice turns on 16 kHz audio', () => {
+  it('opens a listening session when the worker is ready and closes it on request', async () => {
+    const terminate = vi.fn()
+    vi.stubGlobal('Worker', class extends EventTarget {
+      terminate = terminate
+
+      constructor() {
+        super()
+        queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data: { type: 'ready' } })))
+      }
+    })
+    try {
+      const detector = await startTurnDetector({ onEvent: vi.fn(), onError: vi.fn() })
+      detector.close()
+      expect(terminate).toHaveBeenCalledOnce()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('starts on speech and waits for quiet before ending', async () => {
     const lead = silence(0.2)
     const events = await detect(lead, speech, silence(1))
