@@ -203,18 +203,6 @@
       ],
       "claimedAt": "2026-11-28T18:44:50.145Z",
       "expiresAt": "2026-11-28T20:44:50.145Z"
-    },
-    {
-      "task": "title-no-cut",
-      "session": "Animatrix-d4814e",
-      "machine": "Animatrix",
-      "branch": "title-no-cut",
-      "paths": [
-        "src/shared/threadTitleText.ts",
-        "tests/shared/threadTitleText.test.ts"
-      ],
-      "claimedAt": "2026-11-29T10:18:10.277Z",
-      "expiresAt": "2026-11-29T12:18:10.277Z"
     }
   ]
 }
