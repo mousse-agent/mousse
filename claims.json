@@ -238,26 +238,6 @@
       "expiresAt": "2026-11-29T23:03:25.370Z"
     },
     {
-      "task": "issue-565-meeting-record",
-      "session": "Aeonix-56aef2",
-      "machine": "Aeonix",
-      "branch": "issue-565-meeting-record",
-      "paths": [
-        "src/mms/meetings",
-        "src/mms/MmsProfileServices.ts",
-        "src/mms/protocol/types.ts",
-        "src/mms/protocol/handlers.ts",
-        "src/mms/protocol/validators.ts",
-        "src/mms/protocol/gitAccess.ts",
-        "src/shared/bridge/routed.ts",
-        "tests/meetings",
-        "tests/platformProfileStoreInjection.test.ts",
-        "docs/plans/pill.md"
-      ],
-      "claimedAt": "2026-11-29T21:03:20.451Z",
-      "expiresAt": "2026-11-29T23:09:46.459Z"
-    },
-    {
       "task": "issue-565-pill-window",
       "session": "Aeonix-e5564a",
       "machine": "Aeonix",
