@@ -84,7 +84,8 @@ describe('going back to the version that worked', () => {
     const { harness, turn, runTurn, claude, versionFile, workedFile } = fixture(INSTALLS)
     expect((await claude()).binary?.version).toBe('2.1.0')
     await runTurn()
-    expect(JSON.parse(readFileSync(workedFile, 'utf8')).executables).toEqual({ [process.platform === 'win32' ? process.execPath.toLowerCase() : process.execPath]: '2.1.0' })
+    // Kept under the executable's path (and the file it leads to, when that is another path).
+    expect(JSON.parse(readFileSync(workedFile, 'utf8')).executables).toMatchObject({ [process.platform === 'win32' ? process.execPath.toLowerCase() : process.execPath]: '2.1.0' })
     // The installed version is the one that worked: nothing to go back to.
     expect((await claude()).rollback).toBeUndefined()
 
@@ -94,7 +95,7 @@ describe('going back to the version that worked', () => {
     turn.fails = true
     await expect(runTurn()).rejects.toThrow(/API Error/)
     expect((await claude()).rollback).toEqual({ version: '2.1.0', command: expect.stringMatching(/ 2\.1\.0$/) })
-    expect(Object.values(JSON.parse(readFileSync(workedFile, 'utf8')).executables)).toEqual(['2.1.0'])
+    expect(new Set(Object.values(JSON.parse(readFileSync(workedFile, 'utf8')).executables))).toEqual(new Set(['2.1.0']))
 
     // A turn that ends normally on the new version: it works, so the offer goes.
     turn.fails = false
