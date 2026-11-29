@@ -43,6 +43,8 @@ const forgetNode = (marks: ReadonlyMap<string, number>, node: string): ReadonlyM
 
 let loading: { owner: number; again: boolean; promise: Promise<void> } | undefined
 let generation = 0
+/** Whether the last read was answered. A refused one (networking off) stops the timer until something changes. */
+let answered = false
 
 export const useEditorAskStore = create<EditorAskState>((set, get) => ({
   asks: [],
@@ -64,6 +66,7 @@ export const useEditorAskStore = create<EditorAskState>((set, get) => ({
           entry.again = false
           // Net may be off or the daemon older: nothing to show, and nothing to say about it.
           const asks = await listEditorAsks().catch(() => undefined)
+          if (entry.owner === generation) answered = asks !== undefined
           if (asks && entry.owner === generation) set((state) => ({ asks, dismissed: forgetExpired(state.dismissed, Date.now()) }))
         } while (entry.again && entry.owner === generation)
       } finally {
@@ -110,6 +113,7 @@ export const useEditorAskStore = create<EditorAskState>((set, get) => ({
   reset: () => {
     // Late answers from before a sign-out or profile switch are ignored.
     generation++
+    answered = false
     set({ asks: [], busy: false, error: '', errorNode: undefined })
   }
 }))
@@ -123,8 +127,10 @@ export const pendingEditorAsk = (state: Pick<EditorAskState, 'asks'>, node: stri
   state.asks.find((ask) => ask.node === node && ask.expiresAt > now)
 
 /**
- * Keeps the asks fresh: on every ask event from the main process, when the window comes back, and every
- * {@link EDITOR_ASK_RECONCILE_MS} while it is visible. Stopping forgets them.
+ * Keeps the asks fresh: on every ask event from the main process, when networking changes, when the window comes
+ * back, and every {@link EDITOR_ASK_RECONCILE_MS} while it is visible and the last read was answered. While
+ * networking is off the read is refused, so the timer stays quiet instead of asking again every half minute.
+ * Stopping forgets them.
  */
 export function watchEditorAsks(): () => void {
   const { load } = useEditorAskStore.getState()
@@ -134,11 +140,15 @@ export function watchEditorAsks(): () => void {
   }
   refresh()
   const stopEvents = window.mousse.net?.onEditorAsks?.(refresh)
+  const stopNet = window.mousse.net?.onUpdated?.(refresh)
   window.addEventListener('focus', refresh)
   document.addEventListener('visibilitychange', refreshVisible)
-  const timer = setInterval(refreshVisible, EDITOR_ASK_RECONCILE_MS)
+  const timer = setInterval(() => {
+    if (answered) refreshVisible()
+  }, EDITOR_ASK_RECONCILE_MS)
   return () => {
     stopEvents?.()
+    stopNet?.()
     window.removeEventListener('focus', refresh)
     document.removeEventListener('visibilitychange', refreshVisible)
     clearInterval(timer)
