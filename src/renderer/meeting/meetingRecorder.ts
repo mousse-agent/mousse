@@ -1,13 +1,15 @@
 import { MEETING_CHUNK_SECONDS, MEETING_SAMPLE_RATE, type MeetingAudioChunk, type MeetingRecord, type MeetingSource } from '../../mms/meetings/types'
 import { findLocalSttModel, PROVIDER_STT_MAX_BYTES, type DictationSelection } from '../../shared/dictation'
 import type { MicrophoneKind } from '../../shared/microphone'
+import { DEFAULT_PILL_SETTINGS } from '../../shared/pill'
 import { isSilent, MIN_SEGMENT_SECONDS } from '../dictation/audio'
 import { LIVE_CHUNKS, LiveChunker } from '../dictation/liveChunker'
 import { createLocalEngine } from '../dictation/localEngine'
 import { openMicrophone } from '../dictation/microphone'
-import { capturePcm } from '../dictation/pcmCapture'
+import { capturePcm, type PcmCapture } from '../dictation/pcmCapture'
 import { transcribeWithProvider } from '../dictation/providerEngine'
 import { encodeWav } from '../speechRelay/audioEncoding'
+import { openSystemAudio, systemAudioAvailability } from './systemAudio'
 
 const MIN_SAMPLES = MIN_SEGMENT_SECONDS * MEETING_SAMPLE_RATE
 const MAX_PROVIDER_SECONDS = (PROVIDER_STT_MAX_BYTES - 44) / (2 * MEETING_SAMPLE_RATE)
@@ -19,12 +21,15 @@ export interface MeetingRecorderSnapshot {
   record: MeetingRecord
   progress: { completed: number; total: number }
   error?: string
+  computerAudioUnavailableReason?: string
 }
 
 export interface MeetingRecorderOptions {
   profileId: string
   selection: DictationSelection
   reduceNoise?: boolean
+  /** Pass settings.pill.meeting.sources, or the selection confirmed on the start card. */
+  sources?: readonly (MeetingSource | 'computer')[]
   onChange?: (snapshot: MeetingRecorderSnapshot) => void
 }
 
@@ -42,11 +47,17 @@ export class MeetingMicrophoneBusyError extends Error {
   }
 }
 
-/** The recorder consumes PCM from each source the same way. E3 can supply a loopback source. */
 interface RecorderSource {
   kind: MeetingSource
   label: MeetingAudioChunk['source']
-  open(onSamples: (samples: Float32Array) => void): Promise<{ flush(): Promise<void>; close(): void }>
+  open(onEnded: () => void): Promise<{ stream: MediaStream; stop(): void }>
+}
+
+interface SourceCapture {
+  source: RecorderSource
+  cursor: number
+  chunker: LiveChunker
+  input?: PcmCapture
 }
 
 /** Call after Start, with the speech model shown on the start card. */
@@ -56,32 +67,31 @@ export async function startMeetingRecorder(options: MeetingRecorderOptions): Pro
   if (selection.source === 'local' && (!local || local.sampleRate !== MEETING_SAMPLE_RATE))
     throw new Error('Choose a supported speech model to record this meeting.')
   const maxSeconds = Math.min(MEETING_CHUNK_SECONDS, local?.maxSegmentSeconds ?? MAX_PROVIDER_SECONDS)
+  const selected = options.sources ?? DEFAULT_PILL_SETTINGS.meeting.sources
+  const computer = selected.includes('computer') || selected.includes('computerAudio')
+  const availability = computer ? await systemAudioAvailability() : undefined
+  const sources: RecorderSource[] = []
+  if (selected.includes('microphone') || !availability?.available) {
+    sources.push({
+      kind: 'microphone',
+      label: 'You',
+      open: () => openMicrophone({ reduceNoise: options.reduceNoise ?? false })
+    })
+  }
+  if (availability?.available) {
+    sources.push({ kind: 'computerAudio', label: 'Others', open: openSystemAudio })
+  }
   const claim = await window.mousse.speech.claimMicrophone('meeting')
   if ('holder' in claim) throw new MeetingMicrophoneBusyError(claim.holder)
 
-  const source: RecorderSource = {
-    kind: 'microphone',
-    label: 'You',
-    open: async (onSamples) => {
-      const mic = await openMicrophone({ reduceNoise: options.reduceNoise ?? false })
-      try {
-        const pcm = await capturePcm(mic.stream, MEETING_SAMPLE_RATE, onSamples)
-        return { flush: pcm.flush, close: () => { pcm.close(); mic.stop() } }
-      } catch (error) {
-        mic.stop()
-        throw error
-      }
-    }
-  }
-
   let record: MeetingRecord
   try {
-    record = await window.mousse.meetings.start(options.profileId, claim.token, [source.kind])
+    record = await window.mousse.meetings.start(options.profileId, claim.token, sources.map(source => source.kind))
   } catch (error) {
     await window.mousse.speech.releaseMicrophone(claim.token).catch(() => undefined)
     throw error
   }
-  const recorder = new ActiveMeetingRecorder(options, record, claim.token, source, maxSeconds)
+  const recorder = new ActiveMeetingRecorder(options, record, claim.token, sources, maxSeconds, availability?.reason ?? undefined)
   await recorder.start()
   return recorder
 }
@@ -89,15 +99,14 @@ export async function startMeetingRecorder(options: MeetingRecorderOptions): Pro
 class ActiveMeetingRecorder implements MeetingRecorder {
   private readonly bridge = window.mousse.meetings
   private readonly started = performance.now()
-  private chunker?: LiveChunker
-  private input?: Awaited<ReturnType<RecorderSource['open']>>
+  private captures: SourceCapture[] = []
   private opening?: Promise<void>
   private cursor = 0
   private writes = Promise.resolve()
   private readonly pendingWrites = new Map<number, MeetingAudioChunk>()
+  private readonly waiting: { start: number; index: number }[] = []
   private tail = 0
   private written = 0
-  private head = 0
   private processing?: Promise<void>
   private completed = 0
   private total = 0
@@ -109,24 +118,32 @@ class ActiveMeetingRecorder implements MeetingRecorder {
   private microphoneRelease?: Promise<void>
   private readonly localEngine
   private cancelRecognition?: (error: Error) => void
+  private readonly onPageHide = (): void => { void this.cancel() }
 
   constructor(
     private readonly options: MeetingRecorderOptions,
     private record: MeetingRecord,
     private readonly token: number,
-    private readonly source: RecorderSource,
-    private readonly maxSeconds: number
+    private readonly sources: RecorderSource[],
+    private readonly maxSeconds: number,
+    private readonly computerAudioUnavailableReason?: string
   ) {
     // Another speech session can claim the microphone while Stop is still draining.
     this.localEngine = options.selection.source === 'local' ? createLocalEngine() : undefined
   }
 
   get snapshot(): MeetingRecorderSnapshot {
-    return { record: this.record, progress: { completed: this.completed, total: this.total }, error: this.failure?.message }
+    return {
+      record: this.record,
+      progress: { completed: this.completed, total: this.total },
+      error: this.failure?.message,
+      computerAudioUnavailableReason: this.computerAudioUnavailableReason
+    }
   }
 
   async start(): Promise<void> {
     try {
+      window.addEventListener('pagehide', this.onPageHide)
       if (this.options.selection.source === 'local') this.localEngine?.warmLocalEngine(this.options.selection.modelId)
       this.publish()
       await this.openCapture()
@@ -165,6 +182,7 @@ class ActiveMeetingRecorder implements MeetingRecorder {
       if (this.failure) throw this.failure
       this.finishing = true
       const finished = await this.bridge.finish(profileId, id)
+      window.removeEventListener('pagehide', this.onPageHide)
       this.localEngine?.disposeLocalEngine()
       this.setRecord(finished)
       return this.record
@@ -193,20 +211,19 @@ class ActiveMeetingRecorder implements MeetingRecorder {
 
   private async openCapture(): Promise<void> {
     if (this.failure) throw this.failure
-    this.chunker = new LiveChunker({ ...LIVE_CHUNKS, sampleRate: MEETING_SAMPLE_RATE, maxSeconds: this.maxSeconds })
-    this.opening = this.source.open(samples => {
-      if (!this.chunker || this.failure) return
+    this.captures = this.sources.map(source => ({
+      source,
+      cursor: this.cursor,
+      chunker: new LiveChunker({ ...LIVE_CHUNKS, sampleRate: MEETING_SAMPLE_RATE, maxSeconds: this.maxSeconds })
+    }))
+    this.opening = Promise.all(this.captures.map(async capture => {
       try {
-        for (const piece of this.chunker.push(samples)) this.queue(piece)
+        await this.openSource(capture)
       } catch (error) {
         void this.interrupt(error)
       }
-    }).then(input => {
-      if (this.failure) {
-        input.close()
-        throw this.failure
-      }
-      this.input = input
+    })).then(() => {
+      if (this.failure) throw this.failure
     })
     try {
       await this.opening
@@ -215,36 +232,84 @@ class ActiveMeetingRecorder implements MeetingRecorder {
     }
   }
 
-  private async closeCapture(): Promise<void> {
-    const input = this.input
-    if (!input) return
-    try {
-      await input.flush()
-    } finally {
-      if (this.input === input) {
-        this.input = undefined
-        input.close()
-      }
+  private async openSource(capture: SourceCapture): Promise<void> {
+    const device = await capture.source.open(() => {
+      void this.interrupt(new Error('The computer audio stream ended. Check the audio output before recording again.'))
+    })
+    if (this.failure) {
+      device.stop()
+      return
     }
-    if (this.failure) throw this.failure
-    const tail = this.chunker?.finish()
-    this.chunker = undefined
-    if (tail) this.queue(tail)
+    try {
+      // Own the device before the worklet is ready so Cancel can stop its tracks immediately.
+      capture.input = { flush: async () => {}, close: device.stop }
+      const pcm = await capturePcm(device.stream, MEETING_SAMPLE_RATE, samples => {
+        if (this.failure) return
+        try {
+          for (const piece of capture.chunker.push(samples)) this.queue(capture, piece)
+          this.tryDrain()
+        } catch (error) {
+          void this.interrupt(error)
+        }
+      })
+      if (this.failure) {
+        pcm.close()
+        return
+      }
+      capture.input = { flush: pcm.flush, close: () => { try { pcm.close() } finally { device.stop() } } }
+    } catch (error) {
+      this.closeInput(capture)
+      throw error
+    }
   }
 
-  private queue(samples: Float32Array): void {
-    const start = this.cursor
-    this.cursor += 1000 * samples.length / MEETING_SAMPLE_RATE
-    if (isSilent(samples)) return
-    const chunk = { start, end: this.cursor, source: this.source.label, samples }
-    this.total++
-    if (!this.processing && this.head === this.tail) {
+  private async closeCapture(): Promise<void> {
+    const captures = this.captures
+    try {
+      await Promise.all(captures.map(capture => capture.input?.flush()))
+    } finally {
+      this.closeInputs()
+    }
+    if (this.failure) throw this.failure
+    for (const capture of captures) this.queue(capture, capture.chunker.finish())
+    this.captures = []
+    this.tryDrain()
+  }
+
+  private closeInputs(): void {
+    for (const capture of this.captures) this.closeInput(capture)
+  }
+
+  private closeInput(capture: SourceCapture): void {
+    const input = capture.input
+    capture.input = undefined
+    input?.close()
+  }
+
+  private queue(capture: SourceCapture, samples: Float32Array): void {
+    const start = capture.cursor
+    capture.cursor += 1000 * samples.length / MEETING_SAMPLE_RATE
+    this.cursor = Math.max(this.cursor, capture.cursor)
+    if (!samples.length || isSilent(samples)) {
+      samples.fill(0)
+      return
+    }
+    const chunk = { start, end: capture.cursor, source: capture.source.label, samples }
+    if (!this.processing && !this.waiting.length && this.canTranscribe(start)) {
+      this.total++
       this.drain(chunk)
       return
     }
-    if (this.pendingWrites.size >= MAX_PENDING_WRITES)
+    if (this.pendingWrites.size >= MAX_PENDING_WRITES) {
+      samples.fill(0)
       throw new Error('Meeting audio could not be saved fast enough.')
+    }
+    this.total++
     const index = this.tail++
+    // Audio goes straight to disk even if another source still has an earlier piece open.
+    let position = this.waiting.length
+    while (position > 0 && this.waiting[position - 1].start > start) position--
+    this.waiting.splice(position, 0, { start, index })
     this.pendingWrites.set(index, chunk)
     this.writes = this.writes.then(async () => {
       const waiting = this.pendingWrites.get(index)
@@ -256,14 +321,28 @@ class ActiveMeetingRecorder implements MeetingRecorder {
         this.pendingWrites.delete(index)
       }
       this.written++
-      if (!this.failure && !this.processing) this.drain()
+      this.tryDrain()
     }).catch(error => { void this.interrupt(error) })
+  }
+
+  private canTranscribe(start: number): boolean {
+    return this.captures.every(capture => capture.cursor >= start)
+  }
+
+  private nextWaiting(): number | undefined {
+    const next = this.waiting[0]
+    if (next && next.index < this.written && this.canTranscribe(next.start)) return next.index
+    return undefined
+  }
+
+  private tryDrain(): void {
+    if (!this.failure && !this.processing && this.nextWaiting() !== undefined) this.drain()
   }
 
   private drain(first?: MeetingAudioChunk): void {
     this.processing = this.transcribeBatch(first).catch(error => { void this.interrupt(error) }).finally(() => {
       this.processing = undefined
-      if (!this.failure && this.head < this.written) this.drain()
+      this.tryDrain()
     })
   }
 
@@ -273,12 +352,11 @@ class ActiveMeetingRecorder implements MeetingRecorder {
     if (first) await this.transcribeChunk(first)
     // Clear the first chunk while this batch may spend the rest of the meeting draining from disk.
     first = undefined
-    while (!this.failure && this.head < this.written) {
-      const index = this.head
+    for (let index = this.nextWaiting(); !this.failure && index !== undefined; index = this.nextWaiting()) {
+      this.waiting.shift()
       await this.transcribeChunk(await this.bridge.readAudio(profileId, id, index))
       if (this.failure) return
       await this.bridge.deleteAudio(profileId, id, index)
-      this.head++
     }
   }
 
@@ -322,9 +400,10 @@ class ActiveMeetingRecorder implements MeetingRecorder {
   private interrupt(error: unknown): Promise<void> {
     if (this.cleanup) return this.cleanup
     this.failure = error instanceof Error ? error : new Error(String(error))
-    this.input?.close()
-    this.input = undefined
-    this.chunker = undefined
+    window.removeEventListener('pagehide', this.onPageHide)
+    this.closeInputs()
+    this.captures = []
+    this.waiting.length = 0
     for (const chunk of this.pendingWrites.values()) chunk.samples.fill(0)
     this.pendingWrites.clear()
     this.cancelRecognition?.(this.failure)
