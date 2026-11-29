@@ -216,14 +216,14 @@ export type AgentArchiveResult =
 
 /**
  * What asking to archive the caller's own thread did (`thread_archive` from a thread's agent): `scheduled` archives it
- * when the running turn ends well, `changed: false` when it already is archived. Refused for a subagent, a bot's thread,
- * a turn no person started, or a run that is not the thread's running turn; and (`busy`) while the archive would stop
- * something besides that turn, named by `blockers`.
+ * when the running turn ends well, `changed: false` when it already is archived. Refused for a bot's thread or a run
+ * that is not the thread's running turn; and (`busy`) while the archive would stop something besides that turn, named
+ * by `blockers`.
  */
 export type AgentArchiveOwnResult =
   | { status: 'scheduled' }
   | { status: 'accepted'; changed: false }
-  | { status: 'rejected'; reason: 'subagent' | 'not_started_by_person' | 'not_running' }
+  | { status: 'rejected'; reason: 'not_running' }
   | { status: 'rejected'; reason: 'busy'; blockers: ArchiveBlocker[] }
 
 /**
@@ -432,8 +432,6 @@ export interface AppToolHost extends DelegationToolsHost {
   projectPathFor?(threadId: string): string | undefined
   /** The thread is a Mousse subagent, from its lineage. */
   subagentThread?(threadId: string): boolean
-  /** The run holds `person`: a person started it and its thread is not a subagent (§1.3 "Provenance"). */
-  personHeld?(caller: { threadId: string; runId: string }): boolean
   /** The parent a subagent's lineage names; undefined for a thread that is not a subagent. */
   parentThread?(threadId: string): string | undefined
   /** Tells a subagent's parent, or the root of its tree, what the subagent was refused for lacking (§2.4). */

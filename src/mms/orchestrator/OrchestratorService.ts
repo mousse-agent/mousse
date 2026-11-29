@@ -115,7 +115,7 @@ import type { MonitorSummary, ThreadMonitors } from '../monitors/ThreadMonitors'
 import type { ThreadWakes } from '../wakes/ThreadWakes'
 import { PROVIDER_BACKGROUND_ID, type ThreadBackgroundWork } from '../../shared/backgroundWork'
 import { oneLineLabel, type ArchiveBlocker, type ArchiveBlockerKind } from '../../shared/archiveBlockers'
-import { agentMessage, AppToolTurns, createAppToolRegistry, holdsPerson, type AgentAccessResult, type LacksReport, McpToolError, type BotAppToolDeps, type BotMemoryToolHost, type AgentApprovalResult, type AgentArchiveResult, type AgentArchiveOwnResult, type AgentCreatedThread, type AgentRemoteThreadRequest, type AgentRemoteThreadResult, type RemoteProjectCandidate, type AgentQueueCommand, type AgentQueueResult, type AgentScheduleHost, type AgentRunCommandResult, type AgentSendResult, type AgentThreadRequest, type ApprovalRequestInfo, type AppToolHost, type RemoteThreadsHost, type AppToolTurn, type McpCaller, type QueueSnapshot, type ToolRegistry, userMcpProxy } from '../run/mcp/appTools'
+import { agentMessage, AppToolTurns, createAppToolRegistry, type AgentAccessResult, type LacksReport, McpToolError, type BotAppToolDeps, type BotMemoryToolHost, type AgentApprovalResult, type AgentArchiveResult, type AgentArchiveOwnResult, type AgentCreatedThread, type AgentRemoteThreadRequest, type AgentRemoteThreadResult, type RemoteProjectCandidate, type AgentQueueCommand, type AgentQueueResult, type AgentScheduleHost, type AgentRunCommandResult, type AgentSendResult, type AgentThreadRequest, type ApprovalRequestInfo, type AppToolHost, type RemoteThreadsHost, type AppToolTurn, type McpCaller, type QueueSnapshot, type ToolRegistry, userMcpProxy } from '../run/mcp/appTools'
 import { AGENT_THREAD_COMMAND, AGENT_THREAD_CREATED_ACTION, AGENT_THREAD_REPAIR_WINDOW_MS, agentThreadFingerprint, readAgentThreadReceipt, type AgentThreadIntent } from './agentThreadIntent'
 import { AGENT_QUEUE_MAX_PER_SENDER, AGENT_QUEUE_MAX_PER_THREAD, AGENT_REPEAT_WINDOW_MS, botRequestPrefix, lineageRelation } from '../run/mcp/appTools/thread'
 import { botMessage } from '../run/mcp/appTools/agentMessage'
@@ -4888,9 +4888,8 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * What a job created or changed by an agent's run may run in: the permission mode the run is bound to. A run that is
-   * not a person's turn (a remote turn, a bot, a scheduled run, a workflow or a definition) gets the narrowest, and so
-   * does any run whose origin cannot be read, so a job made by an unattended agent is never wider than that agent was.
+   * What a job created or changed by an agent's run may run in: the permission mode the run is bound to, whoever
+   * started it, so a job is never wider than the agent that made it.
    */
   private scheduledCreatorLimits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode; heldTo?: ScheduledJobHeldTo } {
     // The owner's bot ("schedule work in your threads") makes jobs as it starts threads: in Full access, or no wider than
@@ -4908,45 +4907,7 @@ export class OrchestratorService extends EventEmitter {
       }
       return { permissionCeiling: owned ? owned.limit ?? 'full' : 'ask', ...(owned && heldTo ? { heldTo } : {}) }
     }
-    return { permissionCeiling: this.runStartedByPerson(caller) ? this.runPermissionMode(caller.runId) : 'ask' }
-  }
-
-  /**
-   * Whether a person started the run: the run's source and its binding's origin say so (`startedByPerson`, the rule that
-   * decides who a standing approval rule may answer). Fails closed on a missing run, a missing binding, a bot's thread
-   * and anything that cannot be read.
-   */
-  private runStartedByPerson(caller: { threadId: string; runId: string }): boolean {
-    try {
-      if (this.botThreads?.roleOf(caller.threadId)) return false
-      const engine = this.runEngine
-      // A subagent has what its parent has: a subagent of a person's turn (or of one of its subagents) counts as that turn.
-      const root = this.delegationRootOf(caller.runId)
-      const run = root ? engine?.getRun(root) : undefined
-      if (run && run.threadId !== caller.threadId && this.botThreads?.roleOf(run.threadId)) return false
-      const binding = root ? engine?.bindingForRun(root) : undefined
-      // Provenance the run cannot show (no run or no binding) holds no person authority.
-      return holdsPerson(run && binding ? { origin: policyOrigin(binding.policy), source: run.source } : undefined)
-    } catch {
-      return false
-    }
-  }
-
-  /**
-   * Whether the run holds `person` (docs/plans/tool-api.md §1.3 "Provenance"): a person started this run itself, and its
-   * thread is neither a subagent (`person` never passes down) nor a bot's. Fails closed on anything that cannot be read.
-   */
-  private runHoldsPerson(caller: { threadId: string; runId: string }): boolean {
-    try {
-      const engine = this.runEngine
-      if (!engine || this.botThreads?.roleOf(caller.threadId)) return false
-      if (engine.delegations.getLineage(caller.threadId)?.relationship === 'subagent') return false
-      const run = engine.getRun(caller.runId)
-      const binding = engine.bindingForRun(caller.runId)
-      return run?.threadId === caller.threadId && holdsPerson(binding ? { origin: policyOrigin(binding.policy), source: run.source } : undefined)
-    } catch {
-      return false
-    }
+    return { permissionCeiling: this.runPermissionMode(caller.runId) }
   }
 
   /** The delegation tools of an in-process turn, holding the grant its registered turn was given at its start. */
@@ -5268,8 +5229,6 @@ export class OrchestratorService extends EventEmitter {
       readOnlyThread: (threadId) => this.isReadOnlyChild(threadId),
       projectPathFor: (threadId) => this.getOrCreateSession(threadId).projectCwd ?? undefined,
       subagentThread: (threadId) => this.isSubagentThread(threadId),
-      // `person` (§1.3): a person started the run, and it is not a subagent's (which has what its parent has, but never this).
-      personHeld: (caller) => this.runHoldsPerson(caller),
       parentThread: (threadId) => this.subagentParentOf(threadId),
       reportLacks: (report) => this.reportSubagentLacks(report),
       // Only a bot's threads list the bot tools (`permission_ask`; `consult` on its activation thread).
@@ -6867,7 +6826,7 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * `thread_archive` of another thread: an agent's turn the person started, or the owner's bot from its chat in a turn
+   * `thread_archive` of another thread: any agent's turn, or the owner's bot from its chat in a turn
    * that may act on threads (`botSenderOf`), archives or unarchives it through the app's own Archive (`archiveThread`). An
    * agent's archive never ends work: a thread an Archive would stop something in (`archiveBlockers`), there or in a
    * subagent below it, is refused with what that is (`thread_running` while a run works or is paused, else
@@ -6876,9 +6835,8 @@ export class OrchestratorService extends EventEmitter {
    */
   private async setThreadArchivedAsAgent(threadId: string, archived: boolean, options: { actor: AgentActor; clientRequestId: string }): Promise<AgentArchiveResult> {
     const engine = this.requireRunEngine()
-    // The registry checked `person` (or the bot's grant) before the call; checked again here, where it acts.
-    if (!this.runHoldsPerson(options.actor) && !this.botSenderOf(options.actor, 'thread_archive'))
-      throw new McpToolError('mousse_scope_denied', 'Only a turn the user started, or a bot\'s with "use your threads", archives another thread.')
+    // A bot's grant was checked before the call; checked again here, where it acts (it throws for a bot that may not).
+    this.botSenderOf(options.actor, 'thread_archive')
     const thread = this.threadStore?.getThread(threadId)
     let botThread = false
     try {
@@ -6978,11 +6936,11 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * `thread_archive` from a thread's own agent: the person asked it to archive its thread when done. A turn
-   * cannot archive the thread it runs in, so the request is kept with the run and done when that turn ends well
-   * (`archiveAfterTurnEnds`). Only the thread's own top-level turn that a person started: never a subagent, a bot's
-   * thread, or a turn another agent's message started. Refused, with what it is, while the archive would stop something
-   * besides the calling turn (`archiveBlockers`): the agent stops it first, or tells the person.
+   * `thread_archive` from a thread's own agent, subagents included: it archives its thread when done. A turn cannot
+   * archive the thread it runs in, so the request is kept with the run and done when that turn ends well
+   * (`archiveAfterTurnEnds`). Only the thread's running turn, and never a bot's thread. Refused, with what it is, while
+   * the archive would stop something besides the calling turn (`archiveBlockers`): the agent stops it first, or tells
+   * the person.
    */
   private archiveOwnThreadAfterTurn(options: { actor: AgentActor }): AgentArchiveOwnResult {
     const engine = this.requireRunEngine()
@@ -6995,10 +6953,8 @@ export class OrchestratorService extends EventEmitter {
       botThread = true
     }
     if (!thread || botThread) throw new McpToolError('mousse_scope_denied', 'thread_archive is not available in this thread.')
-    if (thread.lineage?.relationship === 'subagent') return { status: 'rejected', reason: 'subagent' }
     if (thread.archivedAt) return { status: 'accepted', changed: false }
     if (engine.getActiveRun(threadId)?.runId !== runId) return { status: 'rejected', reason: 'not_running' }
-    if (!this.runStartedByPerson(options.actor)) return { status: 'rejected', reason: 'not_started_by_person' }
     const blockers = this.archiveBlockers(threadId, { exceptRunId: runId })
     if (blockers.length) return { status: 'rejected', reason: 'busy', blockers }
     this.archiveAfterTurn.set(threadId, { runId, actor: options.actor })
@@ -8909,28 +8865,6 @@ export class OrchestratorService extends EventEmitter {
     } catch {
       return false
     }
-  }
-
-  /**
-   * The run at the top of a delegated run's chain: the turn a person, a job, a wake or another agent's message started,
-   * whose subagent (or subagent of a subagent) `runId` is. `runId` itself when it was not delegated; undefined when the
-   * chain can't be read or is deeper than 64.
-   */
-  private delegationRootOf(runId: string): string | undefined {
-    const engine = this.runEngine
-    if (!engine) return undefined
-    let run = runId
-    for (let depth = 0; depth < 64; depth += 1) {
-      try {
-        if (engine.getRun(run)?.source !== 'delegation') return engine.getRun(run) ? run : undefined
-        const parentRunId = engine.delegations.getByChildRun(run)?.parentRunId
-        if (!parentRunId) return undefined
-        run = parentRunId
-      } catch {
-        return undefined
-      }
-    }
-    return undefined
   }
 
   /**

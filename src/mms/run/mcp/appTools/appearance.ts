@@ -145,7 +145,7 @@ function state(appearance: AppearanceSettings): Record<string, unknown> {
 
 /**
  * Refused where settings may not change: read-only turns, and a bot's subagents and consults. A Mousse
- * subagent never holds the owner's `themes` (the authority compiler refuses it). A bot's own turn may, once its owner
+ * subagent may, as its parent may. A bot's own turn may, once its owner
  * allowed "change how Mousse looks" (the registry holds every call to that).
  */
 function mayChangeSettings(turn: AppToolTurn): Availability {
@@ -289,8 +289,6 @@ export function appearanceTools(host: AppToolHost): MousseTool[] {
         }
       },
       access: 'changesSettings',
-      // The owner's own look: it never passes down to a subagent.
-      capabilities: ['themes'],
       permissionKey: PERMISSION_KEYS.mousseAppearance,
       class: 'mutation',
       approvalPrompt: (args) => {

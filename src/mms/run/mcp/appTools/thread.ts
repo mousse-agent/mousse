@@ -162,7 +162,7 @@ const BOT_NAMES_THREAD = 'Name one of your owner\'s threads with threadId (threa
 
 /** `thread_fork`'s arguments for every caller; a personal bot's schema adds `hidden`. */
 const FORK_PROPERTIES = {
-  sourceThreadId: { type: 'string', description: 'Defaults to your thread; otherwise a thread of your lineage.' },
+  sourceThreadId: { type: 'string', description: 'Defaults to your thread; otherwise any thread of the profile (thread_list).' },
   atRunOrdinal: { type: 'integer', minimum: 1, description: 'The source run to fork after; the latest finished run when omitted.' },
   title: { type: 'string' },
   seedFrom: { type: 'string', enum: ['checkpoint', 'current_head'], description: 'When the fork point has no code checkpoint the fork is refused (fork_point_unavailable) unless this is current_head: start from the source\'s current code.' },
@@ -424,8 +424,18 @@ export function lineageRelation(engine: RunEngine, callerThreadId: string, targe
 }
 
 
-function isRelated(engine: RunEngine, callerThreadId: string, targetThreadId: string): boolean {
-  return lineageRelation(engine, callerThreadId, targetThreadId) !== null
+/**
+ * What an agent's fork may start from besides its own thread: any thread of the profile, as every agent reads every
+ * thread, except a bot's and, from a shared thread, a private one (its content would reach the user's other devices).
+ * A thread it may not fork is refused the same way whether it exists or not.
+ */
+function assertForkSource(host: AppToolHost, callerThreadId: string, sourceThreadId: string): void {
+  const source = host.threadMeta?.(sourceThreadId)
+  const inventory = () => host.listThreads?.() ?? []
+  const hidden = !source
+    || isBotThread(host, sourceThreadId, source)
+    || (isLocalOnlyThread(source, source.lineage?.rootThreadId ? inventory() : undefined) && host.threadMeta?.(callerThreadId)?.localOnly !== true)
+  if (hidden) throw new McpToolError('mousse_scope_denied', `Thread ${sourceThreadId} is not available to you.`)
 }
 
 const notAvailable = (tool: string): ToolOutcome => ({ text: `${tool} is not available in this host.`, isError: true })
@@ -2519,7 +2529,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     },
     {
       name: 'thread_archive',
-      description: 'Archive a thread, as Archive in the app does: it leaves the sidebar for Archived and nothing is deleted. Only when the user asks you to archive a thread once its work is done (merged, or dropped), never on your own. Archiving stops everything the thread still runs, so it is refused while anything would be stopped (a turn, a subagent, a queued message, a background command or monitor, a wake-up, a question to the user), and the refusal names each one. Without threadId it archives this thread when your turn ends: call it last, in the turn that finishes the work, once nothing is outstanding; a failed or stopped turn leaves the thread open, and so does anything that still runs by then, which the user is shown. With threadId it archives that thread now, or unarchives it with archived: false. A subagent that runs on another computer is archived or unarchived on that computer first, and here only once it said so; status uncertain means that computer did not confirm it (call again with the same clientRequestId to get its first answer; it never acts twice). A qualified id (<computer id>:<thread id>) archives a thread on another computer, within the reach that computer gives this one\'s agents (by default only the threads this computer\'s agents started there; outside_agent_reach otherwise). Needs a turn the user started, in a thread that is not a subagent.',
+      description: 'Archive a thread, as Archive in the app does: it leaves the sidebar for Archived and nothing is deleted. Only when the user asks you to archive a thread once its work is done (merged, or dropped), never on your own. Archiving stops everything the thread still runs, so it is refused while anything would be stopped (a turn, a subagent, a queued message, a background command or monitor, a wake-up, a question to the user), and the refusal names each one. Without threadId it archives this thread when your turn ends: call it last, in the turn that finishes the work, once nothing is outstanding; a failed or stopped turn leaves the thread open, and so does anything that still runs by then, which the user is shown. With threadId it archives that thread now, or unarchives it with archived: false. A subagent that runs on another computer is archived or unarchived on that computer first, and here only once it said so; status uncertain means that computer did not confirm it (call again with the same clientRequestId to get its first answer; it never acts twice). A qualified id (<computer id>:<thread id>) archives a thread on another computer, within the reach that computer gives this one\'s agents (by default only the threads this computer\'s agents started there; outside_agent_reach otherwise).',
       botDescription: 'Archive one of your owner\'s threads when its work is merged or dropped and your owner asks you to tidy it away, as Archive in the app does: it leaves the sidebar for Archived and nothing is deleted. archived: false unarchives it again. Archiving stops everything the thread still runs, so a thread with anything still going (a turn, a background command, a wake-up, a question to your owner) is refused, and the refusal names each one: stop it first with thread_stop, or tell your owner.',
       inputSchema: {
         type: 'object',
@@ -2537,9 +2547,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         },
         required: ['threadId']
       },
-      // One rule (§1.5): `person` (a bot: its grant), and `threads.manage` for another thread, as every thread tool reaches it.
+      // One rule (§1.5): `threads.manage` for another thread, as every thread tool reaches it (a bot: its grant).
       access: 'managesOthers',
-      needsPerson: true,
       // A thread on another computer (a qualified id) is decided by that computer's reach (`archiveOnComputer`). Without
       // threadId the call is about the caller's own thread, as before.
       target: (args) => (isQualifiedId(args.threadId) ? undefined : { threadId: args.threadId as string | undefined }),
@@ -2585,14 +2594,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           const result = host.archiveOwnThreadAfterTurn({ actor: actorOf(ctx) })
           if (result.status === 'rejected' && result.reason === 'busy')
             throw new McpToolError('mousse_conflict', `Not archived. Archiving would stop:\n${archiveBlockersForAgent(result.blockers)}\nStop them first (background_stop, reminder_cancel), or tell the user what is still going.`, { conflict: 'thread_busy' })
-          if (result.status === 'rejected') {
-            const why = result.reason === 'subagent'
-              ? 'A subagent cannot archive its thread.'
-              : result.reason === 'not_started_by_person'
-                ? 'Only a turn the user started can archive its thread.'
-                : 'This turn is not the thread\'s running turn.'
-            throw new McpToolError('mousse_scope_denied', `Not archived. ${why}`, { conflict: result.reason })
-          }
+          if (result.status === 'rejected')
+            throw new McpToolError('mousse_scope_denied', 'Not archived. This turn is not the thread\'s running turn.', { conflict: result.reason })
           const own = ctx.caller.threadId
           return json({
             threadId: own,
@@ -3041,7 +3044,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         }
       },
       access: 'startsThreads',
-      authorize: checkedInHandler('the handler accepts the caller\'s own thread or its lineage as the source (a personal bot: a thread it may reach)'),
+      authorize: checkedInHandler('the handler accepts any thread the caller may read as the source (a personal bot: a thread it may reach)'),
       class: 'mutation',
       offered: () => false,
       // A personal bot's source, held to what it may reach (`botThreadScope`); an agent's is checked in the handler.
@@ -3051,8 +3054,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         const bot = botThreadCall(bots, ctx)
         const sourceThreadId = bot ? targetThread(args, ctx, 'sourceThreadId') : args.sourceThreadId === undefined ? ctx.caller.threadId : args.sourceThreadId
         if (typeof sourceThreadId !== 'string' || !sourceThreadId) throw new Error('sourceThreadId must be a non-empty string')
-        if (!bot && sourceThreadId !== ctx.caller.threadId && !isRelated(engine, ctx.caller.threadId, sourceThreadId))
-          throw new McpToolError('mousse_scope_denied', `Thread ${sourceThreadId} is not this thread or one of its lineage.`)
+        if (!bot && sourceThreadId !== ctx.caller.threadId) assertForkSource(host, ctx.caller.threadId, sourceThreadId)
         const atRunOrdinal = args.atRunOrdinal === undefined ? 'latest_stable' : boundedInt(args.atRunOrdinal, 'atRunOrdinal', 1, Number.MAX_SAFE_INTEGER, 1)
         if (args.title !== undefined && typeof args.title !== 'string') throw new Error('title must be a string')
         if (args.seedFrom !== undefined && args.seedFrom !== 'checkpoint' && args.seedFrom !== 'current_head')

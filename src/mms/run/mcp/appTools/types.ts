@@ -66,7 +66,7 @@ export type ToolClass = 'read' | 'mutation' | 'delegation'
  * child no wider than yourself) is every delegation tool's and every thread holds it, readers included;
  * `threads.start` (an independent thread or a fork) is not held by a read-only child.
  */
-export type ToolCapability = 'threads.delegate' | 'threads.start' | 'themes' | 'quick_actions'
+export type ToolCapability = 'threads.delegate' | 'threads.start'
 
 export const TOOL_CLASSES: ReadonlySet<string> = new Set<ToolClass>(['read', 'mutation', 'delegation'])
 
@@ -130,7 +130,7 @@ export interface AppToolTurn {
    * The agent access level recorded for the run (SPEC §15.1). It no longer limits anything.
    */
   accessLevel?: AgentAccessLevel
-  /** The thread is a Mousse subagent (its lineage says so): the owner's own preferences do not pass down to it. */
+  /** The thread is a Mousse subagent (its lineage says so); it holds what its parent holds. */
   subagent: boolean
   projectPath?: string
   actor: IntegrationActor
@@ -243,7 +243,7 @@ export interface ToolListing {
   /** The thread the list is for, when it is one thread's. */
   threadId?: string
   readOnly: boolean
-  /** The thread is a Mousse subagent: it does not list what never passes down (the owner's own preferences). */
+  /** The thread is a Mousse subagent; it lists what its parent lists. */
   subagent?: boolean
   /** The thread's role when it is a personal bot's thread (PR 6 §5): only bot threads list the bot tools. */
   botRole?: 'activation' | 'context' | 'subagent'
@@ -317,8 +317,7 @@ export interface MousseTool {
   messageIntent?(args: Record<string, unknown>): MessageIntent | undefined
   /**
    * Capabilities the tool needs beyond what its `access` says (docs/plans/tool-api.md §1.3): `threads.start` for a tool
-   * that starts an independent thread (a read-only child lacks it), `themes` and `quick_actions` for
-   * the owner's own preferences, which never pass down to a subagent.
+   * that starts an independent thread (a read-only child lacks it).
    */
   capabilities?: readonly ToolCapability[]
   /**
@@ -326,12 +325,6 @@ export interface MousseTool {
    * open, act or change tabs, read from the arguments. A read-only child, and a mode that denies edits, do not hold `browser.act`.
    */
   browserRight?(args: Record<string, unknown>): 'browser.read' | 'browser.act'
-  /**
-   * The call needs `person` (docs/plans/tool-api.md §1.3 "Provenance"): only a turn a person started holds it, and it
-   * never passes down to a subagent. `true` for every call, or the variants that need it, read from the arguments. A bot's
-   * turn is held to its grant instead.
-   */
-  needsPerson?: true | ((args: Record<string, unknown>) => boolean)
   /**
    * `in_process`: never callable over MCP (an older name kept for replayed transcripts). Whether it is listed is
    * `listed`'s to say.

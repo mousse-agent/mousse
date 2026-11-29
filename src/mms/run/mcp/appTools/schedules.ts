@@ -343,7 +343,6 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
         }
       },
       class: 'mutation',
-      needsPerson: true,
       handler: (args, ctx) => {
         // A personal bot has no project of its own: a job that starts a new thread per run names the project. Any other
         // caller's job takes its thread's project, so naming one is refused as before.
@@ -432,14 +431,6 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
         }
       },
       class: 'mutation',
-      // Changing what a job does; renaming it is for any turn.
-      needsPerson: (args) => {
-        try {
-          return Object.keys(asScheduledJobPatch(without(args, 'jobId'))).some((key) => key !== 'name')
-        } catch {
-          return false
-        }
-      },
       handler: (args, ctx) => {
         refuseForbidden(args)
         if (args.enabled !== undefined) throw new Error('schedule_update does not change whether a job is enabled: pause it with schedule_pause; a person resumes it.')
@@ -524,7 +515,6 @@ export function scheduleTools(host: AppToolHost, engine: RunEngine): MousseTool[
         'Start a scheduled job your thread created now, as Run now does (needs a turn a person started: a job cannot start another). It starts within seconds, runs under the limits recorded on the job, and is refused while the job is running, waits in a queue, is paused, or has ended (a person resumes or extends it). The result is in the job\'s run history: read it with schedule_list.',
       inputSchema: { type: 'object', properties: { jobId: { type: 'string' } }, required: ['jobId'] },
       class: 'mutation',
-      needsPerson: true,
       handler: (args, ctx) => {
         const job = findVisible(requiredId(args, 'jobId'), ctx)
         if (isWorkflowPrompt(job.prompt)) return { text: 'This job runs a workflow; an agent does not start those.', isError: true }

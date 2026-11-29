@@ -3,7 +3,7 @@ import type { AppToolHost } from './host'
 import { disabledInSettings, plainSchema, truncateForDisplay, type MousseTool } from './types'
 
 /**
- * Dev-only self-inspection of the Mousse window (`npm run dev`), for the main agent; gated by
+ * Dev-only self-inspection of the Mousse window (`npm run dev`), for any agent; gated by
  * Settings → Skills & MCP like every other Mousse tool. Listed only in development builds.
  */
 export function devGuiTools(host: AppToolHost): MousseTool[] {
@@ -20,7 +20,7 @@ export function devGuiTools(host: AppToolHost): MousseTool[] {
       if (!isDevGuiToolsEnabled()) return 'Dev GUI tools are only available in development (`npm run dev`).'
       return turn.settingsEnabled(tool.name) ? true : disabledInSettings(tool.name)
     },
-    offered: (turn) => !turn.subagent && isDevGuiToolsEnabled() && turn.settingsEnabled(tool.name) && Boolean(host.devGui),
+    offered: (turn) => isDevGuiToolsEnabled() && turn.settingsEnabled(tool.name) && Boolean(host.devGui),
     describe: () => `Dev GUI ${tool.name}`,
     handler: async (args, ctx) => {
       const devGui = host.devGui
