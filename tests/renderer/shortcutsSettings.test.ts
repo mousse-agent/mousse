@@ -36,6 +36,12 @@ it('lists every group with the default shortcuts and no reset buttons', () => {
   expect(markup).toMatch(/<button[^>]*disabled=""[^>]*>Reset all<\/button>/)
 })
 
+it('keeps desktop overrides out of Shortcuts and Settings search', () => {
+  expect(render({ 'pill.quickChat': 'Ctrl+N' })).toEqual(render({}))
+  const pages: SettingsSearchPage[] = [{ id: 'shortcuts', label: 'Shortcuts', keywords: [] }]
+  expect(searchSettings('show or hide the pill', pages, searchIndex(true))).toEqual([])
+})
+
 it('shows a custom shortcut with a badge and a reset, and a shortcut another command shadows', () => {
   const markup = render({ 'thread.new': 'CommandOrControl+K', 'threads.search': null })
   expect(markup).toContain('Custom')

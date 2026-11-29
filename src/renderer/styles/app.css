@@ -1339,11 +1339,6 @@ html[data-chat-width='full'] .chat {
   cursor: default;
 }
 
-/* Discard, confirmed from a notice: the destructive button says so in red text. */
-.composer-discard-dialog .btn-danger {
-  color: var(--danger);
-}
-
 .composer {
   border: 1px solid var(--border);
   border-radius: 15px;
@@ -1594,6 +1589,36 @@ html[data-chat-width='full'] .chat {
 .app .composer .composer-recorder-done:disabled {
   background: color-mix(in srgb, var(--text-primary) 10%, transparent);
   color: var(--text-secondary);
+}
+
+/* Voice chat's bar takes the recorder's place: what it is doing, the microphone's wave (the read-aloud wave in the
+   accent while the reply is spoken), then Mute, End and Send now. While speaking, the status is a button that
+   stops the voice. */
+.composer-voice-label {
+  flex-shrink: 0;
+  min-width: 64px;
+}
+
+.composer-voice-status:is(button) {
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.composer-voice-status:is(button):hover {
+  color: var(--text-primary);
+}
+
+.composer-voice-status:is(button):focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.composer-voice-speaking-wave {
+  color: var(--accent);
 }
 
 .composer-pill-btn,
@@ -2691,6 +2716,11 @@ html[data-chat-width='full'] .chat {
 
 .composer-input.composer-input-mirrored::placeholder {
   -webkit-text-fill-color: currentColor;
+}
+
+/* Voice chat's words as they are heard read as text, not as a hint. */
+html .composer-input.composer-input-mirrored[data-voice-words]::placeholder {
+  color: var(--text-primary);
 }
 
 .composer-input.composer-input-mirrored::selection {

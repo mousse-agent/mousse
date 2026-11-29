@@ -102,8 +102,27 @@ export interface CodexConnection {
   setServerRequestHandler(handler: ServerRequestHandler | null): void
   /** Aborted when the process is gone; `reason` is a `CodexAppServerExitedError`. */
   readonly signal: AbortSignal
-  close(): void
+  /** Ends the process. `reason` says why, in the error every pending and later request gets. */
+  close(reason?: CodexCloseReason): void
 }
+
+/**
+ * Why Mousse closed an app-server: the error a turn on it fails with names it, and the service logs it with the
+ * process and what was using it (`CodexProviderService.closeConnection`).
+ */
+export type CodexCloseReason =
+  | 'idle'
+  | 'sign-in changed'
+  | 'account changed'
+  | 'account not identified'
+  | 'launch settings changed'
+  | 'start failed'
+  | 'oversized message'
+  | 'disconnected'
+  | 'stopped'
+  | 'restarted'
+  | 'sign-in finished'
+  | 'replaced'
 
 const MAX_LINE_BYTES = 64 * 1024 * 1024
 const STDERR_TAIL_BYTES = 4096
@@ -219,10 +238,10 @@ export class CodexAppServerClient implements CodexConnection {
   }
 
   /** Ends the process: SIGTERM, then SIGKILL after a grace period. */
-  close(): void {
+  close(reason?: CodexCloseReason): void {
     if (this.closing) return
     this.closing = true
-    this.terminate('Codex app-server was closed')
+    this.terminate(reason ? `Codex app-server was closed (${reason})` : 'Codex app-server was closed')
     if (this.process.windowsTree) {
       void this.process.windowsTree.stop().catch(() => undefined)
       return
@@ -252,7 +271,7 @@ export class CodexAppServerClient implements CodexConnection {
     if (this.buffer.length > MAX_LINE_BYTES) {
       this.buffer = Buffer.alloc(0)
       this.terminate('Codex app-server sent an oversized message')
-      this.close()
+      this.close('oversized message')
     }
   }
 

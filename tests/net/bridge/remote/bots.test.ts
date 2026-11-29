@@ -219,6 +219,7 @@ describe('bot method params', () => {
       'bots.applets.get': { capability: 'read', mutating: false },
       'bots.applets.state.get': { capability: 'read', mutating: false },
       'bots.applets.state.save': { capability: 'chat', mutating: true },
+      'bots.botMessage.send': { capability: 'chat', mutating: true },
       'bots.memory.list': { capability: 'read', mutating: false },
       'bots.update': { capability: 'write', mutating: true },
       'bots.reminders.cancel': { capability: 'write', mutating: true },
@@ -586,6 +587,7 @@ describe('the bot level of the calling device', () => {
       'bots.applets.state.save': { botId: BOT, messageId: 'm1', appletId: 'a1', revisionId: 'r1', state: { n: 1 } },
       'bots.memory.list': { botId: BOT },
       'bots.chat.send': { botId: BOT, text: 'Hi', clientRequestId: 'r1' },
+      'bots.botMessage.send': { botId: BOT, from: { botId: 'bot-0123456789ac', name: 'Loki', chain: 1 }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000000' },
       'bots.chat.stop': { botId: BOT },
       'bots.work.stop': { botId: BOT, workId: 'act_00000000-0000-0000-0000-000000000000' },
       'bots.chat.markRead': { botId: BOT, seq: 1 },
@@ -624,7 +626,7 @@ describe('the bot level of the calling device', () => {
   }
   const names = Object.keys(REMOTE_BOT_METHODS) as RemoteBotMethod[]
   /** The rows another device may call at Use; every other remote row needs Full. */
-  const USE_ROWS = ['bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.stage', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.browser.get']
+  const USE_ROWS = ['bots.botMessage.send', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.stage', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.browser.get']
   /** Methods over a port that counts every read, for a device at `level`. */
   const counted = (level: BotLevel) => {
     const seen = { reads: 0 }

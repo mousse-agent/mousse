@@ -1,0 +1,53 @@
+import { createHash } from 'node:crypto'
+import type { Rectangle } from 'electron'
+import type { PillContentBounds, PillPosition, PillSizeRequest } from '../../shared/pill'
+
+const DEFAULT_INSET = 24
+
+const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(value, max))
+
+export function pillLayoutKey(displays: readonly { bounds: Rectangle; scaleFactor: number }[]): string {
+  const layout = displays.map(({ bounds: { x, y, width, height }, scaleFactor }) =>
+    [x, y, width, height, scaleFactor].join(',')).sort().join('|')
+  return createHash('sha256').update(layout).digest('hex')
+}
+
+export function defaultPillPosition(workArea: Rectangle, beadSize: number): PillPosition {
+  return { x: workArea.x + workArea.width - beadSize - DEFAULT_INSET, y: workArea.y + DEFAULT_INSET }
+}
+
+/** Keep the bead on the display nearest its center, including displays left or above the primary. */
+export function placePill(position: PillPosition, size: PillSizeRequest, workAreas: readonly Rectangle[]) {
+  const centerX = position.x + size.beadSize / 2
+  const centerY = position.y + size.beadSize / 2
+  const distance = ({ x, y, width, height }: Rectangle): number =>
+    (centerX - clamp(centerX, x, x + width)) ** 2 + (centerY - clamp(centerY, y, y + height)) ** 2
+  const area = workAreas.reduce((nearest, candidate) => distance(candidate) < distance(nearest) ? candidate : nearest)
+  const right = area.x + area.width
+  const bottom = area.y + area.height
+  const beadSize = Math.min(size.beadSize, area.width, area.height)
+  const x = clamp(position.x, area.x, right - beadSize)
+  const y = clamp(position.y, area.y, bottom - beadSize)
+  const width = Math.min(size.width, area.width)
+  const leftGap = x - area.x
+  const rightGap = right - x - beadSize
+  const topGap = y - area.y
+  const bottomGap = bottom - y - beadSize
+  const nearestHorizontalEdge = Math.min(leftGap, rightGap)
+  const nearestVerticalEdge = Math.min(topGap, bottomGap)
+  const verticalToast = size.layout === 'toast' && nearestVerticalEdge <= nearestHorizontalEdge
+  const menu = size.layout === 'menu'
+  const growsDown = bottomGap >= topGap
+  const height = Math.min(size.height, menu ? beadSize + Math.max(topGap, bottomGap) : area.height)
+  const windowX = clamp(verticalToast ? x - Math.floor((width - beadSize) / 2) : rightGap >= leftGap ? x : x - width + beadSize,
+    area.x, right - width)
+  const windowY = clamp(menu || verticalToast ? growsDown ? y : y - height + beadSize : y - Math.floor((height - beadSize) / 2),
+    area.y, bottom - height)
+  const menuSide: PillContentBounds['menuSide'] = growsDown ? 'below' : 'above'
+
+  return {
+    position: { x, y },
+    bounds: { x: windowX, y: windowY, width, height },
+    content: { width, height, beadX: x - windowX, beadY: y - windowY, ...(menu && { menuSide }) }
+  }
+}

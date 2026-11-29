@@ -266,7 +266,6 @@ export function useLocalModelActions(
     void api.cancelDownload(model.id).catch(() => undefined)
   }
   const remove = (): void => {
-    if (!window.confirm(`Delete ${model.label}? Its ${size} download is removed from this computer.`)) return
     setDeleting(true)
     api
       .remove(model.id)

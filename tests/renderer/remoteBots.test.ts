@@ -4,7 +4,7 @@
  * lives on, its chat through `bots.focus` with only what works from here, its reply as it is written, and a computer
  * that is offline (a faded row, a dozing face, a chat read from the copy).
  */
-import { act, createElement } from 'react'
+import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotChatMessage, BotSummary } from '../../src/shared/bots/personal/chat'
@@ -25,7 +25,9 @@ vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ Composer
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 
 const { ChatsSidebar } = await import('../../src/renderer/components/chats/ChatsSidebar')
-const { ChatWorkspace } = await import('../../src/renderer/components/chats/ChatWorkspace')
+const { ChatDialogsHost, ChatWorkspace: ChatPane } = await import('../../src/renderer/components/chats/ChatWorkspace')
+// The chat pane with the dialogs App keeps beside it.
+const ChatWorkspace = () => createElement(Fragment, null, createElement(ChatPane), createElement(ChatDialogsHost))
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { clearBotLiveReplies } = await import('../../src/renderer/stores/botLiveReplies')
@@ -177,6 +179,12 @@ describe('one Bots list', () => {
     await click(items.find((item) => item.textContent === 'Pause'))
     await settle()
     expect(fake.calls.some(([name]) => name === 'pause')).toBe(false)
+  })
+
+  it('when its bot access there could not be read, its setup shows greyed, saying why', async () => {
+    await show([local, remote({ lives: { ...LAPTOP, levelProblem: 'no_answer' } })])
+    const items = await rowMenu()
+    expect(greyed(items)).toEqual(SETUP.map((label) => [label, "Can't check bot access on Laptop: it didn't answer"]))
   })
 
   it('while its computer is offline, its setup shows greyed, saying so, even with Full bot access there', async () => {

@@ -72,4 +72,4 @@
   font-size: 12px;
 }
 
-.publish-impact-list { margin: 8px 0 0; padding-left: 18px; color: var(--text-secondary); }
+.automation-publish-impact { color: var(--text-secondary); font-size: 12px; white-space: nowrap; }

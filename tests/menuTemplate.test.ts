@@ -88,7 +88,7 @@ describe('the application menu template', () => {
     expect(ids.sort()).toEqual([...Object.values(MENU_COMMANDS).flat()].sort())
     for (const id of ids) {
       const command = getCommand(id as CommandId)
-      expect(command.scope).toBe('global')
+      expect(command.scope).toBe('app')
       expect(command.fixed).toBeUndefined()
     }
   })

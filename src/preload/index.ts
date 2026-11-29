@@ -1,4 +1,5 @@
 import type { AppletApi, AppletUiEvent } from '../shared/appletRuntime'
+import type { MeetingAudioChunk, MeetingDetail, MeetingRecord, MeetingSegment, MeetingSource } from '../mms/meetings/types'
 import type { GitSetup } from '../shared/gitSetup'
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 import type { BreachKind, MemoryNotice, MemoryStatus } from '../shared/diagnostics/memory'
@@ -10,9 +11,10 @@ import { MAX_STAGED_FILE_BYTES, stagedFileTooLargeText } from '../shared/attache
 import { MAX_DRAG_BYTES, type FileDragAnswer, type FileDragRequest } from '../shared/fileDrag'
 import type { FontRole, LoadedGoogleFont } from '../shared/fontSettings'
 import type { NetStatus } from '../shared/net/local'
+import type { ComputerStatusChange } from '../shared/netEngine/computerStatus'
 import type { ThreadToastPayload } from '../shared/threadToast'
 import type { RemoteAskResult, RemoteOpenResult, RemoteRoute } from '../shared/remoteEditor'
-import type { CommandId } from '../shared/commands'
+import type { CommandId, CommandRun } from '../shared/commands'
 import type { ProjectIconChoice, ProjectIconImage } from '../shared/projectIcon'
 import type { StoredWallpaperInfo, WallpaperPieceResult } from '../shared/themes/wallpaperImage'
 import type { LocalTtsModelId, LocalTtsModelStatus, NativeSpeechResult, ProviderSpeechRequest, ProviderSpeechResult } from '../shared/readAloud'
@@ -97,6 +99,7 @@ import type {
   Task,
   TaskStatus,
   Thread,
+  ThreadAnsweredAsInput,
   ThreadListVersion,
   ThreadRowPayload,
   ThreadActivitySnapshot,
@@ -128,6 +131,7 @@ import type {
 import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '../shared/profiles/types'
 import type { WarmStartView } from '../shared/warmStart'
 import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent, TitleOptions } from '../shared/settings'
+import type { PillAction, PillContentBounds, PillShortcutStatus, PillSizeRequest } from '../shared/pill'
 import type { LineEditStatsSnapshot, UsageStatsSnapshot } from '../shared/lineEditStats'
 import type {
   McpConfigSourceDescriptor,
@@ -146,6 +150,7 @@ import type { MoveResult } from '../shared/harness/move'
 import type { LocalCheckToolsInput, LocalCheckToolsResult, LocalConnectInput, LocalConnectResult, LocalServerRow, LocalSetModelInput } from '../shared/localServers'
 import type {
   AddInstanceInput,
+  AddPreview,
   InstanceConfigPatch,
   ModelPrefsPatch,
   ProviderAddOption,
@@ -231,6 +236,15 @@ async function attachmentPath(file: File, target: { kind: 'bot' } | { kind: 'thr
 
 /** The warm start is read once per page load (`app.warmStartView`). */
 let warmStartTaken = false
+
+// Open in Mousse can create this page. Hold the latest request until the
+// main renderer has bound its profile and installed its listener.
+let pendingOpenThread: string | undefined
+const openThreadListeners = new Set<(threadId: string) => void>()
+ipcRenderer.on('app:openThread', (_event, threadId: string) => {
+  if (openThreadListeners.size === 0) pendingOpenThread = threadId
+  else for (const listener of openThreadListeners) listener(threadId)
+})
 
 const api = {
   platform: process.platform,
@@ -1099,9 +1113,9 @@ const api = {
      * `opts.model` and `opts.permissionMode`: what the composer shows, so the thread is made with them.
      * `opts.started` lists it in the sidebar at once, for a chat created to send a message (ignored with `node`).
      */
-    create: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
+    create: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
       invoke('threads:create', name, projectId, opts),
-    createAndSelect: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
+    createAndSelect: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
       invoke('threads:createAndSelect', name, projectId, opts),
     select: (threadId: string): Promise<void> => invoke('threads:select', threadId),
     /** A page of the messages before `before` of a long thread of another computer. */
@@ -1394,8 +1408,9 @@ const api = {
       /** Cancels a running install or update; false when it is not running. */
       cancelInstall: (operationId: string): Promise<boolean> =>
         invoke('providers:instances:cancelInstall', operationId),
-      update: (instanceId: string): Promise<ProviderOperationStarted> =>
-        invoke('providers:instances:update', instanceId),
+      /** With `version`, goes back to that earlier version (the snapshot's `rollback`) instead. */
+      update: (instanceId: string, version?: string): Promise<ProviderOperationStarted> =>
+        invoke('providers:instances:update', instanceId, version),
       signIn: (instanceId: string, method?: string): Promise<ProviderOperationStarted> =>
         invoke('providers:instances:signIn', instanceId, method),
       /** Answers a sign-in prompt, or cancels the sign-in with `{ kind: 'cancel' }`. */
@@ -1403,16 +1418,13 @@ const api = {
         invoke('providers:instances:respondSignIn', operationId, response),
       signOut: (instanceId: string): Promise<InstanceSnapshot> =>
         invoke('providers:instances:signOut', instanceId),
-      /** "Run anyway with <version>": allows a version with a known problem for the program checked now. */
-      allowKnownProblem: (instanceId: string, version: string): Promise<InstanceSnapshot> =>
-        invoke('providers:instances:allowKnownProblem', instanceId, version),
       /** Checks again, bypassing the cached status. */
       recheck: (instanceId: string): Promise<InstanceSnapshot> =>
         invoke('providers:instances:recheck', instanceId),
       /** The provider's own settings file (Claude's settings.json), secrets masked; null when Mousse does not edit it. */
       vendorSettings: (instanceId: string): Promise<VendorSettingsView | null> =>
         invoke('providers:instances:vendorSettings', instanceId),
-      /** Sets or removes (`value: null`) one setting there; a file shared with the terminal needs `confirmShared`. */
+      /** Sets or removes (`value: null`) one setting there. */
       setVendorSetting: (input: SetVendorSettingInput): Promise<VendorSettingsView> =>
         invoke('providers:instances:setVendorSetting', input),
       /** A Codex entry's model provider, or the one its config.toml offers (key masked); null for other agents. */
@@ -1421,6 +1433,9 @@ const api = {
       /** Agrees to the offered provider (as shown), or `route: null` for ChatGPT again. */
       setModelRoute: (input: SetModelRouteInput): Promise<ModelRouteView> =>
         invoke('providers:instances:setModelRoute', input),
+      /** The settings file an entry added with `input` would read, before it is added (Codex's setup choice). */
+      addPreview: (input: Pick<AddInstanceInput, 'driver' | 'config'>): Promise<AddPreview> =>
+        invoke('providers:instances:addPreview', input),
       /**
        * Moves a model API entry to the agent that now serves it; lists the defaults rewritten.
        * `copyKey` gives the agent the entry's saved API key.
@@ -1482,6 +1497,13 @@ const api = {
       return () => ipcRenderer.removeListener('readAloud:localModelStatus', handler)
     }
   },
+  speech: {
+    claimMicrophone: (kind: import('../shared/microphone').MicrophoneKind): Promise<import('../shared/microphone').MicrophoneClaim> =>
+      invoke('speech:claimMicrophone', kind),
+    releaseMicrophone: (token: number): Promise<void> =>
+      invoke('speech:releaseMicrophone', token)
+  },
+
   dictation: {
     /** Download state of every local speech-to-text model. */
     localModels: (): Promise<LocalSttModelStatus[]> => invoke('dictation:localModels'),
@@ -1525,7 +1547,7 @@ const api = {
       ipcRenderer.on('diagnostics:memoryNotice', handler)
       return () => ipcRenderer.removeListener('diagnostics:memoryNotice', handler)
     },
-    /** Writes a service heap snapshot to `diagnostics/heap-snapshots/`, after the person confirmed the warning. */
+    /** Writes a service heap snapshot to `diagnostics/heap-snapshots/`, on a click of Write in Settings. */
     heapSnapshot: (): Promise<{ file: string; mb: number }> => invoke('diagnostics:heapSnapshot'),
     /**
      * The window's own counters (mounted turns and rows, its caches), read only when the profiler asks for this
@@ -1548,6 +1570,12 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, state: string) => cb(state)
       ipcRenderer.on('app:serviceConnectionChanged', handler)
       return () => ipcRenderer.removeListener('app:serviceConnectionChanged', handler)
+    },
+    /** This window's own connection to the service was opened again: events sent meanwhile may be missing. */
+    onWindowReconnected: (cb: () => void): (() => void) => {
+      const handler = () => cb()
+      ipcRenderer.on('app:windowReconnected', handler)
+      return () => ipcRenderer.removeListener('app:windowReconnected', handler)
     },
     gitSetup: (): Promise<GitSetup> => invoke('app:gitSetup'),
     onGitSetupChanged: (cb: (setup: GitSetup) => void): (() => void) => {
@@ -1581,9 +1609,11 @@ const api = {
       invoke('app:attentionCount', count),
     /** A thread the person asked to open from outside the window, such as by clicking its notification. */
     onOpenThread: (cb: (threadId: string) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, threadId: string) => cb(threadId)
-      ipcRenderer.on('app:openThread', handler)
-      return () => ipcRenderer.removeListener('app:openThread', handler)
+      openThreadListeners.add(cb)
+      const threadId = pendingOpenThread
+      pendingOpenThread = undefined
+      if (threadId) cb(threadId)
+      return () => { openThreadListeners.delete(cb) }
     },
     /** A bot whose notification was clicked: open its chat. */
     onOpenBot: (cb: (botId: string) => void): (() => void) => {
@@ -1604,10 +1634,10 @@ const api = {
       return () => ipcRenderer.removeListener('notifications:threadToast', handler)
     }
   },
-  /** Registry commands started outside the renderer: the application menu and keys typed in the browser surface. */
+  /** Registry commands and keys captured outside the renderer. */
   commands: {
-    onRun: (cb: (run: { id: CommandId; source: 'menu' | 'guest' }) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, run: { id: CommandId; source: 'menu' | 'guest' }) => cb(run)
+    onRun: (cb: (run: CommandRun) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, run: CommandRun) => cb(run)
       ipcRenderer.on('commands:run', handler)
       return () => ipcRenderer.removeListener('commands:run', handler)
     },
@@ -1635,6 +1665,12 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, change: { profileId?: string }) => cb(change)
       ipcRenderer.on('netEngine:changed', handler)
       return () => ipcRenderer.removeListener('netEngine:changed', handler)
+    },
+    /** One computer's status changed (`status` absent: its pairing went away). */
+    onComputerStatus: (cb: (change: ComputerStatusChange) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, change: ComputerStatusChange) => cb(change)
+      ipcRenderer.on('netEngine:computerStatus', handler)
+      return () => ipcRenderer.removeListener('netEngine:computerStatus', handler)
     },
     /** A `mousse://pair` link reached Mousse: take it with `takePairLink`. */
     onPairLink: (cb: () => void): (() => void) => {
@@ -1720,6 +1756,45 @@ const api = {
     /** Native folder picker; resolves to the chosen absolute path, or null when cancelled. */
     pickFolder: (options?: { title?: string; buttonLabel?: string }): Promise<string | null> =>
       invoke('dialog:pickFolder', options ?? {})
+  },
+  meetings: {
+    start: (profileId: string, token: number, sources: MeetingSource[]): Promise<MeetingRecord> =>
+      invoke('meetings:start', profileId, token, sources),
+    append: (profileId: string, id: string, segment: MeetingSegment): Promise<{ ok: true }> =>
+      invoke('meetings:append', profileId, id, segment),
+    pause: (profileId: string, id: string): Promise<MeetingRecord> => invoke('meetings:pause', profileId, id),
+    resume: (profileId: string, id: string): Promise<MeetingRecord> => invoke('meetings:resume', profileId, id),
+    transcribe: (profileId: string, id: string): Promise<MeetingRecord> => invoke('meetings:transcribe', profileId, id),
+    interrupt: (profileId: string, id: string): Promise<MeetingRecord> => invoke('meetings:interrupt', profileId, id),
+    finish: (profileId: string, id: string): Promise<MeetingRecord> => invoke('meetings:finish', profileId, id),
+    get: (profileId: string, id: string): Promise<MeetingDetail> => invoke('meetings:get', profileId, id),
+    list: (profileId: string): Promise<MeetingRecord[]> => invoke('meetings:list', profileId),
+    appendAudio: (profileId: string, id: string, index: number, chunk: MeetingAudioChunk): Promise<{ ok: true }> =>
+      invoke('meetings:appendAudio', profileId, id, index, chunk),
+    readAudio: (profileId: string, id: string, index: number): Promise<MeetingAudioChunk> =>
+      invoke('meetings:readAudio', profileId, id, index),
+    deleteAudio: (profileId: string, id: string, index: number): Promise<{ ok: true }> =>
+      invoke('meetings:deleteAudio', profileId, id, index)
+  },
+  pill: {
+    shortcutStatus: (): Promise<PillShortcutStatus> => invoke('pill:shortcutStatus'),
+    onShortcutStatusChanged: (cb: (status: PillShortcutStatus) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, status: PillShortcutStatus) => cb(status)
+      ipcRenderer.on('pill:shortcutStatusChanged', handler)
+      return () => ipcRenderer.removeListener('pill:shortcutStatusChanged', handler)
+    },
+    onAction: (cb: (action: PillAction) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, action: PillAction) => cb(action)
+      ipcRenderer.on('pill:action', handler)
+      return () => ipcRenderer.removeListener('pill:action', handler)
+    },
+    resize: (size: PillSizeRequest): Promise<PillContentBounds> => invoke('pill:resize', size),
+    focusForTyping: (typing: boolean): Promise<boolean> => invoke('pill:focusForTyping', typing),
+    openThread: (threadId: string): Promise<void> => invoke('pill:openThread', threadId),
+    setCurrentThread: (threadId: string | null): Promise<void> => invoke('pill:setCurrentThread', threadId),
+    hide: (): Promise<void> => invoke('pill:hide'),
+    openMousse: (): Promise<void> => invoke('pill:openMousse'),
+    quit: (): Promise<void> => invoke('pill:quit')
   },
   window: {
     resizeStart: (edge: WindowResizeEdge, pointerId: number): Promise<boolean> => invoke('window:resizeStart', edge, pointerId),

@@ -14,6 +14,8 @@ import type { ChatImageAttachment, ChatMessage } from '../../src/shared/types'
 import { RunInterruptedNotice } from '../../src/renderer/chat/components/MousseAgentChatShell'
 import { useBugReportStore } from '../../src/renderer/stores/bugReportStore'
 import type { TimelineStep } from '../../src/renderer/chat/components/agent-elements/types/timeline'
+import { providerRollbackAction } from '../../src/renderer/lib/providerRollback'
+import type { InstanceSnapshot, RollbackOffer } from '../../src/shared/harness/status'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -290,6 +292,63 @@ describe('a failed turn', () => {
   })
 })
 
+describe('going back to the CLI version that worked, from a failed turn', () => {
+  const failed = (id: string, code: string): ChatMessage[] => [
+    { id: `${id}-u`, role: 'user', content: 'Fix the deploy', timestamp: '2026-11-05T10:00:00.000Z' },
+    { id: `${id}-s`, role: 'system', content: `[${code}] failed`, timestamp: '2026-11-05T10:00:01.000Z', error: { code, message: 'It failed.' } }
+  ]
+  const back = () => [...host.querySelectorAll('button')].filter((entry) => entry.textContent?.startsWith('Go back') || entry.textContent === 'Going back…')
+  const shown = (messages: ChatMessage[], run: () => Promise<void>) =>
+    createElement(
+      TurnActionsContext.Provider,
+      { value: { ...createTurnActions({ prompt: (id) => messages.find((message) => message.id === id), send: vi.fn() }), rollback: { label: 'Go back to v2.1.0', title: 'Install Claude Code v2.1.0', run } } },
+      createElement(MessageList, { messages: mousseToUIMessages(messages), status: chatStatusFromPhase('failed') })
+    )
+
+  it('offers it before Retry on the last failed turn only, and reads Going back… until it ends', async () => {
+    let finish!: () => void
+    const run = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))
+    render(shown([...failed('t1', 'provider_api_error'), ...failed('t2', 'orchestrator_turn_failed')], run))
+    expect(back()).toHaveLength(1)
+    expect(back()[0]!.nextElementSibling?.textContent).toBe('Retry')
+    act(() => back()[0]!.click())
+    expect(run).toHaveBeenCalledOnce()
+    expect(back()[0]!.textContent).toBe('Going back…')
+    expect(back()[0]!.disabled).toBe(true)
+    await act(async () => finish())
+    expect(back()[0]!.textContent).toBe('Go back to v2.1.0')
+  })
+
+  it('is not offered for a failure a version cannot cause', () => {
+    for (const code of ['provider_usage_limit', 'provider_auth_invalid', 'provider_rate_limited']) {
+      render(shown(failed('t1', code), vi.fn(async () => {})))
+      expect(back()).toHaveLength(0)
+    }
+  })
+
+  it('is offered only while the entry offers a version Mousse can install, and says how it went', async () => {
+    const entry = snapshotWith({ version: '2.1.0', command: 'claude install 2.1.0' })
+    const say = vi.fn()
+    const start = vi.fn(async (instanceId: string) => ({ operationId: 'op', instanceId, kind: 'rollback' as const }))
+    const outcome = vi.fn(async () => ({ operationId: 'op', instanceId: 'claude', kind: 'rollback' as const, phase: 'completed' as const }))
+    expect(providerRollbackAction(snapshotWith(undefined), { start, outcome, say })).toBeUndefined()
+    expect(providerRollbackAction(snapshotWith({ version: '2.1.0' }), { start, outcome, say })).toBeUndefined()
+    expect(providerRollbackAction(snapshotWith({ version: '2.1.0', command: 'sudo npm i -g x@2.1.0', manual: true }), { start, outcome, say })).toBeUndefined()
+    const action = providerRollbackAction(entry, { start, outcome, say })!
+    expect(action.label).toBe('Go back to v2.1.0')
+    await action.run()
+    expect(start).toHaveBeenCalledWith('claude', '2.1.0')
+    expect(say).toHaveBeenCalledWith('success', 'Claude Code is back on v2.1.0.')
+    outcome.mockResolvedValueOnce({ operationId: 'op', instanceId: 'claude', kind: 'rollback', phase: 'failed', error: { code: 'protocol', message: 'Still 2.2.0 after claude install 2.1.0.' } } as never)
+    await action.run()
+    expect(say).toHaveBeenLastCalledWith('error', 'Still 2.2.0 after claude install 2.1.0.')
+  })
+})
+
+function snapshotWith(rollback: RollbackOffer | undefined): InstanceSnapshot {
+  return { instanceId: 'claude', displayName: 'Claude Code', ...(rollback ? { rollback } : {}) } as InstanceSnapshot
+}
+
 describe('a stopped run', () => {
   const continueButton = () => [...host.querySelectorAll('button')].find((entry) => entry.textContent === 'Continue')
 
@@ -320,36 +379,15 @@ describe('a run a restart left uncertain (SPEC §16.4)', () => {
   const byText = (label: string) => [...host.querySelectorAll('button')].find((entry) => entry.textContent === label)
   const uncertain = { runId: 'run:1', tools: ['bash', 'mcp__fs__write'] }
 
-  it('offers no plain Continue: Continue… names the tools first, and only the confirm continues the run', () => {
+  it('offers no plain Continue: the tools that may have run show beside Continue anyway, which continues the run in one click', () => {
     const onContinue = vi.fn()
     const onContinueUncertain = vi.fn()
     render(createElement(RunInterruptedNotice, { onContinue, uncertain, onContinueUncertain }))
     expect(byText('Continue')).toBeUndefined()
-    const ask = byText('Continue…')!
-    expect(ask.title).toContain('bash, mcp__fs__write')
-    act(() => ask.click())
-    expect(onContinueUncertain).not.toHaveBeenCalled()
     expect(text()).toContain('May have run: bash, mcp__fs__write')
     act(() => byText('Continue anyway')!.click())
     expect(onContinueUncertain).toHaveBeenCalledWith('run:1')
     expect(onContinue).not.toHaveBeenCalled()
-  })
-
-  it('moves focus to Continue anyway when the confirm opens, and back to Continue… on Cancel', () => {
-    render(createElement(RunInterruptedNotice, { uncertain, onContinueUncertain: vi.fn() }))
-    act(() => byText('Continue…')!.click())
-    expect(document.activeElement).toBe(byText('Continue anyway'))
-    act(() => byText('Cancel')!.click())
-    expect(document.activeElement).toBe(byText('Continue…'))
-  })
-
-  it('Cancel goes back without continuing', () => {
-    const onContinueUncertain = vi.fn()
-    render(createElement(RunInterruptedNotice, { uncertain, onContinueUncertain }))
-    act(() => byText('Continue…')!.click())
-    act(() => byText('Cancel')!.click())
-    expect(onContinueUncertain).not.toHaveBeenCalled()
-    expect(text()).toContain('Run interrupted')
   })
 
   it('the turn actions continue the run acknowledged, through the window\'s continuation', () => {

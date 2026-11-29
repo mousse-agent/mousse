@@ -132,6 +132,12 @@ describe('downloads store: agent installs and updates', () => {
     expect(applyProviderOperation([], op({ phase: 'cancelled' }), 'Antigravity', 3)).toEqual([])
   })
 
+  it('leaves out going back to an earlier version: its Retry here would install or update instead', () => {
+    const back = (patch: Parameters<typeof op>[0]) => op({ operationId: 'op-4', instanceId: 'claude', kind: 'rollback', ...patch })
+    expect(applyProviderOperation([], back({ phase: 'progress', message: 'Running claude install 2.1.0' }), 'Claude Code', 1)).toEqual([])
+    expect(applyProviderOperation([], back({ phase: 'failed', error: { code: 'protocol', message: 'Still 2.2.0' } }), 'Claude Code', 2)).toEqual([])
+  })
+
   it('leaves sign-ins and their prompts out', () => {
     const signIn = op({ kind: 'sign_in', phase: 'progress', message: 'Waiting for the browser' })
     expect(applyProviderOperation([], signIn, 'Claude Code', 1)).toEqual([])

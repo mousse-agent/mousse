@@ -8,13 +8,13 @@ import { ProvidersComputerContext } from '../../lib/providersComputer'
 import { confirmNavigation } from '../../services/navigationGuards'
 import { useAppStore } from '../../stores/appStore'
 import { Segmented, SettingsAdvanced, SettingsRow } from '../settings/SettingsRow'
-import { ArgsRow, EnvRow, ExecutableRow, PromptCacheHourRow, SetupRow, TelemetryRow, UpdateChip, type InstanceActions } from './CliSections'
+import { ArgsRow, EnvRow, ExecutableRow, PromptCacheHourRow, RollbackChip, SetupRow, TelemetryRow, UpdateChip, type InstanceActions } from './CliSections'
 import { ProviderInfoSection, agentInfoRows, apiInfoRows } from './ProviderInfo'
 import { VendorSettingsSection } from './VendorSettings'
 import { ModelRouteRows } from './ModelRoute'
 import { ProviderModelsSection, modelsSummary } from './ProviderModelsSection'
 import { EditorSection, RemoveButton, useAsyncAction, useRelativeTime } from './parts'
-import { DownloadedFilesRow, RegistrySourceRow, RemoveWithFilesButton, type RemoveOptions } from './RegistryAgents'
+import { DownloadedFilesRow, RegistrySourceRow, type RemoveOptions } from './RegistryAgents'
 import { DRIVER_INFO, formatVersion, iconIdOf, isManagedSetup, modelsFreshness } from './providerView'
 
 /** Agents whose subscription usage the Subscription usage page shows. */
@@ -45,8 +45,6 @@ export function EditorHeader({
 }) {
   const removal = useAsyncAction()
   const version = formatVersion(snapshot.binary?.version)
-  // An entry with downloaded files asks whether to delete them too; others confirm in place.
-  const downloaded = snapshot.install.downloaded
   return (
     <section className="settings-group prov-editor-section">
       <div className="settings-group-head">
@@ -62,11 +60,7 @@ export function EditorHeader({
           {version && <code className="prov-version">{version}</code>}
           {onRemove && removeLabel && (
             <span title={removeHint}>
-              {downloaded ? (
-                <RemoveWithFilesButton snapshot={snapshot} bytes={downloaded.bytes} label={removeLabel} onRemove={onRemove} />
-              ) : (
-                <RemoveButton label={removeLabel} disabled={removal.busy !== null} onRemove={() => void removal.run('remove', () => onRemove({ deleteFiles: false }))} />
-              )}
+              <RemoveButton label={removeLabel} disabled={removal.busy !== null} onRemove={() => void removal.run('remove', () => onRemove({ deleteFiles: false }))} />
             </span>
           )}
         </div>
@@ -163,12 +157,17 @@ export function AgentEditor({
                 : 'Deletes this provider from Mousse. Your CLI and its sign-in stay; add it again any time.'
         }
         onRemove={onRemove}
-        update={info.bundled ? undefined : <UpdateChip snapshot={snapshot} operation={operation} actions={actions} />}
+        update={info.bundled ? undefined : (
+          <>
+            <RollbackChip snapshot={snapshot} operation={operation} actions={actions} />
+            <UpdateChip snapshot={snapshot} operation={operation} actions={actions} />
+          </>
+        )}
       />
       <EditorSection title="Setup">
-        <SetupRow snapshot={snapshot} status={status} operation={operation?.kind === 'update' ? undefined : operation} actions={actions} updateRow={!info.bundled} onOpenUsage={!remote && USAGE_DRIVERS.has(snapshot.driver) ? openUsagePage : undefined} />
-        {/* Codex's model provider comes from the config.toml on this computer, a managed entry's own included. */}
-        {!remote && <ModelRouteRows snapshot={snapshot} />}
+        <SetupRow snapshot={snapshot} status={status} operation={operation?.kind === 'update' || operation?.kind === 'rollback' ? undefined : operation} actions={actions} updateRow={!info.bundled} onOpenUsage={!remote && USAGE_DRIVERS.has(snapshot.driver) ? openUsagePage : undefined} />
+        {/* Codex's model provider comes from the config.toml on the entry's computer, a managed entry's own included. */}
+        <ModelRouteRows snapshot={snapshot} />
         {source && <RegistrySourceRow snapshot={snapshot} source={source} actions={actions} />}
         <DisplayNameRow snapshot={snapshot} onRename={(displayName) => actions.configure({ displayName })} />
       </EditorSection>

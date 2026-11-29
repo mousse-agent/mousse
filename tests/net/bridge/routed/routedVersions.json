@@ -439,10 +439,10 @@
     "digest": "3b66affe3ee20f84",
     "security": "6f4539c345ae2836"
   },
-  "providers.instances.allowKnownProblem": {
+  "providers.instances.addPreview": {
     "version": 1,
-    "digest": "c00cdccf760b0f8a",
-    "security": "6f4539c345ae2836"
+    "digest": "02839c5691e5848d",
+    "security": "2455464eaace895f"
   },
   "providers.instances.cancelInstall": {
     "version": 1,
@@ -458,6 +458,11 @@
     "version": 1,
     "digest": "f0782cac7656bdc6",
     "security": "6f4539c345ae2836"
+  },
+  "providers.instances.modelRoute": {
+    "version": 1,
+    "digest": "f0782cac7656bdc6",
+    "security": "2455464eaace895f"
   },
   "providers.instances.recheck": {
     "version": 1,
@@ -499,6 +504,11 @@
     "digest": "f952ed7ea788601d",
     "security": "6f4539c345ae2836"
   },
+  "providers.instances.setModelRoute": {
+    "version": 1,
+    "digest": "228dc3ebf7a40650",
+    "security": "6f4539c345ae2836"
+  },
   "providers.instances.setSecret": {
     "version": 1,
     "digest": "82c4011f6bf674ec",
@@ -515,8 +525,8 @@
     "security": "6f4539c345ae2836"
   },
   "providers.instances.update": {
-    "version": 1,
-    "digest": "f0782cac7656bdc6",
+    "version": 2,
+    "digest": "d0958f14ecb183be",
     "security": "6f4539c345ae2836"
   },
   "providers.local.checkTools": {
@@ -737,6 +747,11 @@
   "routed.stage": {
     "version": 1,
     "digest": "2e60c015cf6b49d7",
+    "security": "72e89bafebed915a"
+  },
+  "routed.stage.open": {
+    "version": 1,
+    "digest": "1efe08b2dba3d886",
     "security": "72e89bafebed915a"
   },
   "routed.stage.part": {

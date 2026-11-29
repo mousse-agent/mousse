@@ -66,8 +66,9 @@ starts a new thread with the new bot.
 2. Click it. The footer becomes the voice bar: wave, Mute, End. The words appear in the box as they are heard.
 3. Stop talking for 0.8 s. The words are sent as a normal message. The reply streams in the conversation as it always
    does, and is spoken sentence by sentence as it arrives.
-4. Talk while it is speaking → the voice stops and the new words are heard. End, Esc or opening another thread ends
-   voice chat. The conversation looks like any typed one.
+4. Tap the wave while it is speaking → the voice stops and the run goes on. Talking over it does the same when
+   interrupting by voice is turned on (off by default, section 4.4). End, Esc or opening another thread ends voice
+   chat. The conversation looks like any typed one.
 5. Failure paths: no speech model chosen → the existing model picker opens first. Microphone refused → the composer's
    microphone error. Nothing heard → nothing is sent.
 
@@ -160,8 +161,9 @@ Read at `e067e95b9`; file and line references are from that commit.
   it to a profile and subscribes to events (`src/main/mms/GuiMmsController.ts:863-924, 980-993`). `events.subscribe`
   takes only `afterSequence`, so every window gets every event of the profile.
 - What a window does with an event is decided per window in `registerGuiIpc`'s `window-event` handler
-  (`registerGuiIpc.ts:1259-1377`): notifications, thread toasts, focus intent and the warm-start cache. Whichever
-  window's connection delivers first wins the shared trackers, and focus intent focuses every window.
+  (`registerGuiIpc.ts:1259-1377`): notifications, thread toasts, focus intent and the warm-start cache. For profile
+  events, the first connection to deliver an activity transition can consume it, and focus intent focuses each
+  recipient. Installation-wide events already have a separate handler on the base connection.
 - Selecting a thread is broadcast to every window of the profile (`thread:selected`, `registerGuiIpc.ts:2524`), and
   the main window follows it (`App.tsx:464`).
 - On Linux, closing the last window quits the GUI (`index.ts:637-643`). The daemon keeps running. On macOS,
@@ -186,14 +188,14 @@ Read at `e067e95b9`; file and line references are from that commit.
 - Read aloud: `src/renderer/readAloud/readAloudStore.ts`. One session at a time. Kokoro runs in the Rust
   `native/voice-engine` process, shared through per-window slots (`src/main/readAloud/NativeTtsSlots.ts`); the other
   local voices run in Workers. `speakWithLocalModel` needs the whole text before it starts
-  (`readAloud/localEngine.ts:171-180`).
+  (`readAloud/localEngine.ts:171-180`). The local engine also offers clip-by-clip synthesis for phone speech,
+  with playback owned by its caller.
 - Speech choices are in the renderer's `localStorage` per profile (`src/renderer/speech/speechPreferences.ts`), not
   in the daemon.
 - Missing entirely: end-of-turn detection, speaking text that is still arriving, interrupting by voice, choosing an
   audio device, capturing the computer's audio, recordings longer than a message (the provider path caps at 2.2 MB,
   `src/shared/dictation.ts:421`).
-- `SharedArrayBuffer` is switched on for the main window only (`index.ts:336`), so speech-to-text in another window
-  would run on one thread.
+- The main window and the pill (B1) both enable `SharedArrayBuffer` for multithreaded speech-to-text.
 
 **Composers**
 
@@ -223,8 +225,8 @@ Read at `e067e95b9`; file and line references are from that commit.
   linked device (`BotDeviceAccessStore.ts:128-146`, `MmsProfileServices.ts:397-407`).
 - A bot with no grant row has its starter permissions approved by the owner's first chat message
   (`approveStarterIfNeeded`, `BotEngine.ts:1925`).
-- A bot's name on a thread is hidden from devices outside the bot's reach by `withHiddenBots`
-  (`src/mms/bots/botReach.ts:150-176`), which knows only `startedByBot`.
+- At this baseline, `withHiddenBots` in `src/mms/bridge/remote/botReach.ts` hides the `startedByBot` name from
+  devices outside the bot's Reach.
 
 **The root of it:** speech is built into one composer of one window, and a bot can be talked to only in its own
 chat. The pill needs a second window, speech that is not tied to a composer, and a way for a bot to answer in an
@@ -293,9 +295,8 @@ chat the bot's memory tool is a later step, not in this plan.
 | B. Loudness, as `LiveChunker` does | Already there. | Triggers on noise; cannot be trusted to stop the voice. |
 | C. Press to finish each turn | Smallest. Always right. | Not a conversation. |
 
-**A**, with C always there as well: the voice bar's Send-now button and the shortcut end a turn at once. If spike S3
-shows voice activity cannot be told from the bot's own voice on laptop speakers, interrupting by voice is on only
-with headphones and a tap interrupts otherwise.
+**A**, with C always there as well: the voice bar's Send-now button and the shortcut end a turn at once. S3 could not
+verify echo cancellation on laptop speakers, so voice interruption requires the opt-in setting, and a tap interrupts otherwise.
 
 ### 4.5 How dictated text reaches another app
 
@@ -305,17 +306,15 @@ with headphones and a tap interrupts otherwise.
 | B. Type it key by key | No clipboard use. | Slow for long text; breaks with input methods. |
 | C. Clipboard only | Needs nothing. | The person must paste by hand. |
 
-**A, with C as the floor** (rule 9). Pressing keys needs native code, which Mousse does not have: there is no Node
-addon, only helper programs in `native/`. Spike S6 picks between a small Rust helper (`native/input-helper`, built
-and shipped like `voice-engine`) and the computer-use driver's own typing, by this rule: the driver is used only if it
-is already installed and types on all three systems; otherwise the helper.
+**A, with C as the floor** (rule 9). S6 chose the bundled Rust helper (`native/input-helper`, built and shipped like
+`voice-engine`) because Cua Driver is installed separately from Mousse.
 
 ### 4.6 The chosen design against section 3
 
 | | Mark | Why |
 |---|---|---|
 | 1. One owner | Yes | Threads, bots, `settings.pill` and meetings: the daemon. Window place, focus and the microphone lock: main. The pill's mode: `pillStore`. A voice chat: its `VoiceSession`. |
-| 2. Kept by structure | Mostly | Rule 6 by the target calling the Send path. Rule 7 by one lock in main. Rules 3 and 4 by Quick chat being an ordinary thread. Rule 10 by the window being unfocusable at rest. Rule 11 is kept by a test, not by structure. |
+| 2. Kept by structure | Mostly | Rule 6 by the target calling the Send path. Rule 7 by one lock in main. Rules 3 and 4 by Quick chat being an ordinary thread. Rule 10 by showing the pill without activating it and requesting focus only for typing. Rule 11 is kept by a test, not by structure. |
 | 3. Next two features | Yes | Hold-to-talk replaces only how a shortcut starts and stops (6.1, 6.5). Remote speech models replace the engines under `turnDetector` and `streamingSpeaker`, not the loop. |
 | 4. Replaceable parts | Yes | The pill uses voice chat, Quick chat threads and built-in bots; none of them needs the pill. Meeting notes needs only the recorder and the notes thread. |
 | 5. No compatibility layer | Yes | Every stored field is new and optional. Nothing old is kept alive beside a replacement. |
@@ -369,8 +368,9 @@ as too much memory (then option B of 4.3).
   nearest screen edge. The window is always exactly as large as what is drawn, so nothing outside the pill is
   covered (click-through with forwarding does not exist on Linux). The place is stored per screen layout in
   `settings.pill`, clamped to a visible screen on start.
-- **Focus** (rule 10). The window is not focusable at rest. Opening Quick chat makes it focusable and focuses it;
-  closing makes it unfocusable again, which gives focus back to the app behind.
+- **Focus** (rule 10). Mousse shows the pill without activating it and requests focus only when typing opens.
+  On Windows and macOS the pill is unfocusable at rest. On Linux the pill is created focusable, so a click on the
+  bead can focus it, and closing typing hides and re-shows the pill without activating it.
 - **Lifetime.** While the pill window exists, closing the main window does not quit the GUI. `mainWindow` is cleared
   when the main window closes, and "is there a main window" replaces "is there any window" where main decides to
   make or show one (`activate` on macOS, `second-instance`, Open Mousse), so the main window comes back from the dock
@@ -384,34 +384,31 @@ as too much memory (then option B of 4.3).
 - **The pill never selects a thread.** `threads:select` is broadcast and would switch the main window. The pill
   creates its thread without selecting it, and opens it in the main window through one call of its own,
   `pill:openThread`, which makes or shows the main window and then sends it `app:openThread`.
-- **Global shortcuts** (`src/main/pill/globalShortcuts.ts`). `COMMANDS` gains the scope `global` and five commands:
+- **Global shortcuts** (`src/main/pill/globalShortcuts.ts`). The existing app-wide scope is named `app`, freeing `global` for five desktop commands:
   Quick chat (Ctrl+Alt+Space), Voice chat (Ctrl+Alt+V), Dictate (Ctrl+Shift+Space), Show or hide the pill
   (Ctrl+Alt+P) and Meeting notes (none). Main registers them with Electron's `globalShortcut` while `pill.enabled`
   and again when `settings:changed` says they changed. A chord another app holds is reported in Settings as "In use
   by another app".
-- **`mousse --pill=<action>`.** The `second-instance` handler runs the same five actions. This always works, also
-  where global shortcuts do not (a Wayland session, where an X11 key grab sees nothing while a Wayland app has
-  focus): the person binds the command in the system's own shortcut settings, and Settings › Pill says so there.
-  Spike S2 decides whether the desktop portal can replace that.
+- **`mousse --pill=<action>`.** A first or second launch can run the same five actions without opening the main
+  window. S2 found that Xwayland key grabs cannot reach focused Wayland apps and portal support depends on the
+  desktop, so in Wayland sessions Settings › Pill directs people to bind the command in the system's shortcut settings.
 
 ### 6.2 Bots (daemon)
 
 **Built-in bots** (`src/mms/bots/builtIn.ts`)
 
 - `BotDefinition` gains an optional `builtIn: 'mousse' | 'meeting_notes'`. Old builds ignore it.
-- `ensureBuiltInBots` makes each one that is missing, found by `builtIn`, so it happens once and survives a rename.
-  It runs **only while `settings.pill.enabled` is on**: when a profile opens with it on, and when it is turned on. A
-  profile that never shows the pill gets no bot it did not ask for.
+- `ensureBuiltInBots` makes Mousse when a profile opens with the pill enabled or turns it on. The first
+  `meetings.finish` makes Meeting notes through the same path, which finds bots by `builtIn` so they survive a rename.
   - **Mousse**: look kind `mousse`. Role: a general helper for quick questions. Made by slice A4.
   - **Meeting notes**: role: turn a meeting transcript into a summary, decisions and action items, and answer
-    questions about past meetings. Made by slice E4, when there is something for it to do.
+    questions about past meetings. Made by slice E4.
 - They are made by a path of their own, not `BotChatService.create`: a fixed name and role, no naming call, no
   greeting turn and no grant (rule 5). The owner's first message in the bot's chat approves the starter permissions,
   as it does for any bot without a grant (`approveStarterIfNeeded`). Their model rows are unpicked, so Mousse chooses
   until the owner picks; this is the one case where a new bot starts unpicked, and `docs/bots.md` says so.
-- **Reach.** The path writes an explicit this-computer entry for the bot in the device-access store, and runs in
-  `MmsProfileServices` before the one-time device snapshot, so a built-in bot never gets every linked device by
-  having no entry (`BotDeviceAccessStore.ts:128-146`).
+- **Reach.** The path writes an explicit this-computer entry in the device-access store before publishing the bot, so
+  a built-in bot starts with the same Reach before and after the one-time device snapshot.
 - A built-in bot can be renamed, given another look, role and models, and paused. It cannot be deleted or moved to
   another computer: the daemon refuses, and the Chats tab does not offer either.
 - `docs/bots.md` and `docs/GLOSSARY.md` gain "Built-in bot" in the same slice. The glossary's "Bot" entry ("an agent a
@@ -428,14 +425,15 @@ as too much memory (then option B of 4.3).
   send from the main window, archive it.
 - The GUI passes the field through: `createParams` in `registerGuiIpc.ts:2598-2617` forwards only fields it knows,
   so it and the preload's `threads.create` gain `answeredAs`.
-- On each turn of such a thread, the orchestrator adds a short pack, the bot's name, role and what it remembers, to
+- On a turn started by this computer's GUI or CLI or by a device within the bot's Reach, the orchestrator adds a short pack, the bot's name, role and what it remembers, to
   the turn's preamble through the seam bot turns already use (`botPreamble` and `withBotPack`,
   `OrchestratorService.ts:1218, 5056-5062`). The pack comes from a new pure builder in the bot code. It cannot reuse
   `instructionsOf`, which describes bot tools this thread does not have (`BotEngine.ts:3701`), or the chat's memory
   pack, which needs an activation and an epoch (`contextPack.ts:195-206`): it reads the bot's definition and its kept
-  memories and changes nothing. If the bot is gone, the pack is left out and the thread carries on.
-- `withHiddenBots` (`botReach.ts`) hides `answeredAs` from a device outside the bot's reach, as it hides
-  `startedByBot`.
+  memories and changes nothing. A sender without Reach or a known identity gets ordinary thread history, as does a turn after the bot is deleted. Steering requires the same access to the bot.
+- `withHiddenBots` (`botReach.ts`) hides `answeredAs` from a device outside the bot's Reach, as it hides
+  `startedByBot`. Shared streams and cached mutation replies omit `answeredAs` because they can be replayed to a
+  reader whose Reach has changed.
 - When the first turn of such a thread ends, the bot's journal gets one entry: the kind, the thread's title and its
   link.
 - Nothing else about bots changes. In particular rule 4.
@@ -445,7 +443,9 @@ as too much memory (then option B of 4.3).
 - The thread header shows "Quick chat with Mousse" (or "Meeting notes by Meeting notes") in the bar that shows
   "Started by …" today.
 - The sidebar row gets a small "Quick chat" tag. This is new: rows carry no bot label today.
-- The Threads filter and the palette treat `answeredAs` as they treat `startedByBot`.
+- The Threads filter and the palette treat `answeredAs` as they treat `startedByBot`: in the filter, picking a bot or
+  typing its name finds the thread; the palette names the bot on the thread's row and finds threads by title only. A
+  Quick chat stays out of the filter's "Bot threads" and the palette's "Bot threads" group: it is the owner's own thread.
 
 ### 6.3 The pill (renderer)
 
@@ -457,7 +457,10 @@ as too much memory (then option B of 4.3).
 - **At rest**: the bot's face, still. Signs on the bead: working, waiting for you (an ask is open in the pill's
   thread), reply ready, recording. Hover shows the buttons; the arrow beside the face opens the bot list (every bot
   of this profile on this computer, 16 px face and name, a check on the current one), which writes
-  `settings.pill.botId`.
+  `settings.pill.botId`. An open menu asks main for its own `menu` size, which grows toward the side with room.
+  Known gap in rule 11: each time the pill window is made, its first face compiles the shared face shader and asks
+  for a frame every display frame until it is ready (a few seconds), even when a saved picture of the face exists;
+  after that the still face asks for no frame.
 - **Quick chat**: the first Send calls `threads:create` with `answeredAs` and no project, then
   `orchestrator.sendToThread`. It never calls `threads:select` or `createAndSelect` (6.1). Later sends go to the same
   thread. The toast shows the streaming reply of the latest turn. Questions and approvals use the existing request
@@ -470,15 +473,15 @@ as too much memory (then option B of 4.3).
 ### 6.4 Voice chat (`src/renderer/voice/`)
 
 - **`turnDetector`**: 16 kHz sound in, events out: speech started, speech ended (0.8 s without speech; 0.5 to 1.5 s
-  in Settings). The voice-activity model runs in a Worker on the runtime dictation already ships.
-- **Live words**: `startLiveTranscription` is given its `onPartial`, and a new method that flushes the sound it holds
-  when the turn ends instead of waiting for its 3 s minimum. Provider models have no live words: the turn's recording is sent
-  when it ends.
+  in Settings). The bundled voice-activity model uses dictation's runtime in a Worker that lives only during voice chat.
+- **Live words**: voice chat passes the existing `onPartial` to `startLiveTranscription` and feeds the detector from
+  the same PCM capture. `flush(endSample)` transcribes through the detector's turn boundary and keeps later samples
+  for the next turn. Provider models have no live words: the turn's recording is sent when it ends.
 - **`streamingSpeaker`**: takes text as it arrives, cuts it into sentences, turns each into what read aloud would
   say, and plays them in order with at most two voiced ahead. Code blocks, tables and tool rows are not spoken.
   `abort()` stops within one clip. It takes over the single read-aloud session, so the sidebar's speaking indicator
-  and its Stop work; `readAloudStore` gains a way to start a session whose text is still arriving (its session is
-  private and `start` needs the whole text today, `readAloudStore.ts:54, 74`).
+  and its Stop work. Complete prose sentences can play before the line ends. Pipe-delimited lines and possible
+  table dividers wait for enough Markdown to identify the table.
 - **`VoiceSession`**: the loop. States: starting, listening, hearing, thinking, speaking, muted, ended. It knows
   nothing about threads; it talks to a **target** with three calls: send a turn's text, hear the reply's text as it
   streams, hear that the turn ended. There are three targets:
@@ -486,7 +489,8 @@ as too much memory (then option B of 4.3).
   - a bot chat: `submitBotChat`, and the bot's live reply;
   - the pill's Quick chat thread.
   Because the target sends through the same call as the Send button, rule 6 holds by construction: queueing,
-  steering and attachments behave as typed.
+  open questions and attachments behave as typed. A spoken turn during a run is queued, never steered. A thread's
+  Send answers when its turn ends, so its voice target resolves once the message is saved or queued instead.
 - **Interrupting**: speech that starts while the voice plays, and lasts 250 ms, stops the voice. It does not stop the
   run. What is said next is sent like any message typed while a turn runs.
 - **Ending**: End, Esc, the shortcut, or opening another thread in the main window. A voice chat never listens for a
@@ -496,11 +500,16 @@ as too much memory (then option B of 4.3).
 - **Spoken-length replies**: a turn sent by voice carries `spoken: true`. The daemon adds one line to that turn's
   preamble asking for a short answer that reads well aloud. The message is stored and shown as any other. This is
   its own slice and voice chat works without it.
+  The hint applies when a local send starts a turn, including after it waits in the queue. A message that joins an
+  existing turn uses that turn's preamble, and sends to another computer use the existing send protocol.
 - **The composer**: in `ComposerFooter`, when there is nothing to send and no run, the send slot shows the Voice chat
   button instead of the disabled Send. During voice chat the footer is the voice bar (wave, Mute, Send now, End) the
-  way the recorder bar replaces it today. The dictation microphone button stays as it is.
+  way the recorder bar replaces it today. The dictation microphone button stays as it is. The words heard show in
+  the box without becoming the draft, and the box is read-only until voice chat ends. A new chat offers no voice
+  chat: it has no thread to follow until its first message.
 - **`BotFace`** gains listening, thinking and speaking, from the mockup's poses
-  (`docs/plans/mockups/pill-ui/source/pet/`).
+  (`docs/plans/mockups/pill-ui/source/pet/`). Unlike the bot states, which the face shader moves on its own ticks,
+  these hold their pose, drawn once, and move only by CSS in steps while they show (rule 11).
 - Voice chat uses this computer's speech models. If PR #2165 has merged and speech is set to run on another
   computer, voice chat says it needs a model on this computer and opens the picker.
 
@@ -517,11 +526,17 @@ as too much memory (then option B of 4.3).
   - Linux X11: XTest.
   - Linux Wayland session: keys from Xwayland do not reach Wayland apps. Clipboard only in the first version.
 
+  Clipboard restoration is skipped for protected data and formats Electron cannot restore. The result includes a
+  copy of the transcript for the toast because sending Paste cannot confirm the other app read the clipboard.
+
 ### 6.6 Meeting notes
 
-- **The record** (`src/mms/meetings/`, daemon): `meetings.start`, `.append`, `.pause`, `.finish`, `.get`, `.list`. A
+- **The record** (`src/mms/meetings/`, daemon): `meetings.start`, `.append`, `.pause`, `.resume`, `.transcribe`,
+  `.interrupt`, `.finish`, `.get`, `.list`. A
   meeting has an id, times, its sources, its state (recording, paused, transcribing, done, interrupted), a
   transcript file that grows by segments (`{ start, end, source, text }`) and, once made, its notes thread.
+  `MmsProfileServices` recovers interrupted meetings when each profile starts. The Bridge table classifies these
+  methods as local, and clients on the recording computer use the daemon's owner token to call them.
 - **The recorder** (`src/renderer/meeting/`, in the pill's page): each source is cut at pauses into pieces of at most
   30 s and transcribed in order by the existing speech-to-text worker; each piece's text is appended to the daemon as
   soon as it exists. If transcription falls behind, sound waits in a temporary file under the profile, deleted once
@@ -532,12 +547,14 @@ as too much memory (then option B of 4.3).
 - **The notes**: `meetings.finish` makes a No project thread with `answeredAs` the Meeting notes bot and kind
   `meeting_notes`, titled "Meeting notes · <date, time>", attaches the transcript as a file and sends one fixed first
   message asking for the notes. The reply is the notes. The owner can go on asking in that thread.
+  While the pill is off, Finish asks the owner to turn it back on and keeps the transcript for a later Finish.
 - An interrupted meeting keeps its transcript, and `meetings.finish` works on it.
 
 ### 6.7 Settings
 
 - `MousseSettings.pill` (daemon, optional, default off): `enabled`, `botId`, `size`, `restOpacity`, `toastSeconds`,
   `position` (by screen layout), `voice.endOfTurnMs`, `voice.interruptByVoice`, `meeting.sources`.
+  Desktop shortcuts use `pill.shortcuts` so builds that predate the pill preserve their overrides when saving other settings.
 - Settings › Pill follows the mockup's page: Show the pill; Bot; Size; Opacity at rest; Reply toast; the five
   shortcuts; Voice chat; Dictation; Meeting notes. The rows the mockup dropped stay dropped.
 - "Show the pill" is **off by default**. A floating window that appears after an update without being asked for is
@@ -553,7 +570,7 @@ New entries for `docs/GLOSSARY.md`, each added by the slice that makes it real:
   a fork of a thread.
 - **Answered as a bot**: an ordinary thread whose agent takes a bot's name, role, memory and Talk model. It is not one
   of the bot's own threads.
-- **Built-in bot**: a bot Mousse makes for every profile: Mousse and Meeting notes.
+- **Built-in bot**: a bot Mousse makes for a profile when the pill feature needs it. Enabling the pill adds Mousse, and slice E4 adds Meeting notes when there is something for it to do.
 - **Voice chat**: talking with a thread's agent or a bot: what is said is sent as messages, and replies are spoken.
 - **Waiting for you**: the pill's sign that its thread has an open question or approval.
 
@@ -565,7 +582,7 @@ Each is a short spike with a rule for its result. A spike's code is thrown away.
 |---|---|---|---|
 | S1 | Does one window that changes size around a fixed bead stay smooth, stay above full-screen apps, keep transparent corners and not take focus, on Windows, macOS, X11 and Xwayland (KDE, GNOME)? | B1 | Two windows: the bead and a second for the composer and toast. |
 | S2 | Do Electron global shortcuts fire in a Wayland session while a Wayland app has focus? Can the GlobalShortcuts portal be used from main? | B4 | `mousse --pill=<action>` bound in system settings; Settings says so. |
-| S3 | With the voice playing through the same page, does echo cancellation leave the voice-activity model quiet on laptop speakers? | C3 | Interrupting by voice only with headphones; tap to interrupt otherwise. |
+| S3 | With the voice playing through the same page, does echo cancellation leave the voice-activity model quiet on laptop speakers? | C3 | Interrupting by voice requires the opt-in setting. Tap to interrupt otherwise. |
 | S4 | Cost of the voice-activity model while listening. | C1 | Loudness gate in front of it; if still above 5% of a core, loudness alone and no interrupting by voice. |
 | S5 | Time from a sentence to its first sound with Kokoro and with a Worker voice. | C2 | Above 1 s: speak the first clause alone to start sooner. |
 | S6 | Pressing Paste in another app per system: a Rust helper or the computer-use driver. | D1 | Clipboard only on that system. |

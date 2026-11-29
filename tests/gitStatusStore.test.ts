@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GitScope, GitStatusSnapshot } from '../src/shared/types'
 import { folderKey } from '../src/renderer/lib/activeProject'
-import { GIT_STALE_FLIGHT_MS, GIT_STATUS_SLOW_MS, refreshGitStatus, retainGitPath, stageGitPaths, useGitStatusStore } from '../src/renderer/stores/gitStatusStore'
+import { GIT_STALE_FLIGHT_MS, refreshGitStatus, retainGitPath, stageGitPaths, useGitStatusStore } from '../src/renderer/stores/gitStatusStore'
 
 const status = (branch: string): GitStatusSnapshot => ({ isRepo: true, branch, upstream: null, tracking: 'none', ahead: 0, behind: 0, changes: [] })
 const projectScope = (projectId: string): GitScope => ({ projectId, workspaceThreadId: null })
@@ -65,7 +65,7 @@ describe('Git state by thread or project', () => {
     expect(entries['thread:t1']?.status?.branch).toBe('mousse/thread/t1')
   })
 
-  it('a first status read that does not answer stops showing Checking with an error, and its late answer still shows', async () => {
+  it('a first status read slow to answer stays on its way, with no error of its own, and shows when it answers', async () => {
     vi.useFakeTimers()
     const project = projectScope('p1')
     const key = folderKey(project)!
@@ -75,9 +75,9 @@ describe('Git state by thread or project', () => {
     const refreshed = refreshGitStatus(key, { scope: project })
     expect(useGitStatusStore.getState().entries[key]).toMatchObject({ loaded: false, loading: true })
 
-    await vi.advanceTimersByTimeAsync(GIT_STATUS_SLOW_MS)
-    expect(useGitStatusStore.getState().entries[key]).toMatchObject({ loaded: true, loading: false, status: null })
-    expect(useGitStatusStore.getState().entries[key]?.error).toBeTruthy()
+    // Only the service says a drive is not answering: a timer here never turns a slow read into a failure.
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(useGitStatusStore.getState().entries[key]).toMatchObject({ loaded: false, loading: true, status: null, error: null })
 
     answer(status('main'))
     await refreshed

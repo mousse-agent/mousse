@@ -46,7 +46,8 @@ function useClient(): Client | null {
 
 /**
  * Settings → Computer use: whether agents may see and operate apps on this computer (on by default for threads; a bot
- * needs "use the computer"), and Cua Driver's state, with Install, Check again and a chosen driver.
+ * needs "use the computer"), and Cua Driver's state, with Install, Check again and a chosen driver. Install also turns
+ * "Agents can use this computer" on, once the driver it installed runs.
  */
 export function ComputerUseSettings({ settings, onUpdate }: { settings: MousseSettings; onUpdate: (partial: MousseSettingsUpdate) => Promise<void> }) {
   const access = normalizeAgentAccessSettings(settings.agentAccess)
@@ -81,6 +82,8 @@ export function ComputerUseSettings({ settings, onUpdate }: { settings: MousseSe
       const next = await client.install()
       setStatus(next)
       if (next.state === 'found') showToast({ key: 'computer-use', message: `Cua Driver ${next.version ?? ''} installed.`.replace('  ', ' ') })
+      // Installing is asking for computer use: it is on once the driver runs, never after a failed install.
+      if (next.state === 'found' && !next.error && !access.computerUse) await save({ computerUse: true })
     } catch (error) {
       showToast({ key: 'computer-use', tone: 'error', message: "Couldn't install Cua Driver.", detail: errorMessage(error) })
       await load(true)

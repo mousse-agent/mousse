@@ -25,6 +25,7 @@ import { agentMessage, botMessage } from '../../src/mms/run/mcp/appTools/agentMe
 import { useChatsStore } from '../../src/renderer/stores/chatsStore'
 import { NO_COMPUTERS, useComputersStore } from '../../src/renderer/lib/computers'
 import type { AgentOrigin, ChatMessage, Thread } from '../../src/shared/types'
+import { BOT_COLOUR_HEX } from '../../src/shared/bots/personal/look'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -225,6 +226,76 @@ describe('a message the owner\'s bot sent', () => {
     expect(header(bubble!)!.querySelector('.bot-face')).not.toBeNull()
     expect(header(bubble!)!.querySelector('button')).toBeNull()
     expect(bubble!.querySelector('.chat-user-text')?.textContent).toBe(BOT_WORDS)
+  })
+
+  // A thread that runs on another computer (`PC`), read here: the router names its threads `<PC>:<id>`, while the origin
+  // keeps the bot's own id there, and the Bots list names that computer's bot `<PC>:<botId>`.
+  const PC = 'nod_0123456789abcdefghjkmnpqrs'
+  const remoteAlpha = { ...alpha, id: `${PC}:bot-1`, homeThreadId: `${PC}:bot-home`, lives: { node: PC, name: 'PC' } }
+  const fromPcBot = (look?: { colour: string; accessory: string }): ChatMessage => {
+    const letter = botMessage('Alpha', BOT_WORDS)
+    return { ...typed('t1', letter.text), origin: { kind: 'agent', threadId: `${PC}:bot-home`, runId: 'run:bot', hops: 1, body: { head: letter.head, tail: letter.tail }, bot: { id: 'bot-1', name: 'Alpha', ...(look ? { look } : {}) } } }
+  }
+
+  it('in a thread of another computer, a bot of that computer listed here shows its face and opens its chat', async () => {
+    useBotsStore.setState({ bots: [remoteAlpha as never], loaded: true })
+    const openBot = vi.fn(async () => undefined)
+    useChatsStore.setState({ openBot })
+    await show([fromPcBot(), reply('t1')])
+    const [bubble] = bubbles()
+    expect(header(bubble!)?.textContent).toBe('Alpha·open')
+    expect(header(bubble!)!.querySelector('.bot-face')).not.toBeNull()
+    await act(async () => header(bubble!)!.querySelector<HTMLButtonElement>('button')!.click())
+    expect(openBot).toHaveBeenCalledWith(`${PC}:bot-1`)
+  })
+
+  it('a bot of a sender on a third computer, listed here, is found by that computer and opens its chat', async () => {
+    useBotsStore.setState({ bots: [{ ...remoteAlpha, id: 'nod_far:far-bot', name: 'Pip', lives: { node: 'nod_far', name: 'Far' } } as never], loaded: true })
+    const openBot = vi.fn(async () => undefined)
+    useChatsStore.setState({ openBot })
+    const letter = agentMessage('far-chat', 'Pip', BOT_WORDS, { computer: 'FAR' })
+    const far: ChatMessage = {
+      ...typed('t1', letter.text),
+      origin: { kind: 'agent', from: { node: 'nod_far', thread: 'far-chat', run: 'run:far', title: 'Pip' }, hops: 1, body: { head: letter.head, tail: letter.tail }, bot: { id: 'far-bot', name: 'Pip', look: { colour: 'teal', accessory: 'crown' } } }
+    }
+    await show([far, reply('t1')])
+    const [bubble] = bubbles()
+    expect(header(bubble!)?.textContent).toBe('Pip·open')
+    await act(async () => header(bubble!)!.querySelector<HTMLButtonElement>('button')!.click())
+    expect(openBot).toHaveBeenCalledWith('nod_far:far-bot')
+  })
+
+  it('a bot of this computer that wrote in a thread of another computer is found by its own id here', async () => {
+    useComputersStore.setState({ ...NO_COMPUTERS, loaded: true, routed: true, devices: [{ node: 'nod_self', self: true } as never] })
+    useBotsStore.setState({ bots: [alpha as never], loaded: true })
+    const letter = agentMessage('bot-home', 'Alpha', BOT_WORDS, { computer: 'HERE' })
+    const mine: ChatMessage = {
+      ...typed('t1', letter.text),
+      origin: { kind: 'agent', from: { node: 'nod_self', thread: 'bot-home', run: 'run:here', title: 'Alpha' }, hops: 1, body: { head: letter.head, tail: letter.tail }, bot: { id: 'bot-1', name: 'Alpha' } }
+    }
+    try {
+      await show([mine, reply('t1')])
+      expect(header(bubbles()[0]!)?.textContent).toBe('Alpha·open')
+    } finally {
+      useComputersStore.setState(NO_COMPUTERS)
+    }
+  })
+
+  it('a bot this window cannot reach shows the face saved with its message, with nothing to open; one stored without a face shows the robot', async () => {
+    // This computer lists only its own bot of the same id: the PC's bot is not one this device may open.
+    useBotsStore.setState({ bots: [alpha as never], loaded: true })
+    await show([fromPcBot({ colour: 'teal', accessory: 'none' }), reply('t1')])
+    let [bubble] = bubbles()
+    expect(header(bubble!)?.textContent).toBe('Alpha')
+    expect(header(bubble!)!.querySelector('.bot-face')).not.toBeNull()
+    expect(header(bubble!)!.querySelector('button')).toBeNull()
+    // The bubble takes the saved face's colour.
+    expect(bubble!.style.getPropertyValue('--from-colour')).toBe(BOT_COLOUR_HEX.teal)
+
+    await show([fromPcBot(), reply('t1')])
+    ;[bubble] = bubbles()
+    expect(header(bubble!)?.textContent).toBe('Alpha')
+    expect(header(bubble!)!.querySelector('.bot-face')).toBeNull()
   })
 
   it('a bot this window does not list shows the name it had when it sent, with nothing to open', async () => {

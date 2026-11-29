@@ -56,7 +56,7 @@ function MousseInputBarSlot() {
 
 /**
  * The last turn of a stopped run; Continue picks the work up again. A run a restart left `uncertain` (SPEC §16.4) may
- * have run tools without a recorded result: Continue names them first, and only a confirm continues the run.
+ * have run tools without a recorded result: the row names them ("May have run: …") beside one Continue anyway.
  * `failed`: why the last Continue did not go out; the notice says so in place of "Run interrupted" and offers Continue
  * again. `disabled`: another run is starting, so Continue waits.
  */
@@ -67,34 +67,16 @@ export function RunInterruptedNotice({ onContinue, uncertain, onContinueUncertai
   failed?: string
   disabled?: boolean
 }) {
-  const [confirming, setConfirming] = useState(false)
-  // Focus follows the row: Continue anyway when it opens, Continue… again when it is cancelled.
-  const confirmRef = useRef<HTMLButtonElement>(null)
-  const askRef = useRef<HTMLButtonElement>(null)
-  const opened = useRef(false)
-  useEffect(() => {
-    if (confirming) {
-      opened.current = true
-      confirmRef.current?.focus()
-    } else if (opened.current) askRef.current?.focus()
-  }, [confirming])
   const tools = uncertain?.tools.length ? uncertain.tools.join(', ') : 'unknown tools'
   const detail = `May have run without a result: ${tools}. Check before continuing.`
   return <div className="chat-run-interrupted" role="status">
     <span className="chat-run-interrupted-label">
       <X size={12} strokeWidth={1.8} aria-hidden="true" />
-      {uncertain && confirming
-        ? <>
-            <span title={detail}>May have run: {tools}</span>
-            {onContinueUncertain && <button ref={confirmRef} type="button" className="chat-run-interrupted-action" disabled={disabled} onClick={() => { opened.current = false; setConfirming(false); onContinueUncertain(uncertain.runId) }}>Continue anyway</button>}
-            <button type="button" className="chat-run-interrupted-action" onClick={() => setConfirming(false)}>Cancel</button>
-          </>
-        : <>
-            {failed ? <span className="chat-run-interrupted-failed">Couldn't continue: {failed}</span> : <span>Run interrupted</span>}
-            {uncertain
-              ? onContinueUncertain && <button ref={askRef} type="button" className="chat-run-interrupted-action" title={detail} disabled={disabled} onClick={() => setConfirming(true)}>Continue…</button>
-              : onContinue && <button type="button" className="chat-run-interrupted-action" disabled={disabled} onClick={onContinue}>Continue</button>}
-          </>}
+      {failed ? <span className="chat-run-interrupted-failed">Couldn't continue: {failed}</span> : <span>Run interrupted</span>}
+      {uncertain && <span title={detail}>May have run: {tools}</span>}
+      {uncertain
+        ? onContinueUncertain && <button type="button" className="chat-run-interrupted-action" title={detail} disabled={disabled} onClick={() => onContinueUncertain(uncertain.runId)}>Continue anyway</button>
+        : onContinue && <button type="button" className="chat-run-interrupted-action" disabled={disabled} onClick={onContinue}>Continue</button>}
     </span>
   </div>
 }

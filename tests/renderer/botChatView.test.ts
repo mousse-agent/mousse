@@ -7,7 +7,7 @@ import { clearPrivateBotDrafts } from '../../src/renderer/components/bots/privat
  * (text, emoji, attach by button, drop or paste, dictation, and send or Stop); and the one menu with About, Rename,
  * Change look, Pause and Delete.
  */
-import { act, createElement } from 'react'
+import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { rollUpChips } from '../../src/shared/bots/personal/chips'
@@ -26,6 +26,15 @@ vi.mock('../../src/renderer/components/chats/ChatBrowserAccess', () => ({ ChatBr
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 // The composer's microphone pulls in audio worklets jsdom does not have; these tests never record.
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
+// Voice chat's session, without a microphone or speech models: only the target the chat gave it.
+const voice = vi.hoisted(() => ({ options: null as import('../../src/renderer/voice/VoiceSession').VoiceSessionOptions | null }))
+vi.mock('../../src/renderer/voice/VoiceSession', () => ({
+  VoiceSession: class {
+    constructor(options: NonNullable<typeof voice.options>) { voice.options = options }
+    async start() { voice.options!.onChange({ state: 'listening', partial: '', levels: null }); return true }
+    end() { voice.options!.onChange({ state: 'ended', partial: '', levels: null }) }
+  }
+}))
 const markdown = vi.hoisted(() => ({ renders: 0 }))
 // The bot chat draws its messages with the thread's Markdown: each draw is counted.
 vi.mock('../../src/renderer/chat/components/agent-elements/markdown', async (importOriginal) => {
@@ -51,7 +60,9 @@ vi.mock('../../src/renderer/lib/threadActions', async (importOriginal) => {
   }
 })
 
-const { ChatWorkspace } = await import('../../src/renderer/components/chats/ChatWorkspace')
+const { ChatDialogsHost, ChatWorkspace: ChatPane } = await import('../../src/renderer/components/chats/ChatWorkspace')
+// The chat pane with the dialogs App keeps beside it.
+const ChatWorkspace = () => createElement(Fragment, null, createElement(ChatPane), createElement(ChatDialogsHost))
 const { useChatsStore, OPEN_BOT_HOLD_MS } = await import('../../src/renderer/stores/chatsStore')
 const { ChatsSidebar } = await import('../../src/renderer/components/chats/ChatsSidebar')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
@@ -1415,20 +1426,37 @@ describe('what renders again', () => {
 })
 
 describe('the composer', () => {
-  it('is the thread composer with emoji, attach, dictation and send, and no model, context, permission, thread commands or skills', async () => {
+  it('is the thread composer with emoji, attach, dictation and voice chat or send, and no model, context, permission, thread commands or skills', async () => {
     await open()
     const form = composer()
     expect(form.querySelectorAll('textarea')).toHaveLength(1)
     expect(box().placeholder).toBe('Message Inbox helper')
     expect([...form.querySelectorAll('input')].map((element) => element.type)).toEqual(['file'])
-    expect([...form.querySelectorAll('button')].map((element) => element.getAttribute('aria-label'))).toEqual(['Emoji', 'Attach files', 'Dictate', 'Send message'])
+    // Empty, the send slot offers voice chat with the bot (pill plan 6.4).
+    expect([...form.querySelectorAll('button')].map((element) => element.getAttribute('aria-label'))).toEqual(['Emoji', 'Attach files', 'Dictate', 'Voice chat'])
     expect(form.querySelector('.composer-run-controls, .composer-model-btn, .composer-context-anchor, .composer-permission-chip')).toBeNull()
-    expect(button('Send message')?.disabled).toBe(true)
     // A thread's `/` commands and `@` skills open no list; `/` opens the bot's own commands (below).
     for (const text of ['/skills', '/compact', '@']) {
       await type(box(), text)
       expect(host.querySelector('#composer-command-suggestions')).toBeNull()
     }
+  })
+
+  it('voice chat sends what was said through the chat, and the face in the header listens, thinks and speaks with it', async () => {
+    await open()
+    const face = () => host.querySelector('.bot-header-about .bot-face')!
+    expect(face().getAttribute('data-state')).toBe('idle')
+    await click(button('Voice chat'))
+    await settle()
+    expect(face().getAttribute('data-state')).toBe('listening')
+    await act(async () => { await voice.options!.target.send('which emails need a reply?') })
+    expect(vi.mocked(fake.client.send).mock.calls.map((call) => call[1])).toEqual(['which emails need a reply?'])
+    expect(box().value).toBe('')
+    await act(async () => voice.options!.onChange({ state: 'speaking', partial: '', levels: null }))
+    expect(face().getAttribute('data-state')).toBe('speaking')
+    await click(button('End voice chat'))
+    expect(face().getAttribute('data-state')).toBe('idle')
+    expect(button('Voice chat')).toBeTruthy()
   })
 
   describe('/ commands', () => {
@@ -1596,6 +1624,55 @@ describe('the composer', () => {
     // Up in the empty box brings the message back, as in a thread.
     await press('ArrowUp')
     expect(box().value).toBe('Do this every weekday at 9.')
+  })
+
+  it('text selected in a bot message gets the thread’s bar: Read aloud reads it, Reply puts it in the box at the caret and the bot gets it as a quote', async () => {
+    const { SelectionReplyButton } = await import('../../src/renderer/components/SelectionReplyButton')
+    const { useReadAloudStore } = await import('../../src/renderer/readAloud/readAloudStore')
+    fake.chats.inbox = [message(1, { id: 'b1', text: 'Your flight leaves at 9:40 from gate 12.' })]
+    // The bar is mounted once for the whole app, outside the chat (App.tsx).
+    const barHost = document.body.appendChild(document.createElement('div'))
+    const barRoot = createRoot(barHost)
+    await act(async () => barRoot.render(createElement(SelectionReplyButton)))
+    // jsdom has no layout: the selection is given a place on screen.
+    const rangeRects = Object.getOwnPropertyDescriptor(Range.prototype, 'getClientRects')
+    Range.prototype.getClientRects = () => [{ top: 10, bottom: 30, left: 10, right: 80 }] as unknown as DOMRectList
+    try {
+      await open()
+      transcript().getBoundingClientRect = () => ({ top: 0, bottom: 500, left: 0, right: 500 }) as DOMRect
+      await type(box(), 'Which gate? ')
+      // Selects "gate 12" in the bot's message, as a drag would, and lets the bar find it.
+      const frame = () => act(async () => { await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined))) })
+      // The box takes the focus a frame after an edit, which would end a selection made before it.
+      await frame()
+      const walker = document.createTreeWalker(transcript().querySelector('.bot-bubble')!, NodeFilter.SHOW_TEXT)
+      let textNode = walker.nextNode()
+      while (textNode && !textNode.textContent!.includes('gate 12')) textNode = walker.nextNode()
+      const at = textNode!.textContent!.indexOf('gate 12')
+      const range = document.createRange()
+      range.setStart(textNode!, at)
+      range.setEnd(textNode!, at + 'gate 12'.length)
+      window.getSelection()!.removeAllRanges()
+      window.getSelection()!.addRange(range)
+      document.dispatchEvent(new Event('selectionchange'))
+      await frame()
+      const bar = document.querySelector('[role="toolbar"][aria-label="Selected text actions"]')
+      expect(bar).not.toBeNull()
+      // Read aloud keeps the selection: with no voice chosen yet, it asks for one, then reads the selected words, as
+      // this bot's reading and no thread's.
+      await click(button('Read aloud', bar!))
+      expect(useReadAloudStore.getState().pending).toMatchObject({ text: 'gate 12', botId: 'inbox', threadId: null })
+      await click(button('Reply to the selected text', bar!))
+      expect(box().value).toMatch(/^Which gate\? \u2068\u2003\u00a0“gate\u00a012”\u2069 $/)
+      await press('Enter')
+      expect(vi.mocked(fake.client.send).mock.calls.at(-1)?.[1]).toBe('Which gate?\n\n> gate 12')
+    } finally {
+      if (rangeRects) Object.defineProperty(Range.prototype, 'getClientRects', rangeRects)
+      else delete (Range.prototype as { getClientRects?: unknown }).getClientRects
+      useReadAloudStore.setState({ pickerOpen: false, pending: null })
+      act(() => barRoot.unmount())
+      barHost.remove()
+    }
   })
 
   it('two identical messages on their way are two bubbles, and each confirmation clears only its own', async () => {
@@ -1791,6 +1868,12 @@ describe('the menu', () => {
     await click(button('About this bot'))
     expect(host.querySelector('.bot-about')).not.toBeNull()
     expect(host.querySelector('[role="menu"]')).toBeNull()
+  })
+
+  it('a built-in bot keeps Rename, Change look and Pause, without Delete bot', async () => {
+    await open({ ...inbox, name: 'Mousse', builtIn: 'mousse' })
+    await click(button('Bot menu'))
+    expect([...host.querySelectorAll('[role="menuitem"]')].map((element) => element.textContent)).toEqual(['About this bot', 'Find in chat', 'Hide checklist', 'Rename', 'Change look', 'Pause'])
   })
 
   it('shows the name and its presence in the header, and opens About from the face', async () => {

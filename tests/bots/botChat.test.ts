@@ -7,8 +7,12 @@
  */
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
+import { registerPersonalBotMethods } from '../../src/mms/bots/registerMethods'
+import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
+import type { HandlerContext } from '../../src/mms/protocol/handlers'
+import type { BotsPersonalV2Result } from '../../src/shared/bots/personal/methods'
 import type { ChatMessage } from '../../src/shared/types'
 import { botFixture, chatOf, createBot, finish, flush, payloadOf, runDispatch, start, type BotFixture } from './botFixture'
 
@@ -37,6 +41,35 @@ async function send(text: string, clientRequestId: string) {
 }
 
 describe('bots.chat.send', () => {
+  it('asks for a short reply on the spoken chat turn and stores the same chat text', async () => {
+    const domains = new DomainHandlerRegistry()
+    registerPersonalBotMethods(domains, () => f.bots.service)
+    const context = { connection: { id: 'c', binding: { profileId: 'p1', epoch: 1 }, capabilities: new Set() } } as unknown as HandlerContext
+    const text = 'What came in today?'
+    const spokenPreamble = /brief and easy to read aloud/
+
+    const sendChat = async (clientRequestId: string, spoken?: true) => {
+      const { message } = await domains.dispatch(context, 'bots.chat.send', {
+        botId, text, clientRequestId, ...(spoken ? { spoken } : {})
+      }) as BotsPersonalV2Result<'bots.chat.send'>
+      const activationId = message.activationId!
+      await vi.waitFor(() => expect(f.store.dispatch(activationId, 1)?.runId).toBeTruthy())
+      return start(f, activationId)
+    }
+    const spoken = await sendChat('voice', true)
+    expect(spoken.prepared.prompt).toBe(text)
+    expect(spoken.prepared.preamble).toMatch(spokenPreamble)
+    await finish(f, spoken.payload, 'completed', { text: 'Two invoices.' })
+
+    const typed = await sendChat('typed')
+    expect(typed.prepared.preamble).not.toMatch(spokenPreamble)
+    await finish(f, typed.payload, 'completed', { text: 'Two invoices.' })
+
+    const stored = f.store.messages(botId, { limit: 100 }).filter((row) => row.author === 'owner')
+    expect(stored.map((row) => row.text)).toEqual([text, text])
+    for (const row of stored) expect(row).not.toHaveProperty('spoken')
+  })
+
   it('runs on the home thread; each chat activation starts from a cleared context with the chat pack', async () => {
     f.cleared.length = 0
     const message = await send('What came in today?', 'm1')
@@ -286,7 +319,12 @@ describe('bots.chat.send answers once the message is saved', () => {
     const { message } = await f.bots.service.chatAccept({ botId, text: 'Hello', clientRequestId: 'a1' })
     await flush()
     expect(chatOf(f, botId).find((row) => row.id === message.id)).toMatchObject({ author: 'owner', text: 'Hello' })
-    expect(chatOf(f, botId).at(-1)).toMatchObject({ author: 'bot', kind: 'error', error: { text: expect.stringContaining('the provider would not start') } })
+    expect(message.activationId).toBeTruthy()
+    const error = f.bots.service.chatList(botId).messages.at(-1)
+    expect(error).toMatchObject({
+      author: 'bot', kind: 'error', activationId: message.activationId,
+      error: { lane: 'chat', text: expect.stringContaining('the provider would not start') }
+    })
   })
 })
 

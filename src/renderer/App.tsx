@@ -56,7 +56,7 @@ import { isOlderThreadList, threadRowAction, type ThreadListVersion, type Thread
 import { useAppCommands } from './commands/useAppCommands'
 import { useBotsStore } from './stores/botsStore'
 // Rail pages, Chats and New bot load as their own chunks; see lib/lazySurfaces.
-import { AutomationsPage, BotThreadHeader, ChatWorkspace, NewBotDialogHost, SubscriptionUsagePage, preloadSplitSurfaces } from './lib/lazySurfaces'
+import { AutomationsPage, BotThreadHeader, ChatDialogsHost, ChatWorkspace, NewBotDialogHost, SubscriptionUsagePage, preloadSplitSurfaces } from './lib/lazySurfaces'
 import { useCommandShortcuts } from './commands/useCommandShortcuts'
 
 import './styles/app.css'
@@ -126,6 +126,8 @@ export default function App() {
   // The sidebar and conversation are laid out: from the trusted binding, or earlier from the warm start.
   const workspaceShown = profileReady || warmShown
   const newBotOpen = useBotsStore((s) => s.newBotOpen)
+  const newChatOpen = useChatsStore((s) => s.newChatOpen)
+  const botDialogOpen = useBotsStore((s) => s.dialog !== null)
   // The Automations page's (hidden) shell is there from the profile binding; the page itself, and its first inbox
   // read, mount once the workspace has painted (or when it is opened first) and then stay mounted.
   const [automationsMounted, setAutomationsMounted] = useState(false)
@@ -140,9 +142,10 @@ export default function App() {
     if (profileReady) scheduleHighlighterWarmup()
   }, [profileReady])
   const sidebarMode = useAppStore((s) => s.sidebarMode)
-  const threadsSidebarView = useAppStore((s) => s.threadsSidebarView)
-  // The workspace beside the sidebar swaps with the sidebar's tabs (Projects/Threads or Chats): the new one shows
-  // at once and settles in, in step with the sidebar lists (sidebar-view-motion.css).
+  // Only whether the sidebar shows Chats: switching it between Projects and Threads redraws the sidebar, not the app.
+  const chatsListShown = useAppStore((s) => s.threadsSidebarView === 'chats')
+  // The workspace beside the sidebar swaps when a thread or a bot is opened from the other side (the sidebar's tabs
+  // alone never swap it): the new one shows at once and settles in (sidebar-view-motion.css).
   const sidebarAnimations = useAppStore((s) => s.sidebarAnimations)
   const shimmerAnimations = useAppStore((s) => s.shimmerAnimations)
   const { shown: workspaceMode, phase: workspaceSwap } = useViewSwap(sidebarMode, sidebarAnimations)
@@ -156,7 +159,7 @@ export default function App() {
     if (!profileReady) return
     useChatsStore.getState().activate(profileId)
     void useChatsStore.getState().refresh()
-    if (sidebarMode !== 'chats' && threadsSidebarView !== 'chats') return
+    if (sidebarMode !== 'chats' && !chatsListShown) return
     return followPushedList({
       refresh: () => { void useChatsStore.getState().refresh() },
       onChanged: (listener) => window.mousse.chats?.onChanged(listener) ?? (() => undefined),
@@ -164,7 +167,7 @@ export default function App() {
       window,
       document
     })
-  }, [profileId, profileReady, sidebarMode, threadsSidebarView])
+  }, [profileId, profileReady, sidebarMode, chatsListShown])
 
   const setMainAreaWidth = useAppStore((s) => s.setMainAreaWidth)
 
@@ -785,6 +788,8 @@ export default function App() {
       <ThreadRenameDialog />
       {/* New bot opens from the Chats sidebar, which can show while the pane is on Projects (after a restart). */}
       {profileReady && newBotOpen && <Suspense fallback={null}><NewBotDialogHost /></Suspense>}
+      {/* New chat or group and a bot's dialogs open from the Chats sidebar too, which can show beside a thread. */}
+      {profileReady && (newChatOpen || botDialogOpen) && <Suspense fallback={null}><ChatDialogsHost /></Suspense>}
 
       {/* A `mousse://pair` link that opened Mousse: the profile that joins, then Enter link. */}
       {profileReady && <PairLinkHost />}

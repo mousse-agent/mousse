@@ -218,7 +218,7 @@ describe('the sidebar filter', () => {
   it('a bot\'s See all opens the Threads tab on its threads; Archived opened there keeps the filter', async () => {
     show('projects')
     useThreadFilterStore.getState().toggleComputer('mac')
-    await act(async () => { await showBotThreads('b1') })
+    act(() => { showBotThreads('b1') })
     expect(useAppStore.getState().threadsSidebarView).toBe('threads')
     expect(chips()).toEqual(['alpha'])
     expect(listed().sort()).toEqual(['a1', 'a2'])

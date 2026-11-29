@@ -3,6 +3,7 @@
  * The restart that installs a downloaded update, as the person sees it: "vX is ready" with one line when nothing else
  * is affected, or a row for each thing the restart touches, only those that apply (this computer, the turns running
  * in every profile as the service counts them, each computer using this one). Later closes; Restart now installs.
+ * Restart to update installs without the prompt when the restart interrupts nothing.
  * The window talks to its app only through the bridge, stubbed here.
  */
 import { act, createElement } from 'react'
@@ -13,7 +14,7 @@ import type { NetEngineStatus } from '../../src/shared/netEngine/local'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const { InstallConfirm } = await import('../../src/renderer/components/updates/InstallConfirm')
+const { InstallConfirm, restartToUpdate } = await import('../../src/renderer/components/updates/InstallConfirm')
 const { useUpdateStore } = await import('../../src/renderer/stores/updateStore')
 const { useComputersStore, NO_COMPUTERS } = await import('../../src/renderer/lib/computers')
 type Device = import('../../src/renderer/lib/netDevices').Device
@@ -85,6 +86,33 @@ describe('the restart prompt', () => {
     useAppStore.setState({ turnStates: { t1: { phase: 'streaming' } } as never })
     await open()
     expect(rows()[1]).toBe('1 running turnStop, continue them after')
+    useAppStore.setState({ turnStates: {} })
+  })
+})
+
+describe('Restart to update', () => {
+  const connected = { enabled: true, on: true, helper: { state: 'running' }, devices: [{ node: 'laptop', name: 'Laptop', shortId: 'l', state: 'connected', online: true, direction: 'in' }], approvals: [] } as unknown as NetEngineStatus
+  // What would be interrupted, and whether the prompt opens instead of installing.
+  const cases: Array<{ name: string; service: number | null; here?: boolean; using?: boolean; asks: boolean }> = [
+    { name: 'nothing running, no computer using this one', service: 0, asks: false },
+    { name: 'a turn the service counts', service: 2, asks: true },
+    { name: "a turn in this window while the service can't say", service: null, here: true, asks: true },
+    { name: "the service can't say", service: null, asks: true },
+    { name: 'a turn in this window', service: 0, here: true, asks: true },
+    { name: 'another computer using this one', service: 0, using: true, asks: true }
+  ]
+  it.each(cases)('$name: asks $asks', async ({ service, here, using, asks }) => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    turns = service
+    if (here) useAppStore.setState({ turnStates: { t1: { phase: 'streaming' } } as never })
+    if (using) {
+      engine = connected
+      useComputersStore.setState({ loaded: true, routed: true, byNode: {}, devices: [laptop] })
+    }
+    const ask = vi.fn()
+    await restartToUpdate(ask)
+    expect(ask).toHaveBeenCalledTimes(asks ? 1 : 0)
+    expect(install).toHaveBeenCalledTimes(asks ? 0 : 1)
     useAppStore.setState({ turnStates: {} })
   })
 })

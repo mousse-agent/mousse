@@ -279,6 +279,29 @@ describe('the footer', () => {
   })
 })
 
+describe('a long list', () => {
+  it('draws only the first cards of the Threads tab, and the open thread\'s wherever it is', () => {
+    const threads = many(80)
+    show(threads, { view: 'threads', active: 't80' })
+    const cards = host.querySelectorAll('.threads-sidebar-feed-list [data-thread-id]')
+    expect(cards.length).toBeLessThanOrEqual(ARCHIVED_FIRST_ROWS + 1)
+    expect(host.querySelector('.threads-sidebar-feed-list [data-thread-id="t80"]')).not.toBeNull()
+  })
+
+  it('redraws only the rows whose thread is opened or left when another thread opens', () => {
+    show(many(40), { view: 'threads', active: 't1' })
+    const counts = startRenderCounts()
+    try {
+      // t10 sorts second (by id) in both lists, so opening it reveals nothing new.
+      act(() => useAppStore.setState({ activeThreadId: 't10' }))
+      const redrawn = new Set(Object.keys(counts).filter((name) => name.startsWith('SidebarRow:')))
+      expect([...redrawn].sort()).toEqual(['SidebarRow:t1', 'SidebarRow:t10'])
+    } finally {
+      stopRenderCounts()
+    }
+  })
+})
+
 /** Gives the list a height, a content height and a scroll position jsdom does not have. */
 function layOut(scroller: HTMLElement, size: { height: number; content: number }) {
   let top = 0
@@ -465,6 +488,20 @@ describe('unsent drafts', () => {
     expect(draftMark('a')).toBeNull()
   })
 
+  it('marks a started thread\'s draft by redrawing its mark only, not the sidebar or its rows', () => {
+    show(many(40), { active: 't1' })
+    const counts = startRenderCounts()
+    try {
+      // t10 sorts second (by id), so it is one of the 5 rows shown.
+      draft({ t10: 'x' })
+      expect(draftMark('t10')).not.toBeNull()
+      expect(counts.ThreadsSidebar ?? 0).toBe(0)
+      expect(Object.keys(counts).filter((name) => name.startsWith('SidebarRow:'))).toEqual([])
+    } finally {
+      stopRenderCounts()
+    }
+  })
+
   it('lists a new chat in its project once it has a draft, titled by the draft, below pinned threads; a click opens it', () => {
     show([thread('a', 'Fix tests', { pinnedAt: at }), thread('b', 'Release notes'), chat], { active: 'b' })
     expect(rowOf('n')).toBeNull()
@@ -561,7 +598,8 @@ describe('the Projects tree', () => {
 
   it('shows the rest of a project when Down goes past its first 5 threads', () => {
     show(many(7), { active: 't1' })
-    expect(row('t6').closest('[inert]')).not.toBeNull()
+    // Folded rows are not drawn until they show.
+    expect(row('t6')).toBeNull()
     row('t5').focus()
     key(row('t5'), { key: 'ArrowDown' })
     expect(host.querySelector('.threads-sidebar-thread-list')!.classList.contains('expanded')).toBe(true)
@@ -594,11 +632,11 @@ describe('the Projects tree', () => {
     expect(document.querySelector('.ui-toast [data-action="undo"]')).toBeNull()
   })
 
-  it('asks before removing a project on Delete', () => {
+  it('removes a project on Delete, with no dialog', () => {
     show([thread('a', 'Fix tests')])
     projectRow().focus()
     key(projectRow(), { key: 'Delete' })
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Mousse leaves the sidebar.')
-    expect(projectsApi.remove).not.toHaveBeenCalled()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(projectsApi.remove).toHaveBeenCalledWith('p1')
   })
 })

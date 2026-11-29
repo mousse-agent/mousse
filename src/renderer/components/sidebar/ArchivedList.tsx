@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode, type RefObject } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type HTMLAttributes, type ReactNode, type RefObject } from 'react'
 import type { Thread } from '../../../shared/types'
 
 /** A card's height before it has been measured; the average of the measured ones once there are some. */
@@ -83,15 +83,19 @@ export type ArchivedListProps = {
   keepIds?: readonly string[]
   /** The open thread: its row is scrolled into view when the list opens and when another archived thread opens. */
   revealId?: string
+  /** The list element's class (Archived's by default) and its other attributes and handlers. */
+  className?: string
+  listProps?: Omit<HTMLAttributes<HTMLDivElement>, 'className' | 'onFocus' | 'onBlur'>
 }
 
 /**
  * The Archived list: only the cards in the footer's view (and a few past each edge) are drawn, with a spacer for the
  * rest, so a list of hundreds opens and scrolls as fast as a short one. Heights are measured as cards draw; cards not
  * measured yet count as the average. The row with keyboard focus stays drawn when it scrolls away, so focus is kept.
- * It is mounted only while Archived is open, so a closed list builds nothing.
+ * It is mounted only while Archived is open, so a closed list builds nothing. The Threads tab's cards are drawn the same
+ * way, in the sidebar's scroll under "Needs me".
  */
-export function ArchivedList({ threads, renderRow, scrollRef, keepIds, revealId }: ArchivedListProps) {
+export function ArchivedList({ threads, renderRow, scrollRef, keepIds, revealId, className = 'threads-sidebar-tree threads-sidebar-thread-feed threads-sidebar-archived-list', listProps }: ArchivedListProps) {
   const listRef = useRef<HTMLDivElement>(null)
   // Measured border-box heights by thread, and the element each drawn row is.
   const heights = useRef(new Map<string, number>())
@@ -246,7 +250,7 @@ export function ArchivedList({ threads, renderRow, scrollRef, keepIds, revealId 
   }
 
   return (
-    <div ref={listRef} className="threads-sidebar-tree threads-sidebar-thread-feed threads-sidebar-archived-list" onFocus={onFocus} onBlur={onBlur}>
+    <div {...listProps} ref={listRef} className={className} onFocus={onFocus} onBlur={onBlur}>
       {parts.map((part) => part.kind === 'row'
         ? renderRow(threads[part.index])
         : <div key={`gap:${part.from}`} className="threads-sidebar-archived-spacer" aria-hidden="true" style={{ height: Math.max(0, tops[part.to] - tops[part.from] - gap) }} />)}

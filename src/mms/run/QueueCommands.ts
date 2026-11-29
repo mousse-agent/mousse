@@ -1,5 +1,6 @@
-import type { AgentOrigin, QueuedMessage } from '../../shared/types'
+import type { QueuedMessage } from '../../shared/types'
 import type { PermissionMode } from '../../shared/permissionMode'
+import type { QueuedMessagePatch } from '../queue/ThreadMessageQueue'
 import type { ProfileDatabase } from './db/ProfileDatabase'
 import { stableStringify } from './json'
 import type { AgentActor } from './types'
@@ -32,8 +33,8 @@ export interface QueueIntent {
   item?: QueuedMessage
   /** enqueue_steer: a later Stop holds the person's message when it reaches the queue. */
   admissionStopGeneration?: number
-  /** edit: the new text, mode, origin and ceiling. */
-  patch?: { content?: string; mode?: QueuedMessage['mode']; origin?: AgentOrigin; permissionMode?: PermissionMode; dropRun?: boolean }
+  /** edit: the changes to replay on the queued item. */
+  patch?: QueuedMessagePatch
   /** reorder: the new order of the pending items. */
   orderedIds?: string[]
   expectedRevision?: string

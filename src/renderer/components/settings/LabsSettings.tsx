@@ -190,9 +190,8 @@ function ProfilerAdvancedRows({ profiler, set, notices, setNotices }: {
   )
 }
 
-/** Writes a service heap snapshot after a second click that names what it holds. */
+/** Writes a service heap snapshot in one click; the row's description names what it holds. */
 function HeapSnapshotRow() {
-  const [confirming, setConfirming] = useState(false)
   const [busy, setBusy] = useState(false)
   const write = async () => {
     setBusy(true)
@@ -203,7 +202,6 @@ function HeapSnapshotRow() {
       showToast({ key: 'heap-snapshot', tone: 'error', message: "Couldn't write the heap snapshot.", detail: errorMessage(error) })
     } finally {
       setBusy(false)
-      setConfirming(false)
     }
   }
   return (
@@ -211,14 +209,7 @@ function HeapSnapshotRow() {
       title="Heap snapshot"
       anchor="labs-heap-snapshot"
       description={<span className="settings-status-warn" title={`${HEAP_SNAPSHOT_WARNING} Writing one pauses Mousse for a few seconds. Refused while a turn runs.`}>{HEAP_SNAPSHOT_WARNING}</span>}
-      control={confirming ? (
-        <span className="memory-row-controls">
-          <button type="button" className="settings-btn" disabled={busy} onClick={() => setConfirming(false)}>Cancel</button>
-          <button type="button" className="settings-btn" disabled={busy} onClick={() => void write()}>{busy ? 'Writing…' : 'Write anyway'}</button>
-        </span>
-      ) : (
-        <button type="button" className="settings-btn" onClick={() => setConfirming(true)}>Write…</button>
-      )}
+      control={<button type="button" className="settings-btn" disabled={busy} onClick={() => void write()}>{busy ? 'Writing…' : 'Write'}</button>}
     />
   )
 }

@@ -143,9 +143,10 @@ describe('eligibleCommands', () => {
     expect(eligibleCommands(ctx({ mainAreaOpen: false }), (id) => id === 'surface.browser')).toEqual([])
   })
 
-  it('has a row for every non-fixed command that can be registered', () => {
-    const expected = COMMANDS.filter((command) => !command.fixed && command.id !== 'palette.open' && command.scope !== 'model-picker')
-    expect(allCommands).toHaveLength(expected.length)
+  it('offers eligible in-app commands even when desktop commands are also registered', () => {
+    const expected = COMMANDS.filter((command) => !command.fixed && command.id !== 'palette.open' &&
+      command.scope !== 'model-picker' && command.scope !== 'global')
+    expect(allCommands.map((item) => item.key).sort()).toEqual(expected.map((command) => `command:${command.id}`).sort())
   })
 })
 
@@ -382,6 +383,27 @@ describe('Search everything', () => {
     expect(group(groups, 'Archived')).toMatchObject([{ kind: 'thread', id: 't3', detail: 'alpha · mousse' }])
     const messageOnly = group(build('signing', [hit('t3', 'm1', 'Mac nightly signing check')]), 'Archived')
     expect(messageOnly.map((item) => item.kind)).toEqual(['thread', 'message'])
+  })
+
+  it('names the bot a Quick chat or Meeting notes thread was answered as, and keeps the bot itself first for its name', () => {
+    const withQuickChats = [
+      ...threads,
+      thread('q1', 'Weather for Saturday', { answeredAs: { botId: 'b2', name: 'Funbo', kind: 'quick_chat' } }),
+      thread('q2', 'Weather standup', { answeredAs: { botId: 'b2', name: 'Funbo', kind: 'meeting_notes' }, archivedAt: '2026-02-01T00:00:00.000Z' }),
+      // A device outside the bot's Reach gets the thread without its label: a thread like any other.
+      thread('q3', 'Weather for Sunday')
+    ]
+    const groups = buildPaletteGroups({ query: 'weather', commands: [], threads: withQuickChats, projects, bots, chats })
+    // A Quick chat is the owner's own thread, not one of the bot's.
+    expect(group(groups, 'Threads')).toEqual([
+      { kind: 'thread', key: 'thread:q1', id: 'q1', title: 'Weather for Saturday', detail: 'Quick chat with Funbo' },
+      { kind: 'thread', key: 'thread:q3', id: 'q3', title: 'Weather for Sunday', detail: undefined }
+    ])
+    expect(group(groups, 'Archived')).toMatchObject([{ id: 'q2', detail: 'Meeting notes by Funbo' }])
+    // Its name finds the bot, whose chat Enter opens; its threads are found by their titles.
+    const byName = flattenGroups(buildPaletteGroups({ query: 'funbo', commands: [], threads: withQuickChats, projects, bots, chats }))
+    expect(byName[0]).toMatchObject({ kind: 'bot', id: 'b2' })
+    expect(byName.some((item) => item.kind === 'thread')).toBe(false)
   })
 
   it('finds a bot by name, by what it does or by its latest message, and shows the line that matched', () => {

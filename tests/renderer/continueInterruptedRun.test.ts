@@ -152,13 +152,12 @@ describe('Continue on a stopped run', () => {
     })
     await openThread()
     const byText = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('.chat-run-interrupted button')].find((button) => button.textContent === label)
-    await act(async () => byText('Continue…')!.click())
     await act(async () => byText('Continue anyway')!.click())
     await settle()
     expect(sent()[0][1].continuationOfRunId).toBe('run-1')
     expect(notice()?.textContent).toContain("Couldn't continue: ")
     expect(notice()?.textContent).toContain('This run was already continued.')
-    expect(byText('Continue…')).toBeDefined()
+    expect(byText('Continue anyway')).toBeDefined()
   })
 
   it('offers Continue again when the continued run is stopped too', async () => {

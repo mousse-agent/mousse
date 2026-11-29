@@ -31,6 +31,7 @@ vi.mock('electron', () => ({
 }))
 
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import type { ProtocolEvent } from '../src/mms/protocol/types'
 import type { ChatMessage, ThreadActivitySnapshot, TurnState } from '../src/shared/types'
@@ -179,7 +180,7 @@ beforeAll(async () => {
     browserView: inert(),
     repoRoot: '',
     connectionLog
-  } as unknown as GuiIpcServices, () => null)
+  } as unknown as GuiIpcServices, new WindowRoles())
   await handlers.get('threads:select')!({ sender: { id: WINDOW } }, 't1')
 })
 afterAll(() => {
@@ -348,6 +349,8 @@ describe('a window that missed the end of a turn', () => {
     startTurn()
     finishTurnSilently()
     for (const listener of listeners.get('window-session-reopened') ?? []) listener({ senderId: WINDOW })
+    // The window hears it too: where its threads work may have changed meanwhile, so it looks them up again.
+    expect(ofChannel('app:windowReconnected')).toHaveLength(1)
     await vi.waitFor(() => expect(views()).toHaveLength(1))
     expect(lastTurn()?.phase).toBe('completed')
     await vi.waitFor(() => expect(logLines.find((line) => line.event === 'catch-up')?.fields.reasons).toEqual(['reconnected']))

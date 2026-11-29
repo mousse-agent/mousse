@@ -27,6 +27,7 @@ vi.mock('electron', () => ({
 }))
 
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import { isTurnActivePhase, type TurnState } from '../src/shared/types'
 
@@ -65,7 +66,7 @@ async function resnapshot(): Promise<TurnState | undefined> {
 }
 
 beforeAll(async () => {
-  registerGuiIpc({ guiMms: inert(guiMms), presentation: new PresentationState(), settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, () => null)
+  registerGuiIpc({ guiMms: inert(guiMms), presentation: new PresentationState(), settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, new WindowRoles())
   // The window shows thread t1.
   await handlers.get('threads:select')!({ sender: { id: 7 } }, 't1')
 })
