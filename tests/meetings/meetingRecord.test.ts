@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MeetingStore } from '../../src/mms/meetings/MeetingStore'
 import type { MeetingRecord, MeetingSegment } from '../../src/mms/meetings/types'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
+import { keepsResponseForReplay } from '../../src/mms/protocol/replayCache'
 import { PROTOCOL_METHODS } from '../../src/mms/protocol/types'
 import { validateRequest } from '../../src/mms/protocol/validators'
 import { classifyRoutedMethod, routedNetMethod } from '../../src/shared/bridge/routed'
@@ -150,5 +151,10 @@ describe('the local meeting record', () => {
         await expect(call(method, {}, caller)).rejects.toMatchObject({ code: 'forbidden' })
     }
     await expect(call('meetings.list', {}, { ...localOwner, connection: { ...gui, clientType: 'cli' } })).resolves.toEqual([])
+  })
+
+  it('does not retain raw audio in the daemon response replay cache', () => {
+    expect(keepsResponseForReplay('meetings.audio.read')).toBe(false)
+    expect(keepsResponseForReplay('meetings.append')).toBe(true)
   })
 })

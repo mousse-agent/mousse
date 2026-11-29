@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { IpcMain, WebContents } from 'electron'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -14,6 +13,7 @@ import { validateRequest } from '../../src/mms/protocol/validators'
 import type { MousseAPI } from '../../src/preload'
 import { PROVIDER_STT_MAX_BYTES } from '../../src/shared/dictation'
 import { startMeetingRecorder, type MeetingRecorderSnapshot } from '../../src/renderer/meeting/meetingRecorder'
+import { ownedTemp } from '../support/tmp'
 
 const electron = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -52,6 +52,7 @@ for (let i = 0; i < fixture.length / 2; i++) clip[i] = fixture.readInt16LE(i * 2
 const bytes = (samples: Float32Array): Buffer => Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength)
 const tick = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
 
+let temp: ReturnType<typeof ownedTemp>
 let home: string
 let store: MeetingStore
 let lifetime: AbortController
@@ -64,7 +65,7 @@ const testSender = (): WebContents => Object.assign(new EventEmitter(), { isDest
 async function daemon<T>(method: string, params?: unknown): Promise<T> {
   const request = validateRequest({ kind: 'req', id: 'request', method, params })
   if (!request.ok) throw new Error(request.message)
-  const mms = { meetings: store, profileId } as HandlerContext['mms']
+  const mms = { meetings: store, profileId, settings: { get: () => ({ pill: { enabled: true } }) } } as HandlerContext['mms']
   return await dispatchMethod({
     mms, ownerToken: 'owner', globalSequence: () => 0,
     connection: { id: 'pill', clientType: 'gui', capabilities: new Set(), lifetime: lifetime.signal }
@@ -73,8 +74,12 @@ async function daemon<T>(method: string, params?: unknown): Promise<T> {
 
 beforeEach(async () => {
   vi.clearAllMocks()
-  home = mkdtempSync(join(tmpdir(), 'mousse-meeting-recorder-'))
+  temp = ownedTemp('mousse-meeting-recorder-')
+  home = temp.path
   store = new MeetingStore(home)
+  // Run the real seal and note-linking code. meetingNotes.test.ts exercises the bot callback.
+  const finishWithNotes = store.finishWithNotes.bind(store)
+  vi.spyOn(store, 'finishWithNotes').mockImplementation(id => finishWithNotes(id, async () => 'notes-thread'))
   lifetime = new AbortController()
   pill = testSender()
   receive = undefined
@@ -101,10 +106,10 @@ beforeEach(async () => {
   speech.provider.mockResolvedValue('spoken words')
 })
 
-afterEach(() => {
+afterEach(async () => {
   lifetime.abort()
   vi.unstubAllGlobals()
-  rmSync(home, { recursive: true, force: true })
+  await temp.close()
 })
 
 it('drains ten minutes of audio in order while keeping only one piece in transcription', async () => {
@@ -145,7 +150,7 @@ it('drains ten minutes of audio in order while keeping only one piece in transcr
   expect(recorder.snapshot.progress).toMatchObject({ completed: 0, total: expect.any(Number) })
   expect(recorder.snapshot.progress.total).toBeGreaterThanOrEqual(spooled + 1)
   allowTranscription()
-  await expect(stopped).resolves.toMatchObject({ state: 'done' })
+  await expect(stopped).resolves.toMatchObject({ state: 'done', notesThreadId: 'notes-thread' })
 
   const { segments } = await api.meetings.get(profileId, id)
   expect(receivedPcm.digest('hex')).toBe(sentPcm.digest('hex'))
