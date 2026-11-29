@@ -53,7 +53,7 @@ function makePill(onPlatform: NodeJS.Platform): PillWindow {
 
 it('shows without activating on Linux and only asks for focus when typing opens', () => {
   const pill = makePill('linux')
-  expect(electron.options).toMatchObject({ focusable: true, show: false })
+  expect(electron.options).toMatchObject({ type: 'toolbar', skipTaskbar: true, focusable: true, show: false })
   expect(pill.focusForTyping(true)).toBe(true)
   expect(pill.focusForTyping(false)).toBe(true)
   expect(electron.calls).toEqual(['showInactive', 'focus', 'hide', 'showInactive'])

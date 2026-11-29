@@ -44,6 +44,8 @@ export class PillWindow {
       maximizable: false,
       fullscreenable: false,
       focusable: process.platform === 'linux',
+      // X11 window managers use the toolbar hint for taskbar and pager visibility.
+      ...(process.platform === 'linux' ? { type: 'toolbar' } : {}),
       webPreferences: {
         preload: join(__dirname, '../preload/index.mjs'),
         contextIsolation: true,
