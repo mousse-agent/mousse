@@ -699,7 +699,8 @@ it.each(['send', 'not_now'] as const)('held-action %s rechecks real bot Reach an
   const params = { botId, actionId: 'action-one', digest: 'shown', answer }
   const context = { ...as(PHONE), execution: 'execution-action-one' } as RpcContext
   expect(await outcome(methods, 'bots.actions.answer', params, context)).toEqual({ ok: true })
-  expect(backend).toHaveBeenCalledExactlyOnceWith(params)
+  // With the device that answered and its limit here, which the result turn is held to.
+  expect(backend).toHaveBeenCalledExactlyOnceWith({ ...params, from: { limit: 'accept_edits', node: PHONE } })
   expect(admission).toHaveBeenCalledExactlyOnceWith(params)
   const method = methods.find(method => method.method === 'bots.actions.answer')!
   store.set(botId, { mode: 'chosen', nodes: [LAPTOP] })

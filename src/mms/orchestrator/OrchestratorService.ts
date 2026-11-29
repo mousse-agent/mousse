@@ -245,6 +245,7 @@ import {
   type UserQuestionAnswers,
   type AnsweredQuestion,
   type ScheduledRunAgent,
+  type ScheduledJobHeldTo,
   type ThreadNativeHelper,
   DEFAULT_CHAT_MODE,
   TURN_STOPPED_TEXT,
@@ -4846,18 +4847,21 @@ export class OrchestratorService extends EventEmitter {
    * not a person's turn (a remote turn, a bot, a scheduled run, a workflow or a definition) gets the narrowest, and so
    * does any run whose origin cannot be read, so a job made by an unattended agent is never wider than that agent was.
    */
-  private scheduledCreatorLimits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode } {
+  private scheduledCreatorLimits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode; heldTo?: ScheduledJobHeldTo } {
     // The owner's bot ("schedule work in your threads") makes jobs as it starts threads: in Full access, or no wider than
-    // the device its owner wrote from. A turn of a bot that may not act on threads gets Ask.
+    // the device its owner wrote from, which the job keeps so each run is held to that device then too. A turn of a bot
+    // that may not act on threads gets Ask.
     const turn = this.appToolTurns.get(caller.runId)
     if (turn?.bot && turn.threadId === caller.threadId) {
       let owned: { limit?: PermissionMode } | undefined
+      let heldTo: ScheduledJobHeldTo | undefined
       try {
         owned = this.botThreads?.ownerTurn?.(turn.bot.activationId, turn.threadId)
+        heldTo = owned ? this.botThreads?.ownerDevice?.(turn.bot.activationId) : undefined
       } catch {
         owned = undefined
       }
-      return { permissionCeiling: owned ? owned.limit ?? 'full' : 'ask' }
+      return { permissionCeiling: owned ? owned.limit ?? 'full' : 'ask', ...(owned && heldTo ? { heldTo } : {}) }
     }
     return { permissionCeiling: this.runStartedByPerson(caller) ? this.runPermissionMode(caller.runId) : 'ask' }
   }

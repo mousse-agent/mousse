@@ -196,6 +196,23 @@ describe('what an answer covers', () => {
     expect(await answer(plusy, held.held.holdId, 'continue')).toEqual({ sent: 1, stopped: 0, failed: 0 })
     expect(f.store.wakesSetSince(plusy, '').length).toBe(count + 1)
   })
+
+  it('a wake held in a turn held to another device keeps that device through Continue: the turn it starts is held to it', async () => {
+    await f.bots.service.chatSend({ botId: plusy, text: 'From my phone: keep checking the deploy', clientRequestId: 'p1', from: { limit: 'ask', node: 'n_phone' } })
+    const activation = f.store.laneActivations(plusy, 'chat', ['running'])[0]!
+    const turn = await start(f, activation.id)
+    const due = new Date(f.clock.now + 5 * 60_000).toISOString()
+    const wake = () => f.bots.tools.wakes!.add(plusy, activation.id, { brief: 'Check the deploy.', dueAt: due })
+    for (let n = 0; n < MAX_SAME_WAKES; n += 1) await wake()
+    const held = await wake() as { held: { holdId: string } }
+    await finish(f, turn.payload, 'completed', { text: 'Watching.' })
+    const wakeIds = () => f.store.all('SELECT id FROM bot_reminders WHERE bot_id = ? AND wake = 1', plusy).map((row) => String(row.id))
+    const before = new Set(wakeIds())
+    expect(await answer(plusy, held.held.holdId, 'continue')).toEqual({ sent: 1, stopped: 0, failed: 0 })
+    const set = wakeIds().filter((id) => !before.has(id))
+    expect(set).toHaveLength(1)
+    expect(f.store.reminder(set[0]!)!.device).toEqual({ limit: 'ask', node: 'n_phone' })
+  })
 })
 
 describe('a reset, a delete and the purge', () => {

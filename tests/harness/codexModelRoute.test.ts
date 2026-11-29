@@ -163,6 +163,12 @@ describe('the gateway', () => {
     expect(changed).toHaveBeenCalledTimes(2)
   })
 
+  it("marks only the entry whose runtime reads a route as one whose editor offers it", async () => {
+    const { gateway } = harness(home(GOOD))
+    const shown = await gateway.instances.snapshots({ kind: 'device' })
+    expect(shown.filter((entry) => entry.canRouteModels).map((entry) => entry.instanceId)).toEqual(['codex'])
+  })
+
   it('refuses a managed entry', async () => {
     const { gateway, changed } = harness(home(GOOD), { setup: 'managed' })
     await expect(gateway.instances.setModelRoute({ instanceId: 'codex', route: { table: 'mine', baseUrl: BASE } })).rejects.toThrow('runs on its ChatGPT plan')
