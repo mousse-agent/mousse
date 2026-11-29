@@ -56,6 +56,9 @@ describe('the bot method table', () => {
       'bots.chat.attachment': 'use',
       'bots.chat.file': 'use',
       'bots.stage': 'use',
+      'bots.applets.get': 'use',
+      'bots.applets.state.get': 'use',
+      'bots.applets.state.save': 'use',
       'bots.memory.list': 'use',
       'bots.chat.send': 'use',
       'bots.chat.stop': 'use',
@@ -88,7 +91,12 @@ describe('the bot method table', () => {
       'bots.permissions.set': 'full',
       'bots.permissions.revoke': 'full',
       'bots.memory.forget': 'full',
-      'bots.memory.edit': 'full'
+      'bots.memory.edit': 'full',
+      // A bot's browser: watched (and its state read) at Use; taken over, used and opened at Full.
+      'bots.browser.get': 'use',
+      'bots.browser.open': 'full',
+      'bots.browser.hold': 'full',
+      'bots.browser.send': 'full'
     })
   })
 

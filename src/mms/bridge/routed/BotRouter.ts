@@ -9,6 +9,7 @@ import { attachmentTooLargeText } from '../../../shared/bots/personal/attachment
 import { BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, isBotStageId, isSvgName } from '../../../shared/bots/personal/remoteFiles'
 import { Lanes } from './lanes'
 import type { RemoteBotFiles } from './remoteBotFiles'
+import type { RemoteAppletIds, RemoteAppletOpened, RemoteBotApplets } from './remoteBotApplets'
 import { isId, type NodeId } from '../../../shared/net'
 import { parseQualifiedId } from '../../../shared/threadRef'
 import { DomainRpcError } from '../../protocol/domainRegistry'
@@ -21,6 +22,8 @@ import { computerOffline, notAvailableRemotely, type ComputerRef } from './compu
 import type { RemoteBotRegistry, RemoteBotRow } from './RemoteBotRegistry'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import type { RoutedClient } from './RoutedClient'
+import type { RemoteBotViews } from './remoteBotViews'
+import { isCount, isWatchId } from '../../browser/viewer/watchedParams'
 
 /** How long a read that has a copy here waits for the bot's computer before it answers from the copy, marked stale. */
 const READ_WAIT_MS = 4_000
@@ -77,6 +80,8 @@ export interface BotRouterOptions {
     Partial<Pick<RemoteBotRegistry, 'computers' | 'levelOn' | 'levelRefused'>> & { chats: Pick<RemoteBotRegistry['chats'], 'open' | 'messages'> }
   /** The copies here of the files those bots' chats show. Absent: none show, and none are kept of what is sent. */
   files?: Pick<RemoteBotFiles, 'fetch' | 'seed'>
+  /** Those bots' applets, read and saved there, with the copies kept here. Absent: none open. */
+  applets?: Pick<RemoteBotApplets, 'open' | 'save'>
   /** Whether a session with `node` is open now. */
   online(node: NodeId): boolean
   /** The name a person knows `node` by. */
@@ -90,6 +95,11 @@ export interface BotRouterOptions {
   onConnectionClosed?(listener: (id: string) => void): () => void
   /** Tests make the wait for a read shorter. */
   readWaitMs?: number
+  /**
+   * The live views of those bots' browsers (`bots.browser.watch` and `unwatch`), each on a stream of its own to the bot's
+   * computer. Absent: they are not offered for a bot of another computer.
+   */
+  views?: Pick<RemoteBotViews, 'watch' | 'unwatch'>
 }
 
 /**
@@ -184,6 +194,7 @@ export class BotRouter implements BotRouterPort {
     if (node === this.selfNode())
       throw new DomainRpcError('invalid_params', 'That bot is on this computer. Use its own id.')
     // Kept to the bot's own computer (a `local` row has no `remote`), or not offered to other devices yet: never asked.
+    if ((method === 'bots.browser.watch' || method === 'bots.browser.unwatch') && ref) return { result: await this.view(ctx, node, ref.id, method, params) }
     if (!row.remote) throw notAvailableRemotely(computer, method)
     // A message's files go ahead of it (`bots.stage`); the message names what they became there.
     const sending = method === 'bots.chat.send'
@@ -208,12 +219,39 @@ export class BotRouter implements BotRouterPort {
       const reason = (error as { details?: { reason?: unknown } } | null)?.details?.reason
       // Refused there for this computer's bot level: its setup greys now, and the level is asked again.
       if (reason === 'bots_full_needed') this.options.registry.levelRefused?.(node)
+      // A browser hold that ended there: the window's own words for it, as for a bot of this computer.
+      if (reason === 'hold_ended') throw new DomainRpcError('hold_ended', "You don't hold this browser now.")
       // A device choice refused there before it ran: the window's own wrong params, said in its words.
       if (typeof reason === 'string' && Object.hasOwn(BOT_DEVICES_REFUSALS, reason))
         throw new DomainRpcError('invalid_params', BOT_DEVICES_REFUSALS[reason as BotDevicesRefusal], (error as { details?: unknown }).details)
       throw error
     }
     return { result: qualifyBotResult(node, raw) }
+  }
+
+  /**
+   * A window's watch of the browser of a bot there, or its end: pictures come on a stream of the view's own
+   * (`RemoteBotViews`), never in a call. It never lays the bot's page out at the window's size (`page` is left out).
+   */
+  private async view(ctx: HandlerContext, node: NodeId, botId: string, method: 'bots.browser.watch' | 'bots.browser.unwatch', params: Record<string, unknown>): Promise<unknown> {
+    const views = this.options.views
+    const connection = ctx.connection
+    if (!views || !connection?.emitConnectionEvent) throw notAvailableRemotely(this.computer(node), method)
+    if (!isWatchId(params.watchId)) throw new DomainRpcError('invalid_params', 'A watch id is required')
+    if (method === 'bots.browser.unwatch') {
+      views.unwatch(connection.id, node, botId, params.watchId)
+      return { ok: true }
+    }
+    if (!isCount(params.width, 1, 10_000)) throw new DomainRpcError('invalid_params', 'width must be a number of pixels')
+    if (!isCount(params.fps, 1, 60)) throw new DomainRpcError('invalid_params', 'fps must be a number of pictures a second')
+    if (params.viewId !== undefined && !isWatchId(params.viewId)) throw new DomainRpcError('invalid_params', 'viewId must be an id')
+    const emit = connection.emitConnectionEvent
+    return views.watch(
+      { id: connection.id, emit: (type, data) => emit(type as never, data as never), ...(connection.lifetime ? { lifetime: connection.lifetime } : {}) },
+      node,
+      botId,
+      { watchId: params.watchId, width: params.width, fps: params.fps, ...(params.viewId ? { viewId: params.viewId as string } : {}) }
+    )
   }
 
   /** What the bot's computer is asked: its own bot id, and only the keys its row takes from another device. */
@@ -329,6 +367,37 @@ export class BotRouter implements BotRouterPort {
       if (error instanceof DomainRpcError) throw error
       throw new DomainRpcError('file_unavailable', 'This file can’t be shown here.')
     }
+  }
+
+  /** A bot of another computer that this computer lists, named by a window: its computer and its own id there. */
+  private listedBot(ctx: HandlerContext, botId: string): { node: NodeId; id: string } {
+    if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)
+      throw new DomainRpcError('forbidden', 'Only a Mousse window can use a bot of another computer.')
+    const ref = parseQualifiedId(botId)
+    if (!ref) throw new DomainRpcError('invalid_params', 'That bot is on this computer. Open its applet there.')
+    const node = ref.node as NodeId
+    if (!this.options.registry.row(node, ref.id)) throw new DomainRpcError('bot_not_found', 'This bot is gone.', { botId })
+    return { node, id: ref.id }
+  }
+
+  /**
+   * An applet a message of a bot of another computer shows, for a window to run: read from that computer
+   * (`RemoteBotApplets`), which checks the message is that bot's and shows that applet at that revision; while it is
+   * away, the copy kept here, read-only. Only a window asks.
+   */
+  async applet(ctx: HandlerContext, botId: string, ids: RemoteAppletIds): Promise<RemoteAppletOpened> {
+    const { node, id } = this.listedBot(ctx, botId)
+    // With networking off here, the copy kept here still opens, read-only (as a file of the chat does).
+    if (!this.options.applets) throw computerOffline(this.computer(node))
+    return this.options.applets.open(node, id, ids, ctx.connection?.lifetime)
+  }
+
+  /** Saves an applet's state on its bot's computer, which owns it. Refused at once while that computer is away. */
+  async appletSave(ctx: HandlerContext, botId: string, ids: RemoteAppletIds, state: unknown): Promise<{ saved: true }> {
+    const { node, id } = this.listedBot(ctx, botId)
+    if (!this.options.applets || !this.options.enabled() || !this.options.online(node)) throw computerOffline(this.computer(node))
+    await this.options.applets.save(node, id, ids, state)
+    return { saved: true }
   }
 
   /** A bot's chat: from its computer, or from the copy here if that computer does not answer within a few seconds. */

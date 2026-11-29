@@ -186,15 +186,18 @@ it('with thread sharing off, a Use phone and a Full phone each read the feed of 
   await o.net.request('bridge.policy', { node: watch.node, bots: 'off' })
   o.choose(KEEPER, [pocket.node, tablet.node, watch.node])
   o.choose(WRITER, [tablet.node])
-  // Use: the feed holds the one bot it reaches, with its read state and telling metadata.
+  // Use: the feed holds the one bot it reaches, with its read state and telling metadata, and names the phone's level.
   const pocketFeed = await pocket.open('bridge.bots.open', {})
   expect(pocketFeed.read().snapshot).toEqual({
     kind: 'mousse.bots',
     version: 1,
-    bots: [{ id: KEEPER, name: 'Server keeper', stateText: 'Idle', homeThreadId: KEEPER_HOME, readSeq: 0, telling: { attention: [] } }]
+    bots: [{ id: KEEPER, name: 'Server keeper', stateText: 'Idle', homeThreadId: KEEPER_HOME, readSeq: 0, telling: { attention: [] } }],
+    level: 'use'
   })
   // Full: both bots.
-  expect(feedIds(await tablet.open('bridge.bots.open', {}))).toEqual([KEEPER, WRITER])
+  const tabletFeed = await tablet.open('bridge.bots.open', {})
+  expect(feedIds(tabletFeed)).toEqual([KEEPER, WRITER])
+  expect(tabletFeed.read().snapshot).toMatchObject({ level: 'full' })
   // Off: no feed and no chat, even for a bot whose Devices include it.
   expect(await watch.answer('bridge.bots.open', {})).toMatchObject({ code: 'forbidden', details: { reason: 'bots_off' } })
   expect(await watch.answer('bridge.bot.open', { botId: KEEPER })).toMatchObject({ code: 'forbidden', details: { reason: 'bots_off' } })

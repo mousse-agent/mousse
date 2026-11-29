@@ -333,7 +333,8 @@ describe('ACP sessions', () => {
       await expect(chat(sessions)).rejects.toMatchObject({ code: 'provider_api_error', message: '429 · Resource has been exhausted (e.g. check quota).' })
       const signIn = scriptedAgent({ prompt: async () => { throw RequestError.authRequired() } })
       const second = core(signIn.connect)
-      await expect(chat(second.sessions)).rejects.not.toMatchObject({ code: 'provider_api_error' })
+      // Its own words with its code, never the generic "Something went wrong … Reference" a plain Error becomes.
+      await expect(chat(second.sessions)).rejects.toMatchObject({ code: 'signed_out', message: 'Sign in first' })
     })
 
     it('cancelled, when nobody asked for a cancel, ends the turn as interrupted, not as a reply', async () => {

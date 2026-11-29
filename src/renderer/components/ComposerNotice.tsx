@@ -1,5 +1,6 @@
-import { createContext, useContext, useId, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { AlertTriangle, ArrowDown, CircleAlert, Info, X } from '../lib/icons'
+import { splitErrorReference } from '../lib/errorText'
 
 /**
  * The dock on the composer's top edge, which shows one thing at a time. Every source (a failed send,
@@ -67,12 +68,47 @@ function ToneIcon({ tone }: { tone: ComposerNoticeTone }) {
   return <Icon size={14} strokeWidth={1.8} aria-hidden="true" />
 }
 
-/** One notice: tone icon, one line, its actions, then jump and dismiss icons. */
-export function ComposerNotice({ tone, title, shortTitle, detail, tooltip, icon, actions = [], onJump, jumpLabel = 'Show', onDismiss, label, priority }: ComposerNoticeProps) {
+const COPIED_MS = 1500
+
+/**
+ * Copy for an error notice that ends with the reference it was logged under: the whole line with its reference, to
+ * paste into a report or a chat. The reference finds the cause in the app's logs.
+ */
+function CopyErrorButton({ message, reference }: { message: string; reference: string }) {
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  useEffect(() => {
+    if (state !== 'copied') return
+    const timer = setTimeout(() => setState('idle'), COPIED_MS)
+    return () => clearTimeout(timer)
+  }, [state])
+  const copy = async () => {
+    try {
+      if (!navigator.clipboard) throw new Error('No clipboard')
+      await navigator.clipboard.writeText(message)
+      setState('copied')
+    } catch {
+      setState('failed')
+    }
+  }
+  return (
+    <button type="button" className="composer-notice-btn" aria-label="Copy error" title={`Copy the error and its reference ${reference}`} onClick={() => void copy()}>
+      {state === 'copied' ? 'Copied' : state === 'failed' ? 'Couldn’t copy' : 'Copy'}
+    </button>
+  )
+}
+
+/**
+ * One notice: tone icon, one line, its actions, then jump and dismiss icons. An error's "Reference: <id>" (a generic
+ * failure's) is left off the line: it shows on hover, and Copy copies it with the message.
+ */
+export function ComposerNotice({ tone, title: fullTitle, shortTitle, detail, tooltip, icon, actions = [], onJump, jumpLabel = 'Show', onDismiss, label, priority }: ComposerNoticeProps) {
+  const { text, reference } = tone === 'error' ? splitErrorReference(fullTitle) : { text: fullTitle, reference: undefined }
+  const title = reference ? text : fullTitle
+  const hover = tooltip ?? (detail ? `${title}: ${detail}` : title)
   return (
     <div className="composer-notice" data-tone={tone} data-priority={priority} data-mousse-decision={priority === 'approval' ? '' : undefined} role="group" aria-label={label ?? title}>
       <span className="composer-notice-icon">{icon ?? <ToneIcon tone={tone} />}</span>
-      <span className="composer-notice-text" role={tone === 'error' ? 'alert' : 'status'} title={tooltip ?? (detail ? `${title}: ${detail}` : title)}>
+      <span className="composer-notice-text" role={tone === 'error' ? 'alert' : 'status'} title={reference ? `${hover}\nReference ${reference}` : hover}>
         <span className="composer-notice-title">
           {shortTitle
             ? <><span className="composer-notice-title-full">{title}</span><span className="composer-notice-title-short">{shortTitle}</span></>
@@ -96,6 +132,7 @@ export function ComposerNotice({ tone, title, shortTitle, detail, tooltip, icon,
           {action.icon ?? action.label}
         </button>
       ))}
+      {reference && <CopyErrorButton message={fullTitle} reference={reference} />}
       {onJump && (
         <button type="button" className="composer-notice-icon-btn" title={jumpLabel} aria-label={jumpLabel} onClick={onJump}>
           <ArrowDown size={14} strokeWidth={1.8} />

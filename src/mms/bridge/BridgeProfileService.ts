@@ -26,6 +26,8 @@ import { MmsThreadSource } from './remote/MmsThreadSource'
 import { LISTS_STREAM_THREAD_ID, MmsListsSource, readerListsKey, readerOfListsKey } from './remote/MmsListsSource'
 import { copyLimits } from './copyLimits'
 import { createBotReach, keepMakerInReach } from './remote/botReach'
+import { RemoteBotBrowsers } from './remote/RemoteBotBrowsers'
+import { RemoteBotViews } from './routed/remoteBotViews'
 import type { BotReachPort } from '../protocol/botReachPort'
 import type { BotDeviceChoice } from '../../shared/bots/personal/deviceAccess'
 import { remoteListMethods } from './remote/RemoteLists'
@@ -43,6 +45,7 @@ import { ThreadRouter } from './routed/ThreadRouter'
 import { MergedLists } from './routed/mergedLists'
 import { RemoteBotRegistry } from './routed/RemoteBotRegistry'
 import { RemoteBotFiles, type RemoteFilePage } from './routed/remoteBotFiles'
+import { RemoteBotApplets } from './routed/remoteBotApplets'
 import { RemoteBotTellings } from './routed/RemoteBotTellings'
 import type { RemoteBotMessage } from './remote/RemoteBots'
 import { BotRouter } from './routed/BotRouter'
@@ -77,6 +80,8 @@ export class BridgeProfileService {
   /** Notifications here for those bots, as this computer's own bots notify. */
   readonly remoteTellings: RemoteBotTellings
   readonly botRouter: BotRouter
+  /** This computer's bots' browsers as the user's other computers watch, take over and open them (`mousse.botview`). */
+  readonly botViews: RemoteBotBrowsers
   private readonly routerStop = new AbortController()
   readonly dispatch: DispatchService
   private readonly remote: RemoteApi
@@ -556,9 +561,35 @@ export class BridgeProfileService {
       stopStagingSweep()
       botStaging.close()
     })
+    // Their browsers: watched on a stream of each view's own at Use, taken over at Full; a device that loses either
+    // loses its view and its hold at once, as does every device of a bot that is gone.
+    this.botViews = new RemoteBotBrowsers({
+      browsers: () => (services.personalBots ? services.botBrowsers : undefined),
+      bot: (botId) => {
+        const port = services.personalBots?.service
+        if (!port) throw new Error('Bots are unavailable')
+        port.get(botId)
+      },
+      reach,
+      // A blocked device is Off here, as for its bot streams (`botStreamReadable`).
+      blocked: (node) => rt.policy.isBlocked(node as NodeId),
+      counted: (count) => {
+        if (count.frames) console.info('a bot browser view ended', { frames: count.frames, bytes: count.bytes, ms: count.ms })
+      }
+    })
+    const botViews = this.botViews
+    const reconcileViews = (): void => botViews.reconcile()
+    services.personalBots?.events.on('changed', reconcileViews)
+    this.disposers.add(() => {
+      services.personalBots?.events.off('changed', reconcileViews)
+      botViews.close()
+    })
     // The owner's personal bots, from a phone or another computer: their chats, asks and pause, and a new bot.
     for (const method of remoteBotMethods({
+      browsers: this.botViews,
       staging: botStaging,
+      // Each bot's applets, kept where its thread published them; read and saved only through a message of that bot.
+      applets: services.applets,
       bots: () => services.personalBots?.service ?? undefined,
       // The device's own limit here: what a bot does with threads in a turn its message started is held to it.
       deviceLimit: botDeviceLimitFrom(rt.policy),
@@ -747,12 +778,19 @@ export class BridgeProfileService {
         (await this.router.client.callBot(node, 'bots.chat.file', { botId, path, ...(offset ? { offset } : {}) }, { write: false, ...(signal ? { signal } : {}) })) as RemoteFilePage,
       online: (node) => this.router.isOnline(node) && this.bridgeOn()
     })
+    // Their applets, read from the bot's computer when a window opens one, with a copy kept here for when it is away.
+    const remoteBotApplets = new RemoteBotApplets({
+      folder: join(services.getProfileHomeDir(), 'bots', 'remote-applets'),
+      call: (node, method, params, { write, signal }) => this.router.client.callBot(node, method, params, { write, ...(signal ? { signal } : {}) }),
+      online: (node) => this.router.isOnline(node) && this.bridgeOn()
+    })
     this.remoteBots = new RemoteBotRegistry({
       hub: this.hub,
       client: (node) => this.peers.client(node),
       store: new SqliteRemoteBots(join(services.getProfileHomeDir(), 'bots', REMOTE_BOTS_DB), this.clock),
       marks: services.botMarks,
       files: remoteBotFiles,
+      applets: remoteBotApplets,
       tellings: this.remoteTellings,
       // While the engine is still starting (or the roster can't be read) the computers are not known: none is forgotten.
       // With the engine on and the v1 roster unreadable, the v1 devices are neither listed nor forgotten.
@@ -771,10 +809,26 @@ export class BridgeProfileService {
     const offBotPeers = this.peers.onChange(() => void this.remoteBots.reconcile())
     this.remoteBots.start()
     // A window's calls about those bots go to the computer each lives on, and their chats stream while shown.
+    // The live views of those bots' browsers, each on a stream of its own, while a window shows one.
+    const botViewsHere = new RemoteBotViews({
+      open: (node) => this.peers.openBotView(node),
+      online: (node) => this.router.isOnline(node),
+      computer: (node) => this.router.computer(node),
+      counted: (count) => {
+        if (count.frames) console.info('a remote bot browser view ended', { frames: count.frames, bytes: count.bytes, ms: count.ms })
+      }
+    })
+    const offViewWindows = services.domains?.onConnectionClosed((id) => botViewsHere.endWindow(id))
+    this.disposers.add(() => {
+      offViewWindows?.()
+      botViewsHere.close()
+    })
     this.botRouter = new BotRouter({
+      views: botViewsHere,
       client: this.router.client,
       registry: this.remoteBots,
       files: remoteBotFiles,
+      applets: remoteBotApplets,
       online: (node) => this.router.isOnline(node),
       name: (node) => this.router.computer(node).name,
       self: () => rt.identity.self()?.node,
@@ -1070,6 +1124,8 @@ export class BridgeProfileService {
     this.routes.pages.dropCaller(node)
     this.staging.dropCaller(node)
     this.routes.terminals.endExcept('access_lost', (other) => other !== node)
+    // Its views of the bots' browsers, and the browsers it took over.
+    this.botViews.releaseNode(node)
     this.peers.changed()
   }
 

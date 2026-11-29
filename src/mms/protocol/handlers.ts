@@ -2300,6 +2300,20 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!ctx.mms.botRouter) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
       return ctx.mms.botRouter.file(ctx, botId, path)
     }
+    case 'bots.remote.applet':
+    case 'bots.remote.appletState': {
+      // An applet another computer's bot's message shows: opened (its source and state read there, or the copy here while
+      // that computer is away), or its state saved there. The bot's computer checks the message is that bot's, and shows
+      // that applet at that revision.
+      const p = isObject(params) ? params : {}
+      const saving = method === 'bots.remote.appletState'
+      rejectUnknownKeys(p, ['profileId', 'botId', 'messageId', 'appletId', 'revisionId', ...(saving ? ['state'] : [])])
+      const botId = asString(p.botId, 'botId', 256)
+      const ids = { messageId: asString(p.messageId, 'messageId', 200), appletId: asString(p.appletId, 'appletId', 80), revisionId: asString(p.revisionId, 'revisionId', 80) }
+      const router = ctx.mms.botRouter
+      if (!router?.applet || !router.appletSave) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
+      return saving ? router.appletSave(ctx, botId, ids, p.state) : router.applet(ctx, botId, ids)
+    }
     case 'threads.markSeen': {
       // A window opened the thread or showed it in focus: it is no longer Done (finished and unseen).
       const p = isObject(params) ? params : {}
@@ -4609,6 +4623,21 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
           ...(p.confirmShared === true ? { confirmShared: true } : {})
         })
       }
+    }
+    // A Codex entry's model provider (docs/plans/codex-own-provider.md): read from and agreed to on
+    // its own computer only, like the settings file it comes from. The key is only ever masked.
+    case 'providers.instances.modelRoute': {
+      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', "A provider's model provider is read on its own computer")
+      const p = isObject(params) ? params : {}
+      return { route: harnessGateway(ctx).instances.modelRoute(asInstanceId(p.instanceId)) ?? null }
+    }
+    case 'providers.instances.setModelRoute': {
+      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', "A provider's model provider is chosen on its own computer")
+      const p = isObject(params) ? params : {}
+      const raw = p.route
+      if (raw !== null && !isObject(raw)) throw new DomainRpcError('invalid_params', 'route must be an object or null')
+      const route = raw === null ? null : { table: asString(raw.table, 'route.table', 256), baseUrl: asString(raw.baseUrl, 'route.baseUrl', 2048) }
+      return { route: await harnessGateway(ctx).instances.setModelRoute({ instanceId: asInstanceId(p.instanceId), route }) }
     }
     case 'providers.instances.refreshModels': {
       const p = isObject(params) ? params : {}

@@ -48,6 +48,9 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.chat.attachment': { botId, messageId: 'm1', index: 0 },
     'bots.chat.file': { botId, path: 'a.png' },
     'bots.stage': { botId, clientRequestId: `stage-${botId}`, offset: 0, dataB64: 'aGk=', name: 'a.png', size: 2 },
+    'bots.applets.get': { botId, messageId: 'm1', appletId: 'a1', revisionId: 'r1' },
+    'bots.applets.state.get': { botId, messageId: 'm1', appletId: 'a1', revisionId: 'r1' },
+    'bots.applets.state.save': { botId, messageId: 'm1', appletId: 'a1', revisionId: 'r1', state: { n: 1 } },
     'bots.memory.list': { botId },
     'bots.chat.send': { botId, text: 'Hi', clientRequestId: `send-${botId}` },
     'bots.chat.stop': { botId },
@@ -71,7 +74,11 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.model.setSlots': { botId, oneWork: true },
     'bots.model.setImage': { botId, pick: null },
     'bots.devices.get': { botId },
-    'bots.devices.set': { botId, access: { mode: 'this_computer' } }
+    'bots.devices.set': { botId, access: { mode: 'this_computer' } },
+    'bots.browser.get': { botId },
+    'bots.browser.open': { botId },
+    'bots.browser.hold': { botId, viewId: 'v1', request: { op: 'take' } },
+    'bots.browser.send': { botId, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'back' } }] }
   }
 }
 const NAMED = Object.keys(REMOTE_BOT_METHODS).filter((name) => name !== 'bots.create' && name !== 'bots.model.choices') as Named[]

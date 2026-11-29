@@ -11,7 +11,7 @@ import { statSync } from 'node:fs'
 import type { BinaryFingerprint } from '../../shared/harness/types'
 import { parseCliVersion } from './cliConfig'
 import { knownProblemOf } from './compatibility'
-import { compareVersions, installOwnerOf, isPackageOwner, updateNeedsElevation, type AuthReading, type DriverRuntime, type HarnessDriver, type InstanceConfig, type ManagedInstall } from './driver'
+import { compareVersions, installOwnerOf, isPackageOwner, methodLabelOf, updateNeedsElevation, type AuthReading, type DriverRuntime, type HarnessDriver, type InstanceConfig, type ManagedInstall } from './driver'
 import { resolveBinary, type InstanceEnv } from './env'
 import { runHarness } from './spawn'
 
@@ -66,8 +66,8 @@ export function compatibilityOf(driver: Pick<HarnessDriver, 'testedVersions' | '
  * driver's tested range; it is still offered.
  * Offered when the version is older than tested, has a known problem that a later version fixes,
  * or when `latest` (the newest published version known, from `LatestVersionCache`) is newer than
- * the installed one. An owner Mousse cannot prove has no command: a newer version is then reported
- * as a notice only, with nothing to run or click.
+ * the installed one. An owner Mousse cannot prove, or one it has no command for (Nix, mise), gives
+ * a notice only, naming the owner when known, with nothing to run or click.
  */
 export function updateAffordance(
   driver: Pick<HarnessDriver, 'canInstall' | 'updateCommand' | 'testedVersions'>,
@@ -83,10 +83,12 @@ export function updateAffordance(
   const latestVersion = newer && latest ? { latestVersion: latest, ...untested } : {}
   const owner = binary.owner ?? 'unknown'
   if (owner === 'managed' && driver.canInstall) return { kind: 'one_click', owner, ...latestVersion }
-  const command = driver.updateCommand?.(owner, binary.package)
-  if (command) return { kind: 'advisory', command, ...latestVersion, ...(binary.needsElevation ? { manual: true } : {}) }
-  // The version is worth showing; without a proven owner there is nothing to run or click.
-  return newer && latest ? { kind: 'notice', latestVersion: latest, ...untested } : undefined
+  const command = driver.updateCommand?.(owner, binary.package, binary.path)
+  // Who installed it, for the card's note; Mousse's own install and an unknown one name no one.
+  const known = owner !== 'unknown' && owner !== 'managed' ? { owner } : {}
+  if (command) return { kind: 'advisory', command, ...known, ...latestVersion, ...(binary.needsElevation ? { manual: true } : {}) }
+  // The version is worth showing; without a command for its owner there is nothing to run or click.
+  return newer && latest ? { kind: 'notice', latestVersion: latest, ...known, ...untested } : undefined
 }
 
 function withDeadline<T>(work: Promise<T>, ms: number): Promise<{ value: T } | { timedOut: true }> {
@@ -271,7 +273,8 @@ export async function probeInstance(input: {
   const readAuth = (force: boolean): Promise<AuthReading> => (input.auth ? input.auth() : runtime.auth({ force }))
   const timeouts = { ...PROBE_TIMEOUTS, ...input.timeouts }
   const checkedAt = (input.now?.() ?? new Date()).toISOString()
-  const notChecked: AuthReading = { state: 'unknown', ...(driver.methodLabel ? { methodLabel: driver.methodLabel } : {}) }
+  const methodLabel = methodLabelOf(driver, input.config)
+  const notChecked: AuthReading = { state: 'unknown', ...(methodLabel ? { methodLabel } : {}) }
 
   // A runtime Mousse hosts itself (the pi loop) has no binary to find.
   if (!driver.binaryNames.length && !runtime.managed && !driver.canInstall && !input.override) {

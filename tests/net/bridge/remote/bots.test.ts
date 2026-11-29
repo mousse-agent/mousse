@@ -207,11 +207,15 @@ describe('bot method params', () => {
     const methods = remoteBotMethods({ bots: () => undefined })
     expect(methods.map((entry) => entry.method).sort()).toEqual(Object.keys(REMOTE_BOT_METHODS).sort())
     // A read's result (the chat, the model rows, the devices) is never kept in the request ledger.
-    expect(methods.filter((entry) => entry.ephemeral).map((entry) => entry.method).sort()).toEqual(['bots.chat.attachment', 'bots.chat.file', 'bots.chat.list', 'bots.devices.get', 'bots.get', 'bots.memory.list', 'bots.model.choices', 'bots.model.get'])
+    expect(methods.filter((entry) => entry.ephemeral).map((entry) => entry.method).sort()).toEqual(['bots.applets.get', 'bots.applets.state.get', 'bots.browser.get', 'bots.browser.hold', 'bots.browser.open', 'bots.browser.send', 'bots.chat.attachment', 'bots.chat.file', 'bots.chat.list', 'bots.devices.get', 'bots.get', 'bots.memory.list', 'bots.model.choices', 'bots.model.get'])
     expect(REMOTE_BOT_METHODS).toMatchObject({
       'bots.chat.attachment': { capability: 'read', mutating: false },
       'bots.chat.file': { capability: 'read', mutating: false },
       'bots.stage': { capability: 'chat', mutating: true },
+      // An applet a message shows: read there, and its state saved there.
+      'bots.applets.get': { capability: 'read', mutating: false },
+      'bots.applets.state.get': { capability: 'read', mutating: false },
+      'bots.applets.state.save': { capability: 'chat', mutating: true },
       'bots.memory.list': { capability: 'read', mutating: false },
       'bots.update': { capability: 'write', mutating: true },
       'bots.reminders.cancel': { capability: 'write', mutating: true },
@@ -235,6 +239,13 @@ describe('bot method params', () => {
       'bots.reset': { capability: 'write', mutating: true },
       'bots.model.setCustom': { capability: 'write', mutating: true },
       'bots.schedules.add': { capability: 'write', mutating: true }
+    })
+    // A bot's browser: its state read at Use; taking over, input and opening at Full, none of them kept.
+    expect(REMOTE_BOT_METHODS).toMatchObject({
+      'bots.browser.get': { capability: 'read', mutating: false },
+      'bots.browser.open': { capability: 'write', mutating: false },
+      'bots.browser.hold': { capability: 'write', mutating: false },
+      'bots.browser.send': { capability: 'write', mutating: false }
     })
     // What stays on the bot's own computer: the old single model, memory export, and its own list.
     for (const name of ['bots.model.set', 'bots.memory.export', 'bots.personal.list'])
@@ -563,6 +574,9 @@ describe('the bot level of the calling device', () => {
       'bots.chat.attachment': { botId: BOT, messageId: 'm1', index: 0 },
       'bots.chat.file': { botId: BOT, path: 'a.png' },
       'bots.stage': { botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'aGk=', name: 'a.png', size: 2 },
+      'bots.applets.get': { botId: BOT, messageId: 'm1', appletId: 'a1', revisionId: 'r1' },
+      'bots.applets.state.get': { botId: BOT, messageId: 'm1', appletId: 'a1', revisionId: 'r1' },
+      'bots.applets.state.save': { botId: BOT, messageId: 'm1', appletId: 'a1', revisionId: 'r1', state: { n: 1 } },
       'bots.memory.list': { botId: BOT },
       'bots.chat.send': { botId: BOT, text: 'Hi', clientRequestId: 'r1' },
       'bots.chat.stop': { botId: BOT },
@@ -593,11 +607,15 @@ describe('the bot level of the calling device', () => {
       'bots.model.setSlots': { botId: BOT, oneWork: true },
       'bots.model.setImage': { botId: BOT, pick: null },
       'bots.devices.get': { botId: BOT },
-      'bots.devices.set': { botId: BOT, access: { mode: 'this_computer' } }
+    'bots.devices.set': { botId: BOT, access: { mode: 'this_computer' } },
+    'bots.browser.get': { botId: BOT },
+    'bots.browser.open': { botId: BOT },
+    'bots.browser.hold': { botId: BOT, viewId: 'v1', request: { op: 'take' } },
+    'bots.browser.send': { botId: BOT, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'back' } }] }
   }
   const names = Object.keys(REMOTE_BOT_METHODS) as RemoteBotMethod[]
   /** The rows another device may call at Use; every other remote row needs Full. */
-  const USE_ROWS = ['bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.stage', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.actions.answer']
+  const USE_ROWS = ['bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.stage', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.actions.answer', 'bots.browser.get']
   /** Methods over a port that counts every read, for a device at `level`. */
   const counted = (level: BotLevel) => {
     const seen = { reads: 0 }
@@ -931,7 +949,7 @@ describe('files and About from another device', () => {
       expect(await refused(() => call(staged, 'bots.chat.send', { botId, text: 'Again', clientRequestId: 'again', staged: [id] }, PHONE))).toMatchObject({ code: 'stream_unknown', details: { reason: 'stage_not_found' } })
     })
 
-    it('refuses another device\'s or another bot\'s staged file, one not all there, and an SVG', async () => {
+    it('refuses another device\'s or another bot\'s staged file, and one not all there', async () => {
       const id = await stage(png(1000))
       const other = (await createBot(f, { name: 'Otto', reply: 'Hi.' })).botId
       // Neither the file nor that it exists reaches another device or another bot's message.
@@ -942,12 +960,28 @@ describe('files and About from another device', () => {
       expect(staging.count('phone')).toBe(1)
       const half = (await call(staged, 'bots.stage', { botId, clientRequestId: 'h1', offset: 0, dataB64: png(10).toString('base64'), name: 'half.png', size: 20 }, PHONE)) as { stage: string }
       expect(await refused(() => call(staged, 'bots.chat.send', { botId, text: 'Half', clientRequestId: 't4', staged: [half.stage] }, PHONE))).toMatchObject({ code: 'conflict', details: { reason: 'stage_incomplete' } })
-      const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>')
-      // By its name as a file system keeps it (`evil.svg.` is saved as `evil.svg`), or by its bytes in UTF-16.
-      for (const [name, data] of [['a.svg', png(10)], ['a.png', svg], ['evil.svg.', png(10)], ['notes.txt', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(svg.toString(), 'utf16le')])]] as const) {
-        expect(await refused(() => call(staged, 'bots.stage', { botId, clientRequestId: `svg-${name}`, offset: 0, dataB64: data.toString('base64'), name, size: data.length }, PHONE))).toMatchObject({ code: 'conflict', details: { reason: 'svg' } })
-      }
       expect(staging.count('phone')).toBe(2)
+    })
+
+    it('takes an SVG from a phone, by its name or only by its bytes, as a file in the bot\'s folder that is never sent back', async () => {
+      const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>')
+      // Named SVG; SVG bytes under a picture's name; SVG behind a comment longer than the first part.
+      const sent: Array<[string, Buffer]> = [
+        ['drawing.svg', svg],
+        ['notes.png', svg],
+        ['notes.txt', Buffer.from(`<!--${'x'.repeat(40 * 1024)}-->${svg.toString()}`)]
+      ]
+      const ids: string[] = []
+      for (const [name, data] of sent) ids.push(await stage(data, name))
+      const { message } = (await call(staged, 'bots.chat.send', { botId, text: 'Drawings', clientRequestId: 'with-svg', staged: ids }, PHONE)) as { message: { attachments: Array<{ name: string; path: string }> } }
+      expect(message.attachments.map((file) => file.name)).toEqual(sent.map(([name]) => name))
+      const folder = f.bots.service.filesFolderOf(botId)
+      for (const [index, file] of message.attachments.entries()) {
+        expect(readFileSync(join(folder, file.path)).equals(sent[index]![1])).toBe(true)
+        // The bot has it; no device is sent its bytes.
+        expect(await refused(() => call(staged, 'bots.chat.file', { botId, path: file.path }, PHONE))).toMatchObject({ code: 'conflict', details: { reason: 'svg' } })
+      }
+      expect(staging.count()).toBe(0)
     })
 
     it('holds a device to its share of files and bytes', async () => {
@@ -976,15 +1010,6 @@ describe('files and About from another device', () => {
       const id = await stage(png(100))
       now += 60_001
       expect(await refused(() => call(staged, 'bots.chat.send', { botId, text: 'Late', clientRequestId: 'late', staged: [id] }, PHONE))).toMatchObject({ code: 'stream_unknown', details: { reason: 'stage_not_found' } })
-      expect(staging.count()).toBe(0)
-      await staging.settled()
-      expect(readdirSync(staging.area)).toEqual([])
-    })
-
-    it('looks at the whole file when its last part is in: an SVG behind a long comment is not kept', async () => {
-      const data = Buffer.from(`<!--${'x'.repeat(40 * 1024)}--><svg xmlns="http://www.w3.org/2000/svg"/>`)
-      const { stage: id } = await staging.begin('phone', botId, 'notes.txt', data.length, data.subarray(0, 32 * 1024))
-      await expect(staging.append('phone', botId, id, 32 * 1024, data.subarray(32 * 1024))).rejects.toMatchObject({ code: 'conflict', details: { reason: 'svg' } })
       expect(staging.count()).toBe(0)
       await staging.settled()
       expect(readdirSync(staging.area)).toEqual([])

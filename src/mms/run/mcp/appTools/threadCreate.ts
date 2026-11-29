@@ -22,7 +22,7 @@ export type ThreadCreateKind = 'subagent' | 'thread'
 const KIND_SCHEMA: JsonSchema = {
   type: 'string',
   enum: ['subagent', 'thread'],
-  description: 'Required. subagent: a child of yours that reports back to you, in your project (or on another computer). thread: a handoff, an independent thread in another project or one the person asked for; it shows in their sidebar.'
+  description: 'Required. subagent: work you still follow, in your project (or on another computer): it reports back to you when it ends, and you can send it more. Use it whenever you need the result, even when the person calls it a thread. thread: an independent handoff you don\'t follow, in another project or for the person to take over; it shows in their sidebar and reports back only with notify.'
 }
 
 /** `thread_create`, from the declarations of its two kinds. Without the run engine there is no thread kind. */
