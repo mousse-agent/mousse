@@ -1,0 +1,181 @@
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { Copy, Shield, X } from '../lib/icons'
+import type { PendingUserQuestions } from '../../shared/types'
+import { answerQuickChat, dismissQuickChatToast, openQuickChatInMousse, seeQuickChatToast, type QuickChatToast } from './quickChatStore'
+
+/** Before the toast has been measured (or where nothing is laid out), the pill asks for this much room for it. */
+export const TOAST_FALLBACK_HEIGHT = 64
+/** How long "Copied" shows, as in the app's toast. */
+const COPIED_MS = 1_400
+
+/** Copies text to the clipboard. The pill's window may not have focus, so the older copy command backs it up. */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.setAttribute('readonly', '')
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    document.body.append(area)
+    area.select()
+    try {
+      return document.execCommand('copy')
+    } catch {
+      return false
+    } finally {
+      area.remove()
+    }
+  }
+}
+
+/**
+ * An open question or approval in the bot chat's ask look: the question, or the approval's ask line, then one button
+ * per choice. Details, and a question the toast cannot answer in one tap (several questions, or several answers at
+ * once), open the thread in Mousse.
+ */
+function PillAsk({ ask }: { ask: PendingUserQuestions }) {
+  const [busy, setBusy] = useState(false)
+  const question = ask.questions[0]
+  const oneTap = ask.questions.length === 1 && !!question && !question.allowMultiple && question.options.length > 0
+  const answer = async (optionId: string) => {
+    setBusy(true)
+    try {
+      await answerQuickChat(optionId)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="bot-ask-replies pill-ask">
+      {ask.approval ? (
+        <div className="pill-ask-line">
+          <Shield size={14} strokeWidth={1.8} aria-hidden="true" />
+          <span>{question?.prompt ?? ask.approval.reason ?? 'Wants your approval'}</span>
+        </div>
+      ) : (
+        <div className="pill-toast-reply">{question?.prompt}</div>
+      )}
+      <div className="bot-ask-buttons" role="group" aria-label={`Answer: ${question?.prompt ?? 'the request'}`}>
+        {oneTap && question.options.map((option) => (
+          <button
+            key={option.id}
+            type="button"
+            className={option.decision === 'allow' && option.scope !== 'always' ? 'is-primary' : undefined}
+            disabled={busy}
+            onClick={() => void answer(option.id)}
+          >{option.label}</button>
+        ))}
+        {(ask.approval || !oneTap) && (
+          <button type="button" disabled={busy} onClick={openQuickChatInMousse}>{oneTap ? 'Details' : 'Answer in Mousse'}</button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * The reply toast: the app's toast surface and tones, one at a time, with what was asked as its first line. While the
+ * reply runs it shows the bot's typing row, then the reply as it streams, with Copy and Open in Mousse under it. A
+ * question or approval takes the attention tone and its choices; a failed run takes the error tone with Open in Mousse.
+ * × closes it. It never takes focus (rule 10).
+ */
+export function PillToast({ toast, style, placed, onHeight, onHold }: {
+  toast: QuickChatToast
+  style: CSSProperties
+  /** Main has made the window room for it: until then it is laid out, to be measured, but not shown. */
+  placed: boolean
+  onHeight(height: number): void
+  /** The pointer or focus is on the toast (true) or has left it (false). */
+  onHold(held: boolean): void
+}) {
+  const element = useRef<HTMLDivElement>(null)
+  const [copied, setCopied] = useState(false)
+  const tone = toast.status === 'error' ? 'error' : toast.ask ? 'attention' : 'neutral'
+  const finished = toast.status === 'done' && !toast.ask
+
+  useLayoutEffect(() => {
+    const node = element.current
+    if (!node) return
+    const measure = () => onHeight(Math.ceil(node.getBoundingClientRect().height) || TOAST_FALLBACK_HEIGHT)
+    measure()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    observer?.observe(node)
+    return () => {
+      observer?.disconnect()
+      onHeight(0)
+    }
+  }, [onHeight])
+
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), COPIED_MS)
+    return () => clearTimeout(timer)
+  }, [copied])
+
+  const hold = (held: boolean) => {
+    if (held) seeQuickChatToast()
+    onHold(held)
+  }
+
+  return (
+    <div
+      ref={element}
+      className="ui-toaster pill-toaster"
+      style={{ ...style, visibility: placed ? undefined : 'hidden' }}
+      onPointerEnter={() => hold(true)}
+      onPointerLeave={() => hold(false)}
+      onFocus={() => hold(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) hold(false)
+      }}
+    >
+      <div className={`ui-toast-card ui-toast ui-toast-${tone} pill-toast`} role={tone === 'error' ? 'alert' : 'status'}>
+        <div className="pill-toast-body">
+          {toast.question && <div className="pill-toast-question" title={toast.question}>{toast.question}</div>}
+          {toast.status === 'error' && (
+            <div className="pill-toast-error">
+              <span className="sr-only">Error: </span>
+              <span className="ui-toast-title">{toast.error}</span>
+            </div>
+          )}
+          {toast.reply && <div className="pill-toast-reply">{toast.reply}</div>}
+          {toast.status === 'working' && !toast.reply && !toast.ask && (
+            <span className="bot-typing-row is-still">
+              <span className="bot-typing-dots" aria-hidden="true"><i /><i /><i /></span>
+              <span className="bot-typing-status">Working…</span>
+            </span>
+          )}
+          {toast.ask && <PillAsk ask={toast.ask} />}
+          {(finished || toast.status === 'error') && (
+            <div className="ui-toast-tools pill-toast-tools">
+              {finished && toast.reply && (
+                copied
+                  ? <span className="ui-toast-copied" role="status">Copied</span>
+                  : (
+                    <button
+                      type="button"
+                      className="ui-toast-copy"
+                      aria-label="Copy"
+                      title="Copy"
+                      onClick={() => void copyText(toast.reply).then((ok) => setCopied(ok))}
+                    >
+                      <Copy size={13} strokeWidth={2} aria-hidden="true" />
+                    </button>
+                  )
+              )}
+              <button type="button" className="ui-toast-action pill-toast-open" onClick={openQuickChatInMousse}>Open in Mousse</button>
+            </div>
+          )}
+        </div>
+        <span className="ui-toast-corner">
+          <button type="button" className="ui-toast-close" data-action="dismiss" aria-label="Dismiss" title="Dismiss" onClick={dismissQuickChatToast}>
+            <X size={13} strokeWidth={2} aria-hidden="true" />
+          </button>
+        </span>
+      </div>
+    </div>
+  )
+}
