@@ -33,6 +33,20 @@
       "expiresAt": "2026-11-29T22:38:51.286Z"
     },
     {
+      "task": "bot-sender-face-any-computer",
+      "session": "Animatrix-7cdd38",
+      "machine": "Animatrix",
+      "branch": "bot-sender-face-any-computer",
+      "paths": [
+        "src/renderer/chat/components/agent-elements/user-message.tsx",
+        "src/mms/queue/ThreadMessageQueue.ts",
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/shared/types.ts"
+      ],
+      "claimedAt": "2026-11-29T20:44:16.386Z",
+      "expiresAt": "2026-11-29T22:44:16.386Z"
+    },
+    {
       "task": "cache-roster-verification",
       "session": "LAPTOP-HIEROJK7-27e633",
       "machine": "LAPTOP-HIEROJK7",
