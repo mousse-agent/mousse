@@ -681,33 +681,51 @@ html[data-theme] .bot-prompt-card textarea.bot-prompt-field { background: transp
 /* About's one Memory row: the count and its split; it opens the Memory dialog. */
 /* No heading of its own (the row names it): it keeps a section's space above it. */
 
-/* The Memory dialog: a search box, then the owner's wishes and the bot's notes, each entry with its date. */
-.bot-memory-search { display: flex; align-items: center; gap: 8px; padding: 0 12px; margin-bottom: 12px; border-radius: 9px; border: 1px solid rgba(var(--accent-pale-rgb), .15); background: #0002; color: var(--text-secondary); }
-.chat-dialog.bot-dialog .bot-memory-search input[type=search] { flex: 1; width: auto; min-width: 0; padding: 9px 0; border: 0; border-radius: 0; background: none; box-shadow: none; color: var(--text-primary); font: inherit; font-size: 13px; outline: none; }
-.bot-memory-search:focus-within { border-color: rgba(var(--accent-pale-rgb), .35); }
-.bot-memory-search input::placeholder { color: var(--text-secondary); }
-.bot-memory-list { max-height: min(60vh, 520px); overflow: auto; margin: 0 -8px; padding: 0 8px; }
-.bot-memory-group + .bot-memory-group { margin-top: 14px; }
-.bot-memory-group h3 { margin: 0 0 4px; font-size: 11px; font-weight: 500; letter-spacing: .075em; text-transform: uppercase; color: var(--text-secondary); }
-.bot-memory-group ul { list-style: none; margin: 0; padding: 0; }
-.bot-memory-entry { margin: 0 -8px; padding: 8px; border-radius: 8px; }
-.bot-memory-entry:hover, .bot-memory-entry:focus-within, .bot-memory-entry.is-open { background: color-mix(in srgb, var(--text-secondary) 8%, transparent); }
-.bot-memory-entry.is-focused { background: color-mix(in srgb, var(--accent) 14%, transparent); }
-.bot-memory-text { margin: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
+/* The Memory dialog: a switch between the owner's wishes and the bot's notes beside a search field, then that side's
+   entries, each with its date on the left and its actions in a small raised bar on hover or keyboard focus. */
+.bot-memory-tools { --space-4: 4px; --space-8: 8px; --space-12: 12px; --settings-control-h: 28px; --settings-fs-small: 12.5px; --ui-faint: var(--text-secondary); display: flex; align-items: center; gap: var(--space-8); }
+.bot-memory-tools .settings-seg { flex: none; min-width: 0; }
+/* The chosen side's usual fill (--ui-raised) is this dialog's own surface: here it is lifted from the track instead. */
+.bot-memory-tools .settings-seg button.on { background: color-mix(in srgb, var(--text-primary) 10%, transparent); }
+/* Dialog buttons inherit their colour (chats.css); the side not chosen keeps the switch's quieter one. */
+.chat-dialog .bot-memory-tools .settings-seg button:not(.on, :hover) { color: var(--text-secondary); }
+.bot-memory-tab-name { display: inline-block; max-width: 160px; overflow: hidden; text-overflow: ellipsis; vertical-align: top; }
+.bot-memory-count { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.bot-memory-search { flex: 1; min-width: 120px; }
+/* Dialog inputs are boxed (chats.css); the search field keeps its soft fill. */
+.chat-dialog.bot-dialog .bot-memory-search input[type=search] { width: auto; height: 100%; padding: 0 var(--space-8) 0 calc(var(--space-8) * 2 + 14px); border: 0; border-radius: inherit; background: transparent; box-shadow: none; }
+.chat-dialog.bot-dialog .bot-memory-search:has(.settings-search-clear) input[type=search] { padding-right: calc(20px + var(--space-8)); }
+/* The top padding is room for the first entry's action bar. */
+.bot-memory-list { max-height: min(60vh, 520px); overflow: auto; margin: 0 -8px; padding: 14px 8px 0; }
+.bot-memory-list ul { list-style: none; margin: 0; padding: 0; }
+.bot-memory-row { position: relative; display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 12px; align-items: start; margin: 0 -8px; padding: 10px 8px; border-radius: 8px; }
+/* A hairline between entries, none after the last; it steps aside next to a lit entry. */
+.bot-memory-row + .bot-memory-row::before { content: ''; position: absolute; top: 0; left: 8px; right: 8px; height: 1px; background: color-mix(in srgb, var(--text-secondary) 14%, transparent); }
+.bot-memory-row:is(:hover, :focus-within, .is-open, .is-focused)::before, .bot-memory-row:is(:hover, :focus-within, .is-open, .is-focused) + .bot-memory-row::before { visibility: hidden; }
+.bot-memory-row:is(:hover, :focus-within, .is-open) { background: var(--ui-hover); }
+.bot-memory-row.is-focused { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.bot-memory-date { font-size: 11.5px; line-height: 19.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.bot-memory-body { min-width: 0; }
+.bot-memory-text { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text-primary); overflow-wrap: anywhere; white-space: pre-wrap; }
+.bot-memory-text a { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--text-secondary) 55%, transparent); text-underline-offset: 2px; }
+.bot-memory-text a:hover { text-decoration-color: currentColor; }
 .chat-dialog .bot-memory-edit { min-height: 64px; margin: 0; resize: vertical; }
-.bot-memory-foot { display: flex; align-items: center; gap: 10px; min-height: 20px; margin-top: 2px; }
-.bot-memory-date { font-size: 11px; color: var(--text-secondary); }
-.bot-memory-actions { display: flex; align-items: center; gap: 12px; margin-left: auto; opacity: 0; }
-.bot-memory-entry:hover .bot-memory-actions, .bot-memory-entry:focus-within .bot-memory-actions, .bot-memory-actions.is-shown { opacity: 1; }
-.bot-memory-actions button { font-size: 11px; color: var(--text-secondary); }
-.bot-memory-actions button:hover { color: var(--text-primary); }
-.bot-memory-actions button.is-strong { color: var(--accent); font-weight: 600; }
-.bot-memory-actions button.is-danger { color: var(--error, #e79090); font-weight: 600; }
-.bot-memory-actions button:disabled { opacity: .5; }
-.bot-memory-actions button:disabled:hover { color: var(--text-secondary); cursor: default; }
-.bot-memory-ask { font-size: 11px; color: var(--text-primary); }
-.bot-memory-error { margin: 4px 0 0; font-size: 11px; color: var(--error, #e79090); }
-.bot-memory-empty { padding: 12px 0; }
+/* Hidden, the bar takes no pointer: it overlaps the entry above, which must keep its own hover. */
+.bot-memory-actions { position: absolute; top: -14px; right: 8px; z-index: 1; display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--ui-raised); box-shadow: var(--ui-dialog-edge), 0 4px 14px #0006; opacity: 0; pointer-events: none; }
+.bot-memory-row:is(:hover, :focus-within) .bot-memory-actions { opacity: 1; pointer-events: auto; }
+.chat-dialog .bot-memory-icon { display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; border-radius: 6px; color: var(--text-secondary); }
+.chat-dialog .bot-memory-icon:hover:not(:disabled) { color: var(--text-primary); background-color: var(--ui-hover); }
+.chat-dialog .bot-memory-icon.is-danger:hover:not(:disabled) { color: var(--danger, #e79090); }
+.chat-dialog .bot-memory-icon:disabled { opacity: .4; cursor: default; }
+.bot-memory-confirm { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 6px; }
+.chat-dialog .bot-memory-confirm button { font-size: 12px; color: var(--text-secondary); }
+.chat-dialog .bot-memory-confirm button:hover:not(:disabled) { color: var(--text-primary); }
+.chat-dialog .bot-memory-confirm button.is-strong { color: var(--accent); font-weight: 600; }
+.chat-dialog .bot-memory-confirm button.is-danger { color: var(--danger, #e79090); font-weight: 600; }
+.chat-dialog .bot-memory-confirm button:disabled { opacity: .5; cursor: default; }
+.bot-memory-ask { font-size: 12px; color: var(--text-primary); }
+.bot-memory-error { margin: 4px 0 0; font-size: 12px; color: var(--danger, #e79090); }
+.bot-memory-empty { margin: 0; padding: 0 0 8px; font-size: 12.5px; color: var(--text-secondary); }
 /* Under a reply whose turn saved a memory: opens it in Memory. */
 .bot-memory-tag { display: inline-flex; align-items: center; gap: 5px; margin: 4px 0 0 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 9%, transparent); }
 .bot-memory-tag:hover { color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 15%, transparent); }
