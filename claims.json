@@ -2,6 +2,22 @@
   "version": 1,
   "claims": [
     {
+      "task": "bot-chat-selection-actions",
+      "session": "Animatrix-f88b46",
+      "machine": "Animatrix",
+      "branch": "bot-chat-selection-actions",
+      "paths": [
+        "src/renderer/readAloud",
+        "src/renderer/components/SelectionReplyButton.tsx",
+        "src/renderer/components/chats/ChatsSidebar.tsx",
+        "src/renderer/components/bots/BotChatView.tsx",
+        "src/renderer/styles/speech.css",
+        "src/renderer/styles/bots.css"
+      ],
+      "claimedAt": "2026-11-29T20:17:08.848Z",
+      "expiresAt": "2026-11-29T22:17:08.848Z"
+    },
+    {
       "task": "cache-roster-verification",
       "session": "LAPTOP-HIEROJK7-27e633",
       "machine": "LAPTOP-HIEROJK7",
