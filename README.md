@@ -35,7 +35,7 @@ Mousse is a free, open-source desktop app for working with AI agents on your own
 
 ## Get started
 
-1. Download **Mousse** for Windows, macOS, or Linux from [Releases](https://github.com/mousse-agent/mousse/releases) *(daily nightlies included; on macOS, allow first launch in System Settings → Privacy & Security)*.
+1. Download **Mousse** for Windows, macOS, or Linux from [Releases](https://github.com/mousse-agent/mousse/releases) *(daily nightlies included)*.
 2. Connect an agent CLI ([Claude Code](https://claude.com/product/claude-code), [Codex](https://developers.openai.com/codex/cli), etc.) or an API key in **Settings → Providers**.
 3. Optional: pair your phone or browser with [**mousse-client**](https://github.com/mousse-agent/mousse-client).
 
