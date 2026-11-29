@@ -5,7 +5,8 @@ import type { Thread } from '../../shared/types'
  *
  * - `show`: My threads (not kept out of the sidebar by the agent or bot that started them, `Thread.hidden`), Bot threads
  *   (those one of the owner's bots started, hidden or not), or All (hidden threads too).
- * - `botId`: only the threads that bot started, hidden or not, whatever `show` says.
+ * - `botId`: only the threads that bot started, hidden or not, whatever `show` says, and those answered as it
+ *   (`Thread.answeredAs`: a Quick chat, Meeting notes). These are the owner's own threads, so Bot threads leaves them out.
  * - `projectId`: only the threads of that project group (`groupProjects`).
  * - `computerIds`: only the threads running on those computers (`LOCAL_COMPUTER_ID` for this computer, or node ids); empty keeps all.
  * - `archived`: the list holds archived threads instead of the others.
@@ -48,8 +49,9 @@ export function queryWords(query: string): string[] {
 /** Whether a thread is in the filter's scope; `archived` is not looked at (the lists split on it themselves). */
 export function threadInFilter(thread: Thread, filter: ThreadFilter, context: ThreadFilterContext): boolean {
   const bot = thread.startedByBot
+  const answered = thread.answeredAs
   if (filter.botId !== null) {
-    if (bot?.botId !== filter.botId) return false
+    if (bot?.botId !== filter.botId && answered?.botId !== filter.botId) return false
   } else if (filter.show === 'mine') {
     // A thread an agent or a bot keeps out of the sidebar is not listed, unless it is archived.
     if (thread.hidden && !thread.archivedAt) return false
