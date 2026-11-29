@@ -127,6 +127,7 @@ import type {
 import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '../shared/profiles/types'
 import type { WarmStartView } from '../shared/warmStart'
 import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent, TitleOptions } from '../shared/settings'
+import type { PillContentBounds, PillSizeRequest } from '../shared/pill'
 import type { LineEditStatsSnapshot, UsageStatsSnapshot } from '../shared/lineEditStats'
 import type {
   McpConfigSourceDescriptor,
@@ -1712,6 +1713,15 @@ const api = {
     /** Native folder picker; resolves to the chosen absolute path, or null when cancelled. */
     pickFolder: (options?: { title?: string; buttonLabel?: string }): Promise<string | null> =>
       ipcRenderer.invoke('dialog:pickFolder', options ?? {})
+  },
+  pill: {
+    resize: (size: PillSizeRequest): Promise<PillContentBounds> => ipcRenderer.invoke('pill:resize', size),
+    focusForTyping: (typing: boolean): Promise<boolean> => ipcRenderer.invoke('pill:focusForTyping', typing),
+    openThread: (threadId: string): Promise<void> => ipcRenderer.invoke('pill:openThread', threadId),
+    setCurrentThread: (threadId: string | null): Promise<void> => ipcRenderer.invoke('pill:setCurrentThread', threadId),
+    hide: (): Promise<void> => ipcRenderer.invoke('pill:hide'),
+    openMousse: (): Promise<void> => ipcRenderer.invoke('pill:openMousse'),
+    quit: (): Promise<void> => ipcRenderer.invoke('pill:quit')
   },
   window: {
     resizeStart: (edge: WindowResizeEdge, pointerId: number): Promise<boolean> => ipcRenderer.invoke('window:resizeStart', edge, pointerId),
