@@ -444,7 +444,9 @@ as too much memory (then option B of 4.3).
 - The thread header shows "Quick chat with Mousse" (or "Meeting notes by Meeting notes") in the bar that shows
   "Started by …" today.
 - The sidebar row gets a small "Quick chat" tag. This is new: rows carry no bot label today.
-- The Threads filter and the palette treat `answeredAs` as they treat `startedByBot`.
+- The Threads filter and the palette treat `answeredAs` as they treat `startedByBot`: in the filter, picking a bot or
+  typing its name finds the thread; the palette names the bot on the thread's row and finds threads by title only. A
+  Quick chat stays out of the filter's "Bot threads" and the palette's "Bot threads" group: it is the owner's own thread.
 
 ### 6.3 The pill (renderer)
 
