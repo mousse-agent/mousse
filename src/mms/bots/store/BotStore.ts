@@ -18,7 +18,8 @@ import { WAKE_LINE_PREFIX, type BotWakeEvent, type BotWakeFired } from '../../..
 import { BOT_JOB_ENDED, THREAD_MESSAGE_KEY_PREFIX, type BotJob, type BotJobAsker, type BotJobState } from '../../../shared/bots/personal/jobs'
 import { BOT_MEMORY_SCHEMA_SQL } from '../memory/schema'
 import { runProvenance } from '../activation/turnKinds'
-import { isPermissionMode, narrowPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
+import { narrowPermissionMode, type PermissionMode } from '../../../shared/permissionMode'
+import { deviceToSave, savedDevice, type SavedDevice } from '../../../shared/bots/personal/definition'
 
 /**
  * `<profileHome>/bots/bots.db` (PR 6 §4): personal bots' grants, threads, activations, dispatches
@@ -553,10 +554,12 @@ CREATE INDEX bot_chain_holds_held ON bot_chain_holds(bot_id, status);
   },
   {
     // A reminder, wake or watcher set in a turn held to another device keeps that device and its limit (`BotOwnerTurn`),
-    // so what it starts later is held to the device too. Older rows have none and start what they started before.
+    // so what it starts later is held to the device too. Older rows have none and start what they started before. A held
+    // call answered from another device keeps that device (`answered_from_json`): its result turn is held to it.
     version: 17,
     sql: `
 ALTER TABLE bot_reminders ADD COLUMN device_json TEXT;
+ALTER TABLE bot_actions ADD COLUMN answered_from_json TEXT;
 `
   }
 ]
@@ -793,9 +796,9 @@ export interface BotReminderRow {
   workId?: string | null
   /**
    * The other device the turn that set it was held to (v17): the work or wake it starts is held to that device too
-   * (`BotEngine.deviceOf`). Absent: set on this computer, or before v17.
+   * (`BotEngine.deviceOf`). Absent: set on this computer, or before v17. `readOnly`: saved but unreadable.
    */
-  device?: BotOwnerTurn
+  device?: SavedDevice
 }
 
 function jsonOf<T>(value: unknown): T | null {
@@ -807,11 +810,19 @@ function jsonOf<T>(value: unknown): T | null {
   }
 }
 
-/** A reminder's saved device (v17), when it names a known limit; anything else is none. */
-function deviceOf(value: unknown): { device?: BotOwnerTurn } {
-  const saved = jsonOf<{ limit?: unknown; node?: unknown }>(value)
-  if (!saved || !isPermissionMode(saved.limit)) return {}
-  return { device: { limit: saved.limit, ...(typeof saved.node === 'string' && saved.node ? { node: saved.node } : {}) } }
+/**
+ * A reminder's saved device (v17). None when the column is empty (NULL); one that is there but can't be read (bad JSON,
+ * `{}`, an unknown or empty limit) is read-only (`savedDevice`), never this computer's own.
+ */
+function deviceOf(value: unknown): { device?: SavedDevice } {
+  if (value === null || value === undefined) return {}
+  let parsed: unknown
+  try {
+    parsed = typeof value === 'string' ? JSON.parse(value) : undefined
+  } catch {
+    parsed = undefined
+  }
+  return { device: savedDevice(parsed ?? 'unreadable') }
 }
 
 function reminderOf(row: Row): BotReminderRow {
@@ -1719,7 +1730,8 @@ export class BotStore {
     const row = this.activation(id)
     if (!row || row.lane !== 'chat' || row.trigger.kind !== 'manual') return false
     const held = row.trigger.owner?.limit
-    const trigger = { ...row.trigger, owner: { limit: held ? narrowPermissionMode(held, limit) : limit } }
+    // The device it was held to stays named (its limit now still applies), and one that can't be read stays read-only.
+    const trigger = { ...row.trigger, owner: { ...row.trigger.owner, limit: held ? narrowPermissionMode(held, limit) : limit } }
     return this.run('UPDATE bot_activations SET trigger_json = ? WHERE id = ?', JSON.stringify(trigger), id) > 0
   }
 
@@ -2740,7 +2752,7 @@ export class BotStore {
   // -- Reminders (bot_reminders, v6): a bot's one-off times; repeating ones are schedules in the shared store --------
 
   insertReminder(row: Omit<BotReminderRow, 'workId' | 'status' | 'deliveredAt' | 'messageId' | 'activationId' | 'wake' | 'event' | 'fired' | 'chain' | 'snoozedFrom' | 'ownerSet' | 'device'> & Partial<Pick<BotReminderRow, 'wake' | 'event' | 'chain' | 'ownerSet' | 'snoozedFrom' | 'workId' | 'device'>>): void {
-    const device = row.device?.limit ? { limit: row.device.limit, ...(row.device.node ? { node: row.device.node } : {}) } : undefined
+    const device = deviceToSave(row.device)
     this.run(
       "INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, wake, event_json, chain, owner_set, snoozed_from, work_id, device_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?)",
       row.id, row.botId, row.dueAt, row.text, row.work?.title ?? null, row.work?.brief ?? null, row.replyTo, row.createdAt,

@@ -235,14 +235,20 @@ export function readTickerHeartbeat(homeDir = getMousseHomeDir()): { heartbeatAt
 }
 
 /** The fields an older build's save drops, kept aside for `restoreDroppedFields`. */
-type KeptJobFields = Pick<ScheduledJob, 'bot' | 'draft' | 'keys' | 'tellMe' | 'agent' | 'cliName'>
+type KeptJobFields = Pick<ScheduledJob, 'bot' | 'draft' | 'keys' | 'tellMe' | 'agent' | 'cliName' | 'heldTo'>
 const KEPT_FIELDS_FILE = 'jobs-kept.json'
 /** What an older build pauses a bot's schedule with: the thread its job names does not exist. */
 const GUARD_PAUSE = 'Its thread was deleted'
+/**
+ * A bot schedule's fields put back on their own, whatever this build changed since: each only says who the job was
+ * added for (an owner's turn, another device) or what it says, and holds its runs no wider than they were.
+ */
+const BOT_FIELDS_PUT_BACK = new Set(['say', 'ownerAsked', 'device'])
 
 function keptFieldsOf(job: ScheduledJob): KeptJobFields {
   return {
     ...(job.bot ? { bot: job.bot } : {}),
+    ...(job.heldTo ? { heldTo: job.heldTo } : {}),
     ...(job.draft ? { draft: job.draft } : {}),
     ...(job.keys?.length ? { keys: job.keys } : {}),
     ...(job.tellMe ? { tellMe: job.tellMe } : {}),
@@ -547,7 +553,7 @@ export class ScheduledJobStore {
 
   /**
    * After a profile was opened by an older build that saved the jobs: puts back each job's fields that build dropped
-   * (`bot`, `draft`, `keys`, `tellMe`, `agent`, `cliName`), from the copy this build keeps. A bot's schedule that build
+   * (`bot`, `draft`, `keys`, `tellMe`, `agent`, `cliName`, `heldTo`), from the copy this build keeps. A bot's schedule that build
    * paused because its guard thread does not exist ("Its thread was deleted") runs again. A field is put back only on
    * a job that has none of the kept ones, so an edit this build made is never undone. Returns the ids put back.
    */
@@ -576,11 +582,16 @@ export class ScheduledJobStore {
           droppedStaleSay = true
         }
         if (job.bot && fields.bot && job.bot.botId === fields.bot.botId && job.bot.scheduleId === fields.bot.scheduleId) {
-          const missing = Object.entries(fields.bot).filter(([key]) => (key === 'say' || key === 'ownerAsked') && !(key in job.bot!))
+          const missing = Object.entries(fields.bot).filter(([key]) => BOT_FIELDS_PUT_BACK.has(key) && !(key in job.bot!))
           if (missing.length) {
             Object.assign(job.bot, Object.fromEntries(missing))
             restored.push(job.id)
           }
+        }
+        // The device a bot's turn that made the job was held to only narrows its runs: it comes back on its own too.
+        if (fields.heldTo && !job.heldTo && Object.keys(keptFieldsOf(job)).length) {
+          job.heldTo = { ...fields.heldTo }
+          if (!restored.includes(job.id)) restored.push(job.id)
         }
         if (Object.keys(keptFieldsOf(job)).length) continue
         Object.assign(job, fields)
@@ -635,6 +646,7 @@ export class ScheduledJobStore {
       workspace: input.workspace,
       permissionMode,
       permissionCeiling,
+      ...(input.heldTo ? { heldTo: { ...input.heldTo } } : {}),
       ...(input.tellMe ? { tellMe: input.tellMe } : {}),
       createdBy: input.createdBy,
       accessCap: input.accessCap,

@@ -22,6 +22,8 @@ import {
   type SchedulerDowntime
 } from './ScheduledJobStore'
 import type { BackgroundWorkflowTurnResult, ScheduledJobIngress } from '../platform/MmsWorkflowChat'
+import { savedDevice } from '../../shared/bots/personal/definition'
+import { narrowPermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import { hasPlaceholders, renderPrompt } from './promptPlaceholders'
 import { requestRefusal } from '../../shared/requestTrigger'
 import { eventNouns, threadEventsOfOccurrence } from '../../shared/threadEvents'
@@ -52,6 +54,11 @@ export interface ScheduledBotRunner {
     | { kind: 'started'; activationId: string }
     | { kind: 'skipped'; reason: string }
     | { kind: 'not_ready' }
+  /**
+   * Another device's limit here now, for a bot (`BotEngineHost.deviceLimit`): null once it no longer reaches the bot,
+   * undefined while that can't be read (Bridge is off).
+   */
+  deviceLimit?(botId: string, node: string): PermissionMode | null | undefined
 }
 
 /**
@@ -193,6 +200,26 @@ export class ScheduledJobService extends EventEmitter {
         /* a listener never breaks a delete */
       }
     })
+  }
+
+  /**
+   * The widest mode a run of `job` may have now: its ceiling, and for a job a bot made in a turn held to another device
+   * (`ScheduledJobHeldTo`) the narrower of that and the device's limit, saved and now. Ask once the device no longer
+   * reaches the bot, when it can't be read safely, or when what was saved can't be read; while Bridge is off (the
+   * limit now is unknown) the saved limit holds.
+   */
+  private heldCeiling(job: ScheduledJob): PermissionMode | undefined {
+    if (!job.heldTo) return job.permissionCeiling
+    const device = savedDevice(job.heldTo)
+    if (!device || device.readOnly || typeof job.heldTo.botId !== 'string' || !job.heldTo.botId) return 'ask'
+    let now: PermissionMode | null | undefined
+    try {
+      now = device.node ? this.botRunner?.deviceLimit?.(job.heldTo.botId, device.node) : undefined
+    } catch {
+      return 'ask'
+    }
+    if (now === null) return 'ask'
+    return narrowPermissionMode(job.permissionCeiling, device.limit, now)
   }
 
   /**
@@ -936,7 +963,7 @@ export class ScheduledJobService extends EventEmitter {
         const missedReason = `Missed ${new Date(occurrenceAt).toLocaleDateString('en-US', { weekday: 'short' })} ${clockTime(occurrenceAt)} (computer off)`
         const rendered = this.promptFor(job, claim)
         outcome = expired ? { kind: 'skipped', reason: missedReason } : rendered.error !== undefined ? { kind: 'skipped', reason: rendered.error } : this.botRunner
-          ? this.botRunner.runOccurrence({ jobId: job.id, botId: job.bot.botId, scheduleId: job.bot.scheduleId, prompt: rendered.prompt, ...(job.bot.say !== undefined ? { say: job.bot.say, ownerAsked: job.bot.ownerAsked } : {}), occurrenceAt, occurrenceKey: claim.occurrenceKey, ...(claim.missed ? { missed: claim.missed } : {}), now, ...(job.bot.model ? { model: job.bot.model } : {}), ...(job.bot.model && job.bot.pick?.model === job.bot.model ? { pick: job.bot.pick } : {}), ...(job.bot.device ? { device: job.bot.device } : {}) })
+          ? this.botRunner.runOccurrence({ jobId: job.id, botId: job.bot.botId, scheduleId: job.bot.scheduleId, prompt: rendered.prompt, ...(job.bot.say !== undefined ? { say: job.bot.say, ownerAsked: job.bot.ownerAsked } : {}), occurrenceAt, occurrenceKey: claim.occurrenceKey, ...(claim.missed ? { missed: claim.missed } : {}), now, ...(job.bot.model ? { model: job.bot.model } : {}), ...(job.bot.model && job.bot.pick?.model === job.bot.model ? { pick: job.bot.pick } : {}), ...(savedDevice(job.bot.device) ? { device: savedDevice(job.bot.device) } : {}) })
           : { kind: 'skipped', reason: 'bots_unavailable' }
       }
     } catch (error) {
@@ -1028,7 +1055,7 @@ export class ScheduledJobService extends EventEmitter {
         ...(job.agent ? { agent: job.agent } : {}),
         workspace: job.workspace,
         permissionMode: job.permissionMode,
-        permissionCeiling: job.permissionCeiling,
+        permissionCeiling: this.heldCeiling(job),
         claim: { threadId: claim?.threadId, runId: claim?.runId },
         resumeWaiting: job.runClaim?.resumedWaiting === true,
         onWorkflowPrepared: (invocationId) => {

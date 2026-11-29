@@ -4,7 +4,7 @@ import type { ProviderSelection } from '../../harness/types'
 import type { BotMessageSender } from './botMessages'
 import type { BotEscalationSummary } from './escalation'
 import type { BotLook } from './look'
-import type { PermissionMode } from '../../permissionMode'
+import { isPermissionMode, type PermissionMode } from '../../permissionMode'
 
 /**
  * A personal bot (PR 6 §4): a role, the thread it works in on each activation, and the permissions
@@ -328,6 +328,36 @@ export interface BotOwnerTurn {
    * ignore it.
    */
   node?: string
+  /**
+   * The device was saved but can't be read (a bad saved value): the turn, and what it sets up, only reads the owner's
+   * threads (`savedDevice`). `limit` is then the strictest, for builds that ignore this.
+   */
+  readOnly?: true
+}
+
+/** A device as it is saved (`BotOwnerTurn` with a known limit). */
+export type SavedDevice = { limit: PermissionMode; node?: string; readOnly?: true }
+
+/** What a device that is saved but can't be read is kept as: read-only here, the strictest limit for older builds. */
+export const UNREADABLE_DEVICE: SavedDevice = { limit: 'ask', readOnly: true }
+
+/**
+ * A saved device (a trigger's `owner`, a reminder's, a schedule's) as this build reads it: undefined when none was saved.
+ * One that is there but can't be read (not an object, `{}`, an unknown or empty limit) is read-only
+ * (`UNREADABLE_DEVICE`): a bad value never reads as this computer's own, held to no device.
+ */
+export function savedDevice(value: unknown): SavedDevice | undefined {
+  if (value === undefined || value === null) return undefined
+  const saved = (typeof value === 'object' && !Array.isArray(value) ? value : {}) as { limit?: unknown; node?: unknown; readOnly?: unknown }
+  const node = typeof saved.node === 'string' && saved.node ? { node: saved.node } : {}
+  if (!isPermissionMode(saved.limit) || saved.readOnly !== undefined) return { ...UNREADABLE_DEVICE, ...node }
+  return { limit: saved.limit, ...node }
+}
+
+/** The device to write with what a turn sets up or starts (`savedDevice` reads it back); undefined for none. */
+export function deviceToSave(owner: BotOwnerTurn | undefined): SavedDevice | undefined {
+  if (!owner?.limit) return undefined
+  return { limit: owner.limit, ...(owner.node ? { node: owner.node } : {}), ...(owner.readOnly ? { readOnly: true as const } : {}) }
 }
 
 export type BotActivationTrigger =

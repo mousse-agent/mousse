@@ -81,6 +81,10 @@ import {
   MAX_BOT_DESCRIPTION_CHARS,
   MAX_BOT_SCHEDULES,
   MAX_QUEUED_ACTIVATIONS,
+  UNREADABLE_DEVICE,
+  deviceToSave,
+  savedDevice,
+  type SavedDevice,
   type BotAcknowledgement,
   type BotActivationSummary,
   type BotActivationTrigger,
@@ -1774,7 +1778,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * repeat of `key` returns the same activation; messages in the chat lane run in order.
    */
   async enqueueChat(botId: string, key: string, input: string, activationId?: string, owner?: BotOwnerTurn): Promise<BotActivationSummary> {
-    return this.enqueue(botId, key, { kind: 'manual', input, ...(owner?.limit ? { owner: { limit: owner.limit, ...(owner.node ? { node: owner.node } : {}) } } : {}) }, 'chat', activationId)
+    return this.enqueue(botId, key, { kind: 'manual', input, ...(deviceToSave(owner) ? { owner: deviceToSave(owner) } : {}) }, 'chat', activationId)
   }
 
   /**
@@ -1865,7 +1869,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     // A message from another device holds what the turn starts or messages to that device's limit (`BotOwnerTurn`).
     // One another bot's message started says who sent it, and which turn in a row without the owner it is.
-    const trigger: BotActivationTrigger = { kind: 'manual', input, ...(owner?.limit ? { owner: { limit: owner.limit, ...(owner.node ? { node: owner.node } : {}) } } : {}), ...(fromBot ? { fromBot } : {}), ...(fast ? { fast: true as const } : {}) }
+    const trigger: BotActivationTrigger = { kind: 'manual', input, ...(deviceToSave(owner) ? { owner: deviceToSave(owner) } : {}), ...(fromBot ? { fromBot } : {}), ...(fast ? { fast: true as const } : {}) }
     if (this.insertQueued(botId, activationId, key, trigger, 'chat', admitted)) this.store.db.afterCommit(() => this.changed({ botId }))
     // The owner wrote while a notice turn runs: it is told to wrap up, without their words; their message runs next.
     if (/^(chat|answer):/.test(key)) {
@@ -2090,7 +2094,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         revision: admitted.published.revision!,
         grantDigest: admitted.grant.digest,
         // One added for another device runs held to that device (`ownerTurn`, `deviceOf`).
-        trigger: { kind: 'schedule', input: prompt, scheduleId, occurrenceAt, ...(input.device?.limit ? { owner: { limit: input.device.limit, ...(input.device.node ? { node: input.device.node } : {}) } } : {}), ...(input.missed ? { missed: input.missed } : {}) },
+        trigger: { kind: 'schedule', input: prompt, scheduleId, occurrenceAt, ...(deviceToSave(input.device) ? { owner: deviceToSave(input.device) } : {}), ...(input.missed ? { missed: input.missed } : {}) },
         idempotencyKey: key,
         status: 'queued',
         createdAt: this.store.now(),
@@ -9417,7 +9421,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const started = this.store.db.transaction(() => {
       if (!this.store.moveJob(job.id, job.state, state, { ...(line ? { line } : {}), notice: true })) return undefined
       // A thread that waits on a person is fast: its turn starts without waiting for other notices to settle.
-      if (!paused) refused = this.queueChatInTx(job.botId, `job:${job.id}:${activationId}`, input, activationId, undefined, undefined, state === 'needs_input')
+      // Held to the device the turn that started the thread was held to, as that turn was.
+      if (!paused) refused = this.queueChatInTx(job.botId, `job:${job.id}:${activationId}`, input, activationId, this.deviceOfId(job.botId, job.activationId), undefined, state === 'needs_input')
       // Nothing shows in the chat: the notice is the bot's to act on, and only what it says reaches the owner.
       if (!paused && !refused) return true
       this.chat.post({ id: `bm_job_${job.id}_${activationId}`, botId: job.botId, author: 'bot', kind: 'run_report', text: `${jobNoticeLabel(next)}: ${threadLink(job.threadId)}. I didn't follow up on this: ${paused ? 'I\'m paused.' : refused!.message}`, external: true, lane: 'chat' })
@@ -9457,7 +9462,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       throw new BotEngineError('agent_hops_exceeded', `This thread has sent ${name} ${sent} messages since the user last wrote to it, with no person in between. Nothing was sent: carry on with your work, and put what is left in your final answer.`)
     const activationId = newActivationId()
     const refused = this.store.db.transaction(() => {
-      const error = this.queueChatInTx(botId, key, threadMessageInput({ threadId, title: input.title, message: input.message }), activationId)
+      // Held to the device the turn that started the thread was held to (its job), as that turn was.
+      const job = this.store.latestJobOn(botId, threadId)
+      const error = this.queueChatInTx(botId, key, threadMessageInput({ threadId, title: input.title, message: input.message }), activationId, this.deviceOfId(botId, job?.activationId))
       if (!error) this.chat.post({ id: `${rowPrefix}${activationId}`, botId, author: 'bot', kind: 'notice', text: threadMessageLabel(input.title), external: true, lane: 'chat' })
       return error
     })
@@ -9554,33 +9561,57 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * The other device a turn acts for, with the limit saved for it: the one the owner's message came from (`manual`),
    * the one a schedule was added for (`schedule`), or, for work, that of the turn or reminder that started it (a
    * reminder, wake or watcher keeps the device of the turn that set it, `BotReminderRow.device`). Undefined: this
-   * computer's own, held to no device.
+   * computer's own, held to no device. Null: a device was saved but can't be read (`savedDevice`): the turn only reads
+   * the owner's threads.
    */
-  private deviceOf(row: BotActivationRow, depth = 0): BotOwnerTurn | undefined {
+  private deviceOf(row: BotActivationRow, depth = 0): SavedDevice | null | undefined {
     const trigger = row.trigger
-    if (trigger.kind === 'manual' || trigger.kind === 'schedule') return trigger.owner?.limit ? trigger.owner : undefined
+    const held = (device: SavedDevice | undefined): SavedDevice | null | undefined => (device?.readOnly ? null : device)
+    if (trigger.kind === 'manual' || trigger.kind === 'schedule') return held(savedDevice(trigger.owner))
     if (trigger.kind !== 'work' || depth > 2) return undefined
     const from = this.store.activation(trigger.from)
     if (from) return from.botId === row.botId ? this.deviceOf(from, depth + 1) : undefined
     const reminder = this.store.reminder(trigger.from)
-    return reminder?.botId === row.botId ? reminder.device : undefined
+    return reminder?.botId === row.botId ? held(reminder.device) : undefined
   }
 
-  /** `deviceOf` for the turn `activationId`, for what it sets (a reminder, a wake, a schedule); undefined for none. */
-  private deviceOfId(botId: string, activationId: string | undefined): BotOwnerTurn | undefined {
+  /**
+   * `deviceOf` for the turn `activationId`, for what it sets or starts (a reminder, a wake, a schedule, a notice turn);
+   * undefined for none. One that can't be read is passed on as such (`UNREADABLE_DEVICE`), so what it sets only reads too.
+   */
+  private deviceOfId(botId: string, activationId: string | undefined): SavedDevice | undefined {
     const row = activationId ? this.store.activation(activationId) : undefined
-    return row && row.botId === botId ? this.deviceOf(row) : undefined
+    if (!row || row.botId !== botId) return undefined
+    const device = this.deviceOf(row)
+    return device === null ? { ...UNREADABLE_DEVICE } : device
+  }
+
+  /**
+   * The bot and other device the turn `activationId` is held to (`BotThreads.ownerDevice`), for a job it makes to keep.
+   * Undefined for this computer's own turn. Never throws: a failed read is a device that can't be read.
+   */
+  ownerDevice(activationId: string): { botId: string; node?: string; limit: PermissionMode; readOnly?: true } | undefined {
+    let row: BotActivationRow | undefined
+    try {
+      row = this.store.activation(activationId)
+      const device = row ? this.deviceOfId(row.botId, row.id) : undefined
+      return row && device ? { botId: row.botId, ...device } : undefined
+    } catch {
+      return row ? { botId: row.botId, ...UNREADABLE_DEVICE } : undefined
+    }
   }
 
   /**
    * The limit a turn held to another device (`deviceOf`) acts on the owner's threads with now: the narrower of the one
    * saved and that device's limit here now (`BotEngineHost.deviceLimit`), so a device lowered since holds the next
    * thread call to its new limit. Null once the device no longer reaches the bot, or when that can't be read safely.
-   * Undefined: the turn is held to no device (this computer's own, as before).
+   * Undefined: the turn is held to no device (this computer's own, as before). Null too for a saved device that can't
+   * be read.
    */
   private deviceLimitNow(row: BotActivationRow): PermissionMode | null | undefined {
     const device = this.deviceOf(row)
-    if (!device?.limit) return undefined
+    if (device === null) return null
+    if (!device) return undefined
     if (!device.node) return device.limit
     let now: PermissionMode | null | undefined
     try {
@@ -10048,6 +10079,29 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * narrowed meanwhile, or its thread is in the trash) gets no turn, now or later: the outcome is told in its chat
    * instead, once, as a notice (`bm_<action>_result`), and the bot reads it in its next turn (`journal`).
    */
+  /**
+   * The device a held call's result turn is held to: the one the holding turn acted for, and the one whose tap answered
+   * the call (`answered`, saved with the answer; absent: this computer's window). Both: the narrower of the answering
+   * device's limit and the holding turn's limit now, under the answering device. Either unreadable, or the holding
+   * turn's device gone: read-only.
+   */
+  private resultDevice(origin: BotActivationRow, answered: string | null | undefined): SavedDevice | undefined {
+    const held = this.deviceOfId(origin.botId, origin.id)
+    let tapped: SavedDevice | undefined
+    if (answered) {
+      try {
+        tapped = savedDevice(JSON.parse(answered))
+      } catch {
+        tapped = { ...UNREADABLE_DEVICE }
+      }
+    }
+    if (!held || !tapped) return held ?? tapped
+    if (held.readOnly || tapped.readOnly) return { ...UNREADABLE_DEVICE }
+    const now = this.deviceLimitNow(origin)
+    if (now === null) return { ...UNREADABLE_DEVICE }
+    return { limit: narrowPermissionMode(tapped.limit, now ?? held.limit), ...(tapped.node ? { node: tapped.node } : {}) }
+  }
+
   private actionResultInTx(action: ActionRow): void {
     const origin = this.store.activation(action.activation_id)
     if (!origin) return
@@ -10060,10 +10114,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.actionResultNoticeInTx(action, origin)
       return
     }
-    // Held to the device the holding turn acted for (a schedule's, or work's, too), and still to its limit there now.
-    const device = this.deviceOf(origin)
+    // Held to the device the holding turn acted for (a schedule's, or work's, too), and still to its limit there now; and
+    // to the device whose tap answered it (`answered_from_json`), as a message from it would be.
+    const device = this.resultDevice(origin, action.answered_from_json)
     const readOnly = threadsReadOnlyOf(origin)
-    const trigger: BotActivationTrigger = { kind: 'manual', input: actionContinuation(action, true), ...(device?.limit ? { owner: { limit: device.limit, ...(device.node ? { node: device.node } : {}) } } : {}), ...(readOnly ? { threadsReadOnly: readOnly } : {}) }
+    const trigger: BotActivationTrigger = { kind: 'manual', input: actionContinuation(action, true), ...(device ? { owner: device } : {}), ...(readOnly ? { threadsReadOnly: readOnly } : {}) }
     const { published, grant } = admitted
     const inserted = this.store.insertActivationOnce({
       id: newActivationId(), botId: action.bot_id, revision: published.revision!, grantDigest: grant.digest, trigger,
@@ -11153,7 +11208,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const dueAt = new Date(wake.event ? this.now() + wake.hours * HOUR_MS : Math.max(Date.parse(wake.dueAt), this.now())).toISOString()
       const set = this.store.db.transaction(() => {
         if (!this.store.settleChainHold(hold.holdId, 'continued')) return false
-        this.store.insertReminder({ id: `rem_${randomUUID()}`, botId: hold.botId, dueAt, text: wake.brief, work: null, replyTo: wake.replyTo, createdAt: this.store.now(), wake: true, event: wake.event, chain: wake.chain, ownerSet: false, ...(wake.device ? { device: wake.device } : {}) })
+        this.store.insertReminder({ id: `rem_${randomUUID()}`, botId: hold.botId, dueAt, text: wake.brief, work: null, replyTo: wake.replyTo, createdAt: this.store.now(), wake: true, event: wake.event, chain: wake.chain, ownerSet: false, ...('device' in wake ? { device: savedDevice(wake.device) ?? { ...UNREADABLE_DEVICE } } : {}) })
         return true
       })
       if (set) this.armDue()
@@ -11678,9 +11733,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     let refused: BotEngineError | undefined
     const applied = this.store.db.transaction(() => {
       if (!this.store.defaultQuestion(question.id, answer)) return false
-      // Not the owner's turn: no owner, keyed `question:`, so it can't change their models or memory; it may act on their
-      // threads, carrying on what the question was about (`threadsActOf`).
-      refused = this.queueChatInTx(question.botId, `question:${question.id}:default`, line, activationId)
+      // Not the owner's turn: keyed `question:`, so it can't change their models or memory; it may act on their threads,
+      // carrying on what the question was about (`threadsActOf`), held to the device the turn that asked was held to.
+      refused = this.queueChatInTx(question.botId, `question:${question.id}:default`, line, activationId, this.deviceOfId(question.botId, question.activationId))
       // The line quotes the question: kept with the answer, so forgetting the bubble finds that copy.
       if (!refused) this.store.markDefaultSent(question.id, activationId, line)
       return true

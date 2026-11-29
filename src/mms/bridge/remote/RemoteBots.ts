@@ -1052,9 +1052,10 @@ export function remoteBotMethods(options: {
       },
       first((p, port) => port.questionCheck(botId(p), p.questionId as string))
     ),
-    method('bots.actions.answer', async (p, port) => {
+    method('bots.actions.answer', async (p, port, context) => {
       actionSize(p, port)
-      return port.answerAction({ botId: botId(p), actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now' })
+      // The tap is the owner's, from this device: the result turn is held to its limit, as a message from it would be.
+      return port.answerAction({ botId: botId(p), actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now', from: { limit: limitOf(context), node: context.caller.node } })
     }, first((p, port) => {
       port.actionCheck({ botId: botId(p), actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now' })
       actionSize(p, port)

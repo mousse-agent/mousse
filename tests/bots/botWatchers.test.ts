@@ -118,6 +118,19 @@ async function woken(watcherId: string): Promise<string> {
 describe('a watcher ends and wakes the bot once', () => {
   beforeEach(allowCommands)
 
+  it('one started in a turn held to another device keeps that device: the wake it ends with is held to it too', async () => {
+    const pidFile = join(dir, `phone-${Math.random().toString(16).slice(2)}.pid`)
+    await f.bots.service.chatSend({ botId, text: 'From my phone: watch the build', clientRequestId: 'phone-watch', from: { limit: 'ask', node: 'n_phone' } })
+    const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+    const turn = await start(f, activation.id)
+    const { watcherId } = f.bots.tools.watchers!.start(botId, activation.id, { command: command('exit', pidFile), brief: 'Tell them how the build went.', title: 'Nightly build' })
+    await finish(f, turn.payload, 'completed', { text: "I'll tell you when the build is done." })
+    expect(f.store.reminder(watcherId)!.device).toEqual({ limit: 'ask', node: 'n_phone' })
+    await until(() => f.store.reminder(watcherId)?.fired !== null)
+    await f.bots.deliverDueReminders()
+    expect(f.bots.ownerTurn(wakeTurn(watcherId)!.id)).toEqual({ limit: 'ask' })
+  })
+
   it('when its command exits: with the exit code and the end of its output, framed as data; its card shows on the reply', async () => {
     const { watcherId, turn } = await watch('exit')
     const reply = chatOf(f, botId).filter((message) => message.activationId === turn.activation.id && message.author === 'bot').at(-1)!

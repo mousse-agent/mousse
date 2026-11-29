@@ -129,9 +129,22 @@ export interface ScheduledJobBot {
    * The other device it was added for: from that device (`bots.schedules.add`), or by the bot in a turn held to that
    * device's limit (`bot_schedule_add`). Its runs act on the owner's threads no wider than `limit` and that device's
    * limit at each run, and only read them once the device no longer reaches the bot. `node` is absent when the device
-   * was not named. Absent: added on this computer, and its runs are held to no device.
+   * was not named. Absent: added on this computer, and its runs are held to no device. One that is there but can't be
+   * read (`readOnly`, or no known limit) only reads them.
    */
-  device?: { node?: string; limit: PermissionMode }
+  device?: { node?: string; limit: PermissionMode; readOnly?: true }
+}
+
+/**
+ * The bot and other device a job an agent made was held to (`schedule_create` in a bot's turn held to that device's
+ * limit). Each run is held to the narrower of `limit` and that device's limit then, and runs at Ask once the device no
+ * longer reaches the bot or can't be read (`readOnly`).
+ */
+export interface ScheduledJobHeldTo {
+  botId: string
+  node?: string
+  limit: PermissionMode
+  readOnly?: true
 }
 
 /** The saved agent a job's runs use (`ScheduledJob.agent`): its latest published revision at each run. */
@@ -318,6 +331,8 @@ export interface ScheduledJob {
    * sets it; no protocol request can. A run is the stricter of this, `permissionMode` and the thread's mode.
    */
   permissionCeiling?: PermissionMode
+  /** Daemon-only: made by a bot in a turn held to another device, whose limit then holds each run too. */
+  heldTo?: ScheduledJobHeldTo
   /**
    * The thread and run of the agent that created the job; absent for jobs people create. `requestId` is the
    * creating call's key, so a retried call finds the job it already made.
@@ -427,6 +442,8 @@ export interface CreateScheduledJobInput {
   tellMe?: TellMe
   /** Daemon-only: the protocol refuses it, and the daemon sets it from the creator's mode. */
   permissionCeiling?: PermissionMode
+  /** Daemon-only, like `permissionCeiling`: the device a bot's turn that made it was held to. */
+  heldTo?: ScheduledJobHeldTo
   createdBy?: ScheduledJob['createdBy']
   accessCap?: import('./settings').AgentAccessLevel
   /** Daemon-only, like `accessCap`: the protocol refuses it. */

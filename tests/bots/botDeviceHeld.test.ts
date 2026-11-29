@@ -2,7 +2,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { RpcContext, RpcMethod } from '../../src/mms/net/contracts'
 import { remoteBotMethods, type RemoteBotMethod } from '../../src/mms/bridge/remote/RemoteBots'
 import type { PermissionMode } from '../../src/shared/permissionMode'
-import { botFixture, createBot, finish, start, type BotFixture } from './botFixture'
+import type { JobThreadView } from '../../src/mms/bots/jobs'
+import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
+import { botTools } from '../../src/mms/run/mcp/appTools/bots'
+import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
+import { MousseConfigStore, jobToDefinition } from '../../src/mms/config/MousseConfigStore'
+import { ScheduledJobStore } from '../../src/mms/scheduled/ScheduledJobStore'
+import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 /**
  * What a bot does with the owner's threads in a turn that acts for another device is held to that device's limit here
@@ -141,5 +147,163 @@ describe('what a turn held to another device sets up for later is held to that d
     f.clock.now += 2 * MIN
     await f.bots.deliverDueReminders()
     expect(f.bots.ownerTurn(f.store.activationByKey(`wake:${wakeId}`)!.id)).toEqual({})
+  })
+})
+
+const tools = new Map(botTools(() => ({ host: f.bots.tools })).map((tool) => [tool.name, tool]))
+async function tool(name: string, prepared: PreparedBotTurn, threadId: string, args: Record<string, unknown>): Promise<{ text: string; isError?: boolean }> {
+  const ctx = {
+    caller: { threadId, runId: 'r', provider: 'pi', accessLevel: 'lineage' },
+    turn: { threadId, bot: prepared.authority },
+    toolCallId: `call-${Math.random()}`,
+    signal: new AbortController().signal,
+    transport: 'mcp'
+  } as unknown as ToolCallContext
+  return (tools.get(name) as MousseTool).handler(args, ctx)
+}
+
+describe('what comes back from a turn held to another device is held to that device too', () => {
+  const threads = new Map<string, JobThreadView>()
+  beforeEach(() => {
+    threads.clear()
+    f.host.jobThread = (threadId) => threads.get(threadId)
+  })
+
+  /** A turn from the phone at Ask (or, with none, this computer's window) has the bot start thread `threadId`. */
+  async function handOff(threadId: string, id: string, limit?: PermissionMode) {
+    const { activation, turn } = await chatTurn('Fix the login page in Web.', id, limit)
+    f.bots.openJob(botId, activation.id, { threadId, title: 'Fix the login page', project: 'Web', sent: 'Fix the login redirect in Web.' })
+    threads.set(threadId, { status: 'running', title: 'Fix the login page' })
+    await finish(f, turn.payload, 'completed', { text: 'Started a thread for it.' })
+  }
+  const keyed = (prefix: string) => f.store.listActivations(botId).filter((row) => row.idempotencyKey.startsWith(prefix))
+
+  it('the thread messaging the bot, and its end, each start a turn held to the device', async () => {
+    await handOff('t1', 'p1', 'ask')
+    await f.bots.threadMessage(botId, 't1', { message: 'Which branch?', title: 'Fix the login page', requestKey: 'k1', maxWaiting: 3 })
+    const [message] = keyed('threadmsg:')
+    expect(f.bots.ownerTurn(message!.id)).toEqual({ limit: 'ask' })
+    await finish(f, (await start(f, message!.id)).payload, 'completed', { text: 'Main.' })
+
+    threads.set('t1', { status: 'done', title: 'Fix the login page', result: 'Fixed.' })
+    f.bots.threadRunEnded('t1')
+    await flush()
+    const [notice] = keyed('job:')
+    expect(f.bots.ownerTurn(notice!.id)).toEqual({ limit: 'ask' })
+    // Once the device no longer reaches the bot, the notice turn only reads the owner's threads.
+    now.set(PHONE, null)
+    expect(f.bots.ownerTurn(notice!.id)).toBeUndefined()
+  })
+
+  it('from this computer\'s window, the same are held to no device', async () => {
+    await handOff('t2', 'd1')
+    await f.bots.threadMessage(botId, 't2', { message: 'Which branch?', title: 'Fix the login page', requestKey: 'k1', maxWaiting: 3 })
+    expect(f.bots.ownerTurn(keyed('threadmsg:')[0]!.id)).toEqual({})
+    await finish(f, (await start(f, keyed('threadmsg:')[0]!.id)).payload, 'completed', { text: 'Main.' })
+    threads.set('t2', { status: 'done', title: 'Fix the login page', result: 'Fixed.' })
+    f.bots.threadRunEnded('t2')
+    await flush()
+    expect(f.bots.ownerTurn(keyed('job:')[0]!.id)).toEqual({})
+  })
+
+  it('a device losing the bot withdraws its waiting message, but not the thread\'s message held to it', async () => {
+    await handOff('t1', 'p1', 'ask')
+    await chatTurn('Meanwhile, sort my threads.', 'p2', 'ask')
+    // At another limit, so it starts a turn of its own rather than joining the running one.
+    await f.bots.service.chatSend({ botId, text: 'And then the mail.', clientRequestId: 'p3', from: { limit: 'accept_edits', node: PHONE } })
+    const owners = f.store.activationByKey('chat:p3')!
+    await f.bots.threadMessage(botId, 't1', { message: 'Which branch?', title: 'Fix the login page', requestKey: 'k1', maxWaiting: 3 })
+    const [message] = keyed('threadmsg:')
+    expect(f.store.laneActivations(botId, 'chat', ['queued']).map((row) => row.id).sort()).toEqual([owners.id, message!.id].sort())
+    expect(message!.trigger).toMatchObject({ owner: { node: PHONE } })
+    expect(await f.bots.service.withdrawQueued((_botId, node) => node === PHONE)).toBe(1)
+    expect(f.store.activation(owners.id)!.status).toBe('cancelled')
+    expect(f.store.activation(message!.id)!.status).toBe('queued')
+  })
+
+  it('a question from the device\'s turn going with its default when nobody answers', async () => {
+    const { activation, turn } = await chatTurn('From my phone: find me a flat.', 'p1', 'ask')
+    const asked = JSON.parse((await tool('question_ask', turn.prepared, turn.payload.threadId, { question: 'Which flat?', choices: ['Flat A', 'Flat B'], ifNoAnswer: 'default', default: 'Flat A', after: 30 })).text)
+    expect(asked).toMatchObject({ asked: true })
+    await finish(f, turn.payload, 'completed', { text: 'I found two.' })
+    const bubble = chatOf(f, botId).find((message) => message.question && message.activationId === activation.id)!
+    f.clock.now = Date.parse(bubble.at) + 31 * MIN
+    await f.bots.deliverDueReminders()
+    await flush()
+    const defaulted = f.store.activationByKey(`question:${bubble.question!.questionId}:default`)!
+    expect(f.bots.ownerTurn(defaulted.id)).toEqual({ limit: 'ask' })
+  })
+})
+
+describe('a saved device that can\'t be read only reads the owner\'s threads, never acts as this computer\'s own', () => {
+  const unreadable = [['not JSON', '{limit'], ['empty', '{}'], ['an unknown limit', '{"limit":"root","node":"n_phone"}'], ['an empty limit', '{"limit":""}'], ['not an object', '"ask"']] as const
+
+  it.each(unreadable)('a reminder\'s device: %s', async (_name, saved) => {
+    const { activation, turn } = await chatTurn('Sort my threads in a minute.', 'd1')
+    const { reminderId } = f.bots.tools.reminders.add(botId, activation.id, { dueAt: new Date(f.clock.now + MIN).toISOString(), text: 'Sorting now.', work: { title: 'Sort', brief: 'Sort the threads.' } })
+    await finish(f, turn.payload, 'completed', { text: 'In a minute.' })
+    f.store.run('UPDATE bot_reminders SET device_json = ? WHERE id = ?', saved, reminderId)
+    f.clock.now += 2 * MIN
+    await f.bots.deliverDueReminders()
+    expect(f.bots.ownerTurn(f.store.activationByKey(`reminder:${reminderId}`)!.id)).toBeUndefined()
+  })
+
+  it.each([...unreadable.map(([name, saved]) => [name, JSON.parse(saved.startsWith('{l') ? '"x"' : saved)] as const), ['read-only', { limit: 'full', readOnly: true }]])('a schedule\'s device in the saved jobs: %s', async (_name, device) => {
+    now.set(PHONE, 'full')
+    const methods = remoteBotMethods({ bots: () => f.bots.service, deviceLimit: () => 'full' })
+    await call(methods, 'bots.schedules.add', { botId, when: { kind: 'interval', minutes: 60 }, prompt: 'Tidy my threads.' }, phone)
+    const config = (f.scheduler as unknown as { store: { config: MousseConfigStore } }).store.config
+    config.updateScheduledSection({ jobs: f.scheduler.listJobs().map((row) => {
+      const definition = jobToDefinition(row)
+      if (definition.bot) (definition.bot as { device?: unknown }).device = device
+      return definition
+    }) })
+    expect(f.bots.ownerTurn(await nextRun())).toBeUndefined()
+  })
+
+  it('a turn\'s saved device', async () => {
+    const { activation, turn } = await chatTurn('From my phone: sort my threads.', 'p1', 'ask')
+    f.store.run("UPDATE bot_activations SET trigger_json = json_set(trigger_json, '$.owner', json('{}')) WHERE id = ?", activation.id)
+    expect(f.bots.ownerTurn(activation.id)).toBeUndefined()
+    // What it sets up from then on only reads too, on this build and on an older one.
+    const { reminderId } = f.bots.tools.reminders.add(botId, activation.id, { dueAt: new Date(f.clock.now + MIN).toISOString(), text: 'Again.', work: { title: 'Sort', brief: 'Sort again.' } })
+    expect(f.store.reminder(reminderId)!.device).toEqual({ limit: 'ask', readOnly: true })
+    await finish(f, turn.payload, 'completed', { text: 'In a minute.' })
+    f.clock.now += 2 * MIN
+    await f.bots.deliverDueReminders()
+    expect(f.bots.ownerTurn(f.store.activationByKey(`reminder:${reminderId}`)!.id)).toBeUndefined()
+  })
+})
+
+describe('an older build that saves the jobs', () => {
+  it('drops a schedule\'s device; this build puts it back', async () => {
+    now.set(PHONE, 'ask')
+    const methods = remoteBotMethods({ bots: () => f.bots.service, deviceLimit: () => 'accept_edits' })
+    await call(methods, 'bots.schedules.add', { botId, when: { kind: 'interval', minutes: 60 }, prompt: 'Tidy my threads.' }, phone)
+    const config = (f.scheduler as unknown as { store: { config: MousseConfigStore } }).store.config
+    config.updateScheduledSection({ jobs: f.scheduler.listJobs().map((row) => {
+      const definition = jobToDefinition(row)
+      if (definition.bot) delete definition.bot.device
+      return definition
+    }) })
+    expect(f.scheduler.listJobs()[0]!.bot!.device).toBeUndefined()
+    expect(new ScheduledJobStore(config).restoreDroppedFields()).toHaveLength(1)
+    expect(f.scheduler.listJobs()[0]!.bot!.device).toEqual({ limit: 'accept_edits', node: PHONE })
+    expect(f.bots.ownerTurn(await nextRun())).toEqual({ limit: 'ask' })
+  })
+
+  it('drops the device of a job a bot made for another device; this build puts it back', () => {
+    const config = (f.scheduler as unknown as { store: { config: MousseConfigStore } }).store.config
+    const jobs = new ScheduledJobStore(config)
+    const heldTo = { botId, node: PHONE, limit: 'accept_edits' as PermissionMode }
+    const job = jobs.createJob({ name: 'Tidy', prompt: 'Tidy my threads.', schedule: { kind: 'interval', minutes: 60 }, createdBy: { threadId: 'bot-chat' }, permissionCeiling: 'accept_edits', tellMe: 'always', heldTo })
+    config.updateScheduledSection({ jobs: jobs.listJobs().map((row) => {
+      const definition = jobToDefinition(row)
+      delete definition.heldTo
+      return definition
+    }) })
+    expect(jobs.getJob(job.id)!.heldTo).toBeUndefined()
+    expect(jobs.restoreDroppedFields()).toEqual([job.id])
+    expect(jobs.getJob(job.id)!.heldTo).toEqual(heldTo)
   })
 })
