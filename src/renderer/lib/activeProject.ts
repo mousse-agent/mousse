@@ -6,6 +6,8 @@ export interface ActiveProjectInput {
   /** Project of the composer workspace draft, falling back to the thread's own. */
   draftProjectId: string | undefined
   draftWorktree?: boolean
+  /** With `draftWorktree`: the branch the new worktree starts from, when the new-thread menu picked one. */
+  draftBaseBranch?: string
   /** Project the selected thread belongs to. */
   threadProjectId: string | null
   projects: ReadonlyArray<{ id: string; path: string }>
@@ -20,6 +22,8 @@ export interface ActiveProjectInput {
     workspaceGeneration?: number
     /** Why the thread's own worktree cannot be read now (not on disk, its drive not answering); `path` is then null. */
     unavailable?: string
+    /** The folder is the thread's last one known in this window; its own lookup has not answered yet. */
+    cached?: boolean
   }
 }
 
@@ -39,6 +43,16 @@ export interface ActiveProject {
   workspaceGeneration?: number
   /** Why the thread's own worktree cannot be read now; the Git section says so instead of reading anything. */
   unavailable?: string
+  /**
+   * The new chat will work in a new worktree, made when its first message is sent: there is no folder to read yet.
+   * `baseBranch` is the branch it starts from when the new-thread menu picked one; absent, the project folder's own.
+   */
+  plannedWorktree?: { baseBranch?: string }
+  /**
+   * The folder is the thread's last one known in this window (the thread location cache), shown until the thread's own
+   * lookup answers; nothing that could change the folder (the automatic upstream check) runs on it.
+   */
+  cached?: true
   /** Looks the folder up again (Retry). */
   retry?: () => void
 }
@@ -46,11 +60,15 @@ export interface ActiveProject {
 /**
  * The project and folder the surfaces beside the thread work on. An empty new
  * chat follows the project picked in the composer, since picking only changes
- * the workspace draft; any other thread keeps its own project and resolved folder.
+ * the workspace draft; with a new worktree picked it has no folder yet, only where the worktree will start
+ * (`plannedWorktree`). Any other thread keeps its own project and resolved folder.
  */
 export function resolveActiveProject(input: ActiveProjectInput): ActiveProject {
   if (input.isNewChat && input.draftProjectId) {
-    if (input.draftWorktree) return { projectId: input.draftProjectId, path: null, key: null, loading: true, provisioning: true, workspaceThreadId: null }
+    if (input.draftWorktree) {
+      const plannedWorktree = input.draftBaseBranch ? { baseBranch: input.draftBaseBranch } : {}
+      return { projectId: input.draftProjectId, path: null, key: null, loading: false, workspaceThreadId: null, plannedWorktree }
+    }
     const path = input.projects.find((project) => project.id === input.draftProjectId)?.path ?? null
     return { projectId: input.draftProjectId, path, key: path ? folderKey({ projectId: input.draftProjectId, workspaceThreadId: null }) : null, loading: false, workspaceThreadId: null }
   }
@@ -58,6 +76,7 @@ export function resolveActiveProject(input: ActiveProjectInput): ActiveProject {
   const workspaceThreadId = input.isNewChat ? null : input.resolved.workspaceThreadId ?? null
   const workspaceGeneration = workspaceThreadId ? input.resolved.workspaceGeneration : undefined
   const unavailable = input.isNewChat ? undefined : input.resolved.unavailable
+  const cached = !input.isNewChat && input.resolved.cached === true
   return {
     projectId,
     path: input.resolved.path,
@@ -66,7 +85,8 @@ export function resolveActiveProject(input: ActiveProjectInput): ActiveProject {
     ...(input.resolved.provisioning ? { provisioning: true } : {}),
     workspaceThreadId,
     ...(workspaceGeneration !== undefined ? { workspaceGeneration } : {}),
-    ...(unavailable ? { unavailable } : {})
+    ...(unavailable ? { unavailable } : {}),
+    ...(cached ? { cached: true as const } : {})
   }
 }
 

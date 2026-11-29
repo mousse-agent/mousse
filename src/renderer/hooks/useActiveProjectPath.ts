@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import { folderRecheckKey, resolveActiveProject, type ActiveProject } from '../lib/activeProject'
+import { folderRecheckKey, resolveActiveProject, type ActiveProject, type ActiveProjectInput } from '../lib/activeProject'
 import { isNewEmptyThread, localWorkspaceFor } from '../lib/newThread'
 import { useAppStore } from '../stores/appStore'
 import { isQualifiedId } from '../../shared/threadRef'
@@ -97,13 +97,19 @@ const SHARE_MS = 2_000
 /**
  * {@link resolveWorkspaceProjectPath}, with every caller that asks while one recent lookup runs sharing it. A lookup
  * asked as fresh (`fresh`, a number from {@link nextFresh}: Retry, or Mousse saying the worktree changed) joins only one
- * started for that number or a later one; callers that ask with the same number share it.
+ * started for that number or a later one; callers that ask with the same number share it. Each answer is kept in the
+ * thread location cache.
  */
 function resolveShared(scope: string, threadId: string | null, fresh = 0): Promise<ResolvedWorkspace> {
   const running = resolving.get(scope)
   if (running && running.fresh >= fresh && Date.now() - running.at < SHARE_MS) return running.lookup
+  listenForChanges()
+  const since = threadId ? locationToken(threadId) : null
   const entry = { lookup: resolveWorkspaceProjectPath(threadId, fresh || undefined), at: Date.now(), fresh }
-  entry.lookup = entry.lookup.finally(() => { if (resolving.get(scope) === entry) resolving.delete(scope) })
+  entry.lookup = entry.lookup.then((workspace) => {
+    if (threadId && since !== null) rememberLocation(scope, threadId, since, workspace)
+    return workspace
+  }).finally(() => { if (resolving.get(scope) === entry) resolving.delete(scope) })
   resolving.set(scope, entry)
   return entry.lookup
 }
@@ -118,20 +124,114 @@ const nextFresh = (): number => ++freshLookups
  */
 const changedAt = new Map<string, number>()
 const changeListeners = new Set<() => void>()
-let stopChanges: (() => void) | undefined
 function subscribeChanges(listener: () => void): () => void {
+  listenForChanges()
   changeListeners.add(listener)
-  stopChanges ??= window.mousse?.git?.onHeadsChanged?.((event) => {
-    for (const threadId of event?.threadIds ?? []) changedAt.set(threadId, nextFresh())
-    for (const notify of changeListeners) notify()
-  })
-  return () => {
-    changeListeners.delete(listener)
-    if (!changeListeners.size) {
-      stopChanges?.()
-      stopChanges = undefined
-    }
+  return () => { changeListeners.delete(listener) }
+}
+
+/**
+ * The thread location cache: the folder each thread's own lookup last found in this window, by profile and thread,
+ * with its worktree's generation. A revisit, or a thread being opened, knows its folder (and so the key of its Git
+ * state) on the first paint; the lookup still runs and replaces it. A thread's entry is dropped when Mousse says its
+ * worktree changed (`git.headsChanged`: made, rebuilt, restored, renamed), and every entry when the window's link to
+ * its service changes (a reconnect may have missed those), so a rebuilt worktree's older generation is never shown.
+ * A stopgap until the service sends each thread's placement: local threads stop using it then, and it is deleted once
+ * no supported service or computer needs it.
+ */
+const knownLocations = new Map<string, { threadId: string; location: ResolvedWorkspace }>()
+const locationListeners = new Set<() => void>()
+/** Counts the times every entry was dropped: a lookup started before one keeps nothing. */
+let locationsDropped = 0
+let stopListening: Array<(() => void) | undefined> | null = null
+
+/** What a lookup must still match when it answers for its answer to be kept: nothing dropped the thread's entry since. */
+function locationToken(threadId: string): string {
+  return `${locationsDropped}:${changedAt.get(threadId) ?? 0}`
+}
+
+function notifyLocations(): void {
+  for (const notify of locationListeners) notify()
+}
+
+/**
+ * Keeps a lookup's answer for its thread: the folder it found, or nothing when it found none (not on disk, not
+ * answering, still being made). Never an older generation of the same worktree over the one kept.
+ */
+function rememberLocation(scope: string, threadId: string, since: string, workspace: ResolvedWorkspace): void {
+  if (since !== locationToken(threadId)) return
+  const known = knownLocations.get(scope)?.location
+  if (!workspace.path) {
+    if (known && knownLocations.delete(scope)) notifyLocations()
+    return
   }
+  if (known?.workspaceThreadId && known.workspaceThreadId === workspace.workspaceThreadId &&
+    (known.workspaceGeneration ?? 0) > (workspace.workspaceGeneration ?? 0)) return
+  const { path, workspaceThreadId, workspaceGeneration } = workspace
+  if (known && known.path === path && known.workspaceThreadId === workspaceThreadId && known.workspaceGeneration === workspaceGeneration) return
+  knownLocations.set(scope, { threadId, location: { path, workspaceThreadId, ...(workspaceGeneration !== undefined ? { workspaceGeneration } : {}) } })
+  notifyLocations()
+}
+
+/**
+ * Listens, for the window's whole life, to Mousse saying a thread's worktree changed and to the window's link to its
+ * service: the location cache must hear both even while nothing that shows a thread's folder is mounted.
+ */
+function listenForChanges(): void {
+  if (stopListening || typeof window === 'undefined') return
+  stopListening = [
+    window.mousse?.git?.onHeadsChanged?.((event) => {
+      for (const threadId of event?.threadIds ?? []) {
+        changedAt.set(threadId, nextFresh())
+        for (const [scope, known] of knownLocations) if (known.threadId === threadId) knownLocations.delete(scope)
+      }
+      notifyLocations()
+      for (const notify of changeListeners) notify()
+    }),
+    window.mousse?.app?.onServiceConnectionChanged?.(() => {
+      locationsDropped++
+      if (!knownLocations.size) return
+      knownLocations.clear()
+      notifyLocations()
+    })
+  ]
+}
+
+function subscribeLocations(listener: () => void): () => void {
+  listenForChanges()
+  locationListeners.add(listener)
+  return () => { locationListeners.delete(listener) }
+}
+
+/** A test's fresh start: stops listening and forgets every kept location, running lookup and worktree change. */
+export function forgetThreadLocations(): void {
+  for (const stop of stopListening ?? []) stop?.()
+  stopListening = null
+  knownLocations.clear()
+  resolving.clear()
+  changedAt.clear()
+  locationsDropped = 0
+}
+
+const noLocation = (): undefined => undefined
+
+/** A kept location as a surface gets it: the folder, not yet confirmed by this switch's own lookup. */
+function cachedResolved(location: ResolvedWorkspace): ActiveProjectInput['resolved'] {
+  return { path: location.path, loading: false, workspaceThreadId: location.workspaceThreadId, workspaceGeneration: location.workspaceGeneration, cached: true }
+}
+
+/**
+ * The folder the thread worked in when this window last looked it up (the thread location cache), or null when it has
+ * not since the cache was last dropped. The Git section shows it for a thread being opened, before its view is here.
+ */
+export function useCachedThreadLocation(threadId: string | null): ActiveProject | null {
+  const profileId = useAppStore((s) => s.profileId)
+  const projects = useAppStore((s) => s.projects)
+  const threadProjectId = useAppStore((s) => (threadId ? s.threads.find((thread) => thread.id === threadId)?.projectId ?? null : null))
+  const scope = `${profileId}:${threadId ?? '__blank__'}`
+  const known = useSyncExternalStore(subscribeLocations, () => (threadId ? knownLocations.get(scope)?.location : undefined), noLocation)
+  if (!threadId || !known) return null
+  return resolveActiveProject({ isNewChat: false, draftProjectId: undefined, threadProjectId, projects, resolved: cachedResolved(known) })
 }
 
 // No worktree change has been heard before the window is live (a server render).
@@ -152,13 +252,13 @@ export function useActiveProjectLocation(): ActiveProject {
     s.threads.find((thread) => thread.id === s.activeThreadId),
     s.messages.length
   ))
-  const { projectId: draftProjectId, worktreeEnabled: draftWorktree } = useAppStore(useShallow((s) => {
-    const { projectId, worktreeEnabled } = localWorkspaceFor(
+  const { projectId: draftProjectId, worktreeEnabled: draftWorktree, baseBranch: draftBaseBranch } = useAppStore(useShallow((s) => {
+    const { projectId, worktreeEnabled, baseBranch } = localWorkspaceFor(
       s.composerWorkspaceDrafts[s.activeThreadId ?? '__blank__'],
       s.threads.find((thread) => thread.id === s.activeThreadId),
       s.projects
     )
-    return { projectId, worktreeEnabled }
+    return { projectId, worktreeEnabled, baseBranch }
   }))
   const scope = `${profileId}:${activeThreadId ?? '__blank__'}`
   const [resolved, setResolved] = useState<({ scope: string; changed: number } & ResolvedWorkspace) | null>(null)
@@ -197,15 +297,19 @@ export function useActiveProjectLocation(): ActiveProject {
     return () => { cancelled = true }
   }, [activeThreadId, scope, recheck, warmOnly, changed, fresh])
 
+  // Until this switch's lookup answers, the folder the thread was last found in, if this window knows it.
+  const known = useSyncExternalStore(subscribeLocations, () => (activeThreadId ? knownLocations.get(scope)?.location : undefined), noLocation)
+  const live = resolved?.scope === scope && resolved.changed === changed ? resolved : null
   const location = resolveActiveProject({
     isNewChat,
     draftProjectId,
     draftWorktree,
+    ...(draftBaseBranch ? { draftBaseBranch } : {}),
     threadProjectId,
     projects,
-    resolved: resolved?.scope === scope && resolved.changed === changed
-      ? { path: resolved.path, loading: resolved.pending === true, provisioning: resolved.pending, workspaceThreadId: resolved.workspaceThreadId, workspaceGeneration: resolved.workspaceGeneration, unavailable: resolved.unavailable }
-      : { path: null, loading: true, workspaceThreadId: null }
+    resolved: live
+      ? { path: live.path, loading: live.pending === true, provisioning: live.pending, workspaceThreadId: live.workspaceThreadId, workspaceGeneration: live.workspaceGeneration, unavailable: live.unavailable }
+      : known ? cachedResolved(known) : { path: null, loading: true, workspaceThreadId: null }
   })
   return { ...location, retry }
 }

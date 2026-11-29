@@ -2,16 +2,20 @@
 /**
  * The side card's Git section never shows another thread's Git state. Switching from a thread whose branch shows to
  * another one, nothing of the first shows: not while the second is being opened (chosen in the sidebar, its view not
- * here yet: `openingThreadId`), and not while its folder lookup and status are on their way. The section says
- * "Checking…" until the second's own answer comes.
+ * here yet: `openingThreadId`), and not while its folder lookup and status are on their way. A thread this window
+ * never looked up says "Checking…" until its own answer comes; one it looked up before shows its branch at once,
+ * while it opens and after, and the automatic look at its remote waits for its own lookup.
  *
  * Switches: to another thread with its own worktree, to a thread in the project's folder, to a thread whose worktree
- * a storage rule retired, and back to the first thread while the second's lookup has not answered.
+ * a storage rule retired, back to the first thread while the second's lookup has not answered, and back to a thread
+ * shown before while its lookup and status are on their way.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { GitSection } from '../../src/renderer/components/sideCard/GitSection'
+import { forgetThreadLocations } from '../../src/renderer/hooks/useActiveProjectPath'
+import { useUpstreamCheckStore } from '../../src/renderer/stores/upstreamCheckStore'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useGitStatusStore } from '../../src/renderer/stores/gitStatusStore'
 import type { GitHeadsRequest, GitScope, GitStatusSnapshot, GitThreadHead, Thread } from '../../src/shared/types'
@@ -19,7 +23,10 @@ import type { GitHeadsRequest, GitScope, GitStatusSnapshot, GitThreadHead, Threa
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const PROJECT = '/work/repo'
-const status = (branch: string): GitStatusSnapshot => ({ isRepo: true, branch, upstream: null, tracking: 'none', ahead: 0, behind: 0, changes: [], inProgress: null, hasRemote: false })
+/** How every folder's branch tracks its remote; a tracked branch's remote is looked at by the section on its own. */
+let tracking: GitStatusSnapshot['tracking'] = 'none'
+const status = (branch: string): GitStatusSnapshot => ({ isRepo: true, branch, upstream: tracking === 'tracked' ? `origin/${branch}` : null, tracking, ahead: 0, behind: 0, changes: [], inProgress: null, hasRemote: tracking === 'tracked' })
+const checkUpstream = vi.fn(async (_scope: GitScope) => ({ state: 'none' as const }))
 const own = (id: string): GitThreadHead => ({ own: true, branch: `mousse/${id}`, folder: `/wt/${id}`, generation: 0, lifecycle: 'ready' })
 const HEADS: Record<string, GitThreadHead> = {
   a: own('a'),
@@ -65,6 +72,10 @@ function Card() {
 
 beforeEach(async () => {
   vi.useFakeTimers()
+  forgetThreadLocations()
+  tracking = 'none'
+  checkUpstream.mockClear()
+  useUpstreamCheckStore.setState({ entries: {} })
   held = new Set()
   waiting.length = 0
   ;(window as unknown as { mousse: unknown }).mousse = {
@@ -79,6 +90,7 @@ beforeEach(async () => {
         const folder = scope.workspaceThreadId ?? 'project'
         return hold(`status:${folder}`, () => status(folder === 'project' ? 'main' : `mousse/${folder}`))
       },
+      checkUpstream,
       log: async () => [],
       branches: async () => ({ current: 'main', branches: ['main'] }),
       diffStats: async () => ({ additions: 0, deletions: 0, filesChanged: 0 })
@@ -132,4 +144,34 @@ it('going back to the first thread before the second answered shows the first ag
   await release('status:b')
   expect(shown()).toContain('mousse/a')
   expect(shown()).not.toContain('mousse/b')
+})
+
+it('going back to a thread shown before shows its branch at once, while it opens and after, never "Checking…"', async () => {
+  await select('b')
+  expect(shown()).toContain('mousse/b')
+  held = new Set(['heads:a', 'status:a'])
+  await choose('a')
+  expect(shown()).toContain('mousse/a')
+  expect(shown()).not.toContain('mousse/b')
+  expect(shown()).not.toContain('Checking…')
+  await viewArrives()
+  await advance(5_000)
+  expect(shown()).toContain('mousse/a')
+  expect(shown()).not.toContain('Checking')
+  await release('heads:a')
+  await release('status:a')
+  expect(shown()).toContain('mousse/a')
+})
+
+it('looks at a tracked branch’s remote only once the thread’s own lookup answered, never from the folder remembered', async () => {
+  tracking = 'tracked'
+  await select('b')
+  checkUpstream.mockClear()
+  held = new Set(['heads:a'])
+  await select('a')
+  await advance(1_000)
+  expect(shown()).toContain('mousse/a')
+  expect(checkUpstream).not.toHaveBeenCalled()
+  await release('heads:a')
+  expect(checkUpstream).toHaveBeenCalledWith(expect.objectContaining({ workspaceThreadId: 'a' }))
 })

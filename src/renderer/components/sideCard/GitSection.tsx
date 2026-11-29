@@ -12,7 +12,7 @@ import { openSurface } from '../../lib/surfaces'
 import { useActiveThreadPullRequest, type ActiveThreadPullRequest } from '../../hooks/useActiveThreadPullRequest'
 import { useAppStore } from '../../stores/appStore'
 import { useTransientError } from '../../hooks/useTransientError'
-import { abortGitInProgress, continueGitInProgress, GIT_STATUS_SLOW_ERROR, initGitRepository, pullGit, pushGitBranch, type GitStatusView } from '../../stores/gitStatusStore'
+import { abortGitInProgress, continueGitInProgress, initGitRepository, pullGit, pushGitBranch, useGitStatus, type GitStatusView } from '../../stores/gitStatusStore'
 import { cancelGitOperation, useGitOperation } from '../../stores/gitOperationStore'
 import { useUpstreamCheck } from '../../stores/upstreamCheckStore'
 import { isActive } from '../git/gitOperationLogic'
@@ -20,8 +20,9 @@ import { pullResultNotice } from '../git/gitSyncLogic'
 import type { PullRequestDetail, ThreadPullRequestLink } from '../../../shared/pullRequests'
 import { useRetiredWorktreeNote } from './useRetiredWorktreeNote'
 import { GIT_LOOKUP_BUDGET_MS, useStillPending } from './useStillPending'
-import { WORKTREE_NOT_ON_DISK } from '../../hooks/useActiveProjectPath'
-import { gitScopeFor } from '../../lib/activeProject'
+import { useCachedThreadLocation, WORKTREE_NOT_ON_DISK } from '../../hooks/useActiveProjectPath'
+import { useProjectFolderBranch } from '../../hooks/useThreadBranch'
+import { gitScopeFor, type ActiveProject } from '../../lib/activeProject'
 import type { GitInProgress, GitPullRequestLookup, GitPullStrategy, GitUpstreamCheck } from '../../../shared/types'
 import { useGitActionRunner } from '../git/useGitActionRunner'
 import { BranchPicker } from './BranchPicker'
@@ -42,6 +43,7 @@ import {
   diffStatLabel,
   GIT_BUSY_REASON,
   GIT_CHECKING_LABEL,
+  GIT_STILL_CHECKING_LABEL,
   gitActionLock,
   gitCanRetry,
   gitCollapsedLabel,
@@ -229,6 +231,8 @@ interface GitSectionViewProps {
   collapsedLabel: string | null
   /** Reads the folder and its status again; offered while what shows is a read that did not answer. */
   onRetry?: () => void
+  /** `collapsedLabel` names where a new worktree not made yet will start: the section keeps the repository's collapse choice. */
+  plannedWorktree?: boolean
   /** The folder is not a repository (or is gone), so the section offers Initialize Git, open from the start. */
   canInitialize?: boolean
   /** "Worktree removed by cleanup on …" while a cleanup rule's retirement of the thread's worktree stands. */
@@ -257,6 +261,7 @@ export function GitSectionView({
   pullRequestLink = null,
   collapsedLabel,
   onRetry,
+  plannedWorktree = false,
   canInitialize = false,
   retiredNote = null,
   upstreamCheck = null,
@@ -286,10 +291,10 @@ export function GitSectionView({
     }
     const initLock = gitActionLock(running, 'init')
     const label = collapsedLabel ?? 'No project folder'
-    const settled = label !== GIT_CHECKING_LABEL
-    // A folder Git can be started in, or a read that did not answer, shows its button right away and opens like a
+    const settled = label !== GIT_CHECKING_LABEL && label !== GIT_STILL_CHECKING_LABEL
+    // A folder Git can be started in, a read that did not answer, or a new worktree of a repository opens like a
     // repository's section; any other settled answer collapses the section and keeps its own remembered choice.
-    const quiet = settled && !(canInitialize && path) && !onRetry
+    const quiet = settled && !(canInitialize && path) && !onRetry && !plannedWorktree
     return (
       <SideCardSection
         title="Git"
@@ -487,11 +492,11 @@ export function GitSectionView({
   )
 }
 
-/** Nothing of a folder: what the section shows while another thread is being opened. */
+/** Nothing of a folder: what the section shows while a thread this window never looked up is being opened. */
 function nothingShown(source: ActiveThreadPullRequest): ActiveThreadPullRequest {
   return {
     ...source,
-    location: { ...source.location, path: null, key: null, loading: true, workspaceThreadId: null, workspaceGeneration: undefined, unavailable: undefined },
+    location: { ...source.location, path: null, key: null, loading: true, workspaceThreadId: null, workspaceGeneration: undefined, unavailable: undefined, plannedWorktree: undefined, cached: undefined, retry: undefined },
     git: { status: null, commits: [], branches: null, diffStats: null, loading: true, loaded: false, error: null, refresh: source.git.refresh, retry: source.git.retry },
     path: null,
     ownThreadId: null,
@@ -505,27 +510,46 @@ function nothingShown(source: ActiveThreadPullRequest): ActiveThreadPullRequest 
   }
 }
 
+/**
+ * What the section shows of a thread being opened: the folder this window last found it in and that folder's Git
+ * state, or nothing (and "Checking…") when this window never looked it up. Its pull requests wait for its view.
+ */
+function openingShown(source: ActiveThreadPullRequest, threadId: string, location: ActiveProject | null, git: GitStatusView): ActiveThreadPullRequest {
+  const nothing = nothingShown(source)
+  if (!location) return nothing
+  return { ...nothing, location, git, path: location.key, projectId: location.projectId, ownThreadId: threadId, folderThreadId: pullRequestReadThreadId(threadId, location.workspaceThreadId) }
+}
+
+const NO_FOLDER = { projectId: null, workspaceThreadId: null }
+
 /** The branch, how many files changed and the thread's pull requests, for the folder the thread works on. */
 export function GitSection({ threadId }: SideCardSectionContext) {
   const source = useActiveThreadPullRequest(threadId)
   // A thread being opened is chosen in the sidebar while the chat still shows the one before (`openingThreadId`). The
-  // section shows nothing of the thread before: it says "Checking…" until the chosen thread's own folder answers.
-  const switching = useAppStore((s) => s.openingThreadId !== null && s.openingThreadId !== threadId)
-  const { location, git, path, projectId, ownThreadId, link, lookup: pullRequest, detail, detailError } = switching ? nothingShown(source) : source
-  const { loading } = location
+  // section shows nothing of the thread before: it shows the chosen thread's last known folder, or "Checking…".
+  const openingId = useAppStore((s) => (s.openingThreadId !== null && s.openingThreadId !== threadId ? s.openingThreadId : null))
+  const opening = useCachedThreadLocation(openingId)
+  const openingGit = useGitStatus(opening?.key ?? null, gitScopeFor(opening ?? NO_FOLDER))
+  const switching = openingId !== null
+  const shown = switching ? openingShown(source, openingId, opening, openingGit) : source
+  const { location, git, path, projectId, ownThreadId, link, lookup: pullRequest, detail, detailError } = shown
+  const { loading, plannedWorktree } = location
+  // A new worktree starts from the branch picked for it, else from the project folder's own.
+  const projectFolder = useProjectFolderBranch(plannedWorktree && !plannedWorktree.baseBranch ? projectId : null)
   // The folder lookup and the first status read together have a budget (a drive asleep, a busy service): past it the
-  // section says so and offers Retry, and an answer that comes later still shows.
+  // section says it is still checking and offers Retry, and an answer that comes later still shows.
   const [attempt, setAttempt] = useState(0)
-  // A first status read the store gave up on (`GIT_STATUS_SLOW_ERROR`) counts as not answering too.
-  const pathSlow = useStillPending(!switching && ((loading && !location.provisioning) || (path !== null && !git.loaded)), `${threadId ?? ''}:${attempt}`, GIT_LOOKUP_BUDGET_MS) || git.error === GIT_STATUS_SLOW_ERROR
+  const pathSlow = useStillPending(!switching && ((loading && !location.provisioning) || (path !== null && !git.loaded)), `${threadId ?? ''}:${attempt}`, GIT_LOOKUP_BUDGET_MS)
   const collapse = {
     hasProject: projectId !== null,
     pathPending: loading,
     pathSlow,
+    ...(plannedWorktree ? { planned: { from: plannedWorktree.baseBranch ?? projectFolder?.branch ?? null } } : {}),
     ...(location.unavailable ? { unavailable: location.unavailable } : {}),
     hasPath: path !== null,
     loaded: git.loaded,
-    status: git.status
+    status: git.status,
+    error: git.error
   }
   const collapsedLabel = gitCollapsedLabel(collapse)
   const retry = gitCanRetry(collapsedLabel) || (location.unavailable && location.unavailable !== WORKTREE_NOT_ON_DISK)
@@ -537,7 +561,8 @@ export function GitSection({ threadId }: SideCardSectionContext) {
     : undefined
   // Only for a worktree that is not on disk: the note's read is not on the way to the status.
   const retiredNote = useRetiredWorktreeNote(location.unavailable === WORKTREE_NOT_ON_DISK ? ownThreadId : null, !loading)
-  const upstreamCheck = useUpstreamCheck(path, gitScopeFor(location), git.status?.tracking === 'tracked')
+  // The automatic look at the remote waits for this switch's own lookup of the folder: never on a remembered one.
+  const upstreamCheck = useUpstreamCheck(path, gitScopeFor(location), git.status?.tracking === 'tracked' && !location.cached)
   return (
     <GitSectionView
       threadId={threadId}
@@ -553,6 +578,7 @@ export function GitSection({ threadId }: SideCardSectionContext) {
       pullRequestLink={link}
       collapsedLabel={collapsedLabel}
       onRetry={retry}
+      plannedWorktree={plannedWorktree !== undefined}
       canInitialize={canInitRepository(collapse)}
       retiredNote={retiredNote}
       upstreamCheck={upstreamCheck}

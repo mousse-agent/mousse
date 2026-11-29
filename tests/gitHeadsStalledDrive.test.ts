@@ -1,20 +1,28 @@
 /**
- * A drive that stops answering never holds `git.heads` past its bound: each folder on it answers that it is not
- * answering within `HEAD_ANSWER_MS` (under the 3 s the side card's Retry promises), at most two reads wait on the
- * drive at once whatever the number of cards, and the drive's other folders answer at once after that.
+ * A drive that stops answering never holds `git.heads` past its bound: a read running on it past `HEAD_ANSWER_MS`
+ * (under the 3 s the side card's Retry promises) answers that the drive is not answering, at most two reads run on
+ * the drive at once whatever the number of cards, and while a read there runs past its budget the drive's other reads
+ * answer at once. A read's budget starts when it is admitted: waiting behind reads that answer in time never fails
+ * a read or marks the drive.
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { dispatchMethod, type HandlerContext } from '../src/mms/protocol/handlers'
 import { folderHead, HEAD_ANSWER_MS, pendingHeadReads } from '../src/mms/workspace/threadHeads'
 import type { GitHeadsResult } from '../src/shared/types'
 
-const waits = vi.hoisted(() => ({ started: 0, hang: (_path: string) => true }))
+const hangs = () => new Promise<void>(() => undefined)
+const waits = vi.hoisted(() => ({ started: 0, answer: (_path: string): Promise<void> => new Promise(() => undefined) }))
 vi.mock('../src/mms/files/folderAccess', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/mms/files/folderAccess')>(),
   waitForFolderAccess: ([path]: string[]) => {
     waits.started++
-    return waits.hang(path) ? new Promise(() => undefined) : Promise.resolve()
+    return waits.answer(path)
   }
+}))
+// Git's files are not read: the drive's answer time is all the test controls.
+vi.mock('../src/mms/git/gitHead', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/mms/git/gitHead')>(),
+  folderBranch: async () => ({ repo: true, branch: 'main' })
 }))
 
 const onVolume = (name: string, drive: string) =>
@@ -23,7 +31,7 @@ const onVolume = (name: string, drive: string) =>
 beforeEach(() => {
   vi.useFakeTimers()
   waits.started = 0
-  waits.hang = () => true
+  waits.answer = hangs
 })
 afterEach(() => vi.useRealTimers())
 
@@ -74,7 +82,7 @@ it('answers the healthy volume while two admitted reads on another volume are he
   const stalled = onVolume('independently-stalled', 'S')
   const healthy = process.cwd()
   const getProject = (id: string) => ({ path: id === 'healthy' ? healthy : `${stalled}/${id}` })
-  waits.hang = (path) => path !== healthy
+  waits.answer = (path) => path === healthy ? Promise.resolve() : hangs()
   const mms = { runOwnedRequest: owned, projects: { getProject } }
   const blocked = batch(mms, { projectIds: ['one', 'two'] })
   await vi.advanceTimersByTimeAsync(0)
@@ -88,7 +96,7 @@ it('answers the healthy volume while two admitted reads on another volume are he
   expect((await blocked).projects.one).toMatchObject({ error: expect.stringMatching(/not answering/) })
 })
 
-it('removes expired waiters across batches while both drive slots stay held', async () => {
+it('answers at once, across batches, while both drive slots are held by reads past their budget', async () => {
   const stalled = onVolume('queue-stalled', 'T')
   const mms = {
     runOwnedRequest: owned,
@@ -106,11 +114,49 @@ it('removes expired waiters across batches while both drive slots stay held', as
   for (let attempt = 1; attempt <= 4; attempt++) {
     const queued = batch(mms, { threadIds, attempt })
     await vi.advanceTimersByTimeAsync(0)
-    expect.soft(pendingHeadReads(stalled)).toBe(threadIds.length)
-    await vi.advanceTimersByTimeAsync(HEAD_ANSWER_MS)
     expect((await queued).threads.three).toMatchObject({ error: expect.stringMatching(/not answering/) })
-    expect.soft(pendingHeadReads(stalled)).toBe(0)
+    expect(pendingHeadReads(stalled)).toBe(0)
     expect(waits.started).toBe(2)
   }
   expect(mms.threads.peekThreadLocation).not.toHaveBeenCalled()
+})
+
+it('a read that waits past the budget behind reads that answer in time still answers, and marks nothing', async () => {
+  const folder = `${onVolume('busy', 'U')}/repo`
+  // Each read takes most of its budget: the last two wait 3 s for a slot, past the budget, and run 1.5 s.
+  waits.answer = () => new Promise((done) => { setTimeout(done, 1_500) })
+  const answers = Promise.all(Array.from({ length: 6 }, () => folderHead(folder)))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(waits.started).toBe(2)
+  expect(pendingHeadReads(folder)).toBe(4)
+  await vi.advanceTimersByTimeAsync(4_500)
+  expect(await answers).toEqual(Array.from({ length: 6 }, () => ({ repo: true, branch: 'main' })))
+  expect(waits.started).toBe(6)
+
+  // Nothing marked the drive: the next read runs and answers.
+  waits.answer = () => Promise.resolve()
+  expect(await folderHead(folder)).toEqual({ repo: true, branch: 'main' })
+})
+
+it('a read running past its budget marks its drive until it finishes, and fails the reads waiting there', async () => {
+  const folder = `${onVolume('slow', 'V')}/repo`
+  const finish: Array<() => void> = []
+  waits.answer = () => new Promise((done) => { finish.push(done) })
+  const running = [folderHead(folder), folderHead(folder)]
+  const queued = folderHead(folder)
+  await vi.advanceTimersByTimeAsync(HEAD_ANSWER_MS - 1)
+  expect(pendingHeadReads(folder)).toBe(1)
+  await vi.advanceTimersByTimeAsync(1)
+  for (const answer of [...running, queued]) expect(await answer).toMatchObject({ error: expect.stringMatching(/not answering/) })
+  expect(pendingHeadReads(folder)).toBe(0)
+  // While the late reads run, a new read answers at once without touching the drive; a Retry has no free slot either.
+  expect(await folderHead(folder)).toMatchObject({ error: expect.stringMatching(/not answering/) })
+  expect(waits.started).toBe(2)
+
+  // The late reads finish after all: the drive is read again at once, with no penalty time.
+  for (const done of finish) done()
+  await vi.advanceTimersByTimeAsync(0)
+  waits.answer = () => Promise.resolve()
+  expect(await folderHead(folder)).toEqual({ repo: true, branch: 'main' })
+  expect(waits.started).toBe(3)
 })
