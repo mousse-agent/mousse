@@ -79,6 +79,9 @@ span.bot-header-name { display: flex; align-items: center; gap: 6px; }
 .bot-header-model { position: relative; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--text-secondary); }
 .bot-header-model:hover, .bot-header-model.is-open { background: color-mix(in srgb, var(--text-secondary) 12%, transparent); color: var(--text-primary); }
 .bot-header-model:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
+/* A bot of another computer this one can't set up now: greyed, saying why in its title. */
+.bot-header-model[aria-disabled='true'] { opacity: .5; cursor: default; }
+.bot-header-model[aria-disabled='true']:hover { background: none; color: var(--text-secondary); }
 .bot-model-ring { position: absolute; inset: 0; pointer-events: none; }
 .bot-model-ring-track { fill: none; stroke: color-mix(in srgb, var(--text-secondary) 18%, transparent); }
 .bot-model-ring-fill { fill: none; stroke: var(--usage-level); stroke-linecap: round; }
@@ -701,6 +704,7 @@ html[data-theme] .bot-prompt-card textarea.bot-prompt-field { background: transp
 .bot-memory-actions button.is-strong { color: var(--accent); font-weight: 600; }
 .bot-memory-actions button.is-danger { color: var(--error, #e79090); font-weight: 600; }
 .bot-memory-actions button:disabled { opacity: .5; }
+.bot-memory-actions button:disabled:hover { color: var(--text-secondary); cursor: default; }
 .bot-memory-ask { font-size: 11px; color: var(--text-primary); }
 .bot-memory-error { margin: 4px 0 0; font-size: 11px; color: var(--error, #e79090); }
 .bot-memory-empty { padding: 12px 0; }

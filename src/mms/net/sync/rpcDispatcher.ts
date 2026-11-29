@@ -239,7 +239,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     try {
       this.authorize(name, context.caller, capability)
       method.authorize?.(params, context)
-      method.authorizeNew?.(params, context)
+      await method.authorizeNew?.(params, context)
       if (context.signal.aborted) throw new NetError('cancelled')
       this.options.executions.transition(id, 'running', this.options.clock.now())
       const returned = await method.handle(params, {
@@ -355,6 +355,10 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     const record = this.options.executions.get(alias.execution as ExecutionRecord['id'])
     if (!record) throw new NetError('outcome_uncertain')
     return this.terminal(record)
+  }
+  /** The method an earlier request of `peer`'s named, by its id; undefined for one never admitted here. */
+  methodOf(id: RpcId, peer: RpcCaller): string | undefined {
+    return this.alias(id, peer)?.method
   }
   async cancel(id: RpcId, peer: RpcCaller): Promise<void> {
     const alias = this.alias(id, peer)

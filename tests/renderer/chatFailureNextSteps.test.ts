@@ -284,6 +284,15 @@ describe('a stopped run', () => {
     render(createElement(RunInterruptedNotice, {}))
     expect(continueButton()).toBeUndefined()
   })
+
+  it('keeps Continue off while another run is starting', () => {
+    const onContinue = vi.fn()
+    render(createElement(RunInterruptedNotice, { onContinue, failed: 'Mousse is busy. Try again in a moment.', disabled: true }))
+    expect(text()).toContain("Couldn't continue: Mousse is busy. Try again in a moment.")
+    act(() => continueButton()!.click())
+    expect(continueButton()!.disabled).toBe(true)
+    expect(onContinue).not.toHaveBeenCalled()
+  })
 })
 
 describe('a run a restart left uncertain (SPEC §16.4)', () => {
@@ -325,7 +334,8 @@ describe('a run a restart left uncertain (SPEC §16.4)', () => {
   it('the turn actions continue the run acknowledged, through the window\'s continuation', () => {
     const continueRunOf = vi.fn()
     const actions = createTurnActions({ prompt: () => undefined, send: vi.fn(), continueRunOf })
-    actions.continueUncertain!('run:1')
-    expect(continueRunOf).toHaveBeenCalledWith('run:1')
+    const failed = vi.fn()
+    actions.continueUncertain!('run:1', failed)
+    expect(continueRunOf).toHaveBeenCalledWith('run:1', failed)
   })
 })

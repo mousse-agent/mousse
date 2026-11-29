@@ -103,8 +103,13 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  min-width: 0;
 }
 .chat-run-interrupted svg { flex-shrink: 0; }
+/* A refused Continue: the reason wraps under a long message; the X takes the danger colour. */
+.chat-run-interrupted-failed { overflow-wrap: anywhere; }
+.chat-run-interrupted-label:has(.chat-run-interrupted-failed) svg { color: var(--danger); }
+.chat-run-interrupted-action:disabled { color: var(--text-secondary); cursor: default; background: transparent; }
 .chat-run-interrupted-action {
   height: 24px;
   padding: 0 8px;

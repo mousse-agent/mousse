@@ -2096,6 +2096,83 @@ describe('real identity + SQLite + TLS + mux sessions', () => {
     supervisor.close()
     expect(clock.pending()).toBe(0)
   })
+  it('keeps retrying across transient outage errors (rate_limited, quota_exceeded, outcome_uncertain) and wakes on retryIfWaiting without unblocking fatal blocks', async () => {
+    const p = await profiles(),
+      clock = new FakeClock(Date.now())
+    const errors = [
+      new NetError('rate_limited'),
+      new NetError('quota_exceeded'),
+      new NetError('outcome_uncertain')
+    ]
+    let attempts = 0
+    const supervisor = new SyncSupervisor({
+      identity: p.bIdentity,
+      clock,
+      random: () => 1,
+      connect: async () => {
+        const next = errors[attempts++]
+        if (next) throw next
+        const connection = await sessions(p)
+        await Promise.all([connection.a.opened, connection.b.opened])
+        return connection.b
+      }
+    })
+    resources.push(() => supervisor.close())
+    await vi.waitFor(() => expect(supervisor.lastError()).toBe('rate_limited'))
+    expect(supervisor.state()).toBe('connecting')
+    clock.advance(1_000)
+    await vi.waitFor(() => expect(supervisor.lastError()).toBe('quota_exceeded'))
+    expect(supervisor.state()).toBe('connecting')
+    // quota_exceeded waits 60s, but retryIfWaiting wakes it immediately when a transport recovers.
+    supervisor.retryIfWaiting()
+    await vi.waitFor(() => expect(supervisor.lastError()).toBe('outcome_uncertain'))
+    supervisor.retryIfWaiting()
+    await supervisor.opened
+    expect(supervisor.state()).toBe('open')
+    expect(attempts).toBe(4)
+
+    // Fatal errors still block permanently and are not overridden by retryIfWaiting().
+    let fatalAttempts = 0
+    const fatal = new SyncSupervisor({
+      identity: p.bIdentity,
+      clock,
+      connect: async () => {
+        fatalAttempts++
+        throw new NetError('incompatible_peer')
+      }
+    })
+    resources.push(() => fatal.close())
+    await fatal.opened.catch(() => {})
+    expect(fatal.state()).toBe('closed')
+    fatal.retryIfWaiting()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(fatalAttempts).toBe(1)
+  })
+  it('fails the session cleanly if schedulePing throws and maps socket errors to route_unreachable', async () => {
+    const p = await profiles(),
+      clock = new FakeClock(Date.now()),
+      connection = await sessions(p, { clock })
+    await Promise.all([connection.a.opened, connection.b.opened])
+    const closed: unknown[] = []
+    connection.b.onClosed((error) => closed.push(error))
+    vi.spyOn(connection.b as unknown as { probeClock: () => void }, 'probeClock').mockImplementationOnce(
+      () => {
+        throw new NetError('rate_limited')
+      }
+    )
+    clock.advance(20_000)
+    await vi.waitFor(() => expect(connection.b.state()).toBe('closed'))
+    expect(closed[0]).toMatchObject({ code: 'rate_limited' })
+
+    const second = await sessions(p)
+    await Promise.all([second.a.opened, second.b.opened])
+    const closedSecond: unknown[] = []
+    second.b.onClosed((error) => closedSecond.push(error))
+    ;(second.b as unknown as { fail: (cause: unknown) => void }).fail(
+      Object.assign(new Error('unexpected EOF'), { code: 'ERR_SSL_UNEXPECTED_EOF_WHILE_READING' })
+    )
+    expect(closedSecond[0]).toMatchObject({ code: 'route_unreachable' })
+  })
   it('reconnects subscriptions after cancelling a started send without replaying the mutation', async () => {
     const p = await profiles(),
       clock = new FakeClock(Date.now()),

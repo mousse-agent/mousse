@@ -64,6 +64,7 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.update': { botId, name: 'Pip' },
     'bots.reminders.snooze': { botId, messageId: 'm1', choice: '10m' },
     'bots.reminders.cancel': { botId, reminderId: REM },
+    'bots.schedules.add': { botId, when: { kind: 'interval', minutes: 60 }, prompt: 'Check the inbox.' },
     'bots.schedules.remove': { botId, scheduleId: 'daily' },
     'bots.permissions.set': { botId, permissionId: 'p1', enabled: false },
     'bots.permissions.revoke': { botId, permissionId: 'p1' },
@@ -73,8 +74,16 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.model.get': { botId },
     'bots.model.setSlots': { botId, oneWork: true },
     'bots.model.setImage': { botId, pick: null },
+    'bots.model.setCustom': { botId, name: 'research', pick: null },
+    'bots.chat.clear': { botId },
+    'bots.memory.wipe': { botId },
+    'bots.reset': { botId },
     'bots.devices.get': { botId },
-    'bots.devices.set': { botId, access: { mode: 'this_computer' } }
+    'bots.devices.set': { botId, access: { mode: 'this_computer' } },
+    'bots.browser.get': { botId },
+    'bots.browser.open': { botId },
+    'bots.browser.hold': { botId, viewId: 'v1', request: { op: 'take' } },
+    'bots.browser.send': { botId, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'back' } }] }
   }
 }
 const NAMED = Object.keys(REMOTE_BOT_METHODS).filter((name) => name !== 'bots.create' && name !== 'bots.model.choices') as Named[]
@@ -85,7 +94,7 @@ async function outcome(methods: RpcMethod[], name: RemoteBotMethod, params: unkn
   try {
     const valid = method.validate ? method.validate(params) : params
     method.authorize?.(valid, context)
-    method.authorizeNew?.(valid, context)
+    await method.authorizeNew?.(valid, context)
     await method.handle(valid, context)
     return { ok: true }
   } catch (error) {
@@ -690,7 +699,8 @@ it.each(['send', 'not_now'] as const)('held-action %s rechecks real bot Reach an
   const params = { botId, actionId: 'action-one', digest: 'shown', answer }
   const context = { ...as(PHONE), execution: 'execution-action-one' } as RpcContext
   expect(await outcome(methods, 'bots.actions.answer', params, context)).toEqual({ ok: true })
-  expect(backend).toHaveBeenCalledExactlyOnceWith(params)
+  // With the device that answered and its limit here, which the result turn is held to.
+  expect(backend).toHaveBeenCalledExactlyOnceWith({ ...params, from: { limit: 'accept_edits', node: PHONE } })
   expect(admission).toHaveBeenCalledExactlyOnceWith(params)
   const method = methods.find(method => method.method === 'bots.actions.answer')!
   store.set(botId, { mode: 'chosen', nodes: [LAPTOP] })

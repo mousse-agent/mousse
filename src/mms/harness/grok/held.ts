@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, posix, win32 } from 'node:path'
 import { withUserEnv } from '../cliConfig'
 import { grokHome, grokSystemDir } from './credential'
 
@@ -101,7 +101,9 @@ export function grokHeldPolicyProblem(heldHome: string, options: { systemDir?: s
  */
 export function grokHeldEnv(env: NodeJS.ProcessEnv, heldHome: string, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
   const home = variable(env, 'GROK_HOME')
-  const authPath = variable(env, 'GROK_AUTH_PATH') ?? join(grokHome(home ? { GROK_HOME: home } : {}), 'auth.json')
+  // The home is a path on `platform`, which names where Grok runs: a Windows home is read as one wherever this runs.
+  const paths = platform === 'win32' ? win32 : posix
+  const authPath = variable(env, 'GROK_AUTH_PATH') ?? (home && paths.isAbsolute(home) ? paths.join(home, 'auth.json') : join(grokHome({}), 'auth.json'))
   const held: NodeJS.ProcessEnv = { ...env }
   for (const name of Object.keys(held)) if (HELD_REPLACED.includes(platform === 'win32' ? name.toUpperCase() : name)) delete held[name]
   return withUserEnv(held, { ...GROK_HELD_SWITCHES, GROK_HOME: heldHome, GROK_AUTH_PATH: authPath, GROK_WORKTREE_INHERITS_MAIN_APPROVALS: 'false' }, platform)

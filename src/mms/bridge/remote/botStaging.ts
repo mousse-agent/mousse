@@ -10,7 +10,6 @@ import {
   BOT_STAGE_TTL_MS,
   REMOTE_BOT_FILE_BYTES
 } from '../../../shared/bots/personal/remoteFiles'
-import { SVG_SNIFF_BYTES, looksLikeSvg } from './botFiles'
 
 export interface BotStagingLimits {
   /** One file. Default `REMOTE_BOT_FILE_BYTES`. */
@@ -180,8 +179,7 @@ export class BotStaging {
 
   /**
    * The next part of a file `caller` began for `botId`, at exactly the bytes received so far. A part that can't be
-   * taken drops the file; the device sends it again from the start. The whole file's start is looked at again when its
-   * last part is in: an SVG is never kept.
+   * taken drops the file; the device sends it again from the start.
    */
   async append(caller: string, botId: string, id: string, offset: number, part: Buffer): Promise<{ stage: string; received: number; size: number }> {
     const file = this.own(caller, botId, id)
@@ -203,11 +201,7 @@ export class BotStaging {
       file.received += part.length
       if (file.received === file.size) {
         file.handle = undefined
-        try {
-          await this.checkWhole(file, handle)
-        } finally {
-          await handle.close()
-        }
+        await handle.close()
       }
     } catch (error) {
       this.remove([file])
@@ -216,14 +210,6 @@ export class BotStaging {
       file.busy = false
     }
     return { stage: id, received: file.received, size: file.size }
-  }
-
-  /** Refuses a whole file whose start is SVG, whatever its first part looked like. */
-  private async checkWhole(file: Staged, handle: FileHandle): Promise<void> {
-    const head = Buffer.alloc(Math.min(SVG_SNIFF_BYTES, file.size))
-    const { bytesRead } = await handle.read(head, 0, head.length, 0)
-    if (looksLikeSvg(head.subarray(0, bytesRead), bytesRead === file.size))
-      throw new NetError('conflict', 'SVG files can’t be sent to another computer.', { details: { reason: 'svg' } })
   }
 
   /**

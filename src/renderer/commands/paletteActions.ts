@@ -1,3 +1,4 @@
+import { runWithToast } from '../lib/actionToast'
 import { createAndSelectProjectThread, selectThread } from '../lib/threadActions'
 import { scrollToMessage } from '../stores/chatNavigationStore'
 import { useAppStore, type PaletteMode } from '../stores/appStore'
@@ -75,6 +76,6 @@ export function chooseCommandPaletteItem(item: PaletteItem): void {
     else if (item.kind === 'message' && item.place) void (item.place.kind === 'bot' ? useChatsStore.getState().openBot(item.place.id) : useChatsStore.getState().openChat(item.place.id))
     else if (item.kind === 'message') void openMessage(item.threadId, item.id)
     else if (item.threadId) void selectThread(item.threadId)
-    else void createAndSelectProjectThread(item.id)
+    else void runWithToast('start a thread', () => createAndSelectProjectThread(item.id), { retry: true })
   })
 }

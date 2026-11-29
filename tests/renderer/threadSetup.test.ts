@@ -127,6 +127,7 @@ describe("the sidebar's New thread before the project's provider listing has loa
     let finish!: (thread: unknown) => void
     page.create.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }) as never)
     const opened = page.createAndSelectProjectThread('p')
+    await vi.waitFor(() => expect(page.create).toHaveBeenCalledOnce())
     // The service pushes the new thread with a later change before the create answers.
     const pushed = { id: 'made', name: 'Renamed already', projectId: 'p', createdAt: '', updatedAt: '', order: -1 }
     page.useAppStore.getState().upsertThread(pushed as never)
@@ -138,7 +139,8 @@ describe("the sidebar's New thread before the project's provider listing has loa
     let answer!: (thread: unknown) => void
     later.create.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve }) as never)
     const switching = later.createAndSelectProjectThread('p')
-    later.useAppStore.setState({ profileId: 'another-profile', threads: [], activeThreadId: null })
+    await vi.waitFor(() => expect(later.create).toHaveBeenCalledOnce())
+    later.useAppStore.getState().activateProfile('another-profile')
     answer({ id: 'late', name: 'New Chat', projectId: 'p', createdAt: '', updatedAt: '', order: 0 })
     await switching
     expect(later.useAppStore.getState().threads).toEqual([])
@@ -191,7 +193,7 @@ describe("the sidebar's New thread in a project of another computer", () => {
   it('opens a draft here whose composer runs on that computer, in that project', async () => {
     const { useAppStore } = await import('../../src/renderer/stores/appStore')
     const { createAndSelectProjectThread } = await import('../../src/renderer/lib/threadActions')
-    const draft = { id: 'draft', name: 'New Chat', createdAt: '', updatedAt: '', order: 0 } as never
+    const draft = { id: 'draft', name: 'New Chat', createdAt: '', updatedAt: '', order: 0 }
     useAppStore.setState({
       profileId: 'default',
       threads: [],
@@ -199,11 +201,15 @@ describe("the sidebar's New thread in a project of another computer", () => {
       composerWorkspaceDrafts: {},
       projects: [{ id: 'mac:p', name: 'mac-proj', path: '/Users/me/mac-proj', createdAt: '', order: 0, node: 'mac' }]
     })
-    const create = vi.fn(async () => draft)
+    let finish!: (thread: typeof draft) => void
+    const create = vi.fn(() => new Promise((resolve) => { finish = resolve }))
     vi.stubGlobal('window', { mousse: { threads: { create, select: vi.fn(async () => undefined) } } })
-    await createAndSelectProjectThread('mac:p')
-    // This computer is never asked to make a thread in that computer's project; the send makes it there.
-    expect(create).toHaveBeenCalledWith()
+    const opening = createAndSelectProjectThread('mac:p')
+    await vi.waitFor(() => expect(create).toHaveBeenCalledWith())
+    expect(useAppStore.getState().activeThreadId).toBeNull()
+    expect(useAppStore.getState().composerWorkspaceDrafts.__blank__).toMatchObject({ projectId: 'mac:p', node: 'mac' })
+    finish(draft)
+    await opening
     const state = useAppStore.getState()
     expect(state.activeThreadId).toBe('draft')
     expect(state.composerWorkspaceDrafts.draft).toMatchObject({ projectId: 'mac:p', node: 'mac' })

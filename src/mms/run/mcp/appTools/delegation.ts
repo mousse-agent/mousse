@@ -141,10 +141,11 @@ export const DELEGATION_TOOL_NAMES: ReadonlySet<string> = new Set(DELEGATION_TOO
 
 /**
  * The tools both the pi loop and the Mousse MCP server offer, in one list. The older names
- * (`create_subagent(s)`, `recall_subagent`, `integrate_delegation`, `integrate_subagent`, `list_delegations`)
- * stay dispatchable for replayed transcripts and older agents but are not listed. `task_status`, `task_cancel`,
- * `list_subagents` and `continue_subagent` are variants of the thread tools now (`toolVariant`): `thread_wait`,
- * `thread_stop`, `thread_list` and `thread_send` with `subagent`, `delegationId` or `scope: family`.
+ * (`create_subagent(s)`, `integrate_delegation`, `integrate_subagent`) stay dispatchable for replayed transcripts and
+ * older agents but are not listed. `task_status`, `task_cancel`, `list_subagents`, `continue_subagent`,
+ * `recall_subagent` and `list_delegations` are variants of the thread tools now (`toolVariant`): `thread_wait`,
+ * `thread_stop`, `thread_list` and `thread_send` with `subagent`, `delegationId` or `scope: family`, and
+ * `thread_read view: delegations`.
  */
 export const LISTED_DELEGATION_TOOL_NAMES = ['delegate_task', 'answer_subagent', 'computer_list', 'model_list'] as const
 
@@ -172,9 +173,13 @@ export async function dispatchDelegationTool(host: DelegationToolHost, toolCall:
   const args = (toolCall.arguments ?? {}) as Record<string, unknown>
   const call: DelegationToolCall = { toolCallId: toolCall.id }
   switch (toolCall.name) {
+    // `thread_create kind: subagent` (`delegate_task` is its old name): its refusals name the tool and arguments it lists.
     case 'delegate_task': {
-      const prompt = requireString(args, 'prompt', 'delegate_task requires a prompt')
-      if (args.workspace !== 'isolated' && args.workspace !== 'shared') throw new Error('delegate_task requires workspace isolated or shared')
+      const prompt = requireString(args, 'prompt', 'thread_create kind "subagent" needs message: its task, standing on its own.')
+      // `isolated` unless the call names it (docs/plans/tool-api.md §2.10).
+      const workspace = args.workspace ?? 'isolated'
+      if (workspace !== 'isolated' && workspace !== 'shared')
+        throw new Error('workspace of kind "subagent" is "isolated" (the default: a worktree of its own) or "shared" (your own folder).')
       if (args.wake !== undefined && args.wake !== 'always' && args.wake !== 'settled_only') throw new Error('wake must be always or settled_only')
       if (args.readOnly !== undefined && typeof args.readOnly !== 'boolean') throw new Error('readOnly must be true or false')
       for (const key of ['instanceId', 'provider', 'model', 'effort', 'role'] as const)
@@ -184,8 +189,8 @@ export async function dispatchDelegationTool(host: DelegationToolHost, toolCall:
         throw new Error('maxMinutes must be a whole number, at least 1')
       if (args.maxMinutes !== undefined && args.computer === undefined) throw new Error('maxMinutes applies only with computer')
       if (args.effort !== undefined && args.model === undefined) throw new Error('effort needs model: name the model (model_list shows yours as current) with its reasoning level')
-      const title = requireString(args, 'title', 'delegate_task requires a title: a short role-like name for the subagent, such as "API reviewer"').trim()
-      return host.delegateTask({ prompt, title, workspace: args.workspace, wake: args.wake as DelegateTaskInput['wake'],
+      const title = requireString(args, 'title', 'thread_create kind "subagent" needs title: a short role-like name, such as "API reviewer", that you address it by later.').trim()
+      return host.delegateTask({ prompt, title, workspace, wake: args.wake as DelegateTaskInput['wake'],
         instanceId: args.instanceId as string | undefined, provider: args.provider as string | undefined, model: args.model as string | undefined, role: args.role as string | undefined,
         ...(args.effort !== undefined ? { effort: (args.effort as string).trim() } : {}),
         ...(args.readOnly === true ? { readOnly: true } : {}),
@@ -338,8 +343,9 @@ export function delegationTools(host: DelegationToolsHost): MousseTool[] {
       // A native helper's call is not the thread's own turn: what it reads never acknowledges the thread's notices (§2.7).
       const delegation = hostingTurn(ctx.turn) === ctx.turn ? own : Object.assign(Object.create(own) as DelegationToolHost, { taskStatus: (ref: SubagentRef) => own.taskStatus(ref, { acknowledge: false }) })
       // Tool arguments arrive as parsed JSON (MCP or Pi), so they are JSON values. `thread_send` names a follow-up's
-      // text content, which `continue_subagent` called prompt.
-      const named = definition.name === 'continue_subagent' && args.prompt === undefined ? { ...args, prompt: args.content } : args
+      // subagent and its text content, which `continue_subagent` called prompt and `recall_subagent` agent and task.
+      const named = definition.name === 'continue_subagent' && args.prompt === undefined ? { ...args, prompt: args.content }
+        : definition.name === 'recall_subagent' ? { ...args, agent: args.agent ?? args.subagent, task: args.task ?? args.content } : args
       const call: ToolCall = { type: 'toolCall', id: ctx.toolCallId, name: definition.name, arguments: named as JsonObject }
       return { text: await dispatchWithTimeline(delegation, call, ctx) }
     }
@@ -347,8 +353,9 @@ export function delegationTools(host: DelegationToolsHost): MousseTool[] {
   return DELEGATION_TOOLS.map((definition) => {
     // All three act on the caller's own thread or subagent, which the host's handler checks; they stay `actsAsCaller`
     // rather than loosening the thread-writing scope check for other tools.
-    // `continue_subagent` is `thread_send`'s variant: the same clientRequestId starts one follow-up under either name.
-    if (definition.name === 'delegate_task' || definition.name === 'continue_subagent' || definition.name === 'answer_subagent')
+    // `continue_subagent` and `recall_subagent` are `thread_send`'s variants: the same clientRequestId starts one follow-up
+    // under either name.
+    if (definition.name === 'delegate_task' || definition.name === 'continue_subagent' || definition.name === 'recall_subagent' || definition.name === 'answer_subagent')
       return tool(definition, { clientRequestId: CLIENT_REQUEST_ID_SCHEMA })
     return tool(definition, {})
   })
