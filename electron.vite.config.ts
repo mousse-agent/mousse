@@ -106,6 +106,22 @@ export default defineConfig({
         }
       }
     },
-    plugins: [tailwindcss(), react()]
+    plugins: [
+      tailwindcss(),
+      react(),
+      {
+        // C3 ships the renderer core before C4 and C5 add callers. Keep its lazy assets in the
+        // production build without introducing a startup import. Drop this entry with C4.
+        name: 'voice-session-entry',
+        apply: 'build',
+        buildStart() {
+          this.emitFile({
+            type: 'chunk',
+            id: resolve(__dirname, 'src/renderer/voice/VoiceSession.ts'),
+            preserveSignature: 'strict'
+          })
+        }
+      }
+    ]
   }
 })
