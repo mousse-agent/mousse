@@ -44,6 +44,21 @@
       "expiresAt": "2026-11-29T19:52:27.401Z"
     },
     {
+      "task": "codex-cold-turn-close-reason",
+      "session": "Animatrix-f688ae",
+      "machine": "Animatrix",
+      "branch": "codex-cold-turn-close-reason",
+      "paths": [
+        "src/mms/harness/vendors/codex/CodexProviderService.ts",
+        "src/mms/harness/vendors/codex/CodexAppServerClient.ts",
+        "src/mms/harness/drivers/codex.ts",
+        "src/mms/harness/gateway.ts",
+        "src/mms/harness/driver.ts"
+      ],
+      "claimedAt": "2026-11-29T20:40:14.863Z",
+      "expiresAt": "2026-11-29T22:40:14.863Z"
+    },
+    {
       "task": "codex-settings-editor",
       "session": "LAPTOP-HIEROJK7-d83269",
       "machine": "LAPTOP-HIEROJK7",
