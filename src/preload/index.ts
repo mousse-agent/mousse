@@ -1562,6 +1562,12 @@ const api = {
       ipcRenderer.on('app:serviceConnectionChanged', handler)
       return () => ipcRenderer.removeListener('app:serviceConnectionChanged', handler)
     },
+    /** This window's own connection to the service was opened again: events sent meanwhile may be missing. */
+    onWindowReconnected: (cb: () => void): (() => void) => {
+      const handler = () => cb()
+      ipcRenderer.on('app:windowReconnected', handler)
+      return () => ipcRenderer.removeListener('app:windowReconnected', handler)
+    },
     gitSetup: (): Promise<GitSetup> => ipcRenderer.invoke('app:gitSetup'),
     onGitSetupChanged: (cb: (setup: GitSetup) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, setup: GitSetup) => cb(setup)

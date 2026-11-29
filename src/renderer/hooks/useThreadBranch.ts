@@ -209,8 +209,11 @@ function watch(key: string, target: Target): () => void {
   }
 }
 
-/** A project's folder (nothing to read when null): whether it is a Git repository and its branch; undefined until read. */
-function useProjectFolderBranch(projectId: string | null): { repo: boolean; branch: string | null; detachedAt?: string } | undefined {
+/**
+ * A project's folder (nothing to read when null): whether it is a Git repository and its branch; undefined until read.
+ * The newer of the cards' read and the Git panel's status, read once if neither has it.
+ */
+export function useProjectFolderBranch(projectId: string | null): { repo: boolean; branch: string | null; detachedAt?: string } | undefined {
   const key = projectId ? projectKey(projectId) : null
   const gitKey = projectId ? folderKey({ projectId, workspaceThreadId: null }) : null
   const own = useBranchReads((state) => (key ? state[key] : undefined))
