@@ -392,7 +392,8 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     busy = target.id
     const owner = await w.d.orch.send('Work on this.', false, { threadId: target.id, clientRequestId: 'owner-busy', awaitMode: 'ack' })
     await waitFor(() => w.d.engine.getRun(owner.runId!)?.status === 'running', 'the owner\'s turn running')
-    expect(await w.archive(target.id)).toEqual({ status: 'rejected', reason: 'thread_running' })
+    // The refusal names what an Archive would stop, so the bot can tell its owner or stop it first.
+    expect(await w.archive(target.id)).toEqual({ status: 'rejected', reason: 'thread_running', blockers: [{ kind: 'turn', label: 'A turn is running' }] })
     expect(w.d.store.getThread(target.id)!.archivedAt).toBeUndefined()
     expect(w.d.engine.getRun(owner.runId!)!.status).toBe('running')
     // So is a thread whose subagent is still working.
@@ -402,7 +403,8 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     busy = child.id
     const childRun = await w.d.orch.send('Sub work.', false, { threadId: child.id, clientRequestId: 'child-busy', awaitMode: 'ack' })
     await waitFor(() => w.d.engine.getRun(childRun.runId!)?.status === 'running', 'the subagent\'s turn running')
-    expect(await w.archive(parent.id)).toEqual({ status: 'rejected', reason: 'thread_running' })
+    expect(await w.archive(parent.id)).toEqual({ status: 'rejected', reason: 'thread_running', blockers: [{ kind: 'subagent', label: 'Child' }] })
+    expect(w.d.store.getThread(parent.id)!.archivedAt).toBeUndefined()
     release()
     await w.settled(owner.runId!)
     await w.settled(childRun.runId!)
@@ -566,11 +568,15 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     expect(managed([w.chat.id]).map((thread) => [thread.threadId, launchedActive(thread)])).toEqual([[made.threadId, false]])
 
     // A question left open would keep it busy, until the thread is archived: an archived thread is never managed,
-    // whatever it left behind, and archiving it tells the chat thread.
+    // whatever it left behind, and archiving it tells the chat thread. The bot's own archive never ends that work: it is
+    // refused with what an Archive would stop, and the thread stays managed. The owner's Archive (a Stop) archives it.
     void w.orch.questions.requestAnswers([{ id: 'q2', prompt: 'Which?', options: [{ id: 'a', label: 'A' }] }], made.threadId, {}).catch(() => undefined)
     expect(managed([w.chat.id]).map((thread) => [thread.status, launchedActive(thread)])).toEqual([['needs_input', true]])
+    expect(await w.archive(made.threadId)).toEqual({ status: 'rejected', reason: 'thread_busy', blockers: [{ kind: 'queued', label: '1 queued message', count: 1 }, { kind: 'question', label: 'A question waits for you' }] })
+    expect(w.d.store.getThread(made.threadId)?.archivedAt).toBeUndefined()
+    expect(managed([w.chat.id]).map((thread) => [thread.status, launchedActive(thread)])).toEqual([['needs_input', true]])
     seen = changed.length
-    await w.archive(made.threadId)
+    await w.d.orch.archiveThread(made.threadId, true)
     expect(w.d.store.getThread(made.threadId)?.archivedAt).toBeTruthy()
     expect(managed([w.chat.id]).map((thread) => [thread.threadId, launchedActive(thread)])).toEqual([[made.threadId, false]])
     expect(changed.length).toBeGreaterThan(seen)
