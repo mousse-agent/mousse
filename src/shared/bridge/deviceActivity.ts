@@ -170,6 +170,7 @@ const TERMINAL: Phrase = phrase('Opened a terminal', 'opened a terminal', 'opene
 const TERMINAL_KILL: Phrase = phrase('Closed a terminal', 'closed a terminal', 'closed {n} terminals')
 const CREATE: Phrase = phrase('Created a thread', 'created a thread', 'created {n} threads')
 const PROJECT: Phrase = phrase('Changed a project', 'changed a project', 'changed projects {n} times')
+const TRUST_GIT: Phrase = phrase("Trusted a repository’s Git settings", "trusted a repository’s Git settings", "trusted repositories’ Git settings {n} times")
 const PROJECT_OPEN: Phrase = phrase('Opened a folder as a project', 'opened a folder as a project', 'opened {n} folders as projects')
 const CLONE: Phrase = phrase('Cloned a repository as a project', 'cloned a repository as a project', 'cloned {n} repositories as projects')
 const SOURCE_CONTROL: Phrase = phrase('Connected GitHub', 'connected GitHub', 'connected GitHub {n} times')
@@ -253,6 +254,7 @@ const PHRASES: Record<string, Phrase> = {
   'threads.stopCompaction': CONTEXT,
   'threads.setWorktreeEnabled': THREAD_SETTING,
   'threads.setExpiry': THREAD_SETTING,
+  'threads.setHidden': THREAD_SETTING,
   'thread.fork': FORK,
   'thread.mergeBack': MERGE_BACK,
   'actions.undoLatest': UNDO,
@@ -304,6 +306,7 @@ const PHRASES: Record<string, Phrase> = {
   'projects.rename': PROJECT,
   'projects.pin': PROJECT,
   'projects.remove': PROJECT,
+  'projects.trustGitSettings': TRUST_GIT,
   'projects.open': PROJECT_OPEN,
   'sourceControl.clone': CLONE,
   'sourceControl.connect': SOURCE_CONTROL,

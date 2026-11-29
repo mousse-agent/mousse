@@ -76,7 +76,7 @@ export function ThreadStartedByAgentBarView({ title, onOpen, computer, onShow }:
  * (`Thread.createdByThreadId`, the bot's chat thread) and keeps the bot's name from then (`Thread.startedByBot`). A thread
  * of another computer whose bot this device may not reach comes without the bot's name or id, and says "Started by a bot".
  * A thread an agent on another computer started names that agent's thread and computer (`Thread.startedFrom.agent`). A
- * hidden thread of this computer (`Thread.hidden`) offers Show in sidebar, also once its bot is deleted. In a bot's chat
+ * hidden thread (`Thread.hidden`), on this computer or another, offers Show in sidebar, also once its bot is deleted. In a bot's chat
  * pane (lib/botThread.ts) only Show in sidebar shows.
  */
 export function ThreadStartedByBar() {
@@ -104,9 +104,9 @@ export function ThreadStartedByBar() {
   const agentLauncherTitle = useAppStore((state) => (agentLauncher === undefined ? undefined : state.threads.find((entry) => entry.id === agentLauncher)?.name))
   // The computer that agent runs on, when it is another one.
   const launcherComputer = useComputer(agentFrom && agentFrom.node !== self ? agentFrom.node : undefined)
-  // Showing a hidden thread is asked of the computer that runs it (`threads.setHidden` is not routed).
+  // Showing a hidden thread is asked of the computer that runs it (`threads.setHidden` routes there).
   const threadId = thread?.id
-  const onShow = threadId && thread.hidden && !thread.node ? () => setThreadHidden(threadId, false) : undefined
+  const onShow = threadId && thread.hidden ? () => setThreadHidden(threadId, false) : undefined
   // In the bot's chat pane the header names the bot: no "Started by", only Show in sidebar for a hidden thread.
   const inBotPane = useShownBotThread()?.threadId === threadId && threadId !== undefined
   if (inBotPane) return onShow ? <BotThreadShowBarView onShow={() => onShow().then((shown) => { if (shown) showBotThreadInSidebar(threadId) })} /> : null
@@ -130,7 +130,7 @@ export function ThreadStartedByBar() {
     return loaded ? <ThreadStartedByAgentBarView onShow={onShow} /> : null
   }
   // A bot of another computer is not in this one's list, and is not deleted for it.
-  if (thread?.node) return <ThreadStartedByBarView name={started.name} />
+  if (thread?.node) return <ThreadStartedByBarView name={started.name} onShow={onShow} />
   // The bot is gone (or its list is not loaded yet): its name as it was, marked deleted once the list says so.
   return <ThreadStartedByBarView name={started.name} deleted={loaded} onShow={onShow} />
 }

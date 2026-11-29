@@ -334,7 +334,7 @@ export function ThreadsContextMenu({
           )}
         </Submenu>
       )}
-      {target.type === 'project' && onTrustGitSettings && !target.node && (
+      {target.type === 'project' && onTrustGitSettings && (
         <Submenu icon={<GitBranch />} label="Git">
           <button
             type="button"

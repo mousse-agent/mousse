@@ -628,9 +628,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     [unarchivedListThreads, agentThreadIds, draftedIds]
   )
   const projectListThreads = useMemo(() => withUnsentChats(availableThreads, unsentChats), [availableThreads, unsentChats])
-  // The listed threads the owner's bots started, which the Threads tab's menu and a project's menu hide. Only this
-  // computer's: a thread is hidden by the computer that runs it.
-  const shownBotThreads = useMemo(() => availableThreads.filter((thread) => thread.startedByBot && !thread.node && !thread.hidden), [availableThreads])
+  // The listed threads the owner's bots started, which the Threads tab's menu and a project's menu hide. A thread of
+  // another computer is hidden by that computer (`threads.setHidden` routes there).
+  const shownBotThreads = useMemo(() => availableThreads.filter((thread) => thread.startedByBot && !thread.hidden), [availableThreads])
   const archivedThreads = useMemo(
     () => sortArchivedThreads(archivedListThreads.filter((thread) => Boolean(thread.archivedAt) && isThreadStarted(thread) && !agentThreadIds.has(thread.id))),
     [archivedListThreads, agentThreadIds]

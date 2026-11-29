@@ -121,6 +121,16 @@ describe('bot threads in the sidebar', () => {
     expect(row('b2')).not.toBeNull()
   })
 
+  it('a bot-started thread of another computer has Hide too, asked of that computer', async () => {
+    const remote = `nod_0123456789abcdefghjkmnpqrs:r1`
+    show([byBot(remote, 'Job there', { node: 'nod_0123456789abcdefghjkmnpqrs', projectId: undefined }), byBot('b1', 'Job here')], 'threads')
+    rightClick(row(remote)!)
+    await act(async () => menuItem('Hide')!.click())
+    expect(hiddenIds()).toEqual([remote])
+    expect(row(remote)).toBeNull()
+    expect(row('b1')).not.toBeNull()
+  })
+
   it('the Threads tab\'s menu hides every listed bot thread, and opens only while there are some', async () => {
     show([thread('t1', 'Plain'), byBot('b1', 'Job one'), byBot('s1', 'Other job', { projectId: 'p2' }), byBot('x1', 'Archived job', { archivedAt: at })], 'threads')
     rightClick(threadsTab())
