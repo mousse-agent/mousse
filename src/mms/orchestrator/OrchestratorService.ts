@@ -7460,19 +7460,20 @@ export class OrchestratorService extends EventEmitter {
   /**
    * "Use your threads" no longer holds for a bot (Remove, or its switch went off in About): the messages it sent that
    * wait in its owner's threads and have not started are taken out of their queues, and each thread says so in one line.
-   * A message already running is left to finish; its owner can stop it. Returns how many were withdrawn.
+   * A message already running is left to finish; its owner can stop it. `threadIds`: the bot's chat threads its messages
+   * were sent from (the owner's side's and the notices'). Returns how many were withdrawn.
    */
-  withdrawBotThreadMessages(bot: { homeThreadId: string; name: string }): number {
+  withdrawBotThreadMessages(bot: { threadIds: readonly string[]; name: string }): number {
     const engine = this.runEngine
     if (!engine) return 0
     let threads: string[]
     try {
       // Only threads where one of its messages has a run that has not started: one query, so the settings save that
       // switches it off never reads the queue of every thread the bot ever messaged.
-      threads = [...new Set([
-        ...engine.store.receiptThreadsWithWaitingRuns(`thread_send:${bot.homeThreadId}:`, 'send'),
-        ...engine.store.receiptThreadsWithWaitingRuns(`thread_create:${bot.homeThreadId}:`, 'send')
-      ])]
+      threads = [...new Set(bot.threadIds.flatMap((from) => [
+        ...engine.store.receiptThreadsWithWaitingRuns(`thread_send:${from}:`, 'send'),
+        ...engine.store.receiptThreadsWithWaitingRuns(`thread_create:${from}:`, 'send')
+      ]))]
     } catch (error) {
       console.warn('the threads a bot messaged could not be read', { error: error instanceof Error ? error.message : String(error) })
       return 0
@@ -7482,7 +7483,7 @@ export class OrchestratorService extends EventEmitter {
       let withdrawn = 0
       try {
         this.mutateQueue(threadId, (items) => {
-          const gone = items.filter((item) => item.state !== 'claimed' && item.origin?.kind === 'agent' && item.origin.threadId === bot.homeThreadId)
+          const gone = items.filter((item) => item.state !== 'claimed' && item.origin?.kind === 'agent' && item.origin.threadId !== undefined && bot.threadIds.includes(item.origin.threadId))
           if (gone.length === 0) return items
           this.releaseQueuedRows(gone)
           this.cancelQueuedRuns(gone.map((item) => item.runId))
