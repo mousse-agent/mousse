@@ -20,9 +20,9 @@ export interface InstallHolder {
 
 /** Which of the holders Mousse may close, and which belong to another program. */
 export interface SortedHolders {
-  /** Started by Mousse (below its own process), or left behind by a parent that has exited. */
+  /** Helpers left behind by a parent that has exited. */
   closable: InstallHolder[]
-  /** Running under another live program: a terminal, an editor, the CLI's own app. */
+  /** Running under a live program (a terminal, an editor, another agent), or the CLI itself. */
   outside: InstallHolder[]
 }
 
@@ -88,27 +88,19 @@ function inside(path: string, folder: string): boolean {
 }
 
 /**
- * Sorts the processes running from `folder`. One below `self` (Mousse's process) was started by
- * Mousse. One whose parent has exited was left behind: it serves nobody, unless it is the CLI itself
- * (`cli`, its file name), which a person may have started from a window that has closed since.
- * Everything else runs under another program, and Mousse leaves it alone.
+ * Sorts the processes running from `folder`, once the entries' own processes have exited
+ * (`releaseExecutable`). A helper whose parent has exited was left behind: it serves nobody. The
+ * CLI itself (`cli`, its file name) is never closed, nor is anything with a live parent, even one
+ * below Mousse: Codex typed in Mousse's terminal, or run by another agent's shell, is someone's work.
  */
 export function sortHolders(listed: readonly RunningProcess[], folder: string, cli: string, self: number): SortedHolders {
-  const byPid = new Map(listed.map((entry) => [entry.pid, entry]))
-  const below = (entry: RunningProcess): boolean => {
-    const seen = new Set<number>()
-    for (let current: RunningProcess | undefined = entry; current && !seen.has(current.pid); current = byPid.get(current.ppid)) {
-      if (current.ppid === self) return true
-      seen.add(current.pid)
-    }
-    return false
-  }
+  const running = new Set(listed.map((entry) => entry.pid))
   const sorted: SortedHolders = { closable: [], outside: [] }
   for (const entry of listed) {
     if (!entry.path || entry.pid === self || !inside(entry.path, folder)) continue
     const holder = { pid: entry.pid, ppid: entry.ppid, name: basename(entry.path) }
-    const orphan = !byPid.has(entry.ppid) && holder.name.toLowerCase() !== cli.toLowerCase()
-    if (below(entry) || orphan) sorted.closable.push(holder)
+    const orphan = !running.has(entry.ppid) && holder.name.toLowerCase() !== cli.toLowerCase()
+    if (orphan) sorted.closable.push(holder)
     else sorted.outside.push(holder)
   }
   return sorted

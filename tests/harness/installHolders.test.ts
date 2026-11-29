@@ -3,7 +3,7 @@ import { packageFolder, parseRunningProcesses, releaseInstallFolder, sortHolders
 
 /**
  * Issue #2264: before WinGet replaces Codex, nothing may run from its package folder. Mousse closes
- * what it started or what was left behind, and names what another program runs.
+ * helpers left behind and names everything else, Codex run inside Mousse included.
  */
 const FOLDER = 'C:\\Users\\me\\AppData\\Local\\Microsoft\\WinGet\\Packages\\OpenAI.Codex_Microsoft.Winget.Source_8wekyb3d8bbwe'
 const at = (name: string) => `${FOLDER}\\${name}`
@@ -24,9 +24,11 @@ describe('the package folder an update replaces', () => {
 })
 
 describe('who holds the package folder', () => {
-  // Rows: Mousse's own process tree, a shell the user runs Codex in, and processes elsewhere.
+  // Rows: Codex under Mousse (its terminal or another agent's shell), a left-behind helper, Codex in
+  // the user's own terminal, and processes elsewhere.
   const listed: RunningProcess[] = [
     { pid: MOUSSE, ppid: 1, path: 'C:\\Program Files\\Mousse\\Mousse.exe' },
+    // Codex typed in Mousse's terminal panel: someone's work, though below Mousse.
     { pid: 200, ppid: MOUSSE, path: at('codex.exe') },
     { pid: 201, ppid: 200, path: at('codex-code-mode-host.exe') },
     // A helper whose Codex was closed: its parent is gone.
@@ -43,10 +45,10 @@ describe('who holds the package folder', () => {
     { pid: 502, ppid: 1, path: `${FOLDER}-other\\codex.exe` }
   ]
 
-  it('closes what Mousse started and what was left behind, and leaves programs of others alone', () => {
+  it('closes only helpers left behind, and leaves every Codex with a live parent alone, inside Mousse too', () => {
     const sorted = sortHolders(listed, FOLDER, 'codex.exe', MOUSSE)
-    expect(sorted.closable.map((holder) => holder.pid).sort()).toEqual([200, 201, 300])
-    expect(sorted.outside.map((holder) => holder.pid).sort()).toEqual([301, 401, 402])
+    expect(sorted.closable.map((holder) => holder.pid).sort()).toEqual([300])
+    expect(sorted.outside.map((holder) => holder.pid).sort()).toEqual([200, 201, 301, 401, 402])
   })
 
   it('reads the process list PowerShell prints, paths with spaces included', () => {
