@@ -132,6 +132,8 @@ export interface WorkflowDefinitionsClient {
   saveDraft(query: WorkflowSaveDraftRequest): Promise<WorkflowDocument>
   publish(query: WorkflowPublishRequest): Promise<WorkflowDocument>
   archive?(query: { profileId: string; id: string }): Promise<void>
+  /** Undo of Archive. */
+  unarchive?(query: { profileId: string; id: string }): Promise<void>
   duplicate?(query: { profileId: string; id: string }): Promise<WorkflowDocument>
   importBundle(query: {
     profileId: string

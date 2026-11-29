@@ -30,7 +30,7 @@ import {
 import { cliNames, findOnPath, lockedEnv, ownedLaunchEnv, ownedUserEnv } from '../env'
 import { CLAUDE_LOCKED_PROFILE, CLAUDE_MANAGED_POLICY_REFUSAL, CLAUDE_NATIVE_TOOLS, claudeLockedCaps, claudeLockedHoldsBots, claudeSandboxFact } from '../claude/locked'
 import { readClaudeManagedPolicy, remoteSettingsHoldPolicy, type ManagedPolicyReadInput } from '../claude/managedPolicy'
-import { CLAUDE_LOCKED_TOOLS_ITEMS, compatibilityFields, CONTAINMENT_EVIDENCE, hasContainmentEvidence, type ContainmentEvidence } from '../compatibility'
+import { CLAUDE_LOCKED_TOOLS_ITEMS, CONTAINMENT_EVIDENCE, hasContainmentEvidence, type ContainmentEvidence } from '../containmentEvidence'
 import { CLAUDE_INSTANCE_ID } from '../../../shared/providerInstances'
 import { compareVersions, decodeInstanceConfig, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver, type InstanceConfig } from '../driver'
 import { ownedHomeProblem } from '../ownedHome'
@@ -288,7 +288,6 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
     kind: 'claude',
     label: 'Claude Code',
     binaryNames: cliNames('claude'),
-    ...compatibilityFields('claude'),
     latestVersion: { kind: 'npm', package: '@anthropic-ai/claude-code' },
     brewName: 'claude-code',
     multiInstance: true,

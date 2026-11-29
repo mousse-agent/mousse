@@ -22,7 +22,7 @@ describe('Signed-in email in the provider status', () => {
     const entry = snapshot({ auth: { state: 'signed_in', account: { id: 'acct-1', label } } })
     const actions = {
       enable: vi.fn(), install: vi.fn(), cancelInstall: vi.fn(), update: vi.fn(), signIn: vi.fn(), signOut: vi.fn(), recheck: vi.fn(),
-      allowKnownProblem: vi.fn(), configure: vi.fn(), removeInstall: vi.fn()
+      configure: vi.fn(), removeInstall: vi.fn()
     } as unknown as InstanceActions
     act(() => root.render(createElement(AgentEditor, { snapshot: entry, status: describeStatus(entry), actions, onSaveModelPrefs: async () => {}, onRefreshModels: async () => {} })))
   }

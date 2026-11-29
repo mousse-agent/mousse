@@ -50,10 +50,21 @@ function bodyOnlyRotates(body: string): boolean {
     property === 'rotate' || (property === 'transform' && /^(\s*rotate(?:Z)?\([^)]*\))+\s*$/.test(value!)))
 }
 
-/** True when every definition of the named keyframes only rotates. */
+const DEGREES_PER: Record<string, number> = { deg: 1, turn: 360, rad: 180 / Math.PI, grad: 0.9 }
+
+/** How far a body's frames turn, in degrees: from its smallest angle to its largest, counting the 0 it starts from. */
+function bodyTurn(body: string): number {
+  const angles = [0, ...[...body.matchAll(/(-?[\d.]+)(deg|turn|rad|grad)\b/g)].map(([, value, unit]) => Number(value) * DEGREES_PER[unit!]!)]
+  return Math.max(...angles) - Math.min(...angles)
+}
+
+/**
+ * True when every definition of the named keyframes only rotates and goes at least half a turn: a spinner or ring. A
+ * face that sways a few degrees and back only rotates too, but it is a looping motion like any other, held to steps.
+ */
 function onlyRotates(name: string): boolean {
   const bodies = keyframes.get(name)
-  return !!bodies?.length && bodies.every(bodyOnlyRotates)
+  return !!bodies?.length && bodies.every((body) => bodyOnlyRotates(body) && bodyTurn(body) >= 180)
 }
 
 /** Every `animation:` shorthand that loops forever, with the keyframes it names. */
@@ -77,6 +88,11 @@ describe('looping indicators', () => {
     // Guards the parser: a spinner's keyframes only rotate; a pulse's and a wobble's do not.
     expect(bodyOnlyRotates('to { transform: rotate(360deg); }')).toBe(true)
     expect(bodyOnlyRotates('from { rotate: -90deg; } to { rotate: 270deg; }')).toBe(true)
+    expect(bodyTurn('from { rotate: -90deg; } to { rotate: 270deg; }')).toBe(360)
+    expect(bodyTurn('to { transform: rotate(1turn); }')).toBe(360)
+    // A sway turns a few degrees and back: not a spinner, so it moves in steps like other loops.
+    expect(bodyTurn('from { transform: rotate(-1.5deg); } to { transform: rotate(2deg); }')).toBe(3.5)
+    expect(onlyRotates('bot-face-think')).toBe(false)
     expect(onlyRotates('an-tool-icon-pulse')).toBe(false)
     expect(onlyRotates('empty-logo-wobble')).toBe(false)
     expect(loopingAnimations().length).toBeGreaterThan(15)

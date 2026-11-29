@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { RemoteBotRegistry } from '../../../../src/mms/bridge/routed/RemoteBotRegistry'
+import { RemoteBotRegistry, nextFeed, type FeedEvent, type FeedState } from '../../../../src/mms/bridge/routed/RemoteBotRegistry'
 import { botChatSubject } from '../../../../src/mms/bridge/routed/RemoteBotChats'
 import { REMOTE_BOT_COPY_LIMITS, SqliteRemoteBots, type RemoteBotCopyLimits } from '../../../../src/mms/bridge/routed/remoteBotStore'
 import { PRIVATE_BOTS_SUBJECT } from '../../../../src/mms/bridge/remote/privateStreams'
@@ -516,5 +516,75 @@ describe('a computer removed while this one was not running', () => {
     const kept = [`${h.node}:${KEEPER}`, `${unsure}:art-helper`, 'own-bot'].sort()
     expect(Object.keys(h.marks.list()).sort()).toEqual(kept)
     expect(Object.keys(new BotMarksStore(join(h.path, '..')).list()).sort()).toEqual(kept)
+  })
+})
+
+/**
+ * Where another computer's bots feed stands here (`FeedState`), one state at a time: every move is `nextFeed`'s, and the
+ * registry moves it on what happens to the computer and its feed. Bots here read it for `bot_list` (`reach`).
+ */
+describe('where a computer’s bots feed stands', () => {
+  const states: FeedState[] = [{ kind: 'away' }, { kind: 'opening' }, { kind: 'live' }, { kind: 'failing', code: 'stream_reset' }, { kind: 'refused', code: 'forbidden' }]
+  const events: FeedEvent[] = [{ type: 'reached' }, { type: 'unreached' }, { type: 'snapshot' }, { type: 'failed', code: 'stream_closed' }, { type: 'refused', code: 'forbidden' }]
+  /** Every state by every event: the one place a feed's state changes. */
+  const expected: Record<FeedState['kind'], Record<FeedEvent['type'], FeedState['kind']>> = {
+    away: { reached: 'opening', unreached: 'away', snapshot: 'live', failed: 'away', refused: 'refused' },
+    opening: { reached: 'opening', unreached: 'away', snapshot: 'live', failed: 'failing', refused: 'refused' },
+    live: { reached: 'live', unreached: 'away', snapshot: 'live', failed: 'failing', refused: 'refused' },
+    failing: { reached: 'failing', unreached: 'away', snapshot: 'live', failed: 'failing', refused: 'refused' },
+    refused: { reached: 'refused', unreached: 'away', snapshot: 'live', failed: 'failing', refused: 'refused' }
+  }
+  for (const state of states)
+    for (const event of events)
+      it(`${state.kind} + ${event.type} → ${expected[state.kind][event.type]}`, () => {
+        const next = nextFeed(state, event)
+        expect(next.kind).toBe(expected[state.kind][event.type])
+        // A failure keeps its code, and a reached computer that already moved on keeps where it stands.
+        if (next.kind === 'failing' || next.kind === 'refused') expect(next.code).toBe(event.type === 'failed' || event.type === 'refused' ? event.code : (state as { code: string }).code)
+      })
+
+  const reach = (registry: RemoteBotRegistry) => registry.reach().map((c) => ({ feed: c.feed.kind, bots: c.bots }))
+
+  it('moves as the computer comes and goes, its feed lists bots, ends or is refused', async () => {
+    const h = harness()
+    const registry = h.open()
+    // Known from the roster before its first look: away.
+    await registry.reconcile()
+    await vi.waitFor(() => expect(h.feed()).toBeDefined())
+    expect(reach(registry)).toEqual([{ feed: 'opening', bots: 0 }])
+    h.feed().update({ kind: 'snapshot', value: feedOf() })
+    // Live, listing nothing: no bot there lets this computer reach it.
+    expect(reach(registry)).toEqual([{ feed: 'live', bots: 0 }])
+    h.feed().update({ kind: 'snapshot', value: feedOf(KEEPER) })
+    expect(reach(registry)).toEqual([{ feed: 'live', bots: 1 }])
+    // The feed ends while the computer is reached: failing, its bots kept, and opened again.
+    h.refuse.feed = BOTS_OFF
+    h.feed().error('stream_closed')
+    await vi.waitFor(() => expect(reach(registry)).toEqual([{ feed: 'refused', bots: 0 }]))
+    expect(registry.state()[0]!.feed).toEqual({ kind: 'refused', code: 'forbidden' })
+    // It goes away, and comes back to a feed that opens again.
+    h.away(registry)
+    expect(reach(registry)).toEqual([{ feed: 'away', bots: 0 }])
+    h.refuse.feed = undefined
+    h.online.add(h.node)
+    // A session that opens asks the feed again at once, whatever the wait after the no.
+    registry.nodeOnline(h.node)
+    await vi.waitFor(() => expect(reach(registry)).toEqual([{ feed: 'opening', bots: 0 }]))
+    await vi.waitFor(() => expect(h.hub.attach.mock.calls.length).toBeGreaterThanOrEqual(3))
+    h.feed().update({ kind: 'snapshot', value: feedOf(KEEPER) })
+    expect(reach(registry)).toEqual([{ feed: 'live', bots: 1 }])
+  })
+
+  it('a feed this computer can’t read is failing, its bots kept, until it is read again', async () => {
+    const h = harness()
+    const registry = h.open()
+    await registry.reconcile()
+    await vi.waitFor(() => expect(h.feed()).toBeDefined())
+    h.feed().update({ kind: 'snapshot', value: feedOf(KEEPER) })
+    h.refuse.local = new NetError('stream_unknown', 'The Bridge lost its copy.')
+    h.feed().error('stream_reset')
+    await vi.waitFor(() => expect(registry.state()[0]!.feed).toEqual({ kind: 'failing', code: 'stream_unknown' }))
+    expect(reach(registry)).toEqual([{ feed: 'failing', bots: 1 }])
+    expect(registry.rows()[0]!.offline).toBeUndefined()
   })
 })

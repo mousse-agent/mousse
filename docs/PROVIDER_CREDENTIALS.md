@@ -30,11 +30,9 @@ The card's words, from `describeStatus` in `src/shared/harness/status.ts`:
 | "Override not found" | The executable set in Settings cannot run; Mousse does not fall back to PATH. | "Change path" |
 | "Not found" | The agent's command is not on PATH. | "Install", or "Check again" |
 | "Install is broken" | Files of an agent Mousse installed changed since the install. | "Reinstall" |
-| "Known problem with <version>" | This version is known not to work with Mousse; nothing runs on it. | "Update", or run this version anyway |
 | "Unavailable" | The agent could not start. | "Check again" |
 | "Not signed in" | Signed out, in the agent or in Mousse. | "Sign in" |
 | "Sign-in expired" | The sign-in must be renewed. | "Sign in again" |
-| "Version too old" | Older than the versions Mousse was tested with. | "Update" |
 | "Refreshing sign-in" | The sign-in is being renewed. | None |
 | "Not verified" | Mousse could not check whether the agent runs. | "Check again" |
 | "Installed · Sign-in unverified" | It runs, and Mousse cannot tell whether it is signed in. | "Sign in", or "Check again" |

@@ -19,7 +19,7 @@ import { updateActions, useUpdateStore } from '../../stores/updateStore'
 import { offersEverywhere, SELF_NODE, type RolloutRow } from '../../../shared/updateRollout'
 import { canRetryRow, readRollout, rolloutActions, rowName, rowStatus, rowTone, useRolloutStore } from '../../lib/updateRollout'
 import type { ComputerUpdateRow } from '../../lib/updateEverywhere'
-import { InstallConfirm, ReleaseNotes, RolloutConfirm, useComputerUpdateRows } from '../updates/InstallConfirm'
+import { InstallConfirm, ReleaseNotes, RolloutConfirm, restartToUpdate, useComputerUpdateRows } from '../updates/InstallConfirm'
 import { formatVersion, iconIdOf } from '../providers/providerView'
 import '../../styles/downloads.css'
 
@@ -137,7 +137,7 @@ export function DownloadsIndicator({ variant }: { variant: DownloadsIndicatorVar
           }}
           onInstall={() => {
             toggle(false)
-            setConfirming(true)
+            void restartToUpdate(() => setConfirming(true))
           }}
           onEverywhere={() => {
             toggle(false)
@@ -447,7 +447,6 @@ function DownloadRow({ entry, name, way, notesOpen, onToggleNotes, onInstall, on
             {downloadDetail(entry, notApplied)}
             {way && entry.phase === 'available' && !notApplied ? ` · ${way}` : ''}
           </span>
-          {offer?.untested && entry.phase === 'available' && <span className="downloads-row-note">Not yet tested with Mousse</span>}
           {offer?.manual && entry.phase === 'available' && <span className="downloads-row-note">Update manually</span>}
         </span>
         {actions.length > 0 && <span className="downloads-row-actions">{actions}</span>}

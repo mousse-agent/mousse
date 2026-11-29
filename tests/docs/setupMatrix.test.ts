@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest'
 import { OS_LABELS, renderSetupMatrix, SETUP_MATRIX_MD, SIGN_IN_LABELS, SOURCE_LABELS, readSetupMatrix } from '../../scripts/gen-setup-matrix.mjs'
 import { GENERIC_ACP_PRESET } from '../../src/mms/harness/acp/presets/generic'
 import { GROK_PRESET } from '../../src/mms/harness/acp/presets/grok'
-import { COMPATIBILITY, type CompatibilityKey } from '../../src/mms/harness/compatibility'
+import { BUNDLED_RUNTIMES } from '../../src/mms/harness/telemetry'
 import type { HarnessDriver } from '../../src/mms/harness/driver'
 import { acpDriver } from '../../src/mms/harness/drivers/acp'
 import { antigravityDriver } from '../../src/mms/harness/drivers/antigravity'
@@ -43,7 +43,7 @@ function sourcesOf(driver: HarnessDriver): Set<string> {
   const sources = new Set<string>(['custom'])
   if (driver.binaryNames.length) sources.add('path')
   if (driver.canInstall) sources.add('managed')
-  if (COMPATIBILITY[driver.kind as CompatibilityKey]?.bundled) {
+  if (BUNDLED_RUNTIMES.has(driver.kind)) {
     sources.add('bundled')
     sources.delete('custom')
   }

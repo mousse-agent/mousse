@@ -398,7 +398,10 @@ the prompt sizes the runtime reports.
   in one step (`foldWindow`).
 - Every later turn resumes the thread's conversation (`history: 'thread'`) and its pack holds only what the conversation
   does not: rows new in the journal since the last turn that are not the chat's own (a work report, a wake), the memory
-  again only when it changed outside the conversation (the Memory dialog, work, a forget), then the situation.
+  again only when it changed outside the conversation (the Memory dialog, work, a forget), then the situation facts
+  that changed since the conversation last read them (the time always; a fact that is gone says so). The list of Mousse
+  tools usable now is left out of the turn's preamble while it is the one the epoch already holds (`chat_epoch.tools`).
+  Repeating them cost about 1.7k characters a turn (real chat, November 2026), which also made epochs fold sooner.
 - Every chat turn is offered the same tools (#1360), and the system text does not change between turns, so what the
   runtime sent last time is byte for byte the start of its next request and stays in the cache. A tool a turn may not use
   (acting on threads or their jobs from a turn another bot's message started) is refused at the call.

@@ -21,7 +21,7 @@ describe('Update chip in the provider heading', () => {
     const entry = snapshot({ update: affordance })
     const actions = {
       enable: vi.fn(), install: vi.fn(), cancelInstall: vi.fn(), update, signIn: vi.fn(), signOut: vi.fn(), recheck: vi.fn(),
-      allowKnownProblem: vi.fn(), configure: vi.fn(), removeInstall: vi.fn()
+      configure: vi.fn(), removeInstall: vi.fn()
     } as unknown as InstanceActions
     act(() => root.render(createElement(AgentEditor, { snapshot: entry, status: describeStatus(entry), actions, onSaveModelPrefs: async () => {}, onRefreshModels: async () => {} })))
   }

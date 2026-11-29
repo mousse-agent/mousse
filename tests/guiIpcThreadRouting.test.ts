@@ -94,6 +94,17 @@ beforeAll(() => {
 beforeEach(() => { calls.length = 0; windows.length = 0; presentation.setActiveThreadId(null) })
 afterEach(() => { legacyClient = undefined; vi.restoreAllMocks() })
 
+it('forwards the selected bot and answer kind through the thread-create handler', async () => {
+  const answeredAs = { botId: 'garden-helper', kind: 'quick_chat' }
+  const thread = { id: 'new-thread', name: 'Garden', answeredAs: { ...answeredAs, name: 'Garden helper' } }
+  request.mockImplementationOnce(async (method, params) => {
+    calls.push({ method, params })
+    return { thread, threads: [thread] }
+  })
+  await expect(invoke('threads:create', 'Garden', undefined, { answeredAs })).resolves.toEqual(thread)
+  expect(sent('threads.create')).toEqual([{ method: 'threads.create', params: { name: 'Garden', projectId: undefined, answeredAs } }])
+})
+
 describe('calls about a request name the thread for the router', () => {
   it('forwards the thread id given by the window', async () => {
     await invoke('orchestrator:answerQuestions', 'req-1', { a: 'yes' }, REMOTE)

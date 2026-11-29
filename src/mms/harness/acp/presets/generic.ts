@@ -1,7 +1,6 @@
 import type { HarnessCaps } from '../../../../shared/harness/types'
 import { ACP_BASE_CAPABILITIES } from '../capabilities'
 import { classifyGenericOption } from '../permissions'
-import { compatibilityFields } from '../../compatibility'
 import type { AcpPreset } from '../preset'
 import { NO_QUIRKS } from '../quirks'
 

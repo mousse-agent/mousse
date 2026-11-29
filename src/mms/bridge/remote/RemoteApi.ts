@@ -43,9 +43,11 @@ export interface RemoteBackendPort {
   run(
     threadId: string,
     content: string,
-    control: { signal: AbortSignal; drainSteer(): string | undefined; onAccepted(): void },
+    control: { signal: AbortSignal; drainSteer(): string | undefined; onAccepted(): void; caller?: NodeId },
     extras?: RemoteChatExtras
   ): Promise<unknown>
+  /** A device may need Reach to add input to a running turn. */
+  steerRefusal?(threadId: string, caller: NodeId): string | undefined
   /** A remote Stop also stops the thread and every subagent below it (the run's own signal ends only the turn it carries). */
   stop?(threadId: string): Promise<unknown>
   /** Whether the thread has a turn running that is not a remote run (the desktop's, the CLI's, a channel's, a schedule's). */
@@ -176,7 +178,7 @@ export class RemoteApi {
         result = await this.backend.execute(method, {
           ...rest,
           ...(resolved.extras.images ? { images: resolved.extras.images } : {})
-        })
+        }, { node: context.caller.node })
       } catch (error) {
         this.release(resolved.keys)
         throw error
@@ -251,7 +253,9 @@ export class RemoteApi {
           params.content as string,
           {
             signal: abort.signal,
+            caller: context.caller.node,
             drainSteer: () => {
+              if (this.backend.steerRefusal?.(threadId, run.caller)) return undefined
               const text = run.pending.shift()
               if (text !== undefined) run.bytes -= Buffer.byteLength(text)
               return text
@@ -298,6 +302,8 @@ export class RemoteApi {
         return { ok: true }
       }
       if (run.abort.signal.aborted) return { ok: false }
+      const refusal = this.backend.steerRefusal?.(run.threadId, context.caller.node)
+      if (refusal) return { ok: false, error: refusal }
       const text = params.text as string,
         bytes = Buffer.byteLength(text)
       if (run.pending.length >= 32 || run.bytes + bytes > 128 * 1024)

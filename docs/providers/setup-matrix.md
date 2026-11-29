@@ -5,7 +5,7 @@
 Which agent setups Mousse has been tested with, for each operating system, where the agent comes from
 and how it signs in. "Tested" names the pull request whose description records the run; every other
 cell says why it is untested or not supported. See [agent-setup.md](agent-setup.md) for how each setup
-works and [compatibility.md](compatibility.md) for the agent versions.
+works.
 
 - **Source:** On PATH, Installed by Mousse, Custom command or executable, Ships with Mousse.
 - **Sign-in:** Account in the agent's home, Sign-in in Mousse, API key, Cloud credentials from the environment.
