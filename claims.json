@@ -152,6 +152,21 @@
       "expiresAt": "2026-11-29T22:41:55.809Z"
     },
     {
+      "task": "issue-2287-one-online-status",
+      "session": "Animatrix-32bfa4",
+      "machine": "Animatrix",
+      "branch": "issue-2287-one-online-status",
+      "paths": [
+        "src/mms/netEngine/presence.ts",
+        "src/mms/netEngine/NetEngineService.ts",
+        "src/mms/netEngine/sessions.ts",
+        "src/shared/netEngine",
+        "docs/plans"
+      ],
+      "claimedAt": "2026-11-29T23:19:16.779Z",
+      "expiresAt": "2026-11-30T01:19:16.779Z"
+    },
+    {
       "task": "issue-514-continue-interrupted-runs",
       "session": "LAPTOP-HIEROJK7-af5e25",
       "machine": "LAPTOP-HIEROJK7",
