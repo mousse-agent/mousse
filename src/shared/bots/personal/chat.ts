@@ -3,6 +3,7 @@ import type { BotLook } from './look'
 import type { BotChatQuestion } from './questions'
 import type { BotChatCard } from './cards'
 import type { BotDeviceAccessMode } from './deviceAccess'
+import type { ComputerProblem } from '../../bridge/computerErrors'
 
 export type { BotChatQuestion } from './questions'
 export type { BotChatCard } from './cards'
@@ -248,10 +249,11 @@ export interface BotSummary {
    * The computer it lives on, when that is another of the owner's computers: the viewing computer adds it to the bots
    * it lists from there (`bots.remote.list`), whose ids are qualified (`<node>:<botId>`). `offline`: that computer
    * can't be reached now, and the row and chat are its last copy. `level`: `full` where that computer lets this one set
-   * its bots up (About, the menu's setup items), absent where it lets this one only use them. Absent for this computer's
-   * own bots.
+   * its bots up (About, the menu's setup items), absent where it lets this one only use them. `levelProblem`: that level
+   * could not be read from that computer, and why (`unknown` when the error names no problem a window tells apart);
+   * setup stays greyed and says so. Absent for this computer's own bots.
    */
-  lives?: { node: string; name: string; level?: 'full'; offline?: true }
+  lives?: { node: string; name: string; level?: 'full'; offline?: true; levelProblem?: ComputerProblem | 'unknown' }
 }
 
 /** How many of a bot's tasks its summary carries. */

@@ -50,8 +50,14 @@ function harness(options: { limits?: Partial<RemoteBotCopyLimits> } = {}) {
    * fails an attach with before asking it (`local`).
    */
   const refuse = { feed: undefined as NetError | undefined, chat: undefined as NetError | undefined, local: undefined as NetError | undefined }
+  /** What the bot's computer answers `bridge.access.mine` with (`answer`), or fails it with (`error`). */
+  const access = { answer: { v: 1, bots: 'full' } as unknown, error: undefined as NetError | undefined }
   const client = {
     rpc: vi.fn(async (method: string) => {
+      if (method === 'bridge.access.mine') {
+        if (access.error) throw access.error
+        return access.answer
+      }
       const no = method === 'bridge.bots.open' ? refuse.feed : refuse.chat
       if (no) throw new NetError(no.code, no.message, { details: no.details })
       return {}
@@ -125,7 +131,7 @@ function harness(options: { limits?: Partial<RemoteBotCopyLimits> } = {}) {
   }
   /** The Bridge's copies of streams dropped so far, by subject. */
   const droppedCopies = () => h.hub.dropCopy.mock.calls.map(([ref]) => ref.entityId)
-  const h = { node, roster, online, bridge, hub, client, refuse, open, disk, feed, chat, listed, away, back, path, droppedCopies, marks, files, dir, store: () => stores.at(-1)! }
+  const h = { node, roster, online, bridge, hub, client, refuse, access, open, disk, feed, chat, listed, away, back, path, droppedCopies, marks, files, dir, store: () => stores.at(-1)! }
   return h
 }
 
@@ -516,5 +522,75 @@ describe('a computer removed while this one was not running', () => {
     const kept = [`${h.node}:${KEEPER}`, `${unsure}:art-helper`, 'own-bot'].sort()
     expect(Object.keys(h.marks.list()).sort()).toEqual(kept)
     expect(Object.keys(new BotMarksStore(join(h.path, '..')).list()).sort()).toEqual(kept)
+  })
+})
+
+describe('this computer’s bot level on the other computer', () => {
+  const levelOf = (registry: RemoteBotRegistry, node: NodeId) => ({ level: registry.levelOn(node), problem: registry.levelProblemOn(node) })
+  const asks = (h: ReturnType<typeof harness>) => h.client.rpc.mock.calls.filter(([method]) => method === 'bridge.access.mine').length
+  const opened = async (h: ReturnType<typeof harness>) => {
+    const registry = h.open()
+    await registry.reconcile()
+    await vi.waitFor(() => expect(h.feed()).toBeDefined())
+    return registry
+  }
+
+  it('is the grant its feed carries, taken as each snapshot changes it, with nothing asked', async () => {
+    const h = harness()
+    // Asking would fail: only the feed can say Full.
+    h.access.error = new NetError('deadline_exceeded')
+    const registry = await opened(h)
+    h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER), level: 'full', grant: 'full' } })
+    expect(levelOf(registry, h.node)).toEqual({ level: 'full', problem: undefined })
+    // Its grant there lost write: Use, though the device's level there is still Full.
+    h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER), level: 'full', grant: 'use' } })
+    expect(levelOf(registry, h.node)).toEqual({ level: 'use', problem: undefined })
+    h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER), level: 'full', grant: 'full' } })
+    expect(levelOf(registry, h.node).level).toBe('full')
+    expect(asks(h)).toBe(0)
+  })
+
+  // A computer whose feed carries only the device's level is asked; an ask that fails says why, and is never Use.
+  it.each([
+    ['deadline_exceeded', 'no_answer'],
+    ['peer_offline', 'offline'],
+    ['rate_limited', 'busy'],
+    ['forbidden', 'denied'],
+    ['internal', 'unknown']
+  ] as const)('from an older computer, an ask that fails with %s leaves it unknown, saying %s', async (code, problem) => {
+    const h = harness()
+    h.access.error = new NetError(code)
+    const registry = await opened(h)
+    h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER), level: 'full' } })
+    await vi.waitFor(() => expect(levelOf(registry, h.node)).toEqual({ level: undefined, problem }))
+    // Answered when the level its feed carries changes: the problem is over.
+    h.access.error = undefined
+    h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER), level: 'use' } })
+    h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER), level: 'full' } })
+    await vi.waitFor(() => expect(levelOf(registry, h.node)).toEqual({ level: 'full', problem: undefined }))
+  })
+
+  it('a refusal there for its bot level greys setup at once; a feed that carries the level is not asked, and its next snapshot says the level', async () => {
+    const h = harness()
+    const registry = await opened(h)
+    h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER), level: 'full', grant: 'full' } })
+    registry.levelRefused(h.node)
+    expect(levelOf(registry, h.node)).toEqual({ level: 'use', problem: undefined })
+    h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER, WRITER), level: 'full', grant: 'full' } })
+    expect(levelOf(registry, h.node).level).toBe('full')
+    expect(asks(h)).toBe(0)
+  })
+
+  it('a refusal there for its bot level, from an older computer, is asked again, and stays Use when that ask fails', async () => {
+    const h = harness()
+    const registry = await opened(h)
+    h.feed().update({ kind: 'snapshot', value: { ...feedOf(KEEPER), level: 'full' } })
+    await vi.waitFor(() => expect(levelOf(registry, h.node).level).toBe('full'))
+    h.access.error = new NetError('deadline_exceeded')
+    registry.levelRefused(h.node)
+    expect(levelOf(registry, h.node)).toEqual({ level: 'use', problem: undefined })
+    await vi.waitFor(() => expect(asks(h)).toBe(2))
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(levelOf(registry, h.node)).toEqual({ level: 'use', problem: undefined })
   })
 })

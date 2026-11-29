@@ -179,6 +179,12 @@ describe('one Bots list', () => {
     expect(fake.calls.some(([name]) => name === 'pause')).toBe(false)
   })
 
+  it('when its bot access there could not be read, its setup shows greyed, saying why', async () => {
+    await show([local, remote({ lives: { ...LAPTOP, levelProblem: 'no_answer' } })])
+    const items = await rowMenu()
+    expect(greyed(items)).toEqual(SETUP.map((label) => [label, "Can't check bot access on Laptop: it didn't answer"]))
+  })
+
   it('while its computer is offline, its setup shows greyed, saying so, even with Full bot access there', async () => {
     await show([local, away({ lives: { ...LAPTOP, level: 'full', offline: true } })])
     const items = await rowMenu()

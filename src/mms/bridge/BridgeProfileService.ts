@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import type { NetDomainComposition, NetRuntime, NetService } from '../net/NetService'
-import type { BotRuntimeAdapter, Clock, SyncSession } from '../net/contracts'
+import type { BotRuntimeAdapter, Clock, RpcCaller, SyncSession } from '../net/contracts'
 import { systemClock } from '../net/clock'
 import { NodeStreamAuthority } from '../net/sync/nodeAuthority'
 import {
@@ -143,8 +143,21 @@ export class BridgeProfileService {
         (listener) => this.peers.onChange(listener)
       ]
     })
+    // Who last opened each device's bots feed, as the gate checked it: the feed's `grant` is that caller's check now.
+    // A device that changes keys connects again and opens its feed again, so the one kept is its current one.
+    const feedCallers = new Map<string, RpcCaller>()
     const botReach: BotReachPort = {
       ...reach,
+      grant: (node) => {
+        const caller = feedCallers.get(node)
+        if (!caller) return undefined
+        try {
+          return net.botGrant(caller)
+        } catch {
+          // Not enrolled now: the device asks `bridge.access.mine`, which says why.
+          return undefined
+        }
+      },
       // A bot turn held to a device (its message, a schedule or reminder it added, the work they start) acts on threads
       // no wider than the device may here now, and only reads them once the device no longer reaches the bot.
       turnLimit: (botId, node) => {
@@ -210,6 +223,7 @@ export class BridgeProfileService {
       offPeers()
       offWithdraw()
       reach.close()
+      feedCallers.clear()
       if (services.botReach === botReach) services.botReach = undefined
     })
     this.clock = options.clock ?? systemClock
@@ -616,7 +630,8 @@ export class BridgeProfileService {
         changed: (botId) => services.personalBots?.reachChanged(botId)
       },
       // The bots feed and one bot's chat, read by the device that opened them alone.
-      openStream: async (reader, stream) => {
+      openStream: async (reader, stream, caller) => {
+        if (stream.kind === 'bots') feedCallers.set(reader, caller)
         const spec: PrivateSpec = { reader, kind: stream.kind, subject: stream.kind === 'bot' ? stream.botId : '' }
         const descriptor = this.threads.openPrivate(spec)
         return { descriptor, head: this.threads.store.head(descriptor.id), kind: stream.kind, subject: privateRecordSubject(spec) }

@@ -13,7 +13,8 @@ import type { BotMarksStore } from '../../bots/marks/BotMarksStore'
 import type { RemoteBotFiles } from './remoteBotFiles'
 import type { RemoteBotApplets } from './remoteBotApplets'
 import type { RemoteBotTellings } from './RemoteBotTellings'
-import type { BotLevel } from '../../../shared/net/local'
+import { isBotLevel, type BotLevel } from '../../../shared/net/local'
+import { computerProblemOfCode, type ComputerProblem } from '../../../shared/bridge/computerErrors'
 
 type Json = Record<string, unknown>
 const isRecord = (value: unknown): value is Json => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -73,12 +74,15 @@ interface Computer {
   /** Its feed has caught up with the computer since it was last (re)opened: a snapshot now is a live change. */
   caught?: boolean
   /**
-   * This computer's bot level there, as the gate there lets it through (`bridge.access.mine`); undefined until known.
-   * Asked again when the level its feed carries changes, and each time the feed is (re)opened.
+   * This computer's bot level there, as the gate there lets it through; undefined until known. Its feed carries it
+   * (`grant`) and sends it again as it changes. From an older computer, whose feed does not, it is asked
+   * (`bridge.access.mine`) when the level its feed carries changes, and each time the feed is (re)opened.
    */
   level?: BotLevel
-  /** The feed's level the level above was asked for; undefined after the feed (re)opens. */
+  /** `feed` while the feed carries the level, else the feed's level the level above was asked for; undefined after the feed (re)opens. */
   levelFor?: string
+  /** Why the level could not be asked there, until it is: its setup stays greyed and says why, never taken as Use. */
+  levelProblem?: ComputerProblem | 'unknown'
 }
 
 /** What is still to be dropped of a computer's bots, after a drop that did not go through. */
@@ -267,6 +271,11 @@ export class RemoteBotRegistry {
   /** This computer's bot level on `node`, when known. */
   levelOn(node: NodeId): BotLevel | undefined {
     return this.computersByNode.get(node)?.level
+  }
+
+  /** Why this computer's bot level on `node` could not be read there, while it can't. */
+  levelProblemOn(node: NodeId): ComputerProblem | 'unknown' | undefined {
+    return this.computersByNode.get(node)?.levelProblem
   }
 
   /** The computers with a drop still to go through, for the tests. */
@@ -550,6 +559,7 @@ export class RemoteBotRegistry {
   private forgetLevel(c: Computer): void {
     c.level = undefined
     c.levelFor = undefined
+    c.levelProblem = undefined
   }
 
   private dropEverything(c: Computer): void {
@@ -702,7 +712,7 @@ export class RemoteBotRegistry {
   private away(c: Computer): void {
     this.backOff(c)
     this.toTellings((tellings) => tellings.reconnecting(c.node))
-    const knew = c.level !== undefined
+    const knew = c.level !== undefined || c.levelProblem !== undefined
     this.forgetLevel(c)
     if (!c.online && !knew) return
     c.online = false
@@ -742,56 +752,78 @@ export class RemoteBotRegistry {
       })
       .slice(0, this.options.store.limits.feedRows)
     const level = value.level === 'use' || value.level === 'full' ? value.level : undefined
-    return { kind: 'mousse.bots', version: 1, bots, ...(level ? { level } : {}) }
+    const grant = isBotLevel(value.grant) ? value.grant : undefined
+    return { kind: 'mousse.bots', version: 1, bots, ...(level ? { level } : {}), ...(grant ? { grant } : {}) }
   }
 
   /**
-   * The level the feed carries is the device setting there; what the gate lets through can be lower (a grant without
-   * write is Use). So at Full the computer is asked (`bridge.access.mine`), in the background; at Use, or from an older
-   * computer whose feed says nothing and can't be asked, setup stays greyed. Never asked on a thread's or turn's start.
+   * This computer's bot level there. A computer that carries it on its feed (`grant`) sends it again as it changes, so
+   * it is taken as it comes and nothing is asked. From an older computer the level its feed carries is only the device
+   * setting there, and the gate can let less through (a grant without write is Use): at Full the computer is asked
+   * (`bridge.access.mine`), in the background; at Use setup stays greyed. Never asked on a thread's or turn's start.
    */
   private learnLevel(c: Computer, feed: BotsFeedSnapshot): void {
+    if (feed.grant) {
+      // An answer still coming for an older feed is let go: this one is newer.
+      c.levelFor = 'feed'
+      return this.setLevel(c, feed.grant)
+    }
     const key = feed.level ?? 'unknown'
     if (c.levelFor === key) return
     c.levelFor = key
-    if (feed.level === 'use') {
-      // Lowered to Use: the window greys its setup and drops the computer from Lives on now.
-      const was = c.level
-      c.level = 'use'
-      if (was !== 'use') this.changed()
-      return
-    }
-    this.askLevel(c, key, feed.level === 'full' ? 'use' : (c.level ?? 'use'))
+    // Lowered to Use: the window greys its setup and drops the computer from Lives on now.
+    if (feed.level === 'use') return this.setLevel(c, 'use')
+    this.askLevel(c, key)
+  }
+
+  /** Sets this computer's level on `c`, read there; any problem reading it is over. */
+  private setLevel(c: Computer, level: BotLevel): void {
+    if (c.level === level && !c.levelProblem) return
+    c.level = level
+    c.levelProblem = undefined
+    this.changed()
   }
 
   /**
-   * A call this computer took for Full was refused there for its bot level (`bots_full_needed`): setup greys at once,
-   * and the level is asked again, as the grant may be what changed.
+   * A call this computer took for Full was refused there for its bot level (`bots_full_needed`): setup greys at once.
+   * A feed that carries the level sends it again as the gate there changes, so nothing is asked; from an older computer
+   * the level is asked again, as the grant may be what changed.
    */
   levelRefused(node: NodeId): void {
     const c = this.computersByNode.get(node)
     if (!c) return
-    const was = c.level
-    c.level = 'use'
-    if (was !== 'use') this.changed()
+    this.setLevel(c, 'use')
+    if (c.levelFor === 'feed') return
     const key = `refused:${newId('rpc')}`
     c.levelFor = key
+    // The refusal said Use: an ask that fails leaves it there.
     this.askLevel(c, key, 'use')
   }
 
-  /** Asks the computer the level its gate lets through, in the background; `fallback` when it does not answer. */
-  private askLevel(c: Computer, key: string, fallback: BotLevel): void {
+  /**
+   * Asks the computer the level its gate lets through, in the background. When it does not answer, `known` stands where
+   * the computer said it (a refusal); otherwise the level is unknown, setup stays greyed, and the window says why.
+   */
+  private askLevel(c: Computer, key: string, known?: BotLevel): void {
     void (async () => {
-      let level: BotLevel = fallback
+      let level: BotLevel | undefined
+      let problem: ComputerProblem | 'unknown' | undefined
       try {
         const mine = await this.options.client(c.node).rpc('bridge.access.mine', {}, { id: newId('rpc'), deadlineMs: 15_000 })
         const bots = isRecord(mine) ? mine.bots : undefined
-        if (bots === 'off' || bots === 'use' || bots === 'full') level = bots
-      } catch {
-        // Not answered now: setup stays greyed until the feed is opened again.
+        // An answer without a bot level gives no bot access, as `bridge.access.there` reads it.
+        level = isBotLevel(bots) ? bots : 'off'
+      } catch (error) {
+        const code = codeOf(error)
+        if (known) level = known
+        else problem = computerProblemOfCode(code) ?? 'unknown'
+        console.warn('[bots] cannot read this computer’s bot access there', { node: c.node, code })
       }
-      if (this.closed || this.computersByNode.get(c.node) !== c || c.levelFor !== key || c.level === level) return
-      c.level = level
+      if (this.closed || this.computersByNode.get(c.node) !== c || c.levelFor !== key) return
+      if (level) return this.setLevel(c, level)
+      if (c.level === undefined && c.levelProblem === problem) return
+      c.level = undefined
+      c.levelProblem = problem
       this.changed()
     })()
   }
