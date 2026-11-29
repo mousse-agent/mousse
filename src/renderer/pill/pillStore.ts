@@ -46,8 +46,8 @@ export interface PillPanel {
   toastHeight: number
 }
 
-/** The hover buttons before More. */
-export const MODE_BUTTONS = 0
+/** The hover buttons before More: Quick chat. */
+export const MODE_BUTTONS = 1
 
 export interface PillState {
   mode: PillMode
