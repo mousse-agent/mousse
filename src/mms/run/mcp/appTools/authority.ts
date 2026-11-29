@@ -72,7 +72,7 @@ export interface ToolNeeds {
   /** Who answers it on a personal bot's turn: its grant, or its owner in the bot's own chat. */
   botAnswers?: 'grant' | 'owner'
   /** It asks the person first unless the run's permission mode allows what this variant of the call needs. */
-  asksFirst?(args: Record<string, unknown>): 'edit' | 'full'
+  asksFirst?(args: Record<string, unknown>, turn: AppToolTurn): 'edit' | 'full'
   /** A `managesOthers` tool that keeps the `launched` scope for a thread the caller launched. */
   launchedScope: boolean
   /** The browser right a call needs (§2.6 "Rights"): a read-only child, and a mode that denies edits, lack `browser.act`. */
@@ -113,7 +113,7 @@ export function toolNeeds(tool: MousseTool): ToolNeeds {
     messages: tool.messageIntent !== undefined,
     ...(tool.asksUser ? { waitsFor: tool.asksUser } : {}),
     ...(tool.botGrantAnswers ? { botAnswers: 'grant' as const } : tool.botAsksOwner ? { botAnswers: 'owner' as const } : {}),
-    ...(edits ? { asksFirst: (args: Record<string, unknown>) => tool.runsWithoutAsking?.(args) ?? 'edit' } : {}),
+    ...(edits ? { asksFirst: (args: Record<string, unknown>, turn: AppToolTurn) => tool.runsWithoutAsking?.(args, turn) ?? 'edit' } : {}),
     launchedScope: tool.launchedOk === true
   }
 }
@@ -245,7 +245,7 @@ export function compileTool(tool: MousseTool, inputs: AuthorityInputs): Compiled
       // owner's answer.
       if (!needs.asksFirst || turn.definition || (turn.bot && needs.botAnswers === 'grant')) return undefined
       const mode = inputs.permissionMode() ?? 'ask'
-      const asks = needs.asksFirst(args)
+      const asks = needs.asksFirst(args, turn)
       if (asks === 'full' ? mode === 'full' : permissionModeAllows(mode, 'edit')) return undefined
       return { needs: asks, unattended: turn.approvals === 'never' }
     }
@@ -268,10 +268,12 @@ function turnLacks(tool: MousseTool, needs: ToolNeeds, turn: AppToolTurn): ToolO
 
 /** Read-only children, the caller's own thread, a read-only mode, then how the caller reaches another thread. */
 function centralScope(tool: MousseTool, needs: ToolNeeds, args: Record<string, unknown>, caller: McpCaller, inputs: AuthorityInputs, targets: ToolAccessPolicy | undefined): ToolScope | undefined {
-  // A message to the caller's family follows the family rules (a note from anyone in it, work from the direct parent);
-  // one outside the family is checked as before.
+  // A message to the caller's family follows the family rules (a note or work from anyone in it); one outside the family
+  // is checked as before. A read-only subagent sends work only below itself, where every thread is read-only too.
   const intent = tool.messageIntent?.(args)
   const family = intent ? familyMessageScope(tool, intent, args, caller, targets?.family ? (actor, threadId) => targets.family!(actor, threadId) : undefined) : undefined
+  if (family && intent === 'work' && family !== 'descendant' && inputs.readOnly)
+    throw new McpToolError('mousse_read_only', `${tool.name} with work changes what another thread does; a read-only subagent sends work only to its own subagents. Send a note instead (intent "note").`, { lacks: 'threads.write', fix: READ_ONLY_FIX })
   if (family) return family
   if (needs.readOnlyLacks && inputs.readOnly)
     throw new McpToolError('mousse_read_only', `${tool.name} can change threads or the workspace; a read-only subagent cannot call it.`, { lacks: needs.browser?.(args) ?? needs.readOnlyLacks, fix: READ_ONLY_FIX })

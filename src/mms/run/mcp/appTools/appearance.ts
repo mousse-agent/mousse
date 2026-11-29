@@ -1,3 +1,4 @@
+import { isAbsolute, relative, resolve } from 'node:path'
 import { PERMISSION_KEYS } from '../../../../shared/permissionKeys'
 import { THEME_OPTIONS, type AppearanceSettings, type ThemeId } from '../../../../shared/settings'
 import { themeCssTooLong, withoutExternalLoads } from '../../../../shared/themes/cssSafety'
@@ -169,6 +170,13 @@ function wallpaperPath(args: Record<string, unknown>): string | undefined {
   return typeof path === 'string' && path.trim() ? path.trim() : undefined
 }
 
+/** Whether `path` names a file inside `folder` (both absolute; `..` and another drive are outside). */
+export function insideFolder(folder: string | undefined, path: string): boolean {
+  if (!folder || !isAbsolute(folder) || !isAbsolute(path)) return false
+  const rel = relative(resolve(folder), resolve(path))
+  return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
+}
+
 /**
  * An agent's path as the approval shows it: one line, no control or direction-changing characters (which could make it
  * read as another path), at most 200 characters with the end kept, where the file name is.
@@ -256,7 +264,7 @@ export function appearanceTools(host: AppToolHost): MousseTool[] {
     {
       name: THEME_SET_TOOL,
       description:
-        `Change how Mousse looks. Either theme: switch to a built-in theme (${builtIns}; "system" follows the computer's light or dark mode) or an existing user theme id. Or userTheme: create a user theme (no id) or update one (its id; fields left out keep their values) and switch to it. Or restore: true: put back the theme from before agents changed it, user themes they edited included, and remove the ones they made. Theme CSS asks the person unless the run is in Full access. Read theme_read first for the tokens and selectors. CSS that could load anything from outside Mousse is dropped.`,
+        `Change how Mousse looks. Either theme: switch to a built-in theme (${builtIns}; "system" follows the computer's light or dark mode) or an existing user theme id. Or userTheme: create a user theme (no id) or update one (its id; fields left out keep their values) and switch to it. Or restore: true: put back the theme from before agents changed it, user themes they edited included, and remove the ones they made. It asks like any edit; a wallpaper from outside this thread's project folder asks unless the run is in Full access. Read theme_read first for the tokens and selectors. CSS that could load anything from outside Mousse is dropped.`,
       botDescription:
         `Change how Mousse looks for your owner. Either theme: switch to a built-in theme (${builtIns}; "system" follows the computer's light or dark mode) or an existing user theme id. Or userTheme: create a user theme (no id) or update one (its id; fields left out keep their values) and switch to it. Or restore: true: put back the theme from before agents changed it, user themes they edited included, and remove the ones they made. Your owner allowed this, so nothing asks first. Read theme_read first for the tokens and selectors. CSS that could load anything from outside Mousse is dropped.`,
       inputSchema: {
@@ -296,14 +304,12 @@ export function appearanceTools(host: AppToolHost): MousseTool[] {
         const path = wallpaperPath(args)
         return path ? `Allow this agent to use ${shownPath(path)} as the wallpaper and change how Mousse looks?` : 'Allow this agent to change how Mousse looks?'
       },
-      // CSS can lay anything over the window (an invisible link or control under every click), and a new wallpaper makes
-      // Mousse read a file the agent named: both ask unless the run is in Full access. Switching themes, colors and how a
-      // wallpaper shows ask like any edit.
-      runsWithoutAsking: (args) => {
-        // Restoring only puts back what the profile had before, so it asks like a switch.
-        if (args.restore === true) return 'edit'
-        const css = args.userTheme && typeof args.userTheme === 'object' ? (args.userTheme as Record<string, unknown>).css : undefined
-        return (typeof css === 'string' && css.trim()) || wallpaperPath(args) ? 'full' : 'edit'
+      // Themes, colors, CSS (external loads are dropped) and a wallpaper from a file inside the thread's own project folder,
+      // which the agent can already read, ask like any edit. A wallpaper from anywhere else makes Mousse read a file the
+      // agent could not: it asks unless the run is in Full access.
+      runsWithoutAsking: (args, turn) => {
+        const path = wallpaperPath(args)
+        return path && !insideFolder(turn.projectPath, path) ? 'full' : 'edit'
       },
       // A bot's turn asks nobody: its owner allowing "change how Mousse looks" is its Full access for this tool, CSS and
       // new wallpapers included, with the same checks (CSS that loads from outside dropped, the picture checked, never a
