@@ -1077,9 +1077,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         if (result !== 'noted') return json({ result, note: workNoteAnswer(result, args.content, title, provenance) })
         // When the work takes it in, truly: the bot tells the owner that, as its own, when the owner's message asked for it.
         const reaches = call.deps.host.work.reach?.(call.botId, args.runId) ?? 'step_end'
-        // The owner's own correction also reaches the work's subagents still working, through the bot port (§2.5).
-        const subagents = provenance ? [] : call.deps.host.work.noteSubagents?.(call.botId, args.runId, args.content) ?? []
-        return json({ result, reaches, note: workNoteAnswer(reaches, args.content, title, provenance), ...(subagents.length ? { subagents } : {}) })
+        return json({ result, reaches, note: workNoteAnswer(reaches, args.content, title, provenance) })
       }
     }),
     ownTool(byName.get('remind')!, deps, {
