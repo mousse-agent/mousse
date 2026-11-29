@@ -29,13 +29,6 @@ export interface ReadAloudOptions {
   botId?: string
 }
 
-export interface StreamingRead {
-  selection: ReadAloudSelection
-  signal: AbortSignal
-  abort: () => void
-  done: Promise<void>
-}
-
 interface ReadAloudState {
   /** Message that is loading or playing; only one message speaks at a time. */
   activeKey: string | null
@@ -67,6 +60,12 @@ interface ReadAloudState {
   confirmPicker: (selection: ReadAloudSelection) => void
   setSelection: (selection: ReadAloudSelection | null) => void
   deleteLocalModel: (modelId: LocalTtsModelId) => Promise<LocalTtsModelStatus>
+}
+
+interface StreamingRead {
+  signal: AbortSignal
+  abort: () => void
+  done: Promise<void>
 }
 
 const ERROR_VISIBLE_MS = 6000
@@ -201,7 +200,7 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
           if (session === mine) showError(key, ipcErrorMessage(error) || 'Read aloud failed')
         })
         .finally(abort)
-      return { selection, signal, abort, done }
+      return { signal, abort, done }
     },
 
     stop: endSession,
