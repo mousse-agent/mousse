@@ -21,7 +21,7 @@ vi.mock('electron', async () => {
   const app = Object.assign(new EventEmitter(), {
     whenReady: () => { startup.featuresWhenReady ??= startup.switches.get('enable-features'); return Promise.resolve() },
     requestSingleInstanceLock: () => true,
-    quit: vi.fn(), isPackaged: false, name: 'Mousse', getVersion: () => 'test',
+    quit: vi.fn(), relaunch: vi.fn(), isPackaged: false, name: 'Mousse', getVersion: () => 'test',
     // The warm start file's folder: none, so the window opens without one.
     getPath: (name: string) => `${process.env.TMP ?? '/tmp'}/mousse-startup-test-${name}-missing`,
     commandLine: {
@@ -268,5 +268,22 @@ it('delivers a second launch to the pill once settings arrive, leaves the main w
   } finally {
     vi.unstubAllEnvs()
     startup.readSettings = undefined
+  }
+})
+
+it('restarts from Settings without replaying a cold pill launch', async () => {
+  vi.resetModules()
+  startup.windows.length = 0
+  startup.tray.enabled = false
+  const argv = process.argv
+  process.argv = [argv[0]!, '.', '--pill=toggle-pill', '--ozone-platform=x11', '--pill=dictate']
+  const { app } = await import('electron')
+  try {
+    await import('../src/main/index')
+    expect(startup.windows).toHaveLength(0)
+    await startup.ipcDeps.requestAppRestart()
+    expect(app.relaunch).toHaveBeenCalledExactlyOnceWith({ args: ['.', '--ozone-platform=x11'] })
+  } finally {
+    process.argv = argv
   }
 })

@@ -742,7 +742,7 @@ function startGuiApp(): void {
   async function coordinatedRestart(): Promise<void> {
     // App restart disconnects UI client only; daemon is not stopped.
     await coordinatedShutdown()
-    app.relaunch()
+    app.relaunch({ args: process.argv.slice(1).filter((arg) => !arg.startsWith('--pill=')) })
     app.quit()
   }
 
