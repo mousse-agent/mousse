@@ -296,7 +296,7 @@ describe('resolveCommand', () => {
     expect(resolveCommand(press('Ctrl+K'), {}, context(), noNewThread)).toBe('palette.open')
   })
 
-  it('prefers a scoped command over a global one, then table order', () => {
+  it('prefers a scoped command over an app-wide one, then table order', () => {
     const overrides: ShortcutOverrides = { 'thread.new': 'B' }
     expect(resolve('B', context(), overrides)).toBe('surface.browser')
     // In a text field the surface letter stands down and the global command takes the key.
@@ -342,7 +342,7 @@ describe('findConflicts', () => {
     ])
   })
 
-  it('lets a scoped command beat a global one', () => {
+  it('lets a scoped command beat an app-wide one', () => {
     expect(findConflicts({ 'thread.new': 'B' }, 'win32')).toEqual([
       { kind: 'command', binding: 'B', commands: ['thread.new', 'surface.browser'], winner: 'surface.browser', losers: ['thread.new'] }
     ])

@@ -22,7 +22,7 @@ import { SettingsGroup, SettingsRow } from './SettingsRow'
 import { SettingsSearch } from './SettingsSearch'
 
 const SCOPE_NOTES: Record<CommandScope, string | null> = {
-  global: null,
+  app: null,
   'surface-picker': 'Works while the Open menu is showing',
   'model-picker': 'Works while the model picker is open',
   'workflow-editor': 'Works in the workflow editor'
@@ -33,13 +33,13 @@ const title = (id: CommandId): string => {
   const command = getCommand(id)
   const short = shortRowTitle(id)
   if (!short) return command.title
-  return command.scope === 'global' ? short : `${short} (${command.category})`
+  return command.scope === 'app' ? short : `${short} (${command.category})`
 }
 
-/** The scope every row of a section shares, said once under its heading; null when the rows are global or mixed. */
+/** The scope every row of a section shares, said once under its heading; null when the rows are app-wide or mixed. */
 export function sectionScope(rows: readonly ShortcutRow[]): CommandScope | null {
   const scope = rows[0]?.command.scope
-  if (!scope || scope === 'global') return null
+  if (!scope || scope === 'app') return null
   return rows.every((row) => row.command.scope === scope) ? scope : null
 }
 

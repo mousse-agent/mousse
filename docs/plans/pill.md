@@ -384,7 +384,7 @@ as too much memory (then option B of 4.3).
 - **The pill never selects a thread.** `threads:select` is broadcast and would switch the main window. The pill
   creates its thread without selecting it, and opens it in the main window through one call of its own,
   `pill:openThread`, which makes or shows the main window and then sends it `app:openThread`.
-- **Global shortcuts** (`src/main/pill/globalShortcuts.ts`). `COMMANDS` gains the scope `global` and five commands:
+- **Global shortcuts** (`src/main/pill/globalShortcuts.ts`). The existing app-wide scope is named `app`, freeing `global` for five desktop commands:
   Quick chat (Ctrl+Alt+Space), Voice chat (Ctrl+Alt+V), Dictate (Ctrl+Shift+Space), Show or hide the pill
   (Ctrl+Alt+P) and Meeting notes (none). Main registers them with Electron's `globalShortcut` while `pill.enabled`
   and again when `settings:changed` says they changed. A chord another app holds is reported in Settings as "In use

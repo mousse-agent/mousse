@@ -76,7 +76,7 @@ describe('proposeBinding: conflicts', () => {
     expect(proposal).toMatchObject({ kind: 'confirm', others: ['thread.new'], winner: 'palette.open', losers: ['thread.new'] })
   })
 
-  it('lets a scoped command beat a global one', () => {
+  it('lets a scoped command beat an app-wide one', () => {
     const proposal = proposeBinding('surface.git', 'CommandOrControl+N', {}, WIN)
     expect(proposal).toMatchObject({ kind: 'confirm', others: ['thread.new'], winner: 'surface.git', losers: ['thread.new'] })
   })

@@ -88,7 +88,7 @@ function bareKeyProblem(id: CommandId, binding: string): string | null {
   return 'It needs Ctrl, Cmd or Alt, otherwise it would also run while you type'
 }
 
-/** The command that runs where two overlapping commands share a chord: a scoped one beats a global one, then table order. */
+/** The command that runs where two overlapping commands share a chord: a scoped one beats an app-wide one, then table order. */
 function winnerOf(a: CommandDefinition, b: CommandDefinition): CommandDefinition {
   return beats(b, a) ? b : a
 }
