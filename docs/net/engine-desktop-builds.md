@@ -55,24 +55,38 @@ The `stale-helper` control sets `MOUSSE_BUILD_ID=0000000+release`, which this ch
 ## Who the operating system sees listening
 
 The helper never opens a socket that faces the LAN, and never opens mDNS. The service runs it as `serve --app
---front`: the helper listens on loopback only, and the service (`Mousse.exe --cli service run`, or the app bundle's
-executable on macOS) opens every socket the helper's listen plan puts beyond loopback, on the helper's port, and
-passes each connection to the helper's loopback front listener after one line naming the real peer
-(`src/mms/netEngine/helper/front.ts`). The service also runs the mDNS advertising and browsing the helper asks for
-(`frontMdns.ts`). So:
+--front`: the helper listens on loopback only, and the service opens every socket the helper's listen plan puts beyond
+loopback, on the helper's port, and passes each connection to the helper's loopback front listener after one line
+naming the real peer (`src/mms/netEngine/helper/front.ts`). The service also runs the mDNS advertising and browsing
+the helper asks for (`frontMdns.ts`), on each network this computer is on. The service always runs as one program:
+`Mousse.exe --cli service run` on Windows, whether the app, the CLI (`mousse-cli service start` or `service run`)
+or the login entry starts it, and the app bundle's executable on macOS.
+
+What Mousse decides:
 
 - With LAN, Tailnet and port forwarding off in Settings → Reach, nothing listens beyond loopback and no multicast
-  socket opens: a first run asks nothing. This is the default until Reach is saved; a saved Reach is kept.
-- Turning LAN on is the opt-in. On Windows, Defender Firewall asks once, for `Mousse.exe` (the path is the same after
-  an update, so its rule stays). If someone denies it, or a policy blocks it, Mousse leaves the rule alone and does
-  not ask again; LAN connections in then fail and the other routes carry the pair. Mousse never changes firewall
-  rules and needs no administrator rights.
+  socket opens, so a first run causes no prompt. This is the default until Reach is saved; a saved Reach is kept.
+- Turning one of them on is the opt-in: only then does the service listen beyond loopback.
+- mDNS names the helper's port only while a socket listens on it. A kept port another program holds on a LAN address
+  moves to a free one, which the helper keeps from then on; a port set by hand never moves.
+- Mousse never adds or changes firewall rules, and needs no administrator rights.
+
+What the operating system decides:
+
+- Windows Defender Firewall asks the first time a program with no rule listens beyond loopback, and keeps the answer as
+  rules for that program's path. Allowing may need an administrator (a UAC prompt). Cancelling leaves block rules, so
+  Windows does not ask again, and LAN connections in then fail while the other routes carry the pair. Since the service
+  is always `Mousse.exe` at the same path, which an update keeps, that is one ask, once. An administrator's policy can
+  turn the prompt off or block the program; Mousse follows whatever the firewall allows.
 - On macOS the login agent names the app bundle (`AssociatedBundleIdentifiers`), so Login Items and the local network
-  prompt name Mousse. Outgoing connections and Keychain use are unchanged.
+  prompt name Mousse. A login agent installed by an older version gains the key at the next service start, and loads
+  again at once when it started that service, so it is credited from then on.
 - Outgoing connections (dialing a paired computer, relays, Plus, Test on a route) stay in the helper: they need no
   listening socket.
 
-The Windows builds are not Authenticode-signed yet, so a prompt that shows a publisher shows none.
+The Windows builds are not Authenticode-signed yet: the firewall rule names the program by its path only, and a prompt
+shows no publisher.
+
 An installed app also checks its helper: when the helper's hello names a build other than `ENGINE_COMMIT` beside it,
 the switch turns off and reads "Networking helper doesn't match this app".
 

@@ -2,7 +2,8 @@
  * The macOS login agent names the app bundle it runs from (`AssociatedBundleIdentifiers`), so macOS credits Mousse,
  * not the launcher script or the network helper, for it and for the prompts its processes cause (Apple TN3179).
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fsp from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -12,11 +13,17 @@ vi.mock('../src/mms/startup/run', async (original) => ({
   runCommand: vi.fn(async () => ({ code: 0, stdout: '', stderr: '' }))
 }))
 
-const { buildLaunchAgentPlist, getLaunchAgentPath, installMacosStartup, tieLaunchAgentToBundle } =
-  await import('../src/mms/startup/macos')
+const {
+  buildLaunchAgentPlist,
+  getLaunchAgentPath,
+  installMacosStartup,
+  reloadLaunchAgent,
+  tieLaunchAgentToBundle
+} = await import('../src/mms/startup/macos')
 
 const dirs: string[] = []
 afterEach(() => {
+  vi.restoreAllMocks()
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
@@ -96,5 +103,37 @@ describe('a login agent installed before agents named their bundle', () => {
     installed(home, before)
     expect(await tieLaunchAgentToBundle(launcher(cli), home)).toBe(false)
     expect(readFileSync(getLaunchAgentPath(home), 'utf8')).toBe(before)
+  })
+
+  it('leaves alone a plist changed while it was rewriting it', async () => {
+    const { cli, home } = bundle(INFO)
+    const live = getLaunchAgentPath(home)
+    installed(home, buildLaunchAgentPlist(cli, '/h'))
+    // An install or an edit lands between its read and its replace.
+    const edited = buildLaunchAgentPlist(cli, '/elsewhere')
+    const write = fsp.writeFile
+    vi.spyOn(fsp, 'writeFile').mockImplementationOnce(async (...args) => {
+      await write(...(args as Parameters<typeof write>))
+      writeFileSync(live, edited)
+    })
+    expect(await tieLaunchAgentToBundle(cli, home)).toBe(false)
+    expect(readFileSync(live, 'utf8')).toBe(edited)
+    expect(readdirSync(join(home, 'Library', 'LaunchAgents'))).toEqual(['com.ryspa.mousse.mms.plist'])
+  })
+})
+
+describe('loading the login agent again', () => {
+  it('runs bootout then bootstrap of its plist from a session of its own', () => {
+    const start = vi.fn(() => ({ pid: 4242, on: vi.fn(), unref: vi.fn() }))
+    expect(reloadLaunchAgent('/Users/alice', 501, start as never)).toBe(true)
+    const [command, args, options] = start.mock.calls[0] as unknown as [string, string[], Record<string, unknown>]
+    expect(command).toBe('/bin/sh')
+    expect(args.slice(3)).toEqual([
+      'gui/501/com.ryspa.mousse.mms',
+      'gui/501',
+      '/Users/alice/Library/LaunchAgents/com.ryspa.mousse.mms.plist'
+    ])
+    expect(args[1]).toBe('launchctl bootout "$1" >/dev/null 2>&1; launchctl bootstrap "$2" "$3"')
+    expect(options).toMatchObject({ detached: true, stdio: 'ignore' })
   })
 })
