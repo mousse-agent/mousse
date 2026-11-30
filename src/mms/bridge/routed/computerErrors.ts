@@ -162,6 +162,27 @@ export function refusalError(
 }
 
 /**
+ * Whether the link was lost because the computer stopped answering (the helper's `unresponsive`: a call waited and
+ * nothing at all came back in time), not because it closed or went offline. The call in flight gets no answer; the
+ * link is dialled again in the background.
+ */
+export function isUnresponsive(error: unknown): boolean {
+  return (
+    error instanceof NetError &&
+    error.code === 'peer_offline' &&
+    (error.details as { reason?: unknown } | undefined)?.reason === 'unresponsive'
+  )
+}
+
+/** A read that stopped getting answers (`isUnresponsive`): no answer, not offline. */
+export function stoppedAnswering(computer: ComputerRef): DomainRpcError {
+  return new DomainRpcError('computer_slow', `${computer.name} stopped answering.`, {
+    node: computer.node,
+    name: computer.name
+  })
+}
+
+/**
  * Whether `error` says the link to the computer was lost, not that the computer answered no. A call that
  * timed out on a link that is still open is not one: the computer is slow, and may still be working.
  */

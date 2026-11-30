@@ -28,9 +28,11 @@ import {
   computerOffline,
   computerOutdated,
   isLinkLoss,
+  isUnresponsive,
   mayHaveHappened,
   refusalError,
   statusRefusal,
+  stoppedAnswering,
   translateNetError,
   type ComputerRef
 } from './computerErrors'
@@ -183,7 +185,10 @@ function versionsIn(value: unknown): Record<string, number> | undefined {
 
 export class RoutedClient {
   private readonly infoCache = new WeakMap<BridgeClient, Promise<PeerVersions | undefined>>()
-  private readonly large = new Map<NodeId, { running: number; waiting: Array<() => void> }>()
+  private readonly large = new Map<
+    NodeId,
+    { running: number; waiting: Array<{ wake: () => void; busy: (error: unknown) => void }> }
+  >()
   /** The last message call to each thread of each computer (`ORDERED_SENDS`): the next one waits for it. */
   private readonly lastSend = new Map<string, Promise<void>>()
   private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>
@@ -335,6 +340,10 @@ export class RoutedClient {
     try {
       const wire: Wire = { net: routedNetMethod(method), durable: !!row.durable, deadlineMs: deadlineOf(method), enveloped: true }
       return await this.invoke(node, computer, method, wire, sent, { ...options, signal })
+    } catch (error) {
+      // The computer said it is busy: the big reads waiting behind this one are told so now, not one pair at a time.
+      if (error instanceof DomainRpcError && error.code === 'rate_limited') release?.(error)
+      throw error
     } finally {
       release?.()
     }
@@ -603,17 +612,21 @@ export class RoutedClient {
       return await work()
     } catch (error) {
       if (this.deps.signal.aborted) throw new DomainRpcError('cancelled', 'Mousse is shutting down.')
+      if (isUnresponsive(error)) throw stoppedAnswering(computer)
       if (isLinkLoss(error) || session.state() !== 'open') throw computerOffline(computer)
       throw translateNetError(error, computer, 'call') ?? error
     }
   }
 
-  /** At most two big reads at once per computer: the owner refuses the third, so the third waits here. */
+  /**
+   * At most two big reads at once per computer: the owner refuses the third, so the third waits here. The release
+   * given the busy error of a read that ended so tells every read still waiting, which then fails with it.
+   */
   private async enterLargeRead(
     node: NodeId,
     signal: AbortSignal,
     computer: ComputerRef
-  ): Promise<() => void> {
+  ): Promise<(busy?: unknown) => void> {
     let entry = this.large.get(node)
     if (!entry) this.large.set(node, (entry = { running: 0, waiting: [] }))
     const slots = entry
@@ -624,8 +637,13 @@ export class RoutedClient {
           signal.removeEventListener('abort', give)
           resolve()
         }
+        const busy = (error: unknown): void => {
+          signal.removeEventListener('abort', give)
+          reject(error)
+        }
+        const waiter = { wake, busy }
         const give = (): void => {
-          const at = slots.waiting.indexOf(wake)
+          const at = slots.waiting.indexOf(waiter)
           if (at >= 0) slots.waiting.splice(at, 1)
           reject(
             this.deps.signal.aborted
@@ -638,16 +656,17 @@ export class RoutedClient {
         }
         if (signal.aborted) return give()
         signal.addEventListener('abort', give, { once: true })
-        slots.waiting.push(wake)
+        slots.waiting.push(waiter)
       })
     }
     slots.running += 1
     let released = false
-    return () => {
+    return (busy?: unknown) => {
       if (released) return
       released = true
       slots.running -= 1
-      slots.waiting.shift()?.()
+      if (busy !== undefined) for (const waiter of slots.waiting.splice(0)) waiter.busy(busy)
+      else slots.waiting.shift()?.wake()
       if (!slots.running && !slots.waiting.length) this.large.delete(node)
     }
   }
@@ -788,6 +807,9 @@ export class RoutedClient {
             throw mayHaveHappened(computer, method)
           }
         }
+        // The computer stopped answering with the call in flight, and the link was closed for it: a read has no
+        // answer, a write may or may not have happened. Neither waits for the link to come back; the next call does.
+        if (isUnresponsive(error)) throw wire.durable ? mayHaveHappened(computer, method) : stoppedAnswering(computer)
         const lost = isLinkLoss(error) || session.state() !== 'open'
         if (!lost) {
           if (error instanceof NetError && error.code === 'outcome_uncertain')
