@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 /**
- * First-run setup: a fresh profile opens Set up Mousse over the window, one page per step: connect an
- * AI, pick a project, and Mousse ID for this computer and a phone (two separate actions). Back and Next
- * move between the pages. The last page's Continue, once an AI and a project are set, opens a new thread
- * in the picked project and never shows setup again for that profile; Skip closes it at any time.
+ * First-run setup: a fresh profile opens Set up Mousse over the window, one page per step: welcome,
+ * connect an AI, pick a project, and Mousse ID for this computer and a phone (two separate actions).
+ * Back and Next move between the pages. The last page's Start chatting, once an AI and a project are
+ * set, opens a new thread in the picked project and never shows setup again for that profile; Skip
+ * setup closes it at any time.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -156,7 +157,7 @@ describe('Set up Mousse', () => {
     { ai: true, project: false, needs: 'To start chatting, pick a project first.', links: ['pick a project'] },
     { ai: false, project: true, needs: 'To start chatting, connect an AI first.', links: ['connect an AI'] },
     { ai: true, project: true, needs: undefined, links: [] }
-  ])('on the last page with an AI $ai and a project $project, Continue waits for both and says what is missing', async ({ ai, project, needs, links }) => {
+  ])('on the last page with an AI $ai and a project $project, Start chatting waits for both and says what is missing', async ({ ai, project, needs, links }) => {
     await mount()
     await toPage('Connect an AI')
     if (ai) {
@@ -169,11 +170,11 @@ describe('Set up Mousse', () => {
       expect(rowOf('website')?.textContent).toContain('~/website')
     }
     await toPage('Your phone')
-    expect(button('Continue')?.disabled).toBe(!(ai && project))
+    expect(button('Start chatting')?.disabled).toBe(!(ai && project))
     expect(document.body.querySelector('.onb-needs')?.textContent).toBe(needs)
     expect([...document.body.querySelectorAll('.onb-needs button')].map((link) => link.textContent)).toEqual(links)
-    // Ready to finish, Skip would only repeat Continue.
-    expect(!!button('Skip')).toBe(!(ai && project))
+    // Ready to finish, Skip setup would only repeat Start chatting.
+    expect(!!button('Skip setup')).toBe(!(ai && project))
   })
 
   it('goes back from the last page to the page that sets what is missing', async () => {
@@ -194,13 +195,13 @@ describe('Set up Mousse', () => {
     act(() => useAppStore.getState().setSettingsOpen(false))
   })
 
-  it('opens a new thread in the picked project on Continue, and does not open again', async () => {
+  it('opens a new thread in the picked project on Start chatting, and does not open again', async () => {
     await mount()
     await signIn()
     await toPage('Pick a project')
     await click('Choose folder')
     await toPage('Your phone')
-    await click('Continue')
+    await click('Start chatting')
 
     expect(page()).toBeNull()
     expect(created).toHaveBeenCalledWith(undefined, 'p-site', { rememberedChoices: true })
@@ -212,9 +213,9 @@ describe('Set up Mousse', () => {
     expect(page()).toBeNull()
   })
 
-  it('closes on Skip with nothing set, and does not open again', async () => {
+  it('closes on Skip setup with nothing set, and does not open again', async () => {
     await mount()
-    await click('Skip')
+    await click('Skip setup')
     expect(page()).toBeNull()
     expect(created).not.toHaveBeenCalled()
     expect(localStorage.getItem(`mousse-profile-${PROFILE}-setup.done`)).toBe('done')
@@ -233,7 +234,7 @@ describe('Set up Mousse', () => {
     await settle()
     expect(rowOf('website')).not.toBeNull()
     await toPage('Your phone')
-    expect(button('Continue')?.disabled).toBe(false)
+    expect(button('Start chatting')?.disabled).toBe(false)
   })
 
   it('has no phone page when this build has no Mousse ID', async () => {
@@ -246,7 +247,7 @@ describe('Set up Mousse', () => {
     expect(document.body.querySelector('.onb-needs')?.textContent).toBe('To start chatting, pick a project first.')
     expect(document.body.querySelector('.onb-needs button')).toBeNull()
     await click('Choose folder')
-    expect(button('Continue')?.disabled).toBe(false)
+    expect(button('Start chatting')?.disabled).toBe(false)
   })
 })
 

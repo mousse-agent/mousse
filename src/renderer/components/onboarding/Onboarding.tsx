@@ -67,7 +67,7 @@ export function OnboardingHost() {
   return open ? <Onboarding /> : null
 }
 
-/** Continue or Skip: never again for this profile, and a new thread in the picked project. */
+/** Start chatting or Skip setup: never again for this profile, and a new thread in the picked project. */
 function finish(project: Project | undefined): void {
   const profileId = useAppStore.getState().profileId
   try {
@@ -93,8 +93,8 @@ const ART: Record<Step, { src: string; alt: string }> = {
 
 /**
  * One page per step: Welcome, Connect an AI, Pick a project and, with Mousse ID, Your phone. Back
- * and Next move freely; the last page's Continue closes it once an AI and a project are set; Skip
- * closes it at any time.
+ * and Next move freely; the last page's Start chatting closes it once an AI and a project are set;
+ * Skip setup closes it at any time.
  */
 function Onboarding() {
   const projectId = useOnboarding((state) => state.projectId)
@@ -162,9 +162,9 @@ function Onboarding() {
             </div>
             <StepDots count={steps.length} at={at} />
             <div className="onb-footer-end">
-              {/* Once a first chat can start, the last page's main button does what Skip would. */}
+              {/* Once a first chat can start, the last page's main button does what Skip setup would. */}
               {!(last && needs.length === 0) && (
-                <button type="button" className="settings-btn onb-btn onb-btn-quiet" onClick={done}>Skip</button>
+                <button type="button" className="settings-btn onb-btn onb-btn-quiet" onClick={done}>Skip setup</button>
               )}
               {last ? (
                 <button
@@ -173,7 +173,7 @@ function Onboarding() {
                   disabled={needs.length > 0}
                   onClick={done}
                 >
-                  Continue
+                  Start chatting
                 </button>
               ) : (
                 <button type="button" className="btn btn-primary onb-btn onb-btn-primary" onClick={() => setIndex(at + 1)}>
@@ -424,7 +424,7 @@ function PhoneSection() {
         />
       </SettingsGroup>
       {error && <p className="onb-error" role="alert">{error}</p>}
-      {/* Optional: Continue does not wait for it; a sign-in still in progress completes on its own. */}
+      {/* Optional: Start chatting does not wait for it; a sign-in still in progress completes on its own. */}
       {addingPhone && <AddPhoneDialog onClose={() => setAddingPhone(false)} />}
     </section>
   )
