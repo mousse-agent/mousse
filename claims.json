@@ -89,7 +89,7 @@
         "src/renderer/stores/botsStore.ts"
       ],
       "claimedAt": "2026-11-30T11:04:34.272Z",
-      "expiresAt": "2026-11-30T14:24:46.314Z"
+      "expiresAt": "2026-11-30T16:24:03.190Z"
     },
     {
       "task": "headless-self-update",
