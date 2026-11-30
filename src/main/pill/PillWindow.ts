@@ -36,6 +36,8 @@ export class PillWindow {
   private placement: ReturnType<typeof placePill>
   private saveTimer: ReturnType<typeof setTimeout> | undefined
   private movedTo: PillPosition | undefined
+  /** While the face is dragged: where the cursor holds the bead, from the bead's top left, in DIPs. */
+  private grab: { x: number; y: number } | undefined
   private restoreFocus: (() => void) | undefined
   private readyToShow = false
   private showOnReady: boolean
@@ -130,11 +132,41 @@ export class PillWindow {
 
   /** `size` is in the page's CSS pixels; the window and the saved position are in DIPs. */
   resize(size: PillSizeRequest): PillContentBounds {
-    this.saveMove()
+    // A face drag saves once, when it ends; meanwhile the bead stays where the cursor has it.
+    if (!this.grab) this.saveMove()
     const zoom = this.window.webContents.getZoomFactor()
     this.size = requestInWindow(size, zoom)
-    this.reposition(this.placement.position)
+    this.reposition((this.grab && this.movedTo) || this.placement.position)
     return contentInPage(this.placement.content, zoom)
+  }
+
+  /**
+   * The person pressed the bot's face and moved past the click threshold: from here the window follows the cursor
+   * (`dragMove`) until `dragEnd`. The page asks for this rather than using a native drag region, so the face can be both
+   * a button and a handle.
+   */
+  dragStart(): void {
+    if (this.window.isDestroyed()) return
+    this.saveMove()
+    const cursor = screen.getCursorScreenPoint()
+    const { bounds, content } = this.placement
+    this.grab = { x: cursor.x - bounds.x - content.beadX, y: cursor.y - bounds.y - content.beadY }
+  }
+
+  dragMove(): void {
+    if (!this.grab || this.window.isDestroyed()) return
+    const cursor = screen.getCursorScreenPoint()
+    const { bounds, content } = this.placement
+    this.movedTo = { x: cursor.x - this.grab.x, y: cursor.y - this.grab.y }
+    // The placed size, not the window's: at a fractional scale the window can read back a DIP larger.
+    this.window.setBounds({ x: this.movedTo.x - content.beadX, y: this.movedTo.y - content.beadY, width: bounds.width, height: bounds.height })
+  }
+
+  /** Ends a drag: the bead stays on a screen and its place is saved, as after a native drag. Returns the window. */
+  dragEnd(): PillContentBounds {
+    this.grab = undefined
+    this.saveMove()
+    return contentInPage(this.placement.content, this.window.webContents.getZoomFactor())
   }
 
   destroy(): void {
@@ -267,7 +299,8 @@ export class PillWindow {
   }
 
   private onMove = (): void => {
-    if (this.window.isDestroyed()) return
+    // A face drag saves once, when it ends.
+    if (this.window.isDestroyed() || this.grab) return
     const bounds = this.window.getBounds()
     const { content, bounds: expected } = this.placement
     // A drag moves the window without resizing it; only a moved origin can be one.
