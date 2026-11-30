@@ -330,7 +330,9 @@ describe('the search results list', () => {
     const titles = (available: boolean) => searchSettings('mousse id', PAGES, searchIndex(available)).map((result) => result.title)
     expect(titles(true)).toContain('Mousse ID')
     expect(titles(false)).not.toContain('Mousse ID')
-    expect(searchSettings('phones', PAGES, searchIndex(false))).toEqual([])
+    expect(searchSettings('phones', PAGES, searchIndex(false))).toEqual([
+      { title: 'Let a device in', section: 'connections', anchor: 'let-device-in' }
+    ])
   })
 
   it('shows each result’s whole title, so results that differ only at the end stay apart', () => {
