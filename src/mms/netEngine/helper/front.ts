@@ -1,4 +1,4 @@
-import { connect, createServer, isIP, type Server, type Socket } from 'node:net'
+import { connect, createServer, isIP, type AddressInfo, type Server, type Socket } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { engineLimits } from '../limits'
 
@@ -22,6 +22,11 @@ export interface FrontInfo {
   token: string
   /** The port every front address listens on (the helper's kept or fixed port). */
   listenPort: number
+  /**
+   * Whether `listenPort` was set by hand (Settings → Reach). A kept port another program holds is replaced by a free
+   * one, which `front.bound` reports back; a fixed one never is.
+   */
+  fixed: boolean
   /** The addresses to listen on (`0.0.0.0` when LAN is on, else tailnet or forward addresses). */
   addrs: string[]
   /** What to advertise over mDNS, when anything. */
@@ -61,7 +66,14 @@ export function readFront(value: unknown): FrontInfo | undefined {
   const addrs = readAddrs(raw.addrs)
   if (!addrs) return undefined
   const mdns = readMdns(raw.mdns)
-  return { port: front, token: raw.token, listenPort, addrs, ...(mdns ? { mdns } : {}) }
+  return {
+    port: front,
+    token: raw.token,
+    listenPort,
+    fixed: raw.fixed === true,
+    addrs,
+    ...(mdns ? { mdns } : {})
+  }
 }
 
 function readAddrs(value: unknown): string[] | undefined {
@@ -116,9 +128,19 @@ interface Listening {
   sockets: Set<Socket>
 }
 
+/** Most front events kept while the hello is read; the hello's own plan comes first, these after it, in order. */
+const EARLY_MAX = 64
+
+/** An address a plan could not listen on, and why (`EADDRINUSE`: another program holds the port). */
+interface Unbound {
+  addr: string
+  code?: string
+}
+
 /**
- * The front of one helper run. `attach` reads its hello, listens on its plan, reports what bound and follows its
- * events; `close` closes every socket it opened, and every connection it passed on.
+ * The front of one helper run. `watch` follows its events from before its hello is read; `attach` reads the hello,
+ * listens on its plan, reports what bound and applies the events that came meanwhile; `close` closes every socket it
+ * opened, and every connection it passed on.
  */
 export class LanFront {
   private info?: FrontInfo
@@ -129,6 +151,11 @@ export class LanFront {
   private addrs: string[] = []
   private unsubscribe?: () => void
   private mdns?: FrontMdns
+  /** What the helper asked to advertise. Advertised only while a front socket listens on its port. */
+  private record?: { name: string; port: number }
+  private advertised = false
+  /** Events that came before `attach`. */
+  private early: Record<string, unknown>[] = []
   private closed = false
   /** Plans apply one at a time, in order. */
   private planning: Promise<void> = Promise.resolve()
@@ -143,13 +170,31 @@ export class LanFront {
     }
   ) {}
 
+  /**
+   * Follows `helper`'s events before its hello is read: a plan that changes while the hello is on its way (the hello
+   * and the event in one read) waits for `attach` instead of being lost.
+   */
+  watch(helper: FrontHelper): void {
+    if (this.helper || this.closed) return
+    this.helper = helper
+    this.unsubscribe = helper.onEvent((event) => {
+      if (this.closed) return
+      if (this.info) this.event(event)
+      else if (this.early.length < EARLY_MAX) this.early.push(event)
+    })
+  }
+
   /** Starts serving `helper` as its hello `front` says. Resolves once the first plan was reported. */
   async attach(helper: FrontHelper, info: FrontInfo): Promise<void> {
-    this.helper = helper
+    this.watch(helper)
+    if (this.closed) return
     this.info = info
-    this.unsubscribe = helper.onEvent((event) => this.event(event))
-    if (info.mdns) this.advertise(info.mdns)
-    await this.plan(info.addrs, info.listenPort)
+    this.record = info.mdns
+    const first = this.plan(info.addrs, info.listenPort, info.fixed)
+    const early = this.early
+    this.early = []
+    for (const event of early) this.event(event)
+    await first
   }
 
   /** The addresses listening now (tests and the status). */
@@ -157,9 +202,15 @@ export class LanFront {
     return [...this.listening.keys()]
   }
 
+  /** The port the front sockets listen on now. */
+  listenPort(): number | undefined {
+    return this.info?.listenPort
+  }
+
   close(): void {
     if (this.closed) return
     this.closed = true
+    this.early = []
     this.unsubscribe?.()
     for (const addr of [...this.listening.keys()]) this.stop(addr)
     this.mdns?.close()
@@ -172,11 +223,12 @@ export class LanFront {
       case 'front.plan': {
         const addrs = readAddrs(event.addrs)
         const at = port(event.listen_port)
-        if (addrs && at) void this.plan(addrs, at)
+        if (addrs && at) void this.plan(addrs, at, event.fixed === true)
         return
       }
       case 'front.mdns': {
-        this.advertise(readMdns(event))
+        this.record = readMdns(event)
+        this.advertise()
         return
       }
       case 'front.browse': {
@@ -192,11 +244,23 @@ export class LanFront {
     }
   }
 
-  private advertise(record: { name: string; port: number } | undefined): void {
-    if (!record && !this.mdns) return
+  /**
+   * Advertises the helper's record while a front socket listens on its port, and takes it back otherwise: mDNS never
+   * names a port nothing here listens on.
+   */
+  private advertise(): void {
+    const live =
+      this.record &&
+      this.info &&
+      this.listening.size > 0 &&
+      this.record.port === this.info.listenPort
+        ? this.record
+        : undefined
+    if (!live && !this.advertised) return
     try {
       this.mdns ??= this.options.makeMdns()
-      this.mdns.advertise(record)
+      this.mdns.advertise(live)
+      this.advertised = Boolean(live)
     } catch (error) {
       this.options.log(`LAN front: mDNS could not start: ${(error as Error).message}`)
     }
@@ -215,51 +279,89 @@ export class LanFront {
     await this.helper.request('front.found', { browse: id, addrs }).catch(() => undefined)
   }
 
-  private plan(addrs: string[], listenPort: number): Promise<void> {
-    const next = this.planning.then(() => this.applyPlan(addrs, listenPort))
+  private plan(addrs: string[], listenPort: number, fixed: boolean): Promise<void> {
+    const next = this.planning.then(() => this.applyPlan(addrs, listenPort, fixed))
     this.planning = next.catch(() => undefined)
     return next
   }
 
-  private async applyPlan(addrs: string[], listenPort: number): Promise<void> {
+  private async applyPlan(addrs: string[], listenPort: number, fixed: boolean): Promise<void> {
     if (this.closed || !this.info) return
     if (listenPort !== this.info.listenPort) {
       // Another port: every socket opens again on it.
       for (const addr of [...this.listening.keys()]) this.stop(addr)
-      this.info = { ...this.info, listenPort }
     }
+    this.info = { ...this.info, listenPort, fixed }
     this.addrs = addrs
     for (const addr of [...this.listening.keys()]) if (!addrs.includes(addr)) this.stop(addr)
-    const unbound: string[] = []
-    for (const addr of addrs) {
-      if (this.listening.has(addr)) continue
-      try {
-        await this.listen(addr, listenPort)
-        this.options.log(`LAN front: listening on ${socketAddr(addr, listenPort) ?? addr}`)
-      } catch (error) {
-        this.options.log(
-          `LAN front: could not listen on ${addr}:${listenPort}: ${(error as Error).message}`
-        )
-        unbound.push(addr)
+    let unbound = await this.listenAll(addrs, listenPort)
+    let moved: number | undefined
+    if (!fixed && unbound.some((one) => one.code === 'EADDRINUSE')) {
+      // Another program holds the kept port on an address the helper's loopback check cannot see. Every front socket
+      // moves to one free port, which the helper keeps from then on; a port set by hand never moves.
+      moved = await this.movePort(addrs)
+      if (moved !== undefined) {
+        this.info = { ...this.info, listenPort: moved }
+        this.options.log(`LAN front: port ${listenPort} is taken; listening on ${moved} instead`)
       }
+      unbound = await this.listenAll(addrs, this.info.listenPort)
     }
     if (this.closed || !this.helper) return
+    this.advertise()
     try {
-      const answer = await this.helper.request('front.bound', { bound: this.bound(), unbound })
+      const answer = await this.helper.request('front.bound', {
+        bound: this.bound(),
+        unbound: unbound.map((one) => one.addr),
+        ...(moved === undefined ? {} : { port: moved })
+      })
       this.options.onBound?.(answer)
     } catch (error) {
       this.options.log(`LAN front: front.bound failed: ${(error as Error).message}`)
     }
   }
 
-  private listen(addr: string, listenPort: number): Promise<void> {
+  /** Listens on each of `addrs` not listening yet, on `at`; says which could not. */
+  private async listenAll(addrs: string[], at: number): Promise<Unbound[]> {
+    const unbound: Unbound[] = []
+    for (const addr of addrs) {
+      if (this.listening.has(addr) || this.closed) continue
+      try {
+        await this.listen(addr, at)
+        this.options.log(`LAN front: listening on ${socketAddr(addr, at) ?? addr}`)
+      } catch (error) {
+        this.options.log(`LAN front: could not listen on ${addr}:${at}: ${(error as Error).message}`)
+        unbound.push({ addr, code: (error as NodeJS.ErrnoException).code })
+      }
+    }
+    return unbound
+  }
+
+  /** One free port every one of `addrs` listens on, a few tries over; undefined when none was found. */
+  private async movePort(addrs: string[]): Promise<number | undefined> {
+    for (let attempt = 0; attempt < 3 && addrs.length > 0 && !this.closed; attempt++) {
+      for (const addr of [...this.listening.keys()]) this.stop(addr)
+      let free: number
+      try {
+        free = await this.listen(addrs[0]!, 0)
+      } catch {
+        return undefined
+      }
+      const unbound = await this.listenAll(addrs, free)
+      if (!unbound.some((one) => one.code === 'EADDRINUSE')) return free
+    }
+    for (const addr of [...this.listening.keys()]) this.stop(addr)
+    return undefined
+  }
+
+  /** Listens on `addr`, port `listenPort` (0: any free one); resolves with the port it got. */
+  private listen(addr: string, listenPort: number): Promise<number> {
     const sockets = new Set<Socket>()
     // Half-open both ways, so an end from either side reaches the other as it would on one socket.
     const server = createServer(
       { pauseOnConnect: true, noDelay: true, allowHalfOpen: true },
       (inbound) => this.pass(addr, inbound, sockets)
     )
-    return new Promise<void>((resolve, reject) => {
+    return new Promise<number>((resolve, reject) => {
       const failed = (error: Error) => reject(error)
       server.once('error', failed)
       server.listen({ host: addr, port: listenPort }, () => {
@@ -269,7 +371,7 @@ export class LanFront {
           this.options.log(`LAN front: ${addr}:${listenPort}: ${error.message}`)
           if (this.listening.get(addr)?.server !== server) return
           this.stop(addr)
-          if (this.info) void this.plan(this.addrs, this.info.listenPort)
+          if (this.info) void this.plan(this.addrs, this.info.listenPort, this.info.fixed)
         })
         if (this.closed) {
           server.close()
@@ -277,7 +379,7 @@ export class LanFront {
           return
         }
         this.listening.set(addr, { server, sockets })
-        resolve()
+        resolve((server.address() as AddressInfo).port)
       })
     })
   }
@@ -311,24 +413,39 @@ export class LanFront {
     })
     sockets.add(inbound)
     sockets.add(upstream)
+    let connected = false
+    let open = 2
     let done = false
-    const end = () => {
+    let linger: ReturnType<typeof setTimeout> | undefined
+    // An error, the deadline, or both sides closed: both sockets go, at once.
+    const finish = () => {
       if (done) return
       done = true
       clearTimeout(deadline)
+      if (linger) clearTimeout(linger)
       this.connections--
       sockets.delete(inbound)
       sockets.delete(upstream)
       inbound.destroy()
       upstream.destroy()
     }
-    const deadline = setTimeout(end, limits.frontConnectDeadlineMs)
+    // One side closed cleanly (read to its end, and wrote all it had): the other still writes what it holds, as one
+    // socket would, then closes. `pipe` has ended it already; the linger only bounds a side that never closes.
+    const closed = (other: Socket) => (hadError: boolean) => {
+      open--
+      if (hadError || !connected || open === 0) return finish()
+      other.end()
+      linger ??= setTimeout(finish, limits.frontLingerMs)
+      linger.unref?.()
+    }
+    const deadline = setTimeout(finish, limits.frontConnectDeadlineMs)
     deadline.unref?.()
-    inbound.on('error', end)
-    upstream.on('error', end)
-    inbound.on('close', end)
-    upstream.on('close', end)
+    inbound.on('error', finish)
+    upstream.on('error', finish)
+    inbound.on('close', closed(upstream))
+    upstream.on('close', closed(inbound))
     upstream.once('connect', () => {
+      connected = true
       clearTimeout(deadline)
       upstream.write(frontHeader(info.token, planIp, peer, local))
       inbound.pipe(upstream)

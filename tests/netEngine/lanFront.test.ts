@@ -45,6 +45,15 @@ async function helperFront(): Promise<{
   return { server, port: (server.address() as AddressInfo).port, headers, sockets }
 }
 
+/** A port another program holds on 127.0.0.1. */
+async function taken(): Promise<number> {
+  const holder = createServer()
+  holder.listen(0, '127.0.0.1')
+  await once(holder, 'listening')
+  closing.push(() => holder.close())
+  return (holder.address() as AddressInfo).port
+}
+
 async function freePort(): Promise<number> {
   const probe = createServer()
   probe.listen(0, '127.0.0.1')
@@ -118,7 +127,7 @@ describe('LAN front', () => {
     const listenPort = await freePort()
     const helper = new Helper()
     const lan = front()
-    await lan.attach(helper, { port: target.port, token: TOKEN, listenPort, addrs: ['127.0.0.1'] })
+    await lan.attach(helper, { port: target.port, token: TOKEN, listenPort, fixed: false, addrs: ['127.0.0.1'] })
     expect(helper.bound()).toEqual([{ bound: ['127.0.0.1'], unbound: [] }])
 
     const client = connect(listenPort, '127.0.0.1')
@@ -133,19 +142,79 @@ describe('LAN front', () => {
     client.destroy()
   })
 
-  it('reports an address it cannot open as unbound and keeps the others', async () => {
+  it('reports an address it cannot open on a port set by hand as unbound, and never moves that port', async () => {
     const target = await helperFront()
     closing.push(() => target.server.close())
-    const taken = createServer()
-    taken.listen(0, '127.0.0.1')
-    await once(taken, 'listening')
-    closing.push(() => taken.close())
-    const listenPort = (taken.address() as AddressInfo).port
+    const listenPort = await taken()
     const helper = new Helper()
     const lan = front()
-    await lan.attach(helper, { port: target.port, token: TOKEN, listenPort, addrs: ['127.0.0.1'] })
+    await lan.attach(helper, { port: target.port, token: TOKEN, listenPort, fixed: true, addrs: ['127.0.0.1'] })
     expect(helper.bound()).toEqual([{ bound: [], unbound: ['127.0.0.1'] }])
     expect(lan.bound()).toEqual([])
+    expect(lan.listenPort()).toBe(listenPort)
+  })
+
+  it('moves a kept port another program holds to a free one, and tells the helper which', async () => {
+    const target = await helperFront()
+    closing.push(() => target.server.close())
+    const listenPort = await taken()
+    const helper = new Helper()
+    const lan = front()
+    await lan.attach(helper, { port: target.port, token: TOKEN, listenPort, fixed: false, addrs: ['127.0.0.1'] })
+    const [report] = helper.bound()
+    expect(report).toMatchObject({ bound: ['127.0.0.1'], unbound: [] })
+    expect(report!.port).toEqual(expect.any(Number))
+    expect(report!.port).not.toBe(listenPort)
+    expect(lan.listenPort()).toBe(report!.port)
+    const client = connect(report!.port as number, '127.0.0.1')
+    await once(client, 'connect')
+    client.write('moved')
+    const [echo] = (await once(client, 'data')) as [Buffer]
+    expect(echo.toString()).toBe('moved')
+    client.destroy()
+  })
+
+  it('lets the helper finish writing after the peer closed its side', async () => {
+    // The helper's side answers only once the peer's end came, a little later, with more than one write's worth.
+    const reply = Buffer.alloc(512 * 1024, 7)
+    const late = createServer({ allowHalfOpen: true }, (socket) => {
+      socket.on('error', () => undefined)
+      socket.resume()
+      socket.on('end', () => setTimeout(() => socket.end(reply), 50))
+    })
+    late.listen(0, '127.0.0.1')
+    await once(late, 'listening')
+    closing.push(() => late.close())
+    const listenPort = await freePort()
+    const lan = front()
+    await lan.attach(new Helper(), {
+      port: (late.address() as AddressInfo).port,
+      token: TOKEN,
+      listenPort,
+      fixed: false,
+      addrs: ['127.0.0.1']
+    })
+    const client = connect({ port: listenPort, host: '127.0.0.1', allowHalfOpen: true })
+    await once(client, 'connect')
+    let got = 0
+    client.on('data', (chunk: Buffer) => (got += chunk.length))
+    client.end('bye')
+    await once(client, 'end')
+    expect(got).toBe(reply.length)
+    client.destroy()
+  })
+
+  it('applies a plan that came while the hello was read, after the hello’s own', async () => {
+    const target = await helperFront()
+    closing.push(() => target.server.close())
+    const listenPort = await freePort()
+    const helper = new Helper()
+    const lan = front()
+    lan.watch(helper)
+    helper.emit({ ev: 'front.plan', addrs: ['127.0.0.1'], listen_port: listenPort })
+    await lan.attach(helper, { port: target.port, token: TOKEN, listenPort, fixed: false, addrs: [] })
+    await until(() => lan.bound().includes('127.0.0.1'))
+    expect(helper.bound().at(-1)).toMatchObject({ bound: ['127.0.0.1'], unbound: [] })
   })
 
   it('closes an address the plan drops, with the connections it passed on', async () => {
@@ -154,7 +223,7 @@ describe('LAN front', () => {
     const listenPort = await freePort()
     const helper = new Helper()
     const lan = front()
-    await lan.attach(helper, { port: target.port, token: TOKEN, listenPort, addrs: ['127.0.0.1'] })
+    await lan.attach(helper, { port: target.port, token: TOKEN, listenPort, fixed: false, addrs: ['127.0.0.1'] })
     const client = connect(listenPort, '127.0.0.1')
     await once(client, 'connect')
     client.write('x')
@@ -176,7 +245,7 @@ describe('LAN front', () => {
     const listenPort = await freePort()
     const helper = new Helper()
     const lan = front()
-    await lan.attach(helper, { port: target.port, token: TOKEN, listenPort, addrs: ['127.0.0.1'] })
+    await lan.attach(helper, { port: target.port, token: TOKEN, listenPort, fixed: false, addrs: ['127.0.0.1'] })
     lan.close()
     const after = connect(listenPort, '127.0.0.1')
     const [error] = (await once(after, 'error')) as [NodeJS.ErrnoException]
@@ -187,28 +256,39 @@ describe('LAN front', () => {
     const made: FrontMdns[] = []
     const helper = new Helper()
     const lan = front(made)
-    await lan.attach(helper, { port: 1, token: TOKEN, listenPort: 2, addrs: [] })
+    await lan.attach(helper, { port: 1, token: TOKEN, listenPort: 2, fixed: false, addrs: [] })
     expect(lan.bound()).toEqual([])
     expect(made).toHaveLength(0)
     expect(helper.bound()).toEqual([{ bound: [], unbound: [] }])
   })
 
-  it('advertises what the helper names and answers its browses', async () => {
+  it('advertises what the helper names only while a socket listens on its port, and answers its browses', async () => {
+    const target = await helperFront()
+    closing.push(() => target.server.close())
+    const listenPort = await freePort()
     const made: Array<FrontMdns & { advertised?: unknown[] }> = []
     const helper = new Helper()
     const lan = front(made)
     await lan.attach(helper, {
-      port: 1,
+      port: target.port,
       token: TOKEN,
-      listenPort: 2,
+      listenPort,
+      fixed: false,
       addrs: [],
-      mdns: { name: 'mousse-abcdefghijkl', port: 4000 }
+      mdns: { name: 'mousse-abcdefghijkl', port: listenPort }
     })
-    helper.emit({ ev: 'front.mdns', name: 'mousse-mnopqrstuvwx', port: 4000 })
+    // Nothing listens yet: nothing is advertised, and no multicast socket opened.
+    expect(made).toHaveLength(0)
+    helper.emit({ ev: 'front.plan', addrs: ['127.0.0.1'], listen_port: listenPort })
+    await until(() => helper.bound().length === 2)
+    helper.emit({ ev: 'front.mdns', name: 'mousse-mnopqrstuvwx', port: listenPort })
+    // A record for a port nothing here listens on is taken back, not advertised.
+    helper.emit({ ev: 'front.mdns', name: 'mousse-mnopqrstuvwx', port: 1 })
     expect(made).toHaveLength(1)
     expect(made[0]!.advertised).toEqual([
-      { name: 'mousse-abcdefghijkl', port: 4000 },
-      { name: 'mousse-mnopqrstuvwx', port: 4000 }
+      { name: 'mousse-abcdefghijkl', port: listenPort },
+      { name: 'mousse-mnopqrstuvwx', port: listenPort },
+      undefined
     ])
     helper.emit({ ev: 'front.browse', browse: 7, wait_ms: 200 })
     await until(() => helper.requests.some((r) => r.op === 'front.found'))
