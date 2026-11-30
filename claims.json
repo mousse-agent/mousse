@@ -184,19 +184,6 @@
       "expiresAt": "2026-11-30T01:33:12.789Z"
     },
     {
-      "task": "lan-sockets-owned-by-mousse",
-      "session": "Animatrix-f8f0ee",
-      "machine": "Animatrix",
-      "branch": "lan-sockets-owned-by-mousse",
-      "paths": [
-        "src/mms/netEngine/helper",
-        "src/mms/netEngine/NetEngineService.ts",
-        "src/mms/startup/macos.ts"
-      ],
-      "claimedAt": "2026-11-30T05:18:52.188Z",
-      "expiresAt": "2026-11-30T07:18:52.188Z"
-    },
-    {
       "task": "model-list-revision",
       "session": "Animatrix-e0182f",
       "machine": "Animatrix",
