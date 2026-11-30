@@ -103,6 +103,21 @@
       "expiresAt": "2026-11-30T15:59:31.069Z"
     },
     {
+      "task": "hello-own-stream-place",
+      "session": "Animatrix-01f2d9",
+      "machine": "Animatrix",
+      "branch": "hello-own-stream-place",
+      "paths": [
+        "src/mms/netEngine/helper/connections.ts",
+        "src/mms/netEngine/session/client.ts",
+        "src/mms/netEngine/session/transport.ts",
+        "src/mms/netEngine/limits.ts",
+        "scripts/xdev-e2e"
+      ],
+      "claimedAt": "2026-11-30T14:03:13.764Z",
+      "expiresAt": "2026-11-30T16:03:13.764Z"
+    },
+    {
       "task": "issue-2282-git-section-quick-fixes",
       "session": "Animatrix-0c1ce5",
       "machine": "Animatrix",
