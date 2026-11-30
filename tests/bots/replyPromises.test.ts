@@ -44,9 +44,27 @@ describe('promises in a reply', () => {
     ['an ack that names nothing', "On it."],
     ['whatever the bot is doing', "Your message waits until whatever I'm doing ends."],
     ['quoted and code', "> I'll add the rollback next\n\n```\nI'll fix it\n```"],
-    ['an answer', 'Three SSDs under 6,000: Crucial P3, WD Blue, Kingston NV2.']
+    ['an answer', 'Three SSDs under 6,000: Crucial P3, WD Blue, Kingston NV2.'],
+    ['work left that nobody took on', 'The API migration is not done yet.'],
+    ['directions through a screen', 'The rollback button is next in the walkthrough.'],
+    ['quoted words', `The spec says "I'll add the rollback button next".`],
+    ['merging what is built', "I'll merge it once it checks out in the dev app."],
+    ['a date', 'The meeting is next Tuesday.'],
+    ['an order of events', 'The nightly ships after CI passes.'],
+    ["someone else's words", "The owner wrote, 'I'll fix login tomorrow'."],
+    ['asking to hear back', 'Done. Let me know how it goes.'],
+    ['remembering', "Noted. I'll remember that. I'll take that as a yes."],
+    ['a line of the list', "- i7 · done · I'll add the rollback button"]
   ])('finds none in %s', (_name, reply) => {
     expect(replyPromises(reply)).toEqual([])
+  })
+
+  it.each([
+    ['work left over that the bot owns', 'I still need to fix the table.', 'I still need to fix the table.'],
+    ['something it will send', "I'll send you the signed invoice tomorrow.", "I'll send you the signed invoice tomorrow."],
+    ['work named in code', "I'll fix `loadProfile`.", "I'll fix loadProfile."]
+  ])('finds %s', (_name, reply, text) => {
+    expect(replyPromises(reply)).toMatchObject([{ text }])
   })
 
   it('keeps an item to one line within its limit', () => {
@@ -59,6 +77,22 @@ describe('promises in a reply', () => {
 describe('whether an item names a promise', () => {
   it('a short promise is named by an item that holds its work', () => {
     expect(namesPromise("I'll still remove the gate first so Codex works today, and add the rollback right after", ROLLBACK_NEXT)).toBe(true)
+  })
+
+  it('two pieces of work in one promise are named only when both are', () => {
+    expect(namesPromise('Fix the login screen', "I'll fix the login screen and add CSV export.")).toBe(false)
+    expect(namesPromise('Compare SSD prices', "I'm comparing prices now, and I'll fix the table after.")).toBe(false)
+    expect(namesPromise('Fix the login screen and add CSV export', "I'll fix the login screen and add CSV export.")).toBe(true)
+  })
+
+  it('an item about other work is no name for it, however alike the words', () => {
+    expect(namesPromise('Fix login', "I'll fix logout.")).toBe(false)
+    expect(namesPromise('Add an export button', ROLLBACK_NEXT)).toBe(false)
+  })
+
+  it("an item the reply's own turn saved names it with a word in common", () => {
+    expect(namesPromise('Rollback button', "I'll add the rollback after the gate removal so a broken version can be undone.", true)).toBe(true)
+    expect(namesPromise('Rollback button', "I'll add the rollback after the gate removal so a broken version can be undone.")).toBe(false)
   })
 
   it('a long promise is not named by an item that shares a word or two', () => {

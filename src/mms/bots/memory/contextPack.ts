@@ -761,7 +761,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     // Frozen per activation, as every pack is: a continuation sends the same text, so the turn's cache holds.
     if (saved?.text && saved.epochId) return { text: saved.text, fresh: saved.fresh === true, epochId: saved.epochId }
     // A reply whose promises were not read yet (the daemon stopped right after it posted) is read before the list is shown.
-    readPromises(botId)
+    readPromises(botId, activationId)
     const freeze = (result: BotChatContext): BotChatContext => {
       store.write(() => {
         store.setState(botId, key, { text: result.text, epochId: result.epochId, fresh: result.fresh, at: store.now() })
@@ -896,15 +896,14 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
   }
 
   /**
-   * The promises of the bot's replies not read yet (`trackReplyPromises`). A turn that handed work off is skipped: the
-   * reply just posted says so itself (`reply`), an earlier one by the threads its jobs name.
+   * The promises of the bot's replies not read yet (`trackReplyPromises`). What a turn handed to a thread (its jobs' titles
+   * and requests) names the promises its reply makes about that work.
    */
-  const readPromises = (botId: string, reply?: { activationId: string; handedOff: boolean }): void => {
+  const readPromises = (botId: string, activationId?: string): void => {
     try {
       let jobs: BotJob[] | undefined
-      const handedOff = (activationId: string) => (reply?.activationId === activationId && reply.handedOff) ||
-        (jobs ??= options.jobs?.(botId, HANDOFF_JOBS) ?? []).some((job) => job.activationId === activationId)
-      trackReplyPromises(store, botId, { ...(reply ? { activationId: reply.activationId } : {}), handedOff })
+      const namedBy = (turn: string) => (jobs ??= options.jobs?.(botId, HANDOFF_JOBS) ?? []).filter((job) => job.activationId === turn).flatMap((job) => [job.title, job.request])
+      trackReplyPromises(store, botId, { ...(activationId ? { activationId } : {}), namedBy })
     } catch (error) {
       // A missed read is caught up on by the next one: the list shows, and the chat goes on.
       console.warn('a bot reply could not be read for promises', { botId, error: error instanceof Error ? error.message : String(error) })
@@ -927,9 +926,13 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     endChatEpoch: (botId, reason, side) => guarded(() => endChatEpoch(botId, reason, side)),
     epochTools: (botId, epochId) => guarded(() => epochTools(botId, epochId)),
     digestRunning: (botId) => running.get(botId),
-    chatPreamble: async ({ botId, activationId }) => guarded(() => frozen(botId, activationId, () => chatPack(botId, activationId))),
+    chatPreamble: async ({ botId, activationId }) => guarded(() => frozen(botId, activationId, () => {
+      // As `chatContext` does: a reply not read yet is read before the list is shown, on runtimes without chat epochs too.
+      readPromises(botId, activationId)
+      return chatPack(botId, activationId)
+    })),
     runPreamble: async ({ botId, activationId, scheduleId }) => guarded(() => frozen(botId, activationId, () => runPack(botId, activationId, scheduleId))),
-    afterReply: (e) => readPromises(e.botId, { activationId: e.activationId, handedOff: e.handedOff }),
+    afterReply: (e) => readPromises(e.botId, e.activationId),
     afterDispatch: async (e) => {
       await options.journal.syncThread({ botId: e.botId, threadId: e.threadId, lane: e.lane, activationId: e.activationId })
       guarded(() => {

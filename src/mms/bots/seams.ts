@@ -343,9 +343,9 @@ export interface BotContextProvider {
   afterDispatch(e: { botId: string; activationId: string; dispatchId: string; lane: BotLane; memoryLane?: BotLane; threadId: string; endedBy: BotDispatchEnd; consult?: true }): Promise<void>
   /**
    * After a chat turn's reply is posted, outside its transaction: what the reply says the bot will still do and no open
-   * item names is listed (`trackReplyPromises`). `handedOff`: the turn handed work off, which its hand-off lists.
+   * item names is listed (`trackReplyPromises`).
    */
-  afterReply?(e: { botId: string; activationId: string; handedOff: boolean }): void
+  afterReply?(e: { botId: string; activationId: string }): void
 }
 
 /** One journal row to write. `kind` follows bot-context.md §3. */

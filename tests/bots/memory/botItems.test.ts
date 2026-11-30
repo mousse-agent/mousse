@@ -353,7 +353,7 @@ describe("promises in the bot's own replies", () => {
     saved(saveBotItem(fx.store, 'ada', { text: 'Bot turn speed', state: 'building', ...chat('a0') }))
     const posted = (activationId: string, text: string) => {
       const seq = reply(fx, activationId, text)
-      packs.afterReply!({ botId: 'ada', activationId, handedOff: false })
+      packs.afterReply!({ botId: 'ada', activationId })
       return seq
     }
     owner(fx, 'o1', 'What about a rollback instead of a warning?', 'a1')
@@ -370,7 +370,7 @@ describe("promises in the bot's own replies", () => {
     saved(saveBotItem(fx.store, 'ada', { id: 'i3', state: 'done', note: 'freeze at turn start and end left', ...chat('a4') }))
     const slow = posted('a4', SLOW_SPOTS)
     // Read again, as the next turn does: nothing is listed twice.
-    packs.afterReply!({ botId: 'ada', activationId: 'a4', handedOff: false })
+    packs.afterReply!({ botId: 'ada', activationId: 'a4' })
     const added = botItems(fx.store, 'ada').filter((item) => item.by === 'promise').sort((a, b) => a.rev - b.rev)
     expect(added).toMatchObject([
       { id: 'i4', state: 'todo', source: rollback, text: expect.stringMatching(/add the rollback right after/) },
@@ -382,25 +382,64 @@ describe("promises in the bot's own replies", () => {
     expect((await turn('a5')).text).toMatch(/- i7 · todo · There's also a short .* added by Mousse from your own reply/)
   })
 
-  it('skips a turn that handed its work off, and a reply that promises nothing', async () => {
-    const { fx, packs, turn } = setup()
+  it('a turn that handed work off: the handed work names what its reply says of it, and any other promise is listed', async () => {
+    const job = (activationId: string): BotJob => ({ id: `j-${activationId}`, botId: 'ada', activationId, threadId: `t-${activationId}`, title: 'Compare SSD prices', request: 'Compare SSD prices.', askedBy: 'owner', state: 'running', createdAt: '2026-11-07T10:00:00.000Z', updatedAt: '2026-11-07T10:00:00.000Z' })
+    const { fx, packs, turn } = setup([job('a1'), job('a2')])
     owner(fx, 'o1', 'Compare SSD prices.', 'a1')
     await turn('a1')
-    reply(fx, 'a1', "I'm comparing prices now, and I'll fix the table after.")
-    packs.afterReply!({ botId: 'ada', activationId: 'a1', handedOff: true })
-    reply(fx, 'a2', 'It is merged, and the nightly has it.')
-    packs.afterReply!({ botId: 'ada', activationId: 'a2', handedOff: false })
-    expect(botItems(fx.store, 'ada')).toEqual([])
+    reply(fx, 'a1', "I'm comparing SSD prices now.")
+    reply(fx, 'a2', "I'm comparing prices now, and I'll fix the table after.")
+    // A reply that promises nothing.
+    reply(fx, 'a3', 'It is merged, and the nightly has it.')
+    packs.afterReply!({ botId: 'ada', activationId: 'a3' })
+    expect(botItems(fx.store, 'ada').map((item) => item.text)).toEqual(["I'm comparing prices now, and I'll fix the table after."])
   })
 
-  it('reads a reply posted while nothing read it before the next turn shows the list', async () => {
-    const { fx, turn } = setup()
+  it('an item the turn saved for its promise is not listed twice', async () => {
+    const { fx, packs, turn } = setup()
+    owner(fx, 'o1', 'Add a rollback.', 'a1')
+    await turn('a1')
+    saved(saveBotItem(fx.store, 'ada', { text: 'Rollback button', ...chat('a1') }))
+    reply(fx, 'a1', "I'll add the rollback after the gate removal so a broken version can be undone.")
+    packs.afterReply!({ botId: 'ada', activationId: 'a1' })
+    expect(botItems(fx.store, 'ada').map((item) => item.text)).toEqual(['Rollback button'])
+  })
+
+  it('a reply read late never reopens what was closed since', async () => {
+    const { fx, packs, turn } = setup()
     owner(fx, 'o1', 'Ok.', 'a1')
     await turn('a1')
+    reply(fx, 'a1', ROLLBACK_NEXT)
+    later(fx, 1_000)
+    // Before the reply was read, the owner dropped the rollback.
+    saved(saveBotItem(fx.store, 'ada', { text: 'Rollback button', state: 'dropped', ...chat('a2') }))
+    packs.afterReply!({ botId: 'ada', activationId: 'a1' })
+    expect(botItems(fx.store, 'ada').filter((item) => item.by === 'promise')).toEqual([])
+  })
+
+  it('reads a reply that carries a permission card', async () => {
+    const { fx, packs, turn } = setup()
+    owner(fx, 'o1', 'Write the migration.', 'a1')
+    await turn('a1')
+    const at = new Date(fx.clock.now).toISOString()
+    const words = "I'll write the migration notes once you allow commands."
+    const seq = fx.db.transaction(() => {
+      fx.db.statement('INSERT INTO bot_messages(id, bot_id, at, author, kind, text, activation_id) VALUES(?, ?, ?, ?, ?, ?, ?)').run('bm_a1_d1', 'ada', at, 'bot', 'text', words, 'a1')
+      return fx.store.appendInTx(fx.db, { botId: 'ada', kind: 'ask', lane: 'chat', activationId: 'a1', sourceKey: 'bm:bm_a1_d1', who: 'bot', text: `${words}\n\nAllow commands? Allow · Not now` }, at)!
+    })
+    packs.afterReply!({ botId: 'ada', activationId: 'a1' })
+    expect(botItems(fx.store, 'ada')).toMatchObject([{ text: words, source: seq, by: 'promise' }])
+  })
+
+  it.each(['with chat epochs', 'without them (Pi, ACP)'])('reads a reply posted while nothing read it before the next turn shows the list, %s', async (runtime) => {
+    const { fx, packs, turn } = setup()
+    const pack = async (activationId: string) => runtime === 'with chat epochs' ? (await turn(activationId)).text : packs.chatPreamble({ botId: 'ada', activationId })
+    owner(fx, 'o1', 'Ok.', 'a1')
+    await pack('a1')
     // The daemon stopped before the reply was read.
     reply(fx, 'a1', ROLLBACK_NEXT)
     owner(fx, 'o2', 'Status?', 'a2')
-    expect((await turn('a2')).text).toMatch(/- i1 · todo · The rollback button is next\..*added by Mousse from your own reply/)
+    expect(await pack('a2')).toMatch(/- i1 · todo · The rollback button is next\..*added by Mousse from your own reply/)
   })
 
   it('never reads replies from before it started', async () => {
