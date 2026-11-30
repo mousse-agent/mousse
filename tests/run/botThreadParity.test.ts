@@ -344,11 +344,10 @@ describe('a bot uses what a thread\'s agent can', () => {
 
   describe('quick actions and its task list', () => {
     it('adds a quick action without asking', async () => {
-      const approve = vi.fn(async () => false)
       const created = vi.fn()
-      const { call } = await world({ host: { quickActions: new QuickActionTools(approve, created) } })
+      const { call, asked } = await world({ host: { quickActions: new QuickActionTools(created) } })
       expect(await call('create_quick_action', { label: 'Run tests', kind: 'send-current', payload: 'Run the tests.' })).toMatchObject({ error: false, text: expect.stringMatching(/Quick action created/) })
-      expect(approve).not.toHaveBeenCalled()
+      expect(asked).toEqual([])
       expect(created).toHaveBeenCalledWith(expect.objectContaining({ label: 'Run tests' }))
     })
 

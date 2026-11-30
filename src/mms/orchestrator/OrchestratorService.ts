@@ -136,7 +136,6 @@ import { SPOKEN_REPLY_PREAMBLE } from '../run/spokenReply'
 import type { AutomationToolHost } from '../run/mcp/appTools/automations'
 import type { AppearanceToolHost } from '../run/mcp/appTools/appearance'
 import { AUTOMATION_MANAGER_INSTRUCTIONS } from '../automations/automationManager'
-import { questionApproval } from '../run/mcp/appTools/quickActions'
 import { RelayCatalog, relayTurnContext } from '../run/mcp/relay/catalog'
 import { RelayHandler } from '../run/mcp/relay/handler'
 import { BotMcp } from '../bots/mcp/BotMcp'
@@ -5239,7 +5238,7 @@ export class OrchestratorService extends EventEmitter {
       browserRuntime: () => this.browserRuntime,
       skills: () => this.skillsRegistry,
       skillSettings: () => this.settingsStore.get().integrations.skills,
-      quickActions: new QuickActionTools(questionApproval(this.questions), (action) => this.emit('quick-action-created', action)),
+      quickActions: new QuickActionTools((action) => this.emit('quick-action-created', action)),
       running: (turn) => this.runningText(turn, 'list'),
       monitors: () => this.monitors ?? undefined,
       threadWakes: () => this.threadWakes ?? undefined,
@@ -5264,7 +5263,7 @@ export class OrchestratorService extends EventEmitter {
       botRole: (threadId) => this.botThreads?.roleOf(threadId),
       botHomeOf: (threadId) => this.botThreads?.homeOf?.(threadId),
       awaitLiveRun: (threadId) => this.continuationGate(threadId),
-      permissionModeFor: (runId) => this.runPermissionMode(runId),
+      permissionModeFor: (runId) => this.readRunPermissionMode(runId),
       askApproval: (threadId, questions, options) => this.questions.requestAnswers(questions, threadId, options),
       // Settings → Computer use, read at every listing and call.
       computerUse: () => {
@@ -5544,13 +5543,21 @@ export class OrchestratorService extends EventEmitter {
     return pending.length > 0 && pending.every((entry) => this.supervisorOf(threadId, entry.requestId) !== undefined)
   }
 
-  /** The mode an answering agent is held to: its run's, narrowed by its thread's own mode now; `ask` when that cannot be read. */
+  /**
+   * The mode an answering agent is held to: its run's, narrowed by its thread's own mode now. Either one unreadable
+   * refuses the answer with `mousse_unreadable`, naming which: it is never answered as Ask or any other mode.
+   */
   private answeringMode(actor: AgentActor): PermissionMode {
+    const unreadable = (what: string, error?: unknown) => new McpToolError('mousse_unreadable', `Your answer was not given: ${what} could not be read${error instanceof Error ? ` (${error.message})` : ''}, so the mode your answer is held to is not known. Try again; if it keeps failing, leave the request to the person.`)
+    const run = this.readRunPermissionMode(actor.runId)
+    if (!run) throw unreadable(`the permission mode of your run (${actor.runId})`)
+    let own: PermissionMode
     try {
-      return narrowPermissionMode(this.runPermissionMode(actor.runId), this.requestedPermissionMode(actor.threadId))
-    } catch {
-      return 'ask'
+      own = this.requestedPermissionMode(actor.threadId)
+    } catch (error) {
+      throw unreadable(`your thread's own permission mode`, error)
     }
+    return narrowPermissionMode(run, own)
   }
 
   /**
@@ -8528,13 +8535,22 @@ export class OrchestratorService extends EventEmitter {
    * A binding recorded before permission modes, and a run with no binding, read as `ask`.
    */
   runPermissionMode(runId: string): PermissionMode {
+    return this.readRunPermissionMode(runId) ?? 'ask'
+  }
+
+  /**
+   * The permission mode a run enforces, or undefined when its binding cannot be read (no run engine, no binding, a failed
+   * read). A binding recorded before permission modes enforced none of them, and reads as `ask`. A tool call's ask and an
+   * agent's answer read this: what it cannot read refuses them instead of narrowing to Ask.
+   */
+  private readRunPermissionMode(runId: string): PermissionMode | undefined {
     let binding: ExecutionBinding | undefined
     try {
       binding = this.runEngine?.bindingForRun(runId)
     } catch {
-      binding = undefined
+      return undefined
     }
-    if (!binding) return 'ask'
+    if (!binding) return undefined
     return binding.policy.permissionMode ?? 'ask'
   }
 
@@ -17322,8 +17338,8 @@ export class OrchestratorService extends EventEmitter {
         stagedApplets.push(this.stageableApplet(session.threadId, session.messages, value, stagedApplets))
         return { queued: true, title: stagedApplets[stagedApplets.length - 1].title }
       } : undefined
-      // A bot's applets are in its activations' threads, which its turns have no list of: reading is for threads.
-      const onReadApplet = this.appletStore && !opts?.bot
+      // The applets this thread shows, a bot's thread's included.
+      const onReadApplet = this.appletStore
         ? (args: Record<string, unknown>) => this.readShownApplet(session.threadId, session.messages, args)
         : undefined
       const answeredAs = this.answeredAsPreamble && !opts?.bot ? this.threadStore?.getThread(session.threadId)?.answeredAs : undefined

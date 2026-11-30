@@ -11,7 +11,7 @@ import {
   type ThreadSearchHit,
   type ToolOutcome
 } from '../../src/mms/run/mcp/appTools'
-import { appToolRegistry, appTurn, denied as refusalIn, fakeAppToolHost } from './appToolsFixture'
+import { appToolRegistry, appTurn, denied as refusalIn, fakeAppToolHost, refusalOf } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
 import { THREAD_MESSAGE_MAX_CHARS, THREAD_READ_MAX_BYTES, THREAD_RESULT_MAX_CHARS } from '../../src/mms/run/mcp/appTools/thread'
 import { AGENT_MESSAGE_END, AGENT_MESSAGE_PREFIX, agentMessage } from '../../src/mms/run/mcp/appTools/agentMessage'
@@ -961,10 +961,11 @@ describe('workspace-changing tools and the permission mode', () => {
     await expect(dismissed.call()).resolves.toMatchObject({ isError: true })
   })
 
-  it('asks as under Ask when the host knows no permission mode', async () => {
-    const { call, asked } = await setup(undefined, 'reject')
-    await expect(call()).resolves.toMatchObject({ isError: true, text: expect.stringContaining('did not approve') })
-    expect(asked).toHaveLength(1)
+  it('refuses, saying the permission mode could not be read, when the host cannot read it: it neither asks nor runs as Ask', async () => {
+    const { call, asked } = await setup(undefined, 'allow')
+    const outcome = await call()
+    expect(refusalOf(outcome)).toMatchObject({ code: 'mousse_unreadable', message: expect.stringContaining('permission mode could not be read'), refused: { code: 'unavailable' } })
+    expect(asked).toEqual([])
   })
 
   it.each(['accept_edits', 'full'] as const)('runs without asking under %s', async (mode) => {

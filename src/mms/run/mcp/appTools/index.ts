@@ -126,7 +126,7 @@ function threadAddresses(host: AppToolHost, engine: RunEngine, bots: (() => BotA
       }
       const deps = bots?.()
       const activation = deps?.host.activationOf(callerThreadId)
-      return activation && activation.role !== 'subagent' ? deps?.host.bots?.list(activation.botId).map(({ botId, name, computer }) => ({ botId, name, ...(computer ? { computer } : {}) })) ?? [] : []
+      return activation ? deps?.host.bots?.list(activation.botId).map(({ botId, name, computer }) => ({ botId, name, ...(computer ? { computer } : {}) })) ?? [] : []
     }
   }
   return {

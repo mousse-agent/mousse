@@ -138,7 +138,7 @@ Under `approvals: never`, a variant that produces a request is unavailable, unle
 - "Never listed where it always refuses" holds per thread.
 - The capability revision changes only on `thread_update`, a grant or settings change, or narrowing from above. A provider that ignores list-changed is rotated at the next turn boundary.
 - Revocation always applies when a tool runs.
-- A missing input fails closed. Today a missing permission mode lets edits through (`registry.ts:746`).
+- A missing input is refused, never narrowed or widened: a call that would ask and whose run's permission mode cannot be read is refused `unavailable` (`mousse_unreadable`), saying what could not be read; so is an agent's answer to an approval when its own mode cannot be read.
 - A bot's catalogue may show grantable tools marked "requestable" (§1.5). The MCP list never shows them.
 
 **Removed.**

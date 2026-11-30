@@ -1,13 +1,11 @@
 /**
  * Call-time gates of the app tools over MCP: Settings turn dev GUI tools off for a runtime that
- * listed them earlier, a quick action's approval goes away with the call that asked for it, and an
+ * listed them earlier, a quick action asks first only when the permission mode does not allow edits, and an
  * in-process call acts only while its run is active.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DevGuiTools } from '../../src/mms/devgui/DevGuiTools'
 import { QuickActionTools } from '../../src/mms/orchestrator/QuickActionTools'
-import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
-import { questionApproval } from '../../src/mms/run/mcp/appTools/quickActions'
 import { refused } from '../../src/mms/run/mcp/appTools/refusal'
 import { appToolRegistry, appTurn, fakeAppToolHost } from './appToolsFixture'
 import { delegationFixture, type DelegationFixture } from './delegationFixture'
@@ -49,39 +47,38 @@ describe('dev GUI tools and Settings', () => {
   })
 })
 
-describe('quick-action approval and a cancelled call', () => {
-  it('the question goes away with the call, and an answer arriving afterwards creates nothing', async () => {
-    const questions = new UserQuestionService()
-    const created: unknown[] = []
-    const pending: Array<{ requestId: string }> = []
-    questions.on('pending', (event: { requestId: string }) => pending.push(event))
-    const dismissed: string[] = []
-    questions.on('cleared', (event: { requestId: string }) => dismissed.push(event.requestId))
-    const s = await setup({ quickActions: new QuickActionTools(questionApproval(questions), (action) => created.push(action)) })
-    const closing = new AbortController()
-    const call = s.registry.call('create_quick_action', { label: 'Build', kind: 'bash', payload: 'npm run build' }, s.ctx(closing.signal))
-    await vi.waitFor(() => expect(pending).toHaveLength(1))
-    closing.abort(new Error('The MCP request closed'))
-    const outcome = await call
-    expect(outcome.text).toMatch(/not created/)
-    // The question was withdrawn, so a late answer finds nothing to approve.
-    expect(dismissed).toContain(pending[0].requestId)
-    expect(questions.submitAnswers(pending[0].requestId, { approval: 'approve' })).toBe(false)
-    expect(created).toEqual([])
-    questions.shutdown()
+describe('create_quick_action follows the permission mode', () => {
+  // Adding a button to the owner's Actions list is an edit: a mode that allows edits adds it unasked, Ask asks first.
+  it.each([
+    { mode: 'accept_edits' as const, answer: undefined, asked: false, created: true },
+    { mode: 'full' as const, answer: undefined, asked: false, created: true },
+    { mode: 'ask' as const, answer: 'allow' as const, asked: true, created: true },
+    { mode: 'ask' as const, answer: 'reject' as const, asked: true, created: false }
+  ])('$mode, answer $answer: asked $asked, created $created', async ({ mode, answer, asked, created }) => {
+    const made: unknown[] = []
+    const prompts: Array<{ prompt: string; approval: unknown }> = []
+    const s = await setup({
+      quickActions: new QuickActionTools((action) => made.push(action)),
+      permissionModeFor: () => mode,
+      askApproval: async (_threadId, questions, ask) => {
+        prompts.push({ prompt: questions[0]!.prompt, approval: ask.approval })
+        return { permission: answer ?? 'allow' }
+      }
+    })
+    const outcome = await s.registry.call('create_quick_action', { label: 'Build', kind: 'bash', payload: 'npm run build' }, s.ctx())
+    expect(prompts.length > 0).toBe(asked)
+    if (asked) expect(prompts[0]).toMatchObject({ prompt: expect.stringContaining('$ npm run build'), approval: expect.objectContaining({ action: 'edit', permissionKey: 'mousse:quick_action' }) })
+    expect(made).toHaveLength(created ? 1 : 0)
+    expect(outcome.isError === true).toBe(!created)
   })
 
-  it('an approval that lands after the call was abandoned publishes nothing', async () => {
-    const created: unknown[] = []
+  it('a call abandoned before it runs creates nothing', async () => {
+    const made: unknown[] = []
     const closing = new AbortController()
-    // The approval resolves only after the call's signal aborted (a racing answer).
-    const tools = new QuickActionTools(async () => {
-      closing.abort()
-      return true
-    }, (action) => created.push(action))
-    const outcome = await tools.execute('create_quick_action', { label: 'Build', kind: 'bash', payload: 'npm run build' }, 'thread-a', closing.signal)
+    closing.abort()
+    const outcome = await new QuickActionTools((action) => made.push(action)).execute('create_quick_action', { label: 'Build', kind: 'bash', payload: 'npm run build' }, closing.signal)
     expect(outcome).toMatchObject({ isError: true, text: expect.stringMatching(/cancelled/) })
-    expect(created).toEqual([])
+    expect(made).toEqual([])
   })
 })
 

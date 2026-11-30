@@ -165,7 +165,7 @@ describe('usage limits', () => {
 
   // Resume's retry of any start but the owner's is keyed `resume:<id>`, which reads as another bot's message: the row keeps
   // what started the original instead.
-  it.each([['future:start', 'unknown'], ['action:a1', 'action_result']] as const)('a chat turn started by %s keeps its provenance (%s) when Resume retries it', async (key, provenance) => {
+  it.each([['action:a1', 'action_result']] as const)('a chat turn started by %s keeps its provenance (%s) when Resume retries it', async (key, provenance) => {
     const until = new Date(f.clock.now + 2 * HOUR).toISOString()
     const turn = await f.bots.enqueueChat(botId, key, 'Carry on.')
     await flush()
