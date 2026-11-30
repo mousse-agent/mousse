@@ -105,6 +105,8 @@ export function PillToast({ toast, style, placed, onHeight, onHold }: {
   const tone = toast.status === 'error' ? 'error' : toast.ask ? 'attention' : toast.status === 'paused' ? 'paused' : 'neutral'
   const finished = toast.status === 'done' && !toast.ask
   const paused = toast.status === 'paused' && !toast.ask
+  // A reply that never ends (its send's answer lost, say) must not hold the pill: Open in Mousse is there while it runs.
+  const running = toast.status === 'working' && !toast.ask
 
   useLayoutEffect(() => {
     const node = element.current
@@ -168,7 +170,7 @@ export function PillToast({ toast, style, placed, onHeight, onHold }: {
             </span>
           )}
           {toast.ask && <PillAsk ask={toast.ask} />}
-          {(finished || paused || toast.status === 'error') && (
+          {(finished || paused || running || toast.status === 'error') && (
             <div className="ui-toast-tools pill-toast-tools">
               {finished && toast.reply && (
                 copied
