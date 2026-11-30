@@ -211,18 +211,6 @@
       "expiresAt": "2026-11-30T07:18:52.188Z"
     },
     {
-      "task": "modal-surface-everywhere",
-      "session": "Animatrix-a6a639",
-      "machine": "Animatrix",
-      "branch": "modal-surface-everywhere",
-      "paths": [
-        "src/renderer/components/ui/Modal.tsx",
-        "src/renderer/styles/modal-surface.css"
-      ],
-      "claimedAt": "2026-11-30T12:23:46.637Z",
-      "expiresAt": "2026-11-30T14:23:46.637Z"
-    },
-    {
       "task": "model-list-revision",
       "session": "Animatrix-e0182f",
       "machine": "Animatrix",
