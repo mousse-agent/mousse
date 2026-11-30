@@ -54,7 +54,9 @@ describe('promises in a reply', () => {
     ["someone else's words", "The owner wrote, 'I'll fix login tomorrow'."],
     ['asking to hear back', 'Done. Let me know how it goes.'],
     ['remembering', "Noted. I'll remember that. I'll take that as a yes."],
-    ['a line of the list', "- i7 · done · I'll add the rollback button"]
+    ['a line of the list', "- i7 · done · I'll add the rollback button"],
+    ['a check that found work nobody took on', "I checked the API migration and it's not done yet."],
+    ['a quote of several sentences', `The spec says "First open Settings. I'll add the rollback button next."`]
   ])('finds none in %s', (_name, reply) => {
     expect(replyPromises(reply)).toEqual([])
   })
@@ -62,7 +64,11 @@ describe('promises in a reply', () => {
   it.each([
     ['work left over that the bot owns', 'I still need to fix the table.', 'I still need to fix the table.'],
     ['something it will send', "I'll send you the signed invoice tomorrow.", "I'll send you the signed invoice tomorrow."],
-    ['work named in code', "I'll fix `loadProfile`.", "I'll fix loadProfile."]
+    ['work named in code', "I'll fix `loadProfile`.", "I'll fix loadProfile."],
+    ['work that waits on an item', "Once i12 lands, I'll send the signed invoice.", "Once i12 lands, I'll send the signed invoice."],
+    ['its own words after a quote', `The owner said "great", and I'll fix the login screen.`, `The owner said "great", and I'll fix the login screen.`],
+    ['merging two things into one', "I'll merge the two address books tomorrow.", "I'll merge the two address books tomorrow."],
+    ['a tab put next', 'The broken Files tab is next.', 'The broken Files tab is next.']
   ])('finds %s', (_name, reply, text) => {
     expect(replyPromises(reply)).toMatchObject([{ text }])
   })
@@ -82,6 +88,8 @@ describe('whether an item names a promise', () => {
   it('two pieces of work in one promise are named only when both are', () => {
     expect(namesPromise('Fix the login screen', "I'll fix the login screen and add CSV export.")).toBe(false)
     expect(namesPromise('Compare SSD prices', "I'm comparing prices now, and I'll fix the table after.")).toBe(false)
+    expect(namesPromise('Fix the login screen', "I'll fix the login screen and send the invoice.")).toBe(false)
+    expect(namesPromise('Fix the login screen', "I'll fix the login screen and email Sam.")).toBe(false)
     expect(namesPromise('Fix the login screen and add CSV export', "I'll fix the login screen and add CSV export.")).toBe(true)
   })
 
@@ -90,9 +98,11 @@ describe('whether an item names a promise', () => {
     expect(namesPromise('Add an export button', ROLLBACK_NEXT)).toBe(false)
   })
 
-  it("an item the reply's own turn saved names it with a word in common", () => {
+  it("an item the reply's own turn saved names it by the work's first word, not any word in common", () => {
     expect(namesPromise('Rollback button', "I'll add the rollback after the gate removal so a broken version can be undone.", true)).toBe(true)
     expect(namesPromise('Rollback button', "I'll add the rollback after the gate removal so a broken version can be undone.")).toBe(false)
+    expect(namesPromise('Add export button', ROLLBACK_NEXT, true)).toBe(false)
+    expect(namesPromise('Fix logout screen', "I'll fix the login screen after reviewing account access.", true)).toBe(false)
   })
 
   it('a long promise is not named by an item that shares a word or two', () => {

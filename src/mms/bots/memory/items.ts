@@ -5,7 +5,7 @@ import {
   itemStages, itemThreads, openItems, parseItemRef, parseJournalRef, type BotItem, type BotItemBy, type BotItemState
 } from '../../../shared/bots/personal/items'
 import type { BotJob } from '../../../shared/bots/personal/jobs'
-import { namesPromise, replyPromises } from '../../../shared/bots/personal/promises'
+import { namesPromise, promiseParts, replyPromises } from '../../../shared/bots/personal/promises'
 import { threadLink } from '../../../shared/threadLink'
 import type { BotMemoryStore } from './BotMemoryStore'
 import { guardMemoryText } from './guard'
@@ -297,8 +297,10 @@ export function trackReplyPromises(store: BotMemoryStore, botId: string, input: 
         // Open items, and those closed since the reply; a closed item's note tracks nothing.
         const items = botItems(store, botId).filter((item) => !item.closedAt || item.closedAt > reply.at)
         const ownTurn = (item: BotItem) => !item.closedAt && Boolean(reply.activationId) && item.activationId === reply.activationId
-        if (items.some((item) => namesPromise(item.closedAt ? item.text : `${item.text} ${item.note ?? ''}`, promise.text, ownTurn(item)))) continue
-        if (handed.some((text) => namesPromise(text, promise.text))) continue
+        // Each piece of work the promise holds needs a name of its own; two items may name its two pieces.
+        const named = (part: string) => items.some((item) => namesPromise(item.closedAt ? item.text : `${item.text} ${item.note ?? ''}`, part, ownTurn(item))) ||
+          handed.some((text) => namesPromise(text, part))
+        if (promiseParts(promise.text).every(named)) continue
         const result = saveBotItem(store, botId, { text: promise.text, state: promise.started ? 'building' : 'todo', source: reply.seq, lane: 'run', by: 'promise' })
         if ('item' in result && result.added) added++
       }

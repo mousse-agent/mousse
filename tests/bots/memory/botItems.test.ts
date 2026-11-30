@@ -417,6 +417,17 @@ describe("promises in the bot's own replies", () => {
     expect(botItems(fx.store, 'ada').filter((item) => item.by === 'promise')).toEqual([])
   })
 
+  it('a promise whose two pieces two items name adds nothing', async () => {
+    const { fx, packs, turn } = setup()
+    owner(fx, 'o1', 'Ok.', 'a1')
+    await turn('a1')
+    saved(saveBotItem(fx.store, 'ada', { text: 'Fix the login screen', ...chat('a0') }))
+    saved(saveBotItem(fx.store, 'ada', { text: 'Add CSV export', ...chat('a0') }))
+    reply(fx, 'a1', "I'll fix the login screen and add CSV export.")
+    packs.afterReply!({ botId: 'ada', activationId: 'a1' })
+    expect(botItems(fx.store, 'ada').filter((item) => item.by === 'promise')).toEqual([])
+  })
+
   it('reads a reply that carries a permission card', async () => {
     const { fx, packs, turn } = setup()
     owner(fx, 'o1', 'Write the migration.', 'a1')
