@@ -389,6 +389,21 @@ export function AddProviderDialog({
       else if (install) void operationOutcome(install).then((outcome) => { if (outcome.phase === 'completed') handlers.signIn(instanceId, name, options) })
     })
 
+  /**
+   * Starts the install of an entry just added when its CLI is missing and Mousse can install it. An agent not added
+   * before has not been looked for yet: the new entry is checked first. A failed check installs nothing; the
+   * entry's editor still offers Install.
+   */
+  const installIfMissing = async (choice: Extract<AddChoice, { kind: 'new' }>, instanceId: string) => {
+    const { instances } = api
+    const known = choice.existing
+    if (known && (known.checkedAt || known.stale)) {
+      return known.install.state === 'not_installed' && known.install.canInstall ? instances.install(instanceId) : undefined
+    }
+    const checked = await instances.recheck(instanceId).catch(() => undefined)
+    return checked?.install.state === 'not_installed' && checked.install.canInstall ? instances.install(instanceId) : undefined
+  }
+
   /** A model API's sign-in path: its browser sign-in at once. When it fails, the Connect step shows why and retries. */
   const connectAndSignIn = (choice: Extract<AddChoice, { kind: 'api' }>) =>
     void run(choice.key, async () => {
@@ -700,14 +715,19 @@ export function AddProviderDialog({
                       // On the key, always in a home of its own (the gateway holds it to that too).
                       config.home = 'private'
                       config.loginMethod = target.loginMethod
-                      finish(await handlers.add(selected.driver, config, target.slug))
-                      return
+                    } else if (DRIVER_INFO[selected.driver].multiInstance) {
+                      // A second instance of an agent is another account, so it gets its own home.
+                      config.home = selected.existing ? 'private' : 'default'
                     }
-                    // A second instance of an agent is another account, so it gets its own home.
-                    if (DRIVER_INFO[selected.driver].multiInstance) config.home = selected.existing ? 'private' : 'default'
-                    const instanceId = await handlers.add(selected.driver, config)
+                    const instanceId = target ? await handlers.add(selected.driver, config, target.slug) : await handlers.add(selected.driver, config)
+                    // A missing CLI Mousse can install starts installing at once; a chosen executable is used as is.
+                    const install = binaryPath ? undefined : await installIfMissing(selected, instanceId)
                     finish(instanceId)
-                    if (selected.another) handlers.signIn(instanceId, config.displayName ?? selected.label)
+                    if (!selected.another || target) return
+                    const displayName = config.displayName ?? selected.label
+                    // A further entry signs in once its install completes, never after a failed or cancelled one.
+                    if (!install) handlers.signIn(instanceId, displayName)
+                    else void operationOutcome(install).then((outcome) => { if (outcome.phase === 'completed') handlers.signIn(instanceId, displayName) })
                   })
                 }
               />
@@ -752,7 +772,7 @@ export function AddProviderDialog({
 /**
  * The Add step of an agent: "Ready to add" when Mousse found the CLI, with a different executable
  * on request. When it was not found, the executable is required, unless Mousse can install the
- * agent: Install is then offered in its editor once added.
+ * agent: it then installs it right after adding.
  */
 export function AgentConnectStep({
   choice,
@@ -805,7 +825,7 @@ export function AgentConnectStep({
             ) : detected ? (
               `Mousse found ${label}${version ? ` ${version}` : ''} on this computer.`
             ) : installsLater ? (
-              'Not on this computer yet. Install it after adding.'
+              'Not on this computer yet. Mousse installs it after adding.'
             ) : (
               DRIVER_INFO[choice.driver].addHint ?? `Mousse uses the ${label} it finds on this computer.`
             )
