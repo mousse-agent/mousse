@@ -158,14 +158,15 @@ describe('a bot of the Mac offers a message for a bot of the PC', () => {
     const turn = await ownerFromPc('If the build breaks, tell Alpha.', 'm1')
     // The PC's router said with the owner's message that the PC takes offers; the Mac kept it on that turn alone.
     expect(turn.activation.trigger).toMatchObject({ kind: 'manual', owner: { node: pc.node, offers: 1 } })
-    const answer = await tool(turn.prepared, turn.payload.threadId, 'bot_offer', { message: 'The Mac build fails on the login page.', to: 'Alpha' }, 'call-1')
+    const answer = await tool(turn.prepared, turn.payload.threadId, 'bot_offer', { message: 'The Mac build fails on the login page.', to: '  Ops   boss ' }, 'call-1')
     expect(JSON.parse(answer.text)).toMatchObject({ status: 'queued', computer: 'ANIMATRIX' })
-    const again = await tool(turn.prepared, turn.payload.threadId, 'bot_offer', { message: 'The Mac build fails on the login page.', to: 'Alpha' }, 'call-1')
+    const again = await tool(turn.prepared, turn.payload.threadId, 'bot_offer', { message: 'The Mac build fails on the login page.', to: '  Ops   boss ' }, 'call-1')
     expect(JSON.parse(again.text)).toMatchObject({ status: 'queued', replayed: true })
     const rows = offerRows()
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({ author: 'bot', kind: 'notice', activationId: turn.activation.id })
-    expect(offerOf(rows[0]!)).toMatchObject({ type: 'offer', message: 'The Mac build fails on the login page.', to: 'Alpha', computer: 'ANIMATRIX', node: pc.node })
+    // The name as the bot gave it, its spaces folded: a hint for the PC's pick, which chooses nothing.
+    expect(offerOf(rows[0]!)).toMatchObject({ type: 'offer', message: 'The Mac build fails on the login page.', to: 'Ops boss', computer: 'ANIMATRIX', node: pc.node })
 
     // Each device's copy: the PC's says it is the PC's; another device's and a stream every device reads say nothing of it.
     const asPc = offerOf(remoteBotMessage(rows[0]!, loki, pc.node))

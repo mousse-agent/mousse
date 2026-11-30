@@ -11901,7 +11901,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const message = input.message.trim()
     const problem = offerMessageProblem(message)
     if (problem) throw new BotEngineError('invalid_params', problem)
-    const to = input.to?.replace(/s+/g, ' ').trim()
+    const to = input.to?.replace(/\s+/g, ' ').trim()
     if (to !== undefined && to.length > MAX_OFFER_TO_CHARS) throw new BotEngineError('invalid_params', `Name the bot in at most ${MAX_OFFER_TO_CHARS} characters. Nothing was offered.`)
     const offerId = input.requestKey ? requestedMessageId(`offer:${botId}:${row.id}`, input.requestKey) : randomUUID()
     const id = `${OFFER_ROW_PREFIX}${offerId}`

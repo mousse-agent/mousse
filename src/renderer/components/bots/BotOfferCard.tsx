@@ -53,7 +53,8 @@ export function BotOfferRow({ card, botId, messageId, seq, remote }: { card: Bot
 }
 
 function BotOfferSend({ card, botId, messageId, seq, words }: { card: BotOfferCard; botId: string; messageId: string; seq: number; words: ReactNode }) {
-  const [recipients, setRecipients] = useState<BotOfferRecipient[]>([])
+  // Undefined until this computer said which bots take offered messages.
+  const [recipients, setRecipients] = useState<BotOfferRecipient[] | undefined>(undefined)
   const [picked, setPicked] = useState<string | undefined>(undefined)
   const [step, setStep] = useState<Step>({ kind: 'reading' })
 
@@ -94,7 +95,7 @@ function BotOfferSend({ card, botId, messageId, seq, words }: { card: BotOfferCa
     }
   }
 
-  const options = useMemo(() => recipients.map((bot) => ({ value: bot.botId, label: bot.name })), [recipients])
+  const options = useMemo(() => (recipients ?? []).map((bot) => ({ value: bot.botId, label: bot.name })), [recipients])
   const busy = step.kind === 'reading' || step.kind === 'sending' || step.kind === 'checking'
   const sent = step.kind === 'sent' ? step.delivered : undefined
   return <section className="bot-card bot-offer" aria-label="Offered message" data-testid="bot-offer">
@@ -103,7 +104,7 @@ function BotOfferSend({ card, botId, messageId, seq, words }: { card: BotOfferCa
     {sent
       ? <p className="bot-offer-state is-sent" role="status" title={new Date(sent.at).toLocaleString()}>Sent to {sent.to.name}</p>
       : <>
-        {step.kind !== 'reading' && !recipients.length
+        {recipients?.length === 0
           ? <p className="bot-offer-state" role="status">No bot here takes these. Turn it on in a bot's About.</p>
           : <div className="bot-offer-send">
             <Select<string> size="small" value={picked} onChange={setPicked} options={options} placeholder="Pick a bot" ariaLabel="Send to" disabled={busy} data-testid="bot-offer-to" />
