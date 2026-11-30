@@ -29,8 +29,8 @@ function harness(
     /** What a helper says on its way out as soon as it starts, before any hello, and its exit status. */
     exitAtStart?: () => string | undefined
     exitCodeAtStart?: () => number | undefined
-    /** What the app does about a lost key (`identity_lost`). */
-    identityLost?: () => 'again' | 'backoff' | 'stop'
+    /** What the app does about a lost key (`identity_lost`); `null`: the app cannot replace one. */
+    identityLost?: (() => 'again' | 'backoff' | 'stop') | null
     /** The profile the helper's endpoint belongs to (the app says `mine`). */
     endpointProfile?: () => string
   } = {}
@@ -43,6 +43,7 @@ function harness(
   const wrongProfile = vi.fn()
   const stopped = vi.fn()
   const identityLost = vi.fn(options.identityLost ?? (() => 'backoff' as const))
+  const replaces = options.identityLost !== null
   const supervisor = new HelperSupervisor({
     launch: async () => {
       launches.count += 1
@@ -89,7 +90,7 @@ function harness(
     expectedBuild: () => options.expectedBuild,
     mismatch,
     wrongProfile,
-    identityLost,
+    ...(replaces ? { identityLost } : {}),
     stopped
   })
   return { supervisor, runs, launches, mismatch, wrongProfile, identityLost, stopped }
@@ -329,6 +330,19 @@ describe('the helper supervisor', () => {
       expect(waits).toEqual([wait])
       expect(supervisor.status().state).toBe('running')
       await supervisor.stop()
+    })
+
+    it('stops the restarts on a lost key when the app cannot replace one', async () => {
+      const { supervisor, launches, stopped } = harness({
+        ...failing(() => HELPER_EXIT.identityLost),
+        identityLost: null
+      })
+      supervisor.start()
+      await settle()
+      expect(supervisor.status()).toEqual({ state: 'off' })
+      expect(stopped).toHaveBeenCalledWith(HELPER_TEXT.keyLost)
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(launches.count).toBe(1)
     })
 
     it('stops the restarts when the app may not replace a lost key again', async () => {

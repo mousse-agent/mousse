@@ -23,7 +23,8 @@ export const HELPER_TEXT = {
   keystoreLocked: 'Waiting for the Keychain to unlock',
   otherBuild: "This build can't read this computer's network key",
   storeFailed: "Couldn't save the network key in the Keychain",
-  newKeyLost: "Couldn't read this computer's new network key"
+  newKeyLost: "Couldn't read this computer's new network key",
+  keyLost: "This computer's network key is gone"
 } as const
 
 /** A launch that found no helper binary. */
@@ -233,7 +234,9 @@ export class HelperSupervisor {
     if (code === HELPER_EXIT.keystoreOtherBuild) return this.halt(HELPER_TEXT.otherBuild)
     if (code === HELPER_EXIT.keystoreStoreFailed) return this.halt(HELPER_TEXT.storeFailed)
     if (code === HELPER_EXIT.identityLost) {
-      const next = this.deps.identityLost?.() ?? 'backoff'
+      // Without a way to replace the key here, a restart cannot help: the restarts stop and the switch says why.
+      if (!this.deps.identityLost) return this.halt(HELPER_TEXT.keyLost)
+      const next = this.deps.identityLost()
       if (next === 'stop') return this.halt(HELPER_TEXT.newKeyLost)
       if (next === 'again') {
         this.set({ state: 'restarting', inMs: 0, reason })
