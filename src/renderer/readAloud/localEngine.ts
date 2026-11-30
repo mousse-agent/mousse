@@ -94,6 +94,40 @@ function ensurePool(model: LocalTtsModel, segments: number, lease: object): TtsW
   return workers
 }
 
+/** A word each worker of a held engine voices, so its model has loaded and run once before the first reply. */
+const WARM_UP_TEXT = 'Hi.'
+
+/**
+ * Keeps `modelId` ready for voice chat until the returned release is called: every worker starts
+ * now and voices a word, so the first reply does not wait for the model to load, and the workers
+ * stay loaded between replies instead of being dropped when each one ends. Releasing drops them
+ * when the hold opened them and nothing else uses them, as the end of a streamed reply did.
+ */
+export function holdLocalEngine(modelId: LocalTtsModelId, voice?: string): () => void {
+  const model = findLocalTtsModel(modelId)
+  if (!model) return () => undefined
+  cancelIdleDispose()
+  activeSessions++
+  const lease = {}
+  const previousPool = pool
+  const workers = ensurePool(model, Infinity, lease)
+  if (pool && pool !== previousPool) pool.openedByStream = true
+  for (const worker of workers) {
+    send(worker, speakRequest(++lastRequestId, { text: WARM_UP_TEXT, startsMidSentence: false, endsMidSentence: false }, voice ?? model.defaultVoice, 1))
+  }
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    releaseWorkers(lease, workers, new Map())
+    activeSessions--
+    if (activeSessions === 0 && pool) {
+      if (pool.openedByStream) disposeLocalEngine()
+      else scheduleIdleDispose()
+    }
+  }
+}
+
 /** Watch a slot for its whole lifetime, including while a stream is waiting for the next sentence. */
 function createPoolWorker(model: LocalTtsModel): TtsWorker {
   const worker = createWorker(model)

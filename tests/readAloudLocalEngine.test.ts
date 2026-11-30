@@ -827,3 +827,42 @@ describe('what local read aloud hands the voice', () => {
     await read.done
   })
 })
+
+describe('holdLocalEngine', () => {
+  it('starts every worker with a warm-up word and keeps them for later replies until released', async () => {
+    const release = engine.holdLocalEngine('kitten-tts-micro')
+    expect(workers()).toHaveLength(2)
+    expect(workers().map((worker) => worker.speakRequests().length)).toEqual([1, 1])
+    await answerAll()
+
+    for (const sentence of ['First reply.', 'Second reply.']) {
+      const controller = new AbortController()
+      async function* pieces() {
+        yield { text: sentence }
+      }
+      const done = engine.speakWithLocalStream('kitten-tts-micro', pieces(), streamOptions(controller))
+      await answerAll()
+      FakeAudioContext.sources.at(-1)?.onended?.()
+      await done
+      // The reply ended, and the voice stays loaded for the next one.
+      expect(workers().every((worker) => worker.terminated === 0)).toBe(true)
+    }
+    expect(workers()).toHaveLength(2)
+    vi.advanceTimersByTime(IDLE_MS)
+    expect(workers().every((worker) => worker.terminated === 0)).toBe(true)
+
+    release()
+    release()
+    expect(workers().every((worker) => worker.terminated === 1)).toBe(true)
+  })
+
+  it('leaves a voice that was already loaded to unload after the idle time', async () => {
+    const read = startRead(SHORT, undefined, 'kitten-tts-micro')
+    await finishRead(read)
+    const release = engine.holdLocalEngine('kitten-tts-micro')
+    release()
+    expect(workers().every((worker) => worker.terminated === 0)).toBe(true)
+    vi.advanceTimersByTime(IDLE_MS)
+    expect(workers().every((worker) => worker.terminated === 1)).toBe(true)
+  })
+})
