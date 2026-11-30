@@ -76,7 +76,9 @@ starts a new thread with the new bot.
    microphone error. Nothing heard → nothing is sent.
 
 **Voice chat in the pill**: the shortcut or the bead's voice button starts it. It is the same loop, and its thread is a
-Quick chat thread.
+Quick chat thread. The voice bar takes the composer's place (face, wave and the words heard, Mute, End, Send now) and
+takes no focus. The model picker is in the main window, so with no speech model chosen the pill says which one is
+missing in an error toast with Open Mousse instead of opening it; a refused or held microphone is said the same way.
 
 **Dictation into another app**
 
