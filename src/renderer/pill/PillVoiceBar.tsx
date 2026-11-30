@@ -1,7 +1,6 @@
 import type { CSSProperties } from 'react'
 import type { BotFaceState } from '../components/bots/face/BotFace'
 import { ArrowUp, Mic, MicOff, Square, X } from '../lib/icons'
-import { useReadAloudStore } from '../readAloud/readAloudStore'
 import { SpeechHistoryWave } from '../speech/SpeechHistoryWave'
 import { SpeechWave } from '../speech/SpeechWave'
 import type { VoiceSessionSnapshot, VoiceSessionState } from '../voice/VoiceSession'
@@ -9,7 +8,7 @@ import type { BotLook } from '../../shared/bots/personal/look'
 import { PillBead } from './PillBead'
 import { useToastHeight } from './PillToast'
 import type { PillSigns } from './pillStore'
-import { dismissPillVoiceNotice, endPillVoice, interruptPillVoice, mutePillVoice, sendPillVoiceNow, type PillVoiceNotice } from './pillVoice'
+import { dismissPillVoiceNotice, endPillVoice, interruptPillVoice, mutePillVoice, sendPillVoiceNow, usePillVoiceStore, type PillVoiceNotice } from './pillVoice'
 
 const STATE_TEXT: Record<VoiceSessionState, string> = {
   starting: 'Starting…',
@@ -45,7 +44,7 @@ function latestWords(words: string): string {
  * whenever voice chat runs (rule 8); the speaking face at bead size looks much like the idle one, so the wave says it.
  */
 function VoiceWave({ state, levels }: { state: VoiceSessionState; levels: VoiceSessionSnapshot['levels'] }) {
-  const speakerLevels = useReadAloudStore((store) => (state === 'speaking' ? store.levels : null))
+  const speakerLevels = usePillVoiceStore((store) => (state === 'speaking' ? store.speakerLevels : null))
   return state === 'speaking'
     ? <SpeechWave levels={speakerLevels} className="pill-voice-wave pill-voice-speaking-wave" />
     : <SpeechHistoryWave levels={state === 'muted' ? null : levels} className="pill-voice-wave" />
