@@ -258,15 +258,19 @@
       "expiresAt": "2026-11-30T00:17:18.908Z"
     },
     {
-      "task": "remote-bots-schedule-limit",
-      "session": "Avarnics-Mac-mini.local-4e8c12",
-      "machine": "Avarnics-Mac-mini.local",
-      "branch": "remote-bots-schedule-limit",
+      "task": "remote-new-chat-early-checkout",
+      "session": "Animatrix-9518a8",
+      "machine": "Animatrix",
+      "branch": "remote-new-chat-early-checkout",
       "paths": [
-        "src/mms/bots"
+        "src/mms/bridge/remote/MmsBackend.ts",
+        "src/shared/bridge/routed.ts",
+        "src/renderer/lib/remoteChatPreparation.ts",
+        "src/renderer/components/OrchestratorChat.tsx",
+        "src/shared/threadTitle.ts"
       ],
-      "claimedAt": "2026-11-29T04:59:43.939Z",
-      "expiresAt": "2026-11-29T06:59:43.939Z"
+      "claimedAt": "2026-11-30T07:06:29.888Z",
+      "expiresAt": "2026-11-30T09:06:29.888Z"
     },
     {
       "task": "remote-view-bots-terminals",
