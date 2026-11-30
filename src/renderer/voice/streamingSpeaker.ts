@@ -5,7 +5,7 @@ import { unified } from 'unified'
 import { speakWithLocalStream } from '../readAloud/localEngine'
 import { speakWithProviderStream } from '../readAloud/providerEngine'
 import { useReadAloudStore, type StreamingReadOptions } from '../readAloud/readAloudStore'
-import { markdownToSpeechText, splitSentences } from '../readAloud/speechText'
+import { markdownToSpeechText, splitSentences, type SpeechPiece } from '../readAloud/speechText'
 
 export interface StreamingSpeaker {
   /** Append a delta from the assistant reply. Tool rows do not enter the speech stream. */
@@ -52,7 +52,7 @@ function confirmedTextEnd(markdown: string): number {
   return tail.includes('|') ? lineBreak + 1 : markdown.length
 }
 
-async function* sentencesFrom(stream: ReadableStream<string>, signal: AbortSignal): AsyncGenerator<string> {
+async function* piecesFrom(stream: ReadableStream<SpeechPiece>, signal: AbortSignal): AsyncGenerator<SpeechPiece> {
   const reader = stream.getReader()
   const cancel = (): void => { void reader.cancel() }
   signal.addEventListener('abort', cancel, { once: true })
@@ -70,15 +70,15 @@ async function* sentencesFrom(stream: ReadableStream<string>, signal: AbortSigna
 
 /** Starts a reply in the same session the sidebar uses for Read aloud. Opens the model picker if needed. */
 export function startStreamingSpeaker(key: string, threadId: string | null, lifecycle?: StreamingReadOptions): StreamingSpeaker | null {
-  let output!: ReadableStreamDefaultController<string>
-  const stream = new ReadableStream<string>({
+  let output!: ReadableStreamDefaultController<SpeechPiece>
+  const stream = new ReadableStream<SpeechPiece>({
     start(controller) { output = controller }
   })
   const session = useReadAloudStore.getState().startStreaming(key, threadId, (selection, options) => {
-    const sentences = sentencesFrom(stream, options.signal)
+    const pieces = piecesFrom(stream, options.signal)
     return selection.source === 'local'
-      ? speakWithLocalStream(selection.modelId, sentences, options)
-      : speakWithProviderStream(selection.providerId, selection.modelId, sentences, options)
+      ? speakWithLocalStream(selection.modelId, pieces, options)
+      : speakWithProviderStream(selection.providerId, selection.modelId, pieces, options)
   }, lifecycle)
   if (!session) return null
 
@@ -110,7 +110,7 @@ export function startStreamingSpeaker(key: string, threadId: string | null, life
       const prepared = markdownToSpeechText(raw) + (pending && /\s/.test(text[sliceEnd] ?? raw.at(-1) ?? '') ? ' ' : '')
       const sentences = splitSentences(prepared, pending)
       const alreadySpoken = spokenByBlock.get(start) ?? 0
-      for (const sentence of sentences.slice(alreadySpoken)) output.enqueue(sentence)
+      for (const sentence of sentences.slice(alreadySpoken)) output.enqueue({ text: sentence })
       if (sentences.length > alreadySpoken) spokenByBlock.set(start, sentences.length)
     }
   }

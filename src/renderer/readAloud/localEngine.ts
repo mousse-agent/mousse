@@ -6,7 +6,7 @@ import { createLevelMeter } from '../speech/audioLevels'
 import { serveModelFiles } from '../speechModels/pageSupport'
 import { NativeTtsSlot, nativeKokoroUnavailable, type TtsWorker } from './nativeSlot'
 import { spokenShortForms, spokenShortFormsIfEnglish } from './shortForms'
-import { splitSpeechSegments, type SentenceCut, type SpeechSegment } from './speechText'
+import { createStreamSegmenter, splitSpeechSegments, type SentenceCut, type SpeechPiece, type SpeechSegment } from './speechText'
 import { errorText } from '../lib/errorText'
 
 /**
@@ -160,9 +160,13 @@ export function disposeLocalEngine(reason = 'The voice model was unloaded while 
  * languages, and for Supertonic, which speaks many languages, only when the text looks English.
  */
 function segmentsFor(model: LocalTtsModel, text: string): SpeechSegment[] {
-  if (model.runtime === 'pocket' && model.language !== 'en') return splitSpeechSegments(text)
-  if (model.runtime === 'supertonic') return splitSpeechSegments(spokenShortFormsIfEnglish(text))
-  return splitSpeechSegments(spokenShortForms(text, { espeak: model.runtime === 'kokoro' || model.runtime === 'kitten' }))
+  return splitSpeechSegments(spokenText(model, text))
+}
+
+function spokenText(model: LocalTtsModel, text: string): string {
+  if (model.runtime === 'pocket' && model.language !== 'en') return text
+  if (model.runtime === 'supertonic') return spokenShortFormsIfEnglish(text)
+  return spokenShortForms(text, { espeak: model.runtime === 'kokoro' || model.runtime === 'kitten' })
 }
 
 /** A request to voice `segment`. */
@@ -457,41 +461,134 @@ export function synthesizeWithLocalModel(
   })
 }
 
-/** Voices one sentence at a time, starting the next clip while the previous one plays. */
+/**
+ * Voices a reply as it streams in. Each piece is cut into segments when it arrives, and every
+ * segment goes to the first free worker at once, up to `LOOKAHEAD_SEGMENTS` ahead of the clip
+ * playing: synthesis never waits for playback or for the previous sentence to finish. Clips play in
+ * order, each as soon as it and the ones before it are ready.
+ */
 export async function speakWithLocalStream(
   modelId: LocalTtsModelId,
-  sentences: AsyncIterable<string>,
+  pieces: AsyncIterable<SpeechPiece>,
   options: SpeakOptions
 ): Promise<void> {
+  const model = findLocalTtsModel(modelId)
+  if (!model) throw new Error('This voice model is not available')
   const { voice, speed, pause } = options
-  let gap = 0
+  const lease = {}
+  const segment = createStreamSegmenter()
+  const segments: SpeechSegment[] = []
+  const results: Array<{ samples: Float32Array; sampleRate: number } | undefined> = []
+  const inFlight = new Map<number, { index: number; worker: TtsWorker }>()
+  const busy = new Set<TtsWorker>()
+  let workers: TtsWorker[] = []
+  let nextDispatch = 0
+  let nextPlay = 0
+  let textDone = false
+  let failure: Error | undefined
+  let wake = (): void => undefined
+  const changed = (): void => wake()
   let fail!: (error: Error) => void
   const failed = new Promise<never>((_, reject) => { fail = reject })
+  failed.catch(() => undefined)
+  const stop = (error: Error): void => {
+    failure ??= error
+    fail(error)
+    changed()
+  }
+
+  const dispatch = (): void => {
+    for (const worker of workers) {
+      if (nextDispatch >= segments.length || nextDispatch - nextPlay > LOOKAHEAD_SEGMENTS) return
+      if (busy.has(worker)) continue
+      const id = ++lastRequestId
+      busy.add(worker)
+      inFlight.set(id, { index: nextDispatch, worker })
+      send(worker, speakRequest(id, segments[nextDispatch], voice ?? model.defaultVoice, speed()))
+      nextDispatch++
+    }
+  }
+
+  const onMessage = (event: MessageEvent<LocalTtsWorkerEvent>): void => {
+    const message = event.data
+    if (message.type === 'file-request') return
+    const request = inFlight.get(message.id)
+    if (!request) return
+    inFlight.delete(message.id)
+    busy.delete(request.worker)
+    if (message.type === 'error') {
+      stop(new Error(message.message))
+      return
+    }
+    results[request.index] = { samples: trimSilence(message.samples, message.sampleRate), sampleRate: message.sampleRate }
+    dispatch()
+    changed()
+  }
+
+  /** Starts the workers with the first segment; another model's are replaced. */
+  const startWorkers = (): void => {
+    const previousPool = pool
+    workers = ensurePool(model, Infinity, lease)
+    if (pool && pool !== previousPool) pool.openedByStream = true
+    for (const worker of workers) worker.addEventListener('message', onMessage)
+    sessionStops.add(stop)
+  }
+
+  /** The next clip in order, or null once the reply has no more or was stopped. */
+  const nextClip = async (signal: AbortSignal): Promise<{ samples: Float32Array; sampleRate: number } | null> => {
+    for (;;) {
+      if (failure) throw failure
+      if (signal.aborted) return null
+      const clip = results[nextPlay]
+      if (clip) {
+        results[nextPlay] = undefined
+        return clip
+      }
+      if (textDone && nextPlay >= segments.length) return null
+      await new Promise<void>((resolve) => { wake = resolve })
+    }
+  }
+
   cancelIdleDispose()
   activeSessions++
   try {
     await playClipStream(options, async (queueClip, signal) => {
-      for await (const sentence of sentences) {
-        if (signal.aborted) break
-        const previousPool = pool
-        const synthesis = synthesizeWithLocalModel(modelId, sentence, {
-          signal,
-          voice,
-          speed: speed(),
-          lookahead: 1,
-          onClip: (samples, sampleRate, cut) => queueClip((output) => {
-            const playing = playLocalClip(samples, sampleRate, gap, output, signal, pause)
-            gap = gapAfter(cut)
-            return playing
-          })
-        })
-        if (pool && pool !== previousPool) pool.openedByStream = true
-        if (pool?.model.id === modelId) sessionStops.add(fail)
-        await synthesis
+      signal.addEventListener('abort', changed, { once: true })
+      const reading = (async () => {
+        try {
+          for await (const piece of pieces) {
+            if (signal.aborted || failure) return
+            const added = segment({ text: spokenText(model, piece.text), continues: piece.continues })
+            if (added.length === 0) continue
+            if (workers.length === 0) startWorkers()
+            segments.push(...added)
+            dispatch()
+          }
+        } finally {
+          textDone = true
+          changed()
+        }
+      })()
+      reading.catch((error: unknown) => stop(error instanceof Error ? error : new Error(errorText(error))))
+      let gap = 0
+      for (;;) {
+        const clip = await nextClip(signal)
+        if (!clip) break
+        const cut = segments[nextPlay]
+        nextPlay++
+        dispatch()
+        if (clip.samples.length === 0) continue
+        const before = gap
+        gap = gapAfter(cut)
+        await queueClip((output) => playLocalClip(clip.samples, clip.sampleRate, before, output, signal, pause))
       }
+      await reading
     }, failed)
   } finally {
-    sessionStops.delete(fail)
+    sessionStops.delete(stop)
+    for (const worker of workers) worker.removeEventListener('message', onMessage)
+    releaseWorkers(lease, workers, inFlight)
+    inFlight.clear()
     activeSessions--
     // Leave Read aloud's warm pool alone and keep workers leased by another job.
     if (activeSessions === 0 && pool) {
