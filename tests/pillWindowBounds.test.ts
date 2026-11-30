@@ -171,14 +171,14 @@ describe('dragging the bot\'s face', () => {
     expect(saved).toEqual([{ x: start.x - 300, y: start.y + 150 }])
   })
 
-  it('reads the page\'s points at its zoom', () => {
+  // Chromium's screenX and screenY are DIPs whatever the page's zoom, unlike its client coordinates.
+  it('follows the page\'s screen points as DIPs at a zoomed page', () => {
     electron.scale = 1
     electron.zoom = 1.2 ** 1.5
     const { pill } = makePill()
     const start = beadAt(pill)
-    const page = (x: number, y: number) => ({ x: x / electron.zoom, y: y / electron.zoom })
-    pill.dragStart(page(start.x + 10, start.y + 10))
-    pill.dragMove(page(start.x + 10 - 400, start.y + 10 + 200))
+    pill.dragStart({ x: start.x + 10, y: start.y + 10 })
+    pill.dragMove({ x: start.x + 10 - 400, y: start.y + 10 + 200 })
 
     expect(beadAt(pill)).toEqual({ x: start.x - 400, y: start.y + 200 })
   })
