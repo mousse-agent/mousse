@@ -510,8 +510,9 @@ as too much memory (then option B of 4.3).
 - **The composer**: in `ComposerFooter`, when there is nothing to send and no run, the send slot shows the Voice chat
   button instead of the disabled Send. During voice chat the footer is the voice bar (wave, Mute, Send now, End) the
   way the recorder bar replaces it today. The dictation microphone button stays as it is. The words heard show in
-  the box without becoming the draft, and the box is read-only until voice chat ends. A new chat offers no voice
-  chat: it has no thread to follow until its first message.
+  the box without becoming the draft, and the box is read-only until voice chat ends. A new chat offers voice chat
+  too: its first spoken message makes the thread, and voice chat goes on in it (the chat view holds the session, so the
+  composer mounted again on that thread does not end it).
 - **`BotFace`** gains listening, thinking and speaking, from the mockup's poses
   (`docs/plans/mockups/pill-ui/source/pet/`). Unlike the bot states, which the face shader moves on its own ticks,
   these hold their pose, drawn once, and move only by CSS in steps while they show (rule 11).
