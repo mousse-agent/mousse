@@ -511,23 +511,23 @@ function LinkStep({
             <input className="settings-input" readOnly value={invite.uri} aria-label="Link" />
             <CopyButton text={invite.uri} label="Copy link" />
           </div>
-          <p
-            className="settings-muted engine-code-line"
-            role="timer"
-            title="Whoever opens it asks you to Allow. It stays open after you close this, until it is used or expires."
-          >
-            {expiresAt !== undefined ? `Used once · expires in ${clock(expiresAt - now)}` : 'Used once'}
-          </p>
+          <div className="engine-link-meta">
+            <p
+              className="settings-muted"
+              role="timer"
+              title="Whoever opens it asks you to Allow. It stays open after you close this, until it is used or expires."
+            >
+              {expiresAt !== undefined ? `Used once · expires in ${clock(expiresAt - now)}` : 'Used once'}
+            </p>
+            <button type="button" className="engine-quiet-btn" aria-expanded={qr} onClick={() => onQr(!qr)}>
+              {qr ? 'Hide QR' : 'Show QR'}
+            </button>
+          </div>
           {qr && (
             <div className="engine-qr">
               <QrCode text={invite.uri} />
             </div>
           )}
-          <div className="engine-pair-foot">
-            <button type="button" className="engine-text-btn" aria-expanded={qr} onClick={() => onQr(!qr)}>
-              {qr ? 'Hide QR' : 'Show QR'}
-            </button>
-          </div>
           {!picker && (
             <p className="engine-hint" title="This networking version picks the way itself.">
               Update networking to pick how it connects.

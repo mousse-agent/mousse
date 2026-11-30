@@ -1213,6 +1213,22 @@ describe('routes (1b §1.3, §1.5)', () => {
     const failed = [...host.querySelectorAll<HTMLElement>('[role="status"]')].find((item) => item.textContent === "Couldn't confirm from this network")
     expect(failed?.title).toMatch(/Saving still works/)
   })
+
+  it('says Tailscale isn’t running, not Off, when its switch is on but this computer has no Tailscale address', async () => {
+    const reach = { lan: true, tailnet: true, public: [], tunnels: [], port: 47100 }
+    const d = daemon({ routes: ['tcp://192.168.1.20:47100'], reach })
+    await mount()
+    const tailscale = () =>
+      [...host.querySelectorAll<HTMLElement>('.settings-item')].find((row) =>
+        row.querySelector('[role="switch"][aria-label="Tailscale"]')
+      )
+    expect(tailscale()!.textContent).toContain('Tailscale isn’t running')
+    expect(tailscale()!.textContent).not.toContain('Off')
+    await d.change({ routes: ['tcp://192.168.1.20:47100', 'tcp://100.101.7.2:47100'], reach })
+    expect(tailscale()!.textContent).toContain('100.101.7.2:47100')
+    await d.change({ routes: ['tcp://192.168.1.20:47100'], reach: { ...reach, tailnet: false } })
+    expect(tailscale()!.textContent).toContain('Off')
+  })
 })
 
 describe('relays (Phase 3 §B.5, §B.9, §B.11)', () => {

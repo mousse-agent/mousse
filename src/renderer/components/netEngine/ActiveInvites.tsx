@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { AccessPresetFields } from '../../../shared/net/accessPresets'
 import type { NetEngineApproval, NetEngineInvite, NetEngineStatus } from '../../../shared/netEngine/local'
 import type { PlatformRequestMethod } from '../../../shared/platform'
+import { Link2 } from '../../lib/icons'
 import { openSettingsSection } from '../../lib/settingsNavigation'
 import { CopyButton, RemoveButton } from '../settings/IconButtons'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
@@ -78,7 +79,7 @@ export function ActiveInvites({ status, onChanged }: { status: NetEngineStatus; 
     void call('netEngine.approve', { request: approval.request, yes, ...(yes && access ? { access } : {}) })
 
   return (
-    <SettingsGroup title="Active invites" anchor={ACTIVE_INVITES_ANCHOR} className="devices-group">
+    <SettingsGroup title="Active invites" icon={Link2} anchor={ACTIVE_INVITES_ANCHOR} className="devices-group">
       {invites.map((invite) => {
         const asking = status.approvals.filter((item) => item.invitation === invite.invitation)
         const pending = asking.find((item) => item.decision !== 'allowed')
@@ -107,6 +108,7 @@ export function ActiveInvites({ status, onChanged }: { status: NetEngineStatus; 
                 <CopyButton
                   text={() => shareOf(invite.invitation)}
                   label={invite.kind === 'ip' ? 'Copy code' : 'Copy link'}
+                  tone="neutral"
                 />
                 <RemoveButton
                   label="Revoke"

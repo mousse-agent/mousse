@@ -21,6 +21,9 @@ export const TEST_FAILED = "Couldn't confirm from this network"
 export const TEST_FAILED_DETAIL =
   "Many routers don't loop a port forward back inside, so this can fail even when it works from outside. Saving still works."
 
+/** Tailscale is switched on here, but this computer has no Tailscale address to offer. */
+export const TAILNET_NO_ADDRESS = 'Tailscale isn’t running'
+
 type TestState = { route: string; busy: true } | { route: string; ok: boolean; ms?: number }
 
 /** This computer's routes of one class among what it advertises (`status.routes`). */
@@ -191,7 +194,7 @@ function RouteRows({
         title="Tailscale"
         description={
           <span title="Your computers signed in to the same Tailscale can reach this one.">
-            {tailnet ? routeText(tailnet) : 'Off'} {result(tailnet)}
+            {tailnet ? routeText(tailnet) : reach.tailnet ? TAILNET_NO_ADDRESS : 'Off'} {result(tailnet)}
           </span>
         }
         control={

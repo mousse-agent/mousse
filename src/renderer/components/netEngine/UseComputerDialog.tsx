@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { ChevronRight } from '../../lib/icons'
 import {
   DEFAULT_SCAN_INTERVAL_MS,
   type NetEngineJoinCheck,
@@ -96,6 +97,7 @@ export function UseComputerDialog({
       : [])
   ]
   const [moreOpen, setMoreOpen] = useState(false)
+  const moreId = useId()
   const pick = (next: Tab) => {
     setNotRead('')
     setMoreOpen(false)
@@ -137,24 +139,29 @@ export function UseComputerDialog({
               <div className="engine-more">
                 <button
                   type="button"
-                  className="engine-text-btn"
+                  className="engine-disclosure"
                   aria-expanded={moreOpen}
+                  aria-controls={moreId}
                   onClick={() => setMoreOpen(!moreOpen)}
                 >
+                  <ChevronRight size={14} aria-hidden="true" className="settings-advanced-chevron" />
                   More options
                 </button>
-                {moreOpen &&
-                  more.map((item) => (
-                    <button
-                      key={item.value}
-                      type="button"
-                      className="settings-btn"
-                      title={item.title}
-                      onClick={() => pick(item.value)}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
+                {moreOpen && (
+                  <div id={moreId} className="engine-more-ways">
+                    {more.map((item) => (
+                      <button
+                        key={item.value}
+                        type="button"
+                        className="settings-btn"
+                        title={item.title}
+                        onClick={() => pick(item.value)}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </>
