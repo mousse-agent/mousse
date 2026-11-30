@@ -29,8 +29,9 @@ computer's architecture; electron-builder's targets follow it too, or `--x64` / 
 - A Linux helper links the glibc of the computer that builds it and needs at least that version to start, so the
   Linux packages build on Ubuntu 22.04 (glibc 2.35, the floor in `scripts/glibc-floor.mjs`). The package job fails
   when `mousse-helper`, `mousse-input` or `mousse-voice` needs a newer glibc; check a file with
-  `node scripts/glibc-floor.mjs <file>`. On a computer with an older glibc, networking says "Networking needs glibc
-  X.Y or newer" and does not restart the helper.
+  `node scripts/glibc-floor.mjs <file>`. The voice engine's prebuilt ONNX Runtime needs GCC 14's C++ runtime, so
+  the job installs `g++-14` from the toolchain PPA and links that runtime into `mousse-voice`. On a computer with an
+  older glibc, networking says "Networking needs glibc X.Y or newer" and does not restart the helper.
 - The helper names its build in `--version` (`mousse-helper <version> build <commit>+release control none`), from
   the commit it was built from. The script does not pass `MOUSSE_BUILD_ID` to the build, and stops when a helper it
   can run here names anything else.
