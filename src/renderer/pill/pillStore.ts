@@ -11,7 +11,7 @@ import { beadBox, botMenuHeight, composerMinHeight, moreMenuHeight, quickChatSiz
  * - `voice`: the voice capsule (C5).
  * - `dictation`: the dictation capsule (D2).
  * - `meeting`: the meeting card and the recording capsule (E5).
- * `rest` and `quickChat` are built; the others draw as `rest` until their slice adds them.
+ * `rest`, `quickChat` and `voice` are built; the others draw as `rest` until their slice adds them.
  */
 export type PillMode = 'rest' | 'quickChat' | 'voice' | 'dictation' | 'meeting'
 
@@ -46,8 +46,8 @@ export interface PillPanel {
   toastHeight: number
 }
 
-/** The hover buttons before More: Quick chat. */
-export const MODE_BUTTONS = 1
+/** The hover buttons before More: Quick chat and Voice chat. */
+export const MODE_BUTTONS = 2
 
 export interface PillState {
   mode: PillMode
@@ -137,7 +137,9 @@ export function pillSizeRequest(state: Pick<PillState, 'mode' | 'hovered' | 'men
   const size = state.look.size
   const { composerHeight, toastHeight } = state.panel
   if (state.mode === 'quickChat') return quickChatSizeRequest({ size, composerHeight, toastHeight })
-  // Voice (C5), dictation (D2) and meeting notes (E5) add their own sizes and their hover buttons.
+  // Voice chat's bar is the composer's shape, one line high, with Quick chat's toast.
+  if (state.mode === 'voice') return quickChatSizeRequest({ size, composerHeight: 0, toastHeight })
+  // Dictation (D2) and meeting notes (E5) add their own sizes and their hover buttons.
   const expanded = state.hovered || state.menu !== null
   // A reply toast at rest gives way to an open menu.
   if (toastHeight > 0 && !state.menu) return restToastSizeRequest({ size, expanded, modeButtons: MODE_BUTTONS, toastHeight })
