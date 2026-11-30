@@ -85,3 +85,28 @@ On Wayland, bind the commands in your desktop's shortcut settings. The form is `
 Enabling the pill adds **Mousse**, the helper for quick questions, to Chats. Finishing the first meeting adds **Meeting notes**. This bot writes the notes regardless of which face the pill shows.
 
 Both start with Reach limited to this computer, an empty bot chat and unpicked models. Creating one makes no model call and approves no grant. The owner's first message in the bot's own chat approves the starter grant. The bots keep their built-in identity if renamed. You can change their look, prompt and models or pause them. About shows **Built in**, and the daemon refuses deletion. See [Bots](bots.md#built-in-bot).
+
+## How it fits together
+
+Electron main gives the windows two roles, `main` and `pill`. Each window connects to the daemon. Main routes app notifications, thread toasts and focus intent to the main window. The pill receives profile settings, bot and meeting activity, and messages, turn state and requests for the one thread it is following. It creates that thread without selecting it. **Open in Mousse** explicitly opens the thread in the main window.
+
+The pill and composer share `VoiceSession`. A detector listens for the end of speech. Transcription supplies the text, and the session sends it through the same path as the conversation's Send button. Spoken turns can queue behind a reply. A new local turn from a spoken message asks for a short answer that reads well aloud. The speaker reads the streamed prose through Read aloud, skipping code blocks, tables and tool rows. The same loop targets an ordinary thread, a bot chat or the pill's Quick chat.
+
+One microphone claim in Electron main covers every window and profile in that app instance. Voice chat, both dictation surfaces and the meeting recorder use it. Closing, reloading or crashing the window releases its claim. A meeting keeps its claim across Pause and releases it when capture closes on Stop, so another window can use the microphone while transcription drains.
+
+## The rules in practice
+
+1. **The GUI stays a client.** The daemon owns threads, bots, profile settings and meeting records. Each window keeps its own presentation state.
+2. **One pill, one bot.** The desktop app keeps at most one pill. It shows one bot from the profile on this computer and falls back to Mousse.
+3. **Quick chat is an ordinary thread.** Opening the composer alone creates nothing. The first send creates the No project thread, which appears in the list once it has a message. Closing Quick chat keeps it.
+4. **Bot chat history stays separate.** The bot's own threads stay out of ordinary thread lists and reject ordinary sends. Answered-as threads belong to the person.
+5. **Provisioning approves nothing.** The built-in bots start with an empty chat, no approved grant and Reach limited to this computer.
+6. **Speech sends normal messages.** The conversation records the spoken text and replies like any other exchange. Ending the session keeps the conversation.
+7. **One microphone use at a time.** A second claimant is told which use holds it.
+8. **Capture has a visible sign.** The recording surface shows a dot or wave. A meeting needs **Start recording** and blocks hiding or turning off the pill while recording, paused or draining.
+9. **Dictated text has a fallback.** A refused Paste leaves the text on the clipboard when possible. If clipboard delivery fails, the pill gives you the transcript to copy.
+10. **Typing is where the pill requests focus.** Showing the pill, toasts, hover and starting dictation request no focus. On Linux the pill must remain focusable, so clicking or dragging it can give it focus.
+11. **Rest is still.** The bead needs no continuous animation or fast timer once its face is ready. Speech starts on demand and model cleanup follows the engine's idle policy.
+12. **Off removes the pill.** Mousse closes the window, unregisters its shortcuts and ends any voice chat or dictation in it. A meeting must stop first.
+13. **Speech processing follows the chosen models.** Local models process audio on this computer. Provider models get the audio for transcription or the text to read aloud. Meetings retain their transcripts and clear the temporary audio.
+14. **An unavailable path has a visible fallback.** The pill can offer clipboard paste, microphone-only recording or a way to open Mousse for details or speech setup.
