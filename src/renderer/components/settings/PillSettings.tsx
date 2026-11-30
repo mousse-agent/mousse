@@ -25,8 +25,11 @@ export function useMeetingRecording(): boolean {
     const meetings = window.mousse?.meetings
     if (!meetings) return
     let live = true
+    // Reads can overlap when changes come close together: only the latest one's answer is kept.
+    let latest = 0
     const read = () => {
-      meetings.active().then((active) => { if (live) setRecording(active) }, (error: unknown) => {
+      const mine = ++latest
+      meetings.active().then((active) => { if (live && mine === latest) setRecording(active) }, (error: unknown) => {
         console.error('Could not read whether a meeting is recording:', error)
       })
     }
