@@ -292,7 +292,7 @@ interface BotsState {
   setPrompt(botId: string, description: string | null): Promise<string | null>
   pause(botId: string): Promise<void>
   resume(botId: string): Promise<void>
-  /** Make private: only this computer reaches the bot from now on (About's Devices, in one click). */
+  /** Make private: only this computer reaches the bot from now on, and it takes no offered messages (About's Devices, in one click). */
   makePrivate(botId: string): Promise<void>
   remove(botId: string): Promise<boolean>
   /** Moves a bot from its current computer to `targetNode` (`'this_computer'` or a node id). */
@@ -1271,6 +1271,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
     async makePrivate(botId) {
       const owner = epoch
       try {
+        // A bot of this computer takes no offered messages either (issue #2490), closed first: it never shows as private
+        // while it still takes them, and when that fails it is not made private. An older service has no such switch.
+        if (!get().bots.find((bot) => bot.id === botId)?.lives) await bots().setOffers(botId, false).catch((cause: unknown) => { if (!missingMethod(cause)) throw cause })
         await bots().setDevices(botId, { mode: 'this_computer' })
         if (owner !== epoch) return
         // The list's lock shows at once; the service's `bots.changed` reads it again too. A bot of another computer now

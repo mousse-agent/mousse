@@ -167,6 +167,7 @@ import type { EditorAsksPort } from './protocol/editorAsksPort'
 import type { BotReachPort } from './protocol/botReachPort'
 import type { OtherComputersBotsPort } from './protocol/otherComputersBotsPort'
 import { BotDeviceAccessStore } from './bots/definitions/BotDeviceAccessStore'
+import { BotOfferAccessStore } from './bots/definitions/BotOfferAccessStore'
 import { ensureBuiltInBots, renameOldDefaultBot } from './bots/builtIn'
 import { BotMarksStore } from './bots/marks/BotMarksStore'
 import type { RemoteListsPort } from './protocol/remoteListsPort'
@@ -378,6 +379,11 @@ export class MmsProfileServices {
    */
   otherComputersBots?: OtherComputersBotsPort
   /**
+   * Another device's name as Settings, Devices names it, for words a bot says about it (an offer names the computer it
+   * is for). Set by the Bridge service; absent while it is off.
+   */
+  deviceName?: (node: string) => string | undefined
+  /**
    * The threads, projects and statuses of the user's other computers, merged into this computer's lists
    * for windows. Set and cleared with `threadRouter`; empty while routing is off.
    */
@@ -489,6 +495,8 @@ export class MmsProfileServices {
   readonly botBrowsers: BotBrowsers
   /** Which devices reach each bot (About → Devices), in `<profile>/bots/device-access.json`. */
   readonly botDeviceAccess: BotDeviceAccessStore
+  /** Which bots here take offered messages (issue #2490); Make private closes a bot. */
+  readonly botOfferAccess: BotOfferAccessStore
   /** Pin, hide, mute and marked unread on every bot this computer lists, in `<profile>/bots/bot-marks.json`. */
   readonly botMarks: BotMarksStore
   /** Bots' schedules: automations whose Who is the bot, in the shared scheduled-job store. */
@@ -882,6 +890,7 @@ export class MmsProfileServices {
     })
     this.botBrowsers = botBrowsers
     this.botDeviceAccess = new BotDeviceAccessStore(join(homeDir, 'bots'))
+    this.botOfferAccess = new BotOfferAccessStore(join(homeDir, 'bots'))
     // Read on first use (the Bots list asks once it shows), never here.
     this.botMarks = new BotMarksStore(join(homeDir, 'bots'))
     this.platform.onDispose(() => botBrowsers.dispose())
@@ -973,6 +982,7 @@ export class MmsProfileServices {
       // A device's limit now, for a turn held to it; while Bridge is off it can't be read, and the saved limit holds.
       deviceLimit: (botId, node) => this.botReach?.turnLimit?.(botId, node),
       otherComputersBots: () => this.otherComputersBots,
+      deviceName: (node) => this.deviceName?.(node),
       // The shared store, through the book made once the scheduler exists below (nothing reads it before that).
       schedules: {
         list: (botId) => this.botSchedules?.list(botId) ?? [],
@@ -1049,6 +1059,8 @@ export class MmsProfileServices {
       },
       // Which devices reach each bot: a new bot's choice is saved before the bot is published.
       deviceAccess: this.botDeviceAccess,
+      // Which bots take offered messages from bots of the owner's other computers.
+      offerAccess: this.botOfferAccess,
       // New bot's Devices step lists the owner's other devices, as About's Devices does.
       devices: async () => this.botReach?.devices(),
       // The secrets a bot's home thread may use, for its profile: names and labels only, read when it asks.
@@ -1137,6 +1149,11 @@ export class MmsProfileServices {
         this.botDeviceAccess.dropBots((botId) => opened.store.registry(botId) !== undefined)
       } catch (error) {
         console.warn('bot device choices could not be tidied', error instanceof Error ? error.message : String(error))
+      }
+      try {
+        this.botOfferAccess.dropBots((botId) => opened.store.registry(botId) !== undefined)
+      } catch (error) {
+        console.warn('bot offer choices could not be tidied', error instanceof Error ? error.message : String(error))
       }
       try {
         renameOldDefaultBot(opened.engine)

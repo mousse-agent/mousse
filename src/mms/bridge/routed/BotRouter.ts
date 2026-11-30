@@ -39,6 +39,33 @@ import type { RoutedClient } from './RoutedClient'
 import type { SendValue } from './sendUpload'
 import type { RemoteBotViews } from './remoteBotViews'
 import { isCount, isWatchId } from '../../browser/viewer/watchedParams'
+import {
+  BOT_OFFERS_KEY,
+  BOT_OFFERS_SEND_VERSION,
+  BOT_OFFERS_VERSION,
+  BOT_OFFER_REFUSALS,
+  MAX_OFFER_STATE_IDS,
+  OFFERED_ROW_PREFIX,
+  isBotOfferRefusal,
+  isOfferId,
+  offerMessageProblem,
+  type BotOfferApi,
+  type BotOfferCard,
+  type BotOfferRefusal
+} from '../../../shared/bots/personal/offers'
+import { keptOfferOf } from '../../../shared/bots/personal/cards'
+
+/**
+ * The id of the row an offered message is kept under here (`BotChatService.keepOffered`): one per offer of one bot of one
+ * computer, so a retry, a second window's Send or a Send after a restart finds it and never keeps it twice.
+ */
+export function offeredRowId(node: string, botId: string, offerId: string): string {
+  return `${OFFERED_ROW_PREFIX}${createHash('sha256').update(`${node}\n${botId}\n${offerId}`).digest('hex').slice(0, 32)}`
+}
+
+/** A refusal of an offered message's Send, before anything was kept: its code, and the words the window shows. */
+const offerRefused = (code: BotOfferRefusal, details?: Record<string, unknown>): DomainRpcError =>
+  new DomainRpcError(code, BOT_OFFER_REFUSALS[code], { reason: code, ...details })
 
 /** How long a read that has a copy here waits for the bot's computer before it answers from the copy, marked stale. */
 const READ_WAIT_MS = 4_000
@@ -189,6 +216,8 @@ export interface BotRouterOptions {
   marks?: Pick<BotMarksStore, 'move'>
   /** Called after a transfer finishes so remote bot feeds reconcile promptly. */
   onTransferred?: () => void
+  /** Whether this computer blocked `node` (Settings, Devices): no offered message of its bots is sent here. */
+  blocked?(node: NodeId): boolean
 }
 
 /**
@@ -545,8 +574,11 @@ export class BotRouter implements BotRouterPort {
     // A person's call: marked here, for a window's call only (the command line answers no held chain and reads or edits no
     // bot's system instructions), and never taken from the caller.
     const person = PERSON_METHODS.has(method)
-    const owner = this.ownerParams(method, row.remote, person ? withoutKey(given, BOT_PERSON_KEY) : given, ref?.id, person ? [BOT_PERSON_KEY] : [])
+    const owner = this.ownerParams(method, row.remote, person ? withoutKey(given, BOT_PERSON_KEY) : given, ref?.id, [...(person ? [BOT_PERSON_KEY] : []), ...(sending ? [BOT_OFFERS_KEY] : [])])
     if (person && ctx.connection.clientType === 'gui') owner[BOT_PERSON_KEY] = 'person'
+    // This computer takes offered messages (issue #2490): said with the owner's message to a bot's computer that takes the
+    // word (`bots.chat.send` version 3), so a chat turn it starts may offer one here. Never taken from the caller.
+    if (sending && (await this.takesOffers(node))) owner[BOT_OFFERS_KEY] = BOT_OFFERS_VERSION
     const write = row.remote.mutating
     // Nothing is kept here to send later: the client refuses a call to a computer it does not reach at once.
     const signal = ctx.connection.lifetime
@@ -580,6 +612,135 @@ export class BotRouter implements BotRouterPort {
       throw error
     }
     return { result: qualifyBotResult(node, raw) }
+  }
+
+  /** Whether `node` takes the word that this computer takes offered messages; false when it cannot say (an older computer). */
+  private async takesOffers(node: NodeId): Promise<boolean> {
+    try {
+      return ((await this.options.client.botVersions(node))?.['bots.chat.send'] ?? 0) >= BOT_OFFERS_SEND_VERSION
+    } catch {
+      return false
+    }
+  }
+
+  // -- Offered messages (issue #2490) ---------------------------------------------------------------------------------
+  //
+  // A bot of another computer, in a chat turn the owner's message from here started, offers a message for a bot of this
+  // computer (`bot_offer`). Its computer keeps the offer in the bot's chat; this computer reads it on the chat stream it
+  // opened and keeps a copy (`RemoteBotChats`). Send is a person's, at a window here: the offer is checked against that
+  // copy (never what the window says it is), the bot picked here and this computer's own limits, and kept in one
+  // transaction (`BotChatService.keepOffered`). The bot's computer is never called back, so it works one way.
+
+  /** Offers whose Send runs now: a second Send of one meanwhile (another window's) is `offer_busy`. */
+  private readonly offering = new Set<string>()
+
+  /**
+   * Send on an offered message: `botId` is the offering bot's qualified id, `messageId` and `seq` the row its offer is on,
+   * `message` the words the window showed and `to` the bot here it goes to. Refused before anything is kept, each with
+   * its code (`BOT_OFFER_REFUSALS`): another caller than a person at a window here; an offer kept already for another bot
+   * (`offer_sent`; for the same bot it answers as kept, `replayed`); an offer not in this computer's copy of the chat
+   * and not read from its computer either (`offer_unknown`; `offer_offline` while that computer can't be reached); one
+   * that is not this computer's (`offer_not_here`), or whose words are not the window's (`offer_changed`); a bot of
+   * that computer this computer no longer lists, or a computer it blocked (`sender_blocked`); then what
+   * `keepOffered` refuses.
+   */
+  async offerSend(ctx: HandlerContext, input: BotOfferApi['bots.remote.offerSend']['params']): Promise<BotOfferApi['bots.remote.offerSend']['result']> {
+    // A person at a Mousse window of this computer: never its command line, an agent, a bot or another computer.
+    if (ctx.connection?.clientType !== 'gui' || ctx.connection.bridgeCaller)
+      throw new DomainRpcError('forbidden', 'Only a person at a Mousse window on this computer sends an offered message.')
+    const { node, botId } = this.offeringBot(input.botId)
+    if (!isOfferId(input.offerId) || !isBotId(input.to) || typeof input.messageId !== 'string' || !input.messageId || !Number.isSafeInteger(input.seq) || input.seq < 1)
+      throw new DomainRpcError('invalid_params', 'An offer is named by its bot, row, id and the bot here it goes to.')
+    if (typeof input.message !== 'string' || offerMessageProblem(input.message)) throw offerRefused('too_large')
+    const local = this.options.localBots?.()
+    if (!local) throw new DomainRpcError('bots_unavailable', 'Bots are unavailable on this computer.')
+    const rowId = offeredRowId(node, botId, input.offerId)
+    // Kept already: answered from here, whether the offering computer can be reached or not.
+    const kept = local.offerKept(rowId)
+    if (kept) {
+      if (kept.to.botId !== input.to) throw offerRefused('offer_sent', { to: kept.to })
+      return { state: 'delivered', delivered: kept, replayed: true }
+    }
+    const key = `${node}\n${botId}\n${input.offerId}`
+    if (this.offering.has(key)) throw offerRefused('offer_busy')
+    this.offering.add(key)
+    try {
+      const card = await this.offerOf(node, botId, input.messageId, input.seq, input.offerId)
+      if (!card.forYou) throw offerRefused('offer_not_here')
+      if (card.message !== input.message) throw offerRefused('offer_changed')
+      // Checked again right before the commit, with nothing awaited in between: a computer blocked, removed or no longer
+      // listing the bot while the offer was read sends nothing here.
+      const listed = this.options.registry.row(node, botId)
+      if (!this.options.enabled() || !listed || this.options.blocked?.(node)) throw offerRefused('sender_blocked')
+      try {
+        const done = local.keepOffered({ rowId, to: input.to, fromName: listed.name, computer: this.options.name(node), message: card.message })
+        return { state: 'delivered', delivered: done.delivered, ...(done.replayed ? { replayed: true as const } : {}) }
+      } catch (error) {
+        if (error instanceof BotEngineError && isBotOfferRefusal(error.code)) throw offerRefused(error.code, error.details)
+        if (error instanceof BotEngineError) throw new DomainRpcError(error.code, error.message, error.details)
+        throw error
+      }
+    } finally {
+      this.offering.delete(key)
+    }
+  }
+
+  /**
+   * What a window showing an offering bot's chat needs: the bots here an offer may go to, and of the offers `offerIds`,
+   * those kept here (to whom, when). Read here alone, never asking the offering computer.
+   */
+  offerState(ctx: HandlerContext, input: BotOfferApi['bots.remote.offerState']['params']): BotOfferApi['bots.remote.offerState']['result'] {
+    if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
+    const { node, botId } = this.offeringBot(input.botId)
+    if (!Array.isArray(input.offerIds) || input.offerIds.length > MAX_OFFER_STATE_IDS || !input.offerIds.every(isOfferId))
+      throw new DomainRpcError('invalid_params', `offerIds names up to ${MAX_OFFER_STATE_IDS} offers.`)
+    const local = this.options.localBots?.()
+    if (!local) return { recipients: [], delivered: {} }
+    const delivered: BotOfferApi['bots.remote.offerState']['result']['delivered'] = {}
+    for (const offerId of new Set(input.offerIds)) {
+      const kept = local.offerKept(offeredRowId(node, botId, offerId))
+      if (kept) delivered[offerId] = kept
+    }
+    return { recipients: local.offerRecipients(), delivered }
+  }
+
+  /** The offering bot a window names by its qualified id: a bot of another computer. */
+  private offeringBot(qualified: unknown): { node: NodeId; botId: string } {
+    const ref = parseQualifiedId(qualified)
+    if (!ref || !isId('node', ref.node) || !isBotId(ref.id)) throw new DomainRpcError('invalid_params', 'botId is a bot of another computer.')
+    if (ref.node === this.selfNode()) throw new DomainRpcError('invalid_params', 'That bot is on this computer. Use its own id.')
+    return { node: ref.node as NodeId, botId: ref.id }
+  }
+
+  /**
+   * The offer `offerId` on row `messageId` of the bot's chat, as its computer sent it to this one: from the copy kept
+   * here, else read from that computer (that row alone, by its `seq`). Its card as `keptOfferOf` takes it, or refused.
+   */
+  private async offerOf(node: NodeId, botId: string, messageId: string, seq: number, offerId: string): Promise<BotOfferCard> {
+    const find = (messages: unknown): BotOfferCard | undefined => {
+      const row = (Array.isArray(messages) ? messages : []).find((message): message is RemoteBotMessage => isRecord(message) && message.id === messageId)
+      if (!row || row.author !== 'bot' || !Array.isArray(row.cards)) return undefined
+      for (const card of row.cards) {
+        const offer = isRecord(card) && (card as { type?: unknown }).type === 'offer' ? keptOfferOf(card) : undefined
+        if (offer && offer.offerId === offerId && offer.node === undefined) return offer
+      }
+      return undefined
+    }
+    if (!this.options.registry.row(node, botId)) throw offerRefused('offer_unknown')
+    const copied = find(this.options.registry.chats.messages(node, botId))
+    if (copied) return copied
+    if (!this.options.online(node)) throw offerRefused('offer_offline')
+    let page: unknown
+    try {
+      page = await this.options.client.callBot(node, 'bots.chat.list', { botId, beforeSeq: seq + 1, limit: 1 }, { write: false, deadlineMs: 10_000 })
+    } catch (error) {
+      const code = error instanceof DomainRpcError ? error.code : (error as { code?: unknown } | null)?.code
+      if (typeof code === 'string' && (isUnreachedCode(code) || code === 'deadline_exceeded' || code === 'cancelled')) throw offerRefused('offer_offline')
+      throw offerRefused('offer_unknown')
+    }
+    const read = find(isRecord(page) ? page.messages : undefined)
+    if (!read) throw offerRefused('offer_unknown')
+    return read
   }
 
   /** Whether `node` says it offers `method` to other devices; false when it cannot say (an older computer). */

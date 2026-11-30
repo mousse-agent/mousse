@@ -16,6 +16,9 @@ export function accessOf(nodes: readonly string[]): BotDeviceAccess {
   return nodes.length ? { mode: 'chosen', nodes: [...nodes] } : { mode: 'this_computer' }
 }
 
+/** What the offered messages switch lets in (`BotDevicesView.offers`). */
+const OFFERS_TIP = 'A bot you chat with from here can offer this bot a message. You see the exact words and send each one yourself.'
+
 /** Why a device reaches no bot here whatever is ticked: its own switch for bots is off (Settings, Devices). */
 const botsOffTip = (device: BotDeviceChoice) => `Bots are Off for ${device.name} in Settings, Devices, so it reaches none of them.`
 
@@ -90,6 +93,17 @@ export function BotDevicesRow({ botId, name, reach, home }: { botId: string; nam
       setError(errorText(cause))
     }
   }
+  const saveOffers = async (open: boolean) => {
+    const before = view
+    setError(null)
+    setView({ ...view, offers: open })
+    try {
+      setView(await client.setOffers(botId, open))
+    } catch (cause) {
+      setView(before)
+      setError(errorText(cause))
+    }
+  }
   const chosen = view.access.mode === 'chosen' ? view.access.nodes : []
   const tick = (node: string, on: boolean) => void save(accessOf(on ? [...chosen, node] : chosen.filter((id) => id !== node)))
   const tip = view.unreadable ? 'What was saved could not be read, so only this computer reaches this bot until you pick again.' : BOT_DEVICES_TIP
@@ -101,6 +115,10 @@ export function BotDevicesRow({ botId, name, reach, home }: { botId: string; nam
       {!others.length && !home && <small className="bot-about-next" title={tip}>Only this computer</small>}
     </div>
     {showSwitches && <BotDeviceSwitches name={name} devices={view.devices} chosen={chosen} onTick={tick} {...(home ? { home } : {})} />}
+    {view.offers !== undefined && !home && <div className="bot-about-row bot-offers-pick" data-testid="bot-about-offers">
+      <span title={OFFERS_TIP}>Messages from other computers' bots</span>
+      <Switch label={`${name} takes messages your bots on other computers offer`} checked={view.offers} onChange={(on) => void saveOffers(on)} />
+    </div>}
     {error ? <p className="bot-about-empty" role="alert">{error}</p> : null}
   </>
 }

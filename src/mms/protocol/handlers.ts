@@ -1,5 +1,6 @@
 import { repositoryIdentitiesFor } from '../bridge/remote/repositoryIdentity'
 import { BOT_MARK_KINDS, type BotMark } from '../../shared/bots/personal/marks'
+import { MAX_OFFER_CHARS } from '../../shared/bots/personal/offers'
 import { isBotRef } from '../bots/marks/BotMarksStore'
 import { requestWorkScope } from '../execution/workScope'
 import { agentMessageWords } from '../../shared/agentMessageWords'
@@ -2628,6 +2629,32 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const router = ctx.mms.botRouter
       if (!router?.applet || !router.appletSave) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
       return saving ? router.appletSave(ctx, botId, ids, p.state) : router.applet(ctx, botId, ids)
+    }
+    case 'bots.remote.offerSend': {
+      // Send on a message a bot of another computer offered for a bot here (issue #2490): a person at a window here only,
+      // checked against this computer's copy of that bot's chat and kept here in one transaction (`BotRouter.offerSend`).
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['profileId', 'botId', 'messageId', 'seq', 'offerId', 'message', 'to'])
+      const input = {
+        botId: asString(p.botId, 'botId', 256),
+        messageId: asString(p.messageId, 'messageId', 200),
+        seq: p.seq as number,
+        offerId: asString(p.offerId, 'offerId', 64),
+        message: asString(p.message, 'message', MAX_OFFER_CHARS),
+        to: asString(p.to, 'to', 256)
+      }
+      const router = ctx.mms.botRouter
+      if (!router?.offerSend) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
+      return router.offerSend(ctx, input)
+    }
+    case 'bots.remote.offerState': {
+      // The bots here an offered message may go to, and which offers of one bot's chat are kept here.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['profileId', 'botId', 'offerIds'])
+      const botId = asString(p.botId, 'botId', 256)
+      const router = ctx.mms.botRouter
+      if (!router?.offerState) return { recipients: [], delivered: {} }
+      return router.offerState(ctx, { botId, offerIds: p.offerIds as string[] })
     }
     case 'threads.markSeen': {
       // A window opened the thread or showed it in focus: it is no longer Done (finished and unseen).
