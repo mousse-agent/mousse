@@ -3,7 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PillApp } from '../../src/renderer/pill/PillApp'
-import { resetPillStore } from '../../src/renderer/pill/pillStore'
+import { HOVER_OPEN_DELAY, resetPillStore } from '../../src/renderer/pill/pillStore'
 import { resetQuickChat } from '../../src/renderer/pill/quickChatStore'
 import { startPill } from '../../src/renderer/pill/startPill'
 import type { BotSummary } from '../../src/shared/bots/personal/chat'
@@ -220,6 +220,8 @@ describe('opening Quick chat', () => {
     expect(field()).toBeNull()
 
     await act(async () => { host.querySelector('.pill-capsule')!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: document.body })) })
+    // The buttons open once the pointer rests on the bead.
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, HOVER_OPEN_DELAY + 10)))
     await settle()
     await click(button('Quick chat'))
     expect(field()).not.toBeNull()

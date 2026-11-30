@@ -3,7 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PillApp } from '../../src/renderer/pill/PillApp'
-import { resetPillStore, usePillStore } from '../../src/renderer/pill/pillStore'
+import { HOVER_OPEN_DELAY, resetPillStore, usePillStore } from '../../src/renderer/pill/pillStore'
 import { resetPillVoice } from '../../src/renderer/pill/pillVoice'
 import { resetQuickChat } from '../../src/renderer/pill/quickChatStore'
 import { startPill } from '../../src/renderer/pill/startPill'
@@ -296,6 +296,8 @@ describe('starting voice chat', () => {
   it('starts from the Voice chat hover button', async () => {
     await mount()
     await act(async () => { host.querySelector('.pill-capsule')!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: document.body })) })
+    // The buttons open once the pointer rests on the bead.
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, HOVER_OPEN_DELAY + 10)))
     await settle()
     await click(button('Voice chat'))
     await listening()

@@ -3,7 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PillApp } from '../../src/renderer/pill/PillApp'
-import { resetPillStore, usePillStore, type PillSigns } from '../../src/renderer/pill/pillStore'
+import { HOVER_CLOSE_DELAY, HOVER_OPEN_DELAY, resetPillStore, usePillStore, type PillSigns } from '../../src/renderer/pill/pillStore'
 import { startPill } from '../../src/renderer/pill/startPill'
 import { resetQuickChat } from '../../src/renderer/pill/quickChatStore'
 import type { BotSummary } from '../../src/shared/bots/personal/chat'
@@ -119,12 +119,16 @@ const click = async (element: Element | null | undefined) => {
   await act(async () => { (element as HTMLElement).click() })
   await settle()
 }
+/** Waits out the hover's open or close delay. */
+const rest = (ms: number) => act(() => new Promise<void>((resolve) => setTimeout(resolve, ms + 10)))
 const hover = async () => {
   await act(async () => { capsule().dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: document.body })) })
+  await rest(HOVER_OPEN_DELAY)
   await settle()
 }
 const leave = async () => {
   await act(async () => { host.querySelector('.pill-root')!.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, relatedTarget: null })) })
+  await rest(HOVER_CLOSE_DELAY)
   await settle()
 }
 
