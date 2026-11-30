@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import type { ChatMessage, OrchestratorResponse, PendingUserQuestions, TurnPause, TurnState } from '../../shared/types'
 import { currentPillBot } from './pillBots'
-import { usePillStore } from './pillStore'
+import { usePillStore, type PillState } from './pillStore'
 import { mergeMessages, replyOf, turnGoing, upsertMessage } from './quickChatReply'
 
 /**
@@ -119,6 +119,17 @@ function forgetThread(): void {
   if (threadId) void window.mousse.pill.setCurrentThread(null).catch(report('stop following its thread'))
 }
 
+/**
+ * Whether the followed thread is answered as another bot than the pill's now (the bot was changed after it started).
+ * Its Quick chat is over: it never comes back, and the next Send starts a new thread with the pill's bot.
+ */
+export function quickChatBotChanged(botId: string | null, pill: Pick<PillState, 'bots' | 'look'>): boolean {
+  const now = currentPillBot(pill.bots, pill.look.botId)?.id
+  return Boolean(botId && now && botId !== now)
+}
+
+const botChanged = () => quickChatBotChanged(quick().botId, usePillStore.getState())
+
 /** Whether the thread still needs the pill: a run going or paused at a usage limit, or a question or approval open. */
 function threadNeedsPill(): boolean {
   const { toast, creating } = quick()
@@ -130,7 +141,9 @@ function threadNeedsPill(): boolean {
  * only takes focus again. A new Quick chat starts a new thread on its first Send, so a thread followed after closing is
  * let go, unless it still needs the pill (an open question or approval, a reply on its way, a paused run). Then
  * that Quick chat comes back instead: main forwards one thread's events to the pill, so a new one would leave the
- * question with no word in the pill (rule 14). Once it settles, the next Quick chat is new.
+ * question with no word in the pill (rule 14). Once it settles, the next Quick chat is new. A thread answered as a bot
+ * the pill no longer shows never comes back: the composer is a new Quick chat with the pill's bot, and the old thread's
+ * toast (with Open in Mousse) stays above it until its first Send lets that thread go.
  */
 export function openQuickChat(): void {
   if (quick().open) {
@@ -164,9 +177,12 @@ export function closeQuickChat(): void {
 
 /** Sends what is typed. The first Send makes the thread; later ones go to the same thread. Nothing typed sends nothing. */
 export async function sendQuickChat(): Promise<void> {
+  const text = quick().draft.trim()
+  if (!text || !quick().open || quick().creating) return
+  // The pill's bot changed since this thread started: the message starts a new thread with the new bot.
+  if (quick().threadId && botChanged()) forgetThread()
   const state = quick()
-  const text = state.draft.trim()
-  if (!text || !state.open || state.creating || state.toast?.status === 'working') return
+  if (state.toast?.status === 'working') return
   useQuickChatStore.setState({ draft: '' })
   let threadId = state.threadId
   if (!threadId) {
