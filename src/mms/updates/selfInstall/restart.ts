@@ -8,7 +8,7 @@ import { clearGoneInstallFolderLock } from '../../../main/updates/installFolderL
 import { runCommand } from '../../startup/run'
 import { SYSTEMD_SERVICE_NAME } from '../../startup/linuxSystemd'
 import { childEnvironment, cliArguments, messageOf, settleSwitch } from './linuxInstaller'
-import { switchLauncher, type LinuxInstall, type SwitchKind } from './linuxLayout'
+import { readJournal, switchLauncher, writeJournal, type LinuxInstall, type SwitchKind } from './linuxLayout'
 
 /**
  * Who keeps this home's service running: its systemd user unit, or nobody (a `service run` or `service start`
@@ -45,14 +45,32 @@ export function runsInSystemdUnit(env: NodeJS.ProcessEnv = process.env): boolean
   }
 }
 
-/** Waits until the service of `home` is ready on `version`; undefined when it is not by `timeoutMs`. */
-export async function waitForVersion(home: string, version: string, timeoutMs: number, sleep = defaultSleep): Promise<number | undefined> {
+/**
+ * Waits until the service of `home` is ready on `version`; undefined when it is not by `timeoutMs`, or once `until`
+ * says there is nothing more to wait for.
+ */
+export async function waitForVersion(
+  home: string,
+  version: string,
+  timeoutMs: number,
+  options: { until?: () => boolean; sleep?: (ms: number) => Promise<void> } = {}
+): Promise<number | undefined> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
     const ready = readyService(home)
     if (ready?.version === version) return ready.pid
-    if (Date.now() >= deadline) return undefined
-    await sleep(POLL_MS)
+    if (Date.now() >= deadline || options.until?.()) return undefined
+    await (options.sleep ?? defaultSleep)(POLL_MS)
+  }
+}
+
+/** Whether process `pid` still runs. */
+export function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
   }
 }
 
@@ -145,7 +163,9 @@ export async function spawnHandoff(input: {
   const childEnv: NodeJS.ProcessEnv = { ...childEnvironment(env), MOUSSE_HOME: input.home }
   if (input.supervisor === 'systemd') {
     const unit = `mousse-update-${Date.now().toString(36)}`
-    const setenv = ['MOUSSE_HOME', 'ELECTRON_DISABLE_SANDBOX', 'HOME', 'PATH', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'MOUSSE_UPDATE_RELEASES_URL']
+    // A transient unit starts with the user manager's environment, not this one: what the handoff reads is passed on.
+    const setenv = Object.keys(childEnv)
+      .filter((key) => ['MOUSSE_HOME', 'ELECTRON_DISABLE_SANDBOX', 'HOME', 'PATH', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'].includes(key) || /^MOUSSE_(NET_)?UPDATE_/u.test(key))
       .filter((key) => childEnv[key])
       .map((key) => `--setenv=${key}=${childEnv[key]}`)
     const result = await runCommand('systemd-run', ['--user', '--collect', '--quiet', `--unit=${unit}`, ...setenv, '--', execPath, ...args])
@@ -180,6 +200,10 @@ export async function runHandoff(input: {
   env?: NodeJS.ProcessEnv
 }): Promise<{ ok: true } | { ok: false; reason: string }> {
   const log = input.log ?? ((line: string) => console.log(line))
+  // The service that comes back settles a switch only once no handoff runs for it (`settleInterruptedSwitch`).
+  const journal = readJournal(input.install.root)
+  if (journal.pending?.from === input.from && journal.pending.to === input.to)
+    writeJournal(input.install.root, { ...journal, pending: { ...journal.pending, handoff: process.pid } })
   let reason: string
   try {
     log(`Restarting the service on ${input.to} (${input.supervisor}).`)

@@ -6,7 +6,7 @@ import type { RemoteUpdates } from '../remoteUpdates'
 import { HeadlessUpdateAgent } from './headlessAgent'
 import { LinuxInstaller, settleSwitch } from './linuxInstaller'
 import { detectLinuxInstall, launcherVersion, readJournal, switchLauncher, type LinuxDetection } from './linuxLayout'
-import { runsInSystemdUnit, spawnHandoff } from './restart'
+import { processAlive, runsInSystemdUnit, spawnHandoff } from './restart'
 
 /** Why a computer with no desktop app here can't install updates itself, per platform. */
 const NOT_YET: Partial<Record<NodeJS.Platform, string>> = {
@@ -61,6 +61,8 @@ export function selfInstallReason(): string | undefined {
 export function settleInterruptedSwitch(installer: LinuxInstaller, staleAfterMs: number, now = Date.now()): void {
   const pending = readJournal(installer.install.root).pending
   if (!pending || now - pending.at < staleAfterMs) return
+  // Its handoff still runs: it settles the switch itself, with the reason.
+  if (pending.handoff !== undefined && pending.handoff !== process.pid && processAlive(pending.handoff)) return
   if (pending.to === installer.current) {
     settleSwitch(installer.install, installer.current)
     return

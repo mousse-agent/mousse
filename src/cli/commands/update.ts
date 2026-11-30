@@ -17,6 +17,9 @@ import { SELF_UPDATE_METHODS, type SelfUpdateInfo } from '../../mms/updates/self
 import { readFileSync } from 'node:fs'
 
 type Mode = ParsedArgs['globals']['mode']
+/** How often the command reads the request's progress. */
+const POLL_MS = 200
+const RESULT_TEXT = { updated: 'done', rolled_back: 'rolled back', failed: 'failed' } as const
 
 /**
  * `mousse-cli update`: this computer's Mousse, without its desktop app (docs/releases.md, "Updating Mousse without
@@ -90,7 +93,7 @@ async function status(home: string, mode: Mode): Promise<void> {
       `Roll back to: ${out.previous ?? 'nothing kept'}`,
       ...(out.pending ? [`Switch under way: ${out.pending.from} → ${out.pending.to}`] : []),
       ...(out.last
-        ? [`Last ${out.last.kind}: ${out.last.from} → ${out.last.to}: ${out.last.result.replace('_', ' ')}${out.last.reason ? ` (${out.last.reason})` : ''}`]
+        ? [`Last ${out.last.kind}: ${out.last.from} → ${out.last.to}: ${RESULT_TEXT[out.last.result]}${out.last.reason ? ` (${out.last.reason})` : ''}`]
         : []),
       service ? `Service: running ${service.version ?? 'unknown version'}, pid ${service.pid} (${out.service.supervisor})` : 'Service: not running'
     ].join('\n')
@@ -197,7 +200,7 @@ async function installThroughService(home: string, target: string, yes: boolean,
     }
     while (state.phase === 'preparing') {
       show(state)
-      await sleep(limits.pollMs / 2)
+      await sleep(POLL_MS)
       state = await client.request<RemoteUpdateStatus>(SELF_UPDATE_METHODS.status, { job })
     }
     if (state.phase !== 'ready') fail(state, mode)
@@ -209,7 +212,7 @@ async function installThroughService(home: string, target: string, yes: boolean,
     // Until the service stops for the restart.
     while (!['failed', 'cancelled'].includes(state.phase) && state.step !== 'restarting') {
       show(state)
-      await sleep(limits.pollMs / 2)
+      await sleep(POLL_MS)
       try {
         state = await client.request<RemoteUpdateStatus>(SELF_UPDATE_METHODS.status, { job })
       } catch {
@@ -221,10 +224,18 @@ async function installThroughService(home: string, target: string, yes: boolean,
   } finally {
     await client.close().catch(() => undefined)
   }
-  const pid = await waitForVersion(home, target, 2 * limits.restartMs + 30_000)
-  if (pid !== undefined) return writeOutput(mode, { version: target, updated: true, pid }, () => `Mousse ${target} is running (pid ${pid}).`)
   const found = support()
-  const last = 'install' in found ? readJournal(found.install.root).last : undefined
+  const settled = () => ('install' in found ? readJournal(found.install.root).last : undefined)
+  const started = Date.now()
+  // Until the new version is ready, or the handoff put the previous one back.
+  const pid = await waitForVersion(home, target, 2 * limits.restartMs + 30_000, {
+    until: () => {
+      const last = settled()
+      return !!last && last.to === target && last.at >= started - 1000 && last.result !== 'updated' && !!readyService(home)
+    }
+  })
+  if (pid !== undefined) return writeOutput(mode, { version: target, updated: true, pid }, () => `Mousse ${target} is running (pid ${pid}).`)
+  const last = settled()
   exitWithError(
     last && last.to === target && last.result !== 'updated'
       ? `Failed: ${last.reason ?? 'the new version did not start'}; ${last.from} runs again.`

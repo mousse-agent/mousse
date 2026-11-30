@@ -211,8 +211,8 @@ export type SwitchKind = 'update' | 'rollback'
 export interface UpdateJournal {
   /** The version kept for Roll back. */
   previous?: string
-  /** A switch whose new version has not yet been seen ready. */
-  pending?: { kind: SwitchKind; from: string; to: string; at: number }
+  /** A switch whose new version has not yet been seen ready; `handoff` is the pid of the process restarting it. */
+  pending?: { kind: SwitchKind; from: string; to: string; at: number; handoff?: number }
   /** How the last switch ended. */
   last?: { kind: SwitchKind; from: string; to: string; result: 'updated' | 'rolled_back' | 'failed'; reason?: string; at: number }
 }
@@ -229,7 +229,13 @@ export function readJournal(root: string): UpdateJournal {
     if (isReleaseVersion(value.previous)) out.previous = value.previous
     const p = value.pending
     if (p && isReleaseVersion(p.from) && isReleaseVersion(p.to) && (p.kind === 'update' || p.kind === 'rollback'))
-      out.pending = { kind: p.kind, from: p.from, to: p.to, at: Number(p.at) || 0 }
+      out.pending = {
+        kind: p.kind,
+        from: p.from,
+        to: p.to,
+        at: Number(p.at) || 0,
+        ...(Number.isSafeInteger(p.handoff) && (p.handoff as number) > 0 ? { handoff: p.handoff } : {})
+      }
     const l = value.last
     if (l && isReleaseVersion(l.from) && isReleaseVersion(l.to) && ['updated', 'rolled_back', 'failed'].includes(l.result))
       out.last = {
