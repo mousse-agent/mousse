@@ -3,6 +3,8 @@ import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
 import { basename, join, sep } from 'node:path'
 import { constants as zlib, gunzipSync } from 'node:zlib'
 import { NetError } from '../../../shared/net'
+import type { PictureInfo } from '../../../shared/pictureInfo'
+import type { PictureInfos } from '../../pictures/PictureInfos'
 import { REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, isBotFileRef, isSvgName } from '../../../shared/bots/personal/remoteFiles'
 
 /** The types a file's name says, for files that are not raster images. Never SVG. */
@@ -136,6 +138,8 @@ export interface BotFilePage {
   dataB64: string
   /** A PNG, JPEG, GIF or WebP by its first bytes. */
   image?: true
+  /** The first page of a picture: what it is (its size and content hash), for a viewer whose message did not say. */
+  info?: PictureInfo
 }
 
 const gone = (): never => {
@@ -186,7 +190,7 @@ const svgRefused = (): never => {
  * and a hard link all read as a file that is not there or is refused. Never SVG, by name or by content
  * (`looksLikeSvg`); at most `REMOTE_BOT_FILE_BYTES`; read in pages of `REMOTE_BOT_FILE_PAGE_BYTES` from `offset`.
  */
-export async function readBotFilePage(folder: string, ref: string, offset = 0): Promise<BotFilePage> {
+export async function readBotFilePage(folder: string, ref: string, offset = 0, infos?: PictureInfos): Promise<BotFilePage> {
   if (!isBotFileRef(ref)) gone()
   let root: string
   let real: string
@@ -213,13 +217,15 @@ export async function readBotFilePage(folder: string, ref: string, offset = 0): 
     const named = remoteFileType(name)
     const part = Buffer.alloc(Math.min(REMOTE_BOT_FILE_PAGE_BYTES, size - offset))
     const { bytesRead } = part.length ? await handle.read(part, 0, part.length, offset) : { bytesRead: 0 }
+    const info = image && offset === 0 ? await infos?.of(real) : undefined
     return {
       name,
       mime: image ?? (named.image ? 'application/octet-stream' : named.mime),
       size,
       offset,
       dataB64: part.subarray(0, bytesRead).toString('base64'),
-      ...(image ? { image: true as const } : {})
+      ...(image ? { image: true as const } : {}),
+      ...(info ? { info } : {})
     }
   } finally {
     await handle.close()

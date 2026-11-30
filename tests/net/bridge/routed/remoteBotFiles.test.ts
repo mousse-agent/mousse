@@ -2,6 +2,7 @@
  * The copies of another computer's bots' files kept here: only real pictures, within their limits (the least recently
  * shown go first), and nothing written back for a bot or a computer dropped while a read or a copy was under way.
  */
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -14,6 +15,7 @@ const NODE = 'n_laptop' as NodeId
 const BOT = 'bot-0123456789ab'
 const PAGE = 40 * 1024
 
+const sha = (data: Buffer): string => createHash('sha256').update(data).digest('hex')
 const png = (size: number, fill = 7): Buffer => {
   const data = Buffer.alloc(size, fill)
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(data)
@@ -33,6 +35,11 @@ describe('the copies of another computer’s bots’ files', () => {
   let gate: Promise<void> | undefined
   /** While set, a read of a later page waits for it. */
   let later: Promise<void> | undefined
+  /** The bot's computer is a newer one: a picture's first page says its content hash. */
+  let describes: boolean
+  /** Pages being read now, and the most at once. */
+  let inFlight: number
+  let mostInFlight: number
 
   beforeEach(() => {
     later = undefined
@@ -43,6 +50,9 @@ describe('the copies of another computer’s bots’ files', () => {
     online = true
     refusal = undefined
     gate = undefined
+    describes = false
+    inFlight = 0
+    mostInFlight = 0
   })
   afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
@@ -55,11 +65,19 @@ describe('the copies of another computer’s bots’ files', () => {
         if (!online) throw new DomainRpcError('computer_offline', 'Laptop is offline.', { node: NODE, name: 'Laptop' })
         if (refusal) throw refusal
         reads.push(`${ref}@${offset}`)
-        if (offset === 0 && gate) await gate
-        if (offset > 0 && later) await later
+        inFlight += 1
+        mostInFlight = Math.max(mostInFlight, inFlight)
+        try {
+          if (offset === 0 && gate) await gate
+          if (offset > 0 && later) await later
+          await new Promise((resolve) => setTimeout(resolve, 1))
+        } finally {
+          inFlight -= 1
+        }
         const file = there.get(ref)
         if (!file) throw new Error('gone')
-        return { name: file.name, mime: 'image/png', size: file.data.length, offset, dataB64: file.data.subarray(offset, offset + PAGE).toString('base64') }
+        const info = describes && offset === 0 ? { info: { width: 1, height: 1, hash: sha(file.data) } } : {}
+        return { name: file.name, mime: 'image/png', size: file.data.length, offset, dataB64: file.data.subarray(offset, offset + PAGE).toString('base64'), image: true, ...info }
       }
     })
   const kept = (): string[] => (existsSync(join(folder, NODE, BOT)) ? readdirSync(join(folder, NODE, BOT)) : [])
@@ -107,12 +125,66 @@ describe('the copies of another computer’s bots’ files', () => {
     // The large one is part written when the small one is kept, which lists what is kept for the first time.
     const large = cache.fetch(NODE, BOT, 'large.png')
     await new Promise((resolve) => setTimeout(resolve, 10))
-    expect(reads).toEqual(['large.png@0', 'large.png@40960'])
+    // Its later pages are asked for together.
+    expect(reads).toEqual(['large.png@0', 'large.png@40960', 'large.png@81920'])
     await cache.fetch(NODE, BOT, 'small.png')
     expect(existsSync(join(earlier, '.tmp-0a1b2c3d-left'))).toBe(false)
     open()
     const copy = await large
     expect(readFileSync(copy.path).equals(png(3 * PAGE))).toBe(true)
+  })
+
+  it('asks for several pages of a large picture at once, and writes them in order', async () => {
+    const cache = files()
+    // Every page different, so a page written in the wrong place shows.
+    const data = png(10 * PAGE + 123)
+    for (let at = 8; at < data.length; at++) data[at] = (at * 7) % 251
+    there.set('big.png', { name: 'big.png', data })
+    const copy = await cache.fetch(NODE, BOT, 'big.png')
+    expect(readFileSync(copy.path).equals(data)).toBe(true)
+    expect(reads).toHaveLength(11)
+    expect(mostInFlight).toBe(4)
+  })
+
+  it('stops a read whose file changed between its pages, and keeps nothing', async () => {
+    const cache = files()
+    there.set('big.png', { name: 'big.png', data: png(5 * PAGE) })
+    let open!: () => void
+    later = new Promise((resolve) => (open = resolve))
+    const fetching = cache.fetch(NODE, BOT, 'big.png')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    there.set('big.png', { name: 'big.png', data: png(6 * PAGE) })
+    open()
+    await expect(fetching).rejects.toMatchObject({ code: 'conflict' })
+    expect(kept().flatMap((place) => readdirSync(join(folder, NODE, BOT, place)))).toEqual([])
+  })
+
+  it('answers a copy with the bytes its message names without asking the bot’s computer, after a restart too', async () => {
+    const data = png(3 * PAGE)
+    there.set('chart.png', { name: 'chart.png', data })
+    const first = await files().fetch(NODE, BOT, 'chart.png')
+    reads = []
+    // A new cache, as after a restart: the copy is read here to compare.
+    const again = await files().fetch(NODE, BOT, 'chart.png', undefined, sha(data))
+    expect(again.path).toBe(first.path)
+    expect(reads).toEqual([])
+    // Another hash: the bot's computer is asked.
+    await files().fetch(NODE, BOT, 'chart.png', undefined, 'f'.repeat(64))
+    expect(reads).toEqual(['chart.png@0'])
+  })
+
+  it('reads a picture written again at the same path, the same size and first page, once its computer says its bytes changed', async () => {
+    describes = true
+    const cache = files()
+    const before = png(3 * PAGE, 1)
+    there.set('chart.png', { name: 'chart.png', data: before })
+    await cache.fetch(NODE, BOT, 'chart.png')
+    const after = Buffer.from(before)
+    after[after.length - 1] = 9
+    there.set('chart.png', { name: 'chart.png', data: after })
+    const copy = await cache.fetch(NODE, BOT, 'chart.png', undefined, sha(after))
+    expect(readFileSync(copy.path).equals(after)).toBe(true)
+    expect(copy.info).toEqual({ width: 1, height: 1, hash: sha(after) })
   })
 
   for (const how of ['bot', 'computer'] as const) {

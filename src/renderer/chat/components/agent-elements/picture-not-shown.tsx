@@ -48,8 +48,11 @@ export function WebPictureNotShown({ label, href, why }: { label?: string; href:
   );
 }
 
-/** A picture from the web being read: a quiet box the picture's size will replace, so the words around it hold still. */
-export function WebPictureLoading({ label }: { label?: string }) {
+/**
+ * A picture being read (a file, another computer's, or one from the web): a quiet box in its place, so the reply says
+ * it is coming and the words around it move less when it arrives. `boxRef`: for reading it once it is near the view.
+ */
+export function PictureLoading({ label, boxRef }: { label?: string; boxRef?: (element: HTMLElement | null) => void }) {
   const text = label?.trim() || "Picture";
-  return <span className="an-md-image-loading" role="img" aria-busy="true" aria-label={`${text} (loading)`} title={text} />;
+  return <span ref={boxRef} className="an-md-image-loading" role="img" aria-busy="true" aria-label={`${text} (loading)`} title={text} />;
 }

@@ -11,7 +11,7 @@ import type { NewBotAccess } from '../../shared/bots/personal/deviceAccess'
 import { withMark, noMarks, type BotMark, type BotMarksByRef } from '../../shared/bots/personal/marks'
 import { DEFAULT_BOT_FILTER, type BotListFilter, type BotStateFilter } from '../lib/botList'
 import { attachmentTooLargeText } from '../../shared/bots/personal/attachments'
-import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_ATTACHMENTS, type BotAskAnswer, type BotChatAttachment, type BotComputerChoice, type BotElsewhereComputer, type BotShownRows, type BotsPersonalV2Result } from '../../shared/bots/personal/methods'
+import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_ATTACHMENTS, type BotAskAnswer, type BotChatAttachment, type BotComputerChoice, type BotElsewhereComputer, type BotShownRows, type BotsPersonalV2Result, type BotWebPicturePiece } from '../../shared/bots/personal/methods'
 import type { BotTransferResult } from '../../shared/bots/personal/transfer'
 import type { BotFaceState } from '../components/bots/face/BotFace'
 import type { AttachedFile } from '../components/ChatComposer'
@@ -440,7 +440,7 @@ const happyTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 const bySeq = (a: BotChatMessage, b: BotChatMessage) => a.seq - b.seq
 /** Reads the copy here of a file of a bot of another computer. */
-export const readRemoteFile: RemoteFileRead = (botId, ref) => bots().remoteFile(botId, ref)
+export const readRemoteFile: RemoteFileRead = (botId, ref, hash) => bots().remoteFile(botId, ref, hash)
 /**
  * The bytes of a picture from the web a message of `botId` shows, read a piece at a time from the computer that fetched
  * and kept it (`bots.chat.webPicture`): this one, or the bot's computer for a qualified id.
@@ -448,17 +448,34 @@ export const readRemoteFile: RemoteFileRead = (botId, ref) => bots().remoteFile(
 export async function readBotWebPicture(botId: string, messageId: string, src: string): Promise<FileAsset> {
   const first = await bots().webPicture(botId, messageId, src, 0)
   const whole = new Uint8Array(first.size)
-  let received = 0
-  for (let piece = first; ; piece = await bots().webPicture(botId, messageId, src, received)) {
-    const bytes = Uint8Array.from(atob(piece.dataB64), (char) => char.charCodeAt(0))
-    // A copy let go and fetched again between pieces may differ: start over on the next look rather than mix two.
-    if (piece.size !== first.size || piece.offset !== received || piece.mime !== first.mime || received + bytes.length > whole.length || !bytes.length && received < whole.length)
-      throw Object.assign(new Error('The picture changed while it was read.'), { code: 'conflict', details: { reason: 'web_unreachable' } })
-    whole.set(bytes, received)
-    received += bytes.length
-    if (received === whole.length) return { data: whole, mimeType: first.mime, size: first.size }
+  const changed = () => Object.assign(new Error('The picture changed while it was read.'), { code: 'conflict', details: { reason: 'web_unreachable' } })
+  const decode = (dataB64: string) => Uint8Array.from(atob(dataB64), (char) => char.charCodeAt(0))
+  const head = decode(first.dataB64)
+  if (first.offset !== 0 || head.length > whole.length || (!head.length && whole.length)) throw changed()
+  whole.set(head, 0)
+  // The pieces after the first are all its size (the last may be shorter), so several are asked for at once.
+  const offsets: number[] = []
+  for (let offset = head.length; offset < whole.length; offset += head.length) offsets.push(offset)
+  const asked: Array<Promise<BotWebPicturePiece>> = []
+  const ask = (index: number) => {
+    const piece = bots().webPicture(botId, messageId, src, offsets[index]!)
+    piece.catch(() => undefined)
+    asked[index] = piece
   }
+  for (let index = 0; index < Math.min(WEB_PICTURE_PIECES_AT_ONCE, offsets.length); index++) ask(index)
+  for (let index = 0; index < offsets.length; index++) {
+    const piece = await asked[index]!
+    if (index + WEB_PICTURE_PIECES_AT_ONCE < offsets.length) ask(index + WEB_PICTURE_PIECES_AT_ONCE)
+    const offset = offsets[index]!
+    const bytes = decode(piece.dataB64)
+    // A copy let go and fetched again between pieces may differ: start over on the next look rather than mix two.
+    if (piece.size !== first.size || piece.offset !== offset || piece.mime !== first.mime || bytes.length !== Math.min(head.length, whole.length - offset)) throw changed()
+    whole.set(bytes, offset)
+  }
+  return { data: whole, mimeType: first.mime, size: first.size }
 }
+/** Pieces of one picture from the web asked for at once. */
+const WEB_PICTURE_PIECES_AT_ONCE = 4
 /**
  * `botId`'s `messages` with `incoming` added or replaced by id, in seq order. A bot of another computer's files are
  * placed (`remoteBotFiles.ts`), and its pictures without a copy here are read.

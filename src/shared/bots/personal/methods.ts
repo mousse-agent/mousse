@@ -1,3 +1,4 @@
+import type { PictureInfo } from '../../pictureInfo'
 import type { BotTelling } from './telling'
 import type { BotCustomSlot, BotModelPick, BotModelSlotKey, BotModelSlots, BotPickCredential, BotSchedule } from './definition'
 import type { BotChatMessage, BotChip, BotDetail, BotSummary } from './chat'
@@ -180,7 +181,7 @@ export interface BotSystemInstructions {
  * A piece of a picture from the web a bot's message shows (`bots.chat.webPicture`), as the bot's computer fetched and
  * kept it: its type by its bytes, its whole size, where the piece starts, and the piece in base64.
  */
-export interface BotWebPicturePiece { mime: string; size: number; offset: number; dataB64: string }
+export interface BotWebPicturePiece { mime: string; size: number; offset: number; dataB64: string; info?: PictureInfo }
 /** One piece of `bots.chat.webPicture` for this computer's window; another device reads 40 KiB pages. */
 export const BOT_WEB_PICTURE_PIECE_BYTES = 1024 * 1024
 
@@ -406,7 +407,7 @@ export interface BotsElsewhereApi {
    */
   'bots.remote.list': { params: Record<string, never>; result: { bots: BotSummary[]; computers?: BotElsewhereComputer[]; allComputers?: BotComputerChoice[] } }
   'bots.focus': { params: { botId: string; focused: boolean }; result: { routed: boolean; focused: boolean } }
-  'bots.remote.file': { params: { botId: string; path: string }; result: { path: string; name: string; size: number } }
+  'bots.remote.file': { params: { botId: string; path: string; hash?: string }; result: { path: string; name: string; size: number; info?: PictureInfo } }
   'bots.transfer': { params: { botId: string; targetNode: string }; result: import('./transfer').BotTransferResult }
   'bots.remote.applet': {
     params: { botId: string; messageId: string; appletId: string; revisionId: string }

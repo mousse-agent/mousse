@@ -17,7 +17,7 @@ import type {
   BotTransferResult
 } from '../../../shared/bots/personal/transfer'
 import { Lanes } from './lanes'
-import type { RemoteBotFiles } from './remoteBotFiles'
+import type { RemoteBotFile, RemoteBotFiles } from './remoteBotFiles'
 import type { RemoteAppletIds, RemoteAppletOpened, RemoteBotApplets } from './remoteBotApplets'
 import { isId, type BlobId, type NodeId } from '../../../shared/net'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
@@ -905,7 +905,7 @@ export class BotRouter implements BotRouterPort {
    * A file of a bot of another computer, for a window to show: its copy here, read from the bot's files folder there
    * when there is none or it changed (`RemoteBotFiles`). Only a window asks; a computer away answers with the copy.
    */
-  async file(ctx: HandlerContext, botId: string, path: string): Promise<{ path: string; name: string; size: number }> {
+  async file(ctx: HandlerContext, botId: string, path: string, hash?: string): Promise<RemoteBotFile> {
     if (!routesForPerson(ctx.connection)) throw onlyThisComputer()
     const ref = parseQualifiedId(botId)
     if (!ref) throw new DomainRpcError('invalid_params', 'That bot is on this computer. Open its file there.')
@@ -913,7 +913,7 @@ export class BotRouter implements BotRouterPort {
     if (!this.options.registry.row(node, ref.id)) throw new DomainRpcError('bot_not_found', 'This bot is gone.', { botId })
     if (!this.options.files) throw computerOffline(this.computer(node))
     try {
-      return await this.options.files.fetch(node, ref.id, path, ctx.connection.lifetime)
+      return await this.options.files.fetch(node, ref.id, path, ctx.connection.lifetime, hash)
     } catch (error) {
       if (error instanceof DomainRpcError) throw error
       throw new DomainRpcError('file_unavailable', 'This file can’t be shown here.')

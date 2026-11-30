@@ -1,6 +1,7 @@
 import type { BotChatMessage } from '../../shared/bots/personal/chat'
 import type { BotChatAttachment } from '../../shared/bots/personal/methods'
 import { isBotFileRef } from '../../shared/bots/personal/remoteFiles'
+import { asPictureInfo } from '../../shared/pictureInfo'
 import type { FileAsset } from '../../shared/types'
 import { isQualifiedId } from '../../shared/threadRef'
 import { fileLocation } from '../utils/filesBrowse'
@@ -15,8 +16,11 @@ import { isImageFile } from '../components/bots/imageSources'
  * (Retry). A chat not opened reads nothing.
  */
 
-/** Reads the copy of a bot's file on this computer (`bots.remote.file`). */
-export type RemoteFileRead = (botId: string, ref: string) => Promise<{ path: string }>
+/**
+ * Reads the copy of a bot's file on this computer (`bots.remote.file`). `hash`: the content hash its message gives, so a
+ * copy here with those bytes is answered without asking the bot's computer.
+ */
+export type RemoteFileRead = (botId: string, ref: string, hash?: string) => Promise<{ path: string }>
 
 /** Each file's copy here, once read, by `botId` and place. */
 const copies = new Map<string, string>()
@@ -25,6 +29,8 @@ const loading = new Map<string, Promise<string>>()
 const failed = new Set<string>()
 /** The composer's pictures of files just sent, shown until their copy is read. */
 const previews = new Map<string, string>()
+/** Each picture's content hash as the newest message that shows it gives (`BotChatMessage.pictures`). */
+const hashes = new Map<string, string>()
 const listeners = new Set<(botId: string) => void>()
 let generation = 0
 /** Bumped for a bot whose copies were forgotten (`forgetRemoteBot`): a read under way for it keeps nothing. */
@@ -65,6 +71,7 @@ function place<T extends ShownFile>(botId: string, file: T): T {
  */
 export function placeRemoteFiles(botId: string, messages: BotChatMessage[]): BotChatMessage[] {
   if (!isRemoteBot(botId)) return messages
+  notePictureHashes(botId, messages)
   let changed = false
   const placed = messages.map((message) => {
     const attachments = message.attachments?.map((file) => place(botId, file))
@@ -80,6 +87,16 @@ export function placeRemoteFiles(botId: string, messages: BotChatMessage[]): Bot
     return { ...message, ...(attachments ? { attachments } : {}), ...(cards ? { cards } : {}) }
   })
   return changed ? placed : messages
+}
+
+/** Keeps the content hash each message gives its pictures in the bot's files folder, for reading their copies. */
+function notePictureHashes(botId: string, messages: readonly BotChatMessage[]): void {
+  for (const message of messages) {
+    for (const [ref, value] of Object.entries(message.pictures ?? {})) {
+      const hash = asPictureInfo(value)?.hash
+      if (hash && isBotFileRef(ref)) hashes.set(keyOf(botId, ref), hash)
+    }
+  }
 }
 
 /** Calls `listener` with the bot whose file was just copied here; its chat is placed again. Returns the stop. */
@@ -101,7 +118,7 @@ function copyOf(botId: string, ref: string, read: RemoteFileRead, again = false)
   if (pending) return pending
   const owner = generation
   const ownerBot = forgotten.get(botId) ?? 0
-  const work = read(botId, ref).then((copy) => {
+  const work = read(botId, ref, hashes.get(key)).then((copy) => {
     if (owner !== generation || ownerBot !== (forgotten.get(botId) ?? 0)) return copy.path
     const was = copies.get(key)
     copies.set(key, copy.path)
@@ -143,7 +160,8 @@ export async function remoteBotPicture(botId: string, ref: string, read: RemoteF
 /** Reads the pictures of `messages` (placed) that have no copy here yet. */
 export function copyRemotePictures(botId: string, messages: readonly BotChatMessage[], read: RemoteFileRead): void {
   if (!isRemoteBot(botId)) return
-  for (const message of messages) {
+  // The newest first: a chat opens at its end, and reads wait their turn.
+  for (const message of [...messages].reverse()) {
     const files = [...(message.attachments ?? []), ...(message.cards ?? []).flatMap((card) => (card.type === 'gallery' ? card.files : []))]
     for (const file of files) {
       const ref = file.remote
@@ -200,6 +218,7 @@ export function forgetRemoteBot(botId: string): void {
   for (const key of [...copies.keys()]) if (mine(key)) copies.delete(key)
   for (const key of [...loading.keys()]) if (mine(key)) loading.delete(key)
   for (const key of [...failed]) if (mine(key)) failed.delete(key)
+  for (const key of [...hashes.keys()]) if (mine(key)) hashes.delete(key)
   for (const [key, url] of [...previews]) {
     if (!mine(key)) continue
     URL.revokeObjectURL(url)
@@ -221,4 +240,5 @@ export function resetRemoteBotFiles(): void {
   loading.clear()
   failed.clear()
   previews.clear()
+  hashes.clear()
 }

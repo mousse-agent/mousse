@@ -38,6 +38,8 @@ import { grantedPermissions, permissionId, starterManifest, withoutPermission } 
 import { replyWebImage } from '../../webPictures/replyWebImage'
 import { WebPictureError } from '../../net-public/publicImageFetch'
 import type { WebPictures } from '../../webPictures/WebPictures'
+import { pictureInfos, type PictureInfos } from '../../pictures/PictureInfos'
+import { describedInOrder, withKnownPictures, withMessagePictures } from './messagePictures'
 import { turnTimingBegin, turnTimingBotMark, turnTimingForget } from '../../diagnostics/turnTiming'
 
 /**
@@ -284,6 +286,8 @@ export class BotChatService {
     devices?(): Promise<BotDeviceChoice[] | undefined>
     /** The pictures from the web its chats show (`bots.chat.webPicture`), kept by the profile's service. */
     webPictures?(): WebPictures
+    /** Describes the pictures its chats show (`BotChatMessage.pictures`). Default the process's one cache. */
+    pictureInfos?: PictureInfos
     /** Which bots take offered messages (issue #2490). Absent: none does. */
     offerAccess?: Pick<BotOfferAccessStore, 'open'>
   }) {}
@@ -584,6 +588,37 @@ export class BotChatService {
     const messages = this.store.messages(botId, { ...(page.beforeSeq !== undefined ? { beforeSeq: page.beforeSeq } : {}), limit }).map((row) => this.engine.chat.toMessage(row))
     const live = this.engine.liveActivity(botId)
     return { messages, ...(live ? { live } : {}) }
+  }
+
+  /**
+   * `bots.chat.list` for a window or another device: `chatList`, each message with the pictures it shows described
+   * (`BotChatMessage.pictures`), so the window sizes them before their bytes come.
+   */
+  async chatListShown(botId: string, page: { beforeSeq?: number; limit?: number } = {}): Promise<ReturnType<BotChatService['chatList']>> {
+    const listed = this.chatList(botId, page)
+    return { ...listed, messages: await this.withPictures(botId, listed.messages) }
+  }
+
+  /** `messages` of `botId` with the pictures they show described (`withMessagePictures`). */
+  withPictures(botId: string, messages: BotChatMessage[]): Promise<BotChatMessage[]> {
+    const web = this.options.webPictures?.()
+    return withMessagePictures(messages, {
+      infos: this.options.pictureInfos ?? pictureInfos,
+      ...(web ? { web: (address: string) => web.infoOf({ kind: 'bot', id: botId }, address) } : {})
+    })
+  }
+
+  /** `messages` with the pictures already read described, at once (a stream's first page; `withKnownPictures`). */
+  withKnownPictures(messages: BotChatMessage[]): BotChatMessage[] {
+    return withKnownPictures(messages, this.options.pictureInfos ?? pictureInfos)
+  }
+
+  /**
+   * A sender of live messages (`bots.message`) that describes each one's pictures first, keeping their order
+   * (`describedInOrder`). One per listener.
+   */
+  describedMessages(): <T extends { botId: string; message: BotChatMessage }>(event: T, send: (event: T) => void) => void {
+    return describedInOrder(async (message, botId) => (await this.withPictures(botId, [message]))[0]!)
   }
 
   /**
@@ -1126,8 +1161,10 @@ export class BotChatService {
       throw error
     }
     const piece = await pictures.readPiece(kept, offset, length)
+    // The first piece says what the picture is, for a message that did not (an older one, or one read before the copy).
+    const info = offset === 0 ? await pictures.describe(kept) : undefined
     shownBy()
-    return { mime: piece.mimeType, size: piece.size, offset, dataB64: piece.data.toString('base64') }
+    return { mime: piece.mimeType, size: piece.size, offset, dataB64: piece.data.toString('base64'), ...(info ? { info } : {}) }
   }
 
   /**

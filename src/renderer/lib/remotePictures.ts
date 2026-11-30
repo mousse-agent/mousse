@@ -132,18 +132,21 @@ export function againPictures(prefix: string): void {
   }
 }
 
-/** The state of the picture of `key`, read with `reader` when first shown. */
-export function usePicture(key: string, reader: () => Promise<FileAsset>): PictureLoad {
+/**
+ * The state of the picture of `key`, read with `reader` once it is `near` the view (`useNearViewport`): a picture far
+ * down a long chat is not read until the chat is scrolled toward it.
+ */
+export function usePicture(key: string, reader: () => Promise<FileAsset>, near = true): PictureLoad {
   const [state, setState] = useState(() => pictureState(key))
   useEffect(() => {
     const update = () => setState(pictureState(key))
     listeners.add(update)
     update()
-    loadPicture(key, reader)
+    if (near) loadPicture(key, reader)
     return () => { listeners.delete(update) }
     // The reader is the key's: a new one for the same key reads nothing new.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key])
+  }, [key, near])
   return state
 }
 

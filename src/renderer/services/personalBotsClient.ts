@@ -1,3 +1,4 @@
+import type { PictureInfo } from '../../shared/pictureInfo'
 import type { BotOfferApi } from '../../shared/bots/personal/offers'
 import type { BotChatMessage, BotChip, BotDetail, BotSummary } from '../../shared/bots/personal/chat'
 import type { BotLook } from '../../shared/bots/personal/look'
@@ -27,9 +28,10 @@ export interface PersonalBotsClient {
   focus(botId: string, focused: boolean): Promise<void>
   /**
    * A file a bot of another computer's chat shows, by its place in that bot's files folder: its copy on this computer
-   * (`bots.remote.file`), read from there when there is none or it changed.
+   * (`bots.remote.file`), read from there when there is none or it changed. `hash`: the content hash its message gives;
+   * a copy here with those bytes is answered without asking that computer.
    */
-  remoteFile(botId: string, path: string): Promise<{ path: string; name: string; size: number }>
+  remoteFile(botId: string, path: string, hash?: string): Promise<{ path: string; name: string; size: number; info?: PictureInfo }>
   /**
    * A piece of a picture from the web a message of the bot shows (`bots.chat.webPicture`), fetched and kept by the
    * bot's computer; a qualified id reads it from there. An older service lacks it and rejects.
@@ -137,7 +139,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     remoteList: () => elsewhere('bots.remote.list', {}),
     transfer: (botId, targetNode) => elsewhere('bots.transfer', { botId, targetNode }),
     focus: async (botId, focused) => { await elsewhere('bots.focus', { botId, focused }) },
-    remoteFile: (botId, path) => elsewhere('bots.remote.file', { botId, path }),
+    remoteFile: (botId, path, hash) => elsewhere('bots.remote.file', { botId, path, ...(hash ? { hash } : {}) }),
     webPicture: (botId, messageId, src, offset) => call('bots.chat.webPicture', { botId, messageId, src, ...(offset ? { offset } : {}) }),
     marks: async () => (await transport.request<BotMarksApi['bots.marks.list']['result']>('bots.marks.list', {})).marks,
     setMark: async (botId, mark, on) => (await transport.request<BotMarksApi['bots.marks.set']['result']>('bots.marks.set', { botId, mark, on })).marks,

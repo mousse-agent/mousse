@@ -9,7 +9,8 @@ import { BotTag } from './BotTag'
 import { classifyLink, routeLink } from '../../utils/chatLinks'
 import { fileLocation, isAbsolutePath } from '../../utils/filesBrowse'
 import { parseMousseFileLink } from '../../../shared/chatReferences'
-import { BotMarkdownImage, BotWebPictureContext, useFileImage, type BotWebPictureSource } from './BotImages'
+import type { BotChatMessage } from '../../../shared/bots/personal/chat'
+import { BotMarkdownImage, BotPicturesContext, BotWebPictureContext, useFileImage, type BotWebPictureSource } from './BotImages'
 import { botPathLabel, joinCodeToPunctuation, linkBotPaths, pathName } from './botPaths'
 import { ownerChipMarkdown, type OwnerFile } from './ownerChips'
 import { MathInline } from '../../markdown/math/MathView'
@@ -167,13 +168,15 @@ export const OwnerMarkdown = memo(function OwnerMarkdown({ text, files, classNam
 
 /** A bot message's text, drawn as a thread's reply is (headings, lists, tables, code), with its paths as chips. */
 // Memoized: a bubble that renders again for its corner alone (its time moving to a later message) leaves its words alone.
-export const BotMarkdown = memo(function BotMarkdown({ text, className, streaming, messageId }: { text: string; className?: string; streaming?: boolean; messageId?: string }) {
+export const BotMarkdown = memo(function BotMarkdown({ text, className, streaming, messageId, pictures }: { text: string; className?: string; streaming?: boolean; messageId?: string; pictures?: BotChatMessage['pictures'] }) {
   // `streaming`: a reply being written, whose new words fade in as they show (`useFlowingText`). Its pictures from the
   // web wait for the posted message, which names them (`messageId`): the bot's computer hands over only what a stored
   // message shows.
   const markdown = <Markdown content={joinCodeToPunctuation(linkBotPaths(text))} className={className} images={BOT_IMAGES} components={botMarkdownComponents} {...(streaming ? { streaming: true, revealWords: true } : {})} />
   const source: BotWebPictureSource = messageId ? { messageId } : streaming ? 'pending' : null
-  return source ? <BotWebPictureContext.Provider value={source}>{markdown}</BotWebPictureContext.Provider> : markdown
+  // What the message says its pictures are, so each box has the picture's size before its bytes come.
+  const sized = pictures ? <BotPicturesContext.Provider value={pictures}>{markdown}</BotPicturesContext.Provider> : markdown
+  return source ? <BotWebPictureContext.Provider value={source}>{sized}</BotWebPictureContext.Provider> : sized
 })
 
 /** The language a file's code block is highlighted as, from its name. */

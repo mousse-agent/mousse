@@ -42,6 +42,23 @@ describe("a bot's pictures from the web", () => {
     expect(asked).toEqual([TOWER])
   })
 
+  it('describes a picture it keeps, in its first piece and in the chat’s messages, never fetching one for that', async () => {
+    // A PNG 300 by 200.
+    const sized = Buffer.concat([PNG.subarray(0, 8), Buffer.from([0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 1, 0x2c, 0, 0, 0, 0xc8]), Buffer.alloc(40)])
+    const { f, asked } = await setUp(() => sized)
+    const { botId } = await createBot(f, { reply: `Here:\n\n![Eiffel Tower](${TOWER})` })
+    const message = chatOf(f, botId).find((row) => row.author === 'bot' && row.text.includes(TOWER))!
+    // Not read yet: the list fetches nothing, and says nothing of it.
+    const before = await f.bots.service.chatListShown(botId)
+    expect(before.messages.find((row) => row.id === message.id)!.pictures).toBeUndefined()
+    expect(asked).toEqual([])
+    const piece = await f.bots.service.webPicture(botId, message.id, TOWER, 0, BOT_WEB_PICTURE_PIECE_BYTES)
+    expect(piece.info).toMatchObject({ width: 300, height: 200 })
+    const after = await f.bots.service.chatListShown(botId)
+    expect(after.messages.find((row) => row.id === message.id)!.pictures).toEqual({ [TOWER]: piece.info })
+    expect(asked).toEqual([TOWER])
+  })
+
   it('hands over a picture the message shows as HTML, as the chat draws it', async () => {
     const { f, asked } = await setUp()
     const { botId } = await createBot(f, { reply: 'Here: <img src="https://upload.example/a.png?w=1&amp;h=2" alt="a">' })

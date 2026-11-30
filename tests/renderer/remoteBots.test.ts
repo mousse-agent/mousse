@@ -797,6 +797,57 @@ describe('a picture a bot of another computer names in its words by its full pat
     expect(host.querySelector('img[alt="System instructions"]')?.getAttribute('src')).toBe('blob:preview')
   })
 
+  it('reads its copy by the bytes its message names, so a copy here shows without asking that computer; its box waits at the picture’s size', async () => {
+    const hash = 'c'.repeat(64)
+    let arrive!: () => void
+    const arrived = new Promise<void>((resolve) => { arrive = resolve })
+    vi.mocked(fake.client.remoteFile).mockImplementation(async (_botId, path) => {
+      await arrived
+      return { path: `/home/me/.mousse/bots/remote-files/${path.split('/').pop()}`, name: 'panel.png', size: 4 }
+    })
+    await open(maker(), [message(1, { text: `The mock:\n\n![System instructions](${FOLDER}\\mocks\\panel.png)`, pictures: { 'mocks/panel.png': { width: 1600, height: 1200, hash } } })])
+    await settle()
+    expect(vi.mocked(fake.client.remoteFile).mock.calls).toEqual([[BOT, 'mocks/panel.png', hash]])
+    // Loading, in a box of the picture's own shape (420 by 315 for 1600 by 1200).
+    const waiting = host.querySelector<HTMLElement>('.bot-reply-media [aria-busy="true"]')!
+    expect(waiting.getAttribute('aria-label')).toBe('System instructions (loading)')
+    expect([waiting.style.width, waiting.style.aspectRatio]).toEqual(['420px', '420 / 315'])
+    arrive()
+    await settle()
+    const shown = host.querySelector<HTMLElement>('.bot-reply-media img[alt="System instructions"]')!.parentElement!
+    expect([shown.style.width, shown.style.aspectRatio]).toEqual(['420px', '420 / 315'])
+  })
+
+  it('reads a picture far down a long chat only once the chat is scrolled near it', async () => {
+    const observed: Array<{ element: Element; callback: IntersectionObserverCallback }> = []
+    class NearObserver {
+      constructor(private readonly callback: IntersectionObserverCallback) {}
+      observe(element: Element) { observed.push({ element, callback: this.callback }) }
+      disconnect() {}
+      unobserve() {}
+      takeRecords() { return [] }
+    }
+    vi.stubGlobal('IntersectionObserver', NearObserver)
+    try {
+      await open(maker(), [message(1, { text: `![Old](${FOLDER}\\old.png)` }), message(2, { text: `![New](${FOLDER}\\new.png)` })])
+      await settle()
+      const asked = () => vi.mocked(fake.client.remoteFile).mock.calls.map(([, path]) => path)
+      expect(asked()).toEqual([])
+      const near = (name: string) => {
+        const entry = observed.find(({ element }) => element.querySelector(`[aria-label="${name} (loading)"]`))!
+        entry.callback([{ isIntersecting: true, target: entry.element } as IntersectionObserverEntry], {} as IntersectionObserver)
+      }
+      await act(async () => near('New'))
+      await settle()
+      expect(asked()).toEqual(['new.png'])
+      await act(async () => near('Old'))
+      await settle()
+      expect(asked()).toEqual(['new.png', 'old.png'])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('says one outside the bot’s files folder is not in it, and asks that computer for nothing', async () => {
     await open(maker(), reply('C:\\Users\\them\\Desktop\\panel.png'))
     await settle()

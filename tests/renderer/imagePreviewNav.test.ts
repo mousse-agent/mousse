@@ -24,7 +24,13 @@ const loaded: string[] = []
 beforeEach(() => {
   window.matchMedia = ((query: string) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
-  vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} })
+  // Everything drawn here is in view: each element observed is reported so at once, as a browser's first report says.
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private readonly report: IntersectionObserverCallback) {}
+    observe(target: Element) { this.report([{ target, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver) }
+    unobserve() {}
+    disconnect() {}
+  })
   // Each background load (a neighbour being preloaded) is recorded.
   vi.stubGlobal('Image', class { decoding = ''; set src(value: string) { loaded.push(value) } })
   loaded.length = 0
@@ -209,6 +215,16 @@ describe("an image file outside the thread's folder", () => {
     expect(host.textContent).not.toContain('Image blocked')
     click(host.querySelector('button[aria-label="Open image: before"]'))
     expect(shownSrc()).toBe('blob:mockup')
+  })
+
+  it('says it is loading, in its place, while it is read', async () => {
+    let arrive!: () => void
+    readAsset.mockImplementation(() => new Promise((resolve) => { arrive = () => resolve({ data: new Uint8Array([1, 2, 3]), mimeType: 'image/png', size: 3 }) }))
+    await act(async () => root.render(createElement(MessageList, { messages: reply(`Here: ![before](${FOLDER}/before.png)`), status: 'ready' })))
+    expect(host.querySelector('[aria-label="before (loading)"]')?.getAttribute('aria-busy')).toBe('true')
+    await act(async () => arrive())
+    expect(host.querySelector('[aria-label="before (loading)"]')).toBeNull()
+    expect(host.querySelector('button[aria-label="Open image: before"]')).not.toBeNull()
   })
 
   it('shows only its name when it is not a picture type Mousse shows', async () => {

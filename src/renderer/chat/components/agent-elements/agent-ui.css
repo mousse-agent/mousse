@@ -1041,7 +1041,7 @@ a.an-md-image-web:hover,
 a.an-md-image-web:focus-visible {
   color: var(--text-primary);
 }
-/* A picture from the web being read: a soft box in the picture's place, so nothing jumps when it arrives. */
+/* A picture being read: a soft box in the picture's place (picture-not-shown.tsx, PictureLoading). */
 .an-md-image-loading {
   display: inline-block;
   width: 160px;

@@ -6,7 +6,8 @@ import { isQualifiedId, parseQualifiedId } from "../../../../shared/threadRef";
 import { UNKNOWN_COMPUTER_NAME, useComputer } from "../../../lib/computers";
 import { pictureFailureLine, webPictureFailureLine } from "../../../lib/pictureLoad";
 import { useWebPicture, webPictureLink, webPictureUrl } from "../../../lib/webPictures";
-import { PictureNotShown, WebPictureLoading, WebPictureNotShown } from "./picture-not-shown";
+import { PictureLoading, PictureNotShown, WebPictureNotShown } from "./picture-not-shown";
+import { useNearViewport } from "../../../lib/nearViewport";
 import type { MarkdownImages } from "./markdown";
 import { MessageImage } from "./message-image";
 import { replyImageUrl, useReplyImage } from "./remote-reply-images";
@@ -42,9 +43,11 @@ export function ThreadMarkdownImage({ src, alt }: { src?: string; alt?: string }
   return <PictureNotShown label={alt} />;
 }
 
-/** A picture from the web a reply shows: read from the thread's computer, which fetched and kept it. */
+/** A picture from the web a reply shows: read from the thread's computer, which fetched and kept it, once near the view. */
 function ThreadWebImage({ threadId, messageId, src, alt }: { threadId: string; messageId: string; src: string; alt?: string }) {
-  const image = useWebPicture({ kind: "thread", id: threadId }, messageId, src, () => window.mousse.threads.replyImage(threadId, messageId, src));
+  const [box, setBox] = useState<HTMLElement | null>(null);
+  const near = useNearViewport(box);
+  const image = useWebPicture({ kind: "thread", id: threadId }, messageId, src, () => window.mousse.threads.replyImage(threadId, messageId, src), near);
   const node = isQualifiedId(threadId) ? parseQualifiedId(threadId)?.node : undefined;
   const computer = useComputer(node)?.name ?? UNKNOWN_COMPUTER_NAME;
   const link = webPictureLink(src);
@@ -56,24 +59,30 @@ function ThreadWebImage({ threadId, messageId, src, alt }: { threadId: string; m
     const why = webPictureFailureLine(image.reason, computer);
     return link ? <WebPictureNotShown label={alt} href={link} why={why} /> : <PictureNotShown label={alt} why={why} />;
   }
-  return <WebPictureLoading label={alt} />;
+  return <PictureLoading label={alt} boxRef={setBox} />;
 }
 
+/** An image file of this computer a reply shows: read once near the view; a quiet box says it is coming until then. */
 function ThreadFileImage({ path, alt }: { path: string; alt?: string }) {
-  const image = useFileImage(path);
+  const [box, setBox] = useState<HTMLElement | null>(null);
+  const near = useNearViewport(box);
+  const image = useFileImage(path, near);
   const label = alt?.trim() || fileNameOf(path);
   if (image?.url) return <MessageImage src={image.url} alt={label} title={path} />;
   if (image?.failed) return <PictureNotShown label={label} title={path} />;
-  return null;
+  return <PictureLoading label={label} boxRef={setBox} />;
 }
 
+/** An image file of another computer's thread a reply shows: read from there once near the view. */
 function RemoteReplyImage({ threadId, messageId, src, path, alt }: { threadId: string; messageId: string; src: string; path: string; alt?: string }) {
-  const image = useReplyImage(threadId, messageId, src);
+  const [box, setBox] = useState<HTMLElement | null>(null);
+  const near = useNearViewport(box);
+  const image = useReplyImage(threadId, messageId, src, near);
   const computer = useComputer(parseQualifiedId(threadId)?.node)?.name ?? UNKNOWN_COMPUTER_NAME;
   const label = alt?.trim() || fileNameOf(path);
   if (image.step === "ready") return <MessageImage src={image.url} alt={label} title={path} />;
   if (image.step === "failed") return <PictureNotShown label={label} title={path} why={pictureFailureLine(image.reason, computer)} />;
-  return null;
+  return <PictureLoading label={label} boxRef={setBox} />;
 }
 
 /** A thread's image rule (`MarkdownImages`), kept at module scope so its parsed blocks stay cached. */

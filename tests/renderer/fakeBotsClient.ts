@@ -154,7 +154,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       return row
     })),
     // A file of another computer's bot, copied to this computer (`bots.remote.file`).
-    remoteFile: vi.fn((botId, path) => record('remoteFile', [botId, path], () => {
+    remoteFile: vi.fn((botId, path, hash) => record('remoteFile', hash ? [botId, path, hash] : [botId, path], () => {
       const name = path.split('/').pop() ?? path
       return { path: `/home/me/.mousse/bots/remote-files/${name}`, name, size: 1 }
     })),

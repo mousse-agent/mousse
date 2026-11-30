@@ -3,8 +3,9 @@
  * in the bot's files folder, plain refusals, no paths or instance ids in what they return) and the bots in the lists
  * stream.
  */
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { gzipSync } from 'node:zlib'
@@ -329,14 +330,14 @@ describe('what a phone sees of a bot', () => {
 
   it('a page fits one reply: the newest messages, the older ones on the next page', async () => {
     const messages = Array.from({ length: 10 }, (_, n): BotChatMessage => ({ seq: n + 1, id: `m${n + 1}`, at, author: 'bot', kind: 'text', text: 'x'.repeat(10_000), chips: [] }))
-    const port = { get: () => ({}), chatList: () => ({ messages }) } as unknown as RemoteBotsPort
+    const port = { get: () => ({}), chatListShown: async () => ({ messages }) } as unknown as RemoteBotsPort
     const page = (await call(remoteBotMethods({ bots: () => port }), 'bots.chat.list', { botId: BOT })) as { messages: BotChatMessage[] }
     expect(page.messages.length).toBeGreaterThan(0)
     expect(page.messages.length).toBeLessThan(10)
     expect(page.messages.at(-1)!.seq).toBe(10)
     expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(63 * 1024)
     // One message larger than a reply is cut.
-    const huge = { get: () => ({}), chatList: () => ({ messages: [{ ...messages[0]!, text: 'y'.repeat(100_000) }] }) } as unknown as RemoteBotsPort
+    const huge = { get: () => ({}), chatListShown: async () => ({ messages: [{ ...messages[0]!, text: 'y'.repeat(100_000) }] }) } as unknown as RemoteBotsPort
     const one = (await call(remoteBotMethods({ bots: () => huge }), 'bots.chat.list', { botId: BOT })) as { messages: BotChatMessage[] }
     expect(one.messages).toHaveLength(1)
     expect(one.messages[0]!.text).toMatch(/the rest is on the computer\)$/)
@@ -887,6 +888,35 @@ describe('files and About from another device', () => {
     expect(notes.first).toMatchObject({ name: 'notes.txt', mime: 'text/plain', size: 2 })
     expect(notes.first.image).toBeUndefined()
     expect(notes.data.toString()).toBe('hi')
+  })
+
+  it('describes each picture a message shows by its place there, with its size and hash, before a byte is read', async () => {
+    // A real PNG header: 640 by 480.
+    const data = png(100 * 1024)
+    Buffer.from([0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 2, 0x80, 0, 0, 1, 0xe0]).copy(data, 8)
+    const outside = join(dir, 'outside.png')
+    writeFileSync(outside, data)
+    const attachments = [{ name: 'shot.png', path: join(dir, 'shot.png') }]
+    writeFileSync(attachments[0]!.path, data)
+    const { message } = await f.bots.service.chatSend({ botId, text: `Look ![elsewhere](${outside})`, attachments, clientRequestId: 'described' })
+    const page = (await call(methods, 'bots.chat.list', { botId })) as { messages: Array<{ id: string; attachments?: Array<{ path?: string }>; pictures?: Record<string, unknown> }> }
+    const row = page.messages.find((entry) => entry.id === message.id)!
+    const place = row.attachments![0]!.path!
+    const hash = createHash('sha256').update(data).digest('hex')
+    // By its place in the bot's folder only: the owner's file elsewhere is no key another device can read.
+    expect(row.pictures).toEqual({ [place]: { width: 640, height: 480, hash } })
+    expect(JSON.stringify(page)).not.toContain(dir)
+    // The first page says it too, for a message that did not.
+    const first = (await call(methods, 'bots.chat.file', { botId, path: place })) as { info?: unknown }
+    expect(first.info).toEqual({ width: 640, height: 480, hash })
+    // The bot writes a new picture at the same place: the next page describes the new bytes.
+    const copy = join(f.bots.service.filesFolderOf(botId), ...place.split('/'))
+    const changed = Buffer.from(data)
+    changed[changed.length - 1] = 1
+    writeFileSync(copy, changed)
+    utimesSync(copy, new Date(Date.now() + 5000), new Date(Date.now() + 5000))
+    const again = (await call(methods, 'bots.chat.list', { botId })) as typeof page
+    expect(again.messages.find((entry) => entry.id === message.id)!.pictures).toEqual({ [place]: { width: 640, height: 480, hash: createHash('sha256').update(changed).digest('hex') } })
   })
 
   // `bots.chat.attachment` stays for the phone app until it moves to `bots.chat.file` (#2023).

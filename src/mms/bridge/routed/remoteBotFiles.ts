@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, readdirSync, rmSync } from 'node:fs'
+import { createReadStream, existsSync, readdirSync, rmSync } from 'node:fs'
 import { copyFile, mkdir, open, readdir, rename, rm, stat, utimes } from 'node:fs/promises'
 import { basename, join, sep } from 'node:path'
 import type { NodeId } from '../../../shared/net'
@@ -9,6 +9,7 @@ import { DomainRpcError } from '../../protocol/domainRegistry'
 import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { looksLikeSvg, remoteFileType, sniffImage } from '../remote/botFiles'
 import { Lanes } from './lanes'
+import { asPictureInfo, type PictureInfo } from '../../../shared/pictureInfo'
 
 /** One page of a file, as the bot's computer answers `bots.chat.file`. */
 export interface RemoteFilePage {
@@ -18,6 +19,8 @@ export interface RemoteFilePage {
   offset: number
   dataB64: string
   image?: true
+  /** The first page of a picture, from a newer computer: what it is (`PictureInfo`). */
+  info?: unknown
 }
 
 /** A file of another computer's bot, kept here: where it is on this computer, and what it is. */
@@ -25,7 +28,12 @@ export interface RemoteBotFile {
   path: string
   name: string
   size: number
+  /** A picture read from its computer just now: what that computer says it is. Absent for a copy answered from here. */
+  info?: PictureInfo
 }
+
+/** Pages of one file asked for at once: the next ones are on their way while one is written. */
+export const REMOTE_BOT_FILE_PAGES_AT_ONCE = 4
 
 /** The bytes the copies of other computers' bots' files may take here, all together. */
 export const REMOTE_BOT_FILES_BYTES = 512 * 1024 * 1024
@@ -45,6 +53,8 @@ export interface RemoteBotFilesOptions {
   enabled(): boolean
   /** Reads at once to one computer; the rest wait. Default 2. */
   readsPerComputer?: number
+  /** Pages of one file asked for at once. Default `REMOTE_BOT_FILE_PAGES_AT_ONCE`. */
+  pagesAtOnce?: number
   /** The bytes all copies may take. Default `REMOTE_BOT_FILES_BYTES`. */
   maxBytes?: number
   /** How many copies are kept. Default `REMOTE_BOT_FILES_COUNT`. */
@@ -95,6 +105,8 @@ export class RemoteBotFiles {
   /** Reads under way, so a drop stops them. */
   private readonly running = new Set<{ node: string; botId: string; stop: AbortController }>()
   private listed?: Promise<Map<string, Kept>>
+  /** Each copy's content hash, by its path, for the version (size and write time) it was read at. */
+  private readonly hashes = new Map<string, { stamp: string; hash: string }>()
   private last = 0
   /** This run's copies being written start so (`TEMP`); a temp file named otherwise was left by an earlier run. */
   private readonly temp = `${TEMP}${randomUUID().slice(0, 8)}-`
@@ -117,15 +129,19 @@ export class RemoteBotFiles {
     return this.last
   }
 
-  /** The copy of `ref`, read from the bot's computer when there is none here or the file there changed. */
-  async fetch(node: NodeId, botId: string, ref: string, signal?: AbortSignal): Promise<RemoteBotFile> {
+  /**
+   * The copy of `ref`, read from the bot's computer when there is none here or the file there changed. `hash`: the
+   * content hash the message that shows it gives (`PictureInfo.hash`); a copy here with those bytes is the file, and is
+   * answered without asking the bot's computer.
+   */
+  async fetch(node: NodeId, botId: string, ref: string, signal?: AbortSignal, hash?: string): Promise<RemoteBotFile> {
     if (!isBotFileRef(ref)) throw new DomainRpcError('invalid_params', 'path is not a file of the bot.')
     const place = this.placeOf(node, botId, ref)
     // A file just sent is being copied in: it is the copy.
     await this.seeding.get(place)
     const known = this.loading.get(place)
     if (known) return known
-    const work = this.load(node, botId, ref, place, signal).finally(() => {
+    const work = this.load(node, botId, ref, place, signal, hash).finally(() => {
       if (this.loading.get(place) === work) this.loading.delete(place)
     })
     this.loading.set(place, work)
@@ -249,7 +265,7 @@ export class RemoteBotFiles {
     return { path, name: basename(path), size }
   }
 
-  private async load(node: NodeId, botId: string, ref: string, place: string, given?: AbortSignal): Promise<RemoteBotFile> {
+  private async load(node: NodeId, botId: string, ref: string, place: string, given?: AbortSignal, expected?: string): Promise<RemoteBotFile> {
     const stamp = this.stamp(node, botId)
     const run = { node, botId, stop: new AbortController() }
     this.running.add(run)
@@ -257,6 +273,8 @@ export class RemoteBotFiles {
     try {
       const kept = await this.copyAt(place)
       if (kept && !this.options.enabled()) return await this.shown(place, kept, (await stat(kept)).size)
+      // The message names these bytes, and the copy here has them: nothing to ask.
+      if (kept && expected && (await this.hashOf(kept)) === expected) return await this.shown(place, kept, (await stat(kept)).size)
       const release = await this.reads.enter(node, signal)
       try {
         let first: RemoteFilePage
@@ -274,36 +292,98 @@ export class RemoteBotFiles {
         if (isSvgName(first.name) || looksLikeSvg(head, head.length === first.size)) throw new DomainRpcError('conflict', 'SVG files don’t open on another device.')
         // A picture is one by its bytes, whatever its name or the other computer says.
         if (remoteFileType(first.name).image && !sniffImage(head)) throw new DomainRpcError('conflict', 'This picture can’t be shown here.')
-        if (kept && (await this.same(kept, first.size, head))) return await this.shown(place, kept, first.size)
+        const info = first.image ? asPictureInfo(first.info) : undefined
+        // The copy here is the file there now: the same bytes by the hash that computer gives, or, from an older one that
+        // gives none, the same size and first page.
+        const current = kept && (info?.hash ? (await this.hashOf(kept)) === info.hash : await this.same(kept, first.size, head))
+        if (kept && current) return { ...(await this.shown(place, kept, first.size)), ...(info ? { info } : {}) }
         if (this.stamp(node, botId) !== stamp) throw dropped()
         await mkdir(place, { recursive: true, mode: 0o700 })
         const temp = join(place, `${this.temp}${randomUUID()}`)
         const handle = await open(temp, 'w', 0o600)
+        const digest = createHash('sha256')
         try {
           await handle.write(head, 0, head.length, 0)
-          let offset = head.length
-          while (offset < first.size) {
-            const page = await this.page(node, botId, ref, offset, signal)
-            // The file changed while it was read: read again on the next look.
-            if (page.size !== first.size || page.offset !== offset) throw new DomainRpcError('conflict', 'The file changed while it was read. Try again.')
-            const bytes = Buffer.from(page.dataB64, 'base64')
-            if (!bytes.length) throw unreadable()
+          digest.update(head)
+          await this.rest(node, botId, ref, first, head.length, signal, async (bytes, offset) => {
             await handle.write(bytes, 0, bytes.length, offset)
-            offset += bytes.length
-          }
-          if (offset !== first.size) throw unreadable()
+            digest.update(bytes)
+          })
         } catch (error) {
           await handle.close()
           await rm(temp, { force: true })
           throw this.stamp(node, botId) !== stamp ? dropped() : error
         }
         await handle.close()
-        return await this.settle(node, botId, stamp, place, temp, attachmentFileName(first.name))
+        const copy = await this.settle(node, botId, stamp, place, temp, attachmentFileName(first.name))
+        const written = await stat(copy.path).catch(() => undefined)
+        if (written) this.remember(copy.path, `${written.size}:${written.mtimeMs}`, digest.digest('hex'))
+        return { ...copy, ...(info ? { info } : {}) }
       } finally {
         release()
       }
     } finally {
       this.running.delete(run)
+    }
+  }
+
+  /**
+   * The pages of a file after its first (`first`, `step` bytes long), several asked for at once (`pagesAtOnce`) and
+   * handed to `write` in order. Each must be the page asked for, of the same file: one that is not (the file changed
+   * while it was read) stops the read.
+   */
+  private async rest(node: NodeId, botId: string, ref: string, first: RemoteFilePage, step: number, signal: AbortSignal, write: (bytes: Buffer, offset: number) => Promise<void>): Promise<void> {
+    if (step >= first.size) {
+      if (step !== first.size) throw unreadable()
+      return
+    }
+    if (!step) throw unreadable()
+    const offsets: number[] = []
+    for (let offset = step; offset < first.size; offset += step) offsets.push(offset)
+    const atOnce = Math.max(1, this.options.pagesAtOnce ?? REMOTE_BOT_FILE_PAGES_AT_ONCE)
+    const asked: Array<Promise<RemoteFilePage>> = []
+    const ask = (index: number) => {
+      const page = this.page(node, botId, ref, offsets[index]!, signal)
+      // Read in order below: a page still on its way when an earlier one failed is never waited for.
+      page.catch(() => undefined)
+      asked[index] = page
+    }
+    for (let index = 0; index < Math.min(atOnce, offsets.length); index++) ask(index)
+    for (let index = 0; index < offsets.length; index++) {
+      const offset = offsets[index]!
+      const page = await asked[index]!
+      if (index + atOnce < offsets.length) ask(index + atOnce)
+      // The file changed while it was read: read again on the next look.
+      if (page.size !== first.size || page.offset !== offset) throw new DomainRpcError('conflict', 'The file changed while it was read. Try again.')
+      const bytes = Buffer.from(page.dataB64, 'base64')
+      if (bytes.length !== Math.min(step, first.size - offset)) throw unreadable()
+      await write(bytes, offset)
+    }
+  }
+
+  private remember(path: string, stamp: string, hash: string): void {
+    this.hashes.delete(path)
+    this.hashes.set(path, { stamp, hash })
+    // As many as there are copies, at most: the oldest go.
+    while (this.hashes.size > (this.options.maxFiles ?? REMOTE_BOT_FILES_COUNT)) this.hashes.delete(this.hashes.keys().next().value!)
+  }
+
+  /** The content hash of the copy at `path`, read from its bytes once per version. */
+  private async hashOf(path: string): Promise<string | undefined> {
+    try {
+      const file = await stat(path)
+      const stamp = `${file.size}:${file.mtimeMs}`
+      const known = this.hashes.get(path)
+      if (known?.stamp === stamp) return known.hash
+      const digest = createHash('sha256')
+      await new Promise<void>((resolve, reject) => {
+        createReadStream(path).on('data', (chunk) => digest.update(chunk)).on('end', resolve).on('error', reject)
+      })
+      const hash = digest.digest('hex')
+      this.remember(path, stamp, hash)
+      return hash
+    } catch {
+      return undefined
     }
   }
 

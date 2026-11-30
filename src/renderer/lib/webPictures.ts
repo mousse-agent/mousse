@@ -28,8 +28,8 @@ export function webPictureUrl(owner: WebPictureOwner, messageId: string, src: st
 }
 
 /** The picture of `src` in the reply `messageId`, read with `read` when first shown. */
-export function useWebPicture(owner: WebPictureOwner, messageId: string, src: string, read: () => Promise<FileAsset>): PictureLoad {
-  return usePicture(webPictureKey(owner, messageId, src), read)
+export function useWebPicture(owner: WebPictureOwner, messageId: string, src: string, read: () => Promise<FileAsset>, near = true): PictureLoad {
+  return usePicture(webPictureKey(owner, messageId, src), read, near)
 }
 
 /** A web address a window may open in the person's browser when its picture can't be shown: `https:` only. */

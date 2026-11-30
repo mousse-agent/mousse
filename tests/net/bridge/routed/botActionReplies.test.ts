@@ -43,6 +43,7 @@ beforeAll(async () => {
   const service = {
     get: () => ({ summary: { id: BOT, name: 'Mail' }, permissions: [], runs: [] }),
     chatList: () => ({ messages: [message], hasMore: false }),
+    chatListShown: async () => ({ messages: [message], hasMore: false }),
     actionMessage: () => message,
     actionCheck: () => check(),
     answerAction: () => answer()

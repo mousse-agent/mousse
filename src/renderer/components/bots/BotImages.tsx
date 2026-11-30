@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { Image as ImageIcon, Paperclip } from '../../lib/icons'
 import type { BotChatMessage } from '../../../shared/bots/personal/chat'
 import { useImageGallery } from '../../chat/components/agent-elements/image-gallery'
@@ -14,6 +14,9 @@ import { readBotWebPicture } from '../../stores/botsStore'
 import { webImageAddress } from '../../../shared/replyImages'
 import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
 import { PictureNotShown, WebPictureNotShown } from '../../chat/components/agent-elements/picture-not-shown'
+import { asPictureInfo, pictureBox, type PictureInfo } from '../../../shared/pictureInfo'
+import { localImagePath } from '../../../shared/replyImages'
+import { useNearViewport } from '../../lib/nearViewport'
 
 export { adoptFilePreview, botFileImageUrl, resetBotFileImages } from './fileImageCache'
 
@@ -25,6 +28,22 @@ export { adoptFilePreview, botFileImageUrl, resetBotFileImages } from './fileIma
 export type BotWebPictureSource = { messageId: string } | 'pending' | null
 export const BotWebPictureContext = createContext<BotWebPictureSource>(null)
 
+/**
+ * What the message whose words are drawn says its pictures are (`BotChatMessage.pictures`): each by its file's path
+ * here, its place on a bot's computer, or its web address. A picture's box takes its size from it before the bytes come.
+ */
+export const BotPicturesContext = createContext<BotChatMessage['pictures']>(undefined)
+
+/** The most a picture in a message's words takes. */
+const INLINE_BOUNDS = { maxWidth: 320, maxHeight: 320 }
+
+/** An inline picture's box from what its message says it is; undefined keeps the fixed box (`is-inline`). */
+function inlineBox(info: PictureInfo | undefined): CSSProperties | undefined {
+  if (!info) return undefined
+  const box = pictureBox(info, INLINE_BOUNDS)
+  return { width: box.width, height: box.height }
+}
+
 /** How the chat's preview names a picture from the web of a bot's message. */
 export const botWebPictureId = (messageId: string, src: string): string => `web:${messageId}:${webImageAddress(src) ?? src}`
 
@@ -33,17 +52,20 @@ export const botWebPictureId = (messageId: string, src: string): string => `web:
  * when it loads), the name or alt text on hover, and a click opens the chat's preview with Previous and Next.
  */
 
-/** An image file's picture, kept for the window and read again when the file changed (the Files pane shows it too). */
-export function useFileImage(path: string | undefined): FileImage | undefined {
+/**
+ * An image file's picture, kept for the window and read again when the file changed (the Files pane shows it too).
+ * `near`: it is in or close to the chat's view (`useNearViewport`); one that is not is read once it is.
+ */
+export function useFileImage(path: string | undefined, near = true): FileImage | undefined {
   const [image, setImage] = useState(() => (path ? fileImages.get(path) : undefined))
   useEffect(() => {
     if (!path) return
     const update = () => setImage(fileImages.get(path))
     listeners.add(update)
     update()
-    void loadFileImage(path)
+    if (near) void loadFileImage(path)
     return () => { listeners.delete(update) }
-  }, [path])
+  }, [path, near])
   return image
 }
 
@@ -76,41 +98,49 @@ export function useFailedFileImages(paths: readonly string[]): ReadonlySet<strin
  * One thumbnail. `url` is the picture (a file's once read, or a `data:` image); without one the box shows empty
  * (still reading, or a file not sent yet) or, when the file can't be read, its name.
  */
-function Thumb({ id, url, name, failed, className, broken: whenBroken }: { id: string; url?: string; name?: string; failed?: boolean; className?: string; broken?: ReactNode }) {
+function Thumb({ id, url, name, failed, className, broken: whenBroken, style, boxRef, why }: { id: string; url?: string; name?: string; failed?: boolean; className?: string; broken?: ReactNode; style?: CSSProperties; boxRef?: (element: HTMLElement | null) => void; why?: string }) {
   const gallery = useImageGallery()
   const [open, setOpen] = useState(false)
   // Broken is that picture only: a file read again gives a new one.
   const [brokenUrl, setBrokenUrl] = useState<string>()
   const broken = !!url && brokenUrl === url
   const label = name?.trim() || undefined
-  const classes = `bot-image${className ? ` ${className}` : ''}`
+  const classes = `bot-image${className ? ` ${className}` : ''}${style ? ' is-sized' : ''}`
   // Bytes that turned out not to draw (a picture from the web cut short, say): its own way of saying so, when it has one.
   if (broken && whenBroken) return <>{whenBroken}</>
   if (!url || broken) {
-    const shut = failed || broken
-    return <span className={`${classes} is-empty${shut ? ' is-failed' : ''}`} title={label} role="img" aria-busy={shut ? undefined : true} aria-label={shut ? `${label ?? 'Image'} (can't be shown)` : `${label ?? 'Image'} (loading)`}>
-      {(failed || broken) && <><ImageIcon size={16} aria-hidden /><span>{label ?? 'Image'}</span></>}
+    const shut = failed || broken || !!why
+    return <span ref={boxRef} className={`${classes} is-empty${shut ? ' is-failed' : ''}`} style={style} title={label} role="img" aria-busy={shut ? undefined : true} aria-label={shut ? `${label ?? 'Image'} (can't be shown${why ? `: ${why}` : ''})` : `${label ?? 'Image'} (loading)`}>
+      {shut && <><ImageIcon size={16} aria-hidden /><span>{label ?? 'Image'}</span>{why && <span className="bot-picture-why">{why}</span>}</>}
     </span>
   }
   const image: LightboxImage = { id, url, filename: label }
   return <>
-    <button type="button" className={classes} title={label} aria-label={label ? `Open image: ${label}` : 'Open image'} onClick={() => (gallery ? gallery.open(image) : setOpen(true))}>
+    <button ref={boxRef} type="button" className={classes} style={style} title={label} aria-label={label ? `Open image: ${label}` : 'Open image'} onClick={() => (gallery ? gallery.open(image) : setOpen(true))}>
       <img src={url} alt={label ?? ''} loading="lazy" decoding="async" draggable={false} onError={() => setBrokenUrl(url)} />
     </button>
     {!gallery && <ImageLightbox open={open} onClose={() => setOpen(false)} images={[image]} />}
   </>
 }
 
-function FileThumb({ path, name, className }: { path: string; name: string; className?: string }) {
-  const image = useFileImage(path || undefined)
-  return <Thumb id={path} url={image?.url} name={name} failed={image?.failed} className={className} />
+/** An image file's thumbnail, read once it is near the chat's view. */
+function FileThumb({ path, name, className, info }: { path: string; name: string; className?: string; info?: PictureInfo }) {
+  const [box, setBox] = useState<HTMLElement | null>(null)
+  const near = useNearViewport(box)
+  const image = useFileImage(path || undefined, near)
+  return <Thumb id={path} url={image?.url} name={name} failed={image?.failed} className={className} style={className === 'is-inline' ? inlineBox(info) : undefined} boxRef={setBox} />
 }
 
-/** A picture in the files folder of a bot of another computer, inline, read from there; one that can't be says why. */
-function RemoteThumb({ botId, remote, name, computer }: { botId: string; remote: string; name: string; computer: string }) {
-  const state = useRemoteBotPicture(botId, remote)
-  if (state.step === 'failed') return <PictureNotShown label={name} title={name} why={pictureFailureLine(state.reason, computer)} />
-  return <Thumb id={`remote:${remote}`} url={state.step === 'ready' ? state.url : undefined} name={name} className="is-inline" />
+/**
+ * A picture in the files folder of a bot of another computer, inline, read from there once it is near the chat's view;
+ * one that can't be says why in its box.
+ */
+function RemoteThumb({ botId, remote, name, computer, info }: { botId: string; remote: string; name: string; computer: string; info?: PictureInfo }) {
+  const [box, setBox] = useState<HTMLElement | null>(null)
+  const near = useNearViewport(box)
+  const state = useRemoteBotPicture(botId, remote, near)
+  const why = state.step === 'failed' ? pictureFailureLine(state.reason, computer) : undefined
+  return <Thumb id={`remote:${remote}`} url={state.step === 'ready' ? state.url : undefined} name={name} className="is-inline" style={inlineBox(info)} boxRef={setBox} why={why} />
 }
 
 /**
@@ -118,12 +148,14 @@ function RemoteThumb({ botId, remote, name, computer }: { botId: string; remote:
  * bot lives on), never by this window. Loading is the empty box, shown is the picture, and one that can't be read says
  * why beside its link, which opens in the browser.
  */
-function WebThumb({ botId, messageId, src, name, computer }: { botId: string; messageId: string; src: string; name?: string; computer: string }) {
-  const state = useWebPicture({ kind: 'bot', id: botId }, messageId, src, () => readBotWebPicture(botId, messageId, src))
+function WebThumb({ botId, messageId, src, name, computer, info }: { botId: string; messageId: string; src: string; name?: string; computer: string; info?: PictureInfo }) {
+  const [box, setBox] = useState<HTMLElement | null>(null)
+  const near = useNearViewport(box)
+  const state = useWebPicture({ kind: 'bot', id: botId }, messageId, src, () => readBotWebPicture(botId, messageId, src), near)
   const link = webPictureLink(src)
   if (state.step === 'failed' && link) return <WebPictureNotShown label={name} href={link} why={webPictureFailureLine(state.reason, computer)} />
   const broken = link ? <WebPictureNotShown label={name} href={link} why={webPictureFailureLine('not_picture', computer)} /> : undefined
-  return <Thumb id={botWebPictureId(messageId, src)} url={state.step === 'ready' ? state.url : undefined} name={name} failed={state.step === 'failed'} className="is-inline" broken={broken} />
+  return <Thumb id={botWebPictureId(messageId, src)} url={state.step === 'ready' ? state.url : undefined} name={name} failed={state.step === 'failed'} className="is-inline" broken={broken} style={inlineBox(info)} boxRef={setBox} />
 }
 
 type BotFiles = NonNullable<BotChatMessage['attachments']>
@@ -132,13 +164,13 @@ type BotFiles = NonNullable<BotChatMessage['attachments']>
  * A message's attached images as thumbnails: one large, several in a small grid. A file still on its way has no
  * copy yet: its box waits empty, the size the picture will take.
  */
-export function BotImageFiles({ files }: { files: BotFiles }) {
+export function BotImageFiles({ files, pictures }: { files: BotFiles; pictures?: BotChatMessage['pictures'] }) {
   const images = files.filter(isImageAttachment)
   if (!images.length) return null
   return <div className="bot-images" data-count={Math.min(images.length, 4)}>
     {images.map((file, index) => (!file.path && file.previewUrl
       ? <Thumb key={`${index}:${file.name}`} id={file.previewUrl} url={file.previewUrl} name={file.name} />
-      : <FileThumb key={`${index}:${file.path || file.name}`} path={file.path} name={file.name} />))}
+      : <FileThumb key={`${index}:${file.path || file.name}`} path={file.path} name={file.name} info={asPictureInfo(pictures?.[file.remote ?? file.path])} />))}
   </div>
 }
 
@@ -159,19 +191,21 @@ export function BotOtherFiles({ files }: { files: BotFiles }) {
 export function BotMarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   const host = useBotFiles()
   const web = useContext(BotWebPictureContext)
+  const pictures = useContext(BotPicturesContext)
   const source = botImageSource(src)
+  const infoOf = (key: string | undefined) => (key ? asPictureInfo(pictures?.[key]) : undefined)
   if (source.kind === 'data') return <Thumb id={source.url} url={source.url} name={alt} className="is-inline" />
   if (source.kind === 'web' && host && web) {
     if (web === 'pending') return <Thumb id={`pending:${source.url}`} name={alt} className="is-inline" />
-    return <WebThumb botId={host.botId} messageId={web.messageId} src={source.url} name={alt} computer={host.computer ?? UNKNOWN_COMPUTER_NAME} />
+    return <WebThumb botId={host.botId} messageId={web.messageId} src={source.url} name={alt} computer={host.computer ?? UNKNOWN_COMPUTER_NAME} info={infoOf(webImageAddress(source.url) ?? undefined)} />
   }
   if (source.kind === 'file' && host?.remote) {
     const name = alt?.trim() || fileNameOf(source.path)
     const ref = remoteBotPictureRef(host.botId, source.path)
     if (!ref) return <PictureNotShown label={name} title={source.path} why={pictureFailureLine('outside', host.computer ?? UNKNOWN_COMPUTER_NAME)} />
-    return <RemoteThumb botId={host.botId} remote={ref} name={name} computer={host.computer ?? UNKNOWN_COMPUTER_NAME} />
+    return <RemoteThumb botId={host.botId} remote={ref} name={name} computer={host.computer ?? UNKNOWN_COMPUTER_NAME} info={infoOf(ref)} />
   }
-  if (source.kind === 'file') return <FileThumb path={source.path} name={alt?.trim() || fileNameOf(source.path)} className="is-inline" />
+  if (source.kind === 'file') return <FileThumb path={source.path} name={alt?.trim() || fileNameOf(source.path)} className="is-inline" info={infoOf(localImagePath(source.path) ?? source.path)} />
   if (source.kind === 'link' || source.kind === 'web') {
     const label = alt?.trim() || new URL(source.url).hostname
     return <a className="bot-image-link" href={source.url} title={source.url} onClick={(event) => { event.preventDefault(); routeLink(source.url) }}>

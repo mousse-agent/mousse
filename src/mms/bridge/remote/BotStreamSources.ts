@@ -103,6 +103,10 @@ export interface BotStreamsBotsPort {
     list(): { bots: BotSummary[] }
     summary(botId: string): BotSummary
     chatList(botId: string, page?: { beforeSeq?: number; limit?: number }): ReturnType<import('../../bots/chat/BotChatService').BotChatService['chatList']>
+    /** Messages with the pictures already read described, at once (`BotChatService.withKnownPictures`). */
+    withKnownPictures?(messages: BotChatMessage[]): BotChatMessage[]
+    /** A sender of live messages that describes their pictures first, in order (`BotChatService.describedMessages`). */
+    describedMessages?(): <T extends { botId: string; message: BotChatMessage }>(event: T, send: (event: T) => void) => void
   }
   liveActivity(botId: string): { chip?: BotChip } | undefined
   feedTelling(botId: string): BotFeedTelling & { readSeq: number }
@@ -124,6 +128,12 @@ const SETTLE_MS = 40
  * the ids around it, well inside one delta (32 KiB).
  */
 export const REPLY_BYTES = 24 * 1024
+
+/** A chat's newest page, with the pictures already read described (a snapshot can't wait for the rest). */
+function shownPage(service: BotStreamsBotsPort['service'], botId: string): ReturnType<BotStreamsBotsPort['service']['chatList']> {
+  const page = service.chatList(botId)
+  return service.withKnownPictures ? { ...page, messages: service.withKnownPictures(page.messages) } : page
+}
 
 function rowOf(port: BotStreamsBotsPort, bot: BotSummary): BotFeedRow {
   const { readSeq, ...telling } = port.feedTelling(bot.id)
@@ -285,7 +295,7 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         kind: 'mousse.bot',
         version: 1,
         bot,
-        page: fittedBotPage(port().service.chatList(botId), botId, reader)
+        page: fittedBotPage(shownPage(port().service, botId), botId, reader)
       }
       return mmsJson(snapshot)
     },
@@ -333,9 +343,16 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
       const changed = (event: { botId?: unknown }): void => {
         if (event?.botId === botId) refreshRow()
       }
+      // Each message goes once the pictures it shows are described, in the order they came.
+      const described = bots.service.describedMessages?.()
       const message = (event: { botId?: unknown; message?: BotChatMessage }): void => {
         if (event?.botId !== botId || !event.message) return
-        send({ type: 'bots.message', data: { botId, message: fittedBotMessage(event.message, botId, reader) } satisfies BotStreamEvents['bots.message'] })
+        const go = (shown: { botId: string; message: BotChatMessage }): void => {
+          if (stopped) return
+          send({ type: 'bots.message', data: { botId, message: fittedBotMessage(shown.message, botId, reader) } satisfies BotStreamEvents['bots.message'] })
+        }
+        if (described) described({ botId, message: event.message }, go)
+        else go({ botId, message: event.message })
         // Its unread count, last line and telling metadata move with it.
         refreshRow()
       }

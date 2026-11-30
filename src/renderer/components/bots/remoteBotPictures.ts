@@ -17,8 +17,8 @@ export function remoteBotPictureRef(botId: string, path: string): string | undef
 }
 
 /** The picture at `ref` in the files folder of `botId`, read from its computer when first shown. */
-export function useRemoteBotPicture(botId: string, ref: string): PictureLoad {
-  return usePicture(remoteBotPictureKey(botId, ref), () => remoteBotPicture(botId, ref, readRemoteFile))
+export function useRemoteBotPicture(botId: string, ref: string, near = true): PictureLoad {
+  return usePicture(remoteBotPictureKey(botId, ref), () => remoteBotPicture(botId, ref, readRemoteFile), near)
 }
 
 /** Its address once shown. */

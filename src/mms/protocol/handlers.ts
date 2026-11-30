@@ -2611,11 +2611,14 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     case 'bots.remote.file': {
       // A picture or file another computer's bot has in its chat, copied here for the window to show.
       const p = isObject(params) ? params : {}
-      rejectUnknownKeys(p, ['profileId', 'botId', 'path'])
+      rejectUnknownKeys(p, ['profileId', 'botId', 'path', 'hash'])
       const botId = asString(p.botId, 'botId', 256)
       const path = asString(p.path, 'path', 1024)
+      // The content hash the message gives: a copy here with those bytes is answered without asking the bot's computer.
+      const hash = p.hash === undefined ? undefined : asString(p.hash, 'hash', 64)
+      if (hash !== undefined && !/^[0-9a-f]{64}$/.test(hash)) throw new DomainRpcError('invalid_params', 'hash is a SHA-256 in hex.')
       if (!ctx.mms.botRouter) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
-      return ctx.mms.botRouter.file(ctx, botId, path)
+      return ctx.mms.botRouter.file(ctx, botId, path, hash)
     }
     case 'bots.remote.applet':
     case 'bots.remote.appletState': {
