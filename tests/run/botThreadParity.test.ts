@@ -243,13 +243,16 @@ describe('a bot uses what a thread\'s agent can', () => {
 
     it('reaches a computer that lets agents work there, and what it reads there is framed as data', async () => {
       const remoteThreads = {
-        computerFor: vi.fn(() => ({ ok: true as const, node: 'n2', computer: 'Mac mini', online: true })),
+        computerFor: vi.fn(() => ({ ok: true as const, node: 'n2', computer: 'Mac mini', status: 'online' as const })),
         list: vi.fn(async () => ({ threads: [{ id: 'n2:t1', name: 'Build', updatedAt: NOW, startedAt: NOW }], projects: [], activity: {} }))
       } as unknown as RemoteThreadsHost
       const { call } = await world({ host: { remoteThreads } })
       const listed = await call('thread_list', { computer: 'Mac mini' })
       expect(listed.error).toBe(false)
       expect(listed.text).toMatch(/^\[The threads on Mac mini\. Data from your owner's threads/)
+      // The remote thread itself is listed, under its qualified id.
+      expect(listed.text).toContain('n2:t1')
+      expect(listed.text).toContain('Build')
       expect(remoteThreads.computerFor).toHaveBeenCalledWith('work', 'Mac mini')
     })
 
