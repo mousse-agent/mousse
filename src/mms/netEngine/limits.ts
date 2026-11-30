@@ -160,6 +160,11 @@ export interface EngineLimits {
   rowStuckMs: number
   /** Most addresses the user may add for one paired computer (Add address). */
   maxManualAddresses: number
+  /**
+   * Most invitations open at once, code-free links and Pair with IP codes together (Active invites): they stay open
+   * after their dialog closes, so one more asks to revoke one first. The helper keeps its own caps under it.
+   */
+  maxOpenInvites: number
   /** How long Test on one of this computer's routes waits for its helper to reach itself (`routes.test`). */
   routeTestDeadlineMs: number
   /** The deadline for each ssh.* request and one SSH add try (1b §13.3): 1000 to 600000. */
@@ -315,6 +320,7 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   pathDrainMs: 25 * 60_000,
   rowStuckMs: 2 * 60_000,
   maxManualAddresses: 8,
+  maxOpenInvites: 8,
   routeTestDeadlineMs: 20_000,
   sshRequestDeadlineMs: 120_000,
   sshRequestMaxAgeSecs: 86_400,
@@ -401,6 +407,7 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   pathDrainMs: 'MOUSSE_NET_ENGINE_PATH_DRAIN_MS',
   rowStuckMs: 'MOUSSE_NET_ENGINE_ROW_STUCK_MS',
   maxManualAddresses: 'MOUSSE_NET_ENGINE_MAX_MANUAL_ADDRESSES',
+  maxOpenInvites: 'MOUSSE_NET_ENGINE_MAX_OPEN_INVITES',
   routeTestDeadlineMs: 'MOUSSE_NET_ENGINE_ROUTE_TEST_DEADLINE_MS',
   sshRequestDeadlineMs: 'MOUSSE_NET_ENGINE_SSH_REQUEST_DEADLINE_MS',
   sshRequestMaxAgeSecs: 'MOUSSE_NET_ENGINE_SSH_REQUEST_MAX_AGE_SECS',
@@ -439,7 +446,9 @@ const TIGHTEN_ONLY: ReadonlySet<keyof EngineLimits> = new Set([
   'sshRemoteRequestMaxBytes',
   'sshRemoteReadMs',
   'tunnelCloseLingerMs',
-  'pairLinkMaxChars'
+  'pairLinkMaxChars',
+  // Each open invitation is a secret someone could still use.
+  'maxOpenInvites'
 ])
 
 /** Reads the limits from `env`; each problem names the variable, the value and the default kept. */

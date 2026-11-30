@@ -8,10 +8,10 @@ import {
   type WallpaperPosition
 } from '../../../shared/themes/userThemes'
 import type { StoredWallpaperInfo } from '../../../shared/themes/wallpaperImage'
-import { previewWallpaperDim, useWallpaperLayer, useWallpaperProblem } from '../../lib/wallpaper'
+import { previewWallpaperDim, setWallpaperPreview, useWallpaperLayer, useWallpaperProblem } from '../../lib/wallpaper'
 import { useAppStore } from '../../stores/appStore'
 import { Select } from '../ui/Select'
-import { SettingsRow } from './SettingsRow'
+import { SettingsRow, Switch } from './SettingsRow'
 
 const FIT_LABELS: Record<WallpaperFit, string> = { cover: 'Fill', contain: 'Fit' }
 const POSITION_LABELS: Record<WallpaperPosition, string> = {
@@ -47,7 +47,7 @@ export async function chooseWallpaper(current?: ThemeWallpaper): Promise<ThemeWa
     throw new Error('refused')
   }
   if (!info) return null
-  return { id: info.id, type: info.type, width: info.width, height: info.height, fit: current?.fit ?? 'cover', position: current?.position ?? 'center', dim: current?.dim ?? WALLPAPER_DEFAULT_DIM }
+  return { id: info.id, type: info.type, width: info.width, height: info.height, fit: current?.fit ?? 'cover', position: current?.position ?? 'center', dim: current?.dim ?? WALLPAPER_DEFAULT_DIM, placement: current?.placement ?? 'chat' }
 }
 
 /** What a failed choose shows next to the button. */
@@ -61,8 +61,8 @@ function chooseError(error: unknown): { text: string; detail: string } {
 export const DIM_KEY_PEEK_MS = 700
 
 /**
- * Settings steps aside (`html[data-settings-peek]`, app CSS) so the chat and its wallpaper show: while the dim slider is
- * dragged, and for a moment after a key moves it.
+ * Settings steps aside (`html[data-settings-peek]`, app CSS) for the wallpaper preview, which Settings draws on a solid
+ * base with only the dim row over it: while the dim slider is dragged, and for a moment after a key moves it.
  */
 function useSettingsPeek(): { hold(): void; brief(): void } {
   const timer = useRef<number | undefined>(undefined)
@@ -73,13 +73,18 @@ function useSettingsPeek(): { hold(): void; brief(): void } {
     release.current?.()
     release.current = null
     document.documentElement.removeAttribute('data-settings-peek')
+    setWallpaperPreview(false)
+  }
+  const start = (): void => {
+    document.documentElement.setAttribute('data-settings-peek', '')
+    setWallpaperPreview(true)
   }
   // eslint-disable-next-line react-hooks/exhaustive-deps -- end reads only refs
   useEffect(() => end, [])
   return {
     hold: () => {
       end()
-      document.documentElement.setAttribute('data-settings-peek', '')
+      start()
       const events = ['pointerup', 'pointercancel', 'blur'] as const
       for (const name of events) window.addEventListener(name, end)
       release.current = () => { for (const name of events) window.removeEventListener(name, end) }
@@ -87,7 +92,7 @@ function useSettingsPeek(): { hold(): void; brief(): void } {
     brief: () => {
       if (release.current) return
       window.clearTimeout(timer.current)
-      document.documentElement.setAttribute('data-settings-peek', '')
+      start()
       timer.current = window.setTimeout(end, DIM_KEY_PEEK_MS)
     }
   }
@@ -192,12 +197,23 @@ export function WallpaperRows({ wallpaper, onChange }: WallpaperRowsProps) {
                   step={1}
                   value={dim}
                   style={{ '--fill': `${(dim / WALLPAPER_MAX_DIM) * 100}%`, '--floor': `${(floor / WALLPAPER_MAX_DIM) * 100}%` } as CSSProperties}
-                  onPointerDown={() => peek.hold()}
-                  onKeyDown={(event) => { if (SLIDER_KEYS.has(event.key)) peek.brief() }}
+                  onPointerDown={() => { if (layer) peek.hold() }}
+                  onKeyDown={(event) => { if (layer && SLIDER_KEYS.has(event.key)) peek.brief() }}
                   onChange={(event) => setDim(Number(event.currentTarget.value))}
                 />
                 <span className="acrylic-intensity-value">{dim}</span>
               </>
+            }
+          />
+          <SettingsRow
+            title="Wallpaper on pages"
+            description="Settings, Usage and Automations."
+            control={
+              <Switch
+                label="Wallpaper on pages"
+                checked={wallpaper.placement === 'chat-and-pages'}
+                onChange={(on) => set({ placement: on ? 'chat-and-pages' : 'chat' })}
+              />
             }
           />
         </>

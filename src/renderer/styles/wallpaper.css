@@ -1,7 +1,8 @@
 /*
- * A theme's wallpaper behind the chat and rail pages (ChatWallpaper.tsx, lib/wallpaper.ts). Each pane's own stacking
- * context keeps the wallpaper over its background and under its content. Settings already has a stacking context
- * because it is fixed. The layer stays still with the scrim painted in the same background.
+ * A theme's wallpaper behind the chat, and behind Settings, Usage and Automations when its placement is chat-and-pages
+ * (ChatWallpaper.tsx, lib/wallpaper.ts). Each pane's own stacking context keeps the wallpaper over its background and
+ * under its content. Settings already has a stacking context because it is fixed. The layer stays still with the scrim
+ * painted in the same background.
  *
  * While a wallpaper shows (`html[data-wallpaper]`) the transcript fades through a mask, as it does for acrylic and the
  * frosted composer (polish.css; bots.css for a bot's chat), because the painted fade bands would cover the image with

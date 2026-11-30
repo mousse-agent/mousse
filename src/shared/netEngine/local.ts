@@ -118,6 +118,23 @@ export interface NetEngineDirectInvite {
   enrolled?: { name: string; node?: string }
 }
 
+/**
+ * An invitation this computer made that is still open (Active invites): a code-free link, used with Allow, or a Pair
+ * with IP code. It stays open after its dialog closes, until it is used, expires or is revoked. Never with its link
+ * or code: Copy asks `netEngine.invite.code` for them.
+ */
+export interface NetEngineInvite {
+  invitation: string
+  /** `link`: a code-free pairing link (QR code and link); `ip`: a Pair with IP code. */
+  kind: 'link' | 'ip'
+  /** The one way it carries, when it names one. */
+  way?: NetEngineWay
+  /** Seconds since 1970. */
+  expiresAt?: number
+  /** A Pair with IP code: the tries left. */
+  attemptsLeft?: number
+}
+
 /** Where a Pair with IP join is (`join.progress`). */
 export type NetEngineDirectStep = 'connecting' | 'checking_code' | 'awaiting_approval' | 'reconnecting'
 
@@ -265,6 +282,11 @@ export interface NetEngineDevice {
   unfinished?: boolean
   /** That link is still valid, so Retry may ask for the code again. */
   linkValid?: boolean
+  /**
+   * Its pairing from a pasted link stopped before it finished, and networking here can't send the id that was
+   * confirmed: it waits, never sent as a scan, until networking is updated (or its QR code is scanned).
+   */
+  waitsForConfirmedLink?: true
   /** Its relays (Phase 3), when anything about them needs showing. */
   relay?: NetEngineDeviceRelay
   /** The missing direction of a pairing made one way, when its row may offer it. */
@@ -411,7 +433,9 @@ export const ENGINE_FEATURES = [
   'version-refusals',
   'pair-with-ip',
   // The app's service owns every LAN-facing socket and mDNS; the helper listens on loopback only (`serve --front`).
-  'front'
+  'front',
+  // An in-person link pairs with its host's short device id confirmed (`join {arrival: "link", confirmed}`).
+  'confirmed-link'
 ] as const
 export type EngineFeature = (typeof ENGINE_FEATURES)[number]
 
@@ -446,6 +470,15 @@ export interface NetEngineJoinCheck {
   /** 1: shown in person (QR); 2: sent as a link with a code. */
   kind: number
   name?: string
+  /** The short device id of the computer in the link (16 hex digits), to compare with its screen. */
+  device?: string
+  /** An in-person link not confirmed yet: Connect pairs only once the person says its device id matches. */
+  needsConfirm?: boolean
+  /**
+   * The id as the helper read it off the ticket (`host_device`): given only by networking that pairs a pasted link
+   * with its id confirmed. A pasted in-person link is joined only once a check gave it.
+   */
+  hostDevice?: string
   hints: NetEngineJoinHint[]
 }
 
@@ -548,6 +581,8 @@ export interface NetEngineReach {
 export interface NetEngineJoinPreview {
   /** The name the link gives the other computer, if any. */
   name?: string
+  /** The short device id of the computer in the link (16 hex digits), as its own screen shows it. */
+  device?: string
   /** 1: shown in person (QR); 2: sent as a link. */
   kind: number
   /** The invitation id (hex): a Send link join's code requests and status name it. */
@@ -586,6 +621,8 @@ export interface NetEngineStatus {
   paused?: string
   /** This endpoint's id, once its helper said hello. */
   identity?: string
+  /** This computer as Let a device in shows it: its name and short device id, for a person to compare. */
+  me?: { name: string; device: string }
   devices: NetEngineDevice[]
   /** Computers waiting for Yes or No. */
   approvals: NetEngineApproval[]
@@ -625,6 +662,13 @@ export interface NetEngineStatus {
   joins?: NetEngineLinkJoin[]
   /** Pair with IP invitations this computer shows. */
   directs?: NetEngineDirectInvite[]
+  /** Active invites: every open invitation this computer made, newest first, without its link or code. */
+  invites?: NetEngineInvite[]
+  /**
+   * The code-free links that ended lately, with the helper's reason: `used`, `cancelled` (revoked), `expired`,
+   * `pairing_declined` or another. A dialog still showing one says how it ended.
+   */
+  endedInvites?: Array<{ invitation: string; reason: string }>
   /** Pair with IP joins run from here, until the dialog that started one has shown how it ended. */
   directJoins?: NetEngineDirectJoin[]
   /** This computer's own relays, when its helper has relays (Phase 3). */

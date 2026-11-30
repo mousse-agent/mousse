@@ -23,6 +23,7 @@ import { CHAT_RESOURCE_METHODS } from '../../shared/chatResources'
 import { CHAT_NETWORK_METHODS } from '../../shared/chatsNetwork'
 import { NET_LOCAL_METHODS } from '../../shared/net/local'
 import { NET_ENGINE_LOCAL_METHODS } from '../../shared/netEngine/local'
+import { asksOf, createInviteAskNotices, INVITE_ASK_IPC } from '../inviteAsks'
 import { BRIDGE_HUB_LOCAL_METHODS } from '../../shared/bridge/types'
 import { BRIDGE_ACTIVITY_METHODS } from '../../shared/bridge/deviceActivity'
 import { BRIDGE_LISTS_METHODS } from '../../shared/bridge/computerProjects'
@@ -577,6 +578,32 @@ export function registerGuiIpc(
     warmStart
   } = services
   const getMainWindow = (): BrowserWindow | null => windows.getMain()
+  /**
+   * A device asks in on an open invitation no dialog shows: a notification, once per request across every window. A
+   * click brings up a window of that profile (or the main one, which switches to it) at that request's row.
+   */
+  const inviteAskWindows = new Set<number>()
+  const inviteAsks = createInviteAskNotices((target, name) => {
+    if (!Notification.isSupported()) return
+    try {
+      const notification = new Notification({ title: `${name || 'A device'} wants to join`, body: 'Allow it in Settings → Devices.' })
+      notification.on('click', () => {
+        const ofProfile = BrowserWindow.getAllWindows().filter((win) =>
+          !win.isDestroyed() && windows.roleOf(win) !== 'pill' &&
+          guiMms.getWindowBindingForSender(win.webContents.id)?.profileId === target.profileId)
+        const main = getMainWindow()
+        const win = ofProfile.find((item) => item === main) ?? ofProfile[0] ?? main
+        if (!win || win.isDestroyed()) return
+        if (win.isMinimized()) win.restore()
+        win.show()
+        win.focus()
+        win.webContents.send(INVITE_ASK_IPC.open, target)
+      })
+      notification.show()
+    } catch {
+      // A notification is a convenience: Active invites still shows the request.
+    }
+  })
   activeGuiMms = guiMms
   registerLinuxWindowResizeIpc(getMainWindow)
   registerAppletIpc(registerHandler, guiMms, () => [getMainWindow()])
@@ -1552,6 +1579,11 @@ export function registerGuiIpc(
       (event.type === 'ui.notify' && (event.data as { kind?: unknown } | null)?.kind === 'net-engine') ||
       (event.threadId && computerWait.waiting(senderId, event.threadId))
     ) computerWait.wake(senderId)
+    // Devices asking in on an open invitation: each notified once, whichever windows hear it.
+    if (event.type === 'ui.notify' && (event.data as { kind?: unknown } | null)?.kind === 'net-engine') {
+      const asks = asksOf(event.data)
+      if (asks) inviteAsks.note(binding.profileId, asks)
+    }
     // Installation events are already bridged by the base session. Personal
     // events, including Default, need this exact window's presentation state.
     if (!event.profileId) return
@@ -3752,6 +3784,21 @@ export function registerGuiIpc(
     warmStartViewListening = true
     ipcMain.on('app:warmStartView', (event) => answerWarmStartView(event))
   }
+  // A Let a device in dialog shows (or stopped showing) an invitation: its requests are answered there.
+  ipcMain.removeAllListeners(INVITE_ASK_IPC.shown)
+  ipcMain.on(INVITE_ASK_IPC.shown, (event, payload: unknown) => {
+    const { profileId, invitation, shown } = (payload ?? {}) as { profileId?: unknown; invitation?: unknown; shown?: unknown }
+    if (typeof profileId !== 'string' || typeof invitation !== 'string' || typeof shown !== 'boolean') return
+    const id = event.sender.id
+    if (!inviteAskWindows.has(id)) {
+      inviteAskWindows.add(id)
+      event.sender.once('destroyed', () => {
+        inviteAskWindows.delete(id)
+        inviteAsks.windowGone(id)
+      })
+    }
+    inviteAsks.shown(id, profileId, invitation, shown)
+  })
   registerHandler('profiles:status', () => guiMms.request('profiles.status'))
   registerHandler('profiles:bind', async ({ sender }, profile: string) => {
     const result = await guiMms.request('profiles.bind', { profile })

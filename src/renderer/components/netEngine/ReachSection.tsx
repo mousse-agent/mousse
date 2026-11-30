@@ -14,11 +14,15 @@ import { SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from '../setting
 import { useDaemonCall } from '../devices/useDaemonCall'
 import { CopyButton } from '../settings/IconButtons'
 import { CloudflareReachRow } from './CloudflareSetup'
+import { hasFeatures } from './ways'
 
 /** What Test says when the helper could not reach its own route (1b §1.5). */
 export const TEST_FAILED = "Couldn't confirm from this network"
 export const TEST_FAILED_DETAIL =
   "Many routers don't loop a port forward back inside, so this can fail even when it works from outside. Saving still works."
+
+/** Tailscale is switched on here, but this computer has no Tailscale address to offer. */
+export const TAILNET_NO_ADDRESS = 'Tailscale isn’t running'
 
 type TestState = { route: string; busy: true } | { route: string; ok: boolean; ms?: number }
 
@@ -190,7 +194,7 @@ function RouteRows({
         title="Tailscale"
         description={
           <span title="Your computers signed in to the same Tailscale can reach this one.">
-            {tailnet ? routeText(tailnet) : 'Off'} {result(tailnet)}
+            {tailnet ? routeText(tailnet) : reach.tailnet ? TAILNET_NO_ADDRESS : 'Off'} {result(tailnet)}
           </span>
         }
         control={
@@ -255,7 +259,8 @@ function RouteRows({
           )
         }
         control={
-          tunnelNow && status.sendLink && (
+          // A code-free link over the tunnel: Let a device in on its Link (a helper that names the way).
+          tunnelNow && hasFeatures(status, 'invite-way') && (
             <button
               type="button"
               className="settings-btn"

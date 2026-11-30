@@ -476,7 +476,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
   if (!settings || !options) {
     return (
       <div data-mousse="settings" data-mousse-guarded={themeGuarded} className="settings-page overlay-page" hidden={!settingsOpen} data-page-hue={activeSectionInfo.hue}>
-        {settingsOpen && <ChatWallpaper />}
+        {settingsOpen && <ChatWallpaper on="page" />}
         {settingsHeader}
         <div className="settings-body">
           {settingsNav}
@@ -499,7 +499,8 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
 
   return (
     <div data-mousse="settings" data-mousse-guarded={themeGuarded} className="settings-page overlay-page" hidden={!settingsOpen} data-page-hue={activeSectionInfo.hue}>
-      {settingsOpen && <ChatWallpaper />}
+      {settingsOpen && <ChatWallpaper on="page" />}
+      {settingsOpen && <ChatWallpaper on="preview" />}
       {settingsHeader}
 
       <div className="settings-body">

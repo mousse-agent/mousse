@@ -10,7 +10,7 @@
  *
  * Every engine message that crosses the fake network is decoded and recorded, and a test may drop one (`tap`).
  */
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import {
   creditFrame,
   dataFrame,
@@ -188,6 +188,8 @@ export class FakeNetwork {
   readonly provisional = new Map<string, Map<string, { grant: number; invitation: string; role?: string; repair: boolean }>>()
   /** Pair with IP: provisional grants commit only when a test says (`directCommit`), not at once. */
   holdCommits = false
+  /** How long a new in-person or Pair with IP invitation lasts, in seconds (the helper's ticket lifetime, 600). */
+  inviteLifetimeSecs = 600
   /** Pair with IP completions each joiner keeps until `join.ack`, by joiner identity (they survive its restarts). */
   readonly directDone = new Map<string, Array<Record<string, unknown>>>()
   /** Each joiner's flow records by ticket hash, kept across its helper's restarts. */
@@ -760,6 +762,11 @@ export class FakeHelper {
   held(op: string): number {
     return this.gates.get(op)?.length ?? 0
   }
+  /** Ops whose next request is answered with this error and not taken up (a request that never went through). */
+  private readonly refusals = new Map<string, string>()
+  refuse(op: string, error: string): void {
+    this.refusals.set(op, error)
+  }
   /** Its relays; a helper without them answers `unknown_op` to every relay request, as a 1b helper does. */
   get relays(): FakeRelays | undefined {
     return this.network.relays.get(this.identity)
@@ -1236,6 +1243,24 @@ export class FakeHelper {
   /**
    * `join` of a ticket that came by link (§5.3, §5.5); answers false once it has answered or waits for the code.
    */
+  /**
+   * As the helper's `admit`: an in-person ticket that came as a link pairs only with its host's short device id
+   * confirmed (`confirmed`, feature `confirmed-link`); a plain link or another id is `pairing_failed`. Undefined
+   * when it may go on (as a scan); the defect `link-accepts-kind1` takes any link as a scan.
+   */
+  private confirmRefusal(message: Record<string, any>): Record<string, unknown> | undefined {
+    if (this.network.defects.has('link-accepts-kind1')) return undefined
+    let host: string
+    try {
+      host = decodeTicket(String(message.ticket)).host
+    } catch (error) {
+      return { error: 'bad_ticket', reason: (error as Error).message }
+    }
+    const typed = typeof message.confirmed === 'string' ? message.confirmed.replace(/[\s-]/g, '').toLowerCase() : ''
+    if (this.lists('confirmed-link') && typed && typed === shortIdOf(host)) return undefined
+    return { error: 'pairing_failed', reason: typed ? 'the confirmed id is not the host' : 'kind 1 needs an in-app scan' }
+  }
+
   private joinLink(
     message: Record<string, any>,
     reply: (fields: Record<string, unknown>) => void
@@ -1445,6 +1470,11 @@ export class FakeHelper {
     this.requests.push(message)
     try {
       const op = String(message.op)
+      const refusal = this.refusals.get(op)
+      if (refusal) {
+        this.refusals.delete(op)
+        return reply({ error: refusal, reason: 'refused by the test' })
+      }
       if (this.helloed && (op.startsWith('relay.') || op.startsWith('peer.relay.'))) {
         if (!this.relays) return reply({ error: 'unknown_op', reason: op })
         const answer = relayAnswer(message, this.relays)
@@ -1536,9 +1566,17 @@ export class FakeHelper {
           if (!this.lists('route-readiness')) return reply({ error: 'unknown_op', reason: 'join.check' })
           const open = this.network.invitations.get(String(message.ticket))
           if (!open) return reply({ error: 'bad_ticket', reason: 'no such invitation' })
+          // Not confirmed yet: inspected, and said so; a confirmed id that is not the host's is refused.
+          const unconfirmed = message.arrival === 'link' && message.confirmed === undefined && this.lists('confirmed-link')
+          if (message.arrival === 'link' && !unconfirmed) {
+            const refusal = this.confirmRefusal(message)
+            if (refusal) return reply(refusal)
+          }
           return reply({
             kind: 1,
             invitation: open.invitation,
+            host_device: shortIdOf(open.host),
+            needs_confirm: unconfirmed,
             hints: open.routes.map((route) => ({
               route,
               way: 'lan',
@@ -1551,6 +1589,10 @@ export class FakeHelper {
           if (!this.lists('join-probe')) return reply({ error: 'unknown_op', reason: 'join.probe' })
           const open = this.network.invitations.get(String(message.ticket))
           if (!open) return reply({ error: 'bad_ticket', reason: 'no such invitation' })
+          if (message.arrival === 'link') {
+            const refusal = this.confirmRefusal(message)
+            if (refusal) return reply(refusal)
+          }
           const answer = (): void => {
             if (!this.probes.delete(String(re))) return
             const automatic = open.routes.filter((route) => this.network.automatic(route))
@@ -1747,7 +1789,7 @@ export class FakeHelper {
               addresses: listed.slice(1),
               code: direct.code,
               attempts_left: direct.attemptsLeft,
-              expires_at: Math.floor(Date.now() / 1000) + 600,
+              expires_at: Math.floor(Date.now() / 1000) + this.network.inviteLifetimeSecs,
               ways: [message.way]
             })
           }
@@ -1755,11 +1797,22 @@ export class FakeHelper {
           const routes = this.network.routes.get(this.identity) ?? []
           const uri = ticketOf(this.identity, invitation, routes)
           this.network.invitations.set(uri, { host: this.identity, invitation, routes, ...(role ? { role } : {}) })
+          // As `host.tick`: an open kind-1 invitation ends at its expiry, with any request on it.
+          setTimeout(() => {
+            if (!this.alive || !this.network.invitations.has(uri)) return
+            this.network.invitations.delete(uri)
+            for (const [id, waiting] of this.approvals)
+              if (waiting.invitation === invitation) {
+                this.approvals.delete(id)
+                waiting.answer({ error: 'invitation_invalid', reason: 'the invitation ended' })
+              }
+            this.event({ ev: 'invite.ended', invitation, reason: 'invitation_invalid' })
+          }, this.network.inviteLifetimeSecs * 1000).unref?.()
           return reply({
             invitation,
             uri,
             routes: [],
-            expires_at: Math.floor(Date.now() / 1000) + 600,
+            expires_at: Math.floor(Date.now() / 1000) + this.network.inviteLifetimeSecs,
             ...(typeof message.way === 'string' ? { ways: [message.way] } : {})
           })
         }
@@ -1827,8 +1880,12 @@ export class FakeHelper {
           })
         case 'join': {
           if (this.paused) return reply({ error: 'paused', reason: this.paused })
-          if (message.arrival === 'link' || linkKind(String(message.ticket)))
+          if (linkKind(String(message.ticket))) {
             if (!this.joinLink(message, reply)) return
+          } else if (message.arrival === 'link') {
+            const refusal = this.confirmRefusal(message)
+            if (refusal) return reply(refusal)
+          }
           const open = this.network.invitations.get(String(message.ticket))
           const host = open && this.network.helperOf(open.host)
           if (!open || !host?.alive)
@@ -1920,7 +1977,16 @@ export class FakeHelper {
             return reply({ error: 'bad_request', reason: 'role' })
           this.approvals.delete(String(message.request))
           if (message.yes !== true) {
+            // As `host.decline`: the invitation ends with the refusal, and its other requests with it.
+            for (const [uri, open] of this.network.invitations)
+              if (open.invitation === waiting.invitation) this.network.invitations.delete(uri)
+            for (const [id, other] of this.approvals)
+              if (other.invitation === waiting.invitation) {
+                this.approvals.delete(id)
+                other.answer({ error: 'invitation_invalid', reason: 'the invitation ended' })
+              }
             reply()
+            this.event({ ev: 'invite.ended', invitation: waiting.invitation, reason: 'pairing_declined' })
             return waiting.answer({ error: 'declined', reason: 'the host declined' })
           }
           let role = typeof message.role === 'string' ? message.role : undefined
@@ -2208,4 +2274,9 @@ function relayAnswer(message: Record<string, any>, relays: FakeRelays): Record<s
 /** As the helper reads a route: private ranges only (RFC 1918, link-local, ULA). */
 function fakePrivate(route: string): boolean {
   return /^tcp:\/\/(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|\[f[cd])/i.test(route)
+}
+
+/** A computer's short device id, as the helper derives it: the first 8 bytes of its key's SHA-256, in hex. */
+function shortIdOf(identity: string): string {
+  return createHash('sha256').update(Buffer.from(identity, 'hex')).digest('hex').slice(0, 16)
 }
