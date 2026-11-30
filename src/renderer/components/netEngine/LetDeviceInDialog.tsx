@@ -215,7 +215,7 @@ export function LetDeviceInDialog({
                 <span title={way ? undefined : 'Any ready way'}>
                   Connects over {way ? WAY_LABEL[way] : 'any ready way'}
                 </span>
-                <button type="button" className="engine-text-btn" onClick={() => setView('ways')}>
+                <button type="button" className="engine-quiet-btn" onClick={() => setView('ways')}>
                   Pick another way
                 </button>
               </div>

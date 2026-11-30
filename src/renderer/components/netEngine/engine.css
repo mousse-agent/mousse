@@ -173,6 +173,11 @@
   font-size: var(--settings-fs-small, 12.5px);
 }
 
+/* Pick another way: the same quiet action as Show QR above it, its text lined up with the right edge. */
+.engine-pair-row > .engine-quiet-btn {
+  margin-right: calc(-1 * var(--space-8));
+}
+
 /* Use another computer: More options (a chevron that turns when open), then the other ways on their own row. */
 .engine-more {
   display: flex;
