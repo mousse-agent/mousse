@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { DEFAULT_PILL_SETTINGS, type PillContentBounds, type PillSize, type PillSizeRequest } from '../../shared/pill'
 import type { MousseSettings } from '../../shared/settings'
 import { botIdToStore, botListGroups, type PillBot } from './pillBots'
-import { beadBox, botMenuHeight, moreMenuHeight, restSizeRequest, sizeKey, type PillMenu } from './pillLayout'
+import { beadBox, botMenuHeight, composerMinHeight, moreMenuHeight, quickChatSizeRequest, restSizeRequest, restToastSizeRequest, sizeKey, type PillMenu } from './pillLayout'
 
 /**
  * What the pill is doing. Each mode shows its own parts and asks main for its own size:
@@ -11,7 +11,7 @@ import { beadBox, botMenuHeight, moreMenuHeight, restSizeRequest, sizeKey, type 
  * - `voice`: the voice capsule (C5).
  * - `dictation`: the dictation capsule (D2).
  * - `meeting`: the meeting card and the recording capsule (E5).
- * Only `rest` is built; the others draw as `rest` until their slice adds them.
+ * `rest` and `quickChat` are built; the others draw as `rest` until their slice adds them.
  */
 export type PillMode = 'rest' | 'quickChat' | 'voice' | 'dictation' | 'meeting'
 
@@ -33,7 +33,21 @@ export interface PillLook {
   botId: string | null
   size: PillSize
   restOpacity: number
+  /** How long a finished reply's toast stays with nobody on it. */
+  toastSeconds: number
 }
+
+/**
+ * The heights of what the pill draws beside the bead, measured as they change: Quick chat's composer, and the reply
+ * toast (0 while none shows).
+ */
+export interface PillPanel {
+  composerHeight: number
+  toastHeight: number
+}
+
+/** The hover buttons before More: Quick chat. */
+export const MODE_BUTTONS = 1
 
 export interface PillState {
   mode: PillMode
@@ -45,7 +59,9 @@ export interface PillState {
   bots: PillBot[]
   /** The window main last returned: its size and where the bead sits in it. */
   content: PillContentBounds
+  panel: PillPanel
   setMode(mode: PillMode): void
+  setPanel(panel: Partial<PillPanel>): void
   setSigns(signs: Partial<PillSigns>): void
   setHovered(hovered: boolean): void
   /** Opens a menu, or closes it with null or when it is already open. */
@@ -61,19 +77,30 @@ export function pillLookOf(settings: MousseSettings | undefined): PillLook {
   return {
     botId: pill?.botId ?? DEFAULT_PILL_SETTINGS.botId,
     size: pill?.size ?? DEFAULT_PILL_SETTINGS.size,
-    restOpacity: pill?.restOpacity ?? DEFAULT_PILL_SETTINGS.restOpacity
+    restOpacity: pill?.restOpacity ?? DEFAULT_PILL_SETTINGS.restOpacity,
+    toastSeconds: pill?.toastSeconds ?? DEFAULT_PILL_SETTINGS.toastSeconds
   }
 }
 
-function initialState(): Pick<PillState, 'mode' | 'signs' | 'hovered' | 'menu' | 'look' | 'bots' | 'content'> {
+function initialState(): Pick<PillState, 'mode' | 'signs' | 'hovered' | 'menu' | 'look' | 'bots' | 'content' | 'panel'> {
   const look = pillLookOf(undefined)
   const box = beadBox(look.size)
-  return { mode: 'rest', signs: NO_SIGNS, hovered: false, menu: null, look, bots: [], content: { width: box, height: box, beadX: 0, beadY: 0 } }
+  return {
+    mode: 'rest',
+    signs: NO_SIGNS,
+    hovered: false,
+    menu: null,
+    look,
+    bots: [],
+    content: { width: box, height: box, beadX: 0, beadY: 0 },
+    panel: { composerHeight: composerMinHeight(look.size), toastHeight: 0 }
+  }
 }
 
 export const usePillStore = create<PillState>()((set, get) => ({
   ...initialState(),
   setMode: (mode) => set({ mode, hovered: false, menu: null }),
+  setPanel: (panel) => set((state) => ({ panel: { ...state.panel, ...panel } })),
   setSigns: (signs) => set((state) => ({ signs: { ...state.signs, ...signs } })),
   setHovered: (hovered) => set({ hovered }),
   toggleMenu: (menu) => set((state) => ({ menu: menu === null || state.menu === menu ? null : menu })),
@@ -106,13 +133,19 @@ export function pillMenuHeight(state: Pick<PillState, 'menu' | 'bots'>): number 
 }
 
 /** The size the pill asks main for in its current state. */
-export function pillSizeRequest(state: Pick<PillState, 'mode' | 'hovered' | 'menu' | 'look' | 'bots'>): PillSizeRequest {
-  // Quick chat (B3), voice (C5), dictation (D2) and meeting notes (E5) add their own sizes and their hover buttons.
+export function pillSizeRequest(state: Pick<PillState, 'mode' | 'hovered' | 'menu' | 'look' | 'bots' | 'panel'>): PillSizeRequest {
+  const size = state.look.size
+  const { composerHeight, toastHeight } = state.panel
+  if (state.mode === 'quickChat') return quickChatSizeRequest({ size, composerHeight, toastHeight })
+  // Voice (C5), dictation (D2) and meeting notes (E5) add their own sizes and their hover buttons.
+  const expanded = state.hovered || state.menu !== null
+  // A reply toast at rest gives way to an open menu.
+  if (toastHeight > 0 && !state.menu) return restToastSizeRequest({ size, expanded, modeButtons: MODE_BUTTONS, toastHeight })
   return restSizeRequest({
-    size: state.look.size,
-    expanded: state.hovered || state.menu !== null,
+    size,
+    expanded,
     menu: state.menu,
-    modeButtons: 0,
+    modeButtons: MODE_BUTTONS,
     menuHeight: state.menu ? pillMenuHeight(state) : 0
   })
 }

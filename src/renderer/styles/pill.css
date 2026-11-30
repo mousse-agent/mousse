@@ -66,6 +66,11 @@ html.pill-page[data-theme='high-contrast'] .pill-root {
   height: var(--pill-bead);
   min-width: var(--pill-bead);
   border-radius: calc(var(--pill-bead) / 2);
+}
+
+/* The bot composer's material, shared by the bead, the capsule and Quick chat's composer. */
+.pill-page .pill-capsule,
+.pill-page .pill-composer {
   background-color: var(--pill-surface);
   background-image: linear-gradient(90deg, transparent, var(--pill-glint), transparent), var(--pill-sheen);
   background-size: 40% 1px, 100% 100%;
@@ -75,7 +80,8 @@ html.pill-page[data-theme='high-contrast'] .pill-root {
   -webkit-app-region: no-drag;
 }
 
-.pill-page .pill-capsule::after {
+.pill-page .pill-capsule::after,
+.pill-page .pill-composer::after {
   content: '';
   position: absolute;
   inset: 0;
@@ -244,4 +250,202 @@ html.pill-page[data-theme='high-contrast'] .pill-root {
   height: 26px;
   padding-top: 0;
   padding-bottom: 0;
+}
+
+/*
+ * Quick chat's composer: the bead grown into the bot composer, 360 px wide. The face keeps its place at rest (2 px in
+ * from the composer's edge); the field and Send follow it. Taller, the face and Send stay on the bead's line: the
+ * first one when it grows down, the last one when it grows up.
+ */
+.pill-page .pill-composer {
+  position: absolute;
+  display: flex;
+  align-items: flex-start;
+  box-sizing: border-box;
+  padding: 0 7px 0 2px;
+  border-radius: calc(var(--pill-composer-min) / 2);
+}
+
+.pill-page .pill-composer[data-align='end'] {
+  align-items: flex-end;
+}
+
+.pill-page .pill-composer[data-mirrored='true'] {
+  flex-direction: row-reverse;
+  padding: 0 2px 0 7px;
+}
+
+.pill-page .pill-composer-face {
+  display: block;
+  flex: none;
+  margin: calc((var(--pill-composer-min) - var(--pill-bead)) / 2) 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+}
+
+.pill-page .pill-composer-face:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.5);
+}
+
+/* The bot composer's field: 14.5/22 px, one line at the bead's height, then one line more per line, up to seven. */
+.pill-page .pill-composer-field {
+  flex: 1;
+  align-self: stretch;
+  min-width: 0;
+  box-sizing: border-box;
+  margin: 0;
+  padding: calc((var(--pill-composer-min) - 22px) / 2) 8px calc((var(--pill-composer-min) - 22px) / 2) 10px;
+  border: 0;
+  outline: none;
+  resize: none;
+  overflow-y: auto;
+  scrollbar-width: none;
+  background: none;
+  color: var(--text-primary);
+  font: 400 14.5px/22px var(--font-sans);
+  user-select: text;
+}
+
+.pill-page .pill-composer-field::placeholder {
+  color: var(--text-secondary);
+  opacity: 0.7;
+}
+
+/* Send: the composer's 30 px circle, lit with the accent once there is something to send. Stop takes its place while the
+   reply runs. */
+.pill-page .pill-send {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin: calc((var(--pill-composer-min) - 30px) / 2) 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(var(--accent-rgb), 0.16);
+  color: var(--accent);
+  transition: background-color var(--dur-fast, 0.12s), opacity var(--dur-fast, 0.12s);
+}
+
+.pill-page .pill-send:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.pill-page .pill-send:hover:not(:disabled) {
+  background-color: rgba(var(--accent-rgb), 0.26);
+}
+
+.pill-page .pill-send[data-ready='true'] {
+  background-image: var(--ui-sheen-accent), var(--gradient-accent);
+  color: var(--ui-on-accent);
+  box-shadow: var(--ui-specular-accent);
+}
+
+.pill-page .pill-send:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+/*
+ * The reply toast: the app's toast (toast.css), placed in the pill's window beside the composer or the bead instead
+ * of at the window's corner. One at a time, 360 px wide, with the pill's smaller drop so the window's edge never cuts
+ * it.
+ */
+.pill-page .pill-toaster {
+  right: auto;
+  bottom: auto;
+  z-index: 1;
+  transition: none;
+  --toast-drop: var(--pill-drop);
+  -webkit-app-region: no-drag;
+}
+
+.pill-page .pill-toast {
+  align-items: flex-start;
+  min-height: 0;
+  padding: 9px 8px 10px 14px;
+}
+
+.pill-page .pill-toast-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+/* What was asked: one quiet line. */
+.pill-page .pill-toast-question {
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The reply at the bot chat's size. It stops at the toast's 168 px and scrolls; Open in Mousse shows all of it. */
+.pill-page .pill-toast-reply {
+  max-height: 168px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  font-size: 14px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.pill-page .pill-toast-error .ui-toast-title {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: normal;
+}
+
+/* A run paused at a usage limit: when it goes on, under the title. */
+.pill-page .pill-toast-paused .ui-toast-message {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  white-space: normal;
+}
+
+.pill-page .pill-toast .bot-typing-status {
+  font-size: 12.5px;
+}
+
+.pill-page .pill-ask {
+  gap: 8px;
+  margin-top: 2px;
+}
+
+/* The bot chat's ask line: the shield, then what the agent wants to do. */
+.pill-page .pill-ask-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 13.5px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.pill-page .pill-ask-line > svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--text-secondary);
+}
+
+.pill-page .pill-toast-tools {
+  margin-bottom: -4px;
+}
+
+.pill-page .pill-toast-open {
+  margin-left: auto;
 }
