@@ -53,6 +53,7 @@ jobs:
           node-version: '24.20.0'
           cache: npm
       - run: npm ci
+      - run: npx vitest run tests/netEngine/appSessionVectors.test.ts
       - run: npm run typecheck
       - run: npm run lint
         env:
