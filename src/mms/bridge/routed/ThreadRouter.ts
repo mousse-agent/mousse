@@ -1,11 +1,11 @@
 import {
-  ROUTED_FORBIDDEN_KEYS,
   ROUTED_JOB_METHODS,
   ROUTED_METHODS,
   ROUTED_AGENT_KEY,
   ROUTED_AGENT_BOT_KEY,
   ROUTED_AGENT_CHAIN_KEY,
   ROUTED_SEND_WINDOW_KEY,
+  routedKeyForbidden,
   type RoutedRow
 } from '../../../shared/bridge/routed'
 import { FIRST_SEND_BINDING_CAPABILITY } from '../../protocol/types'
@@ -373,7 +373,7 @@ export class ThreadRouter implements ThreadRouterPort {
       // The owner answers a send once the turn is admitted, however long the turn runs.
       if (key === 'await' && method === 'orchestrator.send') continue
       // Numbers belong to the router: a window never picks one.
-      if ((ROUTED_FORBIDDEN_KEYS as readonly string[]).includes(key) || !row.keys.includes(key) || (key === 'seq' && row.sequenced))
+      if (routedKeyForbidden(row, key) || !row.keys.includes(key) || (key === 'seq' && row.sequenced))
         throw new DomainRpcError('invalid_params', `${method} does not take ${key} for a thread on another computer.`)
       // A chat message's references and thread links name threads the way the owner does; other text goes as written.
       params[key] = typeof value === 'string' && MESSAGE_TEXT_PARAMS[method] === key ? outgoingMessageText(value, context) : value

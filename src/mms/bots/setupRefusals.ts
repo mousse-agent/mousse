@@ -7,8 +7,9 @@ export const MODEL_UNAVAILABLE_TEXT = 'The model you picked is not available now
 export const customSlotName = (name: unknown): string => String(name ?? '').trim().toLowerCase()
 
 /**
- * Why the bot's computer refused a custom slot (`bots.model.setCustom`) or a new schedule (`bots.schedules.add`) before
- * anything was saved, and the words for it. Only the reason crosses the wire to another device; the device that sent
+ * Why the bot's computer refused a custom slot (`bots.model.setCustom`), a new schedule (`bots.schedules.add`) or the
+ * folder of a memory export from another device (`bots.memory.export`, `remoteSaveFolder`) before anything was saved,
+ * and the words for it. Only the reason crosses the wire to another device; the device that sent
  * the call says it in these words, from its own params, as the bot's computer does.
  */
 export const BOT_SETUP_REFUSALS = {
@@ -20,11 +21,16 @@ export const BOT_SETUP_REFUSALS = {
   custom_slot_pick: () => 'Pick a model on one of your provider entries.',
   model_unavailable: () => MODEL_UNAVAILABLE_TEXT,
   schedule_invalid: (p: Record<string, unknown>) => botScheduleProblem(p.when, p.prompt) ?? "This schedule can't be kept.",
-  schedule_limit: () => `A bot can have at most ${MAX_BOT_SCHEDULES} schedules, a ceiling only a runaway reaches. Remove some first.`
+  schedule_limit: () => `A bot can have at most ${MAX_BOT_SCHEDULES} schedules, a ceiling only a runaway reaches. Remove some first.`,
+  save_folder_missing: () => 'That folder is not there. Pick another one.',
+  save_folder_network: () => 'Network and device paths cannot be used from another computer.',
+  save_folder_hidden: () => 'Hidden folders cannot be used from another computer.',
+  save_folder_data: () => 'That folder is part of the Mousse data folder, or contains it. Pick another one.',
+  save_folder_sensitive: () => 'That folder holds credentials or settings, or is inside or above one that does, so another computer cannot save there.'
 } as const
 export type BotSetupRefusal = keyof typeof BOT_SETUP_REFUSALS
 
 /** The methods whose refusals carry a `BotSetupRefusal`. */
-export const BOT_SETUP_REFUSAL_METHODS: readonly string[] = ['bots.model.setCustom', 'bots.schedules.add']
+export const BOT_SETUP_REFUSAL_METHODS: readonly string[] = ['bots.model.setCustom', 'bots.schedules.add', 'bots.memory.export']
 
 export const isBotSetupRefusal = (value: unknown): value is BotSetupRefusal => typeof value === 'string' && Object.hasOwn(BOT_SETUP_REFUSALS, value)

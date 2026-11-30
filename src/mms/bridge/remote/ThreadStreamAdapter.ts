@@ -360,7 +360,7 @@ export class ThreadStreamAdapter {
 
   /**
    * Opens a stream only `spec.reader` may read (see `privateStreams.ts`), or returns the one that is
-   * open. One computer may hold 16 thread streams, one lists, one channel and 4 terminals; together
+   * open. One computer may hold 16 thread streams, one lists, one channel and 16 terminals; together
    * the computers hold 32 thread streams. A stream left idle is released first to make room.
    */
   openPrivate(spec: PrivateSpec): StreamDescriptor {

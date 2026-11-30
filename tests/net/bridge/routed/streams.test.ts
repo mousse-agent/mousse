@@ -161,7 +161,7 @@ describe('opening a private stream', () => {
   }, 60_000)
 
   it('refuses what a stream does not take, a thread that is not here, and a terminal that is not allowed', async () => {
-    const { call, ok, thread, f, policy, routes } = await routedOwner({ streams: true })
+    const { call, ok, thread, f, policy } = await routedOwner({ streams: true })
     const t = thread()
     const other = thread('Other')
     // Exactly the keys a kind takes.
@@ -219,13 +219,7 @@ describe('opening a private stream', () => {
       threadId: t.id,
       sequence: 0
     })
-    // A terminal of this thread that another computer (or the owner's window) opened is not this device's to read.
-    expect(
-      await call('stream.open', { kind: 'terminal', threadId: t.id, ptyId: 'pty-1' })
-    ).toMatchObject({ ok: false, error: { code: 'pty_not_found' } })
-    const claim = routes.terminals.claim(f.callerNode, t.id, 'a')
-    claim.created('pty-1')
-    claim.finish()
+    // A terminal of this thread, whoever opened it (another computer or the owner's window), is read like the device's own.
     const opened = (await ok('stream.open', {
       kind: 'terminal',
       threadId: t.id,
@@ -234,7 +228,7 @@ describe('opening a private stream', () => {
     expect(opened).toMatchObject({ kind: 'terminal', subject: 'mousse:pty:pty-1' })
   }, 60_000)
 
-  it('stays inside the quotas: 16 threads for one computer, 32 in all, one lists, one channel, 4 terminals', async () => {
+  it('stays inside the quotas: 16 threads for one computer, 32 in all, one lists, one channel, 16 terminals', async () => {
     const { thread, adapter } = await routedOwner({ streams: true })
     const threads = Array.from({ length: PRIVATE_STREAM_QUOTA.thread + 1 }, (_, i) =>
       thread(`T${i}`)
@@ -261,11 +255,11 @@ describe('opening a private stream', () => {
     // Lists and channel: one each, and they do not count as thread streams.
     expect(() => adapter!.openPrivate({ reader: c, kind: 'lists', subject: '' })).not.toThrow()
     expect(() => adapter!.openPrivate({ reader: c, kind: 'channel', subject: '' })).not.toThrow()
-    // Terminals: four per computer.
+    // Terminals: as many streams as a computer reads threads, so it can follow every terminal of a thread it works on.
     const pty = (n: number) => `${threads[0].id}:pty-${n}`
     for (let n = 0; n < PRIVATE_STREAM_QUOTA.terminal; n += 1)
       adapter!.openPrivate({ reader: c, kind: 'terminal', subject: pty(n) })
-    expect(() => adapter!.openPrivate({ reader: c, kind: 'terminal', subject: pty(9) })).toThrow(
+    expect(() => adapter!.openPrivate({ reader: c, kind: 'terminal', subject: pty(99) })).toThrow(
       expect.objectContaining({ code: 'rate_limited' })
     )
   }, 120_000)
