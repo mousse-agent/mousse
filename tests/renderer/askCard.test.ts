@@ -96,6 +96,10 @@ describe('an answered ask', () => {
     expect(host.querySelector('.ask-card-answer svg')).not.toBeNull()
   })
 
+  it('says when a command was allowed once', () => {
+    expect(askAnswerLine(ask({ title: 'run `rm -rf x`', status: 'allowed', once: true, allowedOnce: true }), true)).toBe('Allowed once: run `rm -rf x`')
+  })
+
   it('says how many pieces of work carry on, and words Not now and withdrawn', () => {
     // A limit the owner's work waits on: Allow carries that work on now, and says how many when it was several.
     expect(askAnswerLine(ask({ status: 'allowed', title: 'take up to 40 steps per run', carriesOn: true, carried: 3 }), true)).toBe('Allowed: take up to 40 steps per run. 3 pieces of work carry on now.')
@@ -130,6 +134,20 @@ describe('in the chat', () => {
     expect(line.textContent).toBe('You let Notes tidier use files on this computer')
     expect(line.getAttribute('title')).toBe('Allowed: use files on this computer')
     expect(host.querySelector('.bot-ask-buttons')).toBeNull()
+  })
+
+  it('a destructive command offers Allow once, Allow Full commands and Not now; each sends its own answer', async () => {
+    const command = ask({ title: 'run `rm -rf /home/me/site`', note: 'It deletes /home/me/site, outside the bot’s folders.', once: true })
+    await show(command)
+    expect(button('Allow')).toBeUndefined()
+    await click(button('Allow once'))
+    expect(fake.calls).toContainEqual(['answer', 'b1', 'k1', 'allow_once'])
+    act(() => root.unmount())
+    root = createRoot(host)
+    fake.calls.length = 0
+    await show(command)
+    await click(button('Allow Full commands'))
+    expect(fake.calls).toContainEqual(['answer', 'b1', 'k1', 'allow'])
   })
 
   it('exports the memory to the folder picked, then closes the ask', async () => {

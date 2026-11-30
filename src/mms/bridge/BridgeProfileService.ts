@@ -2,11 +2,12 @@ import { join } from 'node:path'
 import { accessPresetOf } from '../../shared/net/accessPresets'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import type { NetDomainComposition, NetRuntime, NetService } from '../net/NetService'
-import type { BotRuntimeAdapter, Clock, RpcCaller, SyncSession } from '../net/contracts'
+import type { BotRuntimeAdapter, Clock, RpcCaller, RpcContext, SyncSession } from '../net/contracts'
 import { systemClock } from '../net/clock'
 import { NodeStreamAuthority } from '../net/sync/nodeAuthority'
 import {
   NetError,
+  newId,
   type Roster,
   type PresenceMessage,
   type BotId,
@@ -33,7 +34,7 @@ import { RemoteBotViews } from './routed/remoteBotViews'
 import type { BotReachPort } from '../protocol/botReachPort'
 import type { BotDeviceChoice } from '../../shared/bots/personal/deviceAccess'
 import { remoteListMethods } from './remote/RemoteLists'
-import { botDeviceLimitFrom, remoteBotMethods } from './remote/RemoteBots'
+import { botDeviceLimitFrom, botOfSendMethod, remoteBotMethods } from './remote/RemoteBots'
 import { BotStaging, stagedFileLost } from './remote/botStaging'
 import { cleanDeviceName } from '../../shared/bridge/editorAsk'
 import { phoneSpeechMethods } from './remote/speech'
@@ -131,13 +132,16 @@ export class BridgeProfileService {
     const reach = createBotReach({
       access: (botId) => access.get(botId).access,
       choices: () => access.choices(),
-      level: (node) => rt.policy.get(node as NodeId).bots,
+      level: (node) =>
+        services.netEngine?.phoneBotChoice(node as NodeId) === 'pending' ? 'off' : rt.policy.get(node as NodeId).bots,
       // A blocked device, or one not connected here, reads nothing here, so it does not hold a bot back from the
       // streams every device may read.
       devices: () =>
         this.peers
           .accountDevices()
-          ?.filter((node) => !rt.policy.isBlocked(node) && this.peers.connected(node)),
+          ?.filter(
+            (node) => !rt.policy.isBlocked(node) && (services.netEngine?.phoneBotChoice(node) || this.peers.connected(node))
+          ),
       changes: [
         (listener) => access.onChange(listener),
         (listener) => rt.policy.onChange(() => listener()),
@@ -151,6 +155,7 @@ export class BridgeProfileService {
     const feedCallers = new Map<string, RpcCaller>()
     const botReach: BotReachPort = {
       ...reach,
+      isPhone: (node) => services.netEngine?.phoneBotChoice(node as NodeId) !== undefined,
       grant: (node) => {
         const caller = feedCallers.get(node)
         if (!caller) return undefined
@@ -616,6 +621,8 @@ export class BridgeProfileService {
     for (const method of remoteBotMethods({
       browsers: this.botViews,
       staging: botStaging,
+      // A message's files sent with it: held where a thread call's large values are, each send bound to one bot's chat.
+      sends: staging,
       // A memory export from another device goes in a folder here it could make a project, never in or above these.
       saveFolders: { homes: () => [services.getProfileHomeDir(), services.getHomeDir()] },
       // Each bot's applets, kept where its thread published them; read and saved only through a message of that bot.
@@ -759,7 +766,8 @@ export class BridgeProfileService {
     const computersPort = remoteComputersPort({
       services,
       client: this.router.client,
-      computers: () => (this.router.enabled() ? this.router.pairedComputers() : undefined),
+      // One-way computers too (status `not_used`): `computer_list` leaves them out, and an agent that names one is told why.
+      computers: () => (this.router.enabled() ? this.router.pairedComputers({ notUsed: true }) : undefined),
       status: (node) => this.router.statusOf(node),
       self: () => rt.identity.self()?.node
     })
@@ -1166,8 +1174,10 @@ export class BridgeProfileService {
     this.peers.changed()
   }
   /**
-   * The bytes of a value another computer sends with a message (`stage.put` on the bulk lane), checked like its
-   * `routed.send.open`: refused before the first byte and before each one after, once that computer may not make it.
+   * The bytes of a value another device sends with a message (`stage.put` on the bulk lane), checked like the call that
+   * opened its send: refused before the first byte and before each one after, once that device may not make it. A
+   * thread call's values pass `routed.send.open`'s access; a bot message's files pass the bot gate of `bots.send.open`
+   * (the device's bot level here, and that bot within its reach), so a device that lost the bot writes nothing more.
    */
   stagedWrite(
     caller: RpcCaller,
@@ -1175,7 +1185,18 @@ export class BridgeProfileService {
     events: { held(received: number): void; failed(error: unknown): void }
   ): StagedWrite {
     if (this.stopped) throw new NetError('cancelled')
-    const allowed = (): void => void this.options.runtime.rpc.authorizedMethod(routedNetMethod('send.open'), caller)
+    const rpc = this.options.runtime.rpc
+    const method = this.staging.sendMethodOf(request.stage)
+    const botId = method === undefined ? undefined : botOfSendMethod(method)
+    const allowed =
+      botId === undefined
+        ? (): void => void rpc.authorizedMethod(routedNetMethod('send.open'), caller)
+        : (): void => {
+            const opened = rpc.authorizedMethod('bots.send.open', caller)
+            // The method's own gate, as a call of it naming this bot passes it.
+            const context: RpcContext = { id: newId('rpc'), caller, signal: new AbortController().signal, deadlineAt: this.clock.now(), progress: () => undefined }
+            opened.authorize?.({ botId }, context)
+          }
     return this.staging.beginWrite(caller.node, request.stage, request.offset, request.bytes, allowed, events)
   }
 

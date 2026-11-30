@@ -51,8 +51,7 @@ export function LetDeviceInDialog({
   status,
   initial,
   onClose,
-  onSetUp,
-  onAddPhone
+  onSetUp
 }: {
   status: NetEngineStatus | undefined
   /** Opens at this step instead of a code for the nearest ready way. */
@@ -60,8 +59,6 @@ export function LetDeviceInDialog({
   onClose: () => void
   /** Opens Reach this computer for a way that needs setting up there (the dialog closes). */
   onSetUp: (way: NetEngineWay) => void
-  /** Add a phone (the old networking's phones, Mousse ID builds); absent where phones can't be added. */
-  onAddPhone?: () => void
 }) {
   const engine = status && status.helper.state !== 'not_in_build' ? status : undefined
   const ready = engine?.helper.state === 'running'
@@ -253,13 +250,6 @@ export function LetDeviceInDialog({
               <WayRow way={way} options={wayOptions} onPick={pickWayFromMenu} />
             )}
           </>
-        )}
-        {onAddPhone && !answering && view !== 'tunnel' && (
-          <div className="engine-pair-foot">
-            <button type="button" className="engine-quiet-btn" onClick={onAddPhone}>
-              Add a phone
-            </button>
-          </div>
         )}
         {(ways.error || (error && view !== 'code')) && (
           <p role="alert" className="chat-error">
@@ -491,7 +481,8 @@ function CodeStep({
 
   const joined =
     allowed &&
-    status.devices.find((device) => device.name === allowed.name && device.direction !== 'out')
+    (status.devices.find((device) => device.phoneInvitation === invite?.invitation && device.deviceKind === 'phone') ??
+      status.devices.find((device) => device.deviceKind !== 'phone' && device.name === allowed.name && device.direction !== 'out'))
   if (allowed)
     return joined ? (
       <JoinedLine device={joined} />

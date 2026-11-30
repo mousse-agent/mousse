@@ -52,10 +52,14 @@ html.pill-page[data-theme='high-contrast'] .pill-root {
   }
 }
 
-/* The bead's ring in the window: dragging it moves the pill. */
+/* The parts of the pill's current state, laid out inside the window's fixed frame around the bead. */
+.pill-page .pill-stage {
+  position: absolute;
+}
+
+/* The bead's ring: dragging it moves the pill (through main, as the face does). */
 .pill-page .pill-drag {
   position: absolute;
-  -webkit-app-region: drag;
 }
 
 /* At rest the capsule is the bead: a circle of --pill-bead. Hovered it grows into a capsule of the same height. */

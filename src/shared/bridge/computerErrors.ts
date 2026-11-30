@@ -8,6 +8,7 @@ export const COMPUTER_ERROR_CODES = [
   'computer_connecting',
   'computer_offline',
   'computer_needs_update',
+  'computer_not_used',
   'computer_forbidden',
   'computer_outdated',
   'mixed_computers',
@@ -25,7 +26,7 @@ export function isComputerErrorCode(value: unknown): value is ComputerErrorCode 
  * Why a call to another computer failed, in one fixed set. The per-computer connection state maps onto the same names,
  * so a window, a bot and an agent say the same thing about the same computer.
  */
-export const COMPUTER_FAILURE_KINDS = ['connecting', 'offline', 'busy', 'no_answer', 'denied', 'update', 'uncertain'] as const
+export const COMPUTER_FAILURE_KINDS = ['connecting', 'offline', 'busy', 'no_answer', 'denied', 'update', 'not_used', 'uncertain'] as const
 
 export type ComputerFailureKind = (typeof COMPUTER_FAILURE_KINDS)[number]
 
@@ -40,6 +41,7 @@ const KIND_OF_CODE: Readonly<Record<string, ComputerFailureKind>> = {
   computer_not_allowed: 'denied',
   computer_outdated: 'update',
   computer_needs_update: 'update',
+  computer_not_used: 'not_used',
   outcome_uncertain: 'uncertain'
 }
 
@@ -107,9 +109,19 @@ export function computerFailureLine(kind: ComputerFailureKind, computer: string)
       return `Access denied on ${computer}`
     case 'update':
       return 'Update needed'
+    case 'not_used':
+      return 'Not used from here'
     case 'uncertain':
       return 'May have happened'
   }
+}
+
+/**
+ * Why a computer paired one way can't be used from here (`computer_not_used`): it uses this computer, and the other
+ * direction is off. Says where it is turned on, so nobody waits for it to come online.
+ */
+export function notUsedMessage(computer: string): string {
+  return `This computer doesn't use ${computer}: they are paired one way, so only ${computer} uses this one. To use it from here, choose "Use ${computer} from here…" on its row in Settings → Devices.`
 }
 
 /**

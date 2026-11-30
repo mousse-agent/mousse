@@ -669,6 +669,20 @@ describe('remote subagents (issue #469)', () => {
     ])
   })
 
+  it('a computer paired one way (it uses this one, which never calls it) is left out of computer_list, and naming it says why without calling it', async () => {
+    const { steps, out, say, mac, startOnMac } = remoteWorld()
+    mac.allowed = [{ node: MAC, name: 'Studio Mac', status: 'not_used' }, { node: 'node-win', name: 'Windows box', status: 'online' }]
+    steps['go'] = async (tools) => {
+      out.list = await tools.listComputers() as Json
+      out.named = await startOnMac(tools, 'Mac tester')
+    }
+    await say('go')
+    expect(out.list.computers.map((computer: Json) => computer.name)).toEqual(['Windows box'])
+    // Never "offline, retry later": the other direction is off, and the words say where it is turned on.
+    expect(out.named).toMatchObject({ started: false, code: 'computer_not_used', message: expect.stringContaining('"Use Studio Mac from here…" on its row in Settings → Devices') })
+    expect(mac.methods()).toEqual([])
+  })
+
   it('model_list reads what that computer offers; a model it does not offer is refused before anything exists there, and a level travels with the model', async () => {
     const { d, parent, steps, out, say, mac, startOnMac } = remoteWorld()
     mac.snapshots = [{

@@ -5,7 +5,7 @@ import type { AddOptionMethod, CustomModel, HarnessCaps, HarnessDriverKind, Inst
 import type { NeutralTool } from '../../shared/harness/tools'
 import type { CodexModelRoute, ModelRouteView } from '../../shared/harness/modelRoute'
 import type { PermissionLimits } from '../../shared/permissionMode'
-import type { CliProviderConfigPatch, ConfiguredProvider, ProviderLoginResult, ProviderUsage, UseLimitResetResponse } from '../../shared/providerAuth'
+import type { CliProviderConfigPatch, ConfiguredProvider, ProviderLoginResult, ProviderUsage, UseLimitResetResponse, UsageProxyKeyResult } from '../../shared/providerAuth'
 import type { LlmModelOption, LlmProviderOption } from '../../shared/settings'
 import type { UserQuestionService } from '../orchestrator/UserQuestionService'
 import type { AcpSource } from './acp/preset'
@@ -129,7 +129,7 @@ export interface ManagedInstall {
 }
 
 /** What a runtime says of the account's usage; the gateway adds the instance's id and name. */
-export type RuntimeUsage = Pick<ProviderUsage, 'status' | 'windows' | 'message' | 'manageUrl' | 'source' | 'readAt' | 'plan' | 'resets'>
+export type RuntimeUsage = Pick<ProviderUsage, 'status' | 'windows' | 'message' | 'manageUrl' | 'source' | 'readAt' | 'plan' | 'resets' | 'proxy' | 'accounts' | 'planCredits'>
 
 /** Runtime facts as a runtime reports them; the gateway stamps the instance and its counters. */
 export type RuntimeFactsReport = Omit<RuntimeFacts, 'instanceId' | 'configRevision' | 'accountGeneration'>
@@ -325,6 +325,8 @@ export interface NativeCompactRequest {
 export interface DriverRuntime {
   /** The turn runtime of this instance. */
   readonly adapter: ProviderAdapter
+  /** Whether this runtime holds a bot to its authority, when that depends on the entry's selected executable. */
+  botAuthority?(): boolean
   /**
    * The transport of its single-request route (`HarnessDriver.oneShotRoute`): it carries the runner's request once and reports
    * what comes back (`oneShot/runner.ts`). `spec` names the model and what the request is for; its text comes from the
@@ -378,6 +380,11 @@ export interface DriverRuntime {
    * reads the limits again. Absent: the provider has no resets to use.
    */
   useLimitReset?(creditId: string | undefined, signal: AbortSignal): Promise<UseLimitResetResponse>
+  /**
+   * The management key of the local CLI-to-API proxy the usage is read through (`providers.setUsageProxyKey`):
+   * saved for that proxy only after it accepts the key, never returned. Absent: the usage reads no proxy.
+   */
+  usageProxyKey?: { set(key: string, signal?: AbortSignal): Promise<UsageProxyKeyResult>; clear(): void }
   /** `force` skips the runtime's own cache (Recheck; turn admission without `identity`). */
   auth(options: { force: boolean; signal?: AbortSignal }): Promise<AuthReading>
   /**
@@ -433,6 +440,16 @@ export interface DriverRuntime {
   installState?(): { installing: boolean; progress?: string }
   /** A Mousse-managed install and its known version. */
   managed?(): ManagedInstall | undefined
+  /**
+   * The version of Mousse's own install that the last update replaced, kept on disk for Roll back; undefined when
+   * none is kept. Read with every snapshot: no hashing, no process.
+   */
+  keptInstall?(): { version: string } | undefined
+  /**
+   * Roll back: makes the kept version the one that runs again, in place and without a download, and keeps the
+   * one it replaces (Update returns to it). Throws, saying why, when the kept files are gone or changed.
+   */
+  restoreInstall?(onProgress: (progress: InstallProgress) => void): Promise<void | InstallResult>
   /**
    * The runtime runs only Mousse's own install, at the version Mousse ships: no binary on PATH is
    * ever used, and an update is a newer version Mousse ships, not the vendor's latest.

@@ -641,7 +641,7 @@ export class ClaudeLockedGate {
   }
 
   /** The authority's own decision on a call, with no side effect. */
-  private decide(toolName: string, args: Record<string, unknown>): Decision & { classified?: Classified } {
+  private decide(toolName: string, args: Record<string, unknown>, callId?: string): Decision & { classified?: Classified } {
     if (this.turn.policyAppeared?.()) return { ok: false, reason: CLAUDE_MANAGED_POLICY_REFUSAL }
     const authority = this.turn.authority
     const classified = this.classify(toolName)
@@ -679,7 +679,7 @@ export class ClaudeLockedGate {
         if (patternEscapes(toolName === 'Glob' ? args.pattern : toolName === 'Grep' ? args.glob : undefined))
           return { ok: false, reason: `This bot searches only inside its folders: give ${toolName} a relative pattern and a path.` }
         const resolved = inFolder(args, this.turn.cwd, authority.workspace?.scratch)
-        const decided = checkBuiltinCall(authority, CLAUDE_NATIVE_TOOLS, toolName, resolved, this.ownStorage(classified.neutral, resolved))
+        const decided = checkBuiltinCall(authority, CLAUDE_NATIVE_TOOLS, toolName, resolved, this.ownStorage(classified.neutral, resolved), callId)
         return decided.ok ? { ok: true, classified } : { ok: false, reason: checkMessage(decided) }
       }
     }
@@ -690,11 +690,11 @@ export class ClaudeLockedGate {
    * A built-in that passes is counted on the activation's tool counter. Locked Claude offers no
    * count limit, so the count never refuses here.
    */
-  preToolUse(toolName: string, args: Record<string, unknown>): Decision {
+  preToolUse(toolName: string, args: Record<string, unknown>, toolUseId?: string): Decision {
     if (this.cutting) return { ok: false, reason: CLAUDE_CUT_REFUSAL }
     // Fails closed: a check or count that throws (a busy bots.db) denies the call.
     try {
-      const decided = this.decide(toolName, args)
+      const decided = this.decide(toolName, args, toolUseId)
       if (!decided.ok) return decided
       this.noteCommand(decided.classified)
       if (decided.classified?.kind === 'builtin') this.turn.authority.counters.charge('tool')
@@ -723,7 +723,8 @@ export class ClaudeLockedGate {
   }
 
   private allow(toolName: string, args: Record<string, unknown>, toolUseId: string): Decision {
-    const decided = this.decide(toolName, args)
+    // The same call as its PreToolUse (by its id): a command allowed once is this one call's in both checks.
+    const decided = this.decide(toolName, args, toolUseId)
     if (!decided.ok) return decided
     const classified = decided.classified!
     this.noteCommand(classified)

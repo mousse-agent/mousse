@@ -175,23 +175,26 @@ export class PeerDirectory {
 
   /**
    * The other computers whose threads are listed: v1 devices of the roster that are not this one, not revoked,
-   * connected here, not blocked and not phones; then the engine pairings that serve and are not blocked.
-   * `undefined` when v1 is the only source and its roster cannot be read.
+   * connected here, not blocked and not phones; then the engine pairings that serve, are not blocked and are used from
+   * here (a pairing made one way the other way round is `not_used`: nothing of it can be used from this computer).
+   * `notUsed` keeps those too, for an agent that names one to be told why. `undefined` when v1 is the only source and
+   * its roster cannot be read.
    */
-  computers(): ComputerRef[] | undefined {
+  computers(options: { notUsed?: boolean } = {}): ComputerRef[] | undefined {
     const engine = this.engine()
     const v1 = this.v1On() ? v1Computers(this.options.net) : []
     if (!v1 && !engine) return undefined
     const rt = engine ? this.options.net.runtime() : undefined
     const paired = (engine?.rows() ?? [])
-      .filter((row) => !rt!.policy.get(row.node).blocked)
+      .filter((row) => row.kind !== 'phone' && !rt!.policy.get(row.node).blocked && (options.notUsed || !this.notUsed(row.node)))
       .map((row) => ({ node: row.node, name: row.name || 'the other computer' }))
     return [...(v1 ?? []), ...paired]
   }
 
   /**
    * The other computers whose bots are listed. Like `computers`, but a roster device that is away stays (its bots are
-   * listed offline from their copy), and an engine pairing that no longer accepts this one is left out, so its bots go.
+   * listed offline from their copy), and an engine pairing that no longer accepts this one, or that this one does not
+   * use, is left out, so its bots go.
    * `v1Unknown` when v1 is on and its roster can't be read while the engine's pairings are known: the v1 devices are
    * then neither listed nor forgotten. `undefined` when nothing can be known now (the engine still starting, or v1 the
    * only source and its roster unreadable).
@@ -203,9 +206,14 @@ export class PeerDirectory {
     if (!v1 && !engine) return undefined
     const rt = engine ? this.options.net.runtime() : undefined
     const paired = (engine?.rows() ?? [])
-      .filter((row) => !rt!.policy.get(row.node).blocked && engine!.accepted?.(row.node) !== false)
+      .filter((row) => row.kind !== 'phone' && !rt!.policy.get(row.node).blocked && engine!.accepted?.(row.node) !== false && !this.notUsed(row.node))
       .map((row) => ({ node: row.node, name: row.name || 'the other computer' }))
     return { computers: [...(v1 ?? []), ...paired], v1Unknown: !v1 }
+  }
+
+  /** Paired one way the other way round: it uses this computer, and this one never calls it (its status `not_used`). */
+  private notUsed(node: NodeId): boolean {
+    return this.options.engine()?.computerStatus?.(node)?.kind === 'not_used'
   }
 
   name(node: NodeId, fallback = 'the other computer'): string {

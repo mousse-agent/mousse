@@ -523,6 +523,19 @@ describe('what a private stream carries', () => {
     for (const entry of shared.threads) expect(entry).not.toHaveProperty('lineage')
   }, 60_000)
 
+  it("carries the owner's model-list revision in its lists stream, which moves when its default model changes", async () => {
+    const { ok, f } = await routedOwner({ streams: true })
+    const opened = (await ok('stream.open', { kind: 'lists' })) as RoutedStreamOpened
+    const stream = (opened.descriptor as { id: never }).id
+    const first = readStream(f, stream, 'mousse:lists').snapshot as { models?: unknown }
+    expect(first.models).toEqual(expect.any(String))
+    // A phone's lists carry none.
+    expect(new MmsListsSource(f.mms as unknown as ListsServices).snapshot()).not.toHaveProperty('models')
+    // The default model is part of what another computer's composer reads (a fresh home lists no provider to change).
+    f.mms.settings.set({ provider: { llmProvider: 'claude-subscription', model: 'a-model-picked-here' } } as never)
+    await vi.waitFor(() => expect((readStream(f, stream, 'mousse:lists').snapshot as { models?: unknown }).models).not.toBe(first.models), { timeout: 10_000 })
+  }, 60_000)
+
   it('reports every state a row shows, including Waiting and Paused, and where a thread came from', async () => {
     const { thread, f } = await routedOwner()
     const a = thread('Asking'),

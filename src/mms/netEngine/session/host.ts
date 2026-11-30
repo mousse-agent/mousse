@@ -70,7 +70,8 @@ export interface EngineHostPort {
   /** A `mousse.botview` stream from a caller this connection serves: one live view of a bot's browser. */
   botview?(connection: EngineConnection, stream: EngineStream): void
   /** The caller said its name in `hello` (`<computer> (<profile>)`, or empty) and its app's session features. */
-  calledBy?(caller: EngineCaller, name: string, features: string[]): void
+  calledBy?(caller: EngineCaller, name: string, features: string[], deviceKind?: 'phone'): void
+  isPhone?(caller: EngineCaller): boolean
   /** The session features said in the hello reply (`SESSION_FEATURES` without it). */
   features?(): readonly string[]
   /**
@@ -156,14 +157,15 @@ export class EngineHost {
       return
     }
     const channel = new Channel(stream)
+    const botLane = stream.label === 'mousse.botrpc' || stream.label === 'mousse.botsub'
     let count = 0
     let sub: HostSubscription | undefined
-    const refuse = (error: unknown): void => {
+    const refuse = (error: unknown, phone = false): void => {
       // Once this side has answered (an upload refused at its first message, whose chunks were already on the
       // way), what follows is read and dropped: a reset now could discard the answer before it leaves.
       if (!channel.isOpen()) return
       try {
-        channel.send({ t: 'error', error: toWireError(error) })
+        channel.send({ t: 'error', error: this.wireError(stream.label, error, phone) })
         channel.end()
       } catch {
         channel.reset('internal')
@@ -171,10 +173,12 @@ export class EngineHost {
     }
     channel.onMessage((message) => {
       const first = count++ === 0
+      let phone = false
       try {
         if (this.closed) throw new NetError('peer_offline')
         // Read for every message: a pairing removed or a grant replaced serves nothing more.
         const caller = this.port.caller(this.connection)
+        phone = botLane && this.port.isPhone?.(caller) === true
         if (stream.label === 'mousse.sub' || stream.label === 'mousse.botsub') {
           if (first) {
             if (message.header.t !== 'subscribe') throw new NetError('bad_request')
@@ -195,12 +199,20 @@ export class EngineHost {
           sub?.request(message.header)
           return
         }
-        void this.route(stream.label, channel, message, first, caller, stream.role).catch(refuse)
+        void this.route(stream.label, channel, message, first, caller, stream.role).catch((error) => refuse(error, phone))
       } catch (error) {
         if (sub) sub.end(error)
-        else refuse(error)
+        else refuse(error, phone)
       }
     })
+  }
+
+  private wireError(label: EngineStream['label'], error: unknown, phone: boolean) {
+    const wire = toWireError(error)
+    // A refused bot and an unknown bot stay indistinguishable.
+    return phone && !wire.reason && (label === 'mousse.botrpc' || label === 'mousse.botsub') && wire.code === 'stream_unknown'
+      ? { ...wire, reason: 'bot_unavailable' }
+      : wire
   }
 
   private async route(
@@ -229,7 +241,8 @@ export class EngineHost {
           const features = Array.isArray(h.features)
             ? h.features.filter((feature): feature is string => typeof feature === 'string')
             : []
-          this.port.calledBy?.(caller, typeof h.name === 'string' ? h.name : '', features)
+          const deviceKind = h.deviceKind === 'phone' ? 'phone' : undefined
+          this.port.calledBy?.(caller, typeof h.name === 'string' ? h.name : '', features, deviceKind)
           // The caller's role here now (§8.4): it learns a role edit from the hello of the connection the edit
           // makes it open again. It only records it; this side enforces from its own grant.
           channel.send({
@@ -329,7 +342,10 @@ export class EngineHost {
       channel.end()
     } catch (error) {
       if (!channel.isOpen()) return
-      channel.send({ t: 'error', error: toWireError(error) })
+      channel.send({
+        t: 'error',
+        error: this.wireError(bot ? 'mousse.botrpc' : 'mousse.rpc', error, bot && this.port.isPhone?.(caller) === true)
+      })
       channel.end()
     }
   }

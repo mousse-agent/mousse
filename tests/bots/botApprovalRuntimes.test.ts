@@ -26,7 +26,7 @@ beforeEach(async () => {
   f = botFixture()
   invoices = join(f.base, 'Invoices')
   mkdirSync(invoices)
-  botId = (await createBot(f, { name: 'Penny', reply: 'Hello.' })).botId
+  botId = (await createBot(f, { name: 'Penny', reply: 'Hello.', commands: false })).botId
 })
 
 afterEach(() => f.close())

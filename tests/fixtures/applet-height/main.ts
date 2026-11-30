@@ -48,9 +48,12 @@ async function main() {
   const reports = new Map<string, number[]>()
   const errors: string[] = []
   const frame = (height: number) => ({ x: 0, y: 0, width: 600, height })
+  const fixedFrame = new Set<string>()
+  const states: unknown[] = []
   const onEvent = (event: AppletRuntimeEvent) => {
     if (event.type === 'error') errors.push(`${event.runtimeId}: ${String(event.payload)}`)
-    if (event.type !== 'resize') return
+    if (event.type === 'state') states.push(event.payload)
+    if (event.type !== 'resize' || fixedFrame.has(event.runtimeId)) return
     reports.get(event.runtimeId)!.push(event.payload as number)
     void host.resize(event.runtimeId, event.payload as number)
   }
@@ -79,6 +82,16 @@ async function main() {
       manager.unmount(name)
       await host.remove(name)
     }
+    // A page that fits its content to its width, in a frame of fixed height (the panel, or the inline cap). Wide, it is
+    // just taller than the frame; one scrollbar narrower, just shorter. Without room kept for the root scrollbar the
+    // scrollbar would come and go every frame. The page records its width over a second once it has loaded.
+    const fit = 'const root=document.documentElement,box=document.getElementById("box"),seen=[];new ResizeObserver(()=>{const width=root.clientWidth;box.style.height=(width>=595?310:290)+"px";if(seen.length&&seen.at(-1)!==width)seen.push(width)}).observe(root);setTimeout(()=>seen.push(root.clientWidth),500);setTimeout(()=>mousseApplet.saveState(seen),1500)'
+    fixedFrame.add('fitted')
+    await host.place('fitted', manager.mount({ runtimeId: 'fitted', threadId: 'thread', revisionId: 'rev-fitted', source: { html: '<div id="box"></div>', css: '', js: fit } }), frame(300))
+    for (let waited = 0; waited < 50 && !states.length; waited++) await delay(100)
+    const widths = { fitted: states[0] ?? null }
+    manager.unmount('fitted')
+    await host.remove('fitted')
     // The page itself is unpainted in the app, so the chat behind it shows through; what the applet paints stays.
     const backdrop: Record<string, number[]> = {}
     for (const [name, html] of Object.entries({ plain: '<p>Plain</p>', painted: '<div style="height:200px;background:#123456">Painted</div>' })) {
@@ -90,7 +103,7 @@ async function main() {
       manager.unmount(name)
       await host.remove(name)
     }
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ reports: result, errors, backdrop }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ reports: result, errors, backdrop, widths }))
   } finally {
     manager.destroy()
     window.destroy()

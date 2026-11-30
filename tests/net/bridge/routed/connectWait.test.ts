@@ -1,8 +1,8 @@
 /**
  * The computer's status is the only gate of a call to it. Connecting, the call waits for the status to change (never
  * asking again on a timer), at most `connectWaitMs`, and goes on once it is online, or is "connecting" if it still is.
- * Offline, cut off for its version, or no longer letting this computer in, it fails at once with that kind and nothing
- * is sent. Bot calls and version reads go through the same gate. A computer without a status (a v1 device) is asked
+ * Offline, cut off for its version, no longer letting this computer in, or paired one way so this computer never calls
+ * it, it fails at once with that kind and nothing is sent. Bot calls and version reads go through the same gate. A computer without a status (a v1 device) is asked
  * for its session as it is.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -26,7 +26,7 @@ const statusOf = (kind: ComputerStatusKind): ComputerStatus =>
     revision: 1,
     lastSeenAt: undefined,
     links: { out: kind === 'online' ? 'ready' : 'down', in: false },
-    facts: { calls: true, accepted: kind !== 'denied' },
+    facts: { calls: kind !== 'not_used', accepted: kind !== 'denied' },
     ...(kind === 'update' ? { side: 'here' } : {})
   }) as ComputerStatus
 
@@ -144,7 +144,9 @@ describe('a call to a computer whose status is not callable', () => {
   it.each([
     ['offline', 'computer_offline', 'ANIMATRIX is offline.'],
     ['update', 'computer_needs_update', 'Update Mousse here to use ANIMATRIX.'],
-    ['denied', 'computer_forbidden', 'ANIMATRIX refused this device.']
+    ['denied', 'computer_forbidden', 'ANIMATRIX refused this device.'],
+    // Paired one way (it uses this computer, which never calls it): not offline, and never retried as if it were.
+    ['not_used', 'computer_not_used', expect.stringContaining('"Use ANIMATRIX from here…" on its row in Settings → Devices')]
   ] as const)('fails at once when %s, with its kind, and sends nothing', async (kind, code, message) => {
     const c = client(kind)
     for (const attempt of [

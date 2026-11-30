@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import type { BotChatMessage, BotSummary } from '../../shared/bots/personal/chat'
 import type { BotReplyEvent } from '../../shared/bots/personal/methods'
-import { SILENT_REPLY } from '../../shared/bots/personal/wakes'
+import { liveSilentText } from '../../shared/bots/personal/wakes'
 import type { ChatMessage } from '../../shared/types'
 import { assistantDisplayText } from '../chat/adapters/mousseToUI'
 
@@ -94,12 +94,9 @@ function botOfThread(threadId: string): BotSummary | undefined {
 
 /** What of a home-thread reply the chat may show: its words, without a Stop's mark, an applet's source or the runtime's placeholder. */
 export function liveReplyText(content: string): string {
-  // A turn that stays quiet writes only the silent marker, and nothing is posted (`withoutSilentMarker`): it never
-  // shows, nor its first characters while it is being written.
-  const lines = assistantDisplayText(content).split('\n').filter((line) => line.trim() !== SILENT_REPLY)
-  const last = lines.at(-1)?.trim() ?? ''
-  if (last.startsWith('[') && SILENT_REPLY.startsWith(last)) lines.pop()
-  let text = lines.join('\n')
+  // The silent marker never shows, wherever it stands, nor its first characters while it is being written; a reply the
+  // marker makes silent shows nothing (`liveSilentText`).
+  let text = liveSilentText(assistantDisplayText(content))
   // An applet is shown from what the turn published, once its message is posted: its source never shows.
   const applet = text.search(/^ {0,3}(`{3,}|~{3,})[ \t]*mousse-applet/m)
   if (applet >= 0) text = text.slice(0, applet)

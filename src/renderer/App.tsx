@@ -21,6 +21,7 @@ import { QuickActionEditorHost } from './components/QuickActionEditor'
 import { WorkspaceLoading } from './components/WorkspaceLoading'
 import type { GitSetup } from '../shared/gitSetup'
 import { WarmChat } from './components/WarmChat'
+import { ChatWallpaper } from './components/ChatWallpaper'
 import { showSavedView } from './lib/warmHandover'
 
 import { LinuxWindowResizeHandles } from './components/LinuxWindowResizeHandles'
@@ -678,6 +679,7 @@ export default function App() {
           ? <Suspense fallback={<div className="automations-page" hidden={!automationsOpen} />}><AutomationsPage /></Suspense>
           : <div className="automations-page" hidden={!automationsOpen} />)}
         {profileReady && usageOpen && <div className="usage-rail-page">
+          <ChatWallpaper />
           <Suspense fallback={null}><SubscriptionUsagePage key={profileId} onClose={() => setUsageOpen(false)} /></Suspense>
         </div>}
         <div className="app-workspace" data-workspace-swap={workspaceSwap ?? undefined} data-inbox-thread={inboxThread || undefined} style={{ display: railPageOpen && !inboxThread ? 'none' : 'flex', flex: 1, minWidth: 0, minHeight: 0 }}>

@@ -9,7 +9,7 @@ import type { NewBotAccess } from '../../shared/bots/personal/deviceAccess'
 import { withMark, noMarks, type BotMark, type BotMarksByRef } from '../../shared/bots/personal/marks'
 import { DEFAULT_BOT_FILTER, type BotListFilter, type BotStateFilter } from '../lib/botList'
 import { attachmentTooLargeText } from '../../shared/bots/personal/attachments'
-import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_ATTACHMENTS, type BotChatAttachment, type BotComputerChoice, type BotElsewhereComputer, type BotShownRows, type BotsPersonalV2Result } from '../../shared/bots/personal/methods'
+import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_ATTACHMENTS, type BotAskAnswer, type BotChatAttachment, type BotComputerChoice, type BotElsewhereComputer, type BotShownRows, type BotsPersonalV2Result } from '../../shared/bots/personal/methods'
 import type { BotTransferResult } from '../../shared/bots/personal/transfer'
 import type { BotFaceState } from '../components/bots/face/BotFace'
 import type { AttachedFile } from '../components/ChatComposer'
@@ -19,10 +19,13 @@ import { botRetryOf } from '../components/bots/botRetry'
 import { expandComposerQuotes, insertQuoteToken, registerQuote } from '../lib/composerQuotes'
 import { expandComposerThreadChips } from '../lib/composerThreadChips'
 import { expandComposerBotChips } from '../lib/composerBotChips'
+import { expandComposerAttachmentChips } from '../lib/composerAttachmentChips'
+import { formatSentChip } from '../../shared/inlineAttachments'
 import { clearBotLiveReplies, noteBotReply, noteBots, noteBotStopAsked, noteThreadMessage, setBotLiveReplySources } from './botLiveReplies'
 import { adoptFilePreview } from '../components/bots/fileImageCache'
 import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
-import { copyRemotePictures, filesToSend, forgetFailedRemoteFiles, forgetRemoteBot, holdRemotePreview, isRemoteBot, onRemoteFileCopied, placeRemoteFiles, recheckRemoteCopies, resetRemoteBotFiles, setRemoteBotLookup, type RemoteFileRead } from './remoteBotFiles'
+import { copyRemotePictures, filesToSend, forgetFailedRemoteFiles, forgetRemoteBot, holdRemotePreview, isRemoteBot, onRemoteFileCopied, placeRemoteFiles, recheckRemoteCopies, remoteBotPicturesOf, resetRemoteBotFiles, setRemoteBotLookup, type RemoteFileRead } from './remoteBotFiles'
+import { againPictures, resetRemotePictures } from '../lib/remotePictures'
 import type { ChatReference } from '../../shared/chatReferences'
 import { threadLink } from '../../shared/threadLink'
 import { useBotBrowserStore } from './botBrowserStore'
@@ -94,7 +97,7 @@ export interface NewBotDraft {
   /** The Images row (#1088): a model to make pictures with, or null (none, the default). */
   image: BotModelPick | null
   /**
-   * Devices (under New bot's More): the owner's other devices turned on for the new bot, none at first (this computer alone). Sent
+   * The Devices step: the owner's other devices turned on for the new bot, none at first (this computer alone). Sent
    * only to a service that takes it.
    */
   devices: string[]
@@ -104,10 +107,25 @@ export interface NewBotDraft {
    * computer's.
    */
   node: string | null
+  /** The step New bot shows, so closing and reopening returns to it. */
+  step: NewBotStep
   /** The owner typed or picked something: a click beside the dialog no longer closes it. */
   touched: boolean
 }
-const EMPTY_NEW_BOT: NewBotDraft = { look: null, name: '', description: '', model: null, slots: null, image: null, devices: [], node: null, touched: false }
+/** New bot's steps: the look, what it does (name and sentence), where it runs, and (with other devices) which reach it. */
+export type NewBotStep = 'look' | 'about' | 'runsOn' | 'devices'
+const EMPTY_NEW_BOT: NewBotDraft = { look: null, name: '', description: '', model: null, slots: null, image: null, devices: [], node: null, step: 'look', touched: false }
+
+/**
+ * The step that can fix a refused create: a model no longer offered is Runs on's, a name or sentence the service
+ * refuses is What it does's. Anything else (no answer, a busy service) stays where Create bot was pressed.
+ */
+export function newBotStepForFailure(cause: unknown, current: NewBotStep): NewBotStep {
+  const code = cause && typeof cause === 'object' && 'code' in cause ? String((cause as { code: unknown }).code) : ''
+  if (code === 'model_unavailable') return 'runsOn'
+  if (code === 'invalid_params' || code === 'bot_invalid') return 'about'
+  return current
+}
 
 interface BotsState {
   profileId: string | null
@@ -217,7 +235,7 @@ interface BotsState {
   stop(botId: string): Promise<void>
   /** Stops one piece of work (the line above the composer); the chat goes on. */
   stopWork(botId: string, workId: string): Promise<void>
-  answer(botId: string, askId: string, answer: 'allow' | 'not_now'): Promise<void>
+  answer(botId: string, askId: string, answer: BotAskAnswer): Promise<void>
   snoozeReminder(botId: string, messageId: string, choice: import('../../shared/bots/personal/chat').BotSnoozeChoice): Promise<boolean>
   /**
    * The owner taps one of a question's answers: it is their reply to the question, which the bot answers. False when it
@@ -241,12 +259,14 @@ interface BotsState {
   openNewBot(): void
   /** Closes New bot; what was put in stays for the next time it opens. */
   closeNewBot(): void
-  setNewBotDraft(change: Partial<Omit<NewBotDraft, 'touched'>>): void
+  setNewBotDraft(change: Partial<Omit<NewBotDraft, 'touched' | 'step'>>): void
   /**
    * New bot's rows once Runs on's choices come: the draft's rows, else `last` (the owner's last bot's picks), each kept
    * only while `offered` (a pick no longer offered is empty again). Seeding is not putting anything in.
    */
   seedNewBotRows(last: BotShownRows | undefined, offered: (pick: BotModelPick) => boolean): void
+  /** Moves New bot to a step; moving alone is not putting anything in. */
+  setNewBotStep(step: NewBotStep): void
   /**
    * One create at a time: a second call while one is on its way gets the same answer. `node`: made on that other
    * computer (New bot's "Lives on"), where this one has Full bot access.
@@ -401,7 +421,7 @@ const happyTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 const bySeq = (a: BotChatMessage, b: BotChatMessage) => a.seq - b.seq
 /** Reads the copy here of a file of a bot of another computer. */
-const readRemoteFile: RemoteFileRead = (botId, ref) => bots().remoteFile(botId, ref)
+export const readRemoteFile: RemoteFileRead = (botId, ref) => bots().remoteFile(botId, ref)
 /**
  * `botId`'s `messages` with `incoming` added or replaced by id, in seq order. A bot of another computer's files are
  * placed (`remoteBotFiles.ts`), and its pictures without a copy here are read.
@@ -563,6 +583,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       removed.clear()
       reactions.clear()
       resetRemoteBotFiles()
+      resetRemotePictures()
       clearBotLiveReplies()
       set({ profileId, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
         reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, aboutOpen: false, aboutFocus: null, dialog: null,
@@ -703,6 +724,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       if (first) set((state) => ({ chatLoad: { ...state.chatLoad, [botId]: 'loading' } }))
       // Pictures of a bot of another computer that could not be read are tried again as its chat is read again.
       forgetFailedRemoteFiles(botId)
+      againPictures(remoteBotPicturesOf(botId))
       // Its copies known here are asked for again: kept on this computer as recently shown, or read again if let go.
       recheckRemoteCopies(botId, readRemoteFile)
       try {
@@ -824,7 +846,12 @@ export const useBotsStore = create<BotsState>((set, get) => {
     },
 
     async send(botId, spokenText, onSaved, options) {
-      const typed = spokenText?.trim() ?? expandComposerBotChips(expandComposerThreadChips(expandComposerQuotes(get().drafts[botId] ?? ''))).trim()
+      // A file's chip goes as its bracket (`[image: shot.png]`), as a thread's prompt sends it: the bot reads which file
+      // is meant where (it gets every file by its path), and the bubble draws the bracket as the file's chip again.
+      const typed = spokenText?.trim() ?? expandComposerAttachmentChips(
+        expandComposerBotChips(expandComposerThreadChips(expandComposerQuotes(get().drafts[botId] ?? ''))),
+        (entry) => formatSentChip({ kind: entry.kind, name: entry.name }) || entry.name
+      ).trim()
       // A bot of another computer takes words and files; this computer's threads are not sent there.
       const remote = isRemoteBot(botId)
       const attachments = get().attachments[botId] ?? []
@@ -1132,6 +1159,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
       })
     },
 
+    setNewBotStep(step) { set((state) => ({ error: state.errorBotId === null ? null : state.error, newBotDraft: { ...state.newBotDraft, step } })) },
+
     create(input) {
       if (createOperation) return createOperation
       const owner = epoch
@@ -1152,7 +1181,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
           return bot
         } catch (cause) {
           if (owner !== epoch) return null
-          set({ error: createFailureText(cause), errorBotId: null, busy: false })
+          set((state) => ({ error: createFailureText(cause), errorBotId: null, busy: false, newBotDraft: { ...state.newBotDraft, step: newBotStepForFailure(cause, state.newBotDraft.step) } }))
           // An answer that never came may still have made the bot: the list shows it if so.
           void get().refresh()
           return null

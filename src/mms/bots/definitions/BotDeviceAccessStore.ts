@@ -159,6 +159,29 @@ export class BotDeviceAccessStore {
     this.write(this.fileLike(state, bots))
   }
 
+  /** Sets a newly paired phone on the current bots in one write. Later edits use each bot's own choice. */
+  setPhoneAccess(botIds: readonly string[], node: string, enabled: boolean): void {
+    const state = this.read()
+    const bots: Record<string, StoredBotDeviceAccess> = Object.fromEntries(
+      [...state.bots].map(([id, entry]) => [id, copyOf(entry.access)])
+    )
+    let changed = false
+    for (const id of botIds) {
+      const { access } = this.get(id)
+      const nodes = access.mode === 'chosen' ? access.nodes : []
+      if (nodes.includes(node) === enabled) continue
+      const picked = enabled ? [...nodes, node] : nodes.filter((other) => other !== node)
+      const next: BotDeviceAccess = picked.length ? { mode: 'chosen', nodes: picked } : { mode: 'this_computer' }
+      const problem = botDeviceAccessProblem(next)
+      if (problem) throw new Error(problem)
+      bots[id] = next
+      changed = true
+    }
+    if (!changed) return
+    if (state.broken) this.putAside()
+    this.write(this.fileLike(state, bots))
+  }
+
   /**
    * Takes devices that are no longer on the account off every bot's list (`present` says which are). A device removed
    * from the account and added again starts with no bot picked for it. Nothing is written when nothing changes, nor

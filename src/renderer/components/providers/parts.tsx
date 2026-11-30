@@ -139,8 +139,11 @@ export function BrowseButton({
   )
 }
 
-/** A command to run in a terminal, with a copy button: the advisory update, a terminal sign-in. */
-export function CommandBox({ command, label = 'Copy command', onCopy }: { command: string; label?: string; onCopy?: () => void }) {
+/**
+ * A command to run in a terminal, with a copy button: the advisory update, a terminal sign-in. `plain` sets it in the
+ * page's own type on a soft fill, with no outline.
+ */
+export function CommandBox({ command, label = 'Copy command', onCopy, plain }: { command: string; label?: string; onCopy?: () => void; plain?: boolean }) {
   const [copied, setCopied] = useState(false)
   useEffect(() => {
     if (!copied) return
@@ -148,10 +151,16 @@ export function CommandBox({ command, label = 'Copy command', onCopy }: { comman
     return () => clearTimeout(timer)
   }, [copied])
   return (
-    <span className="prov-command">
-      <code className="prov-command-text" title={command}>
-        {command}
-      </code>
+    <span className={plain ? 'prov-command is-plain' : 'prov-command'}>
+      {plain ? (
+        <span className="prov-command-text" title={command}>
+          {command}
+        </span>
+      ) : (
+        <code className="prov-command-text" title={command}>
+          {command}
+        </code>
+      )}
       <button
         type="button"
         className="settings-icon-btn prov-micro"

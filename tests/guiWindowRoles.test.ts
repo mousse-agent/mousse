@@ -83,6 +83,8 @@ let completedChannels: { system: boolean; toast: boolean; sound: boolean }
 let displayHandler: Parameters<Session['setDisplayMediaRequestHandler']>[0]
 const openMousse = vi.fn(async (): Promise<BrowserWindow> => main as unknown as BrowserWindow)
 const resizePill = vi.fn(() => ({ width: 236, height: 141, beadX: 180, beadY: 0, menuSide: 'below' }))
+const dragPill = { dragStart: vi.fn(), dragMove: vi.fn(), dragEnd: vi.fn(() => ({ width: 68, height: 68, beadX: 0, beadY: 0 })) }
+const shapePill = { setShape: vi.fn(), setPointerThrough: vi.fn() }
 const hidePill = vi.fn(async () => {})
 const notifyHideRefused = vi.fn()
 const recordingStarted = vi.fn()
@@ -136,7 +138,7 @@ beforeEach(() => {
     browserView: { init() {} },
     warmStart: { observe },
     pill: {
-      getWindow: () => ({ window: pillWindow, resize: resizePill, focusForTyping, notifyHideRefused, recordingStarted }),
+      getWindow: () => ({ window: pillWindow, resize: resizePill, focusForTyping, notifyHideRefused, recordingStarted, ...dragPill, ...shapePill }),
       hide: hidePill,
       openMousse,
       shortcutStatus: () => shortcuts.getStatus()
@@ -373,6 +375,40 @@ it('resizes the pill for a menu and returns the menu side', async () => {
   const size = { layout: 'menu', width: 236, height: 141, beadSize: 56 }
   await expect(invoke('pill:resize', pill, size)).resolves.toMatchObject({ menuSide: 'below' })
   expect(resizePill).toHaveBeenCalledWith(size)
+})
+
+it('lets only the pill page drag the pill, by a real screen point', async () => {
+  const point = { x: 900.5, y: 312 }
+  for (const channel of ['pill:dragStart', 'pill:dragMove', 'pill:dragEnd']) {
+    await expect(invoke(channel, main, point)).rejects.toThrow('only available in the pill')
+  }
+  for (const bad of [undefined, { x: 1 }, { x: Number.NaN, y: 1 }, { x: '1', y: 2 }]) {
+    await expect(invoke('pill:dragMove', pill, bad)).rejects.toThrow('screen point')
+  }
+  expect(dragPill.dragStart).not.toHaveBeenCalled()
+  expect(dragPill.dragMove).not.toHaveBeenCalled()
+  await invoke('pill:dragStart', pill, point)
+  await invoke('pill:dragMove', pill, point)
+  expect(dragPill.dragMove).toHaveBeenCalledWith(point)
+  await expect(invoke('pill:dragEnd', pill)).resolves.toEqual({ width: 68, height: 68, beadX: 0, beadY: 0 })
+  expect(dragPill.dragStart).toHaveBeenCalledOnce()
+  expect(dragPill.dragMove).toHaveBeenCalledOnce()
+})
+
+it('lets only the pill page set the rectangles that take its clicks', async () => {
+  const rects = [{ x: 336, y: 440, width: 56, height: 56 }, { x: 300, y: 500, width: 236, height: 141.5 }]
+  await expect(invoke('pill:setShape', main, rects)).rejects.toThrow('only available in the pill')
+  await expect(invoke('pill:setPointerThrough', main, true)).rejects.toThrow('only available in the pill')
+  const tooMany = Array.from({ length: 33 }, () => rects[0])
+  for (const bad of [undefined, {}, tooMany, [{ x: 1, y: 1, width: -1, height: 1 }], [{ x: Number.NaN, y: 1, width: 1, height: 1 }], [null]]) {
+    await expect(invoke('pill:setShape', pill, bad)).rejects.toThrow('32 rectangles')
+  }
+  await expect(invoke('pill:setPointerThrough', pill, 'yes')).rejects.toThrow('clicks go through')
+  expect(shapePill.setShape).not.toHaveBeenCalled()
+  await invoke('pill:setShape', pill, [{ ...rects[0], extra: 'dropped' }, rects[1]])
+  expect(shapePill.setShape).toHaveBeenCalledWith(rects)
+  await invoke('pill:setPointerThrough', pill, true)
+  expect(shapePill.setPointerThrough).toHaveBeenCalledWith(true)
 })
 
 it.each(['pill first', 'main first'])('only the main window announces a completion and receives focus (%s)', (order) => {

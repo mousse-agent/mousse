@@ -20,7 +20,7 @@ let botId: string
 beforeEach(async () => {
   f = botFixture()
   await f.bots.reconcileOnStartup()
-  botId = (await createBot(f, { name: 'Pip', description: 'Keep my day in order.', reply: 'Hello.' })).botId
+  botId = (await createBot(f, { name: 'Pip', description: 'Keep my day in order.', reply: 'Hello.', commands: false })).botId
 })
 
 afterEach(() => {

@@ -16,6 +16,7 @@ import { forgetWorktreeFolders, refreshWorktreeFolders, setWorktreeFolders } fro
 import { registerBranchNamer } from './workspace/branchNaming'
 import { AgentEpisodeStore } from './agents/AgentEpisodeStore'
 import { join } from 'path'
+import { UsageProxyKeyStore } from './providers/usageProxyKeys'
 import { EventEmitter } from 'node:events'
 import { homedir, hostname } from 'os'
 import { MousseConfigStore } from './config/MousseConfigStore'
@@ -313,6 +314,8 @@ export class MmsProfileServices {
   readonly providerAuth: ProviderAuthService
   readonly antigravity: AntigravityProviderService
   readonly claudeSubscription: ClaudeSubscriptionProviderService
+  /** The CLI-to-API proxy keys saved in Mousse (`UsageProxyKeyStore`), shared by Claude's and Codex's usage. */
+  readonly usageProxyKeys: UsageProxyKeyStore
   /** Codex through `codex app-server`, reusing the terminal `codex login` (never logged out). */
   readonly codex: CodexProviderService
   /** Provider instances of this profile: the agents callers pick by `{ instanceId, model }`. */
@@ -605,7 +608,12 @@ export class MmsProfileServices {
       this.events.emit({ channel: 'providers:install', data: { instanceId: 'antigravity', type: 'progress', message } })
     // Every profile uses the terminal Claude sign-in, like Codex. Both find their CLI through the
     // gateway (the inherited PATH first, then the login shell's) and start through its spawn path.
+    // The CLI-to-API proxy keys saved in Mousse, one per proxy origin: Claude's usage and a Codex entry on
+    // the same proxy read the same key. Kept where Claude's usage first saved them.
+    const usageProxyKeys = new UsageProxyKeyStore(join(homeDir, 'providers', 'claude-subscription', 'usage-proxy-keys.json'))
+    this.usageProxyKeys = usageProxyKeys
     this.claudeSubscription = new ClaudeSubscriptionProviderService(homeDir, this.questions, {
+      proxyKeys: usageProxyKeys,
       findBinary: () => this.harnessImpl?.findBinaryFor(CLAUDE_INSTANCE_ID),
       runAuth: harnessAuthRunner(CLAUDE_INSTANCE_ID),
       launchConfig: launchOf(CLAUDE_INSTANCE_ID),
@@ -780,7 +788,7 @@ export class MmsProfileServices {
           }),
           onLockedProcess: superviseBotProcess
         }),
-        codexDriver({ builtIn: () => this.codex }),
+        codexDriver({ builtIn: () => this.codex, proxyKeys: () => this.usageProxyKeys }),
         antigravityDriver({ builtIn: () => this.antigravity }),
         acpDriver({ agents: agentInstalls }),
         cursorDriver(),
@@ -1637,6 +1645,13 @@ export class MmsProfileServices {
       loginStart: loginStartQuestion(shared.installationHome),
       net: this.net,
       bridge: () => this.bridgeService,
+      setPhoneBotAccess: (node, enabled) => {
+        const bots = this.personalBots
+        if (!bots) throw new Error('Bots are unavailable on this computer.')
+        const ids = bots.botIds()
+        this.botDeviceAccess.setPhoneAccess(ids, node, enabled)
+        for (const id of ids) bots.reachChanged(id)
+      },
       // "<computer> (<profile>)", as the other computer's question names it (§5.1).
       name: () => {
         const computer = computerNameIfKnown() || hostname()

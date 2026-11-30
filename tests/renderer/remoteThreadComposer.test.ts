@@ -222,6 +222,67 @@ describe('/new', () => {
   })
 })
 
+describe("a new chat in a project of the other computer", () => {
+  const PROJECT = `${STUDIO}:prj-app`
+  /** This computer's empty thread the new chat shows; each test has its own, as a Send holds the one it sent. */
+  let draft: Thread
+  let drafts = 0
+  /** The chat the studio makes while the first message is typed: empty, in its project. */
+  const early = { ...thread(`${STUDIO}:thread-early`, STUDIO), name: 'New Chat', startedAt: undefined, projectId: PROJECT } as unknown as Thread
+  async function show(): Promise<void> {
+    draft = { ...thread(`draft-remote-${++drafts}`), name: 'New Chat', startedAt: undefined } as unknown as Thread
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    useAppStore.setState({ projects: [{ id: PROJECT, name: 'app', path: '/Users/me/app', node: STUDIO }] } as never)
+    await render(draft, { draft: { projectId: PROJECT, node: STUDIO, worktreeEnabled: true } })
+  }
+
+  it('is made there once its first message has text, so its worktree is made while it is typed, and Send uses it', async () => {
+    const { resetRemoteChats } = await import('../../src/renderer/lib/remoteChatPreparation')
+    resetRemoteChats()
+    create = vi.fn(async () => early)
+    await show()
+    expect(create).not.toHaveBeenCalled()
+    await type('Fix the')
+    await type('Fix the build')
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(create).toHaveBeenCalledWith(undefined, PROJECT, { worktreeEnabled: true, node: STUDIO, prepare: true })
+    await click(button('Send message'))
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(useAppStore.getState().activeThreadId).toBe(early.id)
+  })
+
+  it('is made again at Send when the chat made early has a message already (sent from elsewhere)', async () => {
+    const { resetRemoteChats } = await import('../../src/renderer/lib/remoteChatPreparation')
+    resetRemoteChats()
+    const atSend = { ...early, id: `${STUDIO}:thread-at-send` } as unknown as Thread
+    create = vi.fn(async (_name?: string, _projectId?: string, opts?: { prepare?: boolean }) => opts?.prepare ? early : atSend)
+    await show()
+    await type('Fix the build')
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    await act(async () => useAppStore.getState().upsertThread({ ...early, startedAt: now } as Thread))
+    await click(button('Send message'))
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(useAppStore.getState().activeThreadId).toBe(atSend.id)
+  })
+
+  it('is made again at Send, as before, when its checkout changed after it was made', async () => {
+    const { resetRemoteChats } = await import('../../src/renderer/lib/remoteChatPreparation')
+    resetRemoteChats()
+    const atSend = { ...early, id: `${STUDIO}:thread-at-send` } as unknown as Thread
+    create = vi.fn(async (_name?: string, _projectId?: string, opts?: { prepare?: boolean }) => opts?.prepare ? early : atSend)
+    await show()
+    await type('Fix the build')
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    await act(async () => useAppStore.getState().setComposerWorkspaceDraft(draft.id, { projectId: PROJECT, node: STUDIO, worktreeEnabled: false } as never))
+    await settle(4)
+    await click(button('Send message'))
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(create.mock.calls[1][2]).not.toHaveProperty('prepare')
+    expect(useAppStore.getState().activeThreadId).toBe(atSend.id)
+  })
+})
+
 describe('files and projects dropped on the composer', () => {
   it("refuses one of this computer in plain words, and takes one of the thread's own folder", async () => {
     await render(REMOTE)

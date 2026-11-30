@@ -4,7 +4,7 @@ import { pasteText, undoPaste } from '../pill/textDelivery'
 import { ACCESSIBILITY_SETTINGS_URL } from '../pill/textDelivery/keys'
 import type { SystemAudioHost } from '../pill/systemAudio'
 import { forwardPillEvent } from '../pill/pillEvents'
-import type { PillShortcutStatus, PillSizeRequest } from '../../shared/pill'
+import type { PillShapeRect, PillShortcutStatus, PillSizeRequest } from '../../shared/pill'
 import type { PasteResult, UndoHandle, UndoResult } from '../../shared/pillTextDelivery'
 import { ROLLOUT_METHOD_LIST } from '../../shared/updateRollout'
 import type { BotTelling } from '../../shared/bots/personal/telling'
@@ -257,7 +257,7 @@ export interface GuiIpcServices {
   systemAudio?: SystemAudioHost
   pill?: {
     shortcutStatus?: () => PillShortcutStatus
-    getWindow(): Pick<PillWindow, 'window' | 'resize' | 'focusForTyping' | 'notifyHideRefused' | 'recordingStarted'> | null
+    getWindow(): Pick<PillWindow, 'window' | 'resize' | 'focusForTyping' | 'notifyHideRefused' | 'recordingStarted' | 'dragStart' | 'dragMove' | 'dragEnd' | 'setShape' | 'setPointerThrough'> | null
     openMousse(): Promise<BrowserWindow | null>
     hide(): Promise<void>
     quit(): void
@@ -726,6 +726,31 @@ export function registerGuiIpc(
       throw new Error('The pill needs a valid content size.')
     }
     return pill.resize(size)
+  })
+  // A drag of the bot's face: the page says when it starts, where the pointer goes on screen, and when it ends.
+  const pointerOf = (pointer: unknown): { x: number; y: number } => {
+    const { x, y } = (pointer ?? {}) as { x?: unknown; y?: unknown }
+    if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) {
+      throw new Error('The pill needs the pointer\'s screen point.')
+    }
+    return { x, y }
+  }
+  registerHandler('pill:dragStart', (event, pointer: unknown) => requirePill(event.sender.id).dragStart(pointerOf(pointer)))
+  registerHandler('pill:dragMove', (event, pointer: unknown) => requirePill(event.sender.id).dragMove(pointerOf(pointer)))
+  registerHandler('pill:dragEnd', (event) => requirePill(event.sender.id).dragEnd())
+  registerHandler('pill:setShape', (event, rects: unknown) => {
+    const pill = requirePill(event.sender.id)
+    const valid = Array.isArray(rects) && rects.length <= 32 && rects.every((rect) => {
+      const { x, y, width, height } = (rect ?? {}) as Record<string, unknown>
+      return [x, y, width, height].every((value) => typeof value === 'number' && Number.isFinite(value)) &&
+        (width as number) >= 0 && (height as number) >= 0
+    })
+    if (!valid) throw new Error('The pill needs up to 32 rectangles for its shape.')
+    pill.setShape((rects as PillShapeRect[]).map(({ x, y, width, height }) => ({ x, y, width, height })))
+  })
+  registerHandler('pill:setPointerThrough', (event, through: unknown) => {
+    if (typeof through !== 'boolean') throw new Error('The pill needs to say whether clicks go through it.')
+    requirePill(event.sender.id).setPointerThrough(through)
   })
   let pillDeliveriesInFlight = 0
   const deliverWithoutFocusing = async <T>(pill: ReturnType<typeof requirePill>, deliver: () => Promise<T>): Promise<T> => {
@@ -2888,7 +2913,7 @@ export function registerGuiIpc(
   }
 
   /** `opts.node`: create the chat on another of the user's computers; the daemon sends the call there. */
-  const createParams = (name: string | undefined, projectId: string | undefined, opts: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> } | undefined) => ({
+  const createParams = (name: string | undefined, projectId: string | undefined, opts: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> } | undefined) => ({
     name: name?.trim() || 'New Chat',
     projectId,
     ...(typeof opts?.worktreeEnabled === 'boolean' ? { worktreeEnabled: opts.worktreeEnabled } : {}),
@@ -2907,10 +2932,12 @@ export function registerGuiIpc(
     // Which of them the person picked, so only those are remembered for the project.
     ...(Array.isArray(opts?.picked) && opts.picked.length && !opts.node ? { picked: opts.picked } : {}),
     // A chat created for a message being sent is listed at once; a chat on another computer is listed when its message arrives.
-    ...(opts?.started === true && !opts.node ? { started: true } : {})
+    ...(opts?.started === true && !opts.node ? { started: true } : {}),
+    // A chat on another computer made while its first message is typed: that computer makes its worktree at once.
+    ...(opts?.prepare === true && opts.node ? { prepare: true } : {})
   })
 
-  registerHandler('threads:create', async (_e, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
+  registerHandler('threads:create', async (_e, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
     const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>(
       'threads.create',
       createParams(name, projectId, opts)
@@ -2922,7 +2949,7 @@ export function registerGuiIpc(
 
   registerHandler(
     'threads:createAndSelect',
-    async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
+    async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
       assertCanSelectThread(event.sender.id)
       const res = await guiMms.request<{ thread: { id: string }; threads: unknown[] }>(
         'threads.create',

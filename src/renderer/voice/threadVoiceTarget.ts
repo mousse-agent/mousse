@@ -21,21 +21,42 @@ export interface VoiceThreadSource {
 
 /** C4 passes the composer Send handler with a text override, including its admission errors. */
 export function createThreadVoiceTarget(threadId: string, send: VoiceTarget['send']): VoiceTarget {
+  return shownThreadVoiceTarget(() => threadId, send)
+}
+
+/**
+ * A new chat's voice chat: no thread until its first spoken message makes one (`followed` is null until then), then
+ * that thread, as `createThreadVoiceTarget` follows it. The chat on screen moves to it; voice chat ends if it moves
+ * anywhere else.
+ */
+export function createNewChatVoiceTarget(followed: () => string | null, send: VoiceTarget['send']): VoiceTarget {
+  return shownThreadVoiceTarget(followed, send)
+}
+
+function shownThreadVoiceTarget(followed: () => string | null, send: VoiceTarget['send']): VoiceTarget {
   const { profileId } = useAppStore.getState()
+  // The thread followed, while it is the one shown in this profile: null before a new chat's first message made it.
+  const shown = () => {
+    const threadId = followed()
+    const state = useAppStore.getState()
+    return threadId !== null && state.activeThreadId === threadId && state.profileId === profileId ? threadId : null
+  }
   return createQuickChatVoiceTarget(async (text, options) => {
     const state = useAppStore.getState()
-    if (state.activeThreadId !== threadId || state.profileId !== profileId) throw new Error('The conversation was closed')
+    if (state.profileId !== profileId || (followed() !== null && shown() === null)) throw new Error('The conversation was closed')
     await send(text, options)
   }, {
     getSnapshot: () => {
+      const threadId = shown()
+      if (threadId === null) return { threadId: null, messages: [] }
       const state = useAppStore.getState()
-      if (state.activeThreadId !== threadId || state.profileId !== profileId) return { threadId: null, messages: [] }
       return { threadId, messages: state.messages, turn: state.turnStates[threadId], activity: state.threadActivity[threadId] }
     },
     subscribe: (refresh) => useAppStore.subscribe((state, previous) => {
+      const threadId = followed()
       if (state.messages !== previous.messages || state.activeThreadId !== previous.activeThreadId ||
-        state.profileId !== previous.profileId || state.turnStates[threadId] !== previous.turnStates[threadId] ||
-        state.threadActivity[threadId] !== previous.threadActivity[threadId]) refresh()
+        state.profileId !== previous.profileId || (threadId !== null && (state.turnStates[threadId] !== previous.turnStates[threadId] ||
+        state.threadActivity[threadId] !== previous.threadActivity[threadId]))) refresh()
     })
   })
 }

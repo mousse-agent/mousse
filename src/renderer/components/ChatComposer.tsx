@@ -46,7 +46,7 @@ import { ChatReferencePill, REFERENCE_ICONS, openChatReference, referenceTitle }
 import { threadIdsInText } from '../lib/threadReference'
 import { insertTranscript } from '../dictation/insertTranscript'
 import { useDictation } from '../dictation/useDictation'
-import { useVoiceChat, type VoiceChatSource } from '../voice/useVoiceChat'
+import { useVoiceChat, type VoiceChat, type VoiceChatSource } from '../voice/useVoiceChat'
 import type { VoiceSessionState } from '../voice/VoiceSession'
 import { useCommand } from '../commands/commandRegistry'
 import { formatBinding } from '../../shared/commands'
@@ -258,6 +258,11 @@ export interface ChatComposerProps {
    * runs, the footer is the voice bar and the words heard show in the box.
    */
   voiceChat?: VoiceChatSource
+  /**
+   * A voice chat the chat view runs in place of `voiceChat`, so it outlives this composer: a new chat's composer is
+   * mounted again on the thread its first spoken message made, and voice chat goes on there.
+   */
+  voiceSession?: VoiceChat
   /** What voice chat is doing, or null when it is not running (a bot chat's face follows it). */
   onVoiceChatStateChange?: (state: VoiceSessionState | null) => void
 }
@@ -348,6 +353,7 @@ export function ChatComposer({
   connecting: connectingProp,
   sendsWhenConnected = false,
   voiceChat: voiceChatSource,
+  voiceSession,
   onVoiceChatStateChange
 }: ChatComposerProps) {
   countRender('ChatComposer')
@@ -459,7 +465,8 @@ export function ChatComposer({
   }
   const dictation = useDictation({ disabled, onTranscript: insertDictation })
   const { isRecording, recordingPending, transcribing, recordingDuration } = dictation
-  const voiceChat = useVoiceChat(voiceChatSource)
+  const ownVoiceChat = useVoiceChat(voiceSession ? undefined : voiceChatSource)
+  const voiceChat = voiceSession ?? ownVoiceChat
   const voiceState = voiceChat.snapshot?.state ?? null
   const voiceActive = voiceState !== null
   const voiceStateListener = useRef(onVoiceChatStateChange)
@@ -632,7 +639,7 @@ export function ChatComposer({
     skillsPickerQuery === null &&
     !voiceActive
   // Voice chat is offered while the box holds nothing to send. The footer shows it only with no run going.
-  const voiceOffered = Boolean(voiceChatSource) && !voiceActive && input.trim() === '' && !hasAttachments &&
+  const voiceOffered = Boolean(voiceChatSource || voiceSession) && !voiceActive && input.trim() === '' && !hasAttachments &&
     !isRecording && !recordingPending && !transcribing && pendingReferences === 0 && !connecting
 
   useEffect(() => {

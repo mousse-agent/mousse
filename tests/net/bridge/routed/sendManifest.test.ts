@@ -9,9 +9,10 @@
  * - bytes: from what is held, from another offset, a newer write while an older one is open, damaged, another computer's
  * - the call: before every value is in, naming only some values, for another method, once complete, again with the same request id
  * - a restart of the owner mid-send; an accepted send kept as long as the ledger keeps its result, then swept
+ * - a message's files to a bot: the rows of its own block below
  */
 import { createHash } from 'node:crypto'
-import { closeSync, openSync, statSync, writeSync } from 'node:fs'
+import { closeSync, openSync, readFileSync, statSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { validateSendOpen } from '../../../../src/mms/bridge/routed/OwnerRoutes'
@@ -26,6 +27,9 @@ import { ROUTED_STAGE_PART_BYTES, routedNetMethod, routedVersions } from '../../
 import { NetError, newId, type NodeId } from '../../../../src/shared/net'
 import { cleanup } from '../hub/fixture'
 import { routedOwner, testClock } from './routedFixture'
+import { remoteBotMethods } from '../../../../src/mms/bridge/remote/RemoteBots'
+import type { RpcContext } from '../../../../src/mms/net/contracts'
+import { createBot } from '../../../bots/botFixture'
 
 afterEach(async () => {
   vi.restoreAllMocks()
@@ -288,5 +292,106 @@ describe('routed.send.open', () => {
     clock.advance(600_000)
     staging!.sweep()
     expect(opened(staging!.openSend(manifest, f.callerNode)).state).toBe('receiving')
+  }, 120_000)
+})
+
+/**
+ * A message's files to a bot, sent with it (`bots.send.open`, the bytes on the bulk lane, then `bots.chat.send` naming
+ * them as `sent`): the same send path as a thread call's values, behind the bot gate, each send bound to the device that
+ * opened it and to one bot's chat.
+ *
+ * Rows: a device that does not reach the bot; a send over a limit; the message before every file is in, once they all
+ * are, and again with the same request id; another bot's message, another device's, a thread call naming the files.
+ */
+describe("a message's files to a bot, sent with it", () => {
+  const png = (size: number, fill: number): Buffer => {
+    const data = Buffer.alloc(size, fill)
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(data)
+    return data
+  }
+  /** A bot call over the wire, as another computer makes it; a change, so with `idem` (fresh unless given). */
+  const botCall = (f: Awaited<ReturnType<typeof routedOwner>>['f'], method: string, params: unknown, idem = `idem-${newId('rpc')}`) =>
+    f.caller().rpc(method, params, { id: newId('rpc'), idem, deadlineMs: 20_000 })
+  const failure = async (work: Promise<unknown>): Promise<NetError> => {
+    try {
+      await work
+    } catch (error) {
+      return error as NetError
+    }
+    throw new Error('The call was not refused.')
+  }
+  const manifestOf = (files: Buffer[]) => files.map((bytes) => ({ size: bytes.length, blob: digest(bytes) }))
+
+  it('is refused, with nothing held, to a device that does not reach the bot, and over a limit', async () => {
+    let reaches = false
+    const { f, staging, bots } = await routedOwner({ staging: { caller: 300 * 1024 }, bots: { reaches: () => reaches } })
+    const file = png(100 * 1024, 1)
+    const gone = await failure(botCall(f, 'bots.send.open', { botId: bots!.botId, send: sendId(), items: manifestOf([file]) }))
+    expect(gone).toMatchObject({ code: 'stream_unknown' })
+    expect(staging!.used(f.callerNode)).toBe(0)
+    reaches = true
+    // Refused before the call is taken: certain, never a change that may have happened.
+    const full = await failure(botCall(f, 'bots.send.open', { botId: bots!.botId, send: sendId(), items: manifestOf([file, png(250 * 1024, 2)]) }))
+    // (This link passes on no reason but a forbidden one; the engine's passes it on.)
+    expect(full).toMatchObject({ code: 'conflict' })
+    expect(staging!.used(f.callerNode)).toBe(0)
+  }, 120_000)
+
+  it('takes the message only once every file is in, with the files attached; the same request again answers the first message', async () => {
+    const { f, staging, bots } = await routedOwner({ staging: {}, bots: {} })
+    const { botId } = bots!
+    const files = [png(300 * 1024, 1), png(40 * 1024, 2)]
+    const send = sendId()
+    const open = async () =>
+      (await botCall(f, 'bots.send.open', { botId, send, items: manifestOf(files) })) as { state: string; items: Array<{ stage: string; received: number }> }
+    const first = await open()
+    expect(first.state).toBe('receiving')
+    const stages = first.items.map((item) => item.stage)
+    const message = { botId, text: 'Look', clientRequestId: 'bot-files-1', sent: [{ stage: stages[0], name: 'a.png' }, { stage: stages[1], name: 'b.png' }] }
+    const chat = () => bots!.f.bots.service.chatList(botId, {}).messages.filter((row) => row.text === 'Look')
+
+    await writeAll(staging!, f.callerNode, stages[0]!, files[0]!)
+    // Refused before it is taken (certain, not a message that may have gone), and nothing runs.
+    expect(await failure(botCall(f, 'bots.chat.send', message, 'early'))).toMatchObject({ code: 'conflict' })
+    expect(chat()).toHaveLength(0)
+
+    await writeAll(staging!, f.callerNode, stages[1]!, files[1]!)
+    expect((await open()).state).toBe('complete')
+    const taken = (await botCall(f, 'bots.chat.send', message, 'bot-files-1')) as { message: { attachments: Array<{ name: string; path: string }> } }
+    expect(taken.message.attachments.map((file) => file.name)).toEqual(['a.png', 'b.png'])
+    const folder = bots!.f.bots.service.filesFolderOf(botId)
+    taken.message.attachments.forEach((file, index) => expect(readFileSync(join(folder, file.path)).equals(files[index]!)).toBe(true))
+    // The files are used up; the send is kept as accepted.
+    expect(staging!.used(f.callerNode)).toBe(0)
+    expect((await open()).state).toBe('accepted')
+
+    // The reply was lost: the same request is answered with the first message, and no second one is added.
+    expect(await botCall(f, 'bots.chat.send', message, 'bot-files-1')).toEqual(taken)
+    expect(chat()).toHaveLength(1)
+  }, 120_000)
+
+  it("never lets another bot's message, another device's, or a thread call take a send's files", async () => {
+    const { f, staging, bots, call, thread } = await routedOwner({ staging: {}, bots: {} })
+    const { botId } = bots!
+    const other = (await createBot(bots!.f, { name: 'Otto', reply: 'Hi.' })).botId
+    const file = png(50 * 1024, 3)
+    const opened = (await botCall(f, 'bots.send.open', { botId, send: sendId(), items: manifestOf([file]) })) as { items: Array<{ stage: string }> }
+    const stage = opened.items[0]!.stage
+    await writeAll(staging!, f.callerNode, stage, file)
+    const sent = [{ stage, name: 'a.png' }]
+
+    expect(await failure(botCall(f, 'bots.chat.send', { botId: other, text: 'Mine', clientRequestId: 'other-bot', sent }))).toMatchObject({ code: 'conflict' })
+    // Another device names it: the same methods, called as that device.
+    const methods = remoteBotMethods({ bots: () => bots!.f.bots.service, sends: staging! })
+    const chatSend = methods.find((method) => method.method === 'bots.chat.send')!
+    const tablet = { caller: { node: newId('node'), user: 'u' }, signal: new AbortController().signal } as unknown as RpcContext
+    const params = chatSend.validate!({ botId, text: 'Mine', clientRequestId: 'other-device', sent })
+    await expect(Promise.resolve().then(() => chatSend.authorizeNew!(params, tablet))).rejects.toMatchObject({ code: 'stream_unknown', details: { reason: 'stage_not_found' } })
+    // A thread call naming it.
+    expect(await call('orchestrator.send', { threadId: thread().id, stagedValues: { content: stage } }, 'thread')).toMatchObject({ ok: false, error: { code: 'send_incomplete' } })
+
+    // Still the device's, whole and unused: its own message takes it.
+    expect(await botCall(f, 'bots.chat.send', { botId, text: 'Mine', clientRequestId: 'own', sent })).toMatchObject({ message: { attachments: [{ name: 'a.png' }] } })
+    expect(bots!.f.bots.service.chatList(other, {}).messages.some((row) => row.text === 'Mine')).toBe(false)
   }, 120_000)
 })

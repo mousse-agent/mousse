@@ -175,6 +175,29 @@ describe('HEAD read from Git\'s files', () => {
     expect(await readLinkedCheckout(worktree)).toBeUndefined()
   })
 
+  /** Git's per-worktree settings (`extensions.worktreeConfig`) add only each checkout's own `config.worktree`. */
+  it.each([
+    ['on, and the worktree has no config.worktree', (repo: string) => { git(repo, 'config', 'extensions.worktreeConfig', 'true') }, true],
+    ['off', (repo: string) => { git(repo, 'config', 'extensions.worktreeConfig', 'false') }, true],
+    ['on, and only the main checkout has a config.worktree, one that moves the main checkout', (repo: string) => {
+      git(repo, 'config', 'extensions.worktreeConfig', 'true')
+      git(repo, 'config', '--worktree', 'core.worktree', join(repo, '..', 'elsewhere'))
+    }, true],
+    ['on, and the worktree keeps its own settings (a sparse checkout)', (repo: string, worktree: string) => {
+      git(repo, 'config', 'extensions.worktreeConfig', 'true')
+      git(worktree, 'sparse-checkout', 'set', '--no-cone', '/a.txt')
+    }, false],
+    ['on, with a value that is not a boolean', (repo: string) => { appendFileSync(join(repo, '.git', 'config'), '[extensions]\n\tworktreeConfig = maybe\n') }, false],
+    ['on, in an extensions section with a subsection', (repo: string) => { appendFileSync(join(repo, '.git', 'config'), '[extensions "more"]\n\tworktreeConfig = true\n') }, false]
+  ] as const)('per-worktree settings %s: read from the files only when they are as Git reads them', async (_name, configure, read) => {
+    const repo = repository()
+    const worktree = join(repo, '..', 'wt'); git(repo, 'worktree', 'add', '-q', '-b', 'thread/settings', worktree)
+    configure(repo, worktree)
+    const checkout = await readLinkedCheckout(worktree)
+    if (read) expect(checkout?.head).toEqual(gitHead(worktree))
+    else expect(checkout).toBeUndefined()
+  })
+
   it('rejects a replaced common directory at the same path, even with the original worktree admin directory', async () => {
     const repo = repository()
     const worktree = join(repo, '..', 'wt'); git(repo, 'worktree', 'add', '-q', '-b', 'thread/replaced-common', worktree)

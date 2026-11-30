@@ -25,13 +25,11 @@
 .bot-row[data-hidden] > * { opacity: 0.55; }
 /* Marked unread with no count: a dot where the count goes. */
 .bot-row-unread.bot-row-unread-dot { min-width: 8px; width: 8px; height: 8px; padding: 0; border-radius: 50%; }
-/* A row's pin, over its time while the pointer is on the row or the keyboard is in it, as thread rows have it. */
+/* The pin takes the place of the time and computer badge on hover and focus. */
 .bot-hover-anchor { position: relative; }
 .bot-row-actions { position: absolute; top: 4px; right: 5px; display: inline-flex; opacity: 0; pointer-events: none; transition: opacity 0.15s; }
-.bot-hover-anchor:hover .bot-row-actions,
-.bot-hover-anchor:has(:focus-visible) .bot-row-actions { opacity: 1; pointer-events: auto; }
-.bot-hover-anchor:hover .bot-row-time,
-.bot-hover-anchor:has(:focus-visible) .bot-row-time { visibility: hidden; }
+.bot-hover-anchor:is(:hover, :focus-within) .bot-row-actions { opacity: 1; pointer-events: auto; }
+.bot-hover-anchor:is(:hover, :focus-within) :is(.bot-row-time, .bot-row-computer) { visibility: hidden; }
 .bot-row-action { display: inline-flex; align-items: center; justify-content: center; width: 23px; height: 23px; border-radius: 4px; color: var(--text-secondary); transition: background 0.15s, color 0.15s; }
 .bot-row-action:hover, .bot-row-action:focus-visible { background: rgba(var(--accent-rgb), 0.18); color: var(--text-primary); }
 .bot-row-action.active { color: var(--text-primary); }
@@ -390,6 +388,12 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-path-chip:hover .bot-path-folder, .bot-path-chip:focus-within .bot-path-folder { display: grid; }
 .bot-path-chip:hover { background: color-mix(in srgb, var(--text-primary) 12%, transparent); }
 .bot-path-folder:hover { color: var(--text-primary); }
+/* A file the owner's message names, in their tinted bubble: a filled chip on the raised grey, no border, in the bubble's
+   own sans type and size. */
+.bot-you-bubble .bot-path-chip { background: var(--ui-raised); vertical-align: baseline; }
+.bot-you-bubble .bot-path-chip:hover { background: color-mix(in srgb, var(--text-primary) 6%, var(--ui-raised)); }
+.bot-you-bubble .bot-path { margin: 0; vertical-align: baseline; }
+.bot-you-bubble .bot-path-open { padding: 0 7px; font: inherit; line-height: 1.45; }
 /* A reply's pictures, above its words: one at a good size in its own shape; several side by side, a carousel that
    scrolls with snap, its arrows on hover or focus and "2/4" while they don't all fit. A picture still being read keeps
    its box, so nothing moves when it shows. */
@@ -480,22 +484,13 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-new-label-gap { margin-top: 12px; }
 .chat-dialog .bot-new-name, .chat-dialog .bot-new-text { display: block; width: 100%; padding: 9px 12px; margin-bottom: 16px; border-radius: 9px; border: 1px solid rgba(var(--accent-pale-rgb), .15); background: #0002; color: var(--text-primary); font: inherit; font-size: 13px; line-height: 1.5; }
 .chat-dialog .bot-new-text { min-height: 76px; resize: none; margin-bottom: 0; }
-/* New bot is one form: the face beside the name, the sentence, the model rows, then More; an error sits at its foot. */
-.bot-new-body { display: flex; flex-direction: column; margin-top: 16px; min-height: 0; max-height: min(560px, calc(100vh - 200px)); overflow-y: auto; }
-.bot-new-head { display: flex; align-items: flex-end; gap: 12px; margin-bottom: 16px; }
-.bot-new-head-name { flex: 1; min-width: 0; }
-.chat-dialog .bot-new-head .bot-new-name { margin-bottom: 0; }
-.bot-new-face { flex-shrink: 0; display: inline-grid; place-items: center; width: 64px; height: 64px; padding: 0; border-radius: 12px; background: color-mix(in srgb, var(--text-secondary) 8%, transparent); }
-.bot-new-face:hover:not(:disabled), .bot-new-face[aria-expanded="true"] { background: color-mix(in srgb, var(--text-secondary) 16%, transparent); }
-.bot-new-body .bot-look-picker { margin-bottom: 16px; }
-.bot-new-body > .bot-new-runs-on { margin-top: 12px; }
-.chat-dialog .bot-new-error { margin: 0; padding-top: 10px; }
-/* More: Lives on and Devices, folded. */
-.bot-new-more { margin-top: 8px; }
-.bot-new-more-toggle { display: inline-flex; align-items: center; gap: 4px; padding: 4px 0; font-size: 12px; color: var(--text-secondary); }
-.bot-new-more-toggle:hover { color: var(--text-primary); }
-.bot-new-more-chevron { transition: transform 160ms var(--ui-collapse-ease, ease); }
-.bot-new-more-toggle[aria-expanded="true"] .bot-new-more-chevron { transform: rotate(90deg); }
+/* New bot's steps: one height for every step, so the dialog and Back / Next stay where they are; an error sits at its foot. */
+.bot-new-step { display: flex; flex-direction: column; height: 300px; margin-top: 16px; min-height: 0; }
+.bot-new-step .bot-look-picker { margin-bottom: 0; }
+.chat-dialog .bot-new-step .bot-new-text { flex: 1; min-height: 76px; }
+.chat-dialog .bot-new-error { margin: auto 0 0; padding-top: 10px; }
+/* Runs on: the computer, then the model rows (About's), stacked; with Advanced open they still fit the step's height. */
+.bot-new-runs-on-step { display: flex; flex-direction: column; gap: 4px; }
 .bot-new-runs-on { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--text-secondary); }
 .bot-new-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; }
 .bot-new-runs-on-computer { color: var(--text-primary); }
@@ -504,6 +499,8 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-new-foot { display: flex; align-items: center; gap: 10px; margin-top: 18px; }
 .bot-new-foot .chat-primary-button { margin-left: auto; padding: 9px 16px; display: inline-flex; align-items: center; gap: 6px; }
 .bot-new-foot .chat-primary-button[disabled] { opacity: .4; }
+.bot-new-foot .bot-ghost-button + .chat-primary-button { margin-left: 0; }
+.bot-new-foot .bot-ghost-button:first-child { margin-left: auto; }
 .bot-dialog-text { margin: 0; font-size: 13px; line-height: 1.6; color: var(--text-secondary); }
 .chat-primary-button.bot-danger-button { background: var(--error, #e79090); color: var(--surface-strong, #18151c); }
 

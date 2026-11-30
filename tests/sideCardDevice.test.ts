@@ -134,7 +134,9 @@ describe('picking where a new chat runs', () => {
       device({ node, name: 'Studio' }),
       device({ node: other, name: 'Laptop' }),
       device({ node: third, name: 'Mac mini', state: 'closed' }),
-      device({ node: 'node-4' as Device['node'], name: 'Phone', kind: 'phone' })
+      device({ node: 'node-4' as Device['node'], name: 'Phone', kind: 'phone' }),
+      // Paired one way: it uses this computer, which never calls it. Never offered, and never named as offline.
+      device({ node: 'node-5' as Device['node'], name: 'Tower', state: 'closed', computerStatus: { kind: 'not_used' } as Device['computerStatus'] })
     ]
     // The draft's project here, wherever the draft runs.
     expect(draftLocalProject({ projectId: 'a', worktreeEnabled: false }, listed)).toMatchObject({ id: 'a' })
@@ -146,7 +148,8 @@ describe('picking where a new chat runs', () => {
     const withA = draftProjectPlaces({ projectId: 'a', worktreeEnabled: false }, listed, allReady)!
     expect(runOnRows({ localName: 'PC', devices, workspace: {}, places: withA }).map((option) => option.name)).toEqual(['PC', 'Studio'])
     expect(runOnRows({ localName: 'PC', devices, workspace: { node: other }, places: withA }).map((option) => option.name)).toEqual(['PC', 'Studio', 'Laptop'])
-    // The rest can take it, the connected ones first; an offline one is named and cannot be picked; phones never.
+    // The rest can take it, the connected ones first; an offline one is named and cannot be picked; phones and a
+    // computer paired one way never.
     expect(addTargets(devices, withA)).toEqual([
       { node: other, name: 'Laptop', online: true },
       { node: third, name: 'Mac mini', online: false, reason: 'Mac mini is offline' }

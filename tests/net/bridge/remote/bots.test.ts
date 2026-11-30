@@ -160,6 +160,30 @@ describe('bot method params', () => {
     bad('bots.stage', { botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'aGk=', name: 'a.png', size: 1 })
   })
 
+  it('takes the files of a send by their ids and names, and a send of up to ten files of a size and digest each', () => {
+    const ID = `stg_${'a'.repeat(32)}`
+    const SEND = `snd_${'b'.repeat(32)}`
+    const BLOB = `blb_${'c'.repeat(64)}`
+    const file = (index: number) => ({ stage: `stg_${String(index).padStart(32, '0')}`, name: `f${index}.png` })
+    expect(validateRemoteBotParams('bots.chat.send', { botId: BOT, text: '', clientRequestId: 'r1', sent: [{ stage: ID, name: 'a.png' }] })).toBeTruthy()
+    expect(validateRemoteBotParams('bots.send.open', { botId: BOT, send: SEND, items: [{ size: 2, blob: BLOB }] })).toBeTruthy()
+    // Never beside files sent ahead; each named once, by a send's id, with a name; at most ten.
+    bad('bots.chat.send', { botId: BOT, text: 'Hi', clientRequestId: 'r1', sent: [{ stage: ID, name: 'a.png' }], staged: [`bst_${'a'.repeat(32)}`] })
+    bad('bots.chat.send', { botId: BOT, text: 'Hi', clientRequestId: 'r1', sent: [{ stage: ID, name: 'a.png' }, { stage: ID, name: 'b.png' }] })
+    bad('bots.chat.send', { botId: BOT, text: 'Hi', clientRequestId: 'r1', sent: [{ stage: `bst_${'a'.repeat(32)}`, name: 'a.png' }] })
+    bad('bots.chat.send', { botId: BOT, text: 'Hi', clientRequestId: 'r1', sent: [{ stage: ID, name: 'x'.repeat(256) }] })
+    bad('bots.chat.send', { botId: BOT, text: 'Hi', clientRequestId: 'r1', sent: [{ stage: ID, name: 'a.png', path: '/a.png' }] })
+    bad('bots.chat.send', { botId: BOT, text: 'Hi', clientRequestId: 'r1', sent: [] })
+    bad('bots.chat.send', { botId: BOT, text: 'Hi', clientRequestId: 'r1', sent: Array.from({ length: 11 }, (_, index) => file(index)) })
+    bad('bots.send.open', { botId: BOT, send: 'snd_1', items: [{ size: 2, blob: BLOB }] })
+    bad('bots.send.open', { botId: BOT, send: SEND, items: [] })
+    bad('bots.send.open', { botId: BOT, send: SEND, items: [{ size: 0, blob: BLOB }] })
+    bad('bots.send.open', { botId: BOT, send: SEND, items: [{ size: 25 * 1024 * 1024 + 1, blob: BLOB }] })
+    bad('bots.send.open', { botId: BOT, send: SEND, items: [{ size: 2, blob: 'blb_short' }] })
+    bad('bots.send.open', { botId: BOT, send: SEND, items: [{ size: 2, blob: BLOB, name: 'a.png' }] })
+    bad('bots.send.open', { botId: BOT, send: SEND, items: Array.from({ length: 11 }, () => ({ size: 2, blob: BLOB })) })
+  })
+
   it('tells an SVG by its name as a file system keeps it, and by its bytes however they are written', () => {
     for (const name of ['a.svg', 'evil.svg.', 'EVIL.SVG ', 'a.svgz..', 'x.SvG. .']) expect(isSvgName(name)).toBe(true)
     for (const name of ['x.svg.png', 'svg', 'a.png.']) expect(isSvgName(name)).toBe(false)
@@ -215,6 +239,7 @@ describe('bot method params', () => {
       'bots.chat.attachment': { capability: 'read', mutating: false },
       'bots.chat.file': { capability: 'read', mutating: false },
       'bots.stage': { capability: 'chat', mutating: true },
+      'bots.send.open': { capability: 'chat', mutating: true },
       // An applet a message shows: read there, and its state saved there.
       'bots.applets.get': { capability: 'read', mutating: false },
       'bots.applets.state.get': { capability: 'read', mutating: false },
@@ -620,6 +645,7 @@ describe('the bot level of the calling device', () => {
       'bots.chat.attachment': { botId: BOT, messageId: 'm1', index: 0 },
       'bots.chat.file': { botId: BOT, path: 'a.png' },
       'bots.stage': { botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'aGk=', name: 'a.png', size: 2 },
+      'bots.send.open': { botId: BOT, send: `snd_${'1'.repeat(32)}`, items: [{ size: 2, blob: `blb_${'1'.repeat(64)}` }] },
       'bots.applets.get': { botId: BOT, messageId: 'm1', appletId: 'a1', revisionId: 'r1' },
       'bots.applets.state.get': { botId: BOT, messageId: 'm1', appletId: 'a1', revisionId: 'r1' },
       'bots.applets.state.save': { botId: BOT, messageId: 'm1', appletId: 'a1', revisionId: 'r1', state: { n: 1 } },
@@ -670,7 +696,7 @@ describe('the bot level of the calling device', () => {
   }
   const names = Object.keys(REMOTE_BOT_METHODS) as RemoteBotMethod[]
   /** The rows another device may call at Use; every other remote row needs Full. */
-  const USE_ROWS = ['bots.botMessage.send', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.stage', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.chat.react', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.browser.get']
+  const USE_ROWS = ['bots.botMessage.send', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.stage', 'bots.send.open', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.chat.react', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.browser.get']
   /** Methods over a port that counts every read, for a device at `level`. */
   const counted = (level: BotLevel) => {
     const seen = { reads: 0 }

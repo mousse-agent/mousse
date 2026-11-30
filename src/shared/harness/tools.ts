@@ -6,8 +6,15 @@
  * names (`AppToolTurns`) and are not listed here. Browser-safe.
  */
 
-export const NEUTRAL_TOOLS = ['read', 'list', 'search', 'edit', 'write', 'shell', 'web_fetch', 'web_search'] as const
+/**
+ * `shell_full` is a bot's "Full commands": not a runtime tool of its own, but `shell` without the owner's OK for
+ * destructive commands (docs/bots.md, "Run commands"). No runtime maps it to a native name.
+ */
+export const NEUTRAL_TOOLS = ['read', 'list', 'search', 'edit', 'write', 'shell', 'shell_full', 'web_fetch', 'web_search'] as const
 export type NeutralTool = (typeof NEUTRAL_TOOLS)[number]
+
+/** A bot's "Full commands" (`NEUTRAL_TOOLS`): every command runs, destructive ones too, without the owner's OK. */
+export const FULL_COMMANDS_TOOL = 'shell_full' satisfies NeutralTool
 
 const NEUTRAL: ReadonlySet<string> = new Set(NEUTRAL_TOOLS)
 

@@ -3,7 +3,6 @@ import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
 import { basename, join, sep } from 'node:path'
 import { constants as zlib, gunzipSync } from 'node:zlib'
 import { NetError } from '../../../shared/net'
-import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import { REMOTE_BOT_FILE_BYTES, REMOTE_BOT_FILE_PAGE_BYTES, isBotFileRef, isSvgName } from '../../../shared/bots/personal/remoteFiles'
 
 /** The types a file's name says, for files that are not raster images. Never SVG. */
@@ -125,21 +124,8 @@ export function looksLikeSvg(start: Buffer, whole: boolean): boolean {
   return root === 'svg' || (root === 'open' && !(whole && start.length <= SVG_SNIFF_BYTES))
 }
 
-/**
- * A file of a bot's chat as another device names it: its place inside the folder of the bot `botId`
- * (`isBotFileRef`), or undefined for a file elsewhere, another bot's folder included. The folder is
- * `<profileHome>/bots/files/<botId>` (`botFilesFolder`), so the place is what follows the first such folder in the
- * file's full path (a folder inside it named alike is part of the place). `bots.chat.file` reads it only inside the
- * folder of the bot it names.
- */
-export function botFileRef(path: string, botId: string): string | undefined {
-  if (!path) return undefined
-  const slashed = path.replaceAll('\\', '/')
-  const found = [...slashed.matchAll(/\/bots\/files\/([^/]+)\//g)].find((match) => isBotId(match[1]))
-  if (!found || found[1] !== botId) return undefined
-  const ref = slashed.slice(found.index + found[0].length)
-  return isBotFileRef(ref) ? ref : undefined
-}
+/** A file's place in a bot's files folder, as the window of another device works it out too. */
+export { botFileRef } from '../../../shared/bots/personal/remoteFiles'
 
 /** One page of a file of a bot's files folder, as `bots.chat.file` answers it. */
 export interface BotFilePage {

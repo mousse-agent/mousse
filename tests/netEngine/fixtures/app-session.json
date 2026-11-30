@@ -1,0 +1,378 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "phone hello reports grant role",
+      "label": "mousse.hello",
+      "steps": [
+        {
+          "send": {
+            "t": "hello",
+            "proto": 1,
+            "name": "Phone",
+            "features": [
+              "one-way"
+            ],
+            "deviceKind": "phone"
+          }
+        },
+        {
+          "receive": {
+            "t": "hello",
+            "proto": 1,
+            "name": "Desktop",
+            "features": [
+              "one-way"
+            ],
+            "role": "owner"
+          }
+        }
+      ]
+    },
+    {
+      "name": "poll threads",
+      "label": "mousse.rpc",
+      "steps": [
+        {
+          "send": {
+            "t": "call",
+            "id": "rpc_00000000000000000000000001",
+            "method": "routed.threads.list",
+            "deadline": 5000,
+            "params": {}
+          }
+        },
+        {
+          "receive": {
+            "t": "result",
+            "result": {
+              "ok": true,
+              "result": {
+                "threads": []
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "poll projects",
+      "label": "mousse.rpc",
+      "steps": [
+        {
+          "send": {
+            "t": "call",
+            "id": "rpc_00000000000000000000000001",
+            "method": "routed.projects.list",
+            "deadline": 5000,
+            "params": {}
+          }
+        },
+        {
+          "receive": {
+            "t": "result",
+            "result": {
+              "ok": true,
+              "result": {
+                "projects": []
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "open lists",
+      "label": "mousse.rpc",
+      "steps": [
+        {
+          "send": {
+            "t": "call",
+            "id": "rpc_00000000000000000000000001",
+            "method": "routed.stream.open",
+            "deadline": 5000,
+            "params": {
+              "kind": "lists"
+            }
+          }
+        },
+        {
+          "receive": {
+            "t": "result",
+            "result": {
+              "ok": true,
+              "result": {
+                "descriptor": {
+                  "id": "str_00000000000000000000000001"
+                },
+                "kind": "lists",
+                "subject": "mousse:lists",
+                "head": {
+                  "epoch": 1,
+                  "seq": 0
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "older messages",
+      "label": "mousse.rpc",
+      "steps": [
+        {
+          "send": {
+            "t": "call",
+            "id": "rpc_00000000000000000000000001",
+            "method": "routed.thread.messages",
+            "deadline": 5000,
+            "params": {
+              "threadId": "thread-1",
+              "before": "message-200",
+              "limit": 200
+            }
+          }
+        },
+        {
+          "receive": {
+            "t": "result",
+            "result": {
+              "ok": true,
+              "result": {
+                "messages": []
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "send",
+      "label": "mousse.rpc",
+      "steps": [
+        {
+          "send": {
+            "t": "call",
+            "id": "rpc_00000000000000000000000001",
+            "method": "routed.orchestrator.send",
+            "deadline": 5000,
+            "params": {
+              "threadId": "thread-1",
+              "content": "Hello",
+              "clientRequestId": "send-1"
+            }
+          }
+        },
+        {
+          "receive": {
+            "t": "result",
+            "result": {
+              "ok": true,
+              "result": {
+                "runId": "run-1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "answer question",
+      "label": "mousse.rpc",
+      "steps": [
+        {
+          "send": {
+            "t": "call",
+            "id": "rpc_00000000000000000000000001",
+            "method": "routed.orchestrator.answerQuestions",
+            "deadline": 5000,
+            "params": {
+              "threadId": "thread-1",
+              "requestId": "question-1",
+              "answers": {
+                "choice": "yes"
+              }
+            }
+          }
+        },
+        {
+          "receive": {
+            "t": "result",
+            "result": {
+              "ok": true,
+              "result": {
+                "ok": true
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "replay from current cursor",
+      "label": "mousse.sub",
+      "steps": [
+        {
+          "send": {
+            "t": "subscribe",
+            "stream": "str_00000000000000000000000001",
+            "after": {
+              "epoch": 1,
+              "seq": 0
+            }
+          }
+        },
+        {
+          "receive": {
+            "t": "subscribed",
+            "head": {
+              "epoch": 1,
+              "seq": 0
+            },
+            "replayThrough": 0
+          }
+        },
+        {
+          "receive": {
+            "t": "caughtUp"
+          }
+        },
+        {
+          "publishDelta": {
+            "stream": "str_00000000000000000000000001",
+            "data": {
+              "threadId": "thread-1",
+              "type": "questions.updated",
+              "data": {
+                "pending": []
+              }
+            },
+            "key": "questions"
+          }
+        },
+        {
+          "receive": {
+            "t": "delta",
+            "data": {
+              "threadId": "thread-1",
+              "type": "questions.updated",
+              "data": {
+                "pending": []
+              }
+            },
+            "key": "questions"
+          }
+        }
+      ]
+    },
+    {
+      "name": "stale cursor requires snapshot",
+      "label": "mousse.sub",
+      "steps": [
+        {
+          "send": {
+            "t": "subscribe",
+            "stream": "str_00000000000000000000000001",
+            "after": {
+              "epoch": 0,
+              "seq": 0
+            }
+          }
+        },
+        {
+          "receive": {
+            "t": "snapshotRequired",
+            "head": {
+              "epoch": 1,
+              "seq": 0
+            }
+          }
+        },
+        {
+          "send": {
+            "t": "snapshot.get"
+          }
+        },
+        {
+          "receive": {
+            "t": "snapshot",
+            "target": {
+              "epoch": 1,
+              "seq": 0
+            },
+            "done": true,
+            "records": [
+              {
+                "epoch": 1,
+                "seq": 0,
+                "recvTs": 10
+              }
+            ]
+          },
+          "partsHex": [
+            "7b7d",
+            "0102"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "invalid deadline is refused",
+      "label": "mousse.rpc",
+      "steps": [
+        {
+          "send": {
+            "t": "call",
+            "id": "rpc_00000000000000000000000001",
+            "method": "routed.threads.list",
+            "deadline": 0,
+            "params": {}
+          }
+        },
+        {
+          "receive": {
+            "t": "error",
+            "error": {
+              "code": "bad_request"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "wrong lane is refused",
+      "label": "mousse.botrpc",
+      "steps": [
+        {
+          "send": {
+            "t": "call",
+            "id": "rpc_00000000000000000000000001",
+            "method": "routed.threads.list",
+            "deadline": 5000,
+            "params": {}
+          }
+        },
+        {
+          "receive": {
+            "t": "error",
+            "error": {
+              "code": "forbidden"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "negative part length resets",
+      "label": "mousse.hello",
+      "rawHeader": {
+        "t": "hello",
+        "parts": [
+          -1
+        ]
+      },
+      "reset": "bad_message"
+    }
+  ]
+}

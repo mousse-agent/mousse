@@ -42,6 +42,29 @@ export function isBotFileRef(value: unknown): value is string {
   return value.split('/').every((part) => part !== '' && part !== '.' && part !== '..' && !/[. ]$/.test(part))
 }
 
+const BOT_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
+
+/** A bot's own id on its computer (`bot-8f8fe6503ab3`), as its files folder is named. */
+export function isBotId(value: unknown): value is string {
+  return typeof value === 'string' && BOT_ID.test(value)
+}
+
+/**
+ * A file of a bot's chat as another device names it: its place inside the folder of the bot `botId` (its own id on its
+ * computer; `isBotFileRef`), or undefined for a file elsewhere, another bot's folder included. The folder is
+ * `<profileHome>/bots/files/<botId>` on Windows, macOS and Linux alike, so the place is what follows the first such
+ * folder in the file's full path (a folder inside it named alike is part of the place). `bots.chat.file` reads it only
+ * inside the folder of the bot it names, after following links.
+ */
+export function botFileRef(path: string, botId: string): string | undefined {
+  if (!path) return undefined
+  const slashed = path.replaceAll('\\', '/')
+  const found = [...slashed.matchAll(/\/bots\/files\/([^/]+)\//g)].find((match) => isBotId(match[1]))
+  if (!found || found[1] !== botId) return undefined
+  const ref = slashed.slice(found.index + found[0].length)
+  return isBotFileRef(ref) ? ref : undefined
+}
+
 /**
  * Whether a file's name says SVG, which is never served to another device (it can carry scripts). Read as a file
  * system keeps it: dots and spaces at the end go (`evil.svg.` is `evil.svg`, as `attachmentFileName` saves it), and

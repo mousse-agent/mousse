@@ -597,6 +597,16 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
         filesChanged = undefined
         server.stop()
       },
+      keptInstall: () => {
+        const version = agents.kept(registryId(), context.instanceId)?.receipt.version
+        return version ? { version } : undefined
+      },
+      restoreInstall: async (onProgress) => {
+        onProgress({ message: `Rolling back ${label}…` })
+        await agents.restore({ instanceId: context.instanceId, agentId: registryId(), label })
+        filesChanged = undefined
+        server.stop()
+      },
       managedLatestVersion: () => registry.cached().find((agent) => agent.id === OPENCODE_AGENT_ID)?.version,
       refreshManagedLatest: async () => {
         // Asked at most once per `LATEST_TTL_MS`, like the package registries; a failure waits as long.

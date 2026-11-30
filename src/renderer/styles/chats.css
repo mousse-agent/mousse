@@ -71,7 +71,8 @@
 .error-line-copy:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
 .chat-composer-error { padding: 0 20px; }
 /* The dim, blur, surface, edge and shadow every app dialog has (.modal): solid, so nothing behind shows through, also with acrylic. */
-.chat-dialog-backdrop { position: fixed; z-index: 1000; inset: 0; background: var(--ui-dialog-dim); backdrop-filter: var(--ui-dialog-blur); -webkit-backdrop-filter: var(--ui-dialog-blur); display: grid; place-items: center; }
+/* Above Settings (.settings-page, 1100) so dialogs opened from it, such as New bot in Settings › Pill, show in front; below the usage overlay (1200). */
+.chat-dialog-backdrop { position: fixed; z-index: 1150; inset: 0; background: var(--ui-dialog-dim); backdrop-filter: var(--ui-dialog-blur); -webkit-backdrop-filter: var(--ui-dialog-blur); display: grid; place-items: center; }
 .chat-dialog { width: min(420px, calc(100vw - 40px)); max-height: 85vh; overflow: auto; border: 0; border-radius: 14px; background: var(--ui-raised, #201d23); color: var(--text-primary); padding: 20px; box-shadow: var(--ui-dialog-edge), var(--ui-dialog-drop); }
 .chat-dialog-heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
 .chat-dialog h2 { font-size: 17px; margin: 0; }

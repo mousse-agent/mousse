@@ -38,7 +38,7 @@ describe('a bot\'s permission switches', () => {
     }
     f.host.browser = browser
     await f.bots.reconcileOnStartup()
-    botId = (await createBot(f, { name: 'Pip', description: 'Look things up for me.', reply: 'Hello.' })).botId
+    botId = (await createBot(f, { name: 'Pip', description: 'Look things up for me.', reply: 'Hello.', commands: false })).botId
   })
   afterEach(() => f.close())
 
@@ -63,6 +63,22 @@ describe('a bot\'s permission switches', () => {
     for (const ask of f.store.openAsks(botId)) await f.bots.service.answer(botId, ask.id, 'allow')
     expect(f.bots.service.get(botId).permissions.filter((item) => !item.builtIn).map((item) => item.title).sort()).toEqual(['run commands', 'use the browser'])
   }
+
+  it('Full commands switched off stops work that started with them; work without them runs on, and commands stay', async () => {
+    await allowAll()
+    const grant = await run('grant-full')
+    grant.prepared.authority.escalate!({ permission: { tool: 'shell_full' }, reason: 'To clean up.' })
+    await finish(f, grant.payload, 'completed', { text: 'Asked.' })
+    for (const ask of f.store.openAsks(botId)) await f.bots.service.answer(botId, ask.id, 'allow')
+    const full = await run('full-work')
+    expect(full.prepared.authority.check(command('rm -rf /owner/site')).ok).toBe(true)
+    f.bots.service.setPermission(botId, permissionId('run full commands'), false)
+    expect(full.prepared.authority.time.signal.aborted).toBe(true)
+    // Run commands stays: the next work runs ordinary commands and asks for a destructive one.
+    const next = await run('after')
+    expect(next.prepared.authority.check(command('ls')).ok).toBe(true)
+    expect(next.prepared.authority.check(command('rm -rf /owner/site'))).toMatchObject({ ok: false })
+  })
 
   it('a bot switch stops commands, continues without them, and restores without a card; old builds see no power', async () => {
     await allowAll()

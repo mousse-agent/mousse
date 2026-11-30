@@ -43,7 +43,8 @@ const TOOL_TEXT: Record<string, AskText> = {
   search: { title: 'search in files', note: 'In its files folder.' },
   edit: { title: 'edit files', note: 'In its files folder.' },
   write: { title: 'create files', note: 'In its files folder.' },
-  shell: { title: 'run commands', note: 'Any command, started in its files folder. Commands can reach other files on this computer.' },
+  shell: { title: 'run commands', note: 'Ordinary commands run; ones that delete, overwrite or change the system wait for your OK.', tip: 'Commands start in its files folder and can reach other files on this computer. Deleting, moving or overwriting outside its folders, force-pushing, system and registry changes, running as administrator, uninstalling and stopping processes each ask you first.' },
+  shell_full: { title: 'run full commands', note: 'Any command without asking you, destructive ones too.' },
   web_search: { title: 'search the web', note: 'It sees search results, not your files.' },
   web_fetch: { title: 'read web pages', note: 'It sees the pages, not your files.' },
   browser: { title: 'use the browser', note: 'Its own browser, apart from your tabs. It can open pages, click and type. Sites you sign in to there stay signed in for it.' },
@@ -133,6 +134,12 @@ export function askText(request: BotAskRequest, options: { budget?: BotBudget } 
       return request.mcp.added ? { title: `use ${name}'s new tools`, note: `${name} has new tools. ${changes}` } : { title: `use your ${name} tools`, note: changes }
     }
     return { title: request.mcp.tool ? `use the MCP tool ${request.mcp.tool}` : 'use the tools of an MCP server', note: '' }
+  }
+  if ('tool' in request && request.command) {
+    // One destructive command: the card names it and why it waits (`commandRisk`).
+    const { command, reason } = request.command
+    const shown = command.length > 160 ? `${command.slice(0, 157)}…` : command
+    return { title: `run \`${shown}\``, note: reason, tip: `${command}${request.command.cwd ? `\nIn ${request.command.cwd}` : ''}\nAllow once lets it run this command now. Allow Full commands lets it run any command without asking.` }
   }
   if ('tool' in request) {
     // Every browser tool is one permission: "use the browser", never "the browser act tool".

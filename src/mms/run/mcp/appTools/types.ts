@@ -145,6 +145,11 @@ export interface AppToolTurn {
   onPublishApplet?: (source: unknown) => unknown
   /** Reads a published applet's stored source in pages (`read_applet`); absent when applets are off. */
   onReadApplet?: (args: Record<string, unknown>) => unknown
+  /**
+   * The applet a `publish_applet` call with these arguments would stage, checked as publishing checks it, without
+   * staging it (`preview_applet`); throws the refusal publishing would give. Absent when applets are off.
+   */
+  onPrepareApplet?: (source: unknown) => import('../../../../shared/applets').AppletSubmission
   enabledSkills: SkillDescriptor[]
   loadedSkills: Array<{ name: string; content: string }>
   /** A read-only (`shared`) child's workspace capability. */

@@ -29,7 +29,10 @@ import { chatEpochEnd, contextBudget, type BotChatDigestState, type BotChatEpoch
 import { grantedPermissions, permissionId, restorePermission, switchedOffPermission, withoutPermission } from '../chat/projection'
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { atomicWriteJsonSync } from '../../data/AtomicFs'
+import { homedir } from 'node:os'
+import { classifyCommand } from '../../../shared/bots/personal/commandRisk'
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import { basename, join } from 'node:path'
 import { askNoticeText, askText } from '../../../shared/bots/personal/askText'
@@ -50,6 +53,8 @@ import {
   WHAT_TO_ASK_TEXT,
   WHAT_TO_ASK_ALONE_TEXT,
   isSpecialAsk,
+  isCommandAsk,
+  BOT_COMMAND_ONCE_MS,
   mcpAskTools,
   permissionText,
   withPermission,
@@ -68,7 +73,7 @@ import { BOT_APP_TOOLS, BOT_AUTOMATION_APP_TOOLS, BOT_AUTOMATIONS_SWITCH, BOT_BR
 import { checkMessage, wallMessage } from '../../../shared/bots/personal/walls'
 import type { ChargeResult, CountKind, CounterScope } from '../../../shared/harness/counters'
 import type { ReserveResult, SpendLimits, SpendRequest, SpendScope } from '../../../shared/harness/spend'
-import { isNeutralTool } from '../../../shared/harness/tools'
+import { FULL_COMMANDS_TOOL, isNeutralTool } from '../../../shared/harness/tools'
 import {
   ACTIVE_TIME_CHUNK_MS,
   BOT_DELETE_PURGE_MS,
@@ -122,7 +127,7 @@ import { MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddress
 import { qualifyId } from '../../../shared/threadRef'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
 import { message as mousseMessage, notice as mousseNotice, quoted } from '../../../shared/mousseContext'
-import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, MAX_WAKE_BRIEF_CHARS, WAKE_LINE_PREFIX, wakeEventLabel, wakeFiredLabel, wakeInput, wakeLoopKey, SILENT_REPLY, type BotWakeEvent, type BotWakeFired } from '../../../shared/bots/personal/wakes'
+import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, MAX_WAKE_BRIEF_CHARS, WAKE_LINE_PREFIX, wakeEventLabel, wakeFiredLabel, wakeInput, wakeLoopKey, SILENT_REPLY, readSilentReply, type BotWakeEvent, type BotWakeFired } from '../../../shared/bots/personal/wakes'
 import type { LlmProviderOption } from '../../../shared/settings'
 import { BOT_THREADS_READ_ONLY_TURN_NOTE, botAllowedOf, namedPowerOf, type BotAllowed, type BotSwitchedOff } from '../instructions'
 import { isProviderTurnCap, type Enforceability, type HarnessError, type ProviderSelection, type RunPolicy } from '../../../shared/harness/types'
@@ -645,12 +650,12 @@ interface LiveDispatch {
    * What the turn started with that a runtime opens once for the whole turn: commands (`shell`). When the owner
    * switches it off for the bot, the turn stops (`setPermission`, `cutForSwitch`).
    */
-  powers: { shell: boolean }
+  powers: { shell: boolean; fullCommands: boolean }
   /**
    * The same for each consult (by its dispatch number) and subagent (by its child run) of this dispatch that has not
    * settled: it is stopped with it.
    */
-  consultPowers: Map<number | string, { shell: boolean }>
+  consultPowers: Map<number | string, { shell: boolean; fullCommands: boolean }>
   /**
    * What the turn holds (the manifest it was compiled from): a subagent it starts holds no more, so an Allow given while
    * the turn runs reaches its subagents with its next turn, as it reaches the turn.
@@ -677,8 +682,8 @@ function subagentBotTools(row: BotActivationRow) {
 }
 
 /** What a compiled turn started with that a runtime opens once for the whole turn (`LiveDispatch.powers`). */
-function powersOf(permissions: BotPermissions): { shell: boolean } {
-  return { shell: permissions.tools.includes('shell') }
+function powersOf(permissions: BotPermissions): { shell: boolean; fullCommands: boolean } {
+  return { shell: permissions.tools.includes('shell'), fullCommands: permissions.tools.includes(FULL_COMMANDS_TOOL) }
 }
 
 /**
@@ -689,7 +694,42 @@ const ACTIVE_HOLDING = ['running', 'waiting_grant'] as const
 const NOT_ENDED = ['queued', 'running', 'waiting_grant', 'paused', 'blocked'] as const
 
 /** Gate refusals that become a wall: the owner can answer them. */
-const ESCALATABLE: ReadonlySet<WallReason['kind']> = new Set(['tool', 'skill', 'mcp'])
+const ESCALATABLE: ReadonlySet<WallReason['kind']> = new Set(['tool', 'skill', 'mcp', 'command_needs_approval'])
+
+/** Whether a thread's narrow list holds commands but not Full commands (an older bot's, which ran every command). */
+function threadNarrowLacksFull(thread: { narrow?: { tools?: readonly string[] } }): boolean {
+  return thread.narrow?.tools?.includes('shell') === true && !thread.narrow.tools.includes(FULL_COMMANDS_TOOL)
+}
+
+/** `definition` with Full commands beside commands in every thread's narrow list that holds them. */
+function narrowWithFullCommands(definition: BotDefinition): BotDefinition {
+  const widen = <T extends { narrow?: BotDefinition['main']['narrow'] }>(thread: T): T =>
+    threadNarrowLacksFull(thread) ? { ...thread, narrow: { ...thread.narrow, tools: [...thread.narrow!.tools!, FULL_COMMANDS_TOOL] } } : thread
+  return { ...definition, main: widen(definition.main), context: definition.context.map(widen) }
+}
+
+/** Beside `bots.db`: whether bots made before auto-mode commands were moved (`upgradeCommands`). */
+export const COMMANDS_UPGRADE_FILE = 'commands-upgrade.json'
+
+/** What a run is told when one of its commands waits for the owner's OK (`commandRisk`). */
+function botCommandAskedText(reason: string): string {
+  return `Not run: this command needs your owner's OK. ${reason} You asked them. Carry on without it; if they allow it, you'll be told, and then run it again exactly as it was.`
+}
+
+/** One command in one folder, as Allow once remembers it: a digest of the whole command and its folder. */
+export function commandKey(command: string, cwd: string | undefined): string {
+  return createHash('sha256').update(JSON.stringify([command, cwd ?? null])).digest('hex')
+}
+
+/**
+ * How long, after Allow once was used, the call that used it may be checked again: one call is checked at several
+ * points (Claude Code's PreToolUse and canUseTool, by its tool-use id), and each must see the same answer. A call with no
+ * id is checked once, and another call of the same command, even by the same activation, asks again.
+ */
+const COMMAND_RECHECK_MS = 60_000
+
+/** An Allow once: unused until `until`, then gone; once used, only that call's own checks see it. */
+interface CommandApproval { until: number; used?: { activationId: string; at: number; callId?: string } }
 
 export class BotEngine implements BotTurnDispatcher, BotThreads {
   private readonly live = new Map<string, LiveDispatch>()
@@ -971,6 +1011,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * runs under the current grant anyway.
    */
   private readonly refusedAsks = new Map<string, Map<string, BotAskRequest>>()
+  /**
+   * The destructive commands the owner answered with Allow once, per bot, by `commandKey`: unused until when
+   * (`BOT_COMMAND_ONCE_MS`), and which call used it. In memory only: after a restart the bot asks again.
+   */
+  private readonly approvedCommands = new Map<string, Map<string, CommandApproval>>()
+  /** Background commands that are destructive and run on the bot's Full commands: they stop when those go. */
+  private readonly fullWatchers = new Set<string>()
   /** Activations whose main dispatch settled and whose `advance` has not run yet (capture is copying it). */
   private readonly settling = new Set<string>()
   /**
@@ -2888,10 +2935,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           })
           this.packs.set(row.id, context.text)
           this.chatEpochs.set(row.id, { id: context.epochId, fresh: context.fresh })
-          // A fold leaves one quiet line in the chat (docs/plans/bot-context.md §14); its details are on hover.
+          // A fold leaves one quiet line in the chat (docs/plans/bot-context.md §14); its details are on hover. Folds with
+          // nothing said between them (the owner's and the notices' sides, one after the other) share one line.
           if (context.folded) {
             try {
-              this.chat.post({ id: `${BOT_FOLD_LINE_PREFIX}${row.id}`, botId: row.botId, author: 'bot', kind: 'notice', text: BOT_FOLD_LINE_TEXT, lane: 'chat' })
+              this.chat.post({ id: `${BOT_FOLD_LINE_PREFIX}${row.id}`, botId: row.botId, author: 'bot', kind: 'notice', text: BOT_FOLD_LINE_TEXT, lane: 'chat', unlessLatest: true })
             } catch (error) {
               console.warn("a bot chat's fold line could not be posted", { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
             }
@@ -4465,6 +4513,34 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     })
   }
 
+  /** Whether the owner answered `command` in `cwd` with Allow once and its window has not ended. */
+  /**
+   * Whether `activationId` may run `command` in `cwd` on its Allow once, taking it: the first check uses it up (one
+   * call), and after that only the same activation's checks of that call, for `COMMAND_RECHECK_MS`, see it again.
+   */
+  private commandApproved(botId: string, activationId: string, command: string, cwd: string | undefined, callId?: string): boolean {
+    const approved = this.approvedCommands.get(botId)
+    const key = commandKey(command, cwd)
+    const approval = approved?.get(key)
+    if (!approval) return false
+    const now = this.now()
+    if (approval.used) {
+      if (now - approval.used.at > COMMAND_RECHECK_MS) { approved!.delete(key); return false }
+      // Only the call that used it, named by the runtime's id for it: another call of the same command asks again.
+      return approval.used.activationId === activationId && callId !== undefined && approval.used.callId === callId
+    }
+    if (approval.until <= now) { approved!.delete(key); return false }
+    approval.used = { activationId, at: now, ...(callId !== undefined ? { callId } : {}) }
+    return true
+  }
+
+  /** Whether `asked` is a command's ask whose Allow once waits, unused and in its window (it takes nothing). */
+  private commandAskApproved(botId: string, asked: BotAskRequest): boolean {
+    if (!isCommandAsk(asked)) return false
+    const approval = this.approvedCommands.get(botId)?.get(asked.command.key ?? commandKey(asked.command.command, asked.command.cwd))
+    return approval !== undefined && !approval.used && approval.until > this.now()
+  }
+
   /** A turn was refused `asked`: if the owner allows it before the turn ends, the activation continues with it. */
   private refused(activationId: string, asked: BotAskRequest): void {
     if ('budget' in asked || isSpecialAsk(asked)) return
@@ -4478,7 +4554,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private forgetRefused(activationId: string, started: BotManifest): void {
     const asks = this.refusedAsks.get(activationId)
     if (!asks) return
-    for (const [fingerprint, asked] of asks) if (grantHolds(started, asked)) asks.delete(fingerprint)
+    const botId = this.store.activation(activationId)?.botId
+    // A command allowed once runs in the dispatch that starts now: it is no longer waited for either.
+    for (const [fingerprint, asked] of asks) if (grantHolds(started, asked) || (botId !== undefined && this.commandAskApproved(botId, asked))) asks.delete(fingerprint)
     if (!asks.size) this.refusedAsks.delete(activationId)
   }
 
@@ -4490,7 +4568,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const asks = this.refusedAsks.get(row.id)
     const now = asks ? this.grantNow(row.id) : undefined
     if (!asks || !now) return []
-    return [...asks.values()].filter((asked) => grantHolds(now, asked) && !this.withheld(row, asked)).map((asked) => askText(asked).title)
+    return [...asks.values()].filter((asked) => (grantHolds(now, asked) || this.commandAskApproved(row.botId, asked)) && !this.withheld(row, asked)).map((asked) => askText(asked).title)
   }
 
   /**
@@ -4568,7 +4646,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         }
         regranted = {
           digest: grant.digest,
-          authority: permissions && createBotAuthority({ activationId: row.id, role: input.role, permissions, waiting: () => false, counters: input.counters, time: { deadline: () => input.deadline, signal: controller.signal }, spend: null })
+          authority: permissions && createBotAuthority({ activationId: row.id, role: input.role, permissions, waiting: () => false, counters: input.counters, time: { deadline: () => input.deadline, signal: controller.signal }, spend: null, commandApproved: (command, cwd, callId) => this.commandApproved(row.botId, row.id, command, cwd, callId) })
         }
       }
       return { authority: regranted.authority }
@@ -4612,7 +4690,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       narrowed: (call) => {
         const now = grantChanged()?.authority
         return !now || now.check(call).ok ? undefined : BOT_PERMISSION_REMOVED_TEXT
-      }
+      },
+      // A destructive command the owner answered with Allow once, for this folder, within its window.
+      commandApproved: (command, cwd, callId) => this.commandApproved(row.botId, row.id, command, cwd, callId)
     })
     const effectKey = `${row.id}:${input.mainN}`
     if (input.role === 'activation' && !this.replyEffects.has(effectKey)) this.replyEffects.set(effectKey, false)
@@ -4692,9 +4772,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const held = heldNow(permission)
       if (held) return { ok: false, refused: { text: held, askId: '' } }
       if (firstMessage) return { ok: false, refused: { text: BOT_ASK_NOT_YET_TEXT, askId: '' } }
-      if (row.lane === 'run') {
+      // Work the owner asked for waits at a destructive command's card, as a chat turn waits at its walls: the answer
+      // carries the same work on in its thread, with the command allowed (or not). A scheduled or hand-started run never
+      // waits for the owner: it is refused, asks, and goes on.
+      const waitsAtCommand = isCommandAsk(permission) && row.lane === 'run' && row.trigger.kind === 'work' && input.role === 'activation'
+      if (row.lane === 'run' && !waitsAtCommand) {
         this.refused(row.id, permission)
-        return this.raiseAsk(row, input.mainN, 'gate', permission, wallMessage(decided.wall))
+        const asked = this.raiseAsk(row, input.mainN, 'gate', permission, wallMessage(decided.wall))
+        // A command's card: the run is told why it waits and that an OK brings it back to run it.
+        if (isCommandAsk(permission) && !asked.ok && 'refused' in asked && asked.refused.askId) return { ok: false, refused: { text: botCommandAskedText(permission.command.reason), askId: asked.refused.askId } }
+        return asked
       }
       // A permission the owner said Not now to since they last wrote is not asked again (issue #1363).
       if (this.repeatedAsk(row.botId, permission)) return { ok: false, refused: { text: BOT_ASK_DUPLICATE_TEXT, askId: '' } }
@@ -5892,10 +5979,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Not now records a deny; on a run's ask no new ask follows for 24 hours. A chat wall continues
    * once its last open card is answered; a run's ask needs no follow-up (the next run uses it).
    */
-  async answerAsk(botId: string, askId: string, answer: 'allow' | 'not_now'): Promise<BotChatMessage | undefined> {
+  async answerAsk(botId: string, askId: string, answer: 'allow' | 'allow_once' | 'not_now'): Promise<BotChatMessage | undefined> {
     const escalation = this.store.escalation(askId)
     if (!escalation || escalation.botId !== botId) throw new BotEngineError('ask_not_found', 'No such ask.')
     if (escalation.status !== 'open') throw new BotEngineError('ask_answered', 'This was already answered.')
+    if (answer === 'allow_once') return this.allowCommandOnce(escalation)
     // A chat turn's asks are answered once its message (with their cards) is there.
     if (escalation.mode === 'wall' && this.store.activation(escalation.activationId)?.status === 'running')
       throw new BotEngineError('ask_not_ready', 'Wait until the bot finishes its message.')
@@ -5933,6 +6021,32 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (escalation.mode === 'wall') await this.advance(escalation.activationId)
     for (const activationId of held) if (activationId !== escalation.activationId) await this.advance(activationId)
     if (settled?.continued.length) await this.pump(botId)
+    return message
+  }
+
+  /**
+   * Allow once on a destructive command's card: that command, in that folder, runs for the next `BOT_COMMAND_ONCE_MS`
+   * without Full commands. The grant does not change. The work that asked is told when its turn ends and runs it again
+   * (`allowedSinceRefused`); a chat's wall goes on at once. Every open card of the same command and folder is answered.
+   */
+  private async allowCommandOnce(escalation: BotEscalationRow): Promise<BotChatMessage | undefined> {
+    const permission = escalation.permission
+    if (!isCommandAsk(permission)) throw new BotEngineError('invalid_answer', 'Only a command can be allowed once.')
+    if (escalation.mode === 'wall' && this.store.activation(escalation.activationId)?.status === 'running')
+      throw new BotEngineError('ask_not_ready', 'Wait until the bot finishes its message.')
+    if (this.permissionOff(escalation.botId, { tool: 'shell' })) throw new BotEngineError('permission_off', this.offText())
+    const answered = this.store.db.transaction(() => {
+      if (!this.store.answerEscalation(escalation.id, 'allowed_once')) return false
+      this.journalAnswer(escalation, 'allow')
+      return true
+    })
+    if (!answered) throw new BotEngineError('ask_answered', 'This was already answered.')
+    const approved = this.approvedCommands.get(escalation.botId) ?? new Map<string, CommandApproval>()
+    approved.set(permission.command.key ?? commandKey(permission.command.command, permission.command.cwd), { until: this.now() + BOT_COMMAND_ONCE_MS })
+    this.approvedCommands.set(escalation.botId, approved)
+    const message = this.republishAsk(escalation.id)
+    this.changed({ botId: escalation.botId, activationId: escalation.activationId })
+    if (escalation.mode === 'wall') await this.advance(escalation.activationId)
     return message
   }
 
@@ -6096,7 +6210,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * thread is checked as at approval; the rest of the grant is not approved again. Unfinished
    * activations move to the wider grant. The draft gets the same permission; its other edits stay.
    */
-  private allowForBot(botId: string, permission: BotPermissionRequest, amount: number | undefined, remembered?: BotManifest): void {
+  private allowForBot(botId: string, permission: BotPermissionRequest, amount: number | undefined, remembered?: BotManifest, threads: (definition: BotDefinition) => BotDefinition = (definition) => definition): void {
     const entry = this.entry(botId)
     const published = entry.published
     const grant = this.store.activeGrant(botId)
@@ -6106,7 +6220,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const wider = widen(grant.manifest)
     const problem = manifestProblem(wider)
     if (problem) throw new BotEngineError('invalid_answer', problem)
-    const next: BotDefinition = { ...published, permissions: widen(published.permissions) }
+    const next: BotDefinition = threads({ ...published, permissions: widen(published.permissions) })
     const refused = [next.main, ...next.context].map((thread) => this.checkThread(thread, wider, botId)).find((check) => !check.ok)
     if (refused) throw new BotEngineError('policy_unenforceable', refused.reason ?? 'A thread of this bot cannot hold its permissions.', { thread: refused.key })
     let revision: BotDefinition
@@ -6124,7 +6238,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       this.store.regrant(botId, grant.digest, digest, revision.revision!)
     })
     try {
-      const draft = entry.draftHash === published.revision ? next : { ...entry.draft, permissions: widen(entry.draft.permissions) }
+      const draft = entry.draftHash === published.revision ? next : threads({ ...entry.draft, permissions: widen(entry.draft.permissions) })
       this.host.definitions.save(draft, entry.draftHash)
     } catch (error) {
       console.warn('the bot draft was left as it was', { botId, error: error instanceof Error ? error.message : String(error) })
@@ -6201,9 +6315,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!enabled) {
       const which = namedPowerOf(permission)
       // A consult runs under its main dispatch's abort: one that holds commands stops the dispatch, consults and all.
-      if (which === 'shell') for (const [activationId, live] of this.live) {
+      // Full commands off: what started with it may be running a destructive command now, so it stops as for commands.
+      const full = 'tool' in permission && permission.tool === FULL_COMMANDS_TOOL
+      const power = full ? 'fullCommands' as const : 'shell' as const
+      if (which === 'shell' || full) for (const [activationId, live] of this.live) {
         if (this.store.activation(activationId)?.botId !== botId || live.controller.signal.aborted) continue
-        if (live.powers.shell || [...live.consultPowers.values()].some((powers) => powers.shell)) {
+        if (live.powers[power] || [...live.consultPowers.values()].some((powers) => powers[power])) {
           this.cutForSwitch(activationId, live)
           stopped = true
         }
@@ -6514,6 +6631,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!next) return
       if (next.status === 'blocked' && workWaits(next)) {
         if (workWaitRule(next) === WORK_WAIT_RULES.approval) { this.askedIn.delete(row.id); this.releaseParked(next, 'approval'); return }
+        // Work the owner asked for that waits for a time or an event posts what its turn found first, as an update: its
+        // last words are its report so far, and the turn after the wait may say only [SILENT]. Quiet work, and work
+        // that waits on a question (its bubble is what the owner sees), post nothing now.
+        if (workWaitRule(next) === WORK_WAIT_RULES.waiting && this.ownerAskedWork(next) && text !== undefined && readSilentReply(withoutRuntimePlaceholder(text).text).text.trim()) {
+          this.postReply(next, main, text, false)
+        }
         return this.parkForQuestion(next, main)
       }
       // Ended because its question was forgotten: its line says so, and the turn's last words are not posted.
@@ -6657,14 +6780,28 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // started, may say `[SILENT]` (the default it is told) unless the owner must act or their request is all done: nothing
     // is posted and nobody is notified; the event itself never shows in the chat, and the work list shows the work. An empty reply
     // stays as it is (a chat turn that only handed work off still shows it).
-    // Its marker is a line of its own: a reply that also says something posts what it says, without the marker.
+    // The marker never shows, wherever it stands. In such a turn the marker alone, or beside a brief line ("Killed."), is
+    // silent; a reply that says more posts what it says (`readSilentReply`). Any other turn posts its words without it.
     const quietTurn = unattendedChatTurn(row) || (report && row.trigger.kind === 'work' && unattendedChatTurn(this.store.activation(row.trigger.from) ?? { lane: 'run', idempotencyKey: '' }))
-    const marked = quietTurn ? withoutSilentMarker(said) : undefined
+    // A scheduled run may end quiet the same way, and also with the marker as its first or last line (`isSilentOutput`).
+    const scheduled = report && row.trigger.kind === 'schedule'
+    let read = readSilentReply(said)
+    // A turn its owner started (their message, or the report of work they asked for) always answers them, so one that
+    // said only the marker is never posted as it is: it posts what an earlier turn of it said and held back; one that
+    // already posted to the owner adds nothing new (work still says it is done); otherwise a line that says no answer was
+    // written. A turn that handed work off, raised a card or asked a question already shows the owner something.
+    const ownerStarted = !quietTurn && !scheduled && (row.lane === 'chat' ? ownerChatTurn(row) : report && this.ownerAskedWork(row))
+    if (ownerStarted && read.marked && !read.text && !handedOff && !asks.length && !cards && !questions.length && !waiting) {
+      const held = [carried?.text, row.lane === 'chat' ? this.chatDraft(row)?.text : undefined].map((words) => readSilentReply(words ?? '')).find((words) => words.text.trim())
+      const posted = this.store.get("SELECT 1 FROM bot_messages WHERE activation_id = ? AND author = 'bot'", row.id)
+      read = held ?? (posted ? read : readSilentReply(NO_ANSWER_REPLY))
+    }
+    const marked = quietTurn || scheduled ? { text: read.silent || (scheduled && isSilentOutput(said)) ? '' : read.text, marked: read.marked } : undefined
     const skippedCall = report && this.scheduledCallNotSent(row)
     const uncertainCall = report && !!this.store.get("SELECT id FROM bot_actions WHERE activation_id = ? AND kind = 'mcp' AND status = 'uncertain' LIMIT 1", row.id)
     const lastCall = uncertainCall ? this.actions.forWork(row.id) : undefined
     const declinedRetry = lastCall?.status === 'declined' && !!this.store.get("SELECT id FROM bot_actions WHERE activation_id = ? AND kind = 'mcp' AND status = 'uncertain' AND target_json = ? LIMIT 1", row.id, lastCall.target_json)
-    const reported = skippedCall && isSilentOutput(said) ? 'A scheduled call was not sent this run.' : marked?.text ?? said
+    const reported = skippedCall && isSilentOutput(said) ? 'A scheduled call was not sent this run.' : marked?.text ?? read.text
     const uncertainty = 'The first attempt may already have gone through. Check before trying again.'
     const plain = isSilentOutput(reported) ? '' : reported
     const written = declinedRetry
@@ -6676,7 +6813,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ? `(Due ${scheduledDueTime(row.trigger.occurrenceAt, this.now())}, this computer was off or asleep) ` : ''
     const body = silent ? '' : lateReport ? `${lateReport}${written || 'Done.'}` : written
     if (!body && !chips.length && !asks.length && !report && !waiting && !questions.length && !cards) {
-      if (ENDED_ACTIVATION_STATUSES.has(row.status)) this.postChatDraft(row)
+      // A held draft that is itself the silent marker says nothing either: it goes, rather than coming back here.
+      const draft = this.chatDraft(row)
+      if (draft && draft.n === dispatch.n && readSilentReply(draft.text).marked && !readSilentReply(draft.text).text) this.clearChatDraft(row)
+      else if (ENDED_ACTIVATION_STATUSES.has(row.status)) this.postChatDraft(row)
       return
     }
     // A turn that asked and said nothing else shows its question alone.
@@ -6713,6 +6853,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       })
       // Their follow-ups are timed now that they are shown.
       if (questions.length) this.armDue()
+      // What the reply says the bot will still do is listed once it is posted, never before: the owner sees it at once.
+      const context = this.host.context
+      if (reply && body && row.lane === 'chat' && context?.afterReply) queueMicrotask(() => {
+        try { context.afterReply!({ botId: row.botId, activationId: row.id }) } catch { /* the next chat turn reads it */ }
+      })
     } catch (error) {
       console.warn('a bot message could not be saved', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
       if (isJournalFailure(error)) this.journalFailed(row)
@@ -6734,6 +6879,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const words = answer?.redacted ? '(the owner has since removed their answer)' : answer?.choice ?? (from ? chatInput(from.text, from.attachments ?? undefined) : answer?.text) ?? ''
     const line = workAnswerLine(question.spec.question, words, answer?.by ?? 'owner')
     return /[.!?…)"”]$/.test(line) ? line : `${line}.`
+  }
+
+  /** Work a chat turn of the owner's own message started: the owner asked for it and waits for its report. */
+  private ownerAskedWork(row: BotActivationRow): boolean {
+    if (row.lane !== 'run' || row.trigger.kind !== 'work') return false
+    const from = this.store.activation(row.trigger.from)
+    return from !== undefined && ownerChatTurn(from)
   }
 
   /**
@@ -11114,6 +11266,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!this.holdsCommands(botId)) throw new BotEngineError('permission_required', 'Background commands need "run commands". Ask for it with permission_ask (the tool shell), then start it again.')
     // The turn itself must hold it too: a run whose thread is narrowed to no commands starts none in the background.
     if (!this.turnHoldsCommands(setting)) throw new BotEngineError('permission_required', "This turn doesn't run commands, so it can't start a background command. Say in your reply what you would run.")
+    // A destructive command (`commandRisk`) runs in the background only under the bot's Full commands as its grant gives
+    // them now, or after its work's own check asked the owner (`watch_start` in work). The chat runs no command itself,
+    // so from there it goes to work.
+    const destructive = this.watcherDestructive(botId, command)
+    // Full commands as this turn holds them: the bot's grant now, and its thread's narrowing (a thread narrowed to Run
+    // commands has no Full commands, whatever the grant gives).
+    const full = this.holdsFullCommands(botId) && this.turnHoldsFullCommands(setting)
+    if (destructive && !full && setting.lane === 'chat')
+      throw new BotEngineError('permission_required', "This command needs your owner's OK before it runs. Start it from your work, where they are asked.")
     // From a run it is detached: its end wakes the chat (a wake on a `watcher` event), never the run that started it.
     const chain = this.wakeAllowance(botId, from, false, true)
     const title = (input.title?.trim() || summarise(command)).slice(0, MAX_WORK_TITLE_CHARS)
@@ -11130,6 +11291,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       mkdirSync(this.filesFolder(botId), { recursive: true, mode: 0o700 })
       const env = lockedEnv({ platform: process.platform, base: process.env, driver: 'pi', credential: 'api_key', scratch })
       this.watchers.start({ id: watcherId, botId, title, command, ...(match ? { match } : {}), limitMs, cwd: this.filesFolder(botId), env })
+      // It runs on Full commands: it stops if they go.
+      if (destructive && full) this.fullWatchers.add(watcherId)
     } catch (error) {
       this.store.settleReminder(watcherId, 'cancelled')
       rmSync(scratch, { recursive: true, force: true })
@@ -11199,10 +11362,46 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return narrowManifest(this.effectiveManifest(row, definition.permissions, grant.manifest), definition.main.narrow).tools.includes('shell')
   }
 
-  /** Background commands of bots that no longer hold "run commands" stop (a Remove, a switch). */
+  /** Whether the turn `row` holds "Full commands" now, read as `turnHoldsCommands` reads Run commands. */
+  private turnHoldsFullCommands(row: BotActivationRow): boolean {
+    const grant = this.store.activeGrant(row.botId)
+    const definition = this.host.definitions.revision(row.botId, row.revision)
+    if (!grant || !definition) return false
+    return narrowManifest(this.effectiveManifest(row, definition.permissions, grant.manifest), definition.main.narrow).tools.includes(FULL_COMMANDS_TOOL)
+  }
+
+  /** Whether the bot holds "Full commands" now: its revision inside the grant, less what is switched off. */
+  private holdsFullCommands(botId: string): boolean {
+    const grant = this.store.activeGrant(botId)
+    if (!grant) return false
+    try {
+      return this.revisionGives(botId, this.published(botId).permissions, grant.manifest).tools.includes(FULL_COMMANDS_TOOL)
+    } catch {
+      return false
+    }
+  }
+
+  /** Whether a background command is destructive (`commandRisk`), as it runs: from the bot's files folder. */
+  private watcherDestructive(botId: string, command: string): boolean {
+    const files = this.filesFolder(botId)
+    return classifyCommand(command, { cwd: files, botFolders: [files], home: homedir(), platform: process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux' }).risk === 'destructive'
+  }
+
+  /**
+   * Background commands of bots that no longer hold "run commands" stop (a Remove, a switch); so do the destructive ones
+   * started on Full commands, once the bot no longer holds those.
+   */
   private stopUnheldWatchers(): void {
     for (const botId of new Set(this.watchers.list().map((view) => view.botId))) {
-      if (this.holdsCommands(botId)) continue
+      if (this.holdsCommands(botId)) {
+        const onFull = this.watchers.list(botId).filter((view) => this.fullWatchers.has(view.id))
+        if (!onFull.length || this.holdsFullCommands(botId)) continue
+        for (const view of onFull) {
+          this.fullWatchers.delete(view.id)
+          this.stopWatcher(botId, view.id)
+        }
+        continue
+      }
       this.stopWatchersOf(botId)
       this.changed({ botId })
     }
@@ -11213,6 +11412,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    */
   private watcherEnded(spec: WatcherSpec, end: WatcherEnd, tail: string): void {
     rmSync(join(this.store.directory, 'scratch', `watch-${spec.id}`), { recursive: true, force: true })
+    this.fullWatchers.delete(spec.id)
     if (end.kind === 'stopped') return
     const fired: BotWakeFired = {
       kind: 'watcher',
@@ -12593,6 +12793,53 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     for (const [botId, room] of settled) this.afterRoom(botId, room)
   }
 
+  /**
+   * Bots made before "Run commands" became auto mode, moved once when the profile opens (docs/bots.md, "Run commands"):
+   * one whose grant held `shell` (every command, never asked about) keeps that as Full commands (`shell_full`); one
+   * without it gets "Run commands", as every new bot has. Kept in `commands-upgrade.json` beside `bots.db`: the plan is
+   * written before any grant changes and done after, so a crash between them redoes the same plan, and once done the
+   * pass never runs again (a new bot's `shell` is never taken for an old one's). A bot whose commands are switched off
+   * keeps them off; one whose runtime can't hold commands keeps what it had (the log says so).
+   */
+  upgradeCommands(): void {
+    const path = join(this.store.directory, COMMANDS_UPGRADE_FILE)
+    let file: { version: number; plan?: Record<string, 'full' | 'basic'> } | undefined
+    try {
+      file = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined
+    } catch {
+      file = undefined
+    }
+    if (file?.version === 2) return
+    let plan = file?.version === 1 && file.plan && typeof file.plan === 'object' ? file.plan : undefined
+    if (!plan) {
+      plan = {}
+      for (const botId of this.host.definitions.ids()) {
+        const grant = this.store.activeGrant(botId)
+        if (grant) plan[botId] = grant.manifest.tools.includes('shell') ? 'full' : 'basic'
+      }
+      atomicWriteJsonSync(path, { version: 1, plan })
+    }
+    let failed = 0
+    for (const [botId, kind] of Object.entries(plan)) {
+      try {
+        const grant = this.store.activeGrant(botId)
+        if (!grant) continue
+        const tools = grant.manifest.tools
+        if (kind === 'full') {
+          // A thread narrowed to commands keeps every command too: its narrow list gets Full commands beside them.
+          const published = this.entry(botId).published
+          const narrowLacks = published !== undefined && published !== null && [published.main, ...published.context].some(threadNarrowLacksFull)
+          if (!tools.includes(FULL_COMMANDS_TOOL) || narrowLacks) this.allowForBot(botId, { tool: FULL_COMMANDS_TOOL }, undefined, undefined, narrowWithFullCommands)
+        } else if (!tools.includes('shell') && !this.permissionOff(botId, { tool: 'shell' })) this.allowForBot(botId, { tool: 'shell' }, undefined)
+      } catch (error) {
+        failed++
+        console.warn('a bot kept its commands as they were for now; Mousse tries again when it next opens', { botId, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    // Done only once every bot moved: one that failed is tried again, from the same plan, when the profile next opens.
+    if (!failed) atomicWriteJsonSync(path, { version: 2 })
+  }
+
   private upgradeOne(botId: string): void {
     const entry = this.host.definitions.get(botId)
     if (!entry) return
@@ -13149,6 +13396,10 @@ function permissionOfWall(call: NormalisedCall, wall: WallReason): BotPermission
   switch (wall.kind) {
     case 'skill': return { skill: wall.skill }
     case 'mcp': return { mcp: { serverId: wall.server, tool: wall.tool } }
+    // A destructive command: its own card, whose Allow gives Full commands and Allow once this command now.
+    case 'command_needs_approval':
+      // The card shows at most 4,000 characters; the approval is the digest of the whole command and its folder.
+      return { tool: FULL_COMMANDS_TOOL, command: { command: wall.command.slice(0, 4000), ...(wall.cwd !== undefined ? { cwd: wall.cwd } : {}), rule: wall.rule, reason: wall.reason, key: commandKey(wall.command, wall.cwd) } }
     case 'tool':
       if (call.kind === 'builtin') return { tool: call.tool }
       // A browser tool asks for the browser as a whole.
@@ -13204,16 +13455,6 @@ export function withoutRuntimePlaceholder(text: string): { text: string; cut: bo
 
 /** The runtime's placeholder as a whole paragraph, in any case, with or without its full stop. */
 const RUNTIME_PLACEHOLDER_PATTERN = /^no response requested\.?$/i
-
-/**
- * `text` without its lines that are exactly the silent marker (`SILENT_REPLY`), and whether it had one. A reply that is
- * only the marker is silent; one that says more posts the rest.
- */
-export function withoutSilentMarker(text: string): { text: string; marked: boolean } {
-  const lines = text.split(/\r?\n/)
-  const kept = lines.filter((line) => line.trim() !== SILENT_REPLY)
-  return kept.length < lines.length ? { text: kept.join('\n').trim(), marked: true } : { text, marked: false }
-}
 
 /**
  * The owner's messages as they reach a chat turn while it answers (sent quickly, one after another): part of the same
@@ -13325,6 +13566,9 @@ function chatTurnEndRow(row: Pick<BotActivationRow, 'id' | 'botId' | 'threadId'>
 
 /** What a chat turn says when its reply was cut off twice and the owner's message is still unanswered. */
 export const UNANSWERED_REPLY = 'My reply got cut off before it reached you. Could you send that again?'
+
+/** What a turn its owner started posts when it said only the silent marker and nothing reached them (`postReply`). */
+export const NO_ANSWER_REPLY = "I finished without writing you an answer. Ask me again if you still need one."
 
 /** The line for work refused because the bot already has `MAX_QUEUED_ACTIVATIONS` waiting. */
 function queueFullWorkText(title: string): string {

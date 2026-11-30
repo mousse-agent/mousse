@@ -990,8 +990,8 @@
     "security": "926c4af141d1208d"
   },
   "threads.create": {
-    "version": 7,
-    "digest": "16a69a5c4b6844fd",
+    "version": 8,
+    "digest": "95cf34cdcb90767b",
     "security": "38223490f704a80a"
   },
   "threads.delete": {

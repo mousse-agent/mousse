@@ -57,6 +57,8 @@ export interface EnginePeerRow {
   /** The grant the other computer holds here (its `owner` role on this profile). */
   grant: string
   name: string
+  /** A portal-only device, with its one-time bot access choice pending or saved. */
+  phoneBots?: 'pending' | 'saved'
   state: EnginePeerState
   receipt?: string
   pairedAt: number
@@ -143,6 +145,7 @@ export type EnginePeerChange = Partial<
   oneWay?: true | null
   revoking?: string | null
   stoppedUsing?: true | null
+  phoneBots?: EnginePeerRow['phoneBots']
 }
 
 const COLUMNS: Record<keyof EnginePeerChange, string> = {
@@ -163,7 +166,8 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
   ways: 'ways',
   oneWay: 'one_way',
   revoking: 'revoking',
-  stoppedUsing: 'stopped_using'
+  stoppedUsing: 'stopped_using',
+  phoneBots: 'phone_bots'
 }
 
 /** Columns kept as JSON text; an empty list is stored as NULL. */
@@ -178,6 +182,7 @@ function columnValue(key: keyof EnginePeerChange, value: unknown): string | null
 
 /** Columns a table from an earlier slice may lack, added when the store opens. */
 const ADDED_COLUMNS = [
+  'phone_bots',
   'invitation',
   'ticket',
   'addresses',
@@ -683,6 +688,7 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     fingerprint: String(row.fingerprint),
     grant: String(row.grant),
     name: String(row.name),
+    ...(row.phone_bots === 'pending' || row.phone_bots === 'saved' ? { phoneBots: row.phone_bots } : {}),
     state: row.state as EnginePeerState,
     ...(receipt === undefined ? {} : { receipt }),
     pairedAt: Number(row.paired_at),

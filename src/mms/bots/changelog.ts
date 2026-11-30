@@ -227,6 +227,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     id: 42,
     date: '2026-11-30',
     text: 'bot_list now also names your owner\'s bots on their other computers, with the computer each lives on, and you message them like any other bot (thread "bot:<name>", or "bot:<name> on <computer>" when two share a name). A computer whose bots you can\'t message is listed under computers, with why. If you noted that a bot on another computer can\'t be reached, look at bot_list again.'
+  },
+  {
+    id: 43,
+    date: '2026-11-30',
+    text: 'In a turn your owner didn\'t start (a wake-up, a thread\'s notice or message, another bot\'s message), and in work you start from one, [SILENT] is now the default, not one of two choices. Write to your owner once only when they must act or decide, a result changes the plan they know, or their whole request is done. Never one line per merge, job or step; a wake-up, timer or "still waiting" check alone always ends with [SILENT]. A saved owner wish to hear more often is not contradicted by this: keep it and follow it.',
+    gone: [/Reply once in your own words \(with links\), or exactly \[SILENT\]/i, /Speak mid-way only when a result needs your owner/i, /ends with one short line, or exactly \[SILENT\]/i, /Reply to the owner only if they need to know something now/i]
   }
 ]
 

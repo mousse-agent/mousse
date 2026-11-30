@@ -198,12 +198,16 @@ export function antigravityConnectionFactory(options: AntigravityLaunchOptions):
     if (request.purpose === 'one_shot' && (!place || !options.spawnOneShot)) throw new Error('An Antigravity single request runs only in a place of its own.')
     const oneShot = place !== undefined && kind === 'native'
     const env = oneShot ? oneShotAntigravityEnv(process.env) : scrubbedAntigravityEnv(process.env)
-    const geminiHome = antigravityGeminiHome(options.privateHome ?? options.profileDir, request.bot)
+    const root = options.privateHome ?? options.profileDir
+    // An added entry's sign-in is a file in its own app data (`privateSignInEnv`): its bot reads that app data, with
+    // settings of its own (`antigravityPrivateBotArgs`). The first entry's bot signs in from the keyring in a home of its own.
+    const entryBot = request.bot === true && options.privateHome !== undefined && kind === 'native' && !oneShot
+    const geminiHome = antigravityGeminiHome(root, request.bot)
     mkdirSync(geminiHome, { recursive: true, mode: 0o700 })
-    const acpDir = join(geminiHome, ANTIGRAVITY_APP_DATA_DIR)
+    const acpDir = join(entryBot ? antigravityGeminiHome(root) : geminiHome, ANTIGRAVITY_APP_DATA_DIR)
     mkdirSync(acpDir, { recursive: true, mode: 0o700 })
-    // A one-shot reads settings of its own (`--cli_dir_name`) and leaves the home's alone.
-    if (!oneShot) writeFileSync(join(acpDir, 'settings.json'), JSON.stringify({ auth: { type: ANTIGRAVITY_AUTH_METHOD } }), { mode: 0o600 })
+    // A one-shot and an added entry's bot read settings of their own (`--cli_dir_name`) and leave the home's alone.
+    if (!oneShot && !entryBot) writeFileSync(join(acpDir, 'settings.json'), JSON.stringify({ auth: { type: ANTIGRAVITY_AUTH_METHOD } }), { mode: 0o600 })
     for (const part of request.bot || oneShot ? [] : [['config', 'skills'], ['antigravity-cli', 'skills']]) {
       const link = join(geminiHome, ...part)
       if (existsSync(link)) continue
@@ -243,6 +247,7 @@ export function antigravityConnectionFactory(options: AntigravityLaunchOptions):
     else env.TMPDIR = tempDir
     // Bot turns must use ACP approvals and the MCP servers Mousse supplies for their grant; a one-shot runs nothing.
     const args = oneShotHome ? antigravityOneShotArgs(binary, oneShotHome, acpDir, place!.id)
+      : entryBot ? antigravityPrivateBotArgs(binary, geminiHome, acpDir)
       : [...antigravityRuntimeArgs(kind, geminiHome), ...(request.bot ? ['--include-default-customizations=false'] : options.args())]
     const launchEnv = request.bot || oneShot ? env : options.env(env)
     if (options.privateHome) privateSignInEnv(launchEnv, kind)
@@ -337,16 +342,42 @@ export function antigravityOneShotHome(placeDir: string): string {
  * it cannot keep the settings apart, or the app data has no relative path from `home`.
  */
 function antigravityOneShotArgs(binary: string, home: string, acpDir: string, placeId: string): string[] {
+  const { args, flags } = appDataLaunch(binary, home, acpDir, antigravityOneShotCliDir(placeId), ANTIGRAVITY_ONE_SHOT_SETTINGS,
+    'This agy cannot keep a single request apart from its other sessions. Update agy.')
+  return [...args, ...(flags.customizations ? ['--include-default-customizations=false'] : [])]
+}
+
+/** The settings folder of an added entry's bot in the entry's app data (`antigravityPrivateBotArgs`). */
+export const ANTIGRAVITY_BOT_CLI_DIR = 'bot'
+
+/**
+ * An added entry's bot launch: its own `bot-gemini-home` as `--gemini-dir` (no user hooks, MCP servers or skill
+ * links), the entry's app data `acpDir` (where `agy` keeps its sign-in file, `privateSignInEnv`) as `--app-data-dir`,
+ * and settings of its own (`--cli_dir_name`), as the bot's home had: so the bot neither copies the sign-in nor reads
+ * what a person's session saves in the entry's settings. Seen on agy 1.5.20: from its own empty home the bot answered
+ * `Authentication required`, which signed the whole entry out. Refused when this `agy` cannot keep settings apart.
+ */
+function antigravityPrivateBotArgs(binary: string, home: string, acpDir: string): string[] {
+  const { args } = appDataLaunch(binary, home, acpDir, ANTIGRAVITY_BOT_CLI_DIR, { auth: { type: ANTIGRAVITY_AUTH_METHOD } },
+    'This agy cannot keep a bot apart from the sessions of its entry. Update agy.')
+  return [...args, '--include-default-customizations=false']
+}
+
+/**
+ * `agy acp` on `home` as gemini dir, with the app data `acpDir` and the settings `settings` written in its folder
+ * `cliDir`. `agy` refuses an absolute app data path and reads a relative one from the gemini dir. Refused (`refusal`)
+ * when this `agy`'s flags were not read ({@link readAgyAcpFlags}) or it has no `--cli_dir_name`, and when the app data
+ * has no relative path from `home`.
+ */
+function appDataLaunch(binary: string, home: string, acpDir: string, cliDir: string, settings: object, refusal: string): { args: string[]; flags: AgyAcpFlags } {
   const flags = knownAgyAcpFlags(binary)
-  if (!flags?.cliDir) throw harnessAppError({ code: 'wont_run', message: 'This agy cannot keep a single request apart from its other sessions. Update agy.' })
+  if (!flags?.cliDir) throw harnessAppError({ code: 'wont_run', message: refusal })
   const appData = relative(home, acpDir)
   if (!appData || isAbsolute(appData)) throw harnessAppError({ code: 'wont_run', message: `Antigravity's app data ${acpDir} has no relative path from ${home}.` })
-  const cliDir = antigravityOneShotCliDir(placeId)
   const settingsDir = join(acpDir, cliDir)
   mkdirSync(settingsDir, { recursive: true, mode: 0o700 })
-  writeFileSync(join(settingsDir, 'settings.json'), JSON.stringify(ANTIGRAVITY_ONE_SHOT_SETTINGS), { mode: 0o600 })
-  return ['acp', '--gemini-dir', home, '--app-data-dir', appData, '--cli_dir_name', cliDir,
-    ...(flags.customizations ? ['--include-default-customizations=false'] : [])]
+  writeFileSync(join(settingsDir, 'settings.json'), JSON.stringify(settings), { mode: 0o600 })
+  return { args: ['acp', '--gemini-dir', home, '--app-data-dir', appData, '--cli_dir_name', cliDir], flags }
 }
 
 /** What an `agy acp` takes: `--cli_dir_name` (a settings folder of its own) and `--include-default-customizations`. */

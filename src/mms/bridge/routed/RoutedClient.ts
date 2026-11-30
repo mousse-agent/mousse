@@ -36,9 +36,16 @@ import {
 } from './computerErrors'
 import { reassemblePagedReply } from './pages'
 import { uploadInParts, type RoutedStager } from './stager'
+import { sendIdOf, sendWithValues, valueOfBytes, type SendDeps, type SendValue } from './sendUpload'
 
 /** A value larger than this goes ahead of the call as a staged value instead of inside it. */
 export const ROUTED_INLINE_MAX_BYTES = 48 * 1024
+/**
+ * The calls that add a message to a thread. To one thread on one computer they go in the order they were made: each
+ * waits until the one before it was answered (a message with images takes as long as its upload), so a short message
+ * never overtakes a long one. Other threads do not wait.
+ */
+const ORDERED_SENDS: ReadonlySet<string> = new Set(['orchestrator.send', 'orchestrator.steer', 'queue.enqueue', 'orchestrator.answerQuestions'])
 /** How long a call waits for a lost link to come back before it gives up with "offline". */
 const RECONNECT_WINDOW_MS = 30_000
 /** Deadlines of a call: most are quick, a Git action or a publish can run for minutes. */
@@ -177,6 +184,8 @@ function versionsIn(value: unknown): Record<string, number> | undefined {
 export class RoutedClient {
   private readonly infoCache = new WeakMap<BridgeClient, Promise<PeerVersions | undefined>>()
   private readonly large = new Map<NodeId, { running: number; waiting: Array<() => void> }>()
+  /** The last message call to each thread of each computer (`ORDERED_SENDS`): the next one waits for it. */
+  private readonly lastSend = new Map<string, Promise<void>>()
   private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>
 
   constructor(private readonly deps: RoutedClientDeps) {
@@ -291,27 +300,188 @@ export class RoutedClient {
     const params = routedParamsForOwner(method, verdict.version ?? row.version, known)
     // The window that asked closing (or giving up) and the profile closing end the whole call.
     const asked = AbortSignal.any([this.deps.signal, ...(options.signal ? [options.signal] : [])])
-    // A value too large for the request goes up first, with a deadline that follows its progress: a large image over a
-    // slow relay takes as long as it keeps moving. The call's own total time starts once it is up.
-    const sent = await this.stageLarge(node, session, computer, method, row, params, asked)
-    // One signal ends the rest of the call: the window, the profile, and the call's own total time. It also ends the
-    // wait for a big-read slot, and the slot is given back.
+    const reply = await this.inOrder(node, method, params, asked, async () => {
+      const big = (row.stageable ?? []).filter((key) => params[key] !== undefined && sizeOf(params[key]) > ROUTED_INLINE_MAX_BYTES)
+      // Values too large for the request travel with it as one send, to an owner that takes them so: their bytes on the
+      // bulk lane, then the call, accepted once they are all in (`sendWithValues`).
+      if (big.length && (await this.takesSends(node, session, computer, method, row)))
+        return this.sendWithValues(node, computer, method, row, params, big, options, asked)
+      // To an older owner they go up first, with a deadline that follows their progress: a large image over a slow relay
+      // takes as long as it keeps moving. The call's own total time starts once they are up.
+      const sent = big.length ? await this.stageLarge(node, session, computer, method, row, params, big, asked) : params
+      return this.callOnce(node, computer, method, row, sent, options, asked)
+    })
+    // The ids in a refusal's details are the owner's own; they are named as the results are.
+    if (!reply.ok)
+      throw refusalError(reply.error, (value) => (value === undefined ? value : qualifyRoutedResult('error', value, { node })))
+    return reply.result
+  }
+
+  /**
+   * The call itself, sent once and found again by its request id. One signal ends it: the window, the profile, and the
+   * call's own total time, which starts now. It also ends the wait for a big-read slot, and the slot is given back.
+   */
+  private async callOnce(
+    node: NodeId,
+    computer: ComputerRef,
+    method: string,
+    row: RoutedRow,
+    sent: Record<string, unknown>,
+    options: RoutedCallOptions,
+    asked: AbortSignal
+  ): Promise<RoutedReply> {
     const signal = AbortSignal.any([asked, AbortSignal.timeout(totalMs(method))])
-    const release = ROUTED_LARGE_READS.includes(method)
-      ? await this.enterLargeRead(node, signal, computer)
-      : undefined
+    const release = ROUTED_LARGE_READS.includes(method) ? await this.enterLargeRead(node, signal, computer) : undefined
     try {
       const wire: Wire = { net: routedNetMethod(method), durable: !!row.durable, deadlineMs: deadlineOf(method), enveloped: true }
-      const reply = await this.invoke(node, computer, method, wire, sent, { ...options, signal })
-      // The ids in a refusal's details are the owner's own; they are named as the results are.
-      if (!reply.ok)
-        throw refusalError(reply.error, (value) =>
-          value === undefined ? value : qualifyRoutedResult('error', value, { node })
-        )
-      return reply.result
+      return await this.invoke(node, computer, method, wire, sent, { ...options, signal })
     } finally {
       release?.()
     }
+  }
+
+  /**
+   * Runs `work` after the message call before it to the same thread of `node` was answered, for the calls that add a
+   * message (`ORDERED_SENDS`); any other call runs at once. A call given up while it waits leaves the line: the one
+   * after it still waits for those before.
+   */
+  private async inOrder<T>(node: NodeId, method: string, params: Record<string, unknown>, signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+    const thread = ORDERED_SENDS.has(method) && typeof params.threadId === 'string' ? params.threadId : undefined
+    if (thread === undefined) return work()
+    const key = `${node}\n${thread}`
+    const before = this.lastSend.get(key) ?? Promise.resolve()
+    let done!: () => void
+    const mine = new Promise<void>((resolve) => (done = resolve))
+    const tail = before.then(() => mine)
+    this.lastSend.set(key, tail)
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const give = (): void =>
+          reject(
+            this.deps.signal.aborted
+              ? new DomainRpcError('cancelled', 'Mousse is shutting down.')
+              : new DomainRpcError('cancelled', 'The request was cancelled.')
+          )
+        if (signal.aborted) return give()
+        signal.addEventListener('abort', give, { once: true })
+        void before.then(() => {
+          signal.removeEventListener('abort', give)
+          resolve()
+        })
+      })
+      return await work()
+    } finally {
+      done()
+      if (this.lastSend.get(key) === tail) this.lastSend.delete(key)
+    }
+  }
+
+  /** Whether `node` takes a message's large values with it (`routed.send.open` and the bulk lane) for `method`. */
+  private async takesSends(node: NodeId, session: BridgeClient, computer: ComputerRef, method: string, row: RoutedRow): Promise<boolean> {
+    if (typeof session.putStaged !== 'function') return false
+    const versions = await this.guard(node, session, computer, () => this.versions(node, session))
+    return versions?.['send.open'] !== undefined && routedKeysAt(row, versions?.[method] ?? 0).includes(ROUTED_STAGED_KEY)
+  }
+
+  /**
+   * A call and its large values as one send (`sendWithValues`): one send id for every attempt of the same request, so
+   * a retry goes on from the bytes the owner holds, or is told the message was accepted and answered with its receipt.
+   */
+  private async sendWithValues(
+    node: NodeId,
+    computer: ComputerRef,
+    method: string,
+    row: RoutedRow,
+    params: Record<string, unknown>,
+    big: readonly string[],
+    options: RoutedCallOptions,
+    asked: AbortSignal
+  ): Promise<RoutedReply> {
+    const rest = { ...params }
+    for (const key of big) delete rest[key]
+    const send = sendIdOf(method, options.idem)
+    const openWire: Wire = { net: routedNetMethod('send.open'), durable: true, deadlineMs: DEFAULT_DEADLINE_MS, enveloped: true }
+    return sendWithValues(
+      big.map((key) => valueOfBytes(Buffer.from(JSON.stringify(params[key])))),
+      { send, method },
+      {
+        ...this.sendLane(node, computer, method),
+        // Each opening is a request of its own: its answer is where the send stands now, never an earlier one's.
+        open: (manifest, signal) =>
+          this.invoke(node, computer, 'send.open', openWire, manifest, { idem: `${send}:open:${newId('rpc')}`, signal }),
+        call: (stages, signal) =>
+          this.callOnce(node, computer, method, row, { ...rest, [ROUTED_STAGED_KEY]: Object.fromEntries(big.map((key, index) => [key, stages[index]!])) }, options, signal)
+      },
+      asked
+    )
+  }
+
+  /** What every send to `node` does the same way, whatever its call: the bulk lane, the wait for a lost link, the stall. */
+  private sendLane(node: NodeId, computer: ComputerRef, method: string): Pick<SendDeps, 'put' | 'reconnected' | 'stallMs' | 'stalled' | 'explain'> {
+    return {
+      put: (stage, offset, bytes, onHeld, signal) => {
+        const session = this.deps.session(node)
+        if (typeof session.putStaged !== 'function') throw computerOutdated(computer, method, ROUTED_STAGED_KEY)
+        return session.putStaged(stage, offset, bytes, { signal, onHeld })
+      },
+      reconnected: async (signal) => void (await this.reopened(node, computer, Date.now() + RECONNECT_WINDOW_MS, signal, false)),
+      stallMs: DEFAULT_DEADLINE_MS + RECONNECT_WINDOW_MS,
+      stalled: () => timedOut(computer),
+      explain: (error) =>
+        error instanceof NetError && error.code === 'deadline_exceeded' ? timedOut(computer) : (translateNetError(error, computer, 'send') ?? error)
+    }
+  }
+
+  /**
+   * Whether the bot computer `node` takes a message's files with it (`bots.send.open`, the bulk lane, then
+   * `bots.chat.send` naming them, version 2): the session has the bulk lane and the computer offers both. Otherwise its
+   * files go ahead of the message (`bots.stage`).
+   */
+  async takesBotSends(node: NodeId): Promise<boolean> {
+    const session = await this.sessionFor(node, this.deps.computer(node))
+    if (typeof session.putStaged !== 'function') return false
+    const versions = await this.botVersions(node, session)
+    return versions?.['bots.send.open'] !== undefined && (versions['bots.chat.send'] ?? 1) >= 2
+  }
+
+  /**
+   * A message to a bot of `node` and its files as one send (`sendWithValues`): `bots.send.open`, each file's bytes on the
+   * bulk lane, then `bots.chat.send` naming them (`sent`), which answers the message. One send id for every attempt of
+   * the same message (its `clientRequestId`), so a retry goes on from the bytes the bot's computer holds, or is told the
+   * message was accepted and answered with it from that computer's request ledger. Answers the call's result.
+   */
+  async sendToBot(
+    node: NodeId,
+    message: { botId: string; params: Record<string, unknown> & { clientRequestId: string }; files: ReadonlyArray<{ name: string; value: SendValue }> },
+    signal?: AbortSignal
+  ): Promise<unknown> {
+    const computer = this.deps.computer(node)
+    const asked = AbortSignal.any([this.deps.signal, ...(signal ? [signal] : [])])
+    const request = message.params.clientRequestId
+    const send = sendIdOf('bots.chat.send', request)
+    const reply = await sendWithValues(
+      message.files.map((file) => file.value),
+      { send, method: 'bots.chat.send' },
+      {
+        ...this.sendLane(node, computer, 'bots.chat.send'),
+        // Each opening is a request of its own: its answer is where the send stands now, never an earlier one's.
+        open: async (manifest, signal) => ({
+          ok: true,
+          result: await this.callBot(node, 'bots.send.open', { botId: message.botId, send, items: manifest.items }, { write: true, idem: `${send}:open:${newId('rpc')}`, signal })
+        }),
+        call: async (stages, signal) => ({
+          ok: true,
+          result: await this.callBot(
+            node,
+            'bots.chat.send',
+            { ...message.params, sent: message.files.map((file, index) => ({ stage: stages[index]!, name: file.name })) },
+            { write: true, idem: request, signal }
+          )
+        })
+      },
+      asked
+    )
+    return reply.ok ? reply.result : undefined
   }
 
   /**
@@ -493,13 +663,9 @@ export class RoutedClient {
     method: string,
     row: RoutedRow,
     params: Record<string, unknown>,
+    big: readonly string[],
     signal: AbortSignal
   ): Promise<Record<string, unknown>> {
-    if (!row.stageable?.length) return params
-    const big = row.stageable.filter(
-      (key) => params[key] !== undefined && sizeOf(params[key]) > ROUTED_INLINE_MAX_BYTES
-    )
-    if (!big.length) return params
     const versions = await this.guard(node, session, computer, () => this.versions(node, session))
     const inParts = versions?.['stage.open'] !== undefined
     if ((!inParts && !this.deps.stager) || !routedKeysAt(row, versions?.[method] ?? 0).includes(ROUTED_STAGED_KEY))

@@ -73,6 +73,7 @@ describe('the settings search', () => {
     // Mousse's own update stays first; the provider's is offered too.
     expect(searchSettings('upgrade', PAGES)).toContainEqual({ title: 'Update', section: 'providers', anchor: 'providers-update' })
     expect(searchSettings('cli update', PAGES)[0]).toMatchObject({ anchor: 'providers-update' })
+    expect(searchSettings('downgrade', PAGES)[0]).toMatchObject({ title: 'Roll back', anchor: 'providers-rollback' })
     expect(searchSettings('favorites', PAGES)[0]).toEqual({ title: 'Models', section: 'providers', anchor: 'providers-models' })
     expect(searchSettings('custom model', PAGES)[0]).toMatchObject({ anchor: 'providers-models' })
     expect(searchSettings('settings.json', PAGES)[0]).toEqual({ title: 'Claude settings', section: 'providers', anchor: 'providers-claude-settings' })
@@ -329,7 +330,9 @@ describe('the search results list', () => {
     const titles = (available: boolean) => searchSettings('mousse id', PAGES, searchIndex(available)).map((result) => result.title)
     expect(titles(true)).toContain('Mousse ID')
     expect(titles(false)).not.toContain('Mousse ID')
-    expect(searchSettings('phones', PAGES, searchIndex(false))).toEqual([])
+    expect(searchSettings('phones', PAGES, searchIndex(false))).toEqual([
+      { title: 'Let a device in', section: 'connections', anchor: 'let-device-in' }
+    ])
   })
 
   it('shows each result’s whole title, so results that differ only at the end stay apart', () => {

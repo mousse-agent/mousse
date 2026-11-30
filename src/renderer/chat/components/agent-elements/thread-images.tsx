@@ -1,9 +1,11 @@
 import { createContext, useContext } from "react";
-import { Image as ImageIcon } from "../../../lib/icons";
 import { botFileImageUrl, useFileImage } from "../../../components/bots/BotImages";
 import { botImageSource, fileNameOf } from "../../../components/bots/imageSources";
 import { safeMarkdownUrl } from "../../../utils/chatLinks";
-import { isQualifiedId } from "../../../../shared/threadRef";
+import { isQualifiedId, parseQualifiedId } from "../../../../shared/threadRef";
+import { UNKNOWN_COMPUTER_NAME, useComputer } from "../../../lib/computers";
+import { pictureFailureLine } from "../../../lib/pictureLoad";
+import { PictureNotShown } from "./picture-not-shown";
 import type { MarkdownImages } from "./markdown";
 import { MessageImage } from "./message-image";
 import { replyImageUrl, useReplyImage } from "./remote-reply-images";
@@ -27,40 +29,31 @@ export function ThreadMarkdownImage({ src, alt }: { src?: string; alt?: string }
   if (source.kind === "file") {
     if (!isQualifiedId(threadId)) return <ThreadFileImage path={source.path} alt={alt} />;
     if (src && messageId) return <RemoteReplyImage threadId={threadId} messageId={messageId} src={src} path={source.path} alt={alt} />;
-    return <NotShown label={alt?.trim() || fileNameOf(source.path)} title={source.path} />;
+    return <PictureNotShown label={alt?.trim() || fileNameOf(source.path)} title={source.path} />;
   }
   if (source.kind === "data") return <MessageImage src={source.url} alt={alt} />;
   if (source.kind === "link") {
     const url = safeMarkdownUrl(source.url);
     if (url) return <MessageImage src={url} alt={alt} />;
   }
-  return <NotShown label={alt} />;
+  return <PictureNotShown label={alt} />;
 }
 
 function ThreadFileImage({ path, alt }: { path: string; alt?: string }) {
   const image = useFileImage(path);
   const label = alt?.trim() || fileNameOf(path);
   if (image?.url) return <MessageImage src={image.url} alt={label} title={path} />;
-  if (image?.failed) return <NotShown label={label} title={path} />;
+  if (image?.failed) return <PictureNotShown label={label} title={path} />;
   return null;
 }
 
 function RemoteReplyImage({ threadId, messageId, src, path, alt }: { threadId: string; messageId: string; src: string; path: string; alt?: string }) {
   const image = useReplyImage(threadId, messageId, src);
+  const computer = useComputer(parseQualifiedId(threadId)?.node)?.name ?? UNKNOWN_COMPUTER_NAME;
   const label = alt?.trim() || fileNameOf(path);
-  if (image?.url) return <MessageImage src={image.url} alt={label} title={path} />;
-  if (image?.failed) return <NotShown label={label} title={path} />;
+  if (image.step === "ready") return <MessageImage src={image.url} alt={label} title={path} />;
+  if (image.step === "failed") return <PictureNotShown label={label} title={path} why={pictureFailureLine(image.reason, computer)} />;
   return null;
-}
-
-function NotShown({ label, title }: { label?: string; title?: string }) {
-  const text = label?.trim() || "Image";
-  return (
-    <span className="an-md-image-blocked" role="img" aria-label={`${text} (can't be shown)`} title={title ?? "This image can't be shown"}>
-      <ImageIcon size={13} aria-hidden />
-      <span>{text}</span>
-    </span>
-  );
 }
 
 /** A thread's image rule (`MarkdownImages`), kept at module scope so its parsed blocks stay cached. */
