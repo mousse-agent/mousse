@@ -127,6 +127,19 @@ describe('reading the computers', () => {
     expect(useComputersStore.getState().byNode).toEqual({})
   })
 
+  it('drops the computers of the new networking when it is turned off while v1 Spaces is on without Bridge', async () => {
+    status = { ...status, features: { netBridge: false, netSpaces: true, netBridgeThreads: true } }
+    engine = { enabled: true, on: true, helper: { state: 'running' }, devices: [] }
+    await refreshComputers()
+    expect(useComputersStore.getState().reachable.map((device) => device.node)).toContain('nod_studio')
+    asked.length = 0
+    engine = { ...engine, on: false }
+    await refreshComputers()
+    // v1 lists no computers without Bridge, so there is nothing to ask for.
+    expect(asked).toEqual(['net.status', 'netEngine.status'])
+    expect(useComputersStore.getState()).toMatchObject({ routed: false, byNode: {}, devices: [], reachable: [] })
+  })
+
   it('lists the computers of the new networking with v1 networking off', async () => {
     status = { enabled: false, keystore: 'unlocked', features: { netBridge: false, netSpaces: false, netBridgeThreads: false } }
     engine = { enabled: true, on: false, helper: { state: 'starting' }, devices: [] }

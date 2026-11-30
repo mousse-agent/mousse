@@ -96,6 +96,8 @@ describe('a window follows the pushed status of each computer', () => {
     act(() => push({ profileId: 'p1', node: PC, status: status('offline', 20) }))
     expect(badge()).toBe('offline')
     expect(connectedRemoteDevices(useComputersStore.getState().devices)).toEqual([])
+    // Storage and the network task picker read the same computers with the same status.
+    expect(connectedRemoteDevices(useComputersStore.getState().reachable)).toEqual([])
 
     // An older status, arriving late by another path, and another profile's, change nothing.
     act(() => push({ profileId: 'p1', node: PC, status: status('online', 15) }))
@@ -105,6 +107,7 @@ describe('a window follows the pushed status of each computer', () => {
     act(() => push({ profileId: 'p1', node: PC, status: status('online', 40) }))
     expect(badge()).toBe('online')
     expect(connectedRemoteDevices(useComputersStore.getState().devices).map((device) => device.node)).toEqual([PC])
+    expect(connectedRemoteDevices(useComputersStore.getState().reachable).map((device) => device.node)).toEqual([PC])
 
     // No timer reads the list again.
     await act(async () => {

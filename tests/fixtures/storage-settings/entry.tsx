@@ -123,7 +123,7 @@ Object.assign(window, {
         if (method.startsWith('bridge.hub.')) calls.push({ method, args: [structuredClone(params)] })
         switch (method) {
           // Net v1 on, without routed threads or the new networking: Storage still lists the other computers.
-          case 'net.status': return { enabled: true, self: { node: 'nod_self', name: 'This computer' }, keystore: 'unlocked' }
+          case 'net.status': return { enabled: true, self: { node: 'nod_self', name: 'This computer' }, keystore: 'unlocked', features: { netBridge: true, netSpaces: false, netBridgeThreads: false } }
           case 'net.transport.list': return { manifests: [], records: {}, settings: {} }
           case 'net.ssh.list': return { records: [] }
           case 'bridge.nodes': return { nodes: [device('nod_self', 'This computer', 'open', true), device('nod_laptop', 'Laptop', 'open'), device('nod_server', 'Server', 'open'), device('nod_phone', 'Phone', 'closed'), { ...device('nod_guest', 'Guest', 'open'), caps: ['chat'] }] }

@@ -208,7 +208,9 @@ export function refreshComputers(): Promise<void> {
       ])
       const engineOn = engine?.on === true
       const routed = routedThreadsOn(status) || engineOn
-      const listed = (status.enabled && status.self && status.keystore === 'unlocked') || engineOn
+      // v1's computers come while Bridge is on, whether threads are routed or not (`reachable`).
+      const listed =
+        (status.features?.netBridge === true && status.enabled && status.self && status.keystore === 'unlocked') || engineOn
       const nodes = listed ? (await request<{ nodes: Device[] }>('bridge.nodes', {})).nodes : []
       // A profile switch during the read: the answer is for the other profile.
       if (useAppStore.getState().profileId !== profile) return
