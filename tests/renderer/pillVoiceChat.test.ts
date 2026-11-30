@@ -30,7 +30,9 @@ const mocks = vi.hoisted(() => ({
   openMicrophone: vi.fn(),
   capturePcm: vi.fn(),
   transcribeLocalSamples: vi.fn(),
-  startStreamingSpeaker: vi.fn()
+  startStreamingSpeaker: vi.fn(),
+  /** The voice runtime (the session, the speech stores) was imported. It loads once per file. */
+  runtimeLoaded: vi.fn()
 }))
 vi.mock('../../src/renderer/dictation/microphone', () => ({ openMicrophone: mocks.openMicrophone }))
 vi.mock('../../src/renderer/dictation/pcmCapture', () => ({ capturePcm: mocks.capturePcm }))
@@ -40,6 +42,10 @@ vi.mock('../../src/renderer/dictation/localEngine', async (importOriginal) => ({
   warmLocalEngine() {}
 }))
 vi.mock('../../src/renderer/voice/streamingSpeaker', () => ({ startStreamingSpeaker: mocks.startStreamingSpeaker }))
+vi.mock('../../src/renderer/pill/pillVoiceRuntime', async (importOriginal) => {
+  mocks.runtimeLoaded()
+  return importOriginal()
+})
 
 class VadWorker extends EventTarget {
   static current: VadWorker
@@ -260,6 +266,19 @@ async function say(): Promise<void> {
   await frames(25, 0)
 }
 
+// First in the file: the runtime module loads once, so a later test would find it loaded already.
+describe('before voice chat starts', () => {
+  it('loads nothing and claims no microphone, then loads the voice runtime on the first start', async () => {
+    await mount()
+    expect(mocks.runtimeLoaded).not.toHaveBeenCalled()
+    expect(bridge.speech.claimMicrophone).not.toHaveBeenCalled()
+    expect(mocks.openMicrophone).not.toHaveBeenCalled()
+    expect(window.mousse.profiles.status).not.toHaveBeenCalled()
+    await startVoice()
+    expect(mocks.runtimeLoaded).toHaveBeenCalledOnce()
+  })
+})
+
 describe('starting voice chat', () => {
   it('starts from the shortcut without taking focus, and shows the bar with its wave', async () => {
     await mount()
@@ -295,12 +314,6 @@ describe('starting voice chat', () => {
     await startVoice()
   })
 
-  it('loads nothing and claims no microphone before it starts', async () => {
-    await mount()
-    expect(bridge.speech.claimMicrophone).not.toHaveBeenCalled()
-    expect(mocks.openMicrophone).not.toHaveBeenCalled()
-    expect(window.mousse.profiles.status).not.toHaveBeenCalled()
-  })
 })
 
 describe('a spoken turn', () => {
