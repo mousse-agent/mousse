@@ -17,7 +17,7 @@ import { lockFolderOf, runProgram } from '../../src/mms/updates/selfInstall/inst
 import { readReleaseRecord, treeDigest, writeReleaseRecord } from '../../src/mms/updates/selfInstall/integrity'
 import { atomicExchange, checkBundle, cloneBundle, designatedRequirement, macAssetName, macBundleProblem, MacInstaller, swapBundle, teamIdentifier } from '../../src/mms/updates/selfInstall/macInstaller'
 import { parseSupervisor, parseTarget } from '../../src/mms/updates/selfInstall/target'
-import { carriesVersion, installedHandoffScript, psQuote, setupArguments, swapPortable, winArg, winPortableAssetName, winSetupAssetName } from '../../src/mms/updates/selfInstall/winInstaller'
+import { carriesVersion, INSTALLED_HANDOFF, installedHandoffScript, psQuote, setupArguments, swapPortable, winArg, winPortableAssetName, winSetupAssetName } from '../../src/mms/updates/selfInstall/winInstaller'
 import { buildSystemdUnitContent, parseExecStart, systemdWord } from '../../src/mms/startup/linuxSystemd'
 import { pointUnitAtLauncher, unitExecutable } from '../../src/mms/updates/selfInstall/linuxLayout'
 
@@ -457,6 +457,41 @@ describe('Windows', () => {
         { encoding: 'utf8' }
       )
       expect(out.trim()).toBe('0')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it.runIf(process.platform === 'win32')('records the handoff outcome and reason where the service reads them', () => {
+    const dir = temp('mousse-handoff-result-')
+    try {
+      const file = join(dir, 'finish.ps1')
+      const paths = script.split('\r\n').find((line) => line.startsWith('$State = '))
+      const writer = script.slice(at('function WriteJson('), at('function SetPhase('))
+      const finish = script.slice(at('function Finish('), at('$reason = $null'))
+      writeFileSync(
+        file,
+        [
+          "$ErrorActionPreference = 'Stop'",
+          '$Root = ' + psQuote(dir),
+          paths,
+          "$From = '0.1.0'; $To = '0.2.0'; $Kind = 'update'",
+          'function Disarm {}',
+          'function ReleaseLock {}',
+          'function Say($message) {}',
+          writer,
+          finish,
+          "Finish 'rolled_back' 'The new version did not report ready.'"
+        ].join('\r\n')
+      )
+      execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file], { cwd: dir })
+      expect(JSON.parse(readFileSync(join(dir, INSTALLED_HANDOFF.result), 'utf8'))).toMatchObject({
+        from: '0.1.0',
+        to: '0.2.0',
+        kind: 'update',
+        result: 'rolled_back',
+        reason: 'The new version did not report ready.'
+      })
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
