@@ -124,6 +124,13 @@ async function messagesOf(from, threadId) {
 /** The images a message carries, whatever the shape a snapshot gives them in. */
 const imagesOf = (message) => message?.images ?? message?.attachments?.filter((item) => /^image\//.test(item?.mimeType ?? '')) ?? []
 
+/**
+ * How many times `name`'s network helper closed a link because the other computer stopped answering (its log line for
+ * `conn.down` reason `unresponsive` reads "the peer stopped answering").
+ */
+const unresponsiveCloses = (name) =>
+  Number(sh(name, `grep -rIsh --include='*.log' -c 'the peer stopped answering' /data /root 2>/dev/null | awk '{s+=$1} END {print s+0}'`).out.trim()) || 0
+
 /** Sends a message with one image from `from` to the shared pc thread; the call's answer. */
 function sendImage(from, threadId, image, clientRequestId, timeoutMs = 300_000) {
   return sessions[from].call(
@@ -496,7 +503,7 @@ export const CHECKS = [
         docker(['unpause', container('pc')], { allowFail: true })
       }
       const back = await untilWorks('laptop', 'threads.get', { threadId: world.thread }, 120_000, 250)
-      const detail = `first read: ${said(read)}; reads work ${back.ms} ms after unpause${back.seen.length ? ` (on the way: ${back.seen.join(', ')})` : ''}`
+      const detail = `first read: ${said(read)}; reads work ${back.ms} ms after unpause${back.seen.length ? ` (on the way: ${back.seen.join(', ')})` : ''}; laptop's links closed as unresponsive so far: ${unresponsiveCloses('laptop')}`
       // A paused computer keeps its links open and silent: only the engine's liveness check notices it.
       expectKind(`the first read of a paused pc (${detail})`, read, ['no_answer'])
       if (read.ms > LIVENESS_BOUND_MS) fail(`the first read of a paused pc took ${read.ms} ms, over ${LIVENESS_BOUND_MS} ms (${detail})`)
@@ -567,6 +574,41 @@ export const CHECKS = [
       const messages = await landed(id)
       if (messages.length !== 1) fail(`pc has ${messages.length} messages of this send`)
       return { result: 'PASS', detail: `${mb(image.length)}: first send ${said(firstAnswer)}; done ${Date.now() - started} ms after it began; one message on pc` }
+    }
+  },
+  {
+    id: 'slow-uplink-upload',
+    title: "A large image (4.5 MB) from laptop on a 1 Mbit/s uplink, with quiet reads alongside: both finish, the link never closes as unresponsive",
+    async run() {
+      const closedBefore = unresponsiveCloses('laptop') + unresponsiveCloses('pc')
+      for (const net of NETWORKS.laptop) netem('laptop', net, 'rate 1mbit')
+      try {
+        const image = noisePng(1250, 1250)
+        const id = `uplink-${randomBytes(3).toString('hex')}`
+        let sending = true
+        const send = sendImage('laptop', world.thread, image, id, 600_000).finally(() => {
+          sending = false
+        })
+        // A quiet read every 2 s while the upload fills the uplink: each waits behind the upload's bytes.
+        const reads = []
+        while (sending) {
+          reads.push(await sessions.laptop.call('threads.get', { threadId: world.thread }, { timeoutMs: 60_000 }))
+          await sleep(2000)
+        }
+        const answer = await send
+        const failed = reads.filter((read) => !read.ok)
+        const slowest = Math.max(0, ...reads.filter((read) => read.ok).map((read) => read.ms))
+        const closes = unresponsiveCloses('laptop') + unresponsiveCloses('pc') - closedBefore
+        const detail = `${mb(image.length)} in ${answer.ms} ms (${((image.length * 8) / answer.ms / 1000).toFixed(2)} Mbit/s); ${reads.length} quiet reads, slowest ${slowest} ms${failed.length ? `, failed: ${failed.map(said).join(', ')}` : ''}; links closed as unresponsive: ${closes}`
+        expectOk(`the send (${detail})`, answer)
+        if (failed.length) fail(`quiet reads failed during the upload (${detail})`)
+        if (closes) fail(`a link closed as unresponsive during a healthy upload (${detail})`)
+        const messages = await landed(id)
+        if (messages.length !== 1) fail(`pc has ${messages.length} messages of this send (${detail})`)
+        return { result: 'PASS', detail }
+      } finally {
+        for (const net of NETWORKS.laptop) clearNetem('laptop', net)
+      }
     }
   },
   {
