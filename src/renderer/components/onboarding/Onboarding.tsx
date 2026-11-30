@@ -92,7 +92,7 @@ const ART: Record<Step, { src: string; alt: string }> = {
 }
 
 /**
- * One page per step: Welcome, Connect an AI, Pick a project and, with Mousse ID, Your phone. Back
+ * One page per step: Welcome, Connect an AI, Pick a project and, with Mousse ID, the phone. Back
  * and Next move freely; the last page's Start chatting closes it once an AI and a project are set;
  * Skip setup closes it at any time.
  */
@@ -374,9 +374,9 @@ function PhoneSection() {
   }
 
   return (
-    <section className="onb-section" aria-label="Your phone">
-      <SectionHead title="Your phone">
-        Optional. Sign in to Mousse ID to reach this computer from your phone and your other computers.
+    <section className="onb-section" aria-label="Use Mousse on your phone">
+      <SectionHead title="Use Mousse on your phone">
+        Optional. Check on your chats and reply from anywhere. Mousse ID links your phone to this computer.
       </SectionHead>
       <SettingsGroup className="onb-group">
         <SettingsRow
@@ -409,7 +409,7 @@ function PhoneSection() {
         <SettingsRow
           leading={<span className="onb-lead-icon"><Smartphone size={16} /></span>}
           title="Phone"
-          description="In the Mousse app, sign in with the same Mousse ID. No approval needed."
+          description="In the Mousse app on your phone, sign in with the same Mousse ID"
           control={(canAddPhone || !signedIn) && (
             <button
               type="button"

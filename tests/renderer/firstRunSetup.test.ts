@@ -169,7 +169,7 @@ describe('Set up Mousse', () => {
       await click('Choose folder')
       expect(rowOf('website')?.textContent).toContain('~/website')
     }
-    await toPage('Your phone')
+    await toPage('Use Mousse on your phone')
     expect(button('Start chatting')?.disabled).toBe(!(ai && project))
     expect(document.body.querySelector('.onb-needs')?.textContent).toBe(needs)
     expect([...document.body.querySelectorAll('.onb-needs button')].map((link) => link.textContent)).toEqual(links)
@@ -179,10 +179,10 @@ describe('Set up Mousse', () => {
 
   it('goes back from the last page to the page that sets what is missing', async () => {
     await mount()
-    await toPage('Your phone')
+    await toPage('Use Mousse on your phone')
     await click('pick a project')
     expect(title()).toBe('Pick a project')
-    await toPage('Your phone')
+    await toPage('Use Mousse on your phone')
     await click('connect an AI')
     expect(title()).toBe('Connect an AI')
   })
@@ -200,7 +200,7 @@ describe('Set up Mousse', () => {
     await signIn()
     await toPage('Pick a project')
     await click('Choose folder')
-    await toPage('Your phone')
+    await toPage('Use Mousse on your phone')
     await click('Start chatting')
 
     expect(page()).toBeNull()
@@ -233,7 +233,7 @@ describe('Set up Mousse', () => {
     })
     await settle()
     expect(rowOf('website')).not.toBeNull()
-    await toPage('Your phone')
+    await toPage('Use Mousse on your phone')
     expect(button('Start chatting')?.disabled).toBe(false)
   })
 
@@ -254,7 +254,7 @@ describe('Set up Mousse', () => {
 describe('Your phone', () => {
   const toPhone = async () => {
     await mount()
-    await toPage('Your phone')
+    await toPage('Use Mousse on your phone')
   }
 
   it('signs this computer in from its own row, with the code to check', async () => {
