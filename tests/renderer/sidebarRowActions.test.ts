@@ -457,6 +457,34 @@ describe('Change folder…', () => {
     expect(menu()).toBeNull()
     expect(toast()?.textContent).toContain('Could not change the folder · That folder is already the project Docs.')
   })
+
+  it("of another computer's project browses that computer's folders and moves the project there, saying a refusal in the dialog", async () => {
+    const node = 'nod_0123456789abcdefghjkmnpqrs'
+    const there = { ...project(`${node}:p2`, 'Mousse'), node }
+    // That computer's folders: /srv holds app.
+    const browse = vi.fn(async (_method: string, params: { path?: string }) => params.path === '/srv/app'
+      ? { path: '/srv/app', parent: '/srv', folders: [] }
+      : { path: '/srv', parent: '/', folders: [{ name: 'app', path: '/srv/app' }] })
+    const setFolder = vi.fn(async (): Promise<unknown> => { throw new Error("Error invoking remote method 'projects:setFolder': Error: That folder is already the project Docs.") })
+    ;(window as unknown as { mousse: unknown }).mousse = preload({
+      platformRequest: { request: browse },
+      projects: { ...projectsApi, setFolder }
+    })
+    useAppStore.setState({ projects: [there], threads: [thread(`${node}:t9`, 'Remote work', { node, projectId: there.id })], threadActivity: {}, activeThreadId: null, threadsSidebarView: 'projects', sidebarMode: 'projects' })
+    act(() => root.render(createElement('div', null, createElement(ThreadsSidebar), createElement(ToastHost))))
+    click(host.querySelector('[aria-label="More actions for Mousse"]')!)
+    click(menuItem('Change folder…'))
+    await flush()
+    expect(projectsApi.changeFolder).not.toHaveBeenCalled()
+    expect(browse).toHaveBeenCalledWith('folders.browse', { node })
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!
+    click([...dialog.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === 'app')!)
+    await flush()
+    click(document.querySelector<HTMLButtonElement>('[role="dialog"] button[type="submit"]')!)
+    await flush()
+    expect(setFolder).toHaveBeenCalledWith(there.id, '/srv/app')
+    expect(document.querySelector('[role="dialog"] [role="alert"]')?.textContent).toBe('That folder is already the project Docs.')
+  })
 })
 
 describe('failures', () => {

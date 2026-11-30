@@ -55,11 +55,12 @@ describe('a window’s applet of a bot of another computer', () => {
       .slice(from)
       .filter((row) => row.from === viewer.endpoint && row.label === 'mousse.botrpc' && row.header.t === 'call' && String(row.header.method).startsWith('bots.'))
       .map((row) => String(row.header.method))
-  const fromCli = (method: string, params: unknown) =>
+  /** A call that came to this computer from another one: it never goes on to a third. */
+  const fromAnotherComputer = (method: string, params: unknown) =>
     dispatchMethod(
       {
         mms: viewer.mms,
-        connection: { id: 'cli-1', clientType: 'cli', capabilities: new Set(), binding: { profileId: viewer.mms.profileId, epoch: 1 } },
+        connection: { id: 'bridge:n', clientType: 'bridge', capabilities: new Set(), binding: { profileId: viewer.mms.profileId, epoch: 1 }, bridgeCaller: { node: 'n', user: 'u', maxPermissionMode: 'ask' } },
         globalSequence: () => 0
       },
       method,
@@ -107,10 +108,10 @@ describe('a window’s applet of a bot of another computer', () => {
     expect(readdirSync(join(copies(), ownerOnViewer, keeper))).toHaveLength(1)
   }, 60_000)
 
-  it('refuses the command line and a bot this computer doesn’t list, and sends nothing', async () => {
+  it('refuses a call from another computer and a bot this computer doesn’t list, and sends nothing', async () => {
     const from = fabric.crossed.length
-    expect(await refused(fromCli('bots.remote.applet', { botId: q, ...ids }))).toMatchObject({ code: 'forbidden' })
-    expect(await refused(fromCli('bots.remote.appletState', { botId: q, ...ids, state: { count: 9 } }))).toMatchObject({ code: 'forbidden' })
+    expect(await refused(fromAnotherComputer('bots.remote.applet', { botId: q, ...ids }))).toMatchObject({ code: 'forbidden' })
+    expect(await refused(fromAnotherComputer('bots.remote.appletState', { botId: q, ...ids, state: { count: 9 } }))).toMatchObject({ code: 'forbidden' })
     const unlisted = qualifyId(ownerOnViewer, 'bot-000000000000')
     expect(await refused(viewer.dispatch('bots.remote.applet', { botId: unlisted, ...ids }))).toMatchObject({ code: 'bot_not_found' })
     expect(await refused(viewer.dispatch('bots.remote.appletState', { botId: unlisted, ...ids, state: { count: 9 } }))).toMatchObject({ code: 'bot_not_found' })

@@ -15,8 +15,8 @@ import type { ListsServices } from '../../../../src/mms/bridge/remote/MmsListsSo
 import type { RpcContext } from '../../../../src/mms/net/contracts'
 import { newId, type NodeId, type UserId } from '../../../../src/shared/net'
 
-// A phone's thread menu: Rename, Pin and Archive were already open to phones; Regenerate title and Archive after are
-// now too, through the same handlers as a window here. Deleting stays on the computer that runs the thread.
+// A phone's thread menu: Rename, Pin and Archive were already open to phones; Regenerate title, Archive after and Delete
+// are too, through the same handlers as a window here.
 
 const clock = {
   now: () => Date.now(),
@@ -61,16 +61,9 @@ async function profile() {
 }
 
 describe('the thread menu from a phone', () => {
-  it('opens Regenerate title and Archive after to phones, never Delete, and reports them in net.info', () => {
-    expect(BRIDGE_REMOTE_METHODS['threads.regenerateTitle']).toEqual({
-      capability: 'write',
-      mutating: true
-    })
-    expect(BRIDGE_REMOTE_METHODS['threads.setExpiry']).toEqual({
-      capability: 'write',
-      mutating: true
-    })
-    expect(Object.keys(BRIDGE_REMOTE_METHODS)).not.toContain('threads.delete')
+  it('opens Regenerate title, Archive after and Delete to phones, and reports them in net.info', () => {
+    for (const method of ['threads.regenerateTitle', 'threads.setExpiry', 'threads.delete'] as const)
+      expect(BRIDGE_REMOTE_METHODS[method]).toEqual({ capability: 'write', mutating: true })
     expect(bridgeRemoteMethodNames()).toEqual(
       expect.arrayContaining([
         'threads.rename',
@@ -78,10 +71,23 @@ describe('the thread menu from a phone', () => {
         'threads.archive',
         'threads.settle',
         'threads.regenerateTitle',
-        'threads.setExpiry'
+        'threads.setExpiry',
+        'threads.delete'
       ])
     )
-    expect(bridgeRemoteMethodNames()).not.toContain('threads.delete')
+  })
+
+  it('deletes an archived thread for good, and says in words why one in use stays', async () => {
+    const { mms, api } = await profile()
+    const thread = mms.threads.createThread('Done with it')
+    expect(await call(api, 'threads.delete', { threadId: thread.id, discard: true })).toEqual({
+      ok: false,
+      error: 'Archive the thread before deleting it.'
+    })
+    expect(mms.threads.getThread(thread.id)).toBeDefined()
+    await call(api, 'threads.archive', { threadId: thread.id, archived: true })
+    expect(await call(api, 'threads.delete', { threadId: thread.id, discard: true })).toMatchObject({ lifecycle: { state: 'purged' } })
+    expect(mms.threads.getThread(thread.id)).toBeUndefined()
   })
 
   it('accepts only the keys the handlers read', () => {
@@ -104,6 +110,10 @@ describe('the thread menu from a phone', () => {
     bad('threads.setExpiry', { threadId: 't', expiresAt: '' })
     bad('threads.setExpiry', { threadId: 't', expiresAt: null, stopsRun: 'yes' })
     bad('threads.setExpiry', { threadId: 't', expiresAt: null, discard: true })
+    ok('threads.delete', { threadId: 't' })
+    ok('threads.delete', { threadId: 't', discard: true })
+    bad('threads.delete', { threadId: 't', discard: 'yes' })
+    bad('threads.delete', { threadId: 't', operationId: 'x' })
   })
 
   it('sets and clears when a thread deletes itself, and the lists a phone follows show it', async () => {

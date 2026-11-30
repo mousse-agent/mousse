@@ -1060,6 +1060,9 @@ const api = {
     /** Asks for a new folder for the project, starting at `defaultPath`, and points the project there; null when cancelled. */
     changeFolder: (projectId: string, defaultPath?: string): Promise<Project | null> =>
       invoke('projects:changeFolder', projectId, defaultPath),
+    /** Points a project of another computer at `path`, a folder there picked by browsing its folders. */
+    setFolder: (projectId: string, path: string): Promise<Project> =>
+      invoke('projects:setFolder', projectId, path),
     reorder: (projectIds: string[]): Promise<Project[]> =>
       invoke('projects:reorder', projectIds),
     trustGitSettings: (projectId: string): Promise<{ filters: string[] }> =>

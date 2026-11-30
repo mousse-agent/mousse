@@ -143,6 +143,7 @@ export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> 
   'threads.search': ['perThread'],
   // An owner from before Stop and archive archives whatever the thread still runs, as `force` asks.
   'threads.archive': ['force'],
+  'threads.delete': ['discard'],
   'git.status': GIT_READ,
   'git.diff': GIT_READ,
   'git.log': GIT_READ,
@@ -634,7 +635,9 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'threads.settle': write('thread', ['threadId', 'settled']),
   // The person dismissed the notice of an archive the thread's agent asked for that was kept (`Thread.archiveKept`).
   'threads.dismissArchiveKept': write('thread', ['threadId']),
-  'threads.delete': write('thread', ['threadId', 'operationId', 'expectedGeneration']),
+  // Version 2: `discard`, the person confirmed the delete in a window, so files that may be the only copy go with it. An
+  // owner from before it refuses every delete from another computer, so the call is sent without it there.
+  'threads.delete': write('thread', ['threadId', 'operationId', 'expectedGeneration', 'discard'], { version: 2, since: { discard: 2 } }),
   'threads.regenerateTitle': write('thread', ['threadId']),
   // Show in sidebar, and hiding again, of a thread an agent or a bot started there (`Thread.hidden`). The owner refuses to
   // hide a thread a person started, from anywhere.
@@ -806,7 +809,14 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // Trust this repository's Git settings: its own filters (git-crypt, a local Git LFS) as they are now are the person's, and
   // Mousse runs them. That is as much as a terminal there, so the owner also needs terminal access for the caller (`OwnerRoutes`).
   'projects.trustGitSettings': write('project', ['projectId']),
-  // The one call that names a path of the owner; the backend refuses what a device may not open.
+  // The project's icon as the owner reads it (a checked image), and the icon choice: the folder's own or none. A file of
+  // the owner is picked as the icon only there, so `custom` and its path are not taken.
+  'projects.icon': read('project', ['projectId']),
+  'projects.setIcon': write('project', ['projectId', 'mode'], { required: ['mode'] }),
+  // The project's folder, picked by browsing the owner's folders (`folders.browse`); the backend refuses what
+  // `projects.open` refuses.
+  'projects.setPath': write('project', ['projectId', 'path'], { via: 'backend', required: ['path'], absolutePath: true }),
+  // A call that names a path of the owner; the backend refuses what a device may not open.
   'projects.open': write('computer', ['path'], {
     via: 'backend',
     required: ['path'],
@@ -1254,14 +1264,6 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   {
     methods: ['projects.identity'],
     reason: 'Repository identity is about a local folder; other computers match projects through projects.match.'
-  },
-  {
-    methods: ['projects.icon', 'projects.setIcon'],
-    reason: 'A project icon is an image file on the computer itself; a project of another computer shows the folder glyph.'
-  },
-  {
-    methods: ['projects.setPath'],
-    reason: "A project's folder is chosen in the folder picker of the computer itself; another computer opens a folder there with projects.open."
   },
   {
     methods: ['appearance.wallpaperImport', 'appearance.wallpaperImportBytes', 'appearance.wallpaperRead', 'appearance.wallpaperSaveCopy'],
