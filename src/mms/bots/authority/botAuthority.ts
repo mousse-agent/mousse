@@ -6,7 +6,7 @@ import type { ActiveTimeScope, BotAllowedObserver, BotAuthority, BotCheck, BotFi
 import type { CounterScope } from '../../../shared/harness/counters'
 import type { SpendScope } from '../../../shared/harness/spend'
 import { FULL_COMMANDS_TOOL, type NeutralTool } from '../../../shared/harness/tools'
-import { classifyCommand, type CommandPlatform } from '../../../shared/bots/personal/commandRisk'
+import { classifyCommand, type CommandPlatform, type CommandRisk } from '../../../shared/bots/personal/commandRisk'
 import { assertInsideRoots } from '../../agents/WorkspaceAccessPolicy'
 import { touchesGitMetadata } from '../../agents/gitMetadata'
 import { localPathOf } from '../../data/closedPlaces'
@@ -270,6 +270,17 @@ export function commandTextOf(args: Record<string, unknown>): string | undefined
   if (typeof command === 'string') return command
   if (Array.isArray(command) && command.every((word) => typeof word === 'string')) return command.join(' ')
   return undefined
+}
+
+/**
+ * How a turn's command reads under `commandRisk`, for a command that does not go through the authority's check (a
+ * background command the chat starts, whose turn holds no command tool): ordinary under Full commands.
+ */
+export function botCommandRisk(bot: Pick<BotAuthority, 'tools' | 'workspace'>, command: string): CommandRisk {
+  if (bot.tools.has(FULL_COMMANDS_TOOL)) return { risk: 'ordinary' }
+  const files = bot.workspace?.files
+  const botFolders = [files, bot.workspace?.scratch].filter((folder): folder is string => typeof folder === 'string' && folder.length > 0)
+  return classifyCommand(command, { platform: commandPlatform(), botFolders, home: homedir(), ...(files ? { cwd: files } : {}) })
 }
 
 function commandPlatform(): CommandPlatform {
