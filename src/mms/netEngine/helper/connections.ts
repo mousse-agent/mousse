@@ -237,6 +237,14 @@ class ConnectionSlots {
   enqueue(stream: HelperStream, start: () => void): void {
     this.pool(stream.label).waiting.push({ stream, start })
   }
+  /** Takes a stream that still waits for a place out of the line; false when it has a place already or is gone. */
+  withdraw(stream: HelperStream): boolean {
+    const waiting = this.pool(stream.label).waiting
+    const at = waiting.findIndex((entry) => entry.stream === stream)
+    if (at < 0) return false
+    waiting.splice(at, 1)
+    return true
+  }
   release(stream: HelperStream): void {
     const pool = this.pool(stream.label)
     if (!pool.started.delete(stream)) {
@@ -306,7 +314,19 @@ export class HelperConnection implements EngineConnection {
         .catch((error) => stream.failed(error instanceof NetError ? error.code : 'peer_offline'))
     }
     if (this.slots.hasRoom(label)) start()
-    else this.slots.enqueue(stream, start)
+    else {
+      // No place on this side: it waits for one only as long as an open the other side refuses waits for room there
+      // (`refusedStreamWaitMs`), then ends refused, as that one does. A place only a stream of the same caller holds
+      // (a thread's subscription, while the snapshot it serves makes its call) may never come free.
+      const timer = setTimeout(() => {
+        if (this.slots.withdraw(stream)) stream.failed('refused')
+      }, engineLimits().refusedStreamWaitMs)
+      timer.unref?.()
+      this.slots.enqueue(stream, () => {
+        clearTimeout(timer)
+        start()
+      })
+    }
     return stream
   }
 

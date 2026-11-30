@@ -2,10 +2,11 @@
  * A stream the other computer refused before reading it (no room for another ordinary stream on the connection yet:
  * `HelperConnection.incoming` resets it as `refused`, which crosses as `refused_stream`) says nothing about the
  * connection. Nothing ran there, so the call opens again; one still refused when its time runs out is busy, never
- * offline (`peer_offline` is what a person is told as "<computer> is offline."). Bot calls have places of their own.
+ * offline (`peer_offline` is what a person is told as "<computer> is offline."). A subscription refused so ends busy
+ * too. Bot calls have places of their own.
  */
 import { describe, expect, it } from 'vitest'
-import { newId, type NodeId } from '../../src/shared/net'
+import { newId, type NodeId, type StreamId } from '../../src/shared/net'
 import { NetError } from '../../src/shared/net/errors'
 import { translateNetError } from '../../src/mms/bridge/routed/computerErrors'
 import { EngineClient } from '../../src/mms/netEngine/session/client'
@@ -43,7 +44,9 @@ function pair(refuse: (label: EngineLabel) => boolean, deny = false) {
       cancel: async () => undefined
     }
   } as never)
-  const client = new EngineClient(link.outbound, { store: {} as never, verify: () => undefined })
+  // A subscription asks the store only for where it left off.
+  const store = { cursor: () => ({ epoch: 1, seq: 0 }) }
+  const client = new EngineClient(link.outbound, { store: store as never, verify: () => undefined })
   return { client, dispatched }
 }
 
@@ -66,6 +69,21 @@ describe('a stream the other computer refused', () => {
     expect(client.state()).toBe('open')
     // What the person reads for it.
     expect(translateNetError(error, { node: 'nod_a' as NodeId, name: 'ANIMATRIX' }, 'pullRequests.list')?.message).toBe('ANIMATRIX is busy. Try again in a moment.')
+  })
+
+  it('ends a subscription the other computer refused for want of room as busy, never offline', async () => {
+    const { client } = pair((label) => label === 'mousse.sub')
+    const code = await new Promise((resolve) =>
+      client.subscribe(newId('str') as StreamId, {
+        onRecord: () => undefined,
+        onCaughtUp: () => undefined,
+        onSnapshotInstalled: () => undefined,
+        onError: resolve
+      })
+    )
+    expect(code).toBe('rate_limited')
+    expect(computerFailureKindOfCode(code as string)).toBe('busy')
+    expect(client.state()).toBe('open')
   })
 
   it('says busy once refused for refusedStreamWaitMs, long before a long deadline, and a refusal of the call stays denied', async () => {
