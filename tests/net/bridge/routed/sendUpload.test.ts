@@ -193,23 +193,35 @@ async function routedPair(options: { versions?: Record<string, number>; bulk?: b
             hooks.started?.()
             if (hooks.gate) await hooks.gate
             bulk.writes += 1
-            const write = staging!.beginWrite(f.callerNode, stage, offset, bytes.length)
+            let held = offset
+            const write = staging!.beginWrite(f.callerNode, stage, offset, bytes.length, undefined, {
+              held: (received) => {
+                held = received
+                opts.onHeld?.(received)
+              }
+            })
+            // The link goes, or the caller gives up, after `at` bytes were sent: the owner has written and saved what it
+            // got by then (the bytes past its last save it drops), as the bulk lane's owner would before the stream ends.
+            const ended = async (at: number, error: NetError): Promise<never> => {
+              const save = 256 * 1024
+              await vi.waitFor(() => expect(held).toBeGreaterThanOrEqual(offset + at - ((offset + at) % save)))
+              throw error
+            }
             try {
               for (let at = 0; at < bytes.length; at += 32 * 1024) {
                 hooks.chunk?.(at)
-                if (!up) throw new NetError('peer_offline')
-                if (opts.signal?.aborted) throw new NetError('cancelled')
+                if (!up) await ended(at, new NetError('peer_offline'))
+                if (opts.signal?.aborted) await ended(at, new NetError('cancelled'))
                 const part = Buffer.from(bytes.subarray(at, at + 32 * 1024))
                 if (hooks.corrupt && at === 0) {
                   part[0] = part[0]! ^ 1
                   hooks.corrupt -= 1
                 }
                 bulk.bytes += part.length
-                const held = write.write(part)
-                if (held !== undefined) opts.onHeld?.(held)
+                write.write(part)
                 await new Promise((resolve) => setImmediate(resolve))
               }
-              return write.commit()
+              return await write.commit()
             } catch (error) {
               write.abort()
               throw error
