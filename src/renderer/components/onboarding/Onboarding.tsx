@@ -234,15 +234,15 @@ function ConnectSection({ snapshots }: { snapshots: InstanceSnapshot[] | undefin
   return (
     <section className="onb-section" aria-label="Connect an AI">
       <SectionHead title="Connect an AI">
-        Mousse runs coding agents on this computer, signed in to your own accounts. Sign in to at least one.
+        Sign in to at least one. Mousse uses your own accounts.
       </SectionHead>
       <SettingsGroup className="onb-group">
-        {!snapshots && <SettingsRow title="Looking for agents on this computer…" control={<Spinner size={14} />} />}
+        {!snapshots && <SettingsRow title="Looking for AI apps on this computer…" control={<Spinner size={14} />} />}
         {[...agents, ...apis].map((snapshot) => <AgentRow key={snapshot.instanceId} snapshot={snapshot} />)}
         <SettingsRow
           leading={<span className="onb-lead-icon"><KeyRound size={16} /></span>}
-          title="API key"
-          description={more > 0 ? `${named.join(', ')} and ${more} more` : named.join(', ')}
+          title="Use an API key"
+          description={`From ${more > 0 ? `${named.join(', ')} and ${more} more` : named.join(', ')}`}
           control={<button type="button" className="settings-btn onb-btn" onClick={openAddProvider}>Add key</button>}
         />
       </SettingsGroup>
