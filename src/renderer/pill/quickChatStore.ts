@@ -184,17 +184,28 @@ export async function sendQuickChat(): Promise<void> {
   if (!text || !quick().open || quick().creating) return
   // The pill's bot changed since this thread started: the message starts a new thread with the new bot.
   if (quick().threadId && botChanged()) forgetThread()
-  const state = quick()
-  if (state.toast?.status === 'working') return
+  if (quick().toast?.status === 'working') return
   useQuickChatStore.setState({ draft: '' })
+  // A refusal shows in the toast.
+  await sendQuickChatText(text).catch(() => undefined)
+}
+
+/** A message the pill could not send. The toast already says why. */
+class QuickChatSendError extends Error {}
+
+/**
+ * Sends one message of this Quick chat, typed or spoken (`spoken`, rule 6: the same path as Send). The first message
+ * makes the thread; later ones go to the same thread. Resolves once the thread has taken it, saved or queued, and
+ * rejects when it was refused or its Quick chat ended first; a refusal shows in the toast.
+ */
+export async function sendQuickChatText(text: string, options: { spoken?: true } = {}): Promise<void> {
+  if (quick().threadId && botChanged()) forgetThread()
+  const state = quick()
   let threadId = state.threadId
   if (!threadId) {
     const pill = usePillStore.getState()
     const bot = currentPillBot(pill.bots, pill.look.botId)
-    if (!bot) {
-      showError(text, "The pill's bot is not ready yet. Try again in a moment.")
-      return
-    }
+    if (!bot) throw failure(text, "The pill's bot is not ready yet. Try again in a moment.")
     useQuickChatStore.setState({ creating: true })
     const mine = session
     try {
@@ -204,14 +215,14 @@ export async function sendQuickChat(): Promise<void> {
       const thread = await window.mousse.threads.create(undefined, undefined, { answeredAs: { botId: bot.id, kind: 'quick_chat' } })
       threadId = thread.id
       // The Quick chat it was made for has ended meanwhile: its thread is not the next one's, and the message is not sent.
-      if (session !== mine) return
+      if (session !== mine) throw new QuickChatSendError('The Quick chat ended before its message was sent.')
       // Main forwards the thread's messages, turn and asks to the pill once it is the pill's current thread.
       await window.mousse.pill.setCurrentThread(threadId)
     } catch (error) {
+      if (error instanceof QuickChatSendError) throw error
       useQuickChatStore.setState({ creating: false })
       if (threadId) useQuickChatStore.setState({ threadId, botId: bot.id })
-      showError(text, errorText(error, 'The Quick chat could not start.'))
-      return
+      throw failure(text, errorText(error, 'The Quick chat could not start.'))
     }
     useQuickChatStore.setState({ creating: false, threadId, botId: bot.id })
   }
@@ -223,22 +234,26 @@ export async function sendQuickChat(): Promise<void> {
   }))
   let response: OrchestratorResponse
   try {
-    response = await window.mousse.orchestrator.sendToThread(threadId, { content: text, await: 'ack' })
+    response = await window.mousse.orchestrator.sendToThread(threadId, { content: text, await: 'ack', ...(options.spoken ? { spoken: true as const } : {}) })
   } catch (error) {
-    if (quick().threadId === threadId) showError(text, errorText(error, 'The message could not be sent.'))
-    return
+    const message = errorText(error, 'The message could not be sent.')
+    if (quick().threadId === threadId) showError(text, message)
+    throw new QuickChatSendError(message)
   }
   if (quick().threadId !== threadId) return
   // Refused: nothing ran. An error without that is a send that may have gone through (an answer lost on the way), as
   // the thread's composer reads it: the toast keeps working, and the thread's turn events say how it went.
-  if (response.error && response.requestAcknowledged === false) {
-    showError(text, errorText(response.error, 'The message could not be sent.'))
-    return
-  }
+  if (response.error && response.requestAcknowledged === false) throw failure(text, errorText(response.error, 'The message could not be sent.'))
   if (response.error) return
   useQuickChatStore.setState({ turnSeen: true })
   // The thread is paused at a usage limit and the message waits behind it.
   if (response.heldByPause) patchToast({ status: 'paused' })
+}
+
+/** Shows why a message could not be sent in the toast, and returns the error its sender gets. */
+function failure(question: string, error: string): QuickChatSendError {
+  showError(question, error)
+  return new QuickChatSendError(error)
 }
 
 function showError(question: string, error: string): void {
