@@ -3457,8 +3457,12 @@ it.each(['local', 'device'])('keeps the changed-schedule sentence and closes but
 describe('tagging another of the owner\'s bots with @', () => {
   const coxy = summary('coxy', { name: 'Coxy', description: 'Reviews pull requests.', look: { colour: 'teal', accessory: 'cap' } })
   const cobalt = summary('cobalt', { name: 'Cobalt', look: { colour: 'blue', accessory: 'beret' } })
-  // A bot of another computer: this bot can't message it, so it is not offered.
-  const far = summary('far', { name: 'Comet', lives: { node: 'node-b', name: 'Laptop' } })
+  const laptop = { node: 'nod_00000000000000000000000001', name: 'Laptop' }
+  const far = summary(`${laptop.node}:far`, { name: 'Comet', description: 'Plans trips.', lives: laptop })
+  const nearby = summary(`${laptop.node}:nearby`, { name: 'Orbit', description: 'Tracks flights.', lives: laptop })
+  const away = summary('nod_00000000000000000000000002:away', {
+    name: 'Away', lives: { node: 'nod_00000000000000000000000002', name: 'Mini', offline: true }
+  })
   const list = () => host.querySelector('#composer-command-suggestions')
   /** The words a person reads: the faces' drawings (and their titles) left out. */
   const words = (element: Element | null | undefined) => {
@@ -3470,19 +3474,18 @@ describe('tagging another of the owner\'s bots with @', () => {
   // A chip's words without the invisible marks and slots its token is made of.
   const chips = () => [...composer().querySelectorAll('.composer-bot-chip')].map((chip) => words(chip)?.replace(/[^\w]/g, ''))
 
-  async function openWithBots() {
-    fake.bots = [inbox, coxy, cobalt, far]
+  async function openWithBots(bot = inbox) {
+    fake.bots = [inbox, coxy, cobalt, far, nearby, away]
     await act(async () => useChatsStore.getState().activate('p1'))
     await act(async () => root.render(createElement(ChatWorkspace)))
-    await act(async () => useChatsStore.getState().openBot(inbox.id))
+    await act(async () => useChatsStore.getState().openBot(bot.id))
   }
 
   it('@ lists the owner\'s other bots here, typing narrows them, and a pick leaves the bot\'s chip among the words', async () => {
     await openWithBots()
     await type(box(), 'ask @')
     expect(list()?.getAttribute('aria-label')).toBe('Bots to tag')
-    // Not the bot this chat is with, nor one on another computer.
-    expect(rows()).toEqual(['CoxyReviews pull requests.', 'CobaltWhat cobalt does.'])
+    expect(rows()).toEqual(['CoxyReviews pull requests.', 'CobaltWhat cobalt does.', 'CometPlans trips.', 'OrbitTracks flights.'])
     await type(box(), 'ask @cox')
     expect(rows()).toEqual(['CoxyReviews pull requests.'])
     await press('Enter')
@@ -3490,6 +3493,27 @@ describe('tagging another of the owner\'s bots with @', () => {
     expect(chips()).toEqual(['Coxy'])
     expect(box().value.startsWith('ask ')).toBe(true)
     expect(box().value.endsWith(' ')).toBe(true)
+  })
+
+  it.each([
+    { chat: inbox, picked: far },
+    { chat: far, picked: nearby }
+  ])('offers a reachable bot in $chat.name’s chat and sends its exact tag', async ({ chat, picked }) => {
+    await openWithBots(chat)
+    await type(box(), 'ask @')
+    expect(list()?.getAttribute('aria-label')).toBe('Bots to tag')
+    if (chat.lives) expect(rows()).toEqual([expect.stringMatching(/^Orbit/)])
+    await type(box(), `ask @${picked.name}`)
+    expect(rows()).toEqual([expect.stringContaining(picked.name)])
+    await press('Enter')
+    expect(chips()).toEqual([picked.name])
+    expect(composer().querySelector('.composer-bot-chip-face svg')).toBeTruthy()
+    await press('Enter')
+    await settle()
+    expect(fake.client.send).toHaveBeenCalledWith(chat.id, `ask [@${picked.name}](mousse://bot/${picked.id})`, expect.any(String), [], undefined)
+    expect(words(transcript().querySelector('.bot-you .bot-tag'))).toBe(picked.name)
+    await press('ArrowUp')
+    expect(chips()).toEqual([picked.name])
   })
 
   it('sends the tag, which names the bot exactly; the sent message shows its face and name, which open its chat', async () => {
