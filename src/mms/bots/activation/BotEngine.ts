@@ -9790,7 +9790,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     for (const key of keys) {
       if (key.startsWith('job:')) {
         const job = this.store.job(key.slice(4).split(':')[0]!)
-        if (job?.botId !== botId || this.store.latestJobOn(botId, job.threadId) !== job.id) continue
+        if (job?.botId !== botId || this.store.latestJobOn(botId, job.threadId)?.id !== job.id) continue
         if (job.ownerAsk) {
           if (!this.ownerAsks.isCurrentThread(botId, job.ownerAsk, job.threadId) ||
               this.ownerAsks.forThread(botId, job.threadId) !== job.ownerAsk) continue
