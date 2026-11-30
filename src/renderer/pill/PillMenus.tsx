@@ -1,7 +1,7 @@
 import { useRef, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { BotFace } from '../components/bots/face/BotFace'
 import { useMenuKeyboard } from '../hooks/useMenuKeyboard'
-import { AppWindow, Check, EyeOff, Logout } from '../lib/icons'
+import { AppWindow, Check, EyeOff, Logout, NotebookPen } from '../lib/icons'
 import type { BotLook } from '../../shared/bots/personal/look'
 import { botListGroups, type PillBot } from './pillBots'
 import { BOT_MENU_WIDTH, MORE_MENU_WIDTH } from './pillLayout'
@@ -61,11 +61,15 @@ export function PillBotMenu({ bots, currentId, style, onChoose, onClose }: {
   )
 }
 
-/** More: the bot's face and name, then Open Mousse, Hide the pill and Quit Mousse. */
-export function PillMoreMenu({ name, look, style, onOpenMousse, onHide, onQuit, onClose }: {
+/**
+ * More: the bot's face and name, then Meeting notes… (its ellipsis says it asks first: it opens the start card), Open
+ * Mousse, Hide the pill and Quit Mousse.
+ */
+export function PillMoreMenu({ name, look, style, onMeetingNotes, onOpenMousse, onHide, onQuit, onClose }: {
   name: string
   look: BotLook
   style: CSSProperties
+  onMeetingNotes(): void
   onOpenMousse(): void
   onHide(): void
   onQuit(): void
@@ -83,7 +87,8 @@ export function PillMoreMenu({ name, look, style, onOpenMousse, onHide, onQuit, 
         <FaceMark look={look} />
         <span className="thread-filter-option-name">{name}</span>
       </div>
-      {item('Open Mousse', <AppWindow size={16} aria-hidden="true" />, onOpenMousse)}
+      {item('Meeting notes…', <NotebookPen size={16} aria-hidden="true" />, onMeetingNotes)}
+      {item('Open Mousse',<AppWindow size={16} aria-hidden="true" />, onOpenMousse)}
       <div className="threads-context-menu-separator thread-filter-menu-separator" role="separator" />
       {item('Hide the pill', <EyeOff size={16} aria-hidden="true" />, onHide)}
       {item('Quit Mousse', <Logout size={16} aria-hidden="true" />, onQuit)}

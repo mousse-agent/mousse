@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { readStartupAppearanceArgument } from '../src/shared/startupAppearance'
 import type { ShortcutOverrides } from '../src/shared/commands'
+import { MmsProtocolError } from '../src/mms/protocol/client'
 
 const startup = vi.hoisted(() => {
   let ready!: (value: unknown) => void
@@ -13,6 +14,7 @@ const startup = vi.hoisted(() => {
     tray: { enabled: false, made: [] as Array<{ destroyed: boolean; template: Array<{ label?: string; click?: () => void }> }> },
     stopServiceForQuit: null as any,
     readSettings: undefined as (() => Promise<unknown>) | undefined,
+    meetingActive: false,
     registerShortcut: vi.fn((_binding: string, _callback: () => void) => true), unregisterShortcuts: vi.fn(),
     appShortcuts: {} as ShortcutOverrides
   }
@@ -120,7 +122,10 @@ vi.mock('../src/mms/settings/SettingsStore', async () => {
 vi.mock('../src/main/mms/GuiMmsController', () => ({ GuiMmsController: class {
   start = vi.fn(() => startup.pending)
   prepareWindow = vi.fn(() => startup.pending)
-  request = vi.fn(async () => startup.readSettings?.() ?? { settings: {} })
+  request = vi.fn(async (method: string) => method === 'meetings.active'
+    ? { active: startup.meetingActive }
+    : startup.readSettings?.() ?? { settings: {} })
+  runWithSender = (_sender: unknown, run: () => unknown) => run()
   stop = vi.fn(async () => {})
   on = vi.fn()
   setAttachedBrowserHost = vi.fn()
@@ -320,16 +325,80 @@ it('keeps the tray label in sync with the pill and only writes settings when tur
   expect(toggleItem().label).toBe('Hide the pill')
 
   app.emit('second-instance', {}, ['mousse', '--pill=toggle-pill'])
-  expect(pill.isVisible()).toBe(false)
+  await vi.waitFor(() => expect(pill.isVisible()).toBe(false))
   expect(toggleItem().label).toBe('Show the pill')
   toggleItem().click!()
   expect(pill.isVisible()).toBe(true)
   expect(toggleItem().label).toBe('Hide the pill')
   toggleItem().click!()
-  expect(pill.isVisible()).toBe(false)
+  await vi.waitFor(() => expect(pill.isVisible()).toBe(false))
   expect(toggleItem().label).toBe('Show the pill')
   expect(startup.controller.request.mock.calls.filter(([method]: [string]) => method === 'settings.set')).toHaveLength(1)
   expect(pill.isDestroyed()).toBe(false)
+
+  await startup.ipcDeps.pill.hide()
+  expect(startup.controller.request).toHaveBeenLastCalledWith('settings.set', { partial: { pill: { enabled: false } } })
+  settingsListener({ type: 'settings.changed', profileId: 'default', data: { settings: { pill: { enabled: false } } } })
+  expect(pill.isDestroyed()).toBe(true)
+  expect(toggleItem().label).toBe('Show the pill')
+})
+
+it('keeps the pill visible on the tray, shortcut, and launch-command routes while a meeting records', async () => {
+  vi.resetModules()
+  startup.windows.length = 0
+  startup.tray.made.length = 0
+  startup.tray.enabled = true
+  startup.registerShortcut.mockClear()
+  startup.readSettings = async () => ({ settings: { pill: { enabled: true } } })
+  vi.stubEnv('XDG_SESSION_TYPE', 'x11')
+  vi.stubEnv('WAYLAND_DISPLAY', undefined)
+  const { app } = await import('electron') as unknown as { app: import('node:events').EventEmitter }
+  app.removeAllListeners('second-instance')
+  try {
+    await import('../src/main/index')
+    startup.ready({ instanceId: 'ready' })
+    await vi.waitFor(() => expect(startup.registerShortcut).toHaveBeenCalledTimes(4))
+    const pill = startup.windows[1]
+    const tray = startup.tray.made[0]!
+    const toggleInTray = () => tray.template.find(({ label }) => label === 'Hide the pill')!.click!()
+    const toggleFromCommand = () => app.emit('second-instance', {}, ['mousse', '--pill=toggle-pill'])
+    const toggleShortcut = startup.registerShortcut.mock.calls.find(([binding]) => /\+(?:Alt|Option)\+P$/i.test(binding))![1]
+    for (const toggle of [toggleInTray, toggleShortcut, toggleFromCommand]) {
+      startup.meetingActive = true
+      pill.webContents.send.mockClear()
+      toggle()
+      await vi.waitFor(() => expect(pill.webContents.send).toHaveBeenCalledWith('pill:hideRefused', 'Stop the meeting recording first'))
+      expect(pill.isVisible()).toBe(true)
+      expect(pill.webContents.send).not.toHaveBeenCalledWith('pill:action', 'toggle-pill')
+
+      startup.meetingActive = false
+      toggle()
+      await vi.waitFor(() => expect(pill.isVisible()).toBe(false))
+      toggleFromCommand()
+      expect(pill.isVisible()).toBe(true)
+    }
+    pill.webContents.send.mockClear()
+    toggleShortcut()
+    toggleFromCommand()
+    await vi.waitFor(() => expect(pill.webContents.send.mock.calls).toEqual([
+      ['pill:action', 'toggle-pill'], ['pill:action', 'toggle-pill']
+    ]))
+    expect(pill.isVisible()).toBe(true)
+
+    for (const error of [new Error('Connection closed'), new MmsProtocolError('method_not_allowed', 'Method not allowed: meetings.active')]) {
+      startup.controller.request.mockRejectedValueOnce(error)
+      pill.webContents.send.mockClear()
+      toggleFromCommand()
+      await vi.waitFor(() => expect(pill.webContents.send).toHaveBeenCalledWith(
+        'pill:hideRefused', 'Could not check whether a meeting is recording. You can still quit Mousse.'
+      ))
+      expect(pill.isVisible()).toBe(true)
+    }
+  } finally {
+    startup.meetingActive = false
+    startup.readSettings = undefined
+    vi.unstubAllEnvs()
+  }
 })
 
 it('routes a captured desktop chord to the focused main window when its profile uses the same chord', async () => {

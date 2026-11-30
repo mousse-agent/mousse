@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { AudioLevels } from '../speech/audioLevels'
 import type { VoiceSession, VoiceSessionSnapshot } from '../voice/VoiceSession'
+import { meetingHoldsPill } from './pillMeeting'
 import { usePillStore } from './pillStore'
 import { onPillHidden, pillShown } from './pillVisibility'
 import { endQuickChatVoice, startQuickChatVoice, useQuickChatStore } from './quickChatStore'
@@ -50,6 +51,8 @@ export function startPillVoice(): void {
   // A hidden pill could not show the microphone it opens (rule 8). Main shows the pill only for its own shortcut, so the
   // voice chat shortcut does nothing while the pill is hidden.
   if (!pillShown()) return
+  // One microphone use at a time (rule 7): a meeting recording says so, and voice chat does not start.
+  if (meetingHoldsPill('voice chat')) return
   const mine = ++generation
   usePillVoiceStore.setState({ snapshot: { state: 'starting', partial: '', levels: null }, notice: null })
   startQuickChatVoice()

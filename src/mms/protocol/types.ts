@@ -295,7 +295,7 @@ export type ProtocolEnvelope =
 export const PROTOCOL_METHODS = [
   'applets.get', 'applets.state.get', 'applets.state.save', 'applets.export',
   'meetings.start', 'meetings.append', 'meetings.pause', 'meetings.resume', 'meetings.transcribe', 'meetings.interrupt',
-  'meetings.finish', 'meetings.get', 'meetings.list',
+  'meetings.finish', 'meetings.get', 'meetings.list', 'meetings.active',
   'meetings.audio.append', 'meetings.audio.read', 'meetings.audio.delete',
   'health',
   'capabilities',
@@ -688,6 +688,7 @@ export type ProtocolEventType =
   | 'scheduled.status'
   | 'scheduled.runEnded'
   | 'stats.lineEdits.updated'
+  | 'meetings.activeChanged'
   | 'settings.changed'
   | 'providers.install-event'
   | 'providers.snapshots'

@@ -10,6 +10,7 @@ export const PILL_SHORTCUT_ACTIONS = {
 
 export type PillShortcutCommand = keyof typeof PILL_SHORTCUT_ACTIONS
 export type PillAction = (typeof PILL_SHORTCUT_ACTIONS)[PillShortcutCommand]
+export const STOP_MEETING_RECORDING_MESSAGE = 'Stop the meeting recording first'
 export type PillShortcutStatus = {
   /** Use system shortcuts in a Wayland session. */
   waylandFallback: boolean

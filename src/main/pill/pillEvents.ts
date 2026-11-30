@@ -2,7 +2,7 @@ import { bridgeProtocolEvent } from '../mms/protocolEventBridge'
 import type { PresentationState } from '../mms/PresentationState'
 import type { ProtocolEvent } from '../../mms/protocol/types'
 
-const profileEvents = new Set<ProtocolEvent['type']>(['settings.changed', 'bots.changed', 'bots.activity'])
+const profileEvents = new Set<ProtocolEvent['type']>(['settings.changed', 'bots.changed', 'bots.activity', 'meetings.activeChanged'])
 const threadEvents = new Set<ProtocolEvent['type']>([
   'thread.message', 'thread.message-updated', 'thread.messages',
   'turn.state', 'questions.pending', 'questions.cleared'

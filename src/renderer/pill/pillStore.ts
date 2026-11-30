@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { DEFAULT_PILL_SETTINGS, type PillContentBounds, type PillSize, type PillSizeRequest } from '../../shared/pill'
 import type { MousseSettings } from '../../shared/settings'
 import { botIdToStore, botListGroups, type PillBot } from './pillBots'
-import { beadBox, botMenuHeight, composerMinHeight, moreMenuHeight, quickChatSizeRequest, restSizeRequest, restToastSizeRequest, sizeKey, type PillMenu } from './pillLayout'
+import { beadBox, botMenuHeight, composerMinHeight, meetingCardSizeRequest, moreMenuHeight, quickChatSizeRequest, restSizeRequest, restToastSizeRequest, sizeKey, type PillMenu } from './pillLayout'
 
 /**
  * What the pill is doing. Each mode shows its own parts and asks main for its own size:
@@ -10,8 +10,8 @@ import { beadBox, botMenuHeight, composerMinHeight, moreMenuHeight, quickChatSiz
  * - `quickChat`: the composer and the reply toast (B3).
  * - `voice`: the voice capsule (C5).
  * - `dictation`: the recorder, in the composer's shape (D2).
- * - `meeting`: the meeting card and the recording capsule (E5).
- * `rest`, `quickChat`, `voice` and `dictation` are built; `meeting` draws as `rest` until its slice adds it.
+ * - `meeting`: the start card beside the bead, then the recording bar in the composer's shape (E5).
+ * All five are built.
  */
 export type PillMode = 'rest' | 'quickChat' | 'voice' | 'dictation' | 'meeting'
 
@@ -38,12 +38,13 @@ export interface PillLook {
 }
 
 /**
- * The heights of what the pill draws beside the bead, measured as they change: Quick chat's composer, and the reply
- * toast (0 while none shows).
+ * The heights of what the pill draws beside the bead, measured as they change: Quick chat's composer, the reply
+ * toast (0 while none shows) and meeting notes' start card (0 while it is closed).
  */
 export interface PillPanel {
   composerHeight: number
   toastHeight: number
+  cardHeight: number
 }
 
 /** The hover buttons before More: Quick chat, Voice chat and Dictate. */
@@ -93,7 +94,7 @@ function initialState(): Pick<PillState, 'mode' | 'signs' | 'hovered' | 'menu' |
     look,
     bots: [],
     content: { width: box, height: box, beadX: 0, beadY: 0 },
-    panel: { composerHeight: composerMinHeight(look.size), toastHeight: 0 }
+    panel: { composerHeight: composerMinHeight(look.size), toastHeight: 0, cardHeight: 0 }
   }
 }
 
@@ -141,7 +142,12 @@ export function pillSizeRequest(state: Pick<PillState, 'mode' | 'hovered' | 'men
   if (state.mode === 'voice') return quickChatSizeRequest({ size, composerHeight: 0, toastHeight })
   // The dictation recorder is the composer's shape, one line high. Its toast shows once it ends, at rest.
   if (state.mode === 'dictation') return quickChatSizeRequest({ size, composerHeight: 0, toastHeight: 0 })
-  // Meeting notes (E5) adds its own sizes and its hover button.
+  // Meeting notes: the start card beside the bead while it is open; then the recording bar, the voice bar's shape, with
+  // its notice beside it.
+  if (state.mode === 'meeting') {
+    const { cardHeight } = state.panel
+    return cardHeight > 0 ? meetingCardSizeRequest({ size, cardHeight }) : quickChatSizeRequest({ size, composerHeight: 0, toastHeight })
+  }
   const expanded = state.hovered || state.menu !== null
   // A reply toast at rest gives way to an open menu.
   if (toastHeight > 0 && !state.menu) return restToastSizeRequest({ size, expanded, modeButtons: MODE_BUTTONS, toastHeight })
