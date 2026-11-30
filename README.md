@@ -49,6 +49,6 @@ npm install && npm run dev
 ```
 
 - **Ecosystem:** [mousse-client](https://github.com/mousse-agent/mousse-client) (Android, iOS & Web) · [mousse-net](https://github.com/mousse-agent/mousse-net) (open Rust engine for encrypted device pairing, routing & self-hosted relays)
-- **Docs:** [Architecture](docs/ARCHITECTURE.md) · [Configuration](docs/CONFIGURATION.md) · [Headless CLI](docs/CLI.md) · [Releases](docs/releases.md)
+- **Docs:** [Architecture](docs/ARCHITECTURE.md) · [Configuration](docs/CONFIGURATION.md) · [Desktop pill](docs/pill.md) · [Headless CLI](docs/CLI.md) · [Releases](docs/releases.md)
 - **Contributing:** Open an issue before large changes; small PRs are welcome ([conventions](docs/team-workflow.md)). Report security bugs via GitHub Security Advisories.
 - **License:** [MIT](LICENSE)
