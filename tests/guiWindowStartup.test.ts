@@ -385,7 +385,7 @@ it('keeps the pill visible on the tray, shortcut, and launch-command routes whil
     ]))
     expect(pill.isVisible()).toBe(true)
 
-    for (const error of [new Error('Connection closed'), new MmsProtocolError('invalid_request', 'Unknown method')]) {
+    for (const error of [new Error('Connection closed'), new MmsProtocolError('method_not_allowed', 'Method not allowed: meetings.active')]) {
       startup.controller.request.mockRejectedValueOnce(error)
       pill.webContents.send.mockClear()
       toggleFromCommand()
