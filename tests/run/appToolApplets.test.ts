@@ -225,10 +225,12 @@ describe('preview_applet renders what publishing would stage', () => {
     expect(shot.images).toEqual([{ data: 'iVBORw0KGgo=', mimeType: 'image/png' }])
   })
 
-  it('takes no screenshot a model cannot read, and renders nothing for it', async () => {
+  it('takes no screenshot a model cannot read, and still gives it the report', async () => {
     const { tool, ctx, requests } = setup(false)
-    expect((await tool.handler({ ...page, screenshot: 'chat' }, ctx)).text).toMatch(/cannot read images/)
-    expect(requests).toEqual([])
+    const result = await tool.handler({ ...page, screenshot: 'chat' }, ctx)
+    expect(requests[0]).not.toHaveProperty('screenshot')
+    expect(result.text).toMatch(/^preview "Costs"[\s\S]*\nscreenshot: none, this model cannot read images in tool results$/)
+    expect(result.images).toBeUndefined()
   })
 })
 

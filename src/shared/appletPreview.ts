@@ -206,7 +206,7 @@ export function appletPreviewFlags(frame: AppletPreviewFrameResult): AppletPrevi
   if (frame.stopped) out.push({ code: 'stopped', at: 'page', detail: frame.stopped })
   else if (!frame.ready) out.push({ code: 'not-ready', at: 'page', detail: 'the page never reported it was ready' })
   for (const error of frame.errors) out.push({ code: 'error', at: 'page', detail: error })
-  for (const line of frame.console) out.push({ code: /refused|blocked|failed to load/i.test(line) ? 'blocked-load' : 'console', at: 'page', detail: line })
+  for (const line of frame.console) out.push({ code: /refused|blocked|failed to load|violates the following content security policy/i.test(line) ? 'blocked-load' : 'console', at: 'page', detail: line })
   const heights = frame.heights.map((entry) => entry.height)
   if (frame.unsettled && heights.length >= 4) {
     const tail = heights.slice(-6)
@@ -218,7 +218,7 @@ export function appletPreviewFlags(frame: AppletPreviewFrameResult): AppletPrevi
     else out.push({ code: 'not-settled', at: 'page', detail: `height still changing: ${tail.join('→')}` })
   } else if (frame.unsettled) out.push({ code: 'not-settled', at: 'page', detail: `height still changing: ${heights.join('→')}` })
   const last = heights.at(-1)
-  if (frame.height === undefined && last !== undefined && frame.scan && !frame.unsettled && last < APPLET_MAX_HEIGHT && Math.abs((appletFrameHeight(frame.scan.contentHeight) ?? last) - last) > 2)
+  if (frame.height === undefined && last !== undefined && frame.scan && !frame.unsettled && last < APPLET_MAX_HEIGHT && (appletFrameHeight(frame.scan.contentHeight) ?? last) - last > 2)
     out.push({ code: 'not-settled', at: 'page', detail: `reported height ${last} but its content is ${frame.scan.contentHeight} tall now: something keeps changing its size, so it never reports` })
   if (frame.height === undefined && heights.at(-1) === APPLET_MAX_HEIGHT) out.push({ code: 'capped', at: 'page', detail: `taller than ${APPLET_MAX_HEIGHT}px, so it scrolls inside its frame` })
   if (frame.scan) out.push(...frame.scan.flags)

@@ -13,6 +13,8 @@ const frame = (over: Partial<AppletPreviewFrameResult> & { contentHeight?: numbe
 describe('the preview report', () => {
   it('does not call a stable page shorter than the smallest frame unsettled, and does call a page that outgrew its report', () => {
     expect(appletPreviewFlags(frame({ heights: [{ ms: 40, height: 32 }], contentHeight: 20 }))).toEqual([])
+    // A page that sets its own frame with mousseApplet.resize() is taller than its content by choice.
+    expect(appletPreviewFlags(frame({ heights: [{ ms: 40, height: 47 }, { ms: 90, height: 600 }], contentHeight: 47 }))).toEqual([])
     expect(appletPreviewFlags(frame({ heights: [{ ms: 40, height: 140 }], contentHeight: 1980 })).map((flag) => flag.code)).toEqual(['not-settled'])
   })
 

@@ -97,7 +97,7 @@ export function previewAppearance(settings: Pick<AppearanceSettings, 'theme' | '
       if ((APPLET_APPEARANCE_TOKENS as readonly string[]).includes(name)) tokens[name as keyof AppletAppearance['tokens']] = value
   return {
     appearance: { ...DEFAULT_APPLET_APPEARANCE, theme: light ? 'light' : 'dark', colorScheme: light ? 'light' : 'dark', tokens },
-    label: `${light ? 'light' : 'dark'}${theme === 'light' || theme === 'dark' ? '' : ` (approximating ${theme})`}`
+    label: `${light ? 'light' : 'dark'}${theme === 'light' || theme === 'dark' ? '' : theme === 'system' ? ' (the system theme is not followed)' : ` (approximating ${theme})`}`
   }
 }
 
@@ -225,18 +225,19 @@ export function appletTools(host: { appletPreview?(): AppletPreviewer | undefine
       }
       const previewer = host.appletPreview?.()
       if (!previewer) return { text: 'Preview is not available here. Publish without it.' }
-      if (screenshot !== undefined && !ctx.turn.toolImages) return { text: 'Your model cannot read images in tool results here, so there is no screenshot. Ask again without screenshot for the text report.' }
       const { appearance, label } = previewAppearance(host.appearance?.()?.get())
       const outcome = await previewer.preview({
         source: { html: submission.html, css: submission.css, js: submission.js, ...(submission.data !== undefined ? { data: submission.data } : {}) },
         appearance,
         frames: names,
-        ...(screenshot ? { screenshot: screenshot as AppletPreviewFrameName } : {})
+        ...(screenshot && ctx.turn.toolImages ? { screenshot: screenshot as AppletPreviewFrameName } : {})
       }, ctx.signal)
       if ('unavailable' in outcome) return { text: outcome.unavailable }
-      const text = formatAppletPreview(outcome.result, { title: submission.title, theme: label })
+      const report = formatAppletPreview(outcome.result, { title: submission.title, theme: label })
+      // A model that cannot read images still gets the report, and is told why there is no picture.
+      const text = screenshot !== undefined && !ctx.turn.toolImages ? `${report}\nscreenshot: none, this model cannot read images in tool results` : report
       const image = outcome.result.image
-      return { text, ...(image && screenshot !== undefined ? { images: [{ data: image.png, mimeType: 'image/png' }] } : {}) }
+      return { text, ...(image && screenshot !== undefined && ctx.turn.toolImages ? { images: [{ data: image.png, mimeType: 'image/png' }] } : {}) }
     }
   }]
 }

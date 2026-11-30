@@ -1,6 +1,7 @@
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { inflateSync } from 'node:zlib'
 import { build } from 'esbuild'
 import electron from 'electron'
 import { afterAll, beforeAll, expect, it } from 'vitest'
@@ -37,6 +38,19 @@ async function preview(page: { html: string; css?: string; js?: string }, frames
   const outcome = await service.preview({ source: { html: page.html, css: page.css ?? '', js: page.js ?? '' }, frames, ...(screenshot ? { screenshot } : {}) })
   if ('unavailable' in outcome) throw new Error(outcome.unavailable)
   return outcome.result
+}
+/** Whether a PNG has no see-through pixel at its top left: saved without alpha, or with that pixel's alpha full. */
+function opaque(png: Buffer): boolean {
+  const colorType = png[25]
+  if (colorType === 2) return true
+  const chunks: Buffer[] = []
+  for (let at = 8; at < png.length;) {
+    const length = png.readUInt32BE(at)
+    if (png.subarray(at + 4, at + 8).toString() === 'IDAT') chunks.push(png.subarray(at + 8, at + 8 + length))
+    at += 12 + length
+  }
+  // Every row filter leaves the first pixel of the first row as it is.
+  return colorType === 6 && inflateSync(Buffer.concat(chunks))[4] === 255
 }
 const codes = (result: AppletPreviewHostResult, name: AppletPreviewFrameName) => appletPreviewFlags(result.frames.find((frame) => frame.name === name)!).map((flag) => flag.code)
 
@@ -80,10 +94,13 @@ it('reports a page that keeps growing its frame, and one that blocks, as the app
 }, 90_000)
 
 it('returns a screenshot of one frame only when asked, and a panel frame keeps its stage height', async () => {
-  const result = await preview({ html: '<div style="height:900px;background:#123456">Tall</div>' }, ['panel'], 'panel')
+  const result = await preview({ html: '<div style="height:900px;padding:20px;box-sizing:content-box">Tall</div>' }, ['panel'], 'panel')
   expect(result.image).toMatchObject({ width: 440, height: 600, cropped: false })
-  expect(Buffer.from(result.image!.png, 'base64').subarray(1, 4).toString()).toBe('PNG')
-  expect(formatAppletPreview(result, { theme: 'dark' })).toContain('panel 440×600: content 900, scrolls inside')
+  const png = Buffer.from(result.image!.png, 'base64')
+  expect(png.subarray(1, 4).toString()).toBe('PNG')
+  // The picture paints the theme's surface behind the page, as the chat shows behind it in the app: no see-through pixel.
+  expect(opaque(png)).toBe(true)
+  expect(formatAppletPreview(result, { theme: 'dark' })).toContain('panel 440×600: content 940, scrolls inside')
 }, 60_000)
 
 it('stops a page that eats memory, and says the page did it', async () => {

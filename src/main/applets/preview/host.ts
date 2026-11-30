@@ -213,13 +213,21 @@ async function render(request: AppletPreviewRequest): Promise<AppletPreviewHostR
           /* A page ended while it was read is reported as it ended. */
         }
         if (request.screenshot === name && !result.stopped && !guest.isDestroyed()) {
-          // A high-density display captures in device pixels; the image is in the frame's CSS pixels, as the report is.
-          const raw = await manager.capture(runtimeId)
-          const captured = raw.getSize().width > frame.width ? raw.resize({ width: frame.width, quality: 'good' }) : raw
-          const size = captured.getSize()
-          const cropped = size.height > APPLET_PREVIEW_SCREENSHOT_MAX_HEIGHT
-          const shot = cropped ? captured.crop({ x: 0, y: 0, width: size.width, height: APPLET_PREVIEW_SCREENSHOT_MAX_HEIGHT }) : captured
-          if (!shot.isEmpty()) image = { png: shot.toPNG().toString('base64'), width: shot.getSize().width, height: shot.getSize().height, cropped }
+          try {
+            // In the app the chat shows through the unpainted page; the picture paints the theme's surface instead, so
+            // its text reads as it does there. The page has been read, so changing it here changes no finding.
+            await guest.executeJavaScriptInIsolatedWorld(COLLECTOR_WORLD, [{ code: 'document.documentElement.removeAttribute("data-mousse-backdrop")' }])
+            await delay(100)
+            // A high-density display captures in device pixels; the image is in the frame's CSS pixels, as the report is.
+            const raw = await manager.capture(runtimeId)
+            const captured = raw.getSize().width > frame.width ? raw.resize({ width: frame.width, quality: 'good' }) : raw
+            const size = captured.getSize()
+            const cropped = size.height > APPLET_PREVIEW_SCREENSHOT_MAX_HEIGHT
+            const shot = cropped ? captured.crop({ x: 0, y: 0, width: size.width, height: APPLET_PREVIEW_SCREENSHOT_MAX_HEIGHT }) : captured
+            if (!shot.isEmpty()) image = { png: shot.toPNG().toString('base64'), width: shot.getSize().width, height: shot.getSize().height, cropped }
+          } catch {
+            /* The page ended between its reading and its picture: the report stands without one. */
+          }
         }
       }
       clearTimeout(resizeTimer)

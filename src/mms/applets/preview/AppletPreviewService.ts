@@ -1,8 +1,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { isElectronMainProcess } from '../../../cli/cliLaunch'
 import { killProcessTree } from '../../execution/processTree'
 import {
@@ -40,7 +40,7 @@ const KEPT_ENV = ['PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LOCA
  * it cannot preview. On Linux the host always runs Chromium's headless platform: it never needs a display.
  */
 export function appletPreviewLaunch(
-  host: { electronMain: boolean; execPath: string; argv: readonly string[]; defaultApp: boolean; platform: NodeJS.Platform; env: NodeJS.ProcessEnv } = {
+  host: { electronMain: boolean; execPath: string; argv: readonly string[]; defaultApp: boolean; platform: NodeJS.Platform; env: NodeJS.ProcessEnv; exists?: (path: string) => boolean } = {
     electronMain: isElectronMainProcess(),
     execPath: process.execPath,
     argv: process.argv,
@@ -50,12 +50,19 @@ export function appletPreviewLaunch(
   }
 ): AppletPreviewLaunch | { unavailable: string } {
   if (!host.electronMain) return { unavailable: 'Preview is not available here: this Mousse service runs on plain Node, without the app to render with. Publish without it.' }
+  // In development the daemon runs the CLI's script (`electron out/cli/index.js service run`); the preview mode is in
+  // the app's, beside it.
+  let entry = host.defaultApp ? host.argv[1] : undefined
+  if (entry && basename(entry) === 'index.js' && basename(dirname(entry)) === 'cli') {
+    entry = join(dirname(dirname(entry)), 'main', 'index.js')
+    if (!(host.exists ?? existsSync)(entry)) return { unavailable: 'Preview is not available here: the app is not built beside this service. Publish without it.' }
+  }
   const env: NodeJS.ProcessEnv = {}
   for (const key of KEPT_ENV) if (host.env[key] !== undefined) env[key] = host.env[key]
   return {
     command: host.execPath,
     args: [
-      ...(host.defaultApp && host.argv[1] ? [host.argv[1]] : []),
+      ...(entry ? [entry] : []),
       APPLET_PREVIEW_HOST_SWITCH,
       ...(host.platform === 'linux' ? ['--ozone-platform=headless', '--disable-gpu'] : [])
     ],
@@ -84,9 +91,10 @@ export class AppletPreviewService {
     const done = new Promise<void>((resolve) => (release = resolve))
     this.tail = before.then(() => done)
     try {
-      const turn = await Promise.race([before.then(() => 'go' as const), delay(this.limits.queueMs).then(() => 'busy' as const)])
+      const cancelled = new Promise<'cancelled'>((resolve) => signal?.addEventListener('abort', () => resolve('cancelled'), { once: true }))
+      const turn = signal?.aborted ? 'cancelled' : await Promise.race([before.then(() => 'go' as const), delay(this.limits.queueMs).then(() => 'busy' as const), cancelled])
       if (turn === 'busy') return { unavailable: 'Preview is busy with other previews. Try again, or publish without it.' }
-      if (signal?.aborted) return { unavailable: 'The preview was cancelled.' }
+      if (turn === 'cancelled' || signal?.aborted) return { unavailable: 'The preview was cancelled.' }
       return await this.run(launch, request, signal)
     } finally {
       release()
