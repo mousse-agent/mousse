@@ -481,7 +481,7 @@ describe('thread_create on another computer (issue #1160)', () => {
     it('offline', async () => {
       const body = await refusal({}, {}, () => {
         const port = portOf()
-        vi.spyOn(port, 'computers').mockReturnValue([{ node: t.node, name: 'Linux box', online: false }])
+        vi.spyOn(port, 'computers').mockReturnValue([{ node: t.node, name: 'Linux box', status: 'offline' }])
       })
       expect(body).toMatchObject({ ok: false, code: 'computer_offline', computer: 'Linux box', message: expect.stringContaining('Linux box is offline'), refused: { code: 'unavailable', retry: 'later' } })
     }, 120_000)
@@ -541,7 +541,7 @@ describe('thread_create on another computer (issue #1160)', () => {
       const direct = { projectId: ownerProject }
       expect(await refusal(direct, { project: null }, () => policy.set(t.callerNode, { agentReach: 'none' }))).toMatchObject({ code: 'computer_not_allowed' })
       const offline = await refusal(direct, { project: null }, () => {
-        vi.spyOn(portOf(), 'computers').mockReturnValue([{ node: t.node, name: 'Linux box', online: false }])
+        vi.spyOn(portOf(), 'computers').mockReturnValue([{ node: t.node, name: 'Linux box', status: 'offline' }])
       })
       expect(offline).toMatchObject({ code: 'computer_offline' })
     }, 120_000)

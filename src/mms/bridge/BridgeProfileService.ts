@@ -755,7 +755,7 @@ export class BridgeProfileService {
       services,
       client: this.router.client,
       computers: () => (this.router.enabled() ? this.router.pairedComputers() : undefined),
-      online: (node) => this.router.isOnline(node),
+      status: (node) => this.router.statusOf(node),
       self: () => rt.identity.self()?.node
     })
     services.orchestrator.setRemoteComputers(computersPort)

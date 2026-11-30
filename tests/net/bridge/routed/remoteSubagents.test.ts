@@ -26,7 +26,7 @@ describe('remote subagents over Bridge (issue #469)', () => {
   it('Bridge gives the orchestrator the user\'s other computers', () => {
     const port = portOf(t.caller)
     expect(port).toBeDefined()
-    expect(port!.computers()).toEqual([expect.objectContaining({ node: t.node, online: true })])
+    expect(port!.computers()).toEqual([expect.objectContaining({ node: t.node, status: 'online' })])
   })
 
   it('the owner takes the calls, narrows the mode to its limit, and the result comes back to the parent', async () => {

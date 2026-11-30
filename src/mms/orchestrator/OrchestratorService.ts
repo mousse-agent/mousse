@@ -1,4 +1,5 @@
 import { isThreadStarted } from '../../shared/threadTitle'
+import { callable, unreachableRefusal, type ComputerStatusKind } from '../../shared/netEngine/computerStatus'
 import { profilerService } from '../diagnostics/profilerService'
 import type { BugReportService } from '../bugReports/BugReportService'
 import { turnTimingMark } from '../diagnostics/turnTiming'
@@ -6456,7 +6457,11 @@ export class OrchestratorService extends EventEmitter {
     const computer = found.computer
     const at = { computer: computer.name }
     // That computer decides, by the access level it gives this one and its agent reach (`remoteAgent.ts` there).
-    if (!computer.online) return refuse('computer_offline', `${computer.name} is offline.`, at)
+    // A computer connecting is called: the call waits for it. Otherwise its status says why not.
+    if (!callable(computer.status)) {
+      const refusal = unreachableRefusal(computer.status, computer.name)
+      return refuse(refusal.code, refusal.message, at)
+    }
     // Never an unmarked call: a computer that does not know the agent mark would take the launch as a person's.
     try {
       if (!(await this.remoteComputers.takesAgentMark(computer.node, AbortSignal.timeout(20_000))))
@@ -9773,7 +9778,10 @@ export class OrchestratorService extends EventEmitter {
     const computer = found.computer
     if (!prior) {
       // That computer decides, by the access level it gives this one and its agent reach.
-      if (!computer.online) return refuse('computer_offline', `${computer.name} is offline.`)
+      if (!callable(computer.status)) {
+        const refusal = unreachableRefusal(computer.status, computer.name)
+        return refuse(refusal.code, refusal.message)
+      }
       if (Boolean(input.model?.trim()) !== Boolean(input.instanceId?.trim() || input.provider?.trim()))
         return refuse('selection_incomplete', `On another computer an agent is named with its model: pass both instanceId and model, or leave both out to use ${computer.name}'s default.`)
       // The model is one that computer offers on an entry that can run there now. A listing that cannot be read
@@ -9902,7 +9910,7 @@ export class OrchestratorService extends EventEmitter {
     const found = this.findComputer(input.computer)
     if (!found.ok) return { listed: false, code: found.code, message: found.message, ...found.extra }
 
-    if (!found.computer.online) return { listed: false, code: 'computer_offline', message: `${found.computer.name} is offline.` }
+    if (!callable(found.computer.status)) return { listed: false, ...unreachableRefusal(found.computer.status, found.computer.name) }
     const listed = await this.remoteModelEntries(found.computer)
     if (!listed.ok) return { listed: false, code: listed.code, message: listed.message }
     return { computer: found.computer.name, entries: listed.entries, note: 'Without instanceId and model, a subagent there runs on that computer\'s default.' }
@@ -9936,7 +9944,7 @@ export class OrchestratorService extends EventEmitter {
 
   /** The computer `ref` names among the user's other computers: its id, or its name (any case). */
   private findComputer(ref: string):
-    | { ok: true; computer: { node: string; name: string; online: boolean } }
+    | { ok: true; computer: { node: string; name: string; status: ComputerStatusKind } }
     | { ok: false; code: string; message: string; extra: Record<string, unknown> } {
     const listed = this.remoteSubagents?.listed()
     // A device list that cannot be read is not a list without that computer.
@@ -9969,11 +9977,12 @@ export class OrchestratorService extends EventEmitter {
     const port = this.remoteComputers
     const computers = await Promise.all(listed.map(async (computer) => {
       let repository: 'same' | 'none' | 'unknown' | 'no_project' = projectPath ? 'unknown' : 'no_project'
-      if (projectPath && computer.online) {
+      if (projectPath && callable(computer.status)) {
         const match = await port.matchProject(computer.node, projectPath, AbortSignal.timeout(15_000)).catch(() => undefined)
         if (match !== undefined) repository = match && !match.weak ? 'same' : 'none'
       }
-      return { id: computer.node, name: computer.name, online: computer.online, repository }
+      // `online` as agents read it; `status` says more: connecting (a call waits for it), offline, update or denied.
+      return { id: computer.node, name: computer.name, online: computer.status === 'online', status: computer.status, repository }
     }))
     return {
       computers,
@@ -10158,8 +10167,11 @@ export class OrchestratorService extends EventEmitter {
       const open = bindings.find((binding) => binding.state === 'starting' || binding.state === 'running')
       if (open?.waitingInput) return refuse('needs_answer', `"${target.title}" is waiting for an answer on ${name}; the user answers it there.`)
       if (open) return refuse('subagent_busy', `"${target.title}" is still working on ${name}. Wait for its result, then continue it.`)
-
-      if (!remote.computers().find((computer) => computer.node === first.node)?.online) return refuse('computer_offline', `${name} is offline.`)
+      const status = remote.computers().find((computer) => computer.node === first.node)?.status ?? 'offline'
+      if (!callable(status)) {
+        const refusal = unreachableRefusal(status, name)
+        return refuse(refusal.code, refusal.message)
+      }
     }
     const tasks = engine.delegations.listForChildThread(target.childThreadId)
     const task = tasks.find((entry) => entry.parentThreadId === parentThreadId)

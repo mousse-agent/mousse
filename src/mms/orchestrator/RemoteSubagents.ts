@@ -135,8 +135,6 @@ export class RemoteSubagents {
   private paused = false
   /** What each open task's far run was doing when last read, by delegation id. */
   private readonly seen = new Map<string, RemoteSubagentOverlay['activity']>()
-  /** Computers a call found offline, until one answers again. */
-  private readonly offline = new Set<string>()
   /** Tasks a call is working on now (a launch, or a pass): one at a time each, so nothing is sent twice. */
   private readonly inFlight = new Set<string>()
   /** Per stand-in, the archive change on its way there: each one waits for the one before it (`inArchiveOrder`). */
@@ -211,7 +209,7 @@ export class RemoteSubagents {
     return {
       node: latest.node,
       computerName: computer?.name ?? 'the other computer',
-      online: Boolean(computer?.online) && !this.offline.has(latest.node),
+      online: computer?.status === 'online',
       ...(remoteThreadId ? { ref: qualifyId(latest.node, remoteThreadId) } : {}),
       ...(activity ? { activity } : {}),
       ...(stopping ? { stopRequested: true as const } : {}),
@@ -501,16 +499,13 @@ export class RemoteSubagents {
     if (!port) throw new DomainRpcError('bridge_off', 'Connecting to your other computers is turned off on this computer.')
     try {
       const result = await port.call(record.node, method, params, { ...(idem ? { idem } : {}), signal: AbortSignal.timeout(CALL_TIMEOUT_MS) })
-      if (this.offline.delete(record.node)) this.deps.changed(record.childThreadId)
       // Some answers carry their refusal (`{ ok: false, error }`) instead of failing the call.
       if (isRecord(result) && result.ok === false && typeof result.error === 'string')
         throw new DomainRpcError('remote_refused', result.error)
       return result
     } catch (error) {
-      if (codeOf(error) === 'computer_offline' && !this.offline.has(record.node)) {
-        this.offline.add(record.node)
-        this.deps.changed(record.childThreadId)
-      }
+      // Its card reads the computer's status again: a call that did not reach it may have seen it go.
+      if (codeOf(error) === 'computer_offline') this.deps.changed(record.childThreadId)
       throw error
     }
   }

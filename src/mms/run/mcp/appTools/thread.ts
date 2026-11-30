@@ -1,4 +1,5 @@
 import { ALWAYS_OPTION_ID, PERMISSION_KEYS } from '../../../../shared/permissionKeys'
+import { callable, unreachableRefusal } from '../../../../shared/netEngine/computerStatus'
 import { modelFacingReplyText } from '../../../../shared/applets'
 import type { PermissionMode } from '../../../../shared/permissionMode'
 import { isLocalOnlyThread, isNativeHelperThread, isSideChatThread, ownBotOf, subagentDescendantsIn, visibleThreads } from '../../../../shared/threadLineage'
@@ -1756,7 +1757,11 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       if (args[key] !== undefined && typeof args[key] !== 'boolean') throw new Error(`${key} must be a boolean`)
     const limit = boundedInt(args.limit, 'limit', 1, THREAD_LIST_MAX_LIMIT, THREAD_LIST_DEFAULT_LIMIT)
     const computer = listedComputer(args, ctx, 'thread_list')
-    if (!computer.online) throw new RemoteThreadRefusal('computer_offline', `${computer.computer} is offline, so its threads cannot be listed.`, computer.computer)
+    // A computer connecting is listed: the call waits for it. Otherwise its status says why not.
+    if (!callable(computer.status)) {
+      const refusal = unreachableRefusal(computer.status, computer.computer)
+      throw new RemoteThreadRefusal(refusal.code, `${refusal.message.replace(/\.$/, '')}, so its threads cannot be listed.`, computer.computer)
+    }
     const listed = await host.remoteThreads!.list(ctx.caller.threadId, computer, typeof args.projectId === 'string' ? { projectId: args.projectId } : {})
     const known = new Set(listed.threads.map((thread) => thread.id))
     const projectNames = new Map(listed.projects.map((project) => [project.id, project.name]))
