@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type { KeyFailure, PasteResult } from '../../shared/pillTextDelivery'
 import type { AudioLevels } from '../speech/audioLevels'
 import type { DictationCapture } from './pillDictationRuntime'
+import { meetingHoldsPill } from './pillMeeting'
 import { usePillStore } from './pillStore'
 import { onPillHidden, pillShown } from './pillVisibility'
 import { closeQuickChat } from './quickChatStore'
@@ -93,6 +94,8 @@ function endWith(toast: PillDictationToast | null): void {
 export function startPillDictation(): void {
   if (phase() !== null) return
   if (!pillShown()) return
+  // A meeting recording keeps the pill and the microphone until it stops (rules 7 and 8): the pill says so.
+  if (meetingHoldsPill('dictation')) return
   const mine = ++generation
   set({ phase: 'starting', levels: null, toast: null })
   void (async () => {
