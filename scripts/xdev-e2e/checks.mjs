@@ -477,6 +477,26 @@ export const CHECKS = [
     }
   },
   {
+    id: 'pc-paused-warm',
+    title: 'pc paused on a warmed link: the first read says no answer within seconds, then reads work after unpause',
+    async run() {
+      expectOk('a read on the warmed link', await sessions.laptop.call('threads.get', { threadId: world.thread }, { timeoutMs: 60_000 }))
+      docker(['pause', container('pc')])
+      let read
+      try {
+        read = await sessions.laptop.call('threads.get', { threadId: world.thread }, { timeoutMs: 150_000 })
+      } finally {
+        docker(['unpause', container('pc')], { allowFail: true })
+      }
+      const back = await untilWorks('laptop', 'threads.get', { threadId: world.thread }, 120_000, 250)
+      const detail = `first read: ${said(read)}; reads work ${back.ms} ms after unpause${back.seen.length ? ` (on the way: ${back.seen.join(', ')})` : ''}`
+      // A paused computer keeps its links open and silent: only the engine's liveness check notices it.
+      expectKind(`the first read of a paused pc (${detail})`, read, ['no_answer'])
+      if (read.ms > 10_000) fail(`the first read of a paused pc took ${read.ms} ms (${detail})`)
+      return { result: 'PASS', detail }
+    }
+  },
+  {
     id: 'wake',
     title: 'pc stopped (offline), then started again (a wake): first call that works',
     async run() {
