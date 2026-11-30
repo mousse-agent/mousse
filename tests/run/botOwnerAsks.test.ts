@@ -45,6 +45,8 @@ describe('personal bot owner asks', () => {
     const retry = f.store.laneActivations(botId, 'chat', ['running']).find((row) => row.idempotencyKey === 'chat:retry-project')!
     const second = policy.reserve(botId, retry.id, initial.payload.threadId, { ...launchInput, retryFrom: launch.key })!
     expect(second.key).not.toBe(launch.key)
+    expect(f.bots.ownerAskLaunchAllowed(botId, retry.id, launch.key)).toBe(false)
+    expect(f.bots.ownerAskLaunchAllowed(botId, retry.id, second.key)).toBe(true)
     const completion = f.store.listActivations(botId).find((row) => row.idempotencyKey.startsWith(`job:${job.jobId}:`))!
     expect(() => policy.checkThread(botId, completion.id, thread)).toThrow('earlier attempt')
   })
@@ -70,6 +72,7 @@ describe('personal bot owner asks', () => {
       const other = after.reserve({ ...request, ask: asks[1]!.ask })
       expect(other.key).not.toBe(intent.key)
       after.settle(botId, other.key, { failure: 'refused' })
+      expect(after.currentLaunch(botId, other.key)).toBeUndefined()
       expect(after.reserve({ ...request, ask: asks[1]!.ask, payload: { title: 'Corrected after refusal' } }))
         .toMatchObject({ key: expect.not.stringMatching(other.key), payload: { title: 'Corrected after refusal' } })
     } finally {

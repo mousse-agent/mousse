@@ -177,6 +177,16 @@ export class OwnerAsks {
     return typeof row?.ask_id === 'string' ? row.ask_id : undefined
   }
 
+  currentLaunch(botId: string, key: string): string | undefined {
+    const row = this.store.get(
+      `SELECT ask_id FROM bot_owner_ask_launches AS launch WHERE bot_id = ? AND request_key = ?
+       AND state NOT IN ('refused', 'transferred') AND attempt = (
+         SELECT MAX(attempt) FROM bot_owner_ask_launches WHERE ask_id = launch.ask_id AND bot_id = launch.bot_id
+       )`, botId, key
+    )
+    return typeof row?.ask_id === 'string' ? row.ask_id : undefined
+  }
+
   limit(botId: string, key: string): PermissionMode | undefined {
     const value = this.store.get('SELECT device_json FROM bot_owner_ask_launches WHERE bot_id = ? AND request_key = ?', botId, key)?.device_json
     return value == null ? undefined : isPermissionMode(value) ? value : 'ask'

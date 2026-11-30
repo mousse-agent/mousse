@@ -6152,9 +6152,11 @@ export class OrchestratorService extends EventEmitter {
         target = undefined
       }
       const refusal = target ? await this.localModelRefusal({ kind: 'project', projectId: input.projectId }, { instanceId: target, model: input.model, ...(input.effort ? { effort: input.effort } : {}) }) : undefined
-      if (refusal) throw this.launchPrerequisiteFailed(refusal.message.replace('Nothing was started.', 'No thread was created.'), ownerAskLaunch)
+      if (refusal && !engine.store.getReceipt(key))
+        throw this.launchPrerequisiteFailed(refusal.message.replace('Nothing was started.', 'No thread was created.'), ownerAskLaunch)
     }
     const gitBacked = fresh ? await this.projectGitBacked(input.projectId) : false
+    if (ownerAskLaunch) this.assertOwnerAskLaunch(key, this.botSenderOf(options.actor, 'thread_create'))
     const stored = engine.store.getReceipt(key)
     let intent: AgentThreadIntent
     if (stored) {
@@ -6403,7 +6405,7 @@ export class OrchestratorService extends EventEmitter {
     const ownerAskLaunch = this.assertOwnerAskLaunch(key, bot)
     if (ownerAskLaunch && bot) bot = this.limitOwnerAskLaunch(key, bot)
     const refuse = (code: string, message: string, extra: Omit<Extract<AgentRemoteThreadResult, { status: 'refused' }>, 'status' | 'code' | 'message'> = {}): AgentRemoteThreadResult =>
-      ({ status: 'refused', code, message, noEffect: true, ...extra })
+      ({ status: 'refused', code, message, ...(!engine.store.getReceipt(key) ? { noEffect: true } : {}), ...extra })
     // Read at every call, a retry's too: a computer the user turned off since is not reached again.
     if (this.isLocalOnly(callerThreadId)) return refuse('private_thread', 'This is a private thread: it stays on this computer, so it cannot start threads on other computers.')
     const launches = this.remoteLaunches
@@ -6523,10 +6525,12 @@ export class OrchestratorService extends EventEmitter {
    * looser than its run) and, for a message or a steer, the count of agent messages in a row it would be (refused past
    * the limit, as on one computer).
    */
-  private remoteAgentMark(actor: AgentActor, counts: boolean, tool: BotThreadActTool): RoutedAgentMark {
+  private remoteAgentMark(actor: AgentActor, counts: boolean, tool: BotThreadActTool, requestKey?: string): RoutedAgentMark {
     // The owner's bot ("use your threads", `botSenderOf`) acts there as it does here: its own first message in a row, in
     // Full access or no wider than the device its owner wrote from (that computer narrows it to its own limit).
-    const bot = actor.remote ? undefined : this.botSenderOf(actor, tool)
+    let bot = actor.remote ? undefined : this.botSenderOf(actor, tool)
+    if (requestKey && this.assertOwnerAskLaunch(requestKey, bot) && bot)
+      bot = this.limitOwnerAskLaunch(requestKey, bot)
     if (bot) return { thread: actor.threadId, run: actor.runId, title: bot.name, hops: 1, mode: bot.limit ?? 'full' }
     let hops = 1
     if (counts) hops = this.withAgentHops(actor).hops ?? 1
@@ -6577,7 +6581,7 @@ export class OrchestratorService extends EventEmitter {
       summary: (target) => service.summary(target),
       wait: (target, request) => service.follow(target, request),
       send: async (target, input, options) => {
-        const mark = this.remoteAgentMark(options.actor, true, 'thread_send')
+        const mark = this.remoteAgentMark(options.actor, true, 'thread_send', options.clientRequestId)
         // The owner's bot is shown there by its name and face; a computer from before it drops them (`ROUTED_DROPPABLE_KEYS`).
         const bot = options.actor.remote ? undefined : this.botSenderOf(options.actor, 'thread_send')
         // The sender's chain: past the limit that computer holds the message for a person there, as one computer does

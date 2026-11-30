@@ -9818,7 +9818,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /** The receipt can be used only by a current turn assigned to the saved request. */
   ownerAskLaunchAllowed(botId: string, from: string, key: string): boolean {
-    const ask = this.ownerAsks.byKey(botId, key)
+    const ask = this.ownerAsks.currentLaunch(botId, key)
     return ask !== undefined && this.mayUseOwnerAsk(botId, from, ask)
   }
 
@@ -9828,7 +9828,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /** A resumed remote effect is held to the original device and to the grant the owner currently allows. */
   ownerAskRemoteAllowed(botId: string, key: string, mode: PermissionMode): boolean {
-    const from = this.ownerAsks.launchActivation(botId, key)
+    const from = this.ownerAsks.currentLaunch(botId, key) ? this.ownerAsks.launchActivation(botId, key) : undefined
     const row = from ? this.store.activation(from) : undefined
     if (!row || row.botId !== botId || this.store.registry(botId)?.deletedAt ||
         this.permissionOff(botId, { tool: BOT_THREADS_PERMISSION }) ||
