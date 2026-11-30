@@ -1808,12 +1808,13 @@ export class NetService {
     this.config = { ...this.config, workOnThreads: enabled }
     this.saveConfig()
     if (was && !enabled) {
-      this.endPrivateServing(this.domain?.privateStreams?.release() ?? [])
+      const released = this.domain?.privateStreams?.release() ?? []
+      this.endPrivateServing(released)
       // ...and the editor tunnels, which are shell access on this computer.
       this.tunnels?.reconcile()
       for (const listener of this.workOffListeners) {
         try {
-          listener()
+          listener(released)
         } catch {
           // The engine's own reconcile cannot stop v1's.
         }
@@ -1821,12 +1822,15 @@ export class NetService {
     }
     this.emit()
   }
-  /** Turning "Work on threads" off is heard by the engine too, which ends its editor tunnels. */
-  onWorkOnThreadsOff(listener: () => void): () => void {
+  /**
+   * Turning "Work on threads" off is heard by the engine too, which ends its editor tunnels and, for `released` (the
+   * private streams it closed), what its own connections served of them.
+   */
+  onWorkOnThreadsOff(listener: (released: readonly StreamId[]) => void): () => void {
     this.workOffListeners.add(listener)
     return () => this.workOffListeners.delete(listener)
   }
-  private readonly workOffListeners = new Set<() => void>()
+  private readonly workOffListeners = new Set<(released: readonly StreamId[]) => void>()
   /** "Use this computer's SSH server": the engine's tunnels end at the system's SSH server too, not the endpoint. */
   editorUsesSystemSsh(): boolean {
     return this.config.editorSystemSsh === true

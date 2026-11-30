@@ -2340,7 +2340,11 @@ export class NetEngineService implements EngineDirectoryPort {
     // A block, a device's editor switch, the work switch: tunnels without the right end at once.
     const release = [
       rt.policy.onChange(() => editor.reconcile()),
-      net.onWorkOnThreadsOff(() => editor.reconcile())
+      net.onWorkOnThreadsOff((released) => {
+        editor.reconcile()
+        // A computer reading a private stream here (its lists, a thread) hears at once that it was refused.
+        for (const stream of released) sessions.fail(stream, 'forbidden')
+      })
     ]
     this.started = { rt, peers, sessions, timer, revocations, pairing, access, roles, editor, rights, release }
     net.setEngineAuthorizer((method, caller, capability) =>
