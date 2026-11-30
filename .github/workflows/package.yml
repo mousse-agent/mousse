@@ -72,11 +72,14 @@ jobs:
           node-version: '24.20.0'
           cache: npm
       # The network helper keeps its keys in the OS keyring over D-Bus, so its build links libdbus
-      # (found with pkg-config); xvfb runs the packaged CLI's version check.
-      - name: Install the network helper's build libraries and xvfb
+      # (found with pkg-config); xvfb runs the packaged CLI's version check. The voice engine links
+      # GCC 14's C++ runtime in (scripts/build-voice-engine.mjs): ONNX Runtime's prebuilt library needs
+      # it, and Ubuntu 22.04 has GCC 14 only from the toolchain PPA.
+      - name: Install the helpers' build libraries, GCC 14 and xvfb
         run: |
+          sudo add-apt-repository --yes ppa:ubuntu-toolchain-r/test
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends libdbus-1-dev pkg-config xvfb xauth
+          sudo apt-get install --yes --no-install-recommends libdbus-1-dev pkg-config xvfb xauth gcc-14 g++-14
       - run: npm ci
       - run: npm version "$VERSION" --no-git-tag-version --allow-same-version
       # Nightlies get their own icon so they are easy to tell apart from stable.
@@ -100,8 +103,8 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             native/voice-engine/target
-          key: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-${{ hashFiles('native/voice-engine/Cargo.lock', 'native/voice-engine/Cargo.toml', 'native/voice-engine/build.rs', 'native/voice-engine/src/**') }}
-          restore-keys: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-
+          key: voice-engine-${{ matrix.runner }}-gcc14-${{ runner.arch }}-rust-1.96.0-${{ hashFiles('native/voice-engine/Cargo.lock', 'native/voice-engine/Cargo.toml', 'native/voice-engine/build.rs', 'native/voice-engine/src/**') }}
+          restore-keys: voice-engine-${{ matrix.runner }}-gcc14-${{ runner.arch }}-rust-1.96.0-
       - run: npm run dist:linux
       - name: Check the package carries the input helper
         run: test -x "$UNPACKED/resources/input-helper/mousse-input"
