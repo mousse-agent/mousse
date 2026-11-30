@@ -45,6 +45,8 @@ export interface BotJob {
   createdAt: string
   updatedAt: string
   endedAt?: string
+  /** The owner's ask it does (`a12`, issue #2459); absent for a job no saved ask asked for. */
+  ownerAsk?: string
 }
 
 /** The report: the one contract for anything that works for a bot. */

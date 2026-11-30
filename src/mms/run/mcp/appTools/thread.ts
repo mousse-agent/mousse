@@ -1226,6 +1226,37 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     if ((botRole || ctx.turn.bot) && !bot) throw new McpToolError('mousse_scope_denied', refused)
     return bot
   }
+
+  const ownerAskTools = (ctx: ToolCallContext) => {
+    if (!ctx.turn.bot) return undefined
+    const deps = bots?.()
+    const activation = deps?.host.activationOf(ctx.caller.threadId)
+    const policy = deps?.host.ownerAsks
+    return activation && policy ? { ...activation, policy } : undefined
+  }
+  const reserveOwnerAsk = <T,>(ctx: ToolCallContext, args: Record<string, unknown>, kind: 'thread' | 'remote', destination: string, payload: T) => {
+    const owner = ownerAskTools(ctx)
+    if (!owner) return undefined
+    try {
+      const launch = owner.policy.reserve(owner.botId, owner.activationId, ctx.caller.threadId, {
+        ask: typeof args.ask === 'string' ? args.ask : undefined,
+        retryFrom: typeof args.retryFrom === 'string' ? args.retryFrom : undefined,
+        kind, destination, payload
+      })
+      return launch ? { ...owner, launch } : undefined
+    } catch (error) {
+      throw new McpToolError('mousse_scope_denied', error instanceof Error ? error.message : String(error))
+    }
+  }
+  const checkAssignedThread = (ctx: ToolCallContext, threadId: string) => {
+    const owner = ownerAskTools(ctx)
+    if (!owner) return
+    try {
+      owner.policy.checkThread(owner.botId, owner.activationId, threadId)
+    } catch (error) {
+      throw new McpToolError('mousse_scope_denied', error instanceof Error ? error.message : String(error))
+    }
+  }
   /**
    * The thread another tool names for a personal bot: one of its owner's threads it may reach, never its own (a bot's
    * queue, fork or Git status is not its own thread's), named by id. Any other caller gets `threadId`, defaulting to its
@@ -1291,25 +1322,30 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     if (notify && !host.watchSettle) return notAvailable('thread_create with notify')
     const actor = actorOf(ctx)
     // A bot's start names its turn, as it is here.
-    const requestKey = bot
-      ? `${botRequestPrefix('thread_create', ctx.caller.threadId, ctx.turn.bot!.activationId)}${toolRequestId(args, ctx)}`
-      : `thread_create:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`
     let result: Awaited<ReturnType<NonNullable<AppToolHost['createRemoteThread']>>>
-    try {
-      result = await host.createRemoteThread({
+    const request = {
         computer: args.computer.trim(),
         ...(typeof args.projectId === 'string' ? { projectId: args.projectId.trim() } : {}),
         ...(typeof args.fromProjectId === 'string' ? { fromProjectId: args.fromProjectId.trim() } : {}),
         ...(noProject ? { noProject: true as const } : {}),
         ...(title ? { title } : {}),
-        workspace: args.workspace === 'new_worktree' ? 'new_worktree' : 'project',
+        workspace: args.workspace === 'new_worktree' ? 'new_worktree' as const : 'project' as const,
         ...(typeof args.instanceId === 'string' ? { instanceId: args.instanceId.trim() } : {}),
         ...(typeof args.model === 'string' ? { model: args.model.trim() } : {}),
         ...(typeof args.effort === 'string' ? { effort: args.effort.trim() } : {}),
         ...(typeof args.firstMessage === 'string' ? { firstMessage: args.firstMessage } : {}),
         // Named only when given, so a key stored before keeps its fingerprint. The service defaults bot launches to hidden.
         ...(typeof args.hidden === 'boolean' ? { hidden: args.hidden } : {})
-      }, { clientRequestId: requestKey, actor })
+    }
+    const saved = reserveOwnerAsk(ctx, args, 'remote', request.computer, request)
+    const requestKey = saved?.launch.key ?? (bot
+      ? `${botRequestPrefix('thread_create', ctx.caller.threadId, ctx.turn.bot!.activationId)}${toolRequestId(args, ctx)}`
+      : `thread_create:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`)
+    if (saved?.launch.threadId) return json({
+      threadId: saved.launch.threadId, link: threadLink(saved.launch.threadId), replayed: true, ask: saved.launch.ask, attempt: requestKey
+    })
+    try {
+      result = await host.createRemoteThread(saved?.launch.payload ?? request, { clientRequestId: requestKey, actor })
     } catch (error) {
       throw sendConflict(error) ?? error
     }
@@ -1317,8 +1353,15 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       const { status: _status, code, message, ...rest } = result
       return remoteRefused(code, `${message} No thread was created.`, rest)
     }
-    if (result.status === 'uncertain') return json({ ok: false, status: 'uncertain', computer: result.computer, message: result.message })
+    if (result.status === 'uncertain') {
+      if (saved) saved.policy.settle(saved.botId, saved.activationId, saved.launch, { uncertain: true })
+      return json({ ok: false, status: 'uncertain', computer: result.computer, message: result.message, ...(saved ? { ask: saved.launch.ask, attempt: requestKey } : {}) })
+    }
     const { status: _status, ...launched } = result
+    const savedJob = saved?.policy.settle(saved.botId, saved.activationId, saved.launch, {
+      threadId: launched.threadId, title: launched.title, sent: saved.launch.payload.firstMessage,
+      ...(launched.firstMessage === 'sent' ? {} : { uncertain: true })
+    })
     // A personal bot's chat gets a chip for the thread it started there, with the first line of what it asked.
     if (bot && !launched.replayed) botChip(bot, 'thread_create', launched.threadId, launched.title, args.firstMessage)
     // Watched there once its first message is: a retry with the same key keeps the watch, or makes it once the message went.
@@ -1327,6 +1370,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     return json({
       ...launched,
       ...watched,
+      ...(saved ? { ask: saved.launch.ask, attempt: requestKey } : {}),
+      ...(savedJob ? { job: { ...savedJob, next: BOT_JOB_NEXT } } : {}),
       link: threadLink(launched.threadId),
       note: launched.firstMessage === 'failed'
         ? `The thread exists on ${launched.computer}, but its first message was not delivered: ${launched.firstMessageReason ?? 'refused'}.`
@@ -1898,6 +1943,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
   }
   /** Runs one queue command as the caller: journaled under a request key scoped to the caller's thread, so a retry returns the first result. */
   const queueCommand = (tool: string, args: Record<string, unknown>, ctx: ToolCallContext, threadId: string, command: AgentQueueCommand, summary: string | ((result: AgentQueueResult) => string)): ToolOutcome => {
+    checkAssignedThread(ctx, threadId)
     if (!host.queueCommand) return notAvailable(tool)
     const actor = actorOf(ctx)
     let result
@@ -2184,7 +2230,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     {
       name: 'thread_send',
       description: `Send a message to another thread, as work (the default) or as a note. A note (intent "note") is information that grants nothing: you may send one to any thread of your family (your parent, siblings, your subagents and those below them), from a read-only subagent too. It arrives labelled with your thread and what you may do, never as the user's words, and returns delivery: presented (it reached the running turn), waiting_on_command (the runtime injects it when the running command ends), waiting_for_boundary (it arrives with that turn's next Mousse tool call, otherwise at its next turn), started (an idle thread got a turn for it), queued (attention "none": it waits for the thread's next turn) or after_answer (the thread waits on a question or approval; a note never answers one). interrupt: true restarts the running reply of a thread of your family with the note on a runtime that cannot inject it; it is refused (waiting_on_request) while that thread waits on a person. A note to a thread outside your family joins the running turn you name with runId. Work is a new assignment: anyone in your family may send it. To a thread that mirrors a helper its runtime started, nothing is sent: delivery runtime_owned names the agent id and the runtime's own message tool. Work runs as follows. The thread's model receives it labelled as a message from an agent in your thread, not from the user, and runs it under your permission mode when that is stricter than the thread's own; it never gets more than the thread itself allows. It starts a turn when the thread is idle and queues behind the running turn otherwise (it never steers the running turn). While the thread waits for the user to answer a question or approval, or is paused by a usage limit, the message waits in its queue (it never answers the one or ends the other); an archived thread is unarchived by it. The same text you sent it in the last ${AGENT_REPEAT_WINDOW_MS / 60_000} minutes is refused (data.conflict says so). The same text while your first copy still waits there (queued, or held) is no refusal: it joins that copy (joined: true), with its result. When the agent messages that followed one person\'s message reach their limit, the next is kept for the person to Continue or Stop and returns status held (delivery held_for_person): end your turn and do not send it again. Set notify when you need the result: Mousse then tells you when the work settles (and once before that if it waits for a person), and you end your turn instead of waiting. Returns the run it created and delivery: started (a turn began with it) or queued (it waits behind the running turn). Sent to your own subagent (threadId, or subagent: its title), it is a follow-up task on its thread, which keeps its context (the same clientRequestId never starts it twice, under this name or continue_subagent, and Mousse sends you the result without notify); a subagent of another tree is reached only through its parent. ${REMOTE_REACH} A message there is at most ${ROUTED_AGENT_BODY_MAX.toLocaleString('en-US')} characters; status uncertain means that computer did not confirm it (call again with the same clientRequestId: it is never sent twice); notify works there too: Mousse follows that computer's run and tells you when it settles.`,
-      botDescription: `Send a message to one of your owner's threads. Its model receives it labelled as a message from you, not from your owner, in that thread's own mode; its questions and approvals come to you in a thread you started, else they wait for your owner. When the thread is running a turn, the message joins that turn now, as Steer in the app does (delivery presented); pass queue: true to have it wait behind that turn instead (delivery queued). When the thread is idle it starts a turn (delivery started). If the running turn can't take it (it just ended or has not started yet, or it runs in a looser mode than your turn allows), it starts or waits for a turn instead and notJoined says why. A thread on another computer: the message waits behind its running turn. While the thread waits for your owner to answer a question or approval, or is paused by a usage limit, the message waits in its queue; an archived thread is unarchived by it. The same text you sent it in the last ${AGENT_REPEAT_WINDOW_MS / 60_000} minutes is refused (data.conflict says so). Send as many messages as the work needs: there is no count per turn, per run or per day, and no limit on messages in a row. Each message you send is a job in your ledger (or joins the job the thread still works on): you are told here in your chat when the thread finishes or waits for a person, with its report and link, so end your turn instead of waiting; use thread_wait only when this turn can't go on without the answer. intent "note" is information rather than a task: it joins the running turn the same way; a thread you started also takes one while idle (attention needed starts a turn for it, none waits for its next turn).`,
+      botDescription: `Send a message to one of your owner's threads. Its model receives it labelled as a message from you, not from your owner, in that thread's own mode; its questions and approvals come to you in a thread you started, else they wait for your owner. When the thread is running a turn, the message joins that turn now, as Steer in the app does (delivery presented); pass queue: true to have it wait behind that turn instead (delivery queued). When the thread is idle it starts a turn (delivery started). If the running turn can't take it (it just ended or has not started yet, or it runs in a looser mode than your turn allows), it starts or waits for a turn instead and notJoined says why. A thread on another computer: the message waits behind its running turn. While the thread waits for your owner to answer a question or approval, or is paused by a usage limit, the message waits in its queue; an archived thread is unarchived by it. The same text you sent it in the last ${AGENT_REPEAT_WINDOW_MS / 60_000} minutes is refused (data.conflict says so). Send as many messages as the work needs: there is no count per turn, per run or per day, and no limit on messages in a row. A message to a thread already doing a saved ask continues that job: you are told here in your chat when the thread finishes or waits for a person, with its report and link, so end your turn instead of waiting; use thread_wait only when this turn can't go on without the answer. intent "note" is information rather than a task: it joins the running turn the same way; a thread you started also takes one while idle (attention needed starts a turn for it, none waits for its next turn).`,
       botInputSchema: {
         type: 'object',
         properties: {
@@ -2224,6 +2270,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       handler: async (args, ctx) => {
         const threadId = requiredId(args, 'threadId')
         if (args.intent !== undefined && args.intent !== 'work' && args.intent !== 'note') throw new Error('intent must be work or note')
+        checkAssignedThread(ctx, threadId)
         if (ownBotWork(threadId, ctx)) return noteOwnBotWork(threadId, args, ctx)
         if (args.intent === 'note') return sendNote(threadId, args, ctx)
         for (const key of ['attention', 'runId', 'interrupt'] as const)
@@ -2501,6 +2548,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       target: localTarget,
       handler: async (args, ctx) => {
         const threadId = requiredId(args, 'threadId')
+        checkAssignedThread(ctx, threadId)
         if (isQualifiedId(threadId)) return interruptOnComputer(threadId, args, ctx)
         if (ownBotWork(threadId, ctx)) {
           // The run it names must be the work's active turn, as for any Stop: an old turn's Stop stops nothing.
@@ -2555,6 +2603,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       offered: () => false,
       handler: async (args, ctx) => {
         const bot = botThreadCall(bots, ctx)
+        if (typeof args.threadId === 'string') checkAssignedThread(ctx, args.threadId)
         // A thread on another computer (a qualified id): archived there, as that computer lets this one's agents.
         if (typeof args.threadId === 'string' && isQualifiedId(args.threadId)) {
           if (args.archived !== undefined && typeof args.archived !== 'boolean') throw new Error('archived must be true or false')
@@ -2666,6 +2715,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       offered: () => false,
       handler: async (args, ctx) => {
         const threadId = requiredId(args, 'threadId')
+        checkAssignedThread(ctx, threadId)
         if (args.hidden !== undefined && typeof args.hidden !== 'boolean') throw new Error('hidden must be true or false')
         if (args.apply !== undefined && args.apply !== 'next_turn' && args.apply !== 'now') throw new Error('apply must be next_turn or now')
         if (args.expectedRevision !== undefined && (typeof args.expectedRevision !== 'string' || !args.expectedRevision)) throw new Error('expectedRevision must be the revision thread_update returned')
@@ -2763,7 +2813,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     {
       name: 'thread_create',
       description: `Start a new thread in a project. Where the thread works is decided by the project, not by workspace: on a Git project a turn that edits gets a worktree of its own, and on any other project the thread works in the project folder (the result's runsIn says which). workspace "new_worktree" records the thread as a worktree thread and is refused on a project that is not Git-backed; "project" (default) records it as an ordinary project thread; "existing_worktree" is not supported. instanceId and model name the thread's model together, and effort its reasoning level (take them from model_list; the person sees your choice); without them the thread uses your own model, or the profile's default when you have none. A model that is not offered in the project, or an agent that is signed out, is refused with the reason and no thread is made: tell the user, never pick another yourself. The thread runs in a permission mode no wider than yours, which a later change of the profile's default does not widen. It is recorded as launched by your thread: you can read it, wait on it and interrupt it afterwards, a person's Stop of your thread also stops it while it runs work you started, and it is not nested under yours. It is a handoff you don't follow (another project, or work the person will take over): it shows in the person's sidebar, and your thread's side panel lists it. For work you still follow, even when the person calls it a thread, or out of their sight, start a subagent instead (kind "subagent"): an agent's hidden is refused. message is sent to it as a message from you, so it starts at once; it counts toward the limit on agent messages that follow one person\'s message, and past it the thread is still made and its first message waits for the person (the result's firstMessage.held). Pass a clientRequestId and reuse it to retry: the same thread comes back, never a second one, and a first message that was not sent is sent. Returns the thread's id, the model, mode and place it got, and what became of the first message; set notify with a message when you need the result: Mousse then tells you when the work settles (and once before that if it waits for a person), and you end your turn instead of waiting. computer starts the thread on another of the user's computers instead (a name from computer_list; the user must allow agents to work there). With projectId, a project of that computer as thread_list with computer lists it, the thread starts in that project: it needs no project here and no matching Git remote. Without projectId it starts in that computer's checkout of this thread's repository, or of fromProjectId's (a project here) when given; projectId null, or no projectId and no fromProjectId from a thread with no project, starts it in no project there (that computer needs no project for it; not with workspace "new_worktree"); with both, projectId chooses among those checkouts; a refusal lists the candidates, and nothing is cloned. It runs there in your permission mode narrowed to the limit that computer set for this one, on that computer's default model unless you pass instanceId and model from model_list with computer. It is recorded as started by you there, shows in that computer's sidebar, can work back on this computer, starts work on a third computer only when that computer's person allows it, and its questions and approvals wait on that computer. The result's threadId is qualified (<computer id>:<thread id>); the result's firstMessage is sent, failed (the thread is still returned) or uncertain (that computer did not confirm it: call again with the same clientRequestId, which continues the same launch and never sends twice). A refusal names its reason: computer_offline, computer_not_used, computer_not_shared, computer_outdated, computer_not_allowed, no_matching_project, several_matching_projects or invalid_project. A personal bot gives a title and a message, names the model with instanceId and model from thread_list with includeModels (else the profile's default, never its own model), and its thread uses the target computer's default permission mode, subject to device limits.`,
-      botDescription: `Start a new thread in one of your owner's projects, with a title and a message that starts its work at once, as a message from you. ${BOT_WORK_IN_THREADS} Each thread you start is a job in your ledger: you are told here in your chat when it finishes or waits for a person, with its report and link, and you know later which thread did what. On a Git project a turn that edits gets a worktree of its own, and on any other project the thread works in the project folder (the result's runsIn says which); workspace "new_worktree" records it as a worktree thread and needs a Git project. Name its model with instanceId and model (and maybe effort) from thread_list with includeModels; without them it uses the profile's default, never your own model. A model that is not offered, or an agent that is signed out, is refused with the reason and no thread is made: tell your owner, never pick another yourself. The thread uses this computer's default permission mode, capped by the limit of the device your owner wrote from. Its questions and approvals come to you (approval_respond). Start as many threads as the work needs: there is no count per turn, per run or per day, no limit on how many work at once, and its first message is never refused as one agent message too many. Pass a clientRequestId and reuse it to retry: the same thread comes back, never a second one. End your turn after starting it instead of waiting. computer starts it on another of your owner's computers that lets agents work there (a name from computer_list) instead, with a message: in projectId, one of that computer's projects as thread_list with computer lists it (no project here and no matching Git remote needed), or else in that computer's checkout of the repository of fromProjectId (a project here), or in no project there when you give neither (that computer needs no project for it); it uses that computer's default permission mode, capped by the owner's device limit and the limit that computer set for this one, its questions and approvals wait on that computer, and you follow it with thread_read and thread_wait (no notify). Its threadId is qualified (<computer id>:<thread id>).`,
+      botDescription: `Start a new thread in one of your owner's projects, with a title and a message that starts its work at once, as a message from you. ${BOT_WORK_IN_THREADS} Use the saved ask for owner work. Mousse keeps its job and item together. You are told here in your chat when it finishes or waits for a person, with its report and link, and you know later which thread did what. On a Git project a turn that edits gets a worktree of its own, and on any other project the thread works in the project folder (the result's runsIn says which); workspace "new_worktree" records it as a worktree thread and needs a Git project. Name its model with instanceId and model (and maybe effort) from thread_list with includeModels; without them it uses the profile's default, never your own model. A model that is not offered, or an agent that is signed out, is refused with the reason and no thread is made: tell your owner, never pick another yourself. The thread uses this computer's default permission mode, capped by the limit of the device your owner wrote from. Its questions and approvals come to you (approval_respond). Start as many threads as the work needs: there is no count per turn, per run or per day, no limit on how many work at once, and its first message is never refused as one agent message too many. Use the same ask to check an uncertain launch. Use retryFrom only when your owner asks for another attempt and the earlier job has ended. End your turn after starting it instead of waiting. computer starts it on another of your owner's computers that lets agents work there (a name from computer_list) instead, with a message: in projectId, one of that computer's projects as thread_list with computer lists it (no project here and no matching Git remote needed), or else in that computer's checkout of the repository of fromProjectId (a project here), or in no project there when you give neither (that computer needs no project for it); it uses that computer's default permission mode, capped by the owner's device limit and the limit that computer set for this one, its questions and approvals wait on that computer, and you follow it with thread_read and thread_wait (no notify). Its threadId is qualified (<computer id>:<thread id>).`,
       inputSchema: {
         type: 'object',
         properties: {
@@ -2776,6 +2826,8 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           model: { type: 'string', description: 'The model id; with instanceId, or on the instance of your own model.' },
           effort: { type: 'string', description: 'The reasoning level of the model, one of its efforts in model_list; needs model.' },
           message: { type: 'string', description: 'Sent to the new thread as your message, so it starts working. firstMessage is its older name.' },
+          ask: { type: 'string', description: 'For a personal bot: the saved ask for this work.' },
+          retryFrom: { type: 'string', description: 'Bot only. Previous attempt ID for an owner-requested retry.' },
           hidden: { type: 'boolean', description: 'A personal bot\'s only. Defaults to true: the thread is out of your owner\'s sidebar (with computer, that computer\'s), where it would crowd their own threads. Your chat lists it, your owner opens or shows it from there, and it shows in the sidebar once they write in it; it still notifies them when it needs them. Set hidden: false only if your owner explicitly asks to see, follow or chat in that thread. thread_update hidden changes it later. An agent\'s thread always shows: leave hidden out, and start a subagent (kind "subagent") for work of your own out of the person\'s sight.' },
           notify: { ...NOTIFY_SCHEMA, description: `${NOTIFY_SCHEMA.description} Needs a message.` },
           clientRequestId: CLIENT_REQUEST_ID_SCHEMA
@@ -2843,12 +2895,16 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         const actor = actorOf(ctx)
         // A bot's key names its chat turn. A key that already has a stored creation is a retry of that one thread: the
         // host finishes it (and its first message), and refuses it if the thread was used by a person meanwhile.
-        const requestKey = bot
+        const saved = reserveOwnerAsk(ctx, args, 'thread', request.projectId, request)
+        const requestKey = saved?.launch.key ?? (bot
           ? `${botRequestPrefix('thread_create', ctx.caller.threadId, ctx.turn.bot!.activationId)}${toolRequestId(args, ctx)}`
-          : `thread_create:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`
+          : `thread_create:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`)
+        if (saved?.launch.threadId) return json({
+          threadId: saved.launch.threadId, link: threadLink(saved.launch.threadId), replayed: true, ask: saved.launch.ask, attempt: requestKey
+        })
         let created: AgentCreatedThread
         try {
-          created = await host.createThread(request, { clientRequestId: requestKey, actor, ...(notify && !bot ? { notify: { messageKey: requestKey } } : {}) })
+          created = await host.createThread(saved?.launch.payload ?? request, { clientRequestId: requestKey, actor, ...(notify && !bot ? { notify: { messageKey: requestKey } } : {}) })
         } catch (error) {
           throw sendConflict(error) ?? error
         }
@@ -2863,12 +2919,19 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           }
           const firstSent = !created.replayed && created.firstMessage?.sent === true
           // The ledger follows the thread and tells the bot: `notify` is then not a second wake.
-          const job = firstSent ? botJob(created.threadId, created.title, created.projectId, args.firstMessage as string, ctx) : undefined
+          const savedJob = saved?.policy.settle(saved.botId, saved.activationId, saved.launch, {
+            threadId: created.threadId, title: created.title, project: projectName(created.projectId) ?? undefined,
+            sent: saved.launch.payload.firstMessage, ...(created.firstMessage?.sent === true ? {} : { uncertain: true })
+          })
+          const job = saved
+            ? savedJob && { job: { ...savedJob, next: BOT_JOB_NEXT } }
+            : firstSent ? botJob(created.threadId, created.title, created.projectId, args.firstMessage as string, ctx) : undefined
           const told = job ?? (notify && firstSent ? await botNotify(created.threadId, created.title, args.firstMessage as string, ctx) : {})
           const setup = firstSent && created.firstMessage?.sent === true ? await setupOf(host, created.threadId, created.firstMessage) : {}
           return json({
             ...told,
             ...setup,
+            ...(saved ? { ask: saved.launch.ask, attempt: requestKey } : {}),
             threadId: created.threadId,
             link: threadLink(created.threadId),
             title: created.title,
@@ -3047,6 +3110,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         const bot = botThreadCall(bots, ctx)
         const sourceThreadId = bot ? targetThread(args, ctx, 'sourceThreadId') : args.sourceThreadId === undefined ? ctx.caller.threadId : args.sourceThreadId
         if (typeof sourceThreadId !== 'string' || !sourceThreadId) throw new Error('sourceThreadId must be a non-empty string')
+        checkAssignedThread(ctx, sourceThreadId)
         if (!bot && sourceThreadId !== ctx.caller.threadId) assertForkSource(host, ctx.caller.threadId, sourceThreadId)
         const atRunOrdinal = args.atRunOrdinal === undefined ? 'latest_stable' : boundedInt(args.atRunOrdinal, 'atRunOrdinal', 1, Number.MAX_SAFE_INTEGER, 1)
         if (args.title !== undefined && typeof args.title !== 'string') throw new Error('title must be a string')

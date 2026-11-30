@@ -23,16 +23,24 @@ const STATES: readonly string[] = [...BOT_ITEM_STATES]
 const LIST_STATES: readonly string[] = ['open', 'closed', 'all', ...BOT_ITEM_STATES]
 
 export const BOT_ITEM_TOOL_DEFINITIONS: Record<BotItemTool, Tool> = {
+  asks_save: {
+    name: 'asks_save',
+    description: 'In the turn your owner’s message started, save all its separate new asks that need tracking together before starting work. Mousse gives each ask its own ID and item. Calling again for the same message gives the same asks. Use the existing ask when your owner changes a job.',
+    parameters: Type.Object({
+      asks: Type.Array(Type.String({ description: 'One short line for each separate new ask, in message order.' }), { minItems: 1, maxItems: 20 })
+    })
+  },
   item_save: {
     name: 'item_save',
-    description: 'Add or change one of your open items: something your owner asked for, or your reply says you will do ("I\'ll…", "…is next"). No id adds one; id changes one as its stage moves. done means merged or shipped, not built or handed off; left-over work gets its own item.',
+    description: 'Update an existing item as its stage moves, or add a separate promise you make yourself. Use the saved ask or its item ID for owner work. done means merged or shipped, not built or handed off.',
     parameters: Type.Object({
-      id: Type.Optional(Type.String({ description: 'The item to change (i12); none adds one.' })),
+      id: Type.Optional(Type.String({ description: 'The item to change (i12).' })),
+      ask: Type.Optional(Type.String({ description: 'The saved ask for the item you want to update.' })),
       text: Type.Optional(Type.String({ description: `What was asked or promised: one line under ${MAX_BOT_ITEM_TEXT_CHARS} characters, absolute dates. Needed to add one.` })),
       state: Type.Optional(Type.Union(BOT_ITEM_STATES.map((state) => Type.Literal(state)), { description: 'Its stage: todo (default), investigating, building, in_dev (built, awaits review), approved, waiting (on your owner), done (merged or shipped), dropped.' })),
       note: Type.Optional(Type.String({ description: 'Where it is now, one line: "built, in the dev app, not shipped". Empty clears it.' })),
       links: Type.Optional(Type.Array(Type.String(), { description: 'Links to add: a thread, a pull request, a page, a file.' })),
-      source: Type.Optional(Type.String({ description: "The chat row it comes from: j123 for an earlier message. Default: your owner's message of this turn." }))
+      source: Type.Optional(Type.String({ description: 'The chat row a separate promise comes from, if it has one (j123).' }))
     })
   },
   item_list: {
@@ -76,7 +84,7 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
   }
 
   const tool = (name: BotItemTool, alwaysLoad: boolean, describe: (args: Record<string, unknown>) => string,
-    run: (args: Record<string, unknown>, activation: ItemScope, store: BotMemoryStore) => ToolOutcome): MousseTool => {
+    run: (args: Record<string, unknown>, activation: ItemScope, store: BotMemoryStore, host: BotMemoryToolHost) => ToolOutcome): MousseTool => {
     const definition = BOT_ITEM_TOOL_DEFINITIONS[name]
     return {
       name,
@@ -96,7 +104,7 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
         const activation = scope(host, ctx)
         if (typeof activation === 'string') return error(activation)
         try {
-          return run(args, activation, host.memory)
+          return run(args, activation, host.memory, host)
         } catch (failure) {
           if (failure instanceof BotJournalError) return error("I can't save to memory right now: there is no room on disk.")
           throw failure
@@ -107,12 +115,21 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
 
   return [
     // Fully loaded on Claude Code too: an ask is listed in the turn it is made, and a model that must search first often doesn't.
-    tool('item_save', true, (args) => `${str(args.id) ? `Update ${str(args.id)}` : 'Note to do'}${str(args.text) ? ` · ${str(args.text)!.slice(0, 60)}` : ''}`, (args, activation, store) => {
+    tool('item_save', true, (args) => `${str(args.id) ? `Update ${str(args.id)}` : 'Note to do'}${str(args.text) ? ` · ${str(args.text)!.slice(0, 60)}` : ''}`, (args, activation, store, host) => {
       if (args.links !== undefined && (!Array.isArray(args.links) || args.links.some((link) => typeof link !== 'string')))
         return error('links must be a list of links.')
       if (args.state !== undefined && !STATES.includes(args.state as string)) return error(`state is one of ${STATES.join(', ')}.`)
+      let id = str(args.id)
+      if (host.ownerAsks) {
+        try {
+          id = host.ownerAsks.item(activation.botId, activation.activationId, { id, ask: str(args.ask), source: str(args.source) })
+        } catch (failure) {
+          return refused('invalid_arguments', failure instanceof Error ? failure.message : String(failure))
+        }
+      }
       const result = saveBotItem(store, activation.botId, {
-        ...(str(args.id) ? { id: str(args.id)! } : {}),
+        ...(id ? { id } : {}),
+        ...(host.ownerAsks && !id ? { ownPromise: true } : {}),
         ...(str(args.text) ? { text: str(args.text)! } : {}),
         ...(args.state !== undefined ? { state: args.state as BotItemState } : {}),
         ...(typeof args.note === 'string' ? { note: args.note } : {}),
@@ -151,6 +168,16 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
         closed: listing.closed,
         stages: listing.stages
       })
+    }),
+    tool('asks_save', false, () => 'Save asks', (args, activation, store, host) => {
+      if (!host.ownerAsks) return refused('unavailable', 'Saved asks are unavailable.')
+      if (!Array.isArray(args.asks) || args.asks.some((ask) => typeof ask !== 'string')) return error('Give a list of asks.')
+      try {
+        return json({ asks: host.ownerAsks.save(activation.botId, activation.activationId, args.asks as string[], store) })
+      } catch (failure) {
+        if (failure instanceof BotJournalError) throw failure
+        return refused('invalid_arguments', failure instanceof Error ? failure.message : String(failure))
+      }
     })
   ]
 }

@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { BOT_MESSAGE_PREFIX, McpToolError, type AgentCreatedThread } from '../../src/mms/run/mcp/appTools'
 import { agentMessageWords } from '../../src/shared/agentMessageWords'
+import { OWNER_ASK_REQUEST_PREFIX } from '../../src/mms/bots/ownerAsks'
 import { AGENT_MESSAGE_MAX_HOPS } from '../../src/mms/orchestrator/OrchestratorService'
 import type { PermissionMode } from '../../src/shared/permissionMode'
 import type { RunSettings } from '../../src/shared/settings'
@@ -123,6 +124,31 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     // A model it names is the thread's (a model alone is on the default entry, never the bot's own).
     const named = await w.create('c2', { title: 'Named', model: PI.model, firstMessage: undefined, mode: undefined })
     expect(named.model).toMatchObject({ model: PI.model })
+  })
+
+  it('reuses a saved ask launch and its first message across runs without widening its device limit', async () => {
+    const w = world({ defaultMode: 'full' })
+    const key = `${OWNER_ASK_REQUEST_PREFIX}ask-example:1`
+    let assigned = true
+    w.d.orch.setBotThreads({
+      roleOf: (id) => id === w.chat.id ? 'activation' : undefined,
+      botOf: () => ({ botId: 'b1', name: 'alpha' }),
+      ownerTurn: () => ({}),
+      ownerAskLaunchAllowed: (bot, _activation, request) => assigned && bot === 'b1' && request === key,
+      ownerAskLaunchLimit: () => 'ask'
+    })
+    const create = () => w.orch.createThreadAsAgent({
+      projectId: w.project.id, title: 'Saved job', workspace: 'project', firstMessage: 'One first message.'
+    }, { clientRequestId: key, actor: w.actor })
+    const made = await create()
+    w.turnRun('act-recovered')
+    const again = await create()
+    expect(again).toMatchObject({ threadId: made.threadId, permissionMode: 'ask', replayed: true, firstMessage: made.firstMessage })
+    const first = made.firstMessage as { runId: string }
+    await w.settled(first.runId)
+    expect(w.d.orch.getMessages(made.threadId).filter((row) => row.role === 'user')).toHaveLength(1)
+    assigned = false
+    await expect(create()).rejects.toThrow('not assigned')
   })
 
   it('its message runs in the thread\'s own mode, as the owner\'s would, and waits behind a question there', async () => {

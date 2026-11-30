@@ -1107,7 +1107,7 @@ export class MmsProfileServices {
       })
       // Process control (WP1) over this `bots.db`: the engine arms each dispatch, the runtimes attach to it.
       botProcesses = createBotProcessRegistry({ store })
-      return { journal, context, progress: memory, memory: admin, supervision: botProcesses }
+      return { journal, context, progress: memory, ownerAskMemory: memory, memory: admin, supervision: botProcesses }
     })
     this.botStore = opened?.store ?? null
     let pillBotsEnsured = false
@@ -1249,6 +1249,7 @@ export class MmsProfileServices {
         memory: {
           activationOf: (threadId) => personalBots.tools.activationOf(threadId),
           memory,
+          ownerAsks: personalBots.tools.ownerAsks,
           // A save's or forget's chip, on the caller's current dispatch.
           onAppResult: (at, tool, result) => botActivity.onAppResult({ botId: at.botId, activationId: at.activationId, dispatchId: personalBots.activationOf(at.threadId)?.dispatchId ?? '' }, tool, result)
         }

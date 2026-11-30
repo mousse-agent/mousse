@@ -11,6 +11,7 @@ import type { JobSchedule, TellMe } from '../../types'
 
 /** Format version of a personal-bot transfer bundle. */
 export const BOT_TRANSFER_FORMAT = 1
+export const BOT_TRANSFER_FORMAT_WITH_ASKS = 2
 
 /**
  * One chunk of a transfer bundle or file crossing Mousse Net: 32 KiB. A chunk is staged on the target as base64 inside
@@ -150,6 +151,7 @@ export interface BotTransferScheduleRow {
 }
 
 export interface BotTransferReminderRow {
+  ownerAsks?: string[]
   id: string
   dueAt: string
   text: string
@@ -236,6 +238,7 @@ export interface BotTransferActionRow {
 }
 
 export interface BotTransferJobRow {
+  ownerAsk?: string
   id: string
   activationId: string
   threadId: string
@@ -249,6 +252,31 @@ export interface BotTransferJobRow {
   createdAt: string
   updatedAt: string
   endedAt: string | null
+}
+
+export interface BotTransferOwnerAskRow {
+  ask: string
+  messageId: string
+  ordinal: number
+  activationId: string
+  item: string
+  createdAt: string
+}
+
+export interface BotTransferOwnerLaunchRow {
+  ask: string
+  attempt: number
+  activationId: string
+  callerThreadId: string
+  kind: 'thread' | 'remote' | 'work'
+  key: string
+  destination: string
+  limit: string | null
+  state: 'launched' | 'transferred'
+  threadId: string | null
+  workId: string | null
+  createdAt: string
+  updatedAt: string
 }
 
 export interface BotTransferTurnUsageRow {
@@ -282,7 +310,7 @@ export interface BotTransferTurnUsageRow {
 
 /** Complete portable snapshot of a personal bot exported from one computer and imported onto another. */
 export interface BotTransferBundle {
-  format: typeof BOT_TRANSFER_FORMAT
+  format: typeof BOT_TRANSFER_FORMAT | typeof BOT_TRANSFER_FORMAT_WITH_ASKS
   transferId: string
   botId: string
   exportedAt: string
@@ -304,6 +332,8 @@ export interface BotTransferBundle {
   escalations: BotTransferEscalationRow[]
   actions: BotTransferActionRow[]
   jobs: BotTransferJobRow[]
+  ownerAsks?: BotTransferOwnerAskRow[]
+  ownerLaunches?: BotTransferOwnerLaunchRow[]
   turnUsage: BotTransferTurnUsageRow[]
   files: BotTransferFileEntry[]
 }

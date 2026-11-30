@@ -27,6 +27,7 @@ export interface BotMemoryToolHost {
   /** `BotToolHost.activationOf`. */
   activationOf: BotToolHost['activationOf']
   memory: BotMemoryStore
+  ownerAsks?: BotToolHost['ownerAsks']
   /**
    * A save or forget returned (`BotActivitySink.onAppResult`, keyed by the caller's run). The
    * result carries `text`, the saved or forgotten text, for the chip.
