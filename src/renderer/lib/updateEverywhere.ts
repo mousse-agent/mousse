@@ -166,6 +166,36 @@ function withShownNames(rows: ComputerUpdateRow[], devices: readonly Device[], o
   })
 }
 
+/** Computers of the update list that run the same version, under one line with that version. */
+export interface ComputerVersionGroup {
+  /** The version they run; none when they never said it. */
+  version?: string
+  /** They already run the version Update everywhere brings. */
+  current: boolean
+  rows: ComputerUpdateRow[]
+}
+
+/**
+ * The update list's computers grouped by the version they run: the up-to-date ones first, then the others newest
+ * version first, those that never said their version last. Rows keep their order inside a group (this computer first).
+ */
+export function groupByVersion(rows: readonly ComputerUpdateRow[]): ComputerVersionGroup[] {
+  const groups = new Map<string, ComputerVersionGroup>()
+  for (const row of rows) {
+    const current = row.state === 'up-to-date'
+    const key = `${current ? 'c' : 'o'}:${row.from ?? ''}`
+    const group = groups.get(key) ?? { ...(row.from ? { version: row.from } : {}), current, rows: [] }
+    group.rows.push(row)
+    groups.set(key, group)
+  }
+  const newest = (a?: string, b?: string): number => {
+    if (!a || !b) return a ? -1 : b ? 1 : 0
+    const dev = Number(isDevBuild(a)) - Number(isDevBuild(b))
+    return dev || (compareVersions(b, a) ?? 0)
+  }
+  return [...groups.values()].sort((a, b) => Number(b.current) - Number(a.current) || newest(a.version, b.version))
+}
+
 /** The nodes paired one way that only use this computer, from `netEngine.status`. */
 export function oneWayNodes(status: Pick<NetEngineStatus, 'devices'> | undefined): Set<string> {
   return new Set((status?.devices ?? []).filter((device) => !engineSides(device).includes('out')).map((device) => device.node))
