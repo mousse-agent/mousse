@@ -9,7 +9,8 @@ import type { ModelRouteView } from '../../src/shared/harness/modelRoute'
 
 const OFFER: ModelRouteView = { kind: 'chatgpt', offer: { table: 'mine', name: 'Mine', baseUrl: 'https://llm.example.com/v1', host: 'llm.example.com' } }
 const RUNNING: ModelRouteView = { kind: 'custom', table: 'mine', name: 'Mine', host: 'llm.example.com' }
-const OUTDATED = new Error("Error invoking remote method 'providers:remote': Error: Update Mousse on Laptop to do this.")
+// The router's `computer_outdated`, as the window gets it: the preload throws it again with its code and details (`ipcResult`).
+const OUTDATED = { name: 'AppError', code: 'computer_outdated', message: 'Update Mousse on Laptop to do this.', details: { node: 'node-laptop', name: 'Laptop' } }
 const shown = (view: ModelRouteView = OFFER): RouteRowsState => ({ kind: 'shown', view, agreement: { kind: 'none' } })
 
 describe("a Codex entry's model provider rows", () => {
