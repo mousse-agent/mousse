@@ -1,4 +1,4 @@
-import { isNeutralTool } from '../../harness/tools'
+import { FULL_COMMANDS_TOOL, isNeutralTool } from '../../harness/tools'
 import { stableStringify } from '../../workflows/canonical'
 import type { BotManifest } from './definition'
 import { BOT_AUTOMATION_ENABLE_TOOL, BOT_BROWSER_PERMISSION, BOT_COMPUTER_PERMISSION, BOT_THREADS_PERMISSION, botGrantTool } from './manifest'
@@ -23,11 +23,33 @@ export type BotBudgetWallKey = (typeof BOT_BUDGET_WALL_KEYS)[number] | 'maxActiv
  * refuses it) and allowing an old one grants nothing (`withPermission`).
  */
 export type BotPermissionRequest =
-  | { tool: string }
+  | { tool: string; command?: BotCommandAsk }
   | { path: string; access: 'read' | 'write' }
   | { skill: string }
   | { mcp: BotMcpAsk }
   | { budget: { key: BotBudgetWallKey; amount?: number } }
+
+/**
+ * One destructive command a bot with "Run commands" wants to run (`commandRisk`): Mousse writes it, never the bot. Its ask
+ * is `{tool: 'shell_full', command}`, one per command and folder: Allow gives "Full commands" (`shell_full`), Allow
+ * once lets this command run in this folder for a short while (`BOT_COMMAND_ONCE_MS`), Not now refuses it.
+ */
+export interface BotCommandAsk {
+  command: string
+  cwd?: string
+  /** The rule of `COMMAND_RULES` that held it. */
+  rule: string
+  /** Why, in plain words. */
+  reason: string
+}
+
+/** How long Allow once lets the command it answered run again. */
+export const BOT_COMMAND_ONCE_MS = 15 * 60_000
+
+/** Whether `request` is a command's ask (its card offers Allow once). */
+export function isCommandAsk(request: BotAskRequest): request is { tool: string; command: BotCommandAsk } {
+  return 'tool' in request && 'command' in request && request.command !== undefined
+}
 
 /**
  * An ask for the owner's MCP tools: one ask per server (`serverId`: its installation and identity,
@@ -75,6 +97,8 @@ export function isSpecialAsk(request: BotAskRequest): request is BotSpecialAsk {
  */
 export function askFingerprint(request: BotAskRequest): string {
   if ('mcp' in request) return stableStringify({ mcp: { serverId: request.mcp.serverId } })
+  // A command is asked about once per command and folder, whatever its reason says.
+  if (isCommandAsk(request)) return stableStringify({ tool: request.tool, command: { command: request.command.command, ...(request.command.cwd !== undefined ? { cwd: request.command.cwd } : {}) } })
   return stableStringify(request)
 }
 
@@ -165,6 +189,9 @@ export function permissionText(permission: BotPermissionRequest): string {
   if ('tool' in permission && botGrantTool(permission.tool) === BOT_COMPUTER_PERMISSION) return 'Use the computer'
   if ('tool' in permission && botGrantTool(permission.tool) === BOT_THREADS_PERMISSION) return 'Use your threads'
   if ('tool' in permission && permission.tool === BOT_AUTOMATION_ENABLE_TOOL) return 'Create and turn on automations'
+  if ('tool' in permission && permission.command) return `Run \`${permission.command.command}\``
+  if ('tool' in permission && permission.tool === FULL_COMMANDS_TOOL) return 'Full commands'
+  if ('tool' in permission && permission.tool === 'shell') return 'Run commands'
   if ('tool' in permission) return `Use the tool \`${permission.tool}\``
   if ('path' in permission) return 'Use files on this computer'
   if ('skill' in permission) return `Use the skill *${permission.skill}*`
@@ -250,6 +277,8 @@ export function withPermission(manifest: BotManifest, permission: BotPermissionR
     const tool = botGrantTool(permission.tool)
     if (isNeutralTool(tool)) {
       if (!next.tools.includes(tool)) next.tools.push(tool)
+      // "Full commands" is "Run commands" without asking: it never comes alone.
+      if (tool === FULL_COMMANDS_TOOL && !next.tools.includes('shell')) next.tools.push('shell')
     } else if (!next.appTools.includes(tool)) next.appTools.push(tool)
   } else if ('path' in permission) {
     // An older build's folder ask: files outside the files folder can no longer be given, so it adds nothing.

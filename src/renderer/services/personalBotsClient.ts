@@ -2,7 +2,7 @@ import type { BotChatMessage, BotChip, BotDetail, BotSummary } from '../../share
 import type { BotLook } from '../../shared/bots/personal/look'
 import type { BotMemoryEntry, BotMemoryListing } from '../../shared/bots/personal/memory'
 import type { BotModelPick, BotModelSlots, BotSchedule } from '../../shared/bots/personal/definition'
-import type { BotChatAttachment, BotElsewhereComputer, BotReplyEvent, BotsElsewhereApi, BotsElsewhereMethod, BotsPersonalV2EventData, BotsPersonalV2Method, BotsPersonalV2Params, BotsPersonalV2Result } from '../../shared/bots/personal/methods'
+import type { BotAskAnswer, BotChatAttachment, BotElsewhereComputer, BotReplyEvent, BotsElsewhereApi, BotsElsewhereMethod, BotsPersonalV2EventData, BotsPersonalV2Method, BotsPersonalV2Params, BotsPersonalV2Result } from '../../shared/bots/personal/methods'
 import type { PlatformRequestApi } from '../../shared/platform'
 import type { BotDeviceAccess, BotDevicesView, NewBotAccess } from '../../shared/bots/personal/deviceAccess'
 import type { BotMark, BotMarksApi, BotMarksByRef } from '../../shared/bots/personal/marks'
@@ -52,7 +52,7 @@ export interface PersonalBotsClient {
   markRead(botId: string, seq: number): Promise<void>
   /** The owner's reaction on one of the bot's messages: an emoji, or `null` to remove it. The message as it is now. */
   react(botId: string, messageId: string, emoji: string | null): Promise<BotChatMessage>
-  answer(botId: string, askId: string, answer: 'allow' | 'not_now'): Promise<BotChatMessage>
+  answer(botId: string, askId: string, answer: BotAskAnswer): Promise<BotChatMessage>
   snoozeReminder(botId: string, messageId: string, choice: import('../../shared/bots/personal/chat').BotSnoozeChoice): Promise<BotsPersonalV2Result<'bots.reminders.snooze'>>
   /**
    * The owner taps one of a question's answers: their reply, and the question's bubble as it is now. An older service

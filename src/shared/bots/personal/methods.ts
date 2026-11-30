@@ -7,6 +7,13 @@ import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from './
 import type { LlmProviderOption } from '../../settings'
 import type { BotDeviceChoice, NewBotAccess } from './deviceAccess'
 
+/**
+ * An answer to an ask card (`bots.asks.answer`): Allow, Not now, or Allow once, which only a destructive command's card
+ * offers (`BotAskCard.once`): that command, now, without Full commands.
+ */
+export type BotAskAnswer = 'allow' | 'allow_once' | 'not_now'
+export const BOT_ASK_ANSWERS: readonly BotAskAnswer[] = ['allow', 'allow_once', 'not_now']
+
 /** A computer on a bot's About and create row: this one (`this_computer`), or another of the person's computers by node. */
 export interface BotComputerChoice {
   id: string
@@ -219,7 +226,7 @@ export interface BotsPersonalV2Api {
   'bots.chat.markRead': { params: { botId: string; seq: number }; result: Record<string, never> }
   /** The owner's reaction on one of the bot's messages: an emoji, which replaces any other, or `null` to remove it. */
   'bots.chat.react': { params: { botId: string; messageId: string; emoji: string | null }; result: { message: BotChatMessage } }
-  'bots.asks.answer': { params: { botId: string; askId: string; answer: 'allow' | 'not_now' }; result: { message: BotChatMessage } }
+  'bots.asks.answer': { params: { botId: string; askId: string; answer: BotAskAnswer }; result: { message: BotChatMessage } }
   /**
    * The owner taps one of a question's answers (`choice`, its label): their reply to its bubble, which starts or continues
    * a chat turn, as writing it would. `message` is the owner's answer, `question` the bubble as it is now. One already

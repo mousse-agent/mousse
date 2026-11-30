@@ -14,7 +14,7 @@ import { BOT_THREADS_PERMISSION, botGrantTool, withFullTrust } from '../../../sh
 import type { BotOwnerTurn } from '../../../shared/bots/personal/definition'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../../shared/bots/personal/memory'
-import { MAX_BOT_CHAT_PAGE, type BotChatAttachment, type BotImageUsage, type BotModelOption, type BotRunsOnChoices, type BotShownRows } from '../../../shared/bots/personal/methods'
+import { MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotChatAttachment, type BotImageUsage, type BotModelOption, type BotRunsOnChoices, type BotShownRows } from '../../../shared/bots/personal/methods'
 import { allPinned, isCustomSlotName, isPinned, plainLabel, shownPick, slotsAllOn, UNPICKED_SLOTS, withImagePick, withSlots } from '../../../shared/bots/personal/modelSlots'
 import type { BotImageOption } from '../images/BotImageMaker'
 import { botPickProviderOptions, type LlmProviderOption } from '../../../shared/settings'
@@ -935,7 +935,7 @@ export class BotChatService {
   }
 
   /** `bots.asks.answer` (§5.4). */
-  async answer(botId: string, askId: string, answer: 'allow' | 'not_now'): Promise<{ message: BotChatMessage }> {
+  async answer(botId: string, askId: string, answer: BotAskAnswer): Promise<{ message: BotChatMessage }> {
     this.engine.definitionOf(botId)
     const message = await this.engine.answerAsk(botId, askId, answer)
     if (!message) throw new BotEngineError('ask_not_found', 'No such ask.')

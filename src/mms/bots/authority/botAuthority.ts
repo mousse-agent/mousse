@@ -5,7 +5,8 @@ import { basename, dirname, join, resolve } from 'node:path'
 import type { ActiveTimeScope, BotAllowedObserver, BotAuthority, BotCheck, BotFileReadResult, BotThreadRole, NormalisedCall, WallReason } from '../../../shared/bots/personal/authority'
 import type { CounterScope } from '../../../shared/harness/counters'
 import type { SpendScope } from '../../../shared/harness/spend'
-import type { NeutralTool } from '../../../shared/harness/tools'
+import { FULL_COMMANDS_TOOL, type NeutralTool } from '../../../shared/harness/tools'
+import { classifyCommand, type CommandPlatform } from '../../../shared/bots/personal/commandRisk'
 import { assertInsideRoots } from '../../agents/WorkspaceAccessPolicy'
 import { touchesGitMetadata } from '../../agents/gitMetadata'
 import { localPathOf } from '../../data/closedPlaces'
@@ -66,6 +67,13 @@ export interface BotAuthorityInput {
    * nothing. Undefined: still held. Must not throw.
    */
   narrowed?(call: NormalisedCall): string | undefined
+  /**
+   * Whether the owner answered this destructive command's card with Allow once, for this folder, within its window
+   * (`BOT_COMMAND_ONCE_MS`). Read at each call. Absent: never.
+   */
+  commandApproved?(command: string, cwd: string | undefined): boolean
+  /** The owner's home folder, for `~` in a command. Absent: the service's own. */
+  home?: string
 }
 
 export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
@@ -181,9 +189,10 @@ export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
 
   function checkBuiltin(tool: NeutralTool, nativeName: string, args: Record<string, unknown>, own?: true): { ok: true } | { ok: false; wall: WallReason } {
     if (!tools.has(tool)) return { ok: false, wall: { kind: 'tool', tool: nativeName } }
-    // "Run commands" is granted as a whole: any command, wherever it says it runs. What a command
-    // can reach is the runtime's sandbox, where it has one, not a path check here.
-    if (tool === 'shell') return { ok: true }
+    // "Run commands": ordinary commands run, a destructive one (`commandRisk`) waits for the owner's OK of that command
+    // in that folder, unless the grant holds "Full commands". What a command can reach is otherwise the runtime's
+    // sandbox, where it has one.
+    if (tool === 'shell') return checkCommand(nativeName, args)
     if (NETWORK_TOOLS.has(tool)) return { ok: true }
     // The runtime's own storage for this bot (Claude Code's saved tool output), which its gate
     // recognised: the runtime reading back what it wrote is never a question for the owner.
@@ -233,6 +242,38 @@ export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
     }
     return { ok: true }
   }
+
+  function checkCommand(nativeName: string, args: Record<string, unknown>): { ok: true } | { ok: false; wall: WallReason } {
+    if (tools.has(FULL_COMMANDS_TOOL)) return { ok: true }
+    const files = permissions.workspace?.files
+    // Every runtime starts a command in the bot's files folder unless the call names another.
+    const named = args.cwd ?? args.Cwd
+    const cwd = typeof named === 'string' && named ? named : files
+    const command = commandTextOf(args)
+    if (command === undefined) {
+      return { ok: false, wall: { kind: 'command_needs_approval', tool: nativeName, command: '', ...(cwd ? { cwd } : {}), rule: 'hidden', reason: "Mousse can't see this command's text." } }
+    }
+    const botFolders = [files, permissions.workspace?.scratch].filter((folder): folder is string => typeof folder === 'string' && folder.length > 0)
+    const risk = classifyCommand(command, { platform: commandPlatform(), botFolders, home: input.home ?? homedir(), ...(cwd ? { cwd } : {}) })
+    if (risk.risk === 'ordinary') return { ok: true }
+    if (input.commandApproved?.(command, cwd)) return { ok: true }
+    return { ok: false, wall: { kind: 'command_needs_approval', tool: nativeName, command, ...(cwd ? { cwd } : {}), rule: risk.rule, reason: risk.reason } }
+  }
+}
+
+/**
+ * The command a shell call runs: Claude Code's, Pi's and Codex's `command` (a string, or a list of words), Antigravity's
+ * `CommandLine`.
+ */
+export function commandTextOf(args: Record<string, unknown>): string | undefined {
+  const command = args.command ?? args.cmd ?? args.CommandLine
+  if (typeof command === 'string') return command
+  if (Array.isArray(command) && command.every((word) => typeof word === 'string')) return command.join(' ')
+  return undefined
+}
+
+function commandPlatform(): CommandPlatform {
+  return process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux'
 }
 
 /**

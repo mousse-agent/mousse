@@ -29,7 +29,8 @@ import { chatEpochEnd, contextBudget, type BotChatDigestState, type BotChatEpoch
 import { grantedPermissions, permissionId, restorePermission, switchedOffPermission, withoutPermission } from '../chat/projection'
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
+import { atomicWriteJsonSync } from '../../data/AtomicFs'
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import { basename, join } from 'node:path'
 import { askNoticeText, askText } from '../../../shared/bots/personal/askText'
@@ -50,6 +51,8 @@ import {
   WHAT_TO_ASK_TEXT,
   WHAT_TO_ASK_ALONE_TEXT,
   isSpecialAsk,
+  isCommandAsk,
+  BOT_COMMAND_ONCE_MS,
   mcpAskTools,
   permissionText,
   withPermission,
@@ -68,7 +71,7 @@ import { BOT_APP_TOOLS, BOT_AUTOMATION_APP_TOOLS, BOT_AUTOMATIONS_SWITCH, BOT_BR
 import { checkMessage, wallMessage } from '../../../shared/bots/personal/walls'
 import type { ChargeResult, CountKind, CounterScope } from '../../../shared/harness/counters'
 import type { ReserveResult, SpendLimits, SpendRequest, SpendScope } from '../../../shared/harness/spend'
-import { isNeutralTool } from '../../../shared/harness/tools'
+import { FULL_COMMANDS_TOOL, isNeutralTool } from '../../../shared/harness/tools'
 import {
   ACTIVE_TIME_CHUNK_MS,
   BOT_DELETE_PURGE_MS,
@@ -686,7 +689,20 @@ const ACTIVE_HOLDING = ['running', 'waiting_grant'] as const
 const NOT_ENDED = ['queued', 'running', 'waiting_grant', 'paused', 'blocked'] as const
 
 /** Gate refusals that become a wall: the owner can answer them. */
-const ESCALATABLE: ReadonlySet<WallReason['kind']> = new Set(['tool', 'skill', 'mcp'])
+const ESCALATABLE: ReadonlySet<WallReason['kind']> = new Set(['tool', 'skill', 'mcp', 'command_needs_approval'])
+
+/** Beside `bots.db`: whether bots made before auto-mode commands were moved (`upgradeCommands`). */
+export const COMMANDS_UPGRADE_FILE = 'commands-upgrade.json'
+
+/** What a run is told when one of its commands waits for the owner's OK (`commandRisk`). */
+function botCommandAskedText(reason: string): string {
+  return `Not run: this command needs your owner's OK. ${reason} You asked them. Carry on without it; if they allow it, you'll be told, and then run it again exactly as it was.`
+}
+
+/** One command in one folder, as Allow once remembers it. */
+function commandKey(command: string, cwd: string | undefined): string {
+  return JSON.stringify([command, cwd ?? null])
+}
 
 export class BotEngine implements BotTurnDispatcher, BotThreads {
   private readonly live = new Map<string, LiveDispatch>()
@@ -968,6 +984,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * runs under the current grant anyway.
    */
   private readonly refusedAsks = new Map<string, Map<string, BotAskRequest>>()
+  /**
+   * The destructive commands the owner answered with Allow once, per bot: the command and its folder (`commandKey`) and
+   * until when (`BOT_COMMAND_ONCE_MS`). In memory only: after a restart the bot asks again.
+   */
+  private readonly approvedCommands = new Map<string, Map<string, number>>()
   /** Activations whose main dispatch settled and whose `advance` has not run yet (capture is copying it). */
   private readonly settling = new Set<string>()
   /**
@@ -4295,6 +4316,21 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     })
   }
 
+  /** Whether the owner answered `command` in `cwd` with Allow once and its window has not ended. */
+  private commandApproved(botId: string, command: string, cwd: string | undefined): boolean {
+    const approved = this.approvedCommands.get(botId)
+    const until = approved?.get(commandKey(command, cwd))
+    if (until === undefined) return false
+    if (until > this.now()) return true
+    approved!.delete(commandKey(command, cwd))
+    return false
+  }
+
+  /** Whether `asked` is a command's ask the owner answered with Allow once, still in its window. */
+  private commandAskApproved(botId: string, asked: BotAskRequest): boolean {
+    return isCommandAsk(asked) && this.commandApproved(botId, asked.command.command, asked.command.cwd)
+  }
+
   /** A turn was refused `asked`: if the owner allows it before the turn ends, the activation continues with it. */
   private refused(activationId: string, asked: BotAskRequest): void {
     if ('budget' in asked || isSpecialAsk(asked)) return
@@ -4308,7 +4344,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private forgetRefused(activationId: string, started: BotManifest): void {
     const asks = this.refusedAsks.get(activationId)
     if (!asks) return
-    for (const [fingerprint, asked] of asks) if (grantHolds(started, asked)) asks.delete(fingerprint)
+    const botId = this.store.activation(activationId)?.botId
+    // A command allowed once runs in the dispatch that starts now: it is no longer waited for either.
+    for (const [fingerprint, asked] of asks) if (grantHolds(started, asked) || (botId !== undefined && this.commandAskApproved(botId, asked))) asks.delete(fingerprint)
     if (!asks.size) this.refusedAsks.delete(activationId)
   }
 
@@ -4320,7 +4358,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const asks = this.refusedAsks.get(row.id)
     const now = asks ? this.grantNow(row.id) : undefined
     if (!asks || !now) return []
-    return [...asks.values()].filter((asked) => grantHolds(now, asked) && !this.withheld(row, asked)).map((asked) => askText(asked).title)
+    return [...asks.values()].filter((asked) => (grantHolds(now, asked) || this.commandAskApproved(row.botId, asked)) && !this.withheld(row, asked)).map((asked) => askText(asked).title)
   }
 
   /**
@@ -4398,7 +4436,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         }
         regranted = {
           digest: grant.digest,
-          authority: permissions && createBotAuthority({ activationId: row.id, role: input.role, permissions, waiting: () => false, counters: input.counters, time: { deadline: () => input.deadline, signal: controller.signal }, spend: null })
+          authority: permissions && createBotAuthority({ activationId: row.id, role: input.role, permissions, waiting: () => false, counters: input.counters, time: { deadline: () => input.deadline, signal: controller.signal }, spend: null, commandApproved: (command, cwd) => this.commandApproved(row.botId, command, cwd) })
         }
       }
       return { authority: regranted.authority }
@@ -4442,7 +4480,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       narrowed: (call) => {
         const now = grantChanged()?.authority
         return !now || now.check(call).ok ? undefined : BOT_PERMISSION_REMOVED_TEXT
-      }
+      },
+      // A destructive command the owner answered with Allow once, for this folder, within its window.
+      commandApproved: (command, cwd) => this.commandApproved(row.botId, command, cwd)
     })
     const effectKey = `${row.id}:${input.mainN}`
     if (input.role === 'activation' && !this.replyEffects.has(effectKey)) this.replyEffects.set(effectKey, false)
@@ -4524,7 +4564,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (firstMessage) return { ok: false, refused: { text: BOT_ASK_NOT_YET_TEXT, askId: '' } }
       if (row.lane === 'run') {
         this.refused(row.id, permission)
-        return this.raiseAsk(row, input.mainN, 'gate', permission, wallMessage(decided.wall))
+        const asked = this.raiseAsk(row, input.mainN, 'gate', permission, wallMessage(decided.wall))
+        // A command's card: the run is told why it waits and that an OK brings it back to run it.
+        if (isCommandAsk(permission) && !asked.ok && 'refused' in asked && asked.refused.askId) return { ok: false, refused: { text: botCommandAskedText(permission.command.reason), askId: asked.refused.askId } }
+        return asked
       }
       // A permission the owner said Not now to since they last wrote is not asked again (issue #1363).
       if (this.repeatedAsk(row.botId, permission)) return { ok: false, refused: { text: BOT_ASK_DUPLICATE_TEXT, askId: '' } }
@@ -5722,10 +5765,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Not now records a deny; on a run's ask no new ask follows for 24 hours. A chat wall continues
    * once its last open card is answered; a run's ask needs no follow-up (the next run uses it).
    */
-  async answerAsk(botId: string, askId: string, answer: 'allow' | 'not_now'): Promise<BotChatMessage | undefined> {
+  async answerAsk(botId: string, askId: string, answer: 'allow' | 'allow_once' | 'not_now'): Promise<BotChatMessage | undefined> {
     const escalation = this.store.escalation(askId)
     if (!escalation || escalation.botId !== botId) throw new BotEngineError('ask_not_found', 'No such ask.')
     if (escalation.status !== 'open') throw new BotEngineError('ask_answered', 'This was already answered.')
+    if (answer === 'allow_once') return this.allowCommandOnce(escalation)
     // A chat turn's asks are answered once its message (with their cards) is there.
     if (escalation.mode === 'wall' && this.store.activation(escalation.activationId)?.status === 'running')
       throw new BotEngineError('ask_not_ready', 'Wait until the bot finishes its message.')
@@ -5763,6 +5807,32 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (escalation.mode === 'wall') await this.advance(escalation.activationId)
     for (const activationId of held) if (activationId !== escalation.activationId) await this.advance(activationId)
     if (settled?.continued.length) await this.pump(botId)
+    return message
+  }
+
+  /**
+   * Allow once on a destructive command's card: that command, in that folder, runs for the next `BOT_COMMAND_ONCE_MS`
+   * without Full commands. The grant does not change. The work that asked is told when its turn ends and runs it again
+   * (`allowedSinceRefused`); a chat's wall goes on at once. Every open card of the same command and folder is answered.
+   */
+  private async allowCommandOnce(escalation: BotEscalationRow): Promise<BotChatMessage | undefined> {
+    const permission = escalation.permission
+    if (!isCommandAsk(permission)) throw new BotEngineError('invalid_answer', 'Only a command can be allowed once.')
+    if (escalation.mode === 'wall' && this.store.activation(escalation.activationId)?.status === 'running')
+      throw new BotEngineError('ask_not_ready', 'Wait until the bot finishes its message.')
+    if (this.permissionOff(escalation.botId, { tool: 'shell' })) throw new BotEngineError('permission_off', this.offText())
+    const answered = this.store.db.transaction(() => {
+      if (!this.store.answerEscalation(escalation.id, 'allowed_once')) return false
+      this.journalAnswer(escalation, 'allow')
+      return true
+    })
+    if (!answered) throw new BotEngineError('ask_answered', 'This was already answered.')
+    const approved = this.approvedCommands.get(escalation.botId) ?? new Map<string, number>()
+    approved.set(commandKey(permission.command.command, permission.command.cwd), this.now() + BOT_COMMAND_ONCE_MS)
+    this.approvedCommands.set(escalation.botId, approved)
+    const message = this.republishAsk(escalation.id)
+    this.changed({ botId: escalation.botId, activationId: escalation.activationId })
+    if (escalation.mode === 'wall') await this.advance(escalation.activationId)
     return message
   }
 
@@ -12423,6 +12493,46 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     for (const [botId, room] of settled) this.afterRoom(botId, room)
   }
 
+  /**
+   * Bots made before "Run commands" became auto mode, moved once when the profile opens (docs/bots.md, "Run commands"):
+   * one whose grant held `shell` (every command, never asked about) keeps that as Full commands (`shell_full`); one
+   * without it gets "Run commands", as every new bot has. Kept in `commands-upgrade.json` beside `bots.db`: the plan is
+   * written before any grant changes and done after, so a crash between them redoes the same plan, and once done the
+   * pass never runs again (a new bot's `shell` is never taken for an old one's). A bot whose commands are switched off
+   * keeps them off; one whose runtime can't hold commands keeps what it had (the log says so).
+   */
+  upgradeCommands(): void {
+    const path = join(this.store.directory, COMMANDS_UPGRADE_FILE)
+    let file: { version: number; plan?: Record<string, 'full' | 'basic'> } | undefined
+    try {
+      file = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : undefined
+    } catch {
+      file = undefined
+    }
+    if (file?.version === 2) return
+    let plan = file?.version === 1 && file.plan && typeof file.plan === 'object' ? file.plan : undefined
+    if (!plan) {
+      plan = {}
+      for (const botId of this.host.definitions.ids()) {
+        const grant = this.store.activeGrant(botId)
+        if (grant) plan[botId] = grant.manifest.tools.includes('shell') ? 'full' : 'basic'
+      }
+      atomicWriteJsonSync(path, { version: 1, plan })
+    }
+    for (const [botId, kind] of Object.entries(plan)) {
+      try {
+        const grant = this.store.activeGrant(botId)
+        if (!grant) continue
+        const tools = grant.manifest.tools
+        if (kind === 'full' && !tools.includes(FULL_COMMANDS_TOOL)) this.allowForBot(botId, { tool: FULL_COMMANDS_TOOL }, undefined)
+        else if (kind === 'basic' && !tools.includes('shell') && !this.permissionOff(botId, { tool: 'shell' })) this.allowForBot(botId, { tool: 'shell' }, undefined)
+      } catch (error) {
+        console.warn('a bot kept its commands as they were', { botId, error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    atomicWriteJsonSync(path, { version: 2 })
+  }
+
   private upgradeOne(botId: string): void {
     const entry = this.host.definitions.get(botId)
     if (!entry) return
@@ -12978,6 +13088,9 @@ function permissionOfWall(call: NormalisedCall, wall: WallReason): BotPermission
   switch (wall.kind) {
     case 'skill': return { skill: wall.skill }
     case 'mcp': return { mcp: { serverId: wall.server, tool: wall.tool } }
+    // A destructive command: its own card, whose Allow gives Full commands and Allow once this command now.
+    case 'command_needs_approval':
+      return { tool: FULL_COMMANDS_TOOL, command: { command: wall.command.slice(0, 4000), ...(wall.cwd !== undefined ? { cwd: wall.cwd } : {}), rule: wall.rule, reason: wall.reason } }
     case 'tool':
       if (call.kind === 'builtin') return { tool: call.tool }
       // A browser tool asks for the browser as a whole.

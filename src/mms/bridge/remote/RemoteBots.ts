@@ -7,7 +7,7 @@ import { managingLine } from '../../bots/chat/projection'
 import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, type BotSchedule } from '../../../shared/bots/personal/definition'
 import { MAX_CHOICE_LABEL_CHARS } from '../../../shared/bots/personal/questions'
 import type { BotLook } from '../../../shared/bots/personal/look'
-import { MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, type BotRunsOnChoices, type BotsPersonalV2Api } from '../../../shared/bots/personal/methods'
+import { BOT_ASK_ANSWERS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotRunsOnChoices, type BotsPersonalV2Api } from '../../../shared/bots/personal/methods'
 import { BOT_PERSON_KEY, REMOTE_BOT_METHOD_NAMES, remoteBotLevel, remoteBotMethod, type RemoteBotMethod } from '../../../shared/bots/personal/methodTable'
 import { botLevelReaches, type BotLevel } from '../../../shared/net/local'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifest'
@@ -259,7 +259,7 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       break
     case 'bots.asks.answer':
       ok(typeof p.askId === 'string' && ASK_ID.test(p.askId))
-      ok(p.answer === 'allow' || p.answer === 'not_now')
+      ok(BOT_ASK_ANSWERS.includes(p.answer as BotAskAnswer))
       break
     case 'bots.actions.answer':
       ok(text(p.actionId, 100) && text(p.digest, 64) && (p.answer === 'send' || p.answer === 'not_now'))
@@ -1101,7 +1101,7 @@ export function remoteBotMethods(options: {
     method(
       'bots.asks.answer',
       async (p, port) => {
-        const { message } = await port.answer(botId(p), p.askId as string, p.answer as 'allow' | 'not_now')
+        const { message } = await port.answer(botId(p), p.askId as string, p.answer as BotAskAnswer)
         return { message: fitted(remoteBotMessage(message, botId(p))) }
       },
       first((p, port, context) => {

@@ -27,6 +27,7 @@ export function wallMessage(wall: WallReason): string {
     case 'ended': return 'This bot\'s run has ended, so it cannot use tools now.'
     case 'escalated': return `Paused: waiting for the owner to allow: ${wall.permission}. End your turn now.`
     case 'paused': return 'Paused: earlier tool calls need checking by the owner. End your turn now.'
+    case 'command_needs_approval': return `This command needs your owner's OK first: ${wall.reason}`
   }
 }
 
