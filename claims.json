@@ -48,6 +48,25 @@
       "expiresAt": "2026-11-30T08:21:03.901Z"
     },
     {
+      "task": "fix/chat-image-geometry-cache",
+      "session": "Animatrix-946442",
+      "machine": "Animatrix",
+      "branch": "fix/chat-image-geometry-cache",
+      "paths": [
+        "src/shared/pictureInfo.ts",
+        "src/mms/pictures",
+        "src/mms/webPictures",
+        "src/mms/bridge/remote/botFiles.ts",
+        "src/mms/bridge/routed/remoteBotFiles.ts",
+        "src/renderer/lib/remotePictures.ts",
+        "src/renderer/components/bots",
+        "src/renderer/stores/remoteBotFiles.ts",
+        "src/renderer/chat/components/agent-elements/thread-images.tsx"
+      ],
+      "claimedAt": "2026-11-30T22:06:19.778Z",
+      "expiresAt": "2026-12-01T00:06:19.778Z"
+    },
+    {
       "task": "issue-2282-git-section-quick-fixes",
       "session": "Animatrix-0c1ce5",
       "machine": "Animatrix",
