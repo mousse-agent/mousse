@@ -4599,7 +4599,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const held = heldNow(permission)
       if (held) return { ok: false, refused: { text: held, askId: '' } }
       if (firstMessage) return { ok: false, refused: { text: BOT_ASK_NOT_YET_TEXT, askId: '' } }
-      if (row.lane === 'run') {
+      // Work the owner asked for waits at a destructive command's card, as a chat turn waits at its walls: the answer
+      // carries the same work on in its thread, with the command allowed (or not). A scheduled or hand-started run never
+      // waits for the owner: it is refused, asks, and goes on.
+      const waitsAtCommand = isCommandAsk(permission) && row.lane === 'run' && row.trigger.kind === 'work' && input.role === 'activation'
+      if (row.lane === 'run' && !waitsAtCommand) {
         this.refused(row.id, permission)
         const asked = this.raiseAsk(row, input.mainN, 'gate', permission, wallMessage(decided.wall))
         // A command's card: the run is told why it waits and that an OK brings it back to run it.

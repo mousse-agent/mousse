@@ -36,33 +36,35 @@ async function workStarted(text: string, id: string) {
   return { workId, ...(await start(f, workId)) }
 }
 
+/** Work hits a destructive command: the call is a wall, its turn ends there, and the work waits at the card. */
+async function heldAt(text: string, id: string, commandText = outside('project')) {
+  const work = await workStarted(text, id)
+  expect(work.prepared.authority.check(command(commandText))).toMatchObject({ ok: false, wall: { kind: 'escalated' } })
+  await finish(f, work.payload, 'interrupted', { text: "It hasn't run yet: it needs your OK.", outcome: { interruptedBy: 'bot_wall' } })
+  expect(f.store.activation(work.workId)!.status).toBe('waiting_grant')
+  return work
+}
+
 describe('a new bot runs commands in auto mode', () => {
-  it('ordinary commands run; a destructive one is refused with one card, and a repeat joins it', async () => {
+  it('ordinary commands run; a destructive one holds the work at one card', async () => {
     const work = await workStarted('Clean up', 'm1')
     expect(work.prepared.authority.check(command('ls -la'))).toEqual({ ok: true })
-    const first = work.prepared.authority.check(command(outside('project')))
-    expect(first).toMatchObject({ ok: false, refused: { text: expect.stringMatching(/needs your owner's OK/) } })
-    const askId = 'refused' in first ? first.refused.askId : ''
-    expect(askId).not.toBe('')
-    expect(work.prepared.authority.check(command(outside('project')))).toMatchObject({ refused: { askId } })
+    expect(work.prepared.authority.check(command(outside('project')))).toMatchObject({ ok: false, wall: { kind: 'escalated' } })
+    await finish(f, work.payload, 'interrupted', { text: 'Waiting for the OK.', outcome: { interruptedBy: 'bot_wall' } })
+    expect(f.store.activation(work.workId)!.status).toBe('waiting_grant')
     expect(cards()).toHaveLength(1)
     expect(cards()[0]!.ask).toMatchObject({ once: true, status: 'open', title: `run \`${outside('project')}\`` })
-    // Another command is another card.
-    work.prepared.authority.check(command(outside('other')))
-    expect(cards()).toHaveLength(2)
   })
 
-  it('Allow once lets that command run and no other; the work is told when its turn ends and runs it in the same thread', async () => {
-    const work = await workStarted('Clean up', 'm1')
-    work.prepared.authority.check(command(outside('project')))
+  it('work that hit a destructive command is carried on by Allow once in the same thread, and the command runs once', async () => {
+    const work = await heldAt('Clean up', 'm1')
     const digest = f.store.activeGrant(botId)!.digest
     await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow_once')
     // The grant is as it was: no Full commands.
     expect(f.store.activeGrant(botId)!.digest).toBe(digest)
     expect(f.store.activeGrant(botId)!.manifest.tools).not.toContain('shell_full')
     expect(cards()[0]!.ask).toMatchObject({ status: 'allowed', allowedOnce: true })
-    expect(work.prepared.authority.check(command(outside('other')))).toMatchObject({ ok: false })
-    await finish(f, work.payload, 'completed', { text: 'Waiting for the OK.' })
+    // The answer carries the same work on, in its thread, told what was allowed.
     expect(f.store.activation(work.workId)!.status).toBe('running')
     const continued = await start(f, work.workId, 2)
     expect(continued.payload.threadId).toBe(work.payload.threadId)
@@ -70,48 +72,57 @@ describe('a new bot runs commands in auto mode', () => {
     expect(continued.prepared.authority.check(command(outside('project')))).toEqual({ ok: true })
     // The same call checked again at once (a runtime checks one call at several points) still passes.
     expect(continued.prepared.authority.check(command(outside('project')))).toEqual({ ok: true })
-    expect(continued.prepared.authority.check(command(outside('third')))).toMatchObject({ ok: false })
+    await finish(f, continued.payload, 'completed', { text: 'Deleted it.' })
+    expect(f.store.activation(work.workId)!.status).toBe('done')
     // It was one call: run again later, it asks again.
     f.clock.now += 10_000
-    expect(continued.prepared.authority.check(command(outside('project')))).toMatchObject({ ok: false })
+    const again = await workStarted('Clean up again', 'm2')
+    expect(again.prepared.authority.check(command(outside('project')))).toMatchObject({ ok: false })
   })
 
   it('Allow once is used by the first call that takes it: another piece of work gets no second run', async () => {
-    const first = await workStarted('Clean up', 'm1')
-    first.prepared.authority.check(command(outside('project')))
-    const second = await workStarted('Clean up again', 'm2')
+    const first = await heldAt('Clean up', 'm1')
     await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow_once')
+    const second = await workStarted('Clean up again', 'm2')
     expect(second.prepared.authority.check(command(outside('project')))).toEqual({ ok: true })
-    expect(first.prepared.authority.check(command(outside('project')))).toMatchObject({ ok: false })
+    const continued = await start(f, first.workId, 2)
+    expect(continued.prepared.authority.check(command(outside('project')))).toMatchObject({ ok: false })
   })
 
   it('Allow once lets through the whole command it was asked for, not another that only starts the same way', async () => {
-    const work = await workStarted('Clean up', 'm1')
     const long = `${outside('project')} ${'a'.repeat(5000)}`
-    work.prepared.authority.check(command(long))
+    const work = await heldAt('Clean up', 'm1', long)
     expect(f.store.openAsks(botId)[0]!.permission).toMatchObject({ command: { command: long.slice(0, 4000) } })
     await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow_once')
-    expect(work.prepared.authority.check(command(`${long.slice(0, 4000)} b`))).toMatchObject({ ok: false })
-    expect(work.prepared.authority.check(command(long))).toEqual({ ok: true })
+    const continued = await start(f, work.workId, 2)
+    expect(continued.prepared.authority.check(command(long))).toEqual({ ok: true })
+    expect(continued.prepared.authority.check(command(`${long.slice(0, 4000)} b`))).toMatchObject({ ok: false })
   })
 
-  it('Allow gives Full commands: every command runs from the next turn', async () => {
-    const work = await workStarted('Clean up', 'm1')
-    work.prepared.authority.check(command(outside('project')))
+  it('Allow gives Full commands and carries the work on: every command runs', async () => {
+    const work = await heldAt('Clean up', 'm1')
     await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow')
     expect(f.store.activeGrant(botId)!.manifest.tools).toEqual(expect.arrayContaining(['shell', 'shell_full']))
-    await finish(f, work.payload, 'completed', { text: 'Waiting.' })
     const continued = await start(f, work.workId, 2)
     expect(continued.prepared.authority.check(command(outside('anything')))).toEqual({ ok: true })
+  })
+
+  it('a scheduled or hand-started run never waits: it is refused, asks once, and goes on', async () => {
+    const run = await f.bots.activate({ botId, input: 'Tidy up', clientRequestId: 'r1' })
+    const turn = await start(f, run.id)
+    expect(turn.prepared.authority.check(command(outside('project')))).toMatchObject({ ok: false, refused: { text: expect.stringMatching(/needs your owner's OK/), askId: expect.stringMatching(/^esc_/) } })
+    await finish(f, turn.payload, 'completed', { text: 'Skipped it.' })
+    expect(f.store.activation(run.id)!.status).toBe('done')
+    expect(cards()).toHaveLength(1)
   })
 
   it('Allow once is refused on any other card', async () => {
     const work = await workStarted('Look it up', 'm1')
     work.prepared.authority.escalate!({ permission: { tool: 'browser' }, reason: 'To read it.' })
+    await finish(f, work.payload, 'completed', { text: 'Asked.' })
     await expect(f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow_once')).rejects.toMatchObject({ code: 'invalid_answer' })
   })
 })
-
 describe('bots made before keep what they had, once', () => {
   /** The owner publishes `permissions` and approves them, as the definition methods do. */
   function approve(id: string, permissions: (held: BotManifest) => BotManifest) {
