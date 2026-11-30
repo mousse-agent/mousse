@@ -51,6 +51,10 @@ const sendLink = (host: Computer): Promise<Link> =>
 const shown = (host: Computer, invitation: string) =>
   host.mms.netEngine.status().links?.find((link) => link.invitation === invitation)
 
+/** The code the host's window shows for its link now: from the scoped call, never the status. */
+const linkCode = (host: Computer, invitation: string): string =>
+  host.mms.netEngine.pairing().inviteShare(invitation).code ?? ''
+
 /** The joiner's running join of `invitation`, as its window reads it. */
 const running = (joiner: Computer, invitation: string) =>
   joiner.mms.netEngine.status().joins?.find((join) => join.invitation === invitation)
@@ -195,7 +199,7 @@ describe('phase1b.link-app', () => {
       await step('approval_lost', () =>
         expect(rowFor(joiner, host)?.link?.approved).toEqual(expect.arrayContaining(approved))
       )
-      await typeCode(joiner, link.invitation, shown(host, link.invitation)!.code)
+      await typeCode(joiner, link.invitation, linkCode(host, link.invitation))
       const result = await joined
       await step('pairing_failed', () => expect(result.error).toBeUndefined())
     } finally {
@@ -276,7 +280,7 @@ describe('phase1b.link-app', () => {
     const joined = connect(joiner, link.uri)
     for (const left of [3, 2, 1]) {
       await step('no_code_asked', () => codeNeeded(joiner, link.invitation, left))
-      const code = shown(host, link.invitation)!.code
+      const code = linkCode(host, link.invitation)
       await typeCode(joiner, link.invitation, wrong(code))
       if (left > 1)
         await step('attempts_not_counted', () =>
@@ -287,7 +291,7 @@ describe('phase1b.link-app', () => {
             const now = shown(host, link.invitation)!
             expect(now.attemptsLeft).toBe(left - 1)
             // The host shows a new code after each wrong one.
-            expect(now.code).not.toBe(code)
+            expect(linkCode(host, link.invitation)).not.toBe(code)
           })
         )
     }
@@ -329,7 +333,7 @@ describe('phase1b.link-app', () => {
     const link = await sendLink(host)
     const first = connect(joiner, link.uri)
     await codeNeeded(joiner, link.invitation, 3)
-    await typeCode(joiner, link.invitation, wrong(shown(host, link.invitation)!.code))
+    await typeCode(joiner, link.invitation, wrong(linkCode(host, link.invitation)))
     await step('attempts_not_counted', () =>
       eventually(() => expect(running(joiner, link.invitation)?.attemptsLeft).toBe(2))
     )
@@ -355,7 +359,7 @@ describe('phase1b.link-app', () => {
     await step('attempts_reset', () => codeNeeded(joiner, link.invitation, 2))
     await step('attempts_reset', () => expect(shown(host, link.invitation)?.attemptsLeft).toBe(2))
     // One more wrong code leaves one try on each side: neither started counting again.
-    await typeCode(joiner, link.invitation, wrong(shown(host, link.invitation)!.code))
+    await typeCode(joiner, link.invitation, wrong(linkCode(host, link.invitation)))
     await step('attempts_reset', () =>
       eventually(() => {
         expect(running(joiner, link.invitation)?.attemptsLeft).toBe(1)
@@ -363,7 +367,7 @@ describe('phase1b.link-app', () => {
       })
     )
     await codeNeeded(joiner, link.invitation, 1)
-    await typeCode(joiner, link.invitation, shown(host, link.invitation)!.code)
+    await typeCode(joiner, link.invitation, linkCode(host, link.invitation))
     await step('pairing_failed', async () =>
       expect(((await retried) as { error?: unknown }).error).toBeUndefined()
     )
@@ -457,7 +461,7 @@ describe('phase1b.link-app', () => {
       if (tamper.spends) {
         // The code is asked; even the right one fails, because the changed ticket breaks key confirmation.
         await step('tamper_accepted', () => codeNeeded(joiner, link.invitation))
-        await typeCode(joiner, link.invitation, shown(host, link.invitation)!.code)
+        await typeCode(joiner, link.invitation, linkCode(host, link.invitation))
         const outcome = await Promise.race([
           joined,
           eventually(() => expect(running(joiner, link.invitation)?.wrong).toBe(true)).then(() => ({
@@ -554,7 +558,7 @@ describe('phase1b.link-app', () => {
       joiner.mms.netEngine.pairingCrash = (at) => at === 'join-replied' && !hit && (hit = true)
       let joined = connect(joiner, link.uri)
       await codeNeeded(joiner, link.invitation)
-      await typeCode(joiner, link.invitation, shown(host, link.invitation)!.code)
+      await typeCode(joiner, link.invitation, linkCode(host, link.invitation))
       await joined
       await step(undefined, () => expect(hit).toBe(true))
       joiner.mms.netEngine.pairingCrash = undefined
@@ -581,7 +585,7 @@ describe('phase1b.link-app', () => {
       joined = connect(joiner2, link.uri)
       await codeNeeded(joiner2, link.invitation)
       const sentBefore = fabric.network.approvedSent.length
-      await typeCode(joiner2, link.invitation, shown(host2, link.invitation)!.code).catch(
+      await typeCode(joiner2, link.invitation, linkCode(host2, link.invitation)).catch(
         () => undefined
       )
       await joined
@@ -606,7 +610,7 @@ describe('phase1b.link-app', () => {
     joiner.mms.netEngine.pairingCrash = (at) => at === 'join-replied' && !hit && (hit = true)
     const joined = connect(joiner, link.uri)
     await codeNeeded(joiner, link.invitation)
-    await typeCode(joiner, link.invitation, shown(host, link.invitation)!.code)
+    await typeCode(joiner, link.invitation, linkCode(host, link.invitation))
     await joined
     await step(undefined, () => expect(hit).toBe(true))
     joiner.mms.netEngine.pairingCrash = undefined
@@ -672,7 +676,7 @@ describe('phase1b.link-app', () => {
         expect(row.link?.pending).toBe(true)
         expect(rowFor(a, b)?.source).toBe('ssh')
       })
-      await typeCode(b, link.invitation, shown(a, link.invitation)!.code)
+      await typeCode(b, link.invitation, linkCode(a, link.invitation))
       await step('pairing_failed', async () => expect((await joined).error).toBeUndefined())
       // A row that kept `source: "ssh"` (the `ssh-row-not-converted` control) never finishes pairing.
       await step('stuck_finishing', () => connectedBothWays(a, b))

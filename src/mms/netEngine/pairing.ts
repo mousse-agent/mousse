@@ -317,6 +317,9 @@ export class EnginePairing {
   inviteShare(invitation: string): { uri?: string; code?: string } {
     const link = this.openLinks.get(invitation)
     if (link) return { uri: link.uri }
+    // A link with a code made by an older caller: its current code, here only (never in the status).
+    const sent = this.linkInvites.get(invitation)
+    if (sent) return sent.code && !sent.ended ? { code: sent.code } : {}
     const code = this.directCode(invitation)
     return code ? { code } : {}
   }
