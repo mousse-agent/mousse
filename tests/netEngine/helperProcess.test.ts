@@ -159,7 +159,7 @@ describe.skipIf(!binary)('the helper process', () => {
 
   it('exits within a second of the process that started it being killed outright', async () => {
     await killParent([
-      JSON.stringify(helperArgs(state, ['serve', '--app', '--listen-ip', '127.0.0.1'], true))
+      JSON.stringify(helperArgs(state, ['serve', '--app', '--front', '--listen-ip', '127.0.0.1'], true))
     ])
   }, 60_000)
 

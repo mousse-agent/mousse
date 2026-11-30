@@ -405,7 +405,9 @@ export const ENGINE_FEATURES = [
   'grant-add-connected',
   'managed-tunnel',
   'version-refusals',
-  'pair-with-ip'
+  'pair-with-ip',
+  // The app's service owns every LAN-facing socket and mDNS; the helper listens on loopback only (`serve --front`).
+  'front'
 ] as const
 export type EngineFeature = (typeof ENGINE_FEATURES)[number]
 

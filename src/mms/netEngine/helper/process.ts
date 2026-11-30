@@ -140,11 +140,12 @@ export function insecureFileKeyProblems(): readonly string[] {
 }
 
 /**
- * The address the helper listens on: every interface (`0.0.0.0`), or `MOUSSE_NET_ENGINE_HELPER_LISTEN_IP` (checks that run
- * every computer on one machine listen on `127.0.0.1`).
+ * The address the helper listens on before Settings → Reach saves its routes: loopback (`127.0.0.1`), so nothing faces
+ * the LAN, and no firewall asks, until LAN is turned on there; or `MOUSSE_NET_ENGINE_HELPER_LISTEN_IP` (checks).
+ * Saved routes decide from then on.
  */
 export function helperListenIp(env: NodeJS.ProcessEnv = process.env): string {
-  return env.MOUSSE_NET_ENGINE_HELPER_LISTEN_IP?.trim() || '0.0.0.0'
+  return env.MOUSSE_NET_ENGINE_HELPER_LISTEN_IP?.trim() || '127.0.0.1'
 }
 
 /** The helper's id for a profile: 32 hex digits (a profile's UUID without its dashes, else a digest of it). */
@@ -296,8 +297,9 @@ export function lastLine(text: string): string {
 }
 
 /**
- * Starts `serve --app` for `state` and wraps its stdin and stdout as the app channel's pipe. `port` fixes the port
- * it listens on from then on (without it, the port of its first start is kept).
+ * Starts `serve --app --front` for `state` and wraps its stdin and stdout as the app channel's pipe. `port` fixes the
+ * port it listens on from then on (without it, the port of its first start is kept). With `--front` the helper listens
+ * on loopback only and this service opens every LAN-facing socket and mDNS for it (`front.ts`), so the OS names Mousse.
  */
 export function launchHelper(
   binary: string,
@@ -312,6 +314,7 @@ export function launchHelper(
       [
         'serve',
         '--app',
+        '--front',
         '--listen-ip',
         helperListenIp(),
         ...(port === undefined ? [] : ['--port', String(port)])
