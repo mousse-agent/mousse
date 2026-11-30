@@ -372,13 +372,19 @@ it('resizes the pill for a menu and returns the menu side', async () => {
   expect(resizePill).toHaveBeenCalledWith(size)
 })
 
-it('lets only the pill page drag the pill', async () => {
+it('lets only the pill page drag the pill, by a real screen point', async () => {
+  const point = { x: 900.5, y: 312 }
   for (const channel of ['pill:dragStart', 'pill:dragMove', 'pill:dragEnd']) {
-    await expect(invoke(channel, main)).rejects.toThrow('only available in the pill')
+    await expect(invoke(channel, main, point)).rejects.toThrow('only available in the pill')
+  }
+  for (const bad of [undefined, { x: 1 }, { x: Number.NaN, y: 1 }, { x: '1', y: 2 }]) {
+    await expect(invoke('pill:dragMove', pill, bad)).rejects.toThrow('screen point')
   }
   expect(dragPill.dragStart).not.toHaveBeenCalled()
-  await invoke('pill:dragStart', pill)
-  await invoke('pill:dragMove', pill)
+  expect(dragPill.dragMove).not.toHaveBeenCalled()
+  await invoke('pill:dragStart', pill, point)
+  await invoke('pill:dragMove', pill, point)
+  expect(dragPill.dragMove).toHaveBeenCalledWith(point)
   await expect(invoke('pill:dragEnd', pill)).resolves.toEqual({ width: 68, height: 68, beadX: 0, beadY: 0 })
   expect(dragPill.dragStart).toHaveBeenCalledOnce()
   expect(dragPill.dragMove).toHaveBeenCalledOnce()
