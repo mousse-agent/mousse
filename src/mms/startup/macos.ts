@@ -204,6 +204,7 @@ export function reloadLaunchAgent(
         getGuiDomain(uid),
         plistPath
       ],
+      // eslint-disable-next-line mousse/no-console-window -- The macOS service runs launchctl in a session that can outlive it.
       { detached: true, stdio: 'ignore' }
     )
     child.on('error', () => undefined)
