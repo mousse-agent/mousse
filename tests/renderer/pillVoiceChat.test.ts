@@ -314,6 +314,22 @@ describe('a spoken turn', () => {
     expect(bridge.threads.create).toHaveBeenCalledOnce()
   })
 
+  it('keeps the reply on screen while voice chat runs, and lets it go when voice chat ends', async () => {
+    await mount()
+    await startVoice()
+    await say()
+    await vi.waitFor(() => expect(bridge.orchestrator.sendToThread).toHaveBeenCalledOnce())
+    await bridge.turn('t1', 'streaming')
+    await bridge.reply('t1', 'Two things: the dentist at nine.')
+    vi.useFakeTimers()
+    await bridge.turn('t1', 'completed')
+    await act(async () => { vi.advanceTimersByTime(30_000) })
+    expect(toast()?.querySelector('.pill-toast-reply')?.textContent).toBe('Two things: the dentist at nine.')
+    vi.useRealTimers()
+    await click(button('End voice chat'))
+    expect(toast()).toBeNull()
+  })
+
   it('shows the words as they are heard', async () => {
     await mount()
     await startVoice()
