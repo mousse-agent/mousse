@@ -1,5 +1,6 @@
 import type { WindowRoles } from '../windows/windowRoles'
 import type { PillWindow } from '../pill/PillWindow'
+import type { SystemAudioHost } from '../pill/systemAudio'
 import { forwardPillEvent } from '../pill/pillEvents'
 import type { PillShortcutStatus, PillSizeRequest } from '../../shared/pill'
 import { ROLLOUT_METHOD_LIST } from '../../shared/updateRollout'
@@ -248,6 +249,7 @@ export interface GuiIpcServices {
   attachedBrowserHost?: AttachedBrowserHost
   repoRoot: string
   requestAppRestart?: () => Promise<void>
+  systemAudio?: SystemAudioHost
   pill?: {
     shortcutStatus?: () => PillShortcutStatus
     getWindow(): Pick<PillWindow, 'window' | 'resize' | 'focusForTyping'> | null
@@ -4241,7 +4243,12 @@ export function registerGuiIpc(
 
   // Dictation. Same installation-wide model state as read aloud, for speech-to-text.
   const ownsMicrophone = registerMicrophoneIpc(registerHandler)
-  registerMeetingIpc(registerHandler, guiMms, (sender, token) => isPillSender(sender.id) && ownsMicrophone(sender, 'meeting', token))
+  registerMeetingIpc(
+    registerHandler,
+    guiMms,
+    (sender, token) => isPillSender(sender.id) && ownsMicrophone(sender, 'meeting', token),
+    services.systemAudio
+  )
   const localSttModels = new LocalModelManager({
     rootDir: defaultLocalModelsRoot('stt'),
     models: LOCAL_STT_MODELS,

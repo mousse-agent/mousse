@@ -1,5 +1,6 @@
-import { BrowserWindow, screen, type Rectangle } from 'electron'
+import { BrowserWindow, screen, type Rectangle, type WebFrameMain } from 'electron'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { DEFAULT_PILL_SETTINGS, PILL_BEAD_SIZE, type PillAction, type PillContentBounds, type PillPosition, type PillSettings, type PillSizeRequest } from '../../shared/pill'
 import { attachWindowWebContentsRecovery } from '../windowResume'
 import type { WindowRoles } from '../windows/windowRoles'
@@ -20,6 +21,7 @@ const sameBounds = (a: Rectangle, b: Rectangle): boolean =>
 
 export class PillWindow {
   readonly window: BrowserWindow
+  private readonly rendererUrl: string
   private size: PillSizeRequest
   private layout: string
   private placement: ReturnType<typeof placePill>
@@ -98,6 +100,7 @@ export class PillWindow {
       devUrl: devUrl ? new URL('pill.html', devUrl).href : undefined,
       prodFile: join(__dirname, '../renderer/pill.html')
     }
+    this.rendererUrl = target.devUrl ?? pathToFileURL(target.prodFile).href
     attachWindowWebContentsRecovery(win, target)
     const load = target.devUrl ? win.loadURL(target.devUrl) : win.loadFile(target.prodFile)
     void load.catch((error: unknown) => {
@@ -105,6 +108,10 @@ export class PillWindow {
       console.error('Pill window could not load:', error)
       win.destroy()
     })
+  }
+
+  ownsRendererFrame(frame: WebFrameMain): boolean {
+    return !this.window.isDestroyed() && frame === this.window.webContents.mainFrame && frame.url === this.rendererUrl
   }
 
   resize(size: PillSizeRequest): PillContentBounds {
