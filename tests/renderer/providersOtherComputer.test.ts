@@ -220,14 +220,18 @@ describe('Settings → Providers of another computer', () => {
     expect(openLoginUrl.mock.calls).toEqual([['https://auth.example/device']])
   })
 
-  it('never opens here a device page that returns to that computer', async () => {
+  it.each([
+    ['op-mac-device', 'http://127.0.0.1:8085/device'],
+    // The URL parser writes it as [::ffff:7f00:1].
+    ['op-mac-device-mapped', 'http://[::ffff:127.0.0.1]:8085/device']
+  ])('never opens here a device page that returns to that computer (%s: %s)', async (operationId, verificationUri) => {
     const answer = remote.getMockImplementation()!
     remote.mockImplementation(async (node: string, method: string, params: Record<string, unknown>) =>
-      method === 'providers.instances.signIn' ? { operationId: 'op-mac-device', instanceId: params.instanceId, kind: 'sign_in' } : answer(node, method, params))
+      method === 'providers.instances.signIn' ? { operationId, instanceId: params.instanceId, kind: 'sign_in' } : answer(node, method, params))
     await mount()
     await chooseComputer('Mac mini')
     await click(button('Sign in'))
-    macEmits({ operationId: 'op-mac-device', instanceId: 'claude:work', kind: 'sign_in', phase: 'prompt', prompt: { promptId: 'p1', type: 'device_code', userCode: 'CODE-2', verificationUri: 'http://127.0.0.1:8085/device' } })
+    macEmits({ operationId, instanceId: 'claude:work', kind: 'sign_in', phase: 'prompt', prompt: { promptId: 'p1', type: 'device_code', userCode: 'CODE-2', verificationUri } })
     await vi.waitFor(() => expect(text()).toContain('CODE-2'), { timeout: 4_000 })
     expect(text()).toContain('is on Mac mini')
     expect(openLoginUrl).not.toHaveBeenCalled()

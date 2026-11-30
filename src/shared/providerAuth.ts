@@ -94,8 +94,10 @@ export function endsOnLoopback(url: string): boolean {
   const loopback = (value: string | null): boolean => {
     if (!value) return false
     try {
-      const host = new URL(value).hostname.toLowerCase()
-      return host === 'localhost' || host === '[::1]' || host === '::1' || /^127(?:\.\d{1,3}){3}$/.test(host)
+      // One root dot ends the same name (`localhost.`); the URL parser writes [::ffff:127.0.0.1] as [::ffff:7f00:1].
+      const host = new URL(value).hostname.toLowerCase().replace(/\.$/, '')
+      return host === 'localhost' || host.endsWith('.localhost') || host === '[::1]' || host === '::1' ||
+        /^127(?:\.\d{1,3}){3}$/.test(host) || /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(host)
     } catch { return false }
   }
   try {
