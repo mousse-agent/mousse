@@ -185,6 +185,30 @@ describe('the bead at rest', () => {
   })
 })
 
+describe('changing mode', () => {
+  // Main returns the window for a new mode a frame or more after the mode changes. Drawing the new mode's parts in the
+  // old window put the bead somewhere else for that frame: the pill shook.
+  it('keeps the bead where it was until main returns the window for the new mode', async () => {
+    await mount()
+    await hover()
+    const before = capsule().getAttribute('style')
+    let sized!: () => void
+    daemon.pill.resize.mockImplementationOnce((size) => new Promise((resolve) => {
+      sized = () => resolve({ width: size.width, height: size.height, beadX: 316, beadY: 0 })
+    }))
+
+    await click(button('Quick chat'))
+    expect(usePillStore.getState().mode).toBe('quickChat')
+    expect(host.querySelector('.pill-composer')).toBeNull()
+    expect(capsule().getAttribute('style')).toBe(before)
+
+    await act(async () => sized())
+    await settle()
+    expect(host.querySelector('.pill-composer')).not.toBeNull()
+    expect(host.querySelector('.pill-capsule')).toBeNull()
+  })
+})
+
 describe('the bead\'s signs', () => {
   const cases: Array<[Partial<PillSigns>, string, string | null, boolean]> = [
     [{}, 'Mousse', null, false],
