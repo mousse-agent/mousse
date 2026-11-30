@@ -31,6 +31,21 @@ interface StatusBase {
   lastSeenAt?: number
   links: ComputerLinks
   facts: ComputerStatusFacts
+  /**
+   * Grows with each change the service tells (never below the time of the change, so it keeps growing across a
+   * restart of the service): a window keeps the status with the highest one, whichever way it arrived.
+   */
+  revision: number
+}
+
+/** A device row's connection state (`bridge.nodes` `state`) as the status reads. */
+export function deviceStateOf(status: ComputerStatus | undefined): 'open' | 'connecting' | 'closed' {
+  return status?.kind === 'online' ? 'open' : status?.kind === 'connecting' ? 'connecting' : 'closed'
+}
+
+/** The newer of two statuses of one computer (`b` on a tie: the later arrival). */
+export function newerStatus(a: ComputerStatus | undefined, b: ComputerStatus): ComputerStatus {
+  return a && a.revision > b.revision ? a : b
 }
 
 export type ComputerStatus =

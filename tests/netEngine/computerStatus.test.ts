@@ -102,7 +102,11 @@ describe('a computer status moves only by its transition', () => {
   it('tells each listener of a real change once, and of a pairing that went away', () => {
     const book = new ComputerStatusBook(() => T1)
     const heard: Array<string | undefined> = []
-    book.onChange((_node, status) => heard.push(status?.kind))
+    const revisions: number[] = []
+    book.onChange((_node, status) => {
+      heard.push(status?.kind)
+      if (status) revisions.push(status.revision)
+    })
     const node = 'pc' as NodeId
     const observed = (out: 'down' | 'opening' | 'ready', inbound: boolean) => ({
       links: { out, in: inbound },
@@ -114,6 +118,9 @@ describe('a computer status moves only by its transition', () => {
     book.observe(node, observed('ready', true))
     book.remove(node)
     expect(heard).toEqual(['offline', 'connecting', 'online', undefined])
+    // Each told status is numbered above the last, and never below the time it was told at, so a window can keep the
+    // newest whichever way it arrived.
+    expect(revisions).toEqual([T1, T1 + 1, T1 + 2])
   })
 })
 
@@ -161,6 +168,9 @@ describe('a computer that connects in again is called back at once', () => {
           (candidate: { node: string }) => candidate.node === laptopOnPc
         )
         expect(row?.state).toBe('open')
+        // The row carries the status itself, the newest the PC told, for a window's first read.
+        expect(row?.computerStatus).toEqual(pc.mms.netEngine.computerStatus(laptopOnPc))
+        expect(row?.computerStatus.kind).toBe('online')
       }, 60_000)
     })
   }

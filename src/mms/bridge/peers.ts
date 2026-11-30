@@ -1,6 +1,7 @@
 import { NetError } from '../../shared/net/errors'
 import type { NodeDelegation, NodeId, Roster, StoredRecord, StreamId } from '../../shared/net'
 import type { BridgeNodePolicy } from '../../shared/net/local'
+import type { ComputerStatus } from '../../shared/netEngine/computerStatus'
 import type { SelfUpdateReport } from '../../shared/updates'
 import type { NetService } from '../net/NetService'
 import { engineControl } from '../netEngine/limits'
@@ -38,6 +39,8 @@ export interface PeerRow {
   newerThanThis?: boolean
   /** It follows another update channel (nightly or stable), so neither is simply behind. */
   otherChannel?: boolean
+  /** An engine pairing's one status (`docs/plans/online-status.md`); `state` and `lastSeenAt` follow from it. */
+  computerStatus?: ComputerStatus
 }
 
 /** The engine half of the directory (`NetEngineService`). */

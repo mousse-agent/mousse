@@ -1,27 +1,26 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChatTaskDispatchResult, ChatTaskPage, ChatTaskRead, ChatTaskSelection, ChatTaskSelectionInput, ChatTaskVerifiedResult } from '../../../shared/chatsNetwork'
 import { newId, type NodeId, type RpcId } from '../../../shared/net'
+import { useComputers } from '../../lib/computers'
 import { canPrepareAnother, checkedTask, checkedTaskPage, checkedTaskRead, taskAction, taskViewDenied } from './networkTaskState'
 
-type Device={node:NodeId;name:string;self:boolean;revoked:boolean;caps:string[];state:string}
 export function NetworkTaskPicker({ chatId, readonly }: { chatId: string; readonly: boolean }) {
-  const [devices,setDevices]=useState<Device[]>([])
   const [device,setDevice]=useState<NodeId>(),[repo,setRepo]=useState(''),[commit,setCommit]=useState(''),[agent,setAgent]=useState(''),[prompt,setPrompt]=useState('')
   const [prepared,setPrepared]=useState<ChatTaskSelectionInput>(),original=useRef<ChatTaskSelectionInput|undefined>(undefined)
   const [tasks,setTasks]=useState<ChatTaskSelection[]>([]),[nextAfter,setNextAfter]=useState<RpcId>(),[selection,setSelection]=useState<ChatTaskSelection>(),[result,setResult]=useState<ChatTaskVerifiedResult>()
   const [busy,setBusy]=useState(false),[loadingList,setLoadingList]=useState(false),[error,setError]=useState(''),[denied,setDenied]=useState(false)
+  // The devices, and whether each is online, from the one store of computers the window keeps current.
+  const {devices:listed}=useComputers()
+  const devices=useMemo(()=>denied?[]:listed.filter(node=>!node.self&&!node.revoked&&node.caps.includes('write')),[listed,denied])
   const scope=useRef({active:true}),working=useRef(false)
   const fail=useCallback((cause:unknown,owner:{active:boolean})=>{
     if(!owner.active)return
-    if(taskViewDenied(cause)){setDenied(true);setTasks([]);setNextAfter(undefined);setSelection(undefined);setResult(undefined);setDevices([])}
+    if(taskViewDenied(cause)){setDenied(true);setTasks([]);setNextAfter(undefined);setSelection(undefined);setResult(undefined)}
     setError(String((cause as {message?:unknown}|null)?.message??cause))
   },[])
   useEffect(()=>{
     const owner={active:true};scope.current=owner;working.current=false;original.current=undefined
-    setPrepared(undefined);setSelection(undefined);setResult(undefined);setTasks([]);setNextAfter(undefined);setDevices([]);setDevice(undefined);setRepo('');setCommit('');setAgent('');setPrompt('');setBusy(false);setError('');setDenied(false);setLoadingList(true)
-    void window.mousse.platformRequest.request<{nodes:Device[]}>('bridge.nodes',{}).then(value=>{
-      if(owner.active)setDevices(value.nodes.filter(node=>!node.self&&!node.revoked&&node.caps.includes('write')))
-    },cause=>fail(cause,owner))
+    setPrepared(undefined);setSelection(undefined);setResult(undefined);setTasks([]);setNextAfter(undefined);setDevice(undefined);setRepo('');setCommit('');setAgent('');setPrompt('');setBusy(false);setError('');setDenied(false);setLoadingList(true)
     void window.mousse.platformRequest.request<ChatTaskPage>('chats.tasks',{chatId,limit:32}).then(value=>{
       if(!owner.active)return
       const page=checkedTaskPage(value,chatId);setTasks(page.tasks);setNextAfter(page.nextAfter);setDenied(false)
