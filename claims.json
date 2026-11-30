@@ -230,19 +230,6 @@
       "expiresAt": "2026-11-29T23:11:36.197Z"
     },
     {
-      "task": "perf/bot-launched-threads-runs",
-      "session": "Animatrix-f91acb",
-      "machine": "Animatrix",
-      "branch": "perf/bot-launched-threads-runs",
-      "paths": [
-        "src/mms/bots/launchedThreads.ts",
-        "src/mms/lifecycle/threadIdle.ts",
-        "src/mms/run/RunStore.ts"
-      ],
-      "claimedAt": "2026-11-30T12:51:12.297Z",
-      "expiresAt": "2026-11-30T14:51:12.297Z"
-    },
-    {
       "task": "provider-cli-rollback",
       "session": "Animatrix-14ab96",
       "machine": "Animatrix",
