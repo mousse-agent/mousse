@@ -619,3 +619,20 @@ html.pill-page[data-theme='high-contrast'] .pill-root {
   font-size: 12.5px;
   white-space: normal;
 }
+
+/* The composer's recorder dot, which never pulses (the wave shows the microphone is live), and its time. */
+.pill-page .pill-dictation-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 18%, transparent);
+}
+
+.pill-page .pill-dictation-time {
+  flex: none;
+  min-width: 30px;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}

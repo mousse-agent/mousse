@@ -25,7 +25,7 @@ function RecordingTime({ startedAt }: { startedAt: number }) {
     const timer = setInterval(() => setNow(Date.now()), 250)
     return () => clearInterval(timer)
   }, [])
-  return <span className="composer-recorder-time">{formatTime((now - startedAt) / 1000)}</span>
+  return <span className="pill-dictation-time">{formatTime((now - startedAt) / 1000)}</span>
 }
 
 /**
@@ -59,7 +59,7 @@ export function PillDictationBar({ name, look, signs, diameter, height, mirrored
       </span>
       {recording ? (
         <div className="pill-dictation-live" role="group" aria-label="Recording">
-          <span className="composer-recorder-dot" aria-hidden="true" />
+          <span className="pill-dictation-dot" aria-hidden="true" />
           <RecordingTime startedAt={startedAt} />
           <SpeechHistoryWave levels={levels} className="pill-dictation-wave" />
         </div>
