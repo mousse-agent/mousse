@@ -69,6 +69,11 @@ export interface CommandCall {
   piped: boolean
   /** Where it runs, as an absolute path; undefined when not known. */
   cwd: string | undefined
+  /**
+   * Where the shell that runs the segment is: its redirects are opened there, before a wrapper (`env -C`) moves the
+   * command. Absent: `cwd`.
+   */
+  shellCwd?: string | undefined
 }
 
 export interface CommandRule {
@@ -220,7 +225,7 @@ function classifySegment(segment: Segment, ctx: CommandContext, state: CwdState,
   }
 
   // A wrapper's folder (`env -C`) holds for the command it runs, not for the commands after it.
-  const call: CommandCall = { name, args, redirects: segment.redirects, piped: segment.piped, cwd: unwrapped.cwd }
+  const call: CommandCall = { name, args, redirects: segment.redirects, piped: segment.piped, cwd: unwrapped.cwd, shellCwd: state.cwd }
   const found = checkCall(call, ctx, segment.raw)
   if (found.risk === 'destructive') return found
   // `find … -exec <command> {} ;`: the command it runs, on what it finds.
@@ -534,7 +539,8 @@ function matchOverwrite(call: CommandCall, ctx: CommandContext): string | undefi
   for (const redirect of call.redirects) {
     if (redirect.append) continue
     if (NULL_TARGETS.has(redirect.target.text.toLowerCase())) continue
-    const outside = firstOutside([redirect.target], call, ctx)
+    // The shell opens a redirect in its own folder, before a wrapper moves the command.
+    const outside = firstOutside([redirect.target], 'shellCwd' in call ? { ...call, cwd: call.shellCwd } : call, ctx)
     if (outside) return `It overwrites ${outside}, outside the bot’s folders.`
   }
   const { name, args } = call

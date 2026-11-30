@@ -41,10 +41,10 @@ export function checkMessage(denied: BotCheckDenied): string {
  * neutral tool the name stands for passes `check`. A name with no neutral tool is never granted.
  * `own`: the runtime's gate found every path of the call in its own storage for this bot.
  */
-export function checkBuiltinCall(bot: Pick<BotAuthority, 'check' | 'checkAny'>, table: NativeToolTable, nativeName: string, args: Record<string, unknown>, own?: boolean): BotCheck {
+export function checkBuiltinCall(bot: Pick<BotAuthority, 'check' | 'checkAny'>, table: NativeToolTable, nativeName: string, args: Record<string, unknown>, own?: boolean, callId?: string): BotCheck {
   const neutrals = neutralToolsOf(table, nativeName)
   if (!neutrals.length) return { ok: false, wall: { kind: 'tool', tool: nativeName } }
-  const call = (tool: NeutralTool): NormalisedCall => ({ kind: 'builtin', tool, nativeName, args, ...(own ? { own: true as const } : {}) })
+  const call = (tool: NeutralTool): NormalisedCall => ({ kind: 'builtin', tool, nativeName, args, ...(own ? { own: true as const } : {}), ...(callId ? { callId } : {}) })
   if (bot.checkAny) return bot.checkAny(neutrals.map(call))
   let refused: BotCheckDenied | undefined
   for (const tool of neutrals) {

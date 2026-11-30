@@ -719,13 +719,14 @@ export function commandKey(command: string, cwd: string | undefined): string {
 }
 
 /**
- * How long, after Allow once was used, the same call may be checked again by the same activation: one call is checked
- * at several points (Claude Code's PreToolUse and canUseTool, the registry), and each must see the same answer.
+ * How long, after Allow once was used, the call that used it may be checked again: one call is checked at several
+ * points (Claude Code's PreToolUse and canUseTool, by its tool-use id), and each must see the same answer. A call with no
+ * id is checked once, and another call of the same command, even by the same activation, asks again.
  */
-const COMMAND_RECHECK_MS = 5_000
+const COMMAND_RECHECK_MS = 60_000
 
 /** An Allow once: unused until `until`, then gone; once used, only that call's own checks see it. */
-interface CommandApproval { until: number; used?: { activationId: string; at: number } }
+interface CommandApproval { until: number; used?: { activationId: string; at: number; callId?: string } }
 
 export class BotEngine implements BotTurnDispatcher, BotThreads {
   private readonly live = new Map<string, LiveDispatch>()
@@ -4346,7 +4347,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Whether `activationId` may run `command` in `cwd` on its Allow once, taking it: the first check uses it up (one
    * call), and after that only the same activation's checks of that call, for `COMMAND_RECHECK_MS`, see it again.
    */
-  private commandApproved(botId: string, activationId: string, command: string, cwd: string | undefined): boolean {
+  private commandApproved(botId: string, activationId: string, command: string, cwd: string | undefined, callId?: string): boolean {
     const approved = this.approvedCommands.get(botId)
     const key = commandKey(command, cwd)
     const approval = approved?.get(key)
@@ -4354,10 +4355,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const now = this.now()
     if (approval.used) {
       if (now - approval.used.at > COMMAND_RECHECK_MS) { approved!.delete(key); return false }
-      return approval.used.activationId === activationId
+      // Only the call that used it, named by the runtime's id for it: another call of the same command asks again.
+      return approval.used.activationId === activationId && callId !== undefined && approval.used.callId === callId
     }
     if (approval.until <= now) { approved!.delete(key); return false }
-    approval.used = { activationId, at: now }
+    approval.used = { activationId, at: now, ...(callId !== undefined ? { callId } : {}) }
     return true
   }
 
@@ -4473,7 +4475,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         }
         regranted = {
           digest: grant.digest,
-          authority: permissions && createBotAuthority({ activationId: row.id, role: input.role, permissions, waiting: () => false, counters: input.counters, time: { deadline: () => input.deadline, signal: controller.signal }, spend: null, commandApproved: (command, cwd) => this.commandApproved(row.botId, row.id, command, cwd) })
+          authority: permissions && createBotAuthority({ activationId: row.id, role: input.role, permissions, waiting: () => false, counters: input.counters, time: { deadline: () => input.deadline, signal: controller.signal }, spend: null, commandApproved: (command, cwd, callId) => this.commandApproved(row.botId, row.id, command, cwd, callId) })
         }
       }
       return { authority: regranted.authority }
@@ -4519,7 +4521,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         return !now || now.check(call).ok ? undefined : BOT_PERMISSION_REMOVED_TEXT
       },
       // A destructive command the owner answered with Allow once, for this folder, within its window.
-      commandApproved: (command, cwd) => this.commandApproved(row.botId, row.id, command, cwd)
+      commandApproved: (command, cwd, callId) => this.commandApproved(row.botId, row.id, command, cwd, callId)
     })
     const effectKey = `${row.id}:${input.mainN}`
     if (input.role === 'activation' && !this.replyEffects.has(effectKey)) this.replyEffects.set(effectKey, false)
@@ -11062,7 +11064,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // them now, or after its work's own check asked the owner (`watch_start` in work). The chat runs no command itself,
     // so from there it goes to work.
     const destructive = this.watcherDestructive(botId, command)
-    const full = this.holdsFullCommands(botId)
+    // Full commands as this turn holds them: the bot's grant now, and its thread's narrowing (a thread narrowed to Run
+    // commands has no Full commands, whatever the grant gives).
+    const full = this.holdsFullCommands(botId) && this.turnHoldsFullCommands(setting)
     if (destructive && !full && setting.lane === 'chat')
       throw new BotEngineError('permission_required', "This command needs your owner's OK before it runs. Start it from your work, where they are asked.")
     // From a run it is detached: its end wakes the chat (a wake on a `watcher` event), never the run that started it.
@@ -11150,6 +11154,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const definition = this.host.definitions.revision(row.botId, row.revision)
     if (!grant || !definition) return false
     return narrowManifest(this.effectiveManifest(row, definition.permissions, grant.manifest), definition.main.narrow).tools.includes('shell')
+  }
+
+  /** Whether the turn `row` holds "Full commands" now, read as `turnHoldsCommands` reads Run commands. */
+  private turnHoldsFullCommands(row: BotActivationRow): boolean {
+    const grant = this.store.activeGrant(row.botId)
+    const definition = this.host.definitions.revision(row.botId, row.revision)
+    if (!grant || !definition) return false
+    return narrowManifest(this.effectiveManifest(row, definition.permissions, grant.manifest), definition.main.narrow).tools.includes(FULL_COMMANDS_TOOL)
   }
 
   /** Whether the bot holds "Full commands" now: its revision inside the grant, less what is switched off. */

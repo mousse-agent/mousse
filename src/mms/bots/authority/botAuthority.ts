@@ -71,7 +71,7 @@ export interface BotAuthorityInput {
    * Whether the owner answered this destructive command's card with Allow once, for this folder, within its window
    * (`BOT_COMMAND_ONCE_MS`). Read at each call. Absent: never.
    */
-  commandApproved?(command: string, cwd: string | undefined): boolean
+  commandApproved?(command: string, cwd: string | undefined, callId?: string): boolean
   /** The owner's home folder, for `~` in a command. Absent: the service's own. */
   home?: string
 }
@@ -183,16 +183,16 @@ export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
       case 'app':
         return appTools.has(call.tool) ? { ok: true } : { ok: false, wall: { kind: 'tool', tool: call.tool } }
       case 'builtin':
-        return checkBuiltin(call.tool, call.nativeName, call.args, call.own)
+        return checkBuiltin(call.tool, call.nativeName, call.args, call.own, call.callId)
     }
   }
 
-  function checkBuiltin(tool: NeutralTool, nativeName: string, args: Record<string, unknown>, own?: true): { ok: true } | { ok: false; wall: WallReason } {
+  function checkBuiltin(tool: NeutralTool, nativeName: string, args: Record<string, unknown>, own?: true, callId?: string): { ok: true } | { ok: false; wall: WallReason } {
     if (!tools.has(tool)) return { ok: false, wall: { kind: 'tool', tool: nativeName } }
     // "Run commands": ordinary commands run, a destructive one (`commandRisk`) waits for the owner's OK of that command
     // in that folder, unless the grant holds "Full commands". What a command can reach is otherwise the runtime's
     // sandbox, where it has one.
-    if (tool === 'shell') return checkCommand(nativeName, args)
+    if (tool === 'shell') return checkCommand(nativeName, args, callId)
     if (NETWORK_TOOLS.has(tool)) return { ok: true }
     // The runtime's own storage for this bot (Claude Code's saved tool output), which its gate
     // recognised: the runtime reading back what it wrote is never a question for the owner.
@@ -243,7 +243,7 @@ export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
     return { ok: true }
   }
 
-  function checkCommand(nativeName: string, args: Record<string, unknown>): { ok: true } | { ok: false; wall: WallReason } {
+  function checkCommand(nativeName: string, args: Record<string, unknown>, callId?: string): { ok: true } | { ok: false; wall: WallReason } {
     if (tools.has(FULL_COMMANDS_TOOL)) return { ok: true }
     const files = permissions.workspace?.files
     // Every runtime starts a command in the bot's files folder unless the call names another.
@@ -256,7 +256,7 @@ export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
     const botFolders = [files, permissions.workspace?.scratch].filter((folder): folder is string => typeof folder === 'string' && folder.length > 0)
     const risk = classifyCommand(command, { platform: commandPlatform(), botFolders, home: input.home ?? homedir(), ...(cwd ? { cwd } : {}) })
     if (risk.risk === 'ordinary') return { ok: true }
-    if (input.commandApproved?.(command, cwd)) return { ok: true }
+    if (input.commandApproved?.(command, cwd, callId)) return { ok: true }
     return { ok: false, wall: { kind: 'command_needs_approval', tool: nativeName, command, ...(cwd ? { cwd } : {}), rule: risk.rule, reason: risk.reason } }
   }
 }

@@ -296,6 +296,28 @@ describe('who may start one', () => {
     await until(() => !alive(ordinaryPid))
   })
 
+  // The bot holds Full commands, but its main thread is narrowed: a chat turn holds Full commands only when the narrow keeps them.
+  it.each([
+    ['narrowed to Run commands', ['read', 'shell'], false],
+    ['narrowed to Full commands', ['read', 'shell', 'shell_full'], true]
+  ])('a chat turn %s starts a destructive command only when its turn holds Full commands', async (_name, tools, starts) => {
+    await allowCommands()
+    await allowFullCommands()
+    const definitions = f.host.definitions
+    const current = definitions.revision(botId, f.store.registry(botId)!.revision!)!
+    f.store.setPublished(botId, definitions.publishRevision({ ...current, main: { ...current.main, narrow: { tools } } }).revision!)
+    const turn = await chat('Clean up', 'm1')
+    const spawn = vi.spyOn(BotWatchers.prototype, 'start').mockImplementation(() => {})
+    try {
+      const call = () => f.bots.tools.watchers!.start(botId, turn.activation.id, { command: destructive(join(dir, 'never.pid')), brief: 'x' })
+      if (starts) expect(call()).toMatchObject({ watcherId: expect.any(String) })
+      else expect(call).toThrow("owner's OK")
+      expect(spawn).toHaveBeenCalledTimes(starts ? 1 : 0)
+    } finally {
+      spawn.mockRestore()
+    }
+  })
+
   it('work starts one detached (#1360): the run ends with its report, the chat runs while the command does, and the chat wakes when it ends', async () => {
     await allowCommands()
     const turn = await chat('Research and watch', 'm1')

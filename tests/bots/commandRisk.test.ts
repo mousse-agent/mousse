@@ -159,11 +159,14 @@ const TABLE: Record<CommandRuleId, { destructive: Row[]; ordinary: Row[] }> = {
       // No command word: the redirect alone still writes.
       ['> /home/o/.bashrc', POSIX],
       ['>/etc/hosts', POSIX],
-      ['FOO=1 > /home/o/out.txt', POSIX]
+      ['FOO=1 > /home/o/out.txt', POSIX],
+      // The shell opens the redirect in its own folder, not the one a wrapper moves the command to.
+      ['cd /home/o && env -C /home/o/.mousse/bots/files/b1 ls > notes.txt', POSIX]
     ],
     ordinary: [
       ['echo hi > notes.txt', POSIX],
       ['> notes.txt', POSIX],
+      ['env -C /home/o ls > notes.txt', POSIX],
       ['echo hi >> /home/o/log.txt', POSIX],
       ['make 2>&1 > build.log', POSIX],
       ['npm test > /dev/null 2>&1', POSIX],

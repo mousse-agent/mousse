@@ -15,7 +15,7 @@ import { botFixture, chatOf, createBot, finish, start, type BotFixture } from '.
 let f: BotFixture
 let botId: string
 
-const command = (text: string): NormalisedCall => ({ kind: 'builtin', tool: 'shell', nativeName: 'bash', args: { command: text } })
+const command = (text: string, callId?: string): NormalisedCall => ({ kind: 'builtin', tool: 'shell', nativeName: 'bash', args: { command: text }, ...(callId ? { callId } : {}) })
 const cards = () => chatOf(f, botId).filter((message) => message.ask)
 const outside = (name: string) => `rm -rf ${process.platform === 'win32' ? `C:\\owner\\${name}` : `/owner/${name}`}`
 
@@ -69,15 +69,26 @@ describe('a new bot runs commands in auto mode', () => {
     const continued = await start(f, work.workId, 2)
     expect(continued.payload.threadId).toBe(work.payload.threadId)
     expect(continued.prepared.prompt).toContain(outside('project'))
-    expect(continued.prepared.authority.check(command(outside('project')))).toEqual({ ok: true })
-    // The same call checked again at once (a runtime checks one call at several points) still passes.
-    expect(continued.prepared.authority.check(command(outside('project')))).toEqual({ ok: true })
+    expect(continued.prepared.authority.check(command(outside('project'), 'tu_1'))).toEqual({ ok: true })
+    // The same call checked again (Claude checks one call in its hook and again before it runs) still passes.
+    expect(continued.prepared.authority.check(command(outside('project'), 'tu_1'))).toEqual({ ok: true })
+    // Another call of the same command in the same work is a second run: it waits at a new card.
+    expect(continued.prepared.authority.check(command(outside('project'), 'tu_2'))).toMatchObject({ ok: false, wall: { kind: 'escalated' } })
+    await finish(f, continued.payload, 'interrupted', { text: 'Waiting for the OK.', outcome: { interruptedBy: 'bot_wall' } })
+    expect(f.store.activation(work.workId)!.status).toBe('waiting_grant')
+    expect(f.store.openAsks(botId)).toHaveLength(1)
+  })
+
+  it('Allow once lets the work finish, and run again later the command asks again', async () => {
+    const work = await heldAt('Clean up', 'm1')
+    await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow_once')
+    const continued = await start(f, work.workId, 2)
+    expect(continued.prepared.authority.check(command(outside('project'), 'tu_1'))).toEqual({ ok: true })
     await finish(f, continued.payload, 'completed', { text: 'Deleted it.' })
     expect(f.store.activation(work.workId)!.status).toBe('done')
-    // It was one call: run again later, it asks again.
     f.clock.now += 10_000
     const again = await workStarted('Clean up again', 'm2')
-    expect(again.prepared.authority.check(command(outside('project')))).toMatchObject({ ok: false })
+    expect(again.prepared.authority.check(command(outside('project'), 'tu_1'))).toMatchObject({ ok: false })
   })
 
   it('Allow once is used by the first call that takes it: another piece of work gets no second run', async () => {
