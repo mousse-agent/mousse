@@ -4,6 +4,7 @@ import { applyAcrylicIntensity, persistLinuxAcrylicIntensity } from '../lib/acry
 import { applyFrostedComposer, createFrostedComposerSaver } from '../lib/frostedComposer'
 import { Activity, ArrowLeft, Bot, FlaskConical, GitBranch, Keyboard, Laptop, MessagesSquare, Monitor, Palette, PictureInPicture, Plug, Server, Settings, Sparkles, VolumeHigh } from '../lib/icons'
 import { SettingsPageTitle } from './settings/SettingsRow'
+import { ChatWallpaper } from './ChatWallpaper'
 import { SettingsSearch } from './settings/SettingsSearch'
 import { DelayedLoader } from './ui/DelayedLoader'
 import { landOnSettingsAnchor, searchIndex, searchSettings, type SettingsSearchResult, type SettingsSectionId } from '../lib/settingsSearch'
@@ -475,6 +476,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
   if (!settings || !options) {
     return (
       <div data-mousse="settings" data-mousse-guarded={themeGuarded} className="settings-page overlay-page" hidden={!settingsOpen} data-page-hue={activeSectionInfo.hue}>
+        {settingsOpen && <ChatWallpaper />}
         {settingsHeader}
         <div className="settings-body">
           {settingsNav}
@@ -497,6 +499,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
 
   return (
     <div data-mousse="settings" data-mousse-guarded={themeGuarded} className="settings-page overlay-page" hidden={!settingsOpen} data-page-hue={activeSectionInfo.hue}>
+      {settingsOpen && <ChatWallpaper />}
       {settingsHeader}
 
       <div className="settings-body">
