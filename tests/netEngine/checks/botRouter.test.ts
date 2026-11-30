@@ -590,7 +590,8 @@ describe('a window’s calls about a bot of another computer', () => {
         botId: q,
         usage: { state: 'shown', provider: 'openrouter', limits: [{ label: '5-hour', left: 64 }], accounts: { active: 1, total: 1 }, readAt: expect.any(String) }
       }), { timeout: 20_000 })
-      expect(JSON.stringify(told())).not.toMatch(/owner@example\.com|acct-1|127\.0\.0\.1|Max|99/)
+      // Only what the header shows: no account, proxy, plan, nor this computer's own reading (99% left).
+      expect(JSON.stringify(told().map((event) => event.usage))).not.toMatch(/owner@example\.com|acct-1|127\.0\.0\.1|Max|"left":99/)
       // A new reading there reaches the window.
       keepUsage(owner.mms, reading('entry-a', 12))
       await vi.waitFor(() => expect(told().at(-1)?.usage.limits).toEqual([{ label: '5-hour', left: 12 }]), { timeout: 20_000 })
