@@ -2,9 +2,10 @@ import type { NodeId } from '../../../shared/net'
 import { qualifyId } from '../../../shared/threadRef'
 import type { RemoteBotChatListener, RemoteBotChats } from './RemoteBotChats'
 import { qualifyBotResult } from './botIds'
+import { readBotTalkRow, type BotTalkUsage, type BotTalkUsageEvent } from '../../../shared/bots/personal/talkUsage'
 
 /** The events a window hears of a bot of another computer while it shows its chat, named as this computer names it. */
-export type AttachedBotEvent = 'bots.message' | 'bots.changed' | 'bots.activity' | 'bots.reply'
+export type AttachedBotEvent = 'bots.message' | 'bots.changed' | 'bots.activity' | 'bots.reply' | 'bots.usage'
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
@@ -26,6 +27,10 @@ interface Held {
   leases: Set<string>
   handle?: { close(): void }
   opening?: Promise<void>
+  /** The usage its computer told last (`bots.usage`): undefined before any, null when that computer is too old to tell. */
+  usage?: BotTalkUsage | null
+  /** The revision of the bot's model rows it told with it, at Full (`BotTalkRow.rows`). */
+  rows?: string
 }
 
 const keyOf = (node: NodeId, botId: string): string => `${node}\u0000${botId}`
@@ -58,6 +63,8 @@ export class AttachedBots {
     let leased = this.byLease.get(lease)
     if (!leased) this.byLease.set(lease, (leased = new Set()))
     leased.add(key)
+    // A window that shows a chat already open here hears the usage its stream told before.
+    if (held.usage !== undefined) this.emitUsage(held)
     await this.open(held)
   }
 
@@ -136,9 +143,24 @@ export class AttachedBots {
     return held.opening
   }
 
+  private emitUsage(held: Held): void {
+    this.options.emit('bots.usage', { botId: held.qualified, usage: held.usage ?? null, ...(held.rows ? { rows: held.rows } : {}) } satisfies BotTalkUsageEvent)
+  }
+
   private listener(held: Held): RemoteBotChatListener {
     const { node, qualified } = held
     return {
+      // Only what the header shows, checked; a computer from before it tells nothing, and the window says to update it.
+      usage: (value) => {
+        const told = value === undefined ? null : readBotTalkRow(value)
+        if (told === undefined) return
+        // The row goes again for anything about the bot: the windows hear the usage only when it changed.
+        const usage = told?.usage ?? null
+        if (held.usage !== undefined && JSON.stringify([held.usage, held.rows]) === JSON.stringify([usage, told?.rows])) return
+        held.usage = usage
+        held.rows = told?.rows
+        this.emitUsage(held)
+      },
       message: (message) => this.options.emit('bots.message', { botId: qualified, message: qualifyBotResult(node, message) as Record<string, unknown> }),
       row: (bot) => this.options.emit('bots.changed', { botId: qualified, bot: qualifyBotResult(node, { ...bot, id: qualified }) as Record<string, unknown> }),
       // The stream opened, or opened again: a window that shows the chat reads it again, for what came while it was shut.

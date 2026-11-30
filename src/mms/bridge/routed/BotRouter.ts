@@ -262,7 +262,9 @@ export class BotRouter implements BotRouterPort {
     if (!this.options.enabled()) return []
     const self = this.selfNode()
     return (this.options.registry.computers?.() ?? []).flatMap((c) =>
-      c.level === 'full' && c.node !== self ? [{ node: c.node, name: c.name, ...(c.offline || !this.options.online(c.node) ? { offline: true as const } : {}) }] : []
+      c.level === 'full' && c.node !== self
+        ? [{ node: c.node, name: c.name, ...(c.offline || !this.options.online(c.node) ? { offline: true as const } : {}), ...(c.models ? { models: c.models } : {}) }]
+        : []
     )
   }
 

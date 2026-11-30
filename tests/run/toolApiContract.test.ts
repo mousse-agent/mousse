@@ -11,6 +11,7 @@
  * through the registered tool dispatch a runtime's call takes (`createAppToolRegistry`), so the bot's grant, the turn's
  * tools and each handler's own rules all apply.
  */
+import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BOT_ASK_NOT_YET_TEXT, asksOwner, memoryLaneOf, ownerChatTurn, threadsActOf, threadsReadOnlyOf } from '../../src/mms/bots/activation/BotEngine'
 import { BotWatchers } from '../../src/mms/bots/watchers'
@@ -149,12 +150,13 @@ const CHAT_HELD = ['bot_list', 'bot_schedule_add', 'bot_send', 'question_answer'
 function chatTurn(provenance: BotActivationProvenance, memoryLane: BotLane, threadsReadOnly: 'not_owner' | null): Observed {
   const owner = provenance === 'owner_message' || provenance === 'owner_tap'
   const acts = 'ok'
+  const unattended = ['wake', 'question', 'job', 'threadmsg', 'botmsg', 'action_result'].includes(provenance)
   return {
     provenance, memoryLane, threadsReadOnly, held: CHAT_HELD, subagents: false,
     calls: {
-      thread_change: threadsReadOnly ? 'refused:not_granted' : 'ok',
+      thread_change: threadsReadOnly ? 'refused:not_granted' : unattended || provenance === 'owner_tap' ? 'refused:mousse_scope_denied' : 'ok',
       say: memoryLane === 'chat' ? 'ok' : 'refused:failed', remind: acts, watch_start: acts, question_ask: acts, question_withdraw: acts === 'ok' ? 'refused:failed' : acts,
-      question_answer: owner ? 'refused:failed' : 'refused:not_granted (owner only)', bot_list: 'ok', bot_send: acts, work_start: acts, subagent_start: 'refused:unavailable', work_wait: 'refused:not_granted'
+      question_answer: owner ? 'refused:failed' : 'refused:not_granted (owner only)', bot_list: 'ok', bot_send: acts, work_start: owner || unattended ? 'refused:failed' : 'ok', subagent_start: 'refused:unavailable', work_wait: 'refused:not_granted'
     }
   }
 }
@@ -358,8 +360,8 @@ describe('the turn-kind matrix through registered dispatch', () => {
     expect(f.store.question(questionId)).toMatchObject({ status: 'answered', answer: { text: 'The second' } })
   })
 
-  it('one refusal shape on thread and bot turns; work_start retries key on the chat turn and its request, not clientRequestId', async () => {
-    await f.bots.service.chatSend({ botId, text: 'Research flats.', clientRequestId: 'msg' })
+  it('one refusal shape on thread and bot turns; work_start retries key on the saved ask', async () => {
+    const { message } = await f.bots.service.chatSend({ botId, text: 'Research flats near the station and the park.', clientRequestId: 'msg' })
     const turn = await start(f, f.store.activationByKey('chat:msg')!.id)
     const { registry, turns, request } = appToolRegistry(f.runs, fakeAppToolHost().host, { bots: () => ({ host: f.bots.tools }) })
     turns.register(appTurn({ threadId: turn.payload.threadId, runId: turn.payload.runId, accessLevel: 'manage', actor: defaultIntegrationActor(false), bot: turn.prepared.authority }))
@@ -367,9 +369,13 @@ describe('the turn-kind matrix through registered dispatch', () => {
     const workIdOf = (outcome: { text: string }) => (JSON.parse(outcome.text) as { runId: string }).runId
 
     const brief = { title: 'Research', brief: 'Look up flats near the station.' }
-    const first = await call('work_start', { ...brief, clientRequestId: 'a' })
-    const retried = await call('work_start', { ...brief, clientRequestId: 'b' })
-    const other = await call('work_start', { title: 'Research', brief: 'Look up flats near the park.', clientRequestId: 'a' })
+    const activationId = turn.payload.activationId
+    const memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now })
+    memory.append({ botId, activationId, kind: 'owner_msg', lane: 'chat', who: 'owner', sourceKey: 'bm:' + message.id, text: message.text })
+    const [station, park] = f.bots.tools.ownerAsks!.save(botId, activationId, [brief.brief, 'Look up flats near the park.'], memory)
+    const first = await call('work_start', { ...brief, ask: station!.ask, clientRequestId: 'a' })
+    const retried = await call('work_start', { ...brief, ask: station!.ask, clientRequestId: 'b' })
+    const other = await call('work_start', { title: 'Research', brief: 'Look up flats near the park.', ask: park!.ask, clientRequestId: 'a' })
     expect(refusalOf(first) ?? refusalOf(retried) ?? refusalOf(other)).toBeUndefined()
     expect(workIdOf(retried)).toBe(workIdOf(first))
     expect(workIdOf(other)).not.toBe(workIdOf(first))

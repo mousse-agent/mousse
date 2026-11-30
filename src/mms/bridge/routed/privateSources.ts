@@ -2,9 +2,11 @@ import type { MmsProfileServices } from '../../MmsProfileServices'
 import { NetError } from '../../../shared/net'
 import type { SqliteNodePolicy } from '../../net/store/nodePolicy'
 import { botsFeedSource, botStreamSource } from '../remote/BotStreamSources'
+import { botTalkUsages } from '../remote/botTalkUsage'
 import { mmsJson } from '../remote/jsonOutput'
 import { MmsListsSource, type ListsServices } from '../remote/MmsListsSource'
 import { ModelListRevision } from '../remote/modelListRevision'
+import { DevicesHost, devicesHostPorts, DevicesRevision } from './devicesHost'
 import { MmsRemoteBackend } from '../remote/MmsBackend'
 import { MmsThreadSource, type SnapshotBoundary } from '../remote/MmsThreadSource'
 import { parsePrivateKey, terminalParts, type PrivateSpec } from '../remote/privateStreams'
@@ -67,13 +69,23 @@ export class PrivateSources {
   private readonly boundaries = new Map<string, SnapshotBoundary>()
   /** This computer's model-list revision, one for every lists stream: each reader's composer reads the same models. */
   private readonly models: ModelListRevision
+  /** The revision of this computer's Devices page, one for every lists stream as the models' is. */
+  private readonly devices: DevicesRevision | undefined
   constructor(
     private readonly services: MmsProfileServices,
     /** The device's permission limit is read each time a request is shown, so a change applies at once. */
-    private readonly policy: Pick<SqliteNodePolicy, 'get'>
+    private readonly policy: Pick<SqliteNodePolicy, 'get'> & Partial<Pick<SqliteNodePolicy, 'list' | 'onChange'>>
   ) {
     this.threads = new MmsRemoteBackend(services)
     this.models = new ModelListRevision({ harness: services.harness, settings: services.settings })
+    const { list, onChange } = policy
+    this.devices =
+      list && onChange
+        ? new DevicesRevision(new DevicesHost(devicesHostPorts(services, { get: (node) => policy.get(node), list: () => list.call(policy) })), {
+            policy: { onChange: (listener) => onChange.call(policy, listener) },
+            events: services.events
+          })
+        : undefined
   }
 
   snapshot(key: string): unknown {
@@ -138,7 +150,8 @@ export class PrivateSources {
         const lists = new MmsListsSource(this.services as unknown as ListsServices, undefined, {
           private: true,
           reader: spec.reader,
-          models: this.models
+          models: this.models,
+          ...(this.devices ? { devices: this.devices } : {})
         })
         return {
           snapshot: () => lists.snapshot(),
@@ -154,9 +167,10 @@ export class PrivateSources {
       case 'terminal':
         return terminalSource(this.services, spec)
       case 'bots':
-        return botsFeedSource(this.services, spec.reader)
+        // The same model-list revision the lists carry, for a reader at Full: it is read with "Work on threads" off too.
+        return botsFeedSource(this.services, spec.reader, this.models)
       case 'bot':
-        return botStreamSource(this.services, spec.reader, spec.subject)
+        return botStreamSource(this.services, spec.reader, spec.subject, botTalkUsages(this.services, this.models))
     }
   }
 }

@@ -147,6 +147,8 @@ describe('what cleanup keeps', () => {
   // A link Git tracks is a symlink on disk, which Windows creates only with Developer Mode or admin rights.
   it.skipIf(!SYMLINKS)(`makes no copy for a tracked link that is HEAD's${SYMLINKS ? '' : ' (skipped: this computer cannot create symlinks without a privilege)'}`, async () => {
     const f = setup()
+    // Git can default to checking out a tracked link as a plain file even where Windows can create symlinks.
+    git(f.cwd, 'config', 'core.symlinks', 'true')
     symlinkSync('base.txt', join(f.cwd, 'alias')); git(f.cwd, 'add', 'alias'); git(f.cwd, 'commit', '-qm', 'link')
     const info = await f.manager.createWorktree('proof-link-held', f.cwd)
     const result = await f.manager.cleanupValidatedAgentWorktree(info, { safeCheckout: true, keepIgnored: { owner: f.owner } })

@@ -80,6 +80,9 @@ span.bot-header-name { display: flex; align-items: center; gap: 6px; }
 /* A bot of another computer this one can't set up now: greyed, saying why in its title. */
 .bot-header-model[aria-disabled='true'] { opacity: .5; cursor: default; }
 .bot-header-model[aria-disabled='true']:hover { background: none; color: var(--text-secondary); }
+/* At Use its models can't be set from here, but its usage ring stays readable: only the logo is greyed. */
+.bot-header-model[data-usage-only='true'] { opacity: 1; }
+.bot-header-model[data-usage-only='true'] > :not(.bot-model-ring) { opacity: .5; }
 .bot-model-ring { position: absolute; inset: 0; pointer-events: none; }
 .bot-model-ring-track { fill: none; stroke: color-mix(in srgb, var(--text-secondary) 18%, transparent); }
 .bot-model-ring-fill { fill: none; stroke: var(--usage-level); stroke-linecap: round; }

@@ -6,8 +6,10 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
+import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { createBotModelResolver } from '../../src/mms/bots/model/BotModelResolver'
 import type { BotRuntimeHold } from '../../src/mms/bots/seams'
+import { botItemTools } from '../../src/mms/run/mcp/appTools/botItems'
 import { botTools, workModelChoice, type BotAppToolDeps } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
@@ -39,9 +41,12 @@ describe('work on a model the owner named', () => {
   let botId: string
   let choices: BotWorkChoices
   let tools: Map<string, MousseTool>
+  let memory: BotMemoryStore
 
   beforeEach(async () => {
     f = botFixture()
+    memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now, timeZone: () => 'UTC' })
+    f.host.ownerAskMemory = memory
     await f.bots.reconcileOnStartup()
     botId = (await createBot(f, { name: 'Pip', description: 'Research things for me.', reply: 'Hello.' })).botId
     f.bots.setOwnerSlots(botId, ROWS)
@@ -49,16 +54,21 @@ describe('work on a model the owner named', () => {
     choices = structuredClone(CHOICES)
     // The real tools on the real engine; only the provider list is given.
     const deps: BotAppToolDeps = { host: f.bots.tools, models: { pickable: async () => choices.options, workChoices: async () => choices } }
-    tools = new Map(botTools(() => deps).map((tool) => [tool.name, tool]))
+    const items = botItemTools(() => ({ memory, activationOf: f.bots.tools.activationOf, ownerAsks: f.bots.tools.ownerAsks }))
+    tools = new Map([...botTools(() => deps), ...items].map((tool) => [tool.name, tool]))
   })
 
   afterEach(() => f.close())
 
   /** The owner's message, and its chat turn started. */
   async function chat(text: string, id: string) {
-    await f.bots.service.chatSend({ botId, text, clientRequestId: id })
+    const { message } = await f.bots.service.chatSend({ botId, text, clientRequestId: id })
     const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
-    return { activation, ...(await start(f, activation.id)) }
+    const started = await start(f, activation.id)
+    memory.append({ botId, kind: 'owner_msg', lane: 'chat', who: 'owner', activationId: activation.id, sourceKey: 'bm:' + message.id, text })
+    const saved = await call(activation.id, 'asks_save', { asks: [text] })
+    expect(saved.isError, saved.text).toBeFalsy()
+    return { activation, ...started, ask: saved.value.asks[0].ask as string }
   }
 
   /** A tool call from the turn on `activationId`'s thread, as the bot makes it. */
@@ -100,7 +110,7 @@ describe('work on a model the owner named', () => {
   it('runs that work on the named model, keeps it across a restart, and leaves the chat and the next work on the rows', async () => {
     const turn = await chat('Compare three vacuums, and do this one with Opus on high', 'm1')
     expect(turn.prepared.selection).toEqual({ instanceId: 'claude', model: 'sonnet' })
-    const started = await call(turn.activation.id, 'work_start', { title: 'Vacuum comparison', brief: 'Compare three vacuums.', model: { instanceId: 'claude', model: 'opus', effort: 'high' } })
+    const started = await call(turn.activation.id, 'work_start', { ask: turn.ask, title: 'Vacuum comparison', brief: 'Compare three vacuums.', model: { instanceId: 'claude', model: 'opus', effort: 'high' } })
     expect(started.value).toMatchObject({ status: 'started', model: { name: 'Opus 5.5', entry: 'Claude Code', effort: 'high' } })
     const workId = started.value.runId as string
     // The work line names it, with the details on hover.
@@ -123,7 +133,7 @@ describe('work on a model the owner named', () => {
     await finish(f, turn.payload, 'completed', { text: 'On it.' })
     // The next work without a model runs on the row, and its line names none.
     const next = await chat('Now look up train times', 'm2')
-    const plain = await call(next.activation.id, 'work_start', { title: 'Train times', brief: 'Look up train times.' })
+    const plain = await call(next.activation.id, 'work_start', { ask: next.ask, title: 'Train times', brief: 'Look up train times.' })
     expect(plain.value.model).toBeUndefined()
     expect(f.bots.service.get(botId).summary.work?.find((item) => item.id === plain.value.runId)?.model).toBeUndefined()
     expect((await start(f, plain.value.runId)).prepared.selection).toEqual({ instanceId: 'claude', model: 'sonnet' })
@@ -131,7 +141,7 @@ describe('work on a model the owner named', () => {
 
   it('the bot\'s usual model named again is a pin the line does not mention', async () => {
     const turn = await chat('Do it with Sonnet', 'm1')
-    const started = await call(turn.activation.id, 'work_start', { title: 'Job', brief: 'Do it.', model: { instanceId: 'claude', model: 'sonnet' } })
+    const started = await call(turn.activation.id, 'work_start', { ask: turn.ask, title: 'Job', brief: 'Do it.', model: { instanceId: 'claude', model: 'sonnet' } })
     expect(started.value.model).toBeUndefined()
     expect(f.bots.service.get(botId).summary.work?.[0]?.model).toBeUndefined()
     expect(f.store.activation(started.value.runId)!.modelOverride).toMatchObject({ mode: 'named', instanceId: 'claude', model: 'sonnet' })
@@ -140,7 +150,7 @@ describe('work on a model the owner named', () => {
   it('a pick not offered, on an entry that can\'t run work, or at a level the model lacks is refused and nothing starts', async () => {
     const turn = await chat('Do this one with GPT-9 on Cursor', 'm1')
     const before = runs().length
-    const refused = async (model: Record<string, unknown>) => (await call(turn.activation.id, 'work_start', { title: 'Job', brief: 'Do it.', model })).text
+    const refused = async (model: Record<string, unknown>) => (await call(turn.activation.id, 'work_start', { ask: turn.ask, title: 'Job', brief: 'Do it.', model })).text
     expect(await refused({ instanceId: 'cursor', model: 'gpt-9' })).toBe('Work can\'t run on Cursor: it can\'t keep to my permissions. Nothing was started. Tell the owner plainly, and ask what they want.')
     expect(await refused({ instanceId: 'codex', model: 'gpt-9' })).toMatch(/^Work can't run on Codex: it's signed out\./)
     expect(await refused({ instanceId: 'claude', model: 'gpt-9' })).toMatch(/^Claude Code doesn't offer that model for your work now/)
@@ -154,7 +164,7 @@ describe('work on a model the owner named', () => {
     const turn = await chat('Use the cheap one on OpenRouter for this', 'm1')
     f.pickMiss = (pick) => (pick.instanceId === 'pi:openrouter' ? { label: 'Cheap Model on OpenRouter', reason: 'off' } : undefined)
     const mark = f.resolved.length
-    const started = await call(turn.activation.id, 'work_start', { title: 'Cheap job', brief: 'Do it cheaply.', model: { instanceId: 'pi:openrouter', model: 'cheap/model' } })
+    const started = await call(turn.activation.id, 'work_start', { ask: turn.ask, title: 'Cheap job', brief: 'Do it cheaply.', model: { instanceId: 'pi:openrouter', model: 'cheap/model' } })
     await flush()
     expect(f.store.activation(started.value.runId)).toMatchObject({ status: 'failed', endReason: 'bot_pick_unavailable', selection: null })
     // Only the named pick was tried for the work: never the row it would have used.
@@ -174,7 +184,7 @@ describe('work on a model the owner named', () => {
     await finish(f, hello.payload, 'completed', { text: 'Hello again.' })
     // Work itself can't start work, with or without a model.
     const turn = await chat('Research this', 'm1')
-    const started = await call(turn.activation.id, 'work_start', { title: 'Job', brief: 'Do it.' })
+    const started = await call(turn.activation.id, 'work_start', { ask: turn.ask, title: 'Job', brief: 'Do it.' })
     await start(f, started.value.runId)
     expect((await call(started.value.runId, 'work_start', { title: 'More', brief: 'More.', model: pick })).isError).toBe(true)
     expect((await call(started.value.runId, 'model_list', {})).isError).toBe(true)
@@ -205,11 +215,13 @@ describe('work on a model the owner named', () => {
     await finish(f, hello.payload, 'completed', { text: 'Hello again.' })
     // The owner names a model for this one work: it wins over the slot.
     const turn = await chat('Do the Swift job with the cheap one on OpenRouter', 'm1')
-    const both = await call(turn.activation.id, 'work_start', { title: 'Swift job', brief: 'Do it.', slot: 'iosdev', model: { instanceId: 'pi:openrouter', model: 'cheap/model' } })
+    const both = await call(turn.activation.id, 'work_start', { ask: turn.ask, title: 'Swift job', brief: 'Do it.', slot: 'iosdev', model: { instanceId: 'pi:openrouter', model: 'cheap/model' } })
     expect((await start(f, both.value.runId)).prepared.selection).toEqual({ instanceId: 'pi:openrouter', model: 'cheap/model' })
     // Without slots, the bot is told to leave slot out.
     f.bots.setCustomSlot(botId, 'iosdev', null)
-    expect((await call(turn.activation.id, 'work_start', { title: 'Swift', brief: 'Do it.', slot: 'iosdev' })).text).toBe('Your owner has set up no custom slots: leave slot out. Nothing was started.')
+    await finish(f, turn.payload, 'completed', { text: 'On it.' })
+    const next = await chat('Do another Swift job', 'm2')
+    expect((await call(next.activation.id, 'work_start', { ask: next.ask, title: 'Swift', brief: 'Do it.', slot: 'iosdev' })).text).toBe('Your owner has set up no custom slots: leave slot out. Nothing was started.')
   })
 
   it('the work chip names the model, with the details on hover', () => {

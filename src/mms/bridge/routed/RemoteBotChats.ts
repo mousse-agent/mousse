@@ -63,6 +63,11 @@ export interface RemoteBotChatListener {
   message?(message: RemoteBotMessage): void
   /** The bot's row, from its chat stream. */
   row?(bot: BotFeedRow): void
+  /**
+   * The usage of the provider the bot talks on, as its computer told it with the bot's row (`talk`, `BotTalkRow`),
+   * unchecked: from the snapshot and each `bots.changed` after it; undefined from a computer too old to tell.
+   */
+  usage?(usage: unknown): void
   /** A display-only note (`bots.activity`, `bots.reply`): shown, never kept. */
   delta?(type: string, data: unknown): void
   /** The chat stream ended (`code`); the copy stays unless the bot was lost. */
@@ -191,7 +196,7 @@ export class RemoteBotChats {
     if (!isRecord(value) || value.kind !== 'mousse.bot' || !isRecord(value.page) || !Array.isArray(value.page.messages)) return
     const messages = value.page.messages.filter(isMessage)
     this.trimmed(this.options.safely('copy a bot chat',() => this.options.store.replaceChat(chat.node, chat.botId, messages, this.kept())))
-    if (isRecord(value.bot)) this.each(chat, (listener) => listener.row?.(value.bot as unknown as BotFeedRow))
+    if (isRecord(value.bot)) this.row(chat, value.bot)
     this.each(chat, (listener) => listener.changed?.())
     this.each(chat, (listener) => listener.snapshot?.())
   }
@@ -205,8 +210,15 @@ export class RemoteBotChats {
       this.each(chat, (listener) => listener.changed?.())
       this.each(chat, (listener) => listener.message?.(message))
     } else if (type === 'bots.changed' && isRecord(data.bot)) {
-      this.each(chat, (listener) => listener.row?.(data.bot as unknown as BotFeedRow))
+      this.row(chat, data.bot)
     }
+  }
+
+  /** The bot's row from its chat stream: the usage it carries (`talk`) is told apart, and the row goes on without it. */
+  private row(chat: OpenChat, bot: Record<string, unknown>): void {
+    const { talk, ...row } = bot
+    this.each(chat, (listener) => listener.row?.(row as unknown as BotFeedRow))
+    this.each(chat, (listener) => listener.usage?.(talk))
   }
 
   /** The chats open here, which the total cap never takes. */

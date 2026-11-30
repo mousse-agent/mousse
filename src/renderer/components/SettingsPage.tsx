@@ -20,7 +20,7 @@ import { useLocalProjects } from '../hooks/useLocalProjects'
 import { onProviderListingsChanged } from '../lib/providerSnapshots'
 import { ProvidersSettings } from './providers/ProvidersSettings'
 import { SpeechSettings } from '../speech/SpeechSettings'
-import { EngineDevicesSection } from './netEngine/EngineDevicesSection'
+import { DevicesSettings } from './netEngine/DevicesSettings'
 import { ActivitySection } from './ActivitySection'
 import { accountSection, takePendingSettingsAnchor, takePendingSettingsSection } from '../lib/settingsNavigation'
 import { mousseIdAvailable, useMousseIdAvailable, useMousseIdStore } from '../stores/mousseIdStore'
@@ -583,7 +583,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
 
           {activeSection === 'connections' && (
           <section id="connections" className="settings-section">
-            <EngineDevicesSection />
+            <DevicesSettings />
           </section>
           )}
         </div>

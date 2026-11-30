@@ -74,6 +74,7 @@ import { RoutedTerminals, type TerminalClaim } from './terminals'
 import { withHiddenBots } from '../remote/botReach'
 import { withLegacySettledAtIn } from '../../../shared/archivedAt'
 import { parseRoutedAgentBot, parseRoutedAgentMark, RemoteAgentCalls, type RemoteAgentCall } from './remoteAgent'
+import { DevicesHost, devicesHostPorts } from './devicesHost'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import { botTerminalOwner } from '../../../shared/bots/personal/terminal'
 
@@ -159,6 +160,8 @@ export interface OwnerRoutesOptions {
    * row of its own in the audit (`project.first_open`). It stands in for the first-use notice when both are due.
    */
   onFirstProject?: (info: { node: NodeId; name: string; projectName?: string }) => void
+  /** Settings → Devices of this computer for another one (`devices.*`); made from `services` and `policy` without it. */
+  devices?: DevicesHost
   /** How long a device may be away before its terminals end, and how often that is looked at (tests shorten them). */
   terminalAwayMs?: number
   terminalSweepMs?: number
@@ -429,9 +432,12 @@ export class OwnerRoutes {
       policy: options.policy,
       deviceName: (node) => options.deviceName?.(node) ?? 'another computer'
     })
+    this.devices = options.devices ?? new DevicesHost(devicesHostPorts(options.services, options.policy))
   }
   /** Calls marked as an agent's (`remoteAgent.ts`). */
   private readonly remoteAgent: RemoteAgentCalls
+  /** Settings → Devices of this computer, read and changed from another one (`devices.*`). */
+  readonly devices: DevicesHost
 
   register(): void {
     for (const [method, row] of Object.entries(ROUTED_METHODS))
@@ -698,6 +704,23 @@ export class OwnerRoutes {
           ? { ledgerResultMaxBytes: ROUTED_LEDGER_RESULT_MAX_BYTES }
           : { ephemeral: true }),
       validate: (params) => validateRoutedParams(method, row, params),
+      // Settings → Devices of this computer: only one of its paired computers, never a phone, may call it or look up
+      // what it answered. A confirmed change that ended the caller's own Full control answers the call that made it,
+      // even when that call was stopped while the change ran (`DevicesHost.write` never stops half way).
+      ...(method.startsWith('devices.')
+        ? {
+            authorize: (_params: unknown, context: RpcContext) => this.devices.admit(context.caller.node),
+            authorizeResult: (_execution: unknown, caller: RpcContext['caller']) => this.devices.admit(caller.node),
+            ...(row.durable
+              ? {
+                  finishesOnCancel: true,
+                  answersOwnCut: (result: unknown) =>
+                    (result as { ok?: unknown; result?: { cut?: unknown } } | null)?.ok === true &&
+                    (result as { result: { cut?: unknown } }).result?.cut === true
+                }
+              : {})
+          }
+        : {}),
       // A display-only key (a bot's name and face) is no part of what a retry is matched on (#2010).
       ...(ROUTED_DISPLAY_ONLY_KEYS[method] ? { ledgerMatch: (params: unknown) => withoutKeys(params, ROUTED_DISPLAY_ONLY_KEYS[method]!) } : {}),
       handle: (params, context) =>
@@ -740,8 +763,9 @@ export class OwnerRoutes {
     // The first folder it registers as a project here, in the same way.
     const firstFolder = method === 'projects.open' && !audit.has(node, 'project.first_open')
     // The first change a device makes on a thread here, in any form (a send, a rename, a save, a Git action).
+    // A change of this computer's devices is not work on its threads.
     const firstUse =
-      row.durable && !row.sequenced && !row.terminal && !this.toldFirstUse.has(node) && !audit.has(node, 'thread.first_use')
+      row.durable && !row.sequenced && !row.terminal && !method.startsWith('devices.') && !this.toldFirstUse.has(node) && !audit.has(node, 'thread.first_use')
     let slot: TerminalClaim | undefined
     try {
       // Nothing has run yet: a call that was cancelled before it started is a refusal, not an unknown outcome.
@@ -821,7 +845,10 @@ export class OwnerRoutes {
           } satisfies RoutedReply
         const sent = typeof params.data === 'string' ? Buffer.byteLength(params.data) : 0
         result = await verdict.apply(sent, () => this.dispatch(method, row, params, context, head))
-      } else if (method === 'providers.events')
+      } else if (method === 'devices.read') result = await this.devices.read(node)
+      // Settings → Devices of this computer: the host decides, from this computer's own row for the caller.
+      else if (method.startsWith('devices.')) result = await this.devices.write(node, method, params)
+      else if (method === 'providers.events')
         // What happened to the provider operations this computer started here, from memory (never the ledger or disk).
         result = this.options.providerEvents?.read(node, params.after) ?? { cursor: 0, events: [] }
       else result = marked ? await this.remoteAgent.run(method, params, marked) : await this.dispatch(method, row, params, context, head, slot)

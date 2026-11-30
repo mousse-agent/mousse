@@ -104,6 +104,31 @@
     "digest": "2a27f073e7829290",
     "security": "4f2aa5f92e3a87e6"
   },
+  "devices.block": {
+    "version": 1,
+    "digest": "a782debd8982502d",
+    "security": "6f4539c345ae2836"
+  },
+  "devices.policy": {
+    "version": 1,
+    "digest": "305522d474a4b492",
+    "security": "6f4539c345ae2836"
+  },
+  "devices.read": {
+    "version": 1,
+    "digest": "e1b2634dfa7c5469",
+    "security": "2455464eaace895f"
+  },
+  "devices.remove": {
+    "version": 1,
+    "digest": "1acfc7def474cbe8",
+    "security": "6f4539c345ae2836"
+  },
+  "devices.workOnThreads": {
+    "version": 1,
+    "digest": "153b2c15294d07dd",
+    "security": "6f4539c345ae2836"
+  },
   "editor.ask": {
     "version": 1,
     "digest": "e1b2634dfa7c5469",

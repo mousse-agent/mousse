@@ -24,6 +24,7 @@ import { profilePreferenceKey } from '../../lib/profilePreferences'
 import { centerWithin } from '../../lib/shellScroll'
 import { motionOff } from '../../lib/motion'
 import { Collapse } from '../ui/Collapse'
+import { useOwnerModels } from './botOwnerModels'
 import { canonicalModelName, modelNameFromId, shortModelName } from '../../../shared/modelNames'
 
 type Icon = ComponentType<{ size?: number; strokeWidth?: number; className?: string; 'aria-hidden'?: boolean }>
@@ -275,6 +276,9 @@ function RunsOn({ bot, state }: { bot: BotSummary; state: RunsOnState }) {
   const { choices, error } = state
   const allComputers = useBotsStore((s) => s.allComputers)
   const remoteComputers = useBotsStore((s) => s.remoteComputers)
+  // A bot of another computer: its models are read again when that computer's change (they reach `choices` through
+  // the store, as a pick in the header's model menu does).
+  useOwnerModels(bot)
   if (!choices) return error ? <p className="bot-about-empty" role="alert">{error}</p> : null
   const name = bot.name
   const slots = choices.slots
@@ -307,6 +311,7 @@ function RunsOn({ bot, state }: { bot: BotSummary; state: RunsOnState }) {
           unavailableProviders={choices.unavailableProviders}
           slots={slots}
           borrows
+          {...(bot.lives ? { offeredBy: bot.lives.node } : {})}
           {...(choices.named ? { named: choices.named } : {})}
           {...(choices.imageProviders ? {
             image: {

@@ -27,7 +27,7 @@ import { useComputers } from '../../lib/computers'
 import { isLocalEntry, refreshLocalModels } from '../../lib/localModels'
 import { isComputer, worksOnThreads, type Device } from '../../lib/netDevices'
 import { takePendingAddProvider, takePendingProvider, takePendingProvidersComputer } from '../../lib/settingsNavigation'
-import { Select } from '../ui/Select'
+import { ComputerPicker } from '../settings/ComputerPicker'
 import { AddProviderDialog, type AddProviderHandlers } from './AddProviderDialog'
 import { ApiSetupRow } from './ApiSections'
 import type { InstanceActions } from './CliSections'
@@ -125,26 +125,17 @@ export function ProvidersSettings(props: ProvidersSettingsProps) {
       window.removeEventListener('mousse:settings-providers-computer', toComputer)
     }
   }, [])
-  const menu =
-    computers.length > 0 ? (
-      <span className="prov-scope" title="Changes on this page apply to the chosen computer">
-        <span className="prov-scope-label">Applying settings for</span>
-        <Select
-          ariaLabel="Computer"
-          size="small"
-          value={node ?? ''}
-          onChange={setChosen}
-          options={[
-            { value: '', label: 'This device' },
-            ...computers.map((entry) => ({
-              value: entry.node,
-              label: entry.online ? entry.name : `${entry.name} (offline)`,
-              disabled: !entry.online && entry.node !== node
-            }))
-          ]}
-        />
-      </span>
-    ) : null
+  const menu = (
+    <ComputerPicker
+      value={node ?? ''}
+      onChange={setChosen}
+      computers={computers.map((entry) => ({
+        node: entry.node,
+        name: entry.name,
+        ...(entry.online ? {} : { note: 'offline', disabled: true })
+      }))}
+    />
+  )
   return (
     <ProvidersComputerContext.Provider value={node ? { node, name: computer!.name } : {}}>
       <ProvidersPage key={node ?? ''} {...props} computerMenu={menu} />

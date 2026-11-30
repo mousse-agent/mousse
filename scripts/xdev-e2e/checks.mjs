@@ -592,7 +592,7 @@ export const CHECKS = [
   },
   {
     id: 'busy',
-    title: "pc's call slots full (1 stream): app calls say busy, bot calls still work",
+    title: "pc's call slots full (1 stream): app calls say busy within about 2 s, bot calls still work",
     async run() {
       await recreate('pc', { XDEV_APP_STREAMS: '1' })
       try {
@@ -602,10 +602,12 @@ export const CHECKS = [
         const other = calls.filter((answer) => !answer.ok && answer.kind !== 'busy')
         if (!busy.length) fail(`no call said busy: ${calls.map(said).join('; ')}`)
         if (other.length) fail(`other failures: ${other.map(said).join('; ')}`)
+        const fastest = Math.min(...busy.map((answer) => answer.ms))
+        // The refused-stream wait (MOUSSE_NET_ENGINE_REFUSED_STREAM_WAIT_MS, 2 s) and some slack.
+        if (fastest > 4_000) fail(`the first busy took ${fastest} ms`)
         const bots = await sessions.laptop.call('bots.remote.list', undefined, { timeoutMs: 60_000 })
         const listed = expectOk('bots.remote.list while full', bots).bots.some((bot) => bot.id === qualified('laptop', 'pc', world.pcBot.id))
         if (!listed) fail('the pc bot is missing from the list')
-        const fastest = Math.min(...busy.map((answer) => answer.ms))
         return { result: 'PASS', detail: `${busy.length}/12 said busy (first after ${fastest} ms), ${calls.filter((a) => a.ok).length} worked; bots.remote.list ${bots.ms} ms` }
       } finally {
         await recreate('pc', { XDEV_APP_STREAMS: '' })

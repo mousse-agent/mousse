@@ -2,7 +2,7 @@
 /**
  * Cross-device end-to-end checks in Docker (#2287, stage 5). Opt in: only a person or an agent runs it.
  *
- *   node scripts/xdev-e2e.mjs [--build] [--only <check>[,<check>]] [--list] [--keep] [--json <file>]
+ *   node scripts/xdev-e2e.mjs [--build [--engine <dir>]] [--only <check>[,<check>]] [--list] [--keep] [--json <file>]
  *   node scripts/xdev-e2e.mjs --down
  *
  * Starts three Mousse computers (`pc`, `laptop`, `third`), a fourth (`old`) and a local relay
@@ -18,6 +18,8 @@
  * exact error kind and how long it took. It prints one line per check: PASS, FAIL or SKIP, the time, what it saw.
  *
  * --build   build the images again (the first run builds them; later runs reuse them, so rebuild after a change)
+ * --engine  with --build: build the helper and the relay from the committed HEAD of this local mousse-net checkout
+ *           instead of the pinned commit, to check an engine change before it is pinned
  * --only    run only these checks (`--list` names them)
  * --keep    leave everything running afterwards (`docker exec -it xdev-e2e-pc-1 bash`, then `xdev call <method>`)
  * --json    also write every result to this file
@@ -26,7 +28,8 @@
  * Needs Docker with Linux containers, and about 12 GB of disk for the images and the build cache.
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -75,12 +78,35 @@ export const network = (name) => `${PROJECT}_${name}`
 /** A shell command in a computer's container, as root. */
 export const sh = (name, command, options) => docker(['exec', container(name), 'sh', '-c', command], options)
 
-function buildImage() {
-  const engine = readFileSync(join(root, 'native', 'net-helper', 'ENGINE_COMMIT'), 'utf8').trim()
-  console.log(`building the images from ${root} (mousse-net ${engine.slice(0, 9)})`)
+/**
+ * Builds the images: the helper and the relay from the pinned mousse-net commit, or with `engineDir` from that local
+ * checkout's committed HEAD (exported with `git archive`, so its build output and uncommitted files stay out).
+ */
+function buildImage(engineDir) {
+  let engine = readFileSync(join(root, 'native', 'net-helper', 'ENGINE_COMMIT'), 'utf8').trim()
+  let source
+  if (engineDir) {
+    const git = (argv) => {
+      const run = spawnSync('git', ['-C', resolve(engineDir), ...argv], { encoding: 'utf8' })
+      if (run.status !== 0) throw new Error(`git ${argv.join(' ')} in ${engineDir} failed: ${(run.stderr || '').trim()}`)
+      return run.stdout.trim()
+    }
+    engine = git(['rev-parse', 'HEAD'])
+    source = mkdtempSync(join(tmpdir(), 'xdev-engine-'))
+    git(['archive', '--format=tar', '-o', join(source, 'engine.tar'), 'HEAD'])
+    const tar = spawnSync('tar', ['-xf', 'engine.tar'], { cwd: source })
+    if (tar.status !== 0) throw new Error(`could not unpack the engine from ${engineDir}`)
+    rmSync(join(source, 'engine.tar'))
+  }
+  console.log(`building the images from ${root} (mousse-net ${engine.slice(0, 9)}${engineDir ? ` from ${engineDir}` : ''})`)
   const common = ['-f', join(here, 'Dockerfile'), '--build-arg', `ENGINE_COMMIT=${engine}`]
-  docker(['build', '--target', 'net', '-t', 'xdev-e2e-net:latest', ...common, root], { quiet: false, timeoutMs: 3 * 3600_000 })
-  docker(['build', '-t', 'xdev-e2e-app:current', ...common, root], { quiet: false, timeoutMs: 3 * 3600_000 })
+  if (source) common.push('--build-context', `engine=${source}`)
+  try {
+    docker(['build', '--target', 'net', '-t', 'xdev-e2e-net:latest', ...common, root], { quiet: false, timeoutMs: 3 * 3600_000 })
+    docker(['build', '-t', 'xdev-e2e-app:current', ...common, root], { quiet: false, timeoutMs: 3 * 3600_000 })
+  } finally {
+    if (source) rmSync(source, { recursive: true, force: true })
+  }
 }
 
 /** Removes what this script made: its containers, networks and volumes, and with `images` its images too. */
@@ -366,7 +392,9 @@ async function main() {
   const unknown = only?.filter((id) => !CHECKS.some((check) => check.id === id)) ?? []
   if (unknown.length) throw new Error(`no such check: ${unknown.join(', ')} (--list names them)`)
   if (docker(['version'], { allowFail: true }).ok === false) throw new Error('Docker does not answer: start it first')
-  if (has('--build') || !docker(['image', 'inspect', 'xdev-e2e-app:current'], { allowFail: true }).ok) buildImage()
+  const engineDir = flag('--engine')
+  if (engineDir && !has('--build')) throw new Error('--engine needs --build')
+  if (has('--build') || !docker(['image', 'inspect', 'xdev-e2e-app:current'], { allowFail: true }).ok) buildImage(engineDir)
   down(false)
   const results = []
   try {

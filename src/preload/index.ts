@@ -166,6 +166,7 @@ import type {
   SignInResponse
 } from '../shared/harness/types'
 import type { BotReplyEvent, BotsPersonalV2EventData } from '../shared/bots/personal/methods'
+import type { BotTalkUsageEvent } from '../shared/bots/personal/talkUsage'
 import type { BotBrowserFrameEvent, BotBrowserView } from '../shared/bots/personal/browser'
 import type { ThreadBrowserFrameEvent } from '../shared/browser/threadView'
 import type { PlatformRequestApi, PlatformRequestErrorShape, PlatformRequestMethod, PlatformResponse } from '../shared/platform'
@@ -972,6 +973,12 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, event: BotReplyEvent) => cb(event)
       ipcRenderer.on('bots:reply', handler)
       return () => ipcRenderer.removeListener('bots:reply', handler)
+    },
+    /** The usage of the provider a bot of another computer talks on, while this window shows its chat (`bots.usage`). */
+    onUsage: (cb: (event: BotTalkUsageEvent) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, event: BotTalkUsageEvent) => cb(event)
+      ipcRenderer.on('bots:usage', handler)
+      return () => ipcRenderer.removeListener('bots:usage', handler)
     },
     /** A picture of a bot's browser this window watches (`bots.browser.watch`), pushed as the page paints. */
     onBrowserFrame: (cb: (event: BotBrowserFrameEvent) => void): (() => void) => {

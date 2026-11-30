@@ -1,51 +1,16 @@
 import type { ProviderUsage } from '../../../shared/providerAuth'
-import { formatUsd, orderUsageWindows, remainingNow, summarizeAccounts } from '../../lib/subscriptionUsage'
+import { CLAUDE_USAGE_ID, usageLimits, type BotTalkUsage, type BotUsageLimit } from '../../../shared/bots/personal/talkUsage'
+import { remainingNow } from '../../../shared/usageLimits'
+import { formatUsd } from '../../lib/subscriptionUsage'
 import { activeAccountsLabel } from '../UsageAccountsView'
 
 /**
  * What a bot header's model button shows of the usage of the provider the bot talks on: a ring for the share left of
  * the limit with the least left (or of a spend budget), and a tooltip naming each. Only the readings the service keeps
- * are used; no ring never stands for 100%.
+ * are used; no ring never stands for 100%. A bot of another computer is told by its computer (`remoteUsageReading`).
  */
 
-/** The usage page's id for Claude: its limits count only as the CLI API proxy reads them. */
-export const CLAUDE_USAGE_ID = 'claude-subscription'
-
-/** One limit of the provider: its name ("5-hour", "Weekly"), the share left and when it resets. */
-export interface BotUsageLimit {
-  label: string
-  left: number
-  resetsAt?: string
-}
-
-/**
- * Whether a limit counts for `model`: every limit does, except a model's own weekly ("Weekly · Fable", id
- * `seven_day_<name>` or `model_<name>`), which counts only while that model is the one picked. A surface's weekly
- * ("Weekly · Cowork") names no model, so it never counts.
- */
-export function limitApplies(id: string, label: string, model: string): boolean {
-  const bare = id.replace(/^\d+:/, '')
-  if (!bare.startsWith('seven_day_') && !bare.startsWith('model_')) return true
-  const scope = (label.split('·').at(-1) ?? '').trim().toLowerCase().split(/\s+/)[0] ?? ''
-  return scope !== '' && model.toLowerCase().includes(scope)
-}
-
-/**
- * The provider's limits that count for `model`, shortest first, each with a number. A provider read through several
- * accounts (the Claude CLI API proxy) gives each limit pooled across them, as the Usage page shows it; any other gives
- * its own windows. Empty when nothing reports a number.
- */
-export function usageLimits(usage: ProviderUsage, now: number, model: string): BotUsageLimit[] {
-  if (usage.accounts?.length) {
-    return summarizeAccounts(usage.accounts, now).flatMap((summary) => summary.remaining === undefined || !limitApplies(summary.id, summary.heading, model) ? []
-      : [{ label: summary.heading, left: summary.remaining, ...(summary.resetsAt ? { resetsAt: summary.resetsAt } : {}) }])
-  }
-  if (usage.status !== 'available') return []
-  return orderUsageWindows(usage.windows).flatMap((window) => {
-    const left = remainingNow(window, now)
-    return left === undefined || !limitApplies(window.id, window.label, model) ? [] : [{ label: window.label, left, ...(window.resetsAt ? { resetsAt: window.resetsAt } : {}) }]
-  })
-}
+export { CLAUDE_USAGE_ID, limitApplies, nextReading, usageLimits, type BotUsageLimit } from '../../../shared/bots/personal/talkUsage'
 
 /** When a limit resets, in words: the time today ("3:40 PM"), else the day ("Mon"). */
 export function resetWords(resetsAt: string, now: number): string | undefined {
@@ -101,14 +66,6 @@ export function usageReading(usage: ProviderUsage | undefined, now: number, mode
   return note ? { ...reading, tooltip: `${reading.tooltip}\n${note}` } : reading
 }
 
-/**
- * The reading to show when a new one comes: a read that failed (not reachable, timed out) keeps the numbers shown
- * before, which then say when they are from once they are old; any other replaces them.
- */
-export function nextReading(previous: ProviderUsage | undefined, next: ProviderUsage): ProviderUsage {
-  return next.status === 'error' && !next.accounts?.length && previous && previous.status !== 'error' ? previous : next
-}
-
 function shownReading(usage: ProviderUsage, now: number, model: string): BotUsageReading {
   const limits = usageLimits(usage, now, model)
   if (limits.length) {
@@ -121,5 +78,39 @@ function shownReading(usage: ProviderUsage, now: number, model: string): BotUsag
     return { left: Math.max(0, Math.min(100, (credit.balanceUsd / credit.limitUsd) * 100)), tooltip: `${formatUsd(credit.balanceUsd)} of ${formatUsd(credit.limitUsd)} left` }
   }
   if (credit?.usedUsd !== undefined) return { tooltip: `${formatUsd(credit.usedUsd)} spent so far` }
+  return { tooltip: NO_USAGE_INFO }
+}
+
+export const READING_USAGE = 'Reading usage…'
+
+/**
+ * The ring and tooltip for a bot of another computer, from what its computer told (`BotTalkUsage`, `bots.usage`):
+ * undefined, nothing heard yet; null, that computer is too old to tell. A pooled limit takes the newest step of its
+ * sign-ins' resets that has passed; any other limit whose reset has passed since counts as started over. Old numbers say
+ * when they are from, as a reading here does. `home` names that computer.
+ */
+export function remoteUsageReading(usage: BotTalkUsage | null | undefined, now: number, home: string): BotUsageReading {
+  if (usage === undefined) return { tooltip: READING_USAGE }
+  if (usage === null) return { tooltip: `Update Mousse on ${home} to see usage` }
+  if (usage.state === 'reading') return { tooltip: READING_USAGE }
+  if (usage.state === 'read_failed') return { tooltip: `Couldn't read usage on ${home}` }
+  if (usage.state !== 'shown') return { tooltip: NO_USAGE_INFO }
+  const note = staleNote(usage.readAt, now)
+  const dated = (reading: BotUsageReading): BotUsageReading => (note ? { ...reading, tooltip: `${reading.tooltip}\n${note}` } : reading)
+  const limits = (usage.limits ?? []).map((limit): BotUsageLimit => {
+    // A pooled limit follows its sign-ins' resets one by one, as that computer worked them out.
+    if (limit.steps) {
+      const step = limit.steps.filter((each) => Date.parse(each.at) <= now).at(-1)
+      const current = step ?? limit
+      return { label: limit.label, left: current.left, ...(current.resetsAt ? { resetsAt: current.resetsAt } : {}) }
+    }
+    // A limit's own window starts over when it resets.
+    return { label: limit.label, left: remainingNow({ remainingPercent: limit.left, ...(limit.resetsAt ? { resetsAt: limit.resetsAt } : {}) }, now) ?? limit.left, ...(limit.resetsAt ? { resetsAt: limit.resetsAt } : {}) }
+  })
+  if (limits.length) {
+    const pooled = usage.accounts ? `\n${usage.accounts.active} of ${usage.accounts.total} accounts active` : ''
+    return dated({ left: Math.min(...limits.map((limit) => limit.left)), tooltip: usageTooltip(limits, now) + pooled })
+  }
+  if (usage.budgetLeft !== undefined) return dated({ left: usage.budgetLeft, tooltip: `Budget: ${Math.round(usage.budgetLeft)}% left` })
   return { tooltip: NO_USAGE_INFO }
 }
