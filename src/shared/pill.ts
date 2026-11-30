@@ -48,6 +48,16 @@ export type PillContentBounds = {
 
 export const PILL_BEAD_SIZE: Record<PillSize, number> = { small: 48, medium: 56, large: 64 }
 
+/**
+ * How far the pill's fixed window reaches past the bead's box on each side, in the page's CSS pixels. Sideways it holds
+ * the 360 px composer and toasts beside the smallest bead, with their shadow. Up or down it holds Quick chat's
+ * seven-line composer with a full reply toast, a bot list of a dozen bots, More and the meeting card.
+ */
+export const PILL_FRAME_REACH = { x: 336, y: 440 }
+
+/** A part the pill draws, in the page's CSS pixels: the window takes clicks there and lets the rest through. */
+export type PillShapeRect = { x: number; y: number; width: number; height: number }
+
 export type PillSettings = {
   enabled?: boolean
   /** Null uses the built-in bot. */
