@@ -164,6 +164,25 @@
       "expiresAt": "2026-11-29T23:11:36.197Z"
     },
     {
+      "task": "provider-cli-rollback",
+      "session": "Animatrix-14ab96",
+      "machine": "Animatrix",
+      "branch": "provider-cli-rollback",
+      "paths": [
+        "src/mms/harness/agents/install.ts",
+        "src/mms/harness/vendors/codex/installation.ts",
+        "src/mms/harness/acp/presets/antigravity",
+        "src/mms/harness/gateway.ts",
+        "src/mms/harness/workedVersions.ts",
+        "src/mms/harness/driver.ts",
+        "src/mms/harness/drivers",
+        "src/renderer/components/providers/CliSections.tsx",
+        "src/shared/harness/status.ts"
+      ],
+      "claimedAt": "2026-11-30T04:44:21.649Z",
+      "expiresAt": "2026-11-30T06:44:21.649Z"
+    },
+    {
       "task": "provider-rollback",
       "session": "Animatrix-1dc891",
       "machine": "Animatrix",
