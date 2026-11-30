@@ -132,6 +132,11 @@ describe('where a routed terminal starts', () => {
     const inside = await create(o, t.id, { cwd: join(home, 'sub') })
     expect(inside.ok).toBe(true)
     expect(resolve(spawned.at(-1)!.options.cwd)).toBe(resolve(home, 'sub'))
+    await close(o, t.id, (inside.result as { ptyId: string }).ptyId)
+    // A folder inside that is not there is refused: a shell started in it would end at once.
+    const count = spawned.length
+    expect(await create(o, t.id, { cwd: join(home, 'gone') })).toMatchObject({ ok: false, error: { code: 'folder_missing' } })
+    expect(spawned).toHaveLength(count)
   }, 180_000)
 
   it('starts a thread with no folder in its own terminal workspace, and takes no folder of the caller for it', async () => {
