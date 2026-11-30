@@ -151,6 +151,18 @@
       "expiresAt": "2026-11-29T06:08:27.353Z"
     },
     {
+      "task": "issue-565-pill-focus-return",
+      "session": "Aeonix-6034da",
+      "machine": "Aeonix",
+      "branch": "issue-565-pill-focus-return",
+      "paths": [
+        "src/main/pill/PillWindow.ts",
+        "tests/pillWindowFocus.test.ts"
+      ],
+      "claimedAt": "2026-11-30T00:28:01.264Z",
+      "expiresAt": "2026-11-30T02:28:01.264Z"
+    },
+    {
       "task": "issue-565-pill-menu-placement",
       "session": "Aeonix-1b86ac",
       "machine": "Aeonix",
