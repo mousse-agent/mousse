@@ -459,6 +459,20 @@ describe('a meeting that stopped early', () => {
     meetings.records.set(id, { id, sources: ['microphone'], state: 'interrupted', startedAt: '2026-11-30T09:00:00.000Z', segments })
   }
 
+  it('is offered even when a newer one that stopped with nothing heard came after it', async () => {
+    await mount({
+      before: (meetings) => {
+        interrupted([{ start: 0, end: 4000, source: 'You', text: 'Let us start.' }])(meetings)
+        // A Start that failed later leaves an empty interrupted record.
+        const empty = '00000000-0000-4000-8000-0000000000b1'
+        meetings.records.set(empty, { id: empty, sources: ['microphone'], state: 'interrupted', startedAt: '2026-11-30T11:00:00.000Z', segments: [] })
+      }
+    })
+    await vi.waitFor(() => expect(notice()?.textContent).toContain('A meeting recording stopped early'))
+    await click(button('Make notes from what was recorded'))
+    expect(bridge.meetings.finish).toHaveBeenCalledWith(PROFILE, '00000000-0000-4000-8000-0000000000a9')
+  })
+
   it('is offered when the pill opens, and Make notes finishes it into Notes ready', async () => {
     await mount({ before: interrupted([{ start: 0, end: 4000, source: 'You', text: 'Let us start.' }]) })
     await vi.waitFor(() => expect(notice()?.textContent).toContain('A meeting recording stopped early'))
