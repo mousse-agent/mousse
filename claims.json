@@ -123,6 +123,17 @@
       "expiresAt": "2026-11-29T23:51:49.985Z"
     },
     {
+      "task": "issue-2287-daemon-computer-status",
+      "session": "Animatrix-5b3a44",
+      "machine": "Animatrix",
+      "branch": "issue-2287-daemon-computer-status",
+      "paths": [
+        "docs/plans/online-status.md"
+      ],
+      "claimedAt": "2026-11-30T01:14:27.269Z",
+      "expiresAt": "2026-11-30T03:14:27.269Z"
+    },
+    {
       "task": "issue-514-continue-interrupted-runs",
       "session": "LAPTOP-HIEROJK7-af5e25",
       "machine": "LAPTOP-HIEROJK7",
