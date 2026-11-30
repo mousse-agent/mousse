@@ -254,20 +254,6 @@
       "expiresAt": "2026-11-29T23:17:45.384Z"
     },
     {
-      "task": "streaming-turn-renders",
-      "session": "Animatrix-91c8a9",
-      "machine": "Animatrix",
-      "branch": "streaming-turn-renders",
-      "paths": [
-        "src/renderer/components/sideCard/BranchPicker.tsx",
-        "src/renderer/hooks/useThreadBranch.ts",
-        "src/renderer/chat/components/agent-elements/markdown.tsx",
-        "src/renderer/stores/appStore.ts"
-      ],
-      "claimedAt": "2026-11-30T02:41:19.580Z",
-      "expiresAt": "2026-11-30T04:41:19.580Z"
-    },
-    {
       "task": "t3/remote-chain-hold-2045",
       "session": "LAPTOP-HIEROJK7-5b5be2",
       "machine": "LAPTOP-HIEROJK7",
