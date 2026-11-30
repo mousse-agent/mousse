@@ -71,6 +71,22 @@ export function sendTransition(state: SendState, event: SendEvent, sizes: readon
   return state
 }
 
+/**
+ * One value of a send: its size and digest, known before the send opens, and its bytes, read when they go (a file of up
+ * to 25 MiB is read only then, one value at a time). `read` throws what the person sees when the bytes are no longer
+ * those (a file changed or gone since).
+ */
+export interface SendValue {
+  size: number
+  blob: BlobId
+  read(): Promise<Uint8Array>
+}
+
+/** A value already in memory (a thread call's large value, as its JSON). */
+export function valueOfBytes(bytes: Uint8Array): SendValue {
+  return { size: bytes.length, blob: `blb_${createHash('sha256').update(bytes).digest('hex')}` as BlobId, read: async () => bytes }
+}
+
 /** What a send asks of the routed client: each call made the way every routed call is made. */
 export interface SendDeps {
   /** `routed.send.open`, a change sent with a fresh request id each time (each answer is where the send stands now). */
@@ -79,8 +95,11 @@ export interface SendDeps {
   put(stage: string, offset: number, bytes: Uint8Array, onHeld: (received: number) => void, signal: AbortSignal): Promise<number>
   /** After a lost link: waits for it to come back, or throws what the person sees (offline). */
   reconnected(signal: AbortSignal): Promise<void>
-  /** The call that names the values (`stagedValues`), sent once and found again by its request id. */
-  call(staged: Record<string, string>, signal: AbortSignal): Promise<RoutedReply>
+  /**
+   * The call that names the values by the ids the other computer holds them under (`stages`, in order), sent once and
+   * found again by its request id.
+   */
+  call(stages: readonly string[], signal: AbortSignal): Promise<RoutedReply>
   /** How long the send may go without the other computer holding more, before it ends with `stalled()`. */
   stallMs: number
   stalled(): Error
@@ -112,17 +131,22 @@ function eventOfWriteError(error: unknown): SendEvent {
  * accepted. There is no fixed total time: the send ends only when the other computer has held no more for `stallMs`.
  */
 export async function sendWithValues(
-  values: ReadonlyArray<{ key: string; value: unknown }>,
+  values: readonly SendValue[],
   request: { send: string; method: string },
   deps: SendDeps,
   outer: AbortSignal
 ): Promise<RoutedReply> {
-  const bytes = values.map(({ value }) => Buffer.from(JSON.stringify(value)))
-  for (const value of bytes)
-    if (value.length > ROUTED_STAGE_ITEM_BYTES)
-      throw new DomainRpcError('too_large', 'That is too large to send to another computer.', { bytes: value.length, max: ROUTED_STAGE_ITEM_BYTES })
-  const sizes = bytes.map((value) => value.length)
-  const items = bytes.map((value) => ({ size: value.length, blob: `blb_${createHash('sha256').update(value).digest('hex')}` as BlobId }))
+  for (const value of values)
+    if (value.size > ROUTED_STAGE_ITEM_BYTES)
+      throw new DomainRpcError('too_large', 'That is too large to send to another computer.', { bytes: value.size, max: ROUTED_STAGE_ITEM_BYTES })
+  const sizes = values.map((value) => value.size)
+  const items = values.map(({ size, blob }) => ({ size, blob }))
+  // The bytes of the value being sent, read once for all its writes (a lost link sends the rest of it again).
+  let reading: { index: number; bytes: Promise<Uint8Array> } | undefined
+  const bytesOf = (index: number): Promise<Uint8Array> => {
+    if (reading?.index !== index) reading = { index, bytes: values[index]!.read() }
+    return reading.bytes
+  }
   const stall = new AbortController()
   const signal = AbortSignal.any([outer, stall.signal])
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -175,8 +199,16 @@ export async function sendWithValues(
       if (now.kind === 'sending') {
         const index = now.held.findIndex((held, at) => held < sizes[at]!)
         const from = now.held[index]!
+        let bytes: Uint8Array
         try {
-          const end = await deps.put(stages[index]!, from, bytes[index]!.subarray(from), (received) => step({ kind: 'held', item: index, received }), signal)
+          bytes = await bytesOf(index)
+        } catch (error) {
+          // The value is no longer what the send opened with: it ends, and the message does not go.
+          step({ kind: 'refused', error })
+          continue
+        }
+        try {
+          const end = await deps.put(stages[index]!, from, bytes.subarray(from), (received) => step({ kind: 'held', item: index, received }), signal)
           step({ kind: 'held', item: index, received: end })
         } catch (error) {
           if (signal.aborted) {
@@ -199,7 +231,7 @@ export async function sendWithValues(
       // `complete`: the message goes. Its own deadline is the call's, from now; the stall no longer applies.
       clearTimeout(timer)
       try {
-        step({ kind: 'answered', reply: await deps.call(Object.fromEntries(values.map(({ key }, index) => [key, stages[index]!])), outer) })
+        step({ kind: 'answered', reply: await deps.call(stages, outer) })
       } catch (error) {
         step({ kind: 'refused', error })
       }

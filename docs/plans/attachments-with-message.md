@@ -68,11 +68,11 @@ Lost link or a refused offset: back to `reserving` after the link is back (the c
 |---|---|---|---|
 | 6a | Receiver: `routed.send.open`, the send tables and state, the bulk write on `mousse.put`, accept-when-complete, accepted state for retries. Advertised, unused. | — | `tests/net/bridge/routed/sendManifest.test.ts`, `tests/netEngine/stagedUpload.test.ts`, `staging.test.ts` |
 | 6b | Sender: thread sends to a computer that offers `send.open` use it; same-thread order; older computers keep the #2280/#2303 path. | 6a | `tests/net/bridge/routed/sendUpload.test.ts`; two paired dev instances, an image across a dropped link |
-| 6c | Bots' file uploads (`bots.stage`) move onto the manifest path. | 6b | bot file tests |
+| 6c | A message with files to a bot on another computer goes as one send: `bots.send.open` (Use, behind the bot gate) opens it in the routed staging, bound to the device and to that bot's chat (method `bots.chat.send:<botId>`); the bytes go on `mousse.put`, each chunk checked against the bot gate (the device's bot level and the bot in its reach, not "Work on threads"); `bots.chat.send` version 2 names the files as `sent: [{ stage, name }]`, taken only when the whole send is in, handed to the chat by their paths (copied into the bot's files folder, never read into memory), and answered from the ledger on a retry. To a computer without `bots.send.open`, or over a link without the bulk lane, files go ahead with `bots.stage` as before. | 6b | `tests/net/bridge/routed/sendManifest.test.ts`, `sendUpload.test.ts`, `tests/netEngine/checks/botRouter.test.ts` |
 
-**What stays for older computers.** `routed.stage` (whole upload) stays for computers from before parts; `routed.stage.open` / `routed.stage.part` stay for computers from before `send.open`; `bots.stage` stays until 6c, and then for computers from before it. Nothing is retired until no supported peer version lacks the new path.
+**What stays for older computers.** `routed.stage` (whole upload) stays for computers from before parts; `routed.stage.open` / `routed.stage.part` stay for computers from before `send.open`; `bots.stage` (and `staged` on `bots.chat.send`) stays for computers from before `bots.send.open`, and for links without the bulk lane. There is no minimum peer version, so nothing is retired until no supported peer version lacks the new path.
 
 ## Not covered here
 
 - The window matching an unconfirmed send by text instead of receipt (#2287 council's second finding) is separate.
-- Bot uploads (6c).
+- A bot send's held files are not dropped the moment the device loses the bot (as `bots.stage`'s are): its bytes stop at the next chunk, the message is refused, and what was held goes with the send's hour.
