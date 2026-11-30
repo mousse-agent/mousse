@@ -3,6 +3,7 @@ import { botActionRefusal } from '../../shared/bots/personal/actionRefusal'
 import { useEffect } from 'react'
 import { create } from 'zustand'
 import type { BotChatMessage, BotChatQuote, BotChip, BotDetail, BotSummary } from '../../shared/bots/personal/chat'
+import type { BotTalkUsage } from '../../shared/bots/personal/talkUsage'
 import type { BotLook } from '../../shared/bots/personal/look'
 import type { BotMemoryEntry } from '../../shared/bots/personal/memory'
 import type { BotModelPick, BotModelSlots } from '../../shared/bots/personal/definition'
@@ -184,6 +185,11 @@ interface BotsState {
   notes: Record<string, BotLocalNote[]>
   /** Each bot's slots and the models it can pick, for `/model`'s list and its suggestions (`bots.model.get`). */
   modelInfo: Record<string, BotsPersonalV2Result<'bots.model.get'>>
+  /**
+   * The usage of the provider each bot of another computer talks on, as its computer told it while a window here showed
+   * its chat (`bots.usage`); null when that computer is too old to tell. This computer's bots read their own.
+   */
+  talkUsage: Record<string, BotTalkUsage | null>
   /** Adds a line to the bot's chat for the owner alone. */
   addNote(botId: string, text: string, error?: boolean): void
   /** Reads the bot's slots and models again (`modelInfo`); the error's words when they could not be read, else null. */
@@ -569,6 +575,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (event?.reread && !event.botId) for (const botId of focusedRemote.keys()) void bots().focus(botId, true).catch(() => undefined)
       }),
       events.onReply?.((event) => noteBotReply(event)),
+      events.onUsage?.((event) => {
+        if (typeof event?.botId === 'string') set((state) => ({ talkUsage: { ...state.talkUsage, [event.botId]: event.usage ?? null } }))
+      }),
       events.onMessage?.((event) => { if (event?.botId && event.message) putMessages(event.botId, [event.message]) }),
       events.onActivity?.((event) => {
         if (!event?.botId) return
@@ -585,7 +594,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
   return {
     profileId: null, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
     reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, aboutOpen: false, aboutFocus: null, dialog: null,
-    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, marks: {}, filter: DEFAULT_BOT_FILTER,
+    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, talkUsage: {}, marks: {}, filter: DEFAULT_BOT_FILTER,
 
     activate(profileId) {
       if (get().profileId === profileId) return
@@ -606,7 +615,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       clearBotLiveReplies()
       set({ profileId, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
         reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, aboutOpen: false, aboutFocus: null, dialog: null,
-    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
+    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, talkUsage: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
       marksInFlight = 0
       listShown = false
       subscribe()
@@ -1292,6 +1301,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
             chatLoad: withoutKey(state.chatLoad, botId),
             details: withoutKey(state.details, botId),
             modelInfo: withoutKey(state.modelInfo, botId),
+            talkUsage: withoutKey(state.talkUsage, botId),
             live: withoutKey(state.live, botId),
             pending: withoutKey(state.pending, botId),
             marks,

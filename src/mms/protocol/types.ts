@@ -651,6 +651,7 @@ export type ProtocolEventType =
   | 'bots.message'
   | 'bots.activity'
   | 'bots.reply'
+  | 'bots.usage'
   | 'run.event'
   | 'run.stop-requested'
   | 'run.steer-accepted'

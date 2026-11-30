@@ -63,6 +63,11 @@ export interface RemoteBotChatListener {
   message?(message: RemoteBotMessage): void
   /** The bot's row, from its chat stream. */
   row?(bot: BotFeedRow): void
+  /**
+   * The usage of the provider the bot talks on, as its computer told it, unchecked: from the snapshot (undefined when
+   * that computer is too old to tell) and from each display-only `bots.usage` after it.
+   */
+  usage?(usage: unknown): void
   /** A display-only note (`bots.activity`, `bots.reply`): shown, never kept. */
   delta?(type: string, data: unknown): void
   /** The chat stream ended (`code`); the copy stays unless the bot was lost. */
@@ -166,7 +171,10 @@ export class RemoteBotChats {
       (code) => this.ended(chat, code),
       this.streamOptions(node, botId),
       // Display only: passed on as it comes, never written.
-      (type, data) => this.each(chat, (listener) => listener.delta?.(type, data))
+      (type, data) => {
+        if (type !== 'bots.usage') this.each(chat, (listener) => listener.delta?.(type, data))
+        else if (isRecord(data) && data.botId === botId && isRecord(data.usage)) this.each(chat, (listener) => listener.usage?.(data.usage))
+      }
     )
     if (this.closed || this.chats.get(keyOf(node, botId)) !== chat || !chat.listeners.size) {
       handle.close()
@@ -192,6 +200,7 @@ export class RemoteBotChats {
     const messages = value.page.messages.filter(isMessage)
     this.trimmed(this.options.safely('copy a bot chat',() => this.options.store.replaceChat(chat.node, chat.botId, messages, this.kept())))
     if (isRecord(value.bot)) this.each(chat, (listener) => listener.row?.(value.bot as unknown as BotFeedRow))
+    this.each(chat, (listener) => listener.usage?.(value.usage))
     this.each(chat, (listener) => listener.changed?.())
     this.each(chat, (listener) => listener.snapshot?.())
   }

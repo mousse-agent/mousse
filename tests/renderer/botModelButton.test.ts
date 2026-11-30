@@ -2,7 +2,7 @@
 /**
  * A bot's model button in its chat header: the logo of the provider it talks on, ringed by the usage left as the
  * service keeps it, following each reading the service pushes, asking for the 5-minute refresh only while it shows a
- * ring, and opening the bot's four model rows.
+ * ring, and opening the bot's four model rows. A bot of another computer rings what that computer tells (`bots:usage`).
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -11,6 +11,7 @@ import { fakeBots, installPreload, summary, type FakeBots } from './fakeBotsClie
 import { clearPrivateBotDrafts } from '../../src/renderer/components/bots/privateBotDrafts'
 import { setAnimationSpeed } from '../../src/renderer/lib/motion'
 import type { ProviderUsage } from '../../src/shared/providerAuth'
+import type { BotTalkUsage, BotTalkUsageEvent } from '../../src/shared/bots/personal/talkUsage'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -120,12 +121,38 @@ it('opens the bot\'s four model rows, each on its model', async () => {
 /** Pip, living on the owner's laptop, as `bots.remote.list` names it here. */
 const remotePip = (level: 'use' | 'full') => summary('n_laptop:b_pip', { name: 'Pip', lives: { node: 'n_laptop', name: 'Laptop', level } })
 
+/** What the laptop tells of the provider Pip talks on there: its 5-hour limit with `left` percent left. */
+const told = (left: number, extra: Partial<BotTalkUsage> = {}): BotTalkUsageEvent => ({
+  botId: 'n_laptop:b_pip',
+  usage: { state: 'shown', provider: 'claude', limits: [{ label: '5-hour', left }], readAt: new Date().toISOString(), ...extra }
+})
+
+it('with Full bot access there, a bot of another computer rings what its computer tells, never this computer\'s own reading, and follows each update', async () => {
+  // This computer's own Claude reading (72% left) is of other sign-ins: the laptop's bot never shows it.
+  await open(pooled(72), remotePip('full'))
+  expect(watchUsage).not.toHaveBeenCalled()
+  // Nothing told yet: no ring, and it says so.
+  expect(ring()).toBeNull()
+  expect(button()?.title).toBe('Reading usage…')
+  await act(async () => fake.emit.usage(told(31, { accounts: { active: 2, total: 3 } })))
+  expect(button()?.title).toMatch(/^5-hour: 31% left\n2 of 3 accounts active$/)
+  expect(button()?.title).not.toMatch(/72%/)
+  expect(ring()?.getAttribute('data-usage-level')).toBe('getting-low')
+  // The next reading there replaces it.
+  await act(async () => fake.emit.usage(told(6)))
+  expect(button()?.title).toBe('5-hour: 6% left')
+  expect(ring()?.getAttribute('data-usage-level')).toBe('critical')
+  // A read there that failed with nothing before it, and a computer from before this: no ring, saying why.
+  await act(async () => fake.emit.usage({ botId: 'n_laptop:b_pip', usage: { state: 'read_failed', provider: 'claude' } }))
+  expect(ring()).toBeNull()
+  expect(button()?.title).toBe("Couldn't read usage on Laptop")
+  await act(async () => fake.emit.usage({ botId: 'n_laptop:b_pip', usage: null }))
+  expect(button()?.title).toBe('Update Mousse on Laptop to see usage')
+})
+
 it('with Full bot access there, a bot of another computer opens its rows read from there, and a pick is saved there by its qualified id', async () => {
   await open(pooled(72), remotePip('full'))
   expect(fake.client.model).toHaveBeenCalledWith('n_laptop:b_pip')
-  // The ring reads this computer's providers, which a bot there does not run on.
-  expect(ring()).toBeNull()
-  expect(watchUsage).not.toHaveBeenCalled()
   await act(async () => button()!.click())
   const menu = host.querySelector<HTMLElement>('[role="dialog"][aria-label="Pip\'s models"]')!
   expect([...menu.querySelectorAll('.bot-model-row-label')].map((label) => label.textContent)).toEqual(['Talk', 'Light work', 'Medium work', 'Hard work'])
@@ -136,12 +163,27 @@ it('with Full bot access there, a bot of another computer opens its rows read fr
   expect(fake.calls).toContainEqual(['setSlots', 'n_laptop:b_pip', { slots: { talk: { instanceId: 'claude', model: 'claude-opus-5-5' } } }])
 })
 
-it('with Use bot access there, its model button shows greyed, saying why, reads nothing there and opens nothing', async () => {
+it('with Use bot access there, its button rings what its computer tells and says why its models can\'t be changed, reading and opening nothing', async () => {
   await open(pooled(72), remotePip('use'))
   expect(button()?.getAttribute('aria-disabled')).toBe('true')
+  // Until its computer tells anything, the greyed button alone.
   expect(button()?.title).toBe('Needs Full bot access on Laptop')
+  expect(ring()).toBeNull()
+  await act(async () => fake.emit.usage(told(44)))
+  expect(button()?.title).toBe('5-hour: 44% left\nNeeds Full bot access on Laptop')
+  expect(ring()?.getAttribute('data-usage-level')).toBe('getting-low')
   await act(async () => button()!.click())
   expect(host.querySelector('[role="dialog"][aria-label="Pip\'s models"]')).toBeNull()
   expect(fake.client.model).not.toHaveBeenCalled()
+  expect(watchUsage).not.toHaveBeenCalled()
   expect(fake.calls.some(([name]) => name === 'setSlots')).toBe(false)
+})
+
+it('a bot of another computer that is offline shows the greyed button saying so, whatever it told before', async () => {
+  const away = summary('n_laptop:b_pip', { name: 'Pip', lives: { node: 'n_laptop', name: 'Laptop', level: 'full', offline: true } })
+  await open(pooled(72), away)
+  await act(async () => fake.emit.usage(told(44)))
+  expect(button()?.getAttribute('aria-disabled')).toBe('true')
+  expect(button()?.title).toBe('Laptop is offline')
+  expect(ring()).toBeNull()
 })

@@ -1,4 +1,6 @@
 import type { BotChatMessage, BotChip, BotSummary } from '../../../shared/bots/personal/chat'
+import type { BotTalkUsage } from '../../../shared/bots/personal/talkUsage'
+import type { BotTalkUsages } from './botTalkUsage'
 import type { BotAttention } from '../../../shared/bots/personal/telling'
 import type { BotReachPort } from '../../protocol/botReachPort'
 import { NetError } from '../../../shared/net'
@@ -59,12 +61,25 @@ export interface BotStreamSnapshot {
   version: 1
   bot: BotFeedRow
   page: RemoteBotPage
+  /**
+   * The usage of the provider the bot talks on, as its header rings it (`BotTalkUsage`); each change comes as
+   * `bots.usage`. Absent from an older computer, which the reader's window then names.
+   */
+  usage?: BotTalkUsage
 }
 
-/** A bot's stream records: a chat row added or changed, the bot's row, its live chip and its reply as it is written. */
+/**
+ * A bot's stream records: a chat row added or changed, the bot's row, the usage of the provider it talks on, its live
+ * chip and its reply as it is written.
+ */
 export interface BotStreamEvents {
   'bots.message': { botId: string; message: RemoteBotMessage }
   'bots.changed': { botId: string; bot: BotFeedRow }
+  /**
+   * The usage of the provider the bot talks on, each time it changes (`BotTalkUsage`). Display only, never stored; a
+   * reader that opens the stream later gets it in the snapshot.
+   */
+  'bots.usage': { botId: string; usage: BotTalkUsage }
   'bots.activity': { botId: string; activationId: string; chip: BotChip | null; status?: string }
   /**
    * The bot's chat turn writing its reply, from the bot's home thread: the reply's text so far (`text`, assistant rows
@@ -214,8 +229,11 @@ export function botsFeedSource(services: BotStreamsServices, reader: string): So
   }
 }
 
-/** One bot's chat for `reader`, which must reach it: its row, its newest messages, then each change as it comes. */
-export function botStreamSource(services: BotStreamsServices, reader: string, botId: string): Source {
+/**
+ * One bot's chat for `reader`, which must reach it: its row, its newest messages and, with `talkUsage`, the usage of the
+ * provider it talks on, then each change as it comes.
+ */
+export function botStreamSource(services: BotStreamsServices, reader: string, botId: string, talkUsage?: Pick<BotTalkUsages, 'usage' | 'watch'>): Source {
   const port = (): BotStreamsBotsPort => {
     const bots = services.personalBots
     if (!bots) throw new NetError('stream_unknown', 'This bot is gone.')
@@ -238,7 +256,13 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
     snapshot: () => {
       reached()
       const bot = row()
-      const snapshot: BotStreamSnapshot = { kind: 'mousse.bot', version: 1, bot, page: fittedBotPage(port().service.chatList(botId), botId) }
+      const snapshot: BotStreamSnapshot = {
+        kind: 'mousse.bot',
+        version: 1,
+        bot,
+        page: fittedBotPage(port().service.chatList(botId), botId),
+        ...(talkUsage ? { usage: talkUsage.usage(botId) } : {})
+      }
       return mmsJson(snapshot)
     },
     watch: (listener, onError) => {
@@ -327,9 +351,18 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
       bots.events.on('activity', activity)
       services.orchestrator.on('thread-message', added)
       services.orchestrator.on('thread-message-updated', updated)
+      // Display-only, so a reader from before it ignores it; a reader that opens the stream later has it in its snapshot.
+      // What reading the offered entries changes, right after the stream opens, is a fresh snapshot instead:
+      // the reader may not hear notes yet, and a snapshot is kept for it.
+      const offUsage = talkUsage?.watch(
+        botId,
+        (usage) => send({ type: 'bots.usage', ephemeral: true, data: { botId, usage } satisfies BotStreamEvents['bots.usage'] }),
+        () => send({ snapshot: true })
+      )
       return () => {
         stopped = true
         if (pending !== undefined) clearTimeout(pending)
+        offUsage?.()
         bots.events.off('changed', changed)
         bots.events.off('message', message)
         bots.events.off('activity', activity)
