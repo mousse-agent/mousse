@@ -13,7 +13,8 @@ type Vector = { name: string; label: EngineLabel } & (
   | { rawHeader: Header; reset: string }
 )
 
-// Copied from mousse-net PR #49 so the test can run without network access.
+// Vendored from mousse-agent/mousse-net at 8c3d1cd7c91217e7a244ac6462732a0f97a64823
+// (spec/vectors/app-session/session.json). Replay runs offline.
 const vectors = JSON.parse(readFileSync(new URL('./fixtures/app-session.json', import.meta.url), 'utf8')) as {
   version: number
   cases: Vector[]
