@@ -153,6 +153,19 @@
       "expiresAt": "2026-11-30T06:21:18.297Z"
     },
     {
+      "task": "mousse/fix-open-items-promise-tracking",
+      "session": "Animatrix-38bf88",
+      "machine": "Animatrix",
+      "branch": "mousse/fix-open-items-promise-tracking",
+      "paths": [
+        "src/mms/bots",
+        "src/mms/run/mcp/appTools/botItems.ts",
+        "src/shared/bots/personal"
+      ],
+      "claimedAt": "2026-11-30T04:41:17.237Z",
+      "expiresAt": "2026-11-30T06:41:17.237Z"
+    },
+    {
       "task": "one-click-actions",
       "session": "Animatrix-3a2aed",
       "machine": "Animatrix",
