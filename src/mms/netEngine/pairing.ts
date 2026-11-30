@@ -723,10 +723,6 @@ export class EnginePairing {
       options.arrival === 'link'
         ? { arrival: 'link' as const, ...(options.confirmed ? { confirmed: options.confirmed } : {}) }
         : undefined
-    if (came && !helper.has('confirmed-link'))
-      throw new NetError('bad_request', 'Update networking to pair from a pasted link, or scan its QR code.', {
-        details: { reason: 'not_supported' }
-      })
     // Checked here first too, so a link that would be refused writes nothing; the helper checks it again.
     if (came && came.confirmed?.replace(/[\s-]/g, '').toLowerCase() !== shortDeviceId(facts.host))
       throw new NetError(
@@ -734,6 +730,10 @@ export class EnginePairing {
         came.confirmed ? 'That isn’t the id of the computer in this link.' : 'Confirm the other computer’s id first.',
         { details: { reason: 'pairing_failed' } }
       )
+    if (came && !helper.has('confirmed-link'))
+      throw new NetError('bad_request', 'Update networking to pair from a pasted link, or scan its QR code.', {
+        details: { reason: 'not_supported' }
+      })
     const { peers } = this.port
     // Connect approves the ticket's destinations (§1.3); the ticked routes of this computer go in pairback.
     const approved = approvedHints(facts.routes)
