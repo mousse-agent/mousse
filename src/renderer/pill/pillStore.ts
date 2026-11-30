@@ -1,11 +1,12 @@
 import { create } from 'zustand'
 import { DEFAULT_PILL_SETTINGS, type PillContentBounds, type PillSize, type PillSizeRequest } from '../../shared/pill'
+import { placePill } from '../../shared/pillPlacement'
 import type { MousseSettings } from '../../shared/settings'
 import { botIdToStore, botListGroups, type PillBot } from './pillBots'
 import { beadBox, botMenuHeight, composerMinHeight, meetingCardSizeRequest, moreMenuHeight, quickChatSizeRequest, restSizeRequest, restToastSizeRequest, sizeKey, type PillMenu } from './pillLayout'
 
 /**
- * What the pill is doing. Each mode shows its own parts and asks main for its own size:
+ * What the pill is doing. Each mode shows its own parts, laid out by the page inside the window's fixed frame:
  * - `rest`: the bead; hovered, the capsule with its buttons; the bot list and More above or below it.
  * - `quickChat`: the composer and the reply toast (B3).
  * - `voice`: the voice capsule (C5).
@@ -49,7 +50,7 @@ export interface PillPanel {
 
 /**
  * How long the pointer rests on the bead before its buttons open, and how long it stays off the pill before they close,
- * in ms. A pass across the pill or a brief slip off its edge then changes nothing: the window does not resize or flicker.
+ * in ms. A pass across the pill or a brief slip off its edge then changes nothing: the buttons do not flicker.
  */
 export const HOVER_OPEN_DELAY = 130
 export const HOVER_CLOSE_DELAY = 280
@@ -65,10 +66,11 @@ export interface PillState {
   look: PillLook
   /** This profile's bots on this computer (`pillBotsOf`). */
   bots: PillBot[]
-  /** The window main last returned: its size and where the bead sits in it. */
-  content: PillContentBounds
-  /** The mode `content` was sized for. Until main returns the window for a new mode, the pill still draws the old one. */
-  sizedMode: PillMode
+  /**
+   * The window's fixed frame, as main last returned it: its size and the bead's spot in it, in CSS pixels. Hover, menus,
+   * toasts and modes never change it; only the bead's size, the page's zoom and a drag to a screen's edge do.
+   */
+  frame: PillContentBounds
   panel: PillPanel
   setMode(mode: PillMode): void
   setPanel(panel: Partial<PillPanel>): void
@@ -96,7 +98,7 @@ export function pillLookOf(settings: MousseSettings | undefined): PillLook {
   }
 }
 
-function initialState(): Pick<PillState, 'mode' | 'signs' | 'hovered' | 'menu' | 'look' | 'bots' | 'content' | 'sizedMode' | 'panel'> {
+function initialState(): Pick<PillState, 'mode' | 'signs' | 'hovered' | 'menu' | 'look' | 'bots' | 'frame' | 'panel'> {
   const look = pillLookOf(undefined)
   const box = beadBox(look.size)
   return {
@@ -106,8 +108,7 @@ function initialState(): Pick<PillState, 'mode' | 'signs' | 'hovered' | 'menu' |
     menu: null,
     look,
     bots: [],
-    content: { width: box, height: box, beadX: 0, beadY: 0 },
-    sizedMode: 'rest',
+    frame: { width: box, height: box, beadX: 0, beadY: 0 },
     panel: { composerHeight: composerMinHeight(look.size), toastHeight: 0, cardHeight: 0 }
   }
 }
@@ -171,7 +172,7 @@ export function pillMenuHeight(state: Pick<PillState, 'menu' | 'bots'>): number 
   return botMenuHeight(state.bots.length, own.length > 0 && builtIn.length > 0 ? 1 : 0)
 }
 
-/** The size the pill asks main for in its current state. */
+/** The room the pill's current state needs around the bead, which the page lays out inside the frame (`pillLayoutIn`). */
 export function pillSizeRequest(state: Pick<PillState, 'mode' | 'hovered' | 'menu' | 'look' | 'bots' | 'panel'>): PillSizeRequest {
   const size = state.look.size
   const { composerHeight, toastHeight } = state.panel
@@ -199,21 +200,35 @@ export function pillSizeRequest(state: Pick<PillState, 'mode' | 'hovered' | 'men
 }
 
 /**
- * Sends main one size request whenever what the pill shows changes size, and keeps the window main returns. A reply to
- * an older request is dropped, so a quick hover in and out ends at the latest size.
+ * Where the current state's parts go inside the frame: a box at (`left`, `top`) in the frame, and the parts' layout in
+ * that box (`content`, as main once returned it for a window of that size). The side with more room, as main chose it,
+ * and the bead at its frame spot whatever the state. At a fractional `ratio` the box's edges are on whole device pixels.
  */
-export function startPillSizing(resize: (size: PillSizeRequest) => Promise<PillContentBounds>): () => void {
+export function pillLayoutIn(frame: PillContentBounds, request: PillSizeRequest, ratio = 1): { left: number; top: number; content: PillContentBounds } {
+  const area = { x: 0, y: 0, width: frame.width, height: frame.height, scaleFactor: ratio }
+  const { bounds, content } = placePill({ x: frame.beadX, y: frame.beadY }, request, [area])
+  return { left: bounds.x, top: bounds.y, content }
+}
+
+/**
+ * Sends main the bead's size, and again when the page's zoom changes, and keeps the frame main returns and any frame
+ * main sends after a drag to a screen's edge. Nothing else the pill shows asks main for anything: the window stays put.
+ */
+export function startPillSizing(
+  resize: (size: PillSizeRequest) => Promise<PillContentBounds>,
+  onFrame?: (cb: (frame: PillContentBounds) => void) => () => void
+): () => void {
   let sentKey: string | null = null
   let sequence = 0
   const sync = (state: PillState) => {
-    const request = pillSizeRequest(state)
+    const box = beadBox(state.look.size)
+    const request: PillSizeRequest = { layout: 'bead', width: box, height: box, beadSize: box }
     const key = sizeKey(request)
     if (key === sentKey) return
     sentKey = key
     const mine = ++sequence
-    const sizedMode = state.mode
-    void resize(request).then((content) => {
-      if (mine === sequence) usePillStore.setState({ content, sizedMode })
+    void resize(request).then((frame) => {
+      if (mine === sequence) usePillStore.setState({ frame })
     }).catch((error: unknown) => {
       if (mine === sequence) sentKey = null
       console.error('Pill size could not be applied:', error)
@@ -221,7 +236,8 @@ export function startPillSizing(resize: (size: PillSizeRequest) => Promise<PillC
   }
   sync(usePillStore.getState())
   const unsubscribe = usePillStore.subscribe(sync)
-  // Main sizes the window for the page's zoom, which can change under the same request (the main window's zoom reaches
+  const stopFrame = onFrame?.((frame) => usePillStore.setState({ frame }))
+  // Main sizes the frame for the page's zoom, which can change under the same request (the main window's zoom reaches
   // this page when both share a host), so a new pixel ratio asks again.
   let ratio: MediaQueryList | undefined
   const onRatio = () => {
@@ -237,6 +253,7 @@ export function startPillSizing(resize: (size: PillSizeRequest) => Promise<PillC
   watchRatio()
   return () => {
     unsubscribe()
+    stopFrame?.()
     ratio?.removeEventListener('change', onRatio)
   }
 }

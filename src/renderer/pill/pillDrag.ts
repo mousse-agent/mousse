@@ -25,7 +25,7 @@ export function useFaceDrag(enabled: boolean, onClick: () => void) {
     press.current = null
     if (!held?.dragging) return
     void window.mousse.pill.dragEnd()
-      .then((content) => usePillStore.setState({ content }))
+      .then((frame) => usePillStore.setState({ frame }))
       .catch(report('finish moving'))
   }
 
