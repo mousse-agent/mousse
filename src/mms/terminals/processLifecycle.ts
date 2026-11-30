@@ -35,7 +35,20 @@ export interface ProcessTreeSignaler {
    * Must not invent exit metadata and must never match by process name.
    */
   signal(pid: number, mode: OwnedTreeSignal): void | Promise<void>
+  /**
+   * When set, a worker still running this long after its graceful signal was
+   * delivered is forced then, not at half the stop's limit. For a platform whose
+   * graceful signal cannot end a console process.
+   */
+  gracefulCloseMs?: number
 }
+
+/**
+ * taskkill without /F only asks windows to close. A console shell under ConPTY has
+ * none, so it reports success and the shell keeps running. Windowed programs in the
+ * tree get this long to close before the tree is forced.
+ */
+export const WINDOWS_GRACEFUL_CLOSE_MS = 500
 
 export interface CapturedProcessTree {
   isAlive(): boolean
@@ -60,6 +73,10 @@ export interface TrackedOwnedWorker {
   /** The tree signal failed because the platform's process addon cannot be used. */
   treeSignalUnavailable?: boolean
   capturedTree?: CapturedProcessTree
+  /** When the graceful signal was delivered (its tree signal finished without error). */
+  gracefulDeliveredAt?: number
+  /** A forced signal was already sent because the graceful one did not end the worker. */
+  forcedAfterGraceful?: boolean
 }
 
 export class ProcessAdmissionError extends Error {
@@ -269,6 +286,7 @@ export function createDefaultProcessTreeSignaler(): ProcessTreeSignaler {
   return {
     ...(process.platform === 'linux' ? { capture: captureLinuxProcessTree } :
       process.platform === 'darwin' ? { capture: captureDarwinProcessTree } : {}),
+    ...(process.platform === 'win32' ? { gracefulCloseMs: WINDOWS_GRACEFUL_CLOSE_MS } : {}),
     signal(pid, mode) {
       return signalOwnedProcessTree(pid, mode)
     }
@@ -380,12 +398,23 @@ export class ProcessLifecycleController {
       const elapsed = Date.now() - startedAt
       if (elapsed >= timeoutMs) throw new ProcessShutdownError(this.runner, timeoutMs, remaining, this.phase)
       // Escalation must not wait for the very exit that it may need to cause.
-      if (!forced && elapsed >= Math.floor(timeoutMs / 2)) {
+      if (!forced && (elapsed >= Math.floor(timeoutMs / 2) || this.gracefulCloseFailed(id))) {
         forced = true
+        const worker = this.owned.get(id)
+        if (worker) worker.forcedAfterGraceful = true
         this.signalWorker(id, true)
       }
       await sleep(25)
     }
+  }
+
+  /** The graceful signal was delivered, its close time passed, and the worker still runs. */
+  private gracefulCloseFailed(id: string): boolean {
+    const graceMs = this.signaler.gracefulCloseMs
+    const worker = this.owned.get(id)
+    if (graceMs === undefined || !worker || worker.forcedAfterGraceful) return false
+    if (worker.gracefulDeliveredAt === undefined || Date.now() - worker.gracefulDeliveredAt < graceMs) return false
+    return worker.handle.alive || worker.capturedTree?.isAlive() === true
   }
 
   beginShutdown(): void {
@@ -432,6 +461,10 @@ export class ProcessLifecycleController {
         if (!worker.capturedTree && transportAlive && this.signaler.capture) {
           worker.capturedTree = this.signaler.capture(worker.pid)
         }
+        if (!force) {
+          worker.gracefulDeliveredAt = undefined
+          worker.forcedAfterGraceful = undefined
+        }
         const result = worker.capturedTree
           ? worker.capturedTree.signal(force ? 'kill' : 'term')
           : this.signaler.signal(worker.pid, force ? 'kill' : 'term')
@@ -440,6 +473,7 @@ export class ProcessLifecycleController {
           void Promise.resolve(result).then(
             () => {
               worker.treeSignalPending = false
+              if (!force) worker.gracefulDeliveredAt = Date.now()
               this.untrackIfSettled(worker.id)
             },
             (error: unknown) => {
@@ -447,6 +481,8 @@ export class ProcessLifecycleController {
               worker.treeSignalError = error instanceof Error ? error.message : String(error)
             }
           )
+        } else if (!force) {
+          worker.gracefulDeliveredAt = Date.now()
         }
       } catch (error) {
         worker.treeSignalError = error instanceof Error ? error.message : String(error)
@@ -479,6 +515,12 @@ export class ProcessLifecycleController {
         if (!forced && now >= forceAt) {
           forced = true
           this.signalAll(true)
+        } else if (!forced) {
+          for (const worker of this.owned.values()) {
+            if (!this.gracefulCloseFailed(worker.id)) continue
+            worker.forcedAfterGraceful = true
+            this.signalOne(worker, true)
+          }
         }
         // Do not race a permanently-resolved parent settlement here: a pending
         // tree signal may still need event-loop turns to publish taskkill exit.
