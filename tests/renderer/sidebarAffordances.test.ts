@@ -288,6 +288,20 @@ describe('a long list', () => {
     expect(host.querySelector('.threads-sidebar-feed-list [data-thread-id="t80"]')).not.toBeNull()
   })
 
+  it('redraws only the changed thread\'s row when the whole list is read or pushed again', () => {
+    show(many(40), { view: 'threads', active: 't1' })
+    const counts = startRenderCounts()
+    try {
+      // The service's list comes as new objects for every thread; only t10 changed.
+      const again = useAppStore.getState().threads.map((entry) => (entry.id === 't10' ? { ...entry, name: 'Renamed' } : structuredClone(entry)))
+      act(() => useAppStore.getState().setThreads(again))
+      expect(Object.keys(counts).filter((name) => name.startsWith('SidebarRow:')).sort()).toEqual(['SidebarRow:t10'])
+      expect(row('t10').textContent).toContain('Renamed')
+    } finally {
+      stopRenderCounts()
+    }
+  })
+
   it('redraws only the rows whose thread is opened or left when another thread opens', () => {
     show(many(40), { view: 'threads', active: 't1' })
     const counts = startRenderCounts()

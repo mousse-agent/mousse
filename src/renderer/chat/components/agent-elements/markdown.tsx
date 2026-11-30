@@ -741,8 +741,16 @@ function setupFor(images: MarkdownImages | undefined, override: Partial<Componen
   return made;
 }
 
-export const Markdown = memo(function Markdown({ content, className, streaming = false, revealWords = false, images, components }: MarkdownProps) {
+/**
+ * Blank lines before the first text, which draw nothing. A reply can stream in with some and be saved without them, so
+ * they are dropped either way: otherwise every block of the finished reply would sit one place later than while it
+ * streamed, and all of them would be parsed and drawn again as the turn ends.
+ */
+const LEADING_BLANK_LINES = /^(?:[ \t]*\r?\n)+/;
+
+export const Markdown = memo(function Markdown({ content: written, className, streaming = false, revealWords = false, images, components }: MarkdownProps) {
   countRender("Markdown");
+  const content = written.replace(LEADING_BLANK_LINES, "");
   const renderMath = useRenderMath();
   const math = renderMath && mayContainMath(content);
   const ruled = setupFor(images, components);

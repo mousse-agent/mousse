@@ -17,6 +17,7 @@ import {
   type GitAction,
   type GitActionLock
 } from './gitSectionLogic'
+import { countRender } from '../../chat/components/agent-elements/render-counts'
 import './gitSection.css'
 
 /** The dialog open under the branch button, if any. */
@@ -261,10 +262,12 @@ export function BranchPicker({ path, scope, status, branches, fileCount, busyLab
           />
         </label>
         <div id={listId} className="side-card-git-list scrollbar-ultra-thin" role="listbox" aria-label="Branches">
-          {choices.length === 0 ? (
+          {/* Built only while open: the popover draws nothing closed, and a repository can have thousands of branches. */}
+          {!open ? null : choices.length === 0 ? (
             <p className="side-card-git-empty">No matching branches</p>
           ) : (
             choices.map((name, index) => {
+              countRender('BranchOption')
               const menu = branchRowMenu(name, current)
               return (
                 <div key={name} role="presentation" className="side-card-git-option-group">

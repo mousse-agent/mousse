@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { create } from 'zustand'
 import { isTurnActivePhase, type GitFolderHead, type GitHeadsChangedEvent, type GitThreadHead, type Thread } from '../../shared/types'
 import { folderKey } from '../lib/activeProject'
@@ -209,25 +209,51 @@ function watch(key: string, target: Target): () => void {
   }
 }
 
+type FolderBranch = { repo: boolean; branch: string | null; detachedAt?: string }
+
+/** Both places a project's branch is read from: the cards' reads and the Git panel's status. */
+function subscribeFolderReads(onChange: () => void): () => void {
+  const stopReads = useBranchReads.subscribe(onChange)
+  const stopStatus = useGitStatusStore.subscribe(onChange)
+  return () => {
+    stopReads()
+    stopStatus()
+  }
+}
+
+/**
+ * What a project's folder shows, from the newer of the cards' read (`key`) and the Git panel's status (`gitKey`), as
+ * one string ('' while neither has it). Every row of a project reads it: as a string, a read or a status taken again
+ * (each turn's end takes both) redraws none of them unless what they name changed.
+ */
+function folderReadOf(key: string, gitKey: string | null): string {
+  const own = useBranchReads.getState()[key]
+  const entry = gitKey ? useGitStatusStore.getState().entries[gitKey] : undefined
+  const status = entry?.status
+  let read: FolderBranch | undefined
+  if (status && (!own || (entry.fetchedAt ?? 0) > own.readAt)) {
+    const detached = status.isRepo && status.tracking === 'detached'
+    read = { repo: status.isRepo, branch: status.isRepo ? status.branch : null, ...(detached ? { detachedAt: '' } : {}) }
+  } else if (own) {
+    read = { repo: Boolean(own.repo), branch: own.branch, ...(own.detachedAt !== undefined ? { detachedAt: own.detachedAt } : {}) }
+  }
+  return read ? JSON.stringify(read) : ''
+}
+
 /**
  * A project's folder (nothing to read when null): whether it is a Git repository and its branch; undefined until read.
  * The newer of the cards' read and the Git panel's status, read once if neither has it.
  */
-export function useProjectFolderBranch(projectId: string | null): { repo: boolean; branch: string | null; detachedAt?: string } | undefined {
+export function useProjectFolderBranch(projectId: string | null): FolderBranch | undefined {
   const key = projectId ? projectKey(projectId) : null
   const gitKey = projectId ? folderKey({ projectId, workspaceThreadId: null }) : null
-  const own = useBranchReads((state) => (key ? state[key] : undefined))
-  const sharedStatus = useGitStatusStore((state) => (gitKey ? state.entries[gitKey]?.status : undefined))
-  const sharedAt = useGitStatusStore((state) => (gitKey ? state.entries[gitKey]?.fetchedAt ?? 0 : 0))
+  const snapshot = () => (key ? folderReadOf(key, gitKey) : '')
+  // The same read when drawn to a string (the warm start's copy of the sidebar).
+  const read = useSyncExternalStore(subscribeFolderReads, snapshot, snapshot)
 
   useEffect(() => (key && projectId ? watch(key, { projectId }) : undefined), [key, projectId])
 
-  if (!key) return undefined
-  if (sharedStatus && (!own || sharedAt > own.readAt)) {
-    const detached = sharedStatus.isRepo && sharedStatus.tracking === 'detached'
-    return { repo: sharedStatus.isRepo, branch: sharedStatus.isRepo ? sharedStatus.branch : null, ...(detached ? { detachedAt: '' } : {}) }
-  }
-  return own ? { repo: Boolean(own.repo), branch: own.branch, ...(own.detachedAt !== undefined ? { detachedAt: own.detachedAt } : {}) } : undefined
+  return useMemo(() => (read ? (JSON.parse(read) as FolderBranch) : undefined), [read])
 }
 
 export interface ThreadBranch {
