@@ -150,11 +150,11 @@ function mockBridge() {
     orchestrator,
     speech,
     action: (name: PillAction) => action.emit(name),
-    turn: (threadId: string, phase: TurnPhase) =>
-      turn.emit({ threadId, turnId: 'turn', phase, updatedAt: '2026-11-30T10:00:00.000Z' }),
+    turn: (threadId: string, phase: TurnPhase, turnId = 'turn') =>
+      turn.emit({ threadId, turnId, phase, updatedAt: '2026-11-30T10:00:00.000Z' }),
     /** The bot's reply, streamed in two steps as main forwards them. */
-    reply: async (threadId: string, words: string) => {
-      const item = { id: `a${++sequence}`, role: 'assistant', content: words.split(' ')[0]!, turnId: 'turn', timestamp: '2026-11-30T10:00:00.000Z' } as ChatMessage
+    reply: async (threadId: string, words: string, turnId = 'turn') => {
+      const item = { id: `a${++sequence}`, role: 'assistant', content: words.split(' ')[0]!, turnId, timestamp: '2026-11-30T10:00:00.000Z' } as ChatMessage
       await message.emit({ threadId, message: item })
       await updated.emit({ threadId, message: { ...item, content: words } })
     }
@@ -345,6 +345,40 @@ describe('a spoken turn', () => {
     vi.useRealTimers()
     await click(button('End voice chat'))
     expect(toast()).toBeNull()
+  })
+
+  it('follows a turn spoken while the last reply still runs, and keeps it after End', async () => {
+    await mount()
+    await startVoice()
+    await say()
+    await vi.waitFor(() => expect(bridge.orchestrator.sendToThread).toHaveBeenCalledOnce())
+    await bridge.turn('t1', 'streaming', 'turn-1')
+    await bridge.reply('t1', 'The dentist at nine.', 'turn-1')
+    expect(toast()?.querySelector('.pill-toast-question')?.textContent).toBe('What is on tomorrow?')
+
+    // Spoken while the first reply still runs: the thread queues it as a turn of its own.
+    mocks.transcribeLocalSamples.mockResolvedValue('And the day after?')
+    await say()
+    await vi.waitFor(() => expect(bridge.orchestrator.sendToThread).toHaveBeenCalledTimes(2))
+    expect(toast()?.querySelector('.pill-toast-reply')?.textContent).toBe('The dentist at nine.')
+
+    // The first turn ends: the toast moves on to the queued one, which is still to be answered.
+    await bridge.turn('t1', 'completed', 'turn-1')
+    await bridge.turn('t1', 'idle', 'turn-1')
+    expect(toast()?.querySelector('.pill-toast-question')?.textContent).toBe('And the day after?')
+    expect(toast()?.querySelector('.pill-toast-reply')).toBeNull()
+    expect(toast()?.querySelector('.bot-typing-row')).not.toBeNull()
+    expect(host.querySelector('.pill-bead')?.getAttribute('aria-label')).toContain('working')
+
+    // End keeps following the thread: its queued reply is still on its way.
+    await click(button('End voice chat'))
+    expect(bridge.pill.setCurrentThread).not.toHaveBeenCalledWith(null)
+    await bridge.turn('t1', 'streaming', 'turn-2')
+    await bridge.reply('t1', 'Rain all day.', 'turn-2')
+    await bridge.turn('t1', 'completed', 'turn-2')
+    expect(toast()?.querySelector('.pill-toast-question')?.textContent).toBe('And the day after?')
+    expect(toast()?.querySelector('.pill-toast-reply')?.textContent).toBe('Rain all day.')
+    expect(host.querySelector('.pill-bead')?.getAttribute('aria-label')).toContain('reply ready')
   })
 
   it('shows the words as they are heard', async () => {
