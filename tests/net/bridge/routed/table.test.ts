@@ -226,6 +226,12 @@ describe('the routed method table', () => {
       .map(([method]) => method)
       .sort()
     expect(terminals).toEqual([
+      'pty.bot.create',
+      'pty.bot.isAlive',
+      'pty.bot.kill',
+      'pty.bot.outputSince',
+      'pty.bot.resize',
+      'pty.bot.write',
       'pty.create',
       'pty.isAlive',
       'pty.kill',
@@ -236,28 +242,31 @@ describe('the routed method table', () => {
       'pty.scrollback',
       'pty.write'
     ])
-    for (const method of ['pty.create', 'pty.kill', 'pty.write', 'pty.resize']) {
+    // Every terminal row, a bot's too, is behind the terminal switch.
+    for (const method of terminals) expect(ROUTED_METHODS[method].terminal, method).toBe(true)
+    for (const method of ['pty.create', 'pty.kill', 'pty.write', 'pty.resize', 'pty.bot.create', 'pty.bot.kill', 'pty.bot.write', 'pty.bot.resize']) {
       const row = ROUTED_METHODS[method]
       expect(row.capability, method).toBe('write')
-      expect(row.terminal, method).toBe(true)
-      // A folder, command, shell arguments and variables: only where a shell starts, for a device with the terminal switch.
+      // A folder, command, shell arguments and variables: only where a thread's shell starts. A bot's starts in the bot's
+      // folder there and nowhere else.
       for (const key of ['cwd', 'command', 'env', 'shellArgs'])
         if (method === 'pty.create') expect(row.keys, method).toContain(key)
         else expect(row.keys, method).not.toContain(key)
     }
+    expect(ROUTED_METHODS['pty.bot.create'].keys).toEqual(['botId', 'agentId'])
     // Input and resizes are numbered and kept out of the ledger; the rest of the terminal changes are in it.
     expect(
       Object.entries(ROUTED_METHODS)
         .filter(([, row]) => row.sequenced)
         .map(([method]) => method)
         .sort()
-    ).toEqual(['pty.resize', 'pty.write'])
-    for (const method of ['pty.write', 'pty.resize']) {
+    ).toEqual(['pty.bot.resize', 'pty.bot.write', 'pty.resize', 'pty.write'])
+    for (const method of ['pty.write', 'pty.resize', 'pty.bot.write', 'pty.bot.resize']) {
       expect(ROUTED_METHODS[method].durable, method).toBe(false)
       expect(ROUTED_METHODS[method].keys, method).toContain('seq')
       expect(ROUTED_METHODS[method].required, method).toContain('seq')
     }
-    for (const method of ['pty.create', 'pty.kill']) expect(ROUTED_METHODS[method].durable, method).toBe(true)
+    for (const method of ['pty.create', 'pty.kill', 'pty.bot.create', 'pty.bot.kill']) expect(ROUTED_METHODS[method].durable, method).toBe(true)
   })
 
   it('advertises one version per row and per transport method', () => {

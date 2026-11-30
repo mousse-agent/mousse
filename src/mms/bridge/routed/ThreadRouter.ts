@@ -10,6 +10,7 @@ import {
   type RoutedRow
 } from '../../../shared/bridge/routed'
 import { FIRST_SEND_BINDING_CAPABILITY } from '../../protocol/types'
+import { botTerminalOwner } from '../../../shared/bots/personal/terminal'
 import {
   outgoingMessageText,
   qualifyRoutedResult,
@@ -280,7 +281,7 @@ export class ThreadRouter implements ThreadRouterPort {
       return {
         result: await this.terminals.input(
           node,
-          owner.threadId as string,
+          terminalOwnerOf(row, owner),
           owner.ptyId as string,
           method as 'pty.write' | 'pty.resize',
           owner,
@@ -300,14 +301,14 @@ export class ThreadRouter implements ThreadRouterPort {
     } catch (error) {
       progress?.end()
       // A terminal that is not there any more has nothing left to read.
-      if (method === 'pty.kill' && error instanceof DomainRpcError && error.code === 'pty_not_found')
+      if ((method === 'pty.kill' || method === 'pty.bot.kill') && error instanceof DomainRpcError && error.code === 'pty_not_found')
         this.terminals.forget(node, owner.ptyId as string)
       throw error
     } finally {
       progress?.release()
     }
     progress?.end()
-    if (method.startsWith('pty.')) this.readTerminals(node, method, owner, raw)
+    if (method.startsWith('pty.')) this.readTerminals(node, method, row, owner, raw)
     // A person's send from here moves the thread to the front of its group, as it does on its own computer.
     if (SENDS.has(method) && typeof params.threadId === 'string') this.lists?.noteSent(params.threadId)
     let result = qualifyRoutedResult(method, raw, context)
@@ -323,16 +324,19 @@ export class ThreadRouter implements ThreadRouterPort {
    * opened, or found alive, starts to be read; one that was stopped is let go of. The output follows on its own
    * stream, so these never wait for it.
    */
-  private readTerminals(node: NodeId, method: string, owner: Record<string, unknown>, raw: unknown): void {
-    const threadId = owner.threadId as string
+  private readTerminals(node: NodeId, method: string, row: RoutedRow, owner: Record<string, unknown>, raw: unknown): void {
+    // The terminal's owner there: its thread, or a bot's owner key (`pty.bot.*`).
+    const threadId = terminalOwnerOf(row, owner)
     if (!isRecord(raw)) return
     switch (method) {
       case 'pty.create':
+      case 'pty.bot.create':
         if (typeof raw.ptyId === 'string')
           // Opened here: its input counts from 0.
           this.terminals.ensure(node, threadId, raw.ptyId, typeof owner.agentId === 'string' ? owner.agentId : undefined, 0, true)
         break
       case 'pty.isAlive':
+      case 'pty.bot.isAlive':
       case 'pty.lookup':
         if (raw.alive === true && typeof owner.ptyId === 'string')
           this.terminals.ensure(node, threadId, owner.ptyId, typeof raw.agentId === 'string' ? raw.agentId : undefined, typeof raw.lastSeq === 'number' ? raw.lastSeq : undefined)
@@ -343,14 +347,18 @@ export class ThreadRouter implements ThreadRouterPort {
             this.terminals.ensure(node, threadId, entry.ptyId, typeof entry.agentId === 'string' ? entry.agentId : undefined, typeof entry.lastSeq === 'number' ? entry.lastSeq : undefined)
         break
       case 'pty.kill':
+      case 'pty.bot.kill':
         if (typeof owner.ptyId === 'string') this.terminals.forget(node, owner.ptyId)
         break
     }
   }
 
-  /** The computer a call names without naming a thread: `threads.create { node }`, `composer.options { node }`. */
+  /**
+   * The computer a call names without naming a thread: `threads.create { node }`, `composer.options { node }`, and a
+   * bot's terminal there (`pty.bot.create { botId, node }`). A bot's terminal call without `node` is this computer's.
+   */
   private targetNode(row: RoutedRow | undefined, params: Record<string, unknown>): string | undefined {
-    if (row?.target !== 'computer' || typeof params.node !== 'string') return undefined
+    if ((row?.target !== 'computer' && row?.target !== 'bot') || typeof params.node !== 'string') return undefined
     if (!isId('node', params.node)) throw new DomainRpcError('invalid_params', 'node is not a computer.')
     return params.node
   }
@@ -546,3 +554,7 @@ export class ThreadRouter implements ThreadRouterPort {
   }
 }
 
+/** The owner key of the terminal a call acts on there: its thread, or the bot's (`botTerminalOwner`) on a bot's row. */
+function terminalOwnerOf(row: RoutedRow, owner: Record<string, unknown>): string {
+  return row.target === 'bot' ? botTerminalOwner(String(owner.botId)) : (owner.threadId as string)
+}

@@ -509,12 +509,14 @@ export class RoutedClient {
   /** Opens (or reopens) a stream only this computer reads, on `node`. */
   async openStream(
     node: NodeId,
-    request: { kind: RoutedStreamKind; threadId?: string; ptyId?: string }
+    request: { kind: RoutedStreamKind; threadId?: string; botId?: string; ptyId?: string }
   ): Promise<RoutedStreamOpened> {
     const computer = this.deps.computer(node)
     const session = await this.sessionFor(node, computer)
     const versions = await this.guard(node, session, computer, () => this.versions(node, session))
     if (versions?.['stream.open'] === undefined) throw computerOutdated(computer, 'stream.open')
+    // A bot's terminal is read from version 2.
+    if (request.botId !== undefined && versions['stream.open'] < 2) throw computerOutdated(computer, 'stream.open', 'botId')
     const reply = await this.guard(node, session, computer, () =>
       session.rpc(routedNetMethod('stream.open'), request, {
         id: newId('rpc'),
@@ -530,7 +532,7 @@ export class RoutedClient {
   /** Tells the owner this computer no longer reads a stream, so the room it held is free. Best effort. */
   async closeStream(
     node: NodeId,
-    request: { kind: RoutedStreamKind; threadId?: string; ptyId?: string }
+    request: { kind: RoutedStreamKind; threadId?: string; botId?: string; ptyId?: string }
   ): Promise<void> {
     try {
       const session = this.deps.session(node)

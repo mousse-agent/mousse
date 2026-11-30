@@ -541,6 +541,11 @@ export class MmsProfileServices {
   private readonly homeDir: string
   private readonly installationHome: string
 
+  /** A bot's files folder in this profile (`<profile>/bots/files/<botId>`), whether or not the bot is kept here. */
+  botFilesFolder(botId: string): string {
+    return botFilesFolder(this.homeDir, botId)
+  }
+
   constructor(
     config: MousseConfigStore,
     opts: MmsOptions | undefined,

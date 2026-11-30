@@ -5,3 +5,20 @@
 .bot-side-slide.is-fullscreen > .bot-side { flex: 1 1 0; }
 .bot-side-slide.is-fullscreen .bot-side-header,
 .bot-side-slide.is-fullscreen .bot-side-resize { display: none; }
+/* A bot's Terminal view: one filled surface (the chat pane's), a thin bar over the shell (the computer it runs on and
+   the bot's folder there), and the xterm drawn on the same surface. */
+.bot-terminal { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; border-radius: var(--pane-radius, 12px); overflow: clip; background: var(--pane-backdrop); box-shadow: var(--pane-shadow); }
+.bot-terminal-bar { display: flex; align-items: center; gap: var(--space-8, 8px); flex: none; height: 40px; padding: 0 12px 0 6px; }
+.bot-terminal-bar .bot-terminal-select { flex: none; height: 28px; font-size: 12.5px; color: var(--text-primary); }
+.bot-terminal-computer { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.bot-terminal-computer svg { color: var(--text-secondary); }
+/* An offline computer is named, with a quiet word after it. */
+.bot-terminal-offline { margin-left: 2px; font-size: 11.5px; color: var(--text-muted); }
+.bot-terminal-folder { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-muted); }
+.bot-terminal-bar > .bot-terminal-folder:first-child { padding-left: 6px; }
+.bot-terminal .terminal-panel, .bot-terminal .terminal-container, .bot-terminal .terminal-container .xterm-viewport { background: transparent !important; }
+.bot-terminal .xterm-wrapper { inset: 4px 8px 8px 12px; }
+.bot-terminal-notice { position: absolute; inset: 0; z-index: 2; font-size: 12.5px; color: var(--text-secondary); }
+.bot-terminal-notice > p { margin: 0; max-width: calc(100% - 48px); text-align: center; }
+.bot-terminal .terminal-exited-overlay { background: color-mix(in srgb, var(--pane-backdrop, #111113) 82%, transparent); }
+.bot-terminal .bot-terminal-action { height: 28px; padding: 0 var(--space-12, 12px); border-radius: var(--ui-control-radius); font-size: 12.5px; }

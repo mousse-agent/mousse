@@ -19,6 +19,27 @@ import { MOUSSE_REFERENCE_MIME } from '../../src/shared/chatReferences'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 vi.mock('../../src/renderer/components/chats/ChatResourcesPanel', () => ({ ChatResourcesPanel: () => null }))
+// xterm draws on a canvas jsdom lacks: a bot's terminal here keeps what it was given to show.
+const xterms = vi.hoisted(() => ({ shown: [] as Array<{ text: string; disposed: boolean }> }))
+vi.mock('@xterm/xterm', () => ({
+  Terminal: class {
+    text = ''
+    disposed = false
+    rows = 24
+    options = {}
+    constructor() { xterms.shown.push(this) }
+    loadAddon(addon: { activate?: (terminal: unknown) => void }) { addon.activate?.(this) }
+    open(parent: HTMLElement) { parent.appendChild(document.createElement('div')).className = 'xterm' }
+    onData() { return { dispose() {} } }
+    focus() {}
+    refresh() {}
+    reset() { this.text = '' }
+    write(data: string) { this.text += data }
+    dispose() { this.disposed = true }
+  }
+}))
+vi.mock('@xterm/addon-fit', () => ({ FitAddon: class { activate() {} dispose() {} fit() {} proposeDimensions() { return { cols: 80, rows: 24 } } } }))
+vi.mock('@xterm/xterm/css/xterm.css', () => ({}))
 vi.mock('../../src/renderer/components/chats/NetworkTranscript', () => ({ NetworkTranscript: () => null }))
 vi.mock('../../src/renderer/components/chats/NetworkChatActions', () => ({ NetworkChatActions: () => null }))
 vi.mock('../../src/renderer/components/chats/NetworkTaskPicker', () => ({ NetworkTaskPicker: () => null }))
@@ -336,7 +357,7 @@ describe('the transcript', () => {
     // Not inside the chat pane; nothing open in it yet, only the picker, with no tab.
     expect(host.querySelector('.bot-chat-pane')!.contains(panel())).toBe(false)
     expect(panel()!.getAttribute('data-view')).toBe('picker')
-    expect([...panel()!.querySelectorAll('.surface-picker .surface-menu-row')].map((row) => row.textContent)).toEqual(['Browser', 'Files', 'Agent settings'])
+    expect([...panel()!.querySelectorAll('.surface-picker .surface-menu-row')].map((row) => row.textContent)).toEqual(['Browser', 'Terminal', 'Files', 'Agent settings'])
     expect(tabs()).toEqual([])
     expect(useBotsStore.getState().aboutOpen).toBe(false)
     await click(pick('Files'))
@@ -3964,4 +3985,138 @@ it('draws a non-upload automation consent and its answered line naturally', asyn
   await open()
   expect(transcript().querySelector('[data-message-id="page-open"] .bot-bubble-ask')?.textContent).toBe('Wants to let ‘Organise notes’ use Create page in Projects in Notion without asking')
   expect(transcript().querySelector('[data-message-id="page-answered"]')?.nextElementSibling?.textContent).toBe('You let Inbox helper’s automation ‘Organise notes’ use Create page in Projects in Notion without asking')
+})
+
+const { useComputersStore, NO_COMPUTERS } = await import('../../src/renderer/lib/computers')
+const { useBotTerminals } = await import('../../src/renderer/stores/botTerminalsStore')
+
+describe('the Terminal view of the side panel', () => {
+  const MAC = 'node_mac_mini'
+  const FOLDER = 'C:\\Users\\me\\.mousse\\profiles\\p1\\bots\\files\\inbox'
+  type Ref = { botId: string; node?: string }
+  let created: Array<{ ref: Ref; agentId: string }>
+  let killed: Array<{ ref: Ref; ptyId: string }>
+  /** How the next start is answered, by the computer it names. */
+  let answer: (ref: Ref) => Promise<{ ptyId: string; folder: string }>
+  let output: ((payload: { ptyId: string; data: string }) => void) | undefined
+
+  beforeEach(() => {
+    created = []
+    killed = []
+    let next = 0
+    answer = async (ref) => ({ ptyId: `pty-${++next}`, folder: ref.node ? '~/.mousse/profiles/p9/bots/files/inbox' : FOLDER })
+    installPreload(fake, {
+      app: { setViewedBot },
+      pty: {
+        onData: (cb: typeof output) => { output = cb; return () => { output = undefined } },
+        onExit: () => () => {},
+        bot: {
+          create: vi.fn(async (ref: Ref, agentId: string) => { created.push({ ref, agentId }); return answer(ref) }),
+          kill: vi.fn(async (ref: Ref, ptyId: string) => { killed.push({ ref, ptyId }) }),
+          write: vi.fn(async () => undefined),
+          resize: vi.fn(async () => undefined),
+          isAlive: vi.fn(async () => true)
+        }
+      }
+    })
+    // One other computer the owner reaches, online.
+    useComputersStore.setState({
+      loaded: true,
+      routed: true,
+      devices: [{ node: MAC, name: 'Mac mini', kind: 'computer', self: false, revoked: false, caps: [], keyEpoch: 1, expiresAt: 0, state: 'open' } as never],
+      byNode: { [MAC]: { node: MAC, name: 'Mac mini', online: true } as never }
+    })
+  })
+  afterEach(() => {
+    for (const id of Object.keys(useBotTerminals.getState().terminals)) useBotTerminals.getState().close(id)
+    useComputersStore.setState(NO_COMPUTERS)
+  })
+
+  const panel = () => host.querySelector<HTMLElement>('aside.bot-side')!
+  const tabs = () => [...panel().querySelectorAll<HTMLButtonElement>('.main-view-tab-select')].map((element) => element.textContent)
+  const tab = (label: string, index = 0) => [...panel().querySelectorAll<HTMLButtonElement>('.main-view-tab-select')].filter((element) => element.textContent === label)[index]
+  const pick = (label: string) => [...panel().querySelectorAll<HTMLButtonElement>('.surface-picker .surface-menu-row')].find((element) => element.textContent === label)
+  const notice = () => panel().querySelector('.bot-terminal-notice')?.textContent ?? ''
+  async function choose(computer: string) {
+    await click(panel().querySelector('.bot-terminal-select'))
+    await click([...document.querySelectorAll<HTMLElement>('[role="option"]')].find((option) => option.textContent?.startsWith(computer)))
+    await settle()
+  }
+  async function terminalTab() {
+    await open()
+    await click(button('Show side panel'))
+    await click(pick('Terminal'))
+    await settle()
+  }
+
+  it('runs a shell in the folder this computer picks for the bot; a tab switch or closing the panel keeps it, closing its tab ends it', async () => {
+    await terminalTab()
+    // The window names the bot alone: no folder, no computer.
+    expect(created).toEqual([{ ref: { botId: 'inbox' }, agentId: expect.stringMatching(/^__project-shell__:/) }])
+    expect(tabs()).toEqual(['Terminal'])
+    expect(panel().querySelector('.bot-terminal-folder')?.getAttribute('title')).toBe(FOLDER)
+    await act(async () => output?.({ ptyId: 'pty-1', data: 'PS inbox> ' }))
+    const shown = xterms.shown.at(-1)!
+    expect(shown.text).toBe('PS inbox> ')
+    await click(button('New tab', panel()))
+    await click(pick('Files'))
+    await click(tab('Terminal'))
+    await click(button('Close side panel'))
+    await click(button('Show side panel'))
+    await act(async () => output?.({ ptyId: 'pty-1', data: 'ls' }))
+    expect(tabs()).toEqual(['Terminal', 'Files'])
+    expect(killed).toEqual([])
+    // The same terminal, its output kept.
+    expect(shown.disposed).toBe(false)
+    expect(shown.text).toBe('PS inbox> ls')
+    await click(tab('Terminal'))
+    await click(button('Close Terminal', panel()))
+    expect(killed).toEqual([{ ref: { botId: 'inbox' }, ptyId: 'pty-1' }])
+    expect(shown.disposed).toBe(true)
+  })
+
+  it('picking another computer while the shell runs opens a new tab there and keeps the shell; a tab without one moves in place', async () => {
+    await terminalTab()
+    // That computer does not allow terminals from this one.
+    answer = async () => { throw Object.assign(new Error('Not allowed'), { code: 'computer_forbidden', details: { node: MAC, reason: 'terminal_off' } }) }
+    await choose('Mac mini')
+    expect(created.at(-1)!.ref).toEqual({ botId: 'inbox', node: MAC })
+    expect(tabs()).toEqual(['Terminal', 'Terminal · Mac mini'])
+    expect(killed).toEqual([])
+    expect(notice()).toContain('Mac mini doesn’t allow terminals from this computer')
+    expect(panel().querySelector('.bot-terminal-notice p')?.getAttribute('title')).toBe('Allow it in Settings → Devices on Mac mini')
+    // No shell runs in this tab: it moves back to this computer in place.
+    answer = async () => ({ ptyId: 'pty-9', folder: FOLDER })
+    await choose('This computer')
+    expect(created.at(-1)!.ref).toEqual({ botId: 'inbox' })
+    expect(tabs()).toEqual(['Terminal', 'Terminal'])
+    expect(killed).toEqual([])
+  })
+
+  it('says a computer that is away, or too old for bots’ terminals, plainly', async () => {
+    await terminalTab()
+    for (const [code, words] of [['computer_offline', 'Mac mini is offline'], ['computer_outdated', 'Update Mousse on Mac mini to open a terminal there']]) {
+      answer = async () => { throw Object.assign(new Error('no'), { code, details: { node: MAC } }) }
+      await click(tab('Terminal'))
+      await choose('Mac mini')
+      expect(notice(), code).toContain(words)
+    }
+  })
+
+  it('Cancel while it connects goes back to the computer the tab was on (this computer when it had none), and a late shell is stopped', async () => {
+    await terminalTab()
+    let late!: (value: { ptyId: string; folder: string }) => void
+    answer = () => new Promise((resolve) => { late = resolve })
+    await choose('Mac mini')
+    expect(tabs()).toEqual(['Terminal', 'Terminal · Mac mini'])
+    expect(notice()).toContain('Connecting to Mac mini…')
+    answer = async () => ({ ptyId: 'pty-local', folder: FOLDER })
+    await click(button('Cancel', panel()))
+    await settle()
+    expect(created.at(-1)!.ref).toEqual({ botId: 'inbox' })
+    expect(tabs()).toEqual(['Terminal', 'Terminal'])
+    await act(async () => late({ ptyId: 'pty-mac', folder: '~/x' }))
+    await settle()
+    expect(killed).toEqual([{ ref: { botId: 'inbox', node: MAC }, ptyId: 'pty-mac' }])
+  })
 })

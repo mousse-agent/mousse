@@ -1,4 +1,5 @@
 import type { WindowRoles } from '../windows/windowRoles'
+import type { BotTerminalCreated, BotTerminalRef } from '../../shared/bots/personal/terminal'
 import type { PillWindow } from '../pill/PillWindow'
 import { pasteText, undoPaste } from '../pill/textDelivery'
 import { ACCESSIBILITY_SETTINGS_URL } from '../pill/textDelivery/keys'
@@ -430,6 +431,14 @@ function stoppedByPerson(data: unknown): boolean {
  */
 export function supervisedWait(data: unknown): boolean {
   return (data as { supervised?: unknown } | null)?.supervised === true
+}
+
+/** The bot a window's bot-terminal call names, and the computer it runs on when it is not this one (`BotTerminalRef`). */
+function botTerminalRef(ref: unknown): BotTerminalRef {
+  const value = ref as Partial<BotTerminalRef> | null
+  if (!value || typeof value.botId !== 'string' || !value.botId || value.botId.length > 64) throw new Error('Invalid bot terminal')
+  if (value.node !== undefined && (typeof value.node !== 'string' || !value.node || value.node.length > 256)) throw new Error('Invalid terminal computer')
+  return { botId: value.botId, ...(value.node ? { node: value.node } : {}) }
 }
 
 function withThreadId<T extends object>(params: T, threadId: unknown): T & { threadId?: string } {
@@ -3348,6 +3357,25 @@ export function registerGuiIpc(
   )
   registerHandler('pty:kill', async (_e, ptyId: string, threadId?: unknown) => {
     await guiMms.request('pty.kill', withThreadId({ ptyId }, threadId))
+  })
+  // A bot's terminals: the daemon opens one in the bot's files folder here, or routes the call to the computer `node`
+  // names, which picks its own folder. The window never names a folder.
+  registerHandler('pty:bot:create', async (_e, ref: unknown, agentId: unknown) => {
+    if (typeof agentId !== 'string' || !agentId || agentId.length > 256) throw new Error('Invalid terminal agent')
+    return guiMms.request<BotTerminalCreated>('pty.bot.create', { ...botTerminalRef(ref), agentId })
+  })
+  registerHandler('pty:bot:write', async (_e, ref: unknown, ptyId: string, data: string) => {
+    await guiMms.request('pty.bot.write', { ...botTerminalRef(ref), ptyId, data })
+  })
+  registerHandler('pty:bot:resize', async (_e, ref: unknown, ptyId: string, cols: number, rows: number) => {
+    await guiMms.request('pty.bot.resize', { ...botTerminalRef(ref), ptyId, cols, rows })
+  })
+  registerHandler('pty:bot:kill', async (_e, ref: unknown, ptyId: string) => {
+    await guiMms.request('pty.bot.kill', { ...botTerminalRef(ref), ptyId })
+  })
+  registerHandler('pty:bot:isAlive', async (_e, ref: unknown, ptyId: string) => {
+    const res = await guiMms.request<{ alive: boolean }>('pty.bot.isAlive', { ...botTerminalRef(ref), ptyId })
+    return res.alive
   })
 
   // ── Scheduler / mcp / skills (daemon protocol) ─────────────────────────
