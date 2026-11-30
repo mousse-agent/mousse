@@ -992,6 +992,12 @@ export const ROUTED_STAGE_PART_BYTES = 32 * 1024
  * and the owner takes a part this far ahead of what it holds in order.
  */
 export const ROUTED_STAGE_WINDOW_PARTS = 8
+/**
+ * Parts of one value a caller keeps in flight at once. Every part goes on the link's control lane, which holds at most
+ * 256 KiB waiting to be sent (`MUX_WINDOWS` in `mms/net/link/mux.ts`) and refuses more as busy. At about 44 KiB a part,
+ * four leave room for the link's other calls. The owner still takes a part `ROUTED_STAGE_WINDOW_PARTS` ahead.
+ */
+export const ROUTED_STAGE_PARTS_IN_FLIGHT = 4
 /** Values one call may stage. */
 export const ROUTED_STAGED_MAX_PER_CALL = 4
 export const isStageId = (value: unknown): value is string =>

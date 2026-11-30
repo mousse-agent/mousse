@@ -11,7 +11,7 @@ import {
 import {
   ROUTED_STAGE_ITEM_BYTES,
   ROUTED_STAGE_PART_BYTES,
-  ROUTED_STAGE_WINDOW_PARTS,
+  ROUTED_STAGE_PARTS_IN_FLIGHT,
   routedNetMethod,
   isRoutedReply,
   isStageId,
@@ -41,7 +41,7 @@ export interface PartUploadOptions {
   /** How long the upload may go without the owner holding more of the value, before it ends with `stalled()`. */
   stallMs: number
   stalled(): Error
-  /** Parts in flight at once; `ROUTED_STAGE_WINDOW_PARTS` unless a test says otherwise. */
+  /** Parts in flight at once; `ROUTED_STAGE_PARTS_IN_FLIGHT` unless a test says otherwise. */
   window?: number
 }
 
@@ -115,7 +115,7 @@ export async function uploadInParts(call: StageCall, value: unknown, options: Pa
   if (size > ROUTED_STAGE_ITEM_BYTES)
     throw new DomainRpcError('too_large', 'That is too large to send to another computer.', { bytes: size, max: ROUTED_STAGE_ITEM_BYTES })
   const blob = `blb_${createHash('sha256').update(bytes).digest('hex')}`
-  const window = options.window ?? ROUTED_STAGE_WINDOW_PARTS
+  const window = options.window ?? ROUTED_STAGE_PARTS_IN_FLIGHT
   // Every request id comes from this upload's: a part asked for again after a lost link is found, not run twice.
   const upload = newId('rpc')
   const stall = new AbortController()

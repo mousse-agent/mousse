@@ -11,7 +11,7 @@ import { RoutedStaging, partedTransition, type PartedState } from '../../../../s
 import { uploadInParts, uploadTransition, type StageCall, type UploadState } from '../../../../src/mms/bridge/routed/stager'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import { ThreadWorkspaceManager } from '../../../../src/mms/workspace/ThreadWorkspaceManager'
-import { ROUTED_METHODS, ROUTED_STAGE_PART_BYTES, ROUTED_STAGE_TTL_MS, ROUTED_STAGE_WINDOW_PARTS } from '../../../../src/shared/bridge/routed'
+import { ROUTED_METHODS, ROUTED_STAGE_PART_BYTES, ROUTED_STAGE_PARTS_IN_FLIGHT, ROUTED_STAGE_TTL_MS } from '../../../../src/shared/bridge/routed'
 import { newId } from '../../../../src/shared/net'
 import { cleanup } from '../hub/fixture'
 import { repo, routedOwner, testClock } from './routedFixture'
@@ -494,9 +494,9 @@ describe('a value sent a part at a time by the caller', () => {
     const { call, seen } = link(staging!, f.callerNode, 60)
     const started = Date.now()
     const stage = await uploadInParts(call, value, { signal: new AbortController().signal, stallMs: 250, stalled })
-    // Five rounds of eight parts, each answered after 60 ms: longer in all than the upload may go without progress.
+    // Ten rounds of four parts, each answered after 60 ms: longer in all than the upload may go without progress.
     expect(Date.now() - started).toBeGreaterThan(250)
-    expect(seen.most).toBe(ROUTED_STAGE_WINDOW_PARTS)
+    expect(seen.most).toBe(ROUTED_STAGE_PARTS_IN_FLIGHT)
     expect(staging!.resolve(f.callerNode, [stage]).get(stage)!.toString()).toBe(JSON.stringify(value))
   }, 120_000)
 
