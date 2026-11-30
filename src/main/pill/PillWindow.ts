@@ -20,6 +20,14 @@ interface PillWindowOptions {
 const sameBounds = (a: Rectangle, b: Rectangle): boolean =>
   a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
 
+/**
+ * At a fractional scale (Linux X11 at 150%, Windows at 125%) bounds go to device pixels and back, so the window can
+ * report its origin up to one DIP away from the bounds main set. Such a move is main's own, not a drag.
+ */
+const ROUNDING_DIP = 1
+const sameOrigin = (a: Rectangle, b: Rectangle): boolean =>
+  Math.abs(a.x - b.x) <= ROUNDING_DIP && Math.abs(a.y - b.y) <= ROUNDING_DIP
+
 export class PillWindow {
   readonly window: BrowserWindow
   private readonly rendererUrl: string
@@ -260,7 +268,8 @@ export class PillWindow {
     if (this.window.isDestroyed()) return
     const bounds = this.window.getBounds()
     const { content, bounds: expected } = this.placement
-    if (sameBounds(bounds, expected)) {
+    // A drag moves the window without resizing it; only a moved origin can be one.
+    if (sameOrigin(bounds, expected)) {
       this.movedTo = undefined
       clearTimeout(this.saveTimer)
       return
