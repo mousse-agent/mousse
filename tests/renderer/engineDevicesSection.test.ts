@@ -13,6 +13,10 @@ import { accessPreset } from '../../src/shared/net/accessPresets'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
+/** The QR decoder the scanner loads: it reads `qr.text` off any frame, once a test sets it. */
+const qr = vi.hoisted(() => ({ text: undefined as string | undefined }))
+vi.mock('jsqr', () => ({ default: () => (qr.text ? { data: qr.text } : null) }))
+
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
 const { AccessAskHost } = await import('../../src/renderer/components/netEngine/AccessAskHost')
 const { CheckStep, UseComputerDialog } = await import('../../src/renderer/components/netEngine/UseComputerDialog')
@@ -103,6 +107,16 @@ describe('a direction of a pairing', () => {
     expect(engineSideRow(old, 'in')).toMatchObject({ line: 'Pair again', warn: true, actions: ['remove'] })
   })
 
+  it('says a pasted link’s pairing waits for networking that takes its id, or a scan, with only Remove', () => {
+    const held = device({ node: 'n1', waitsForConfirmedLink: true, state: 'connecting', online: false })
+    expect(engineRow(held)).toEqual({
+      line: "Pairing didn't finish",
+      detail: 'Update networking here to finish pairing from its link. Or remove this, then scan its QR code.',
+      warn: true,
+      actions: ['remove']
+    })
+  })
+
   it('says on Can use when a level change is not applied yet, keeping Access and Remove', () => {
     const pending = device({ node: 'n1', accessPending: true })
     expect(engineSideRow(pending, 'in')).toMatchObject({
@@ -158,6 +172,15 @@ function daemon(
         }
       case 'netEngine.join.preview':
         return { kind: 1, device: DEVICE, destinations: [], shareable: [] }
+      case 'netEngine.join.check':
+        // As the helper: the id of a code-free link, read off the ticket where networking confirms it.
+        return {
+          kind: 1,
+          device: DEVICE,
+          ...(state.status.features?.includes(CONFIRMS) ? { hostDevice: DEVICE } : {}),
+          ...(params?.arrival === 'link' && !params?.confirmed ? { needsConfirm: true } : {}),
+          hints: [{ route: 'tcp://192.168.1.20:47100', way: 'lan', eligibility: 'automatic', local: 'interface_present' }]
+        }
       case 'net.status':
         return { enabled: false }
       case 'bridge.activity':
@@ -950,7 +973,7 @@ describe('Use another computer', () => {
   })
 
   it('opens on the link, with Scan QR code and SSH under More options, and joins one way unless "Also let" is on', async () => {
-    const d = daemon({ features: [CONFIRMS], reach: { lan: true, tailnet: false, public: [], tunnels: [] } })
+    const d = daemon({ features: ['route-readiness', CONFIRMS], reach: { lan: true, tailnet: false, public: [], tunnels: [] } })
     const onClose = vi.fn()
     await mount(createElement(UseComputerDialog, { status: d.state.status, onClose }))
     expect(tabs()).toEqual([])
@@ -1053,6 +1076,40 @@ describe('Use another computer', () => {
     }
   })
 
+  it('joins a QR code read by the mounted scanner as a scan, checked as a scan', async () => {
+    const d = daemon(
+      { features: ['route-readiness', 'join-probe', 'confirmed-link'], scanIntervalMs: 10 },
+      checked({ reachable: true, route: 'tcp://192.168.1.20:47100' })
+    )
+    const link = 'mousse://pair?n=Studio#AAAAAAAAAAAAAAAAAAAAAAAA'
+    // A camera whose frames hold that code.
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    vi.spyOn(HTMLMediaElement.prototype, 'readyState', 'get').mockReturnValue(4)
+    vi.spyOn(HTMLVideoElement.prototype, 'videoWidth', 'get').mockReturnValue(4)
+    vi.spyOn(HTMLVideoElement.prototype, 'videoHeight', 'get').mockReturnValue(4)
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: () => undefined,
+      getImageData: () => ({ data: new Uint8ClampedArray(64), width: 4, height: 4 })
+    } as unknown as CanvasRenderingContext2D)
+    const stream = { getTracks: () => [] } as unknown as MediaStream
+    qr.text = link
+    try {
+      await useDialog(d.state.status, async () => stream)
+      await openMore('Scan QR code')
+      for (let i = 0; i < 50 && !d.called('netEngine.join.check').length; i++)
+        await act(async () => new Promise((resolve) => setTimeout(resolve, 10)))
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 20)))
+      expect(d.called('netEngine.join.check')).toEqual([{ ticket: link, arrival: 'scan' }])
+      // A scan asks nothing to compare: it came from the other screen.
+      expect(document.body.textContent).not.toContain('same as on the other screen')
+      await click(button('Connect'))
+      expect(d.called('netEngine.join')).toEqual([{ ticket: link, back: false }])
+    } finally {
+      qr.text = undefined
+      vi.restoreAllMocks()
+    }
+  })
+
   it('without a camera, says to scan from the other computer instead', async () => {
     const d = daemon()
     await useDialog(d.state.status)
@@ -1068,7 +1125,7 @@ describe('routes (1b §1.3, §1.5)', () => {
 
   it('lists the ticket destinations, says how it reaches this computer once "Also let" is ticked, and offers other ways unticked', async () => {
     const publicRoute = { route: 'tcp://203.0.113.7:7443', label: '203.0.113.7:7443', cls: 'public' as const }
-    const d = daemon({ features: [CONFIRMS] }, {
+    const d = daemon({ features: ['route-readiness', CONFIRMS] }, {
       'netEngine.join.preview': () => ({
         kind: 1,
         device: DEVICE,
@@ -1097,7 +1154,7 @@ describe('routes (1b §1.3, §1.5)', () => {
   })
 
   it('sends a ticked route in the join', async () => {
-    const d = daemon({ features: [CONFIRMS] }, {
+    const d = daemon({ features: ['route-readiness', CONFIRMS] }, {
       'netEngine.join.preview': () => ({ kind: 1, device: DEVICE, destinations: [], shareable: [tailnet('100.101.7.9')] }),
       'netEngine.join': () => {
         throw new Error('stop here')

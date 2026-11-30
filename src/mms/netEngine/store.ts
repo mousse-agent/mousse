@@ -71,6 +71,14 @@ export interface EnginePeerRow {
   invitation?: string
   /** The ticket this computer consented to join: kept until `joined`, so a join cut short is repeated with it. */
   ticket?: string
+  /**
+   * Joiner: how the consented ticket came, kept with it so a repeated join sends the same: `link`, pasted, with the
+   * host's short device id the person confirmed; `scan`, from this computer's scanner. Unset on rows from before it
+   * was kept, which only ever joined as scans.
+   */
+  arrival?: 'scan' | 'link'
+  /** Joiner: the host's short device id the person confirmed for a pasted ticket (`arrival: link`). */
+  confirmed?: string
   /** Addresses the owner added for the other computer (Add address), as routes (every §1.3 owner kind but `ssh`). */
   addresses?: string[]
   /** `ssh`: added over SSH (§3.4); 1a's pairback and recovery skip the row (§3.6). */
@@ -154,6 +162,8 @@ export type EnginePeerChange = Partial<
   >
 > & {
   ticket?: string | null
+  arrival?: 'scan' | 'link' | null
+  confirmed?: string | null
   source?: 'ssh' | null
   approved?: string[] | null
   share?: string[] | null
@@ -176,6 +186,8 @@ const COLUMNS: Record<keyof EnginePeerChange, string> = {
   receipt: 'receipt',
   invitation: 'invitation',
   ticket: 'ticket',
+  arrival: 'arrival',
+  confirmed: 'confirmed',
   source: 'source',
   approved: 'approved',
   share: 'share',
@@ -204,6 +216,8 @@ const ADDED_COLUMNS = [
   'phone_bots',
   'invitation',
   'ticket',
+  'arrival',
+  'confirmed',
   'addresses',
   'source',
   'approved',
@@ -266,7 +280,7 @@ export class EnginePeerStore {
   constructor(private readonly db: NetDatabase) {
     db.transaction(() => {
       db.database.exec(
-        'CREATE TABLE IF NOT EXISTS net_engine_peers(local_id TEXT PRIMARY KEY,endpoint TEXT NOT NULL,fingerprint TEXT NOT NULL,grant TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,receipt TEXT,paired_at INTEGER NOT NULL,invitation TEXT,ticket TEXT,addresses TEXT,source TEXT,approved TEXT,share TEXT,offered TEXT,ssh TEXT,link TEXT,ways TEXT,one_way TEXT,revoking TEXT,stopped_using TEXT,retired TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_pending_access(invitation TEXT PRIMARY KEY,local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_streams(stream TEXT PRIMARY KEY,peer_local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_direct_choices(request TEXT PRIMARY KEY,invitation TEXT NOT NULL,identity TEXT NOT NULL,name TEXT NOT NULL,access TEXT,grant TEXT) STRICT; CREATE INDEX IF NOT EXISTS net_engine_streams_peer ON net_engine_streams(peer_local_id)'
+        'CREATE TABLE IF NOT EXISTS net_engine_peers(local_id TEXT PRIMARY KEY,endpoint TEXT NOT NULL,fingerprint TEXT NOT NULL,grant TEXT NOT NULL,name TEXT NOT NULL,state TEXT NOT NULL,receipt TEXT,paired_at INTEGER NOT NULL,invitation TEXT,ticket TEXT,arrival TEXT,confirmed TEXT,addresses TEXT,source TEXT,approved TEXT,share TEXT,offered TEXT,ssh TEXT,link TEXT,ways TEXT,one_way TEXT,revoking TEXT,stopped_using TEXT,retired TEXT) STRICT; CREATE TABLE IF NOT EXISTS net_engine_pending_access(invitation TEXT PRIMARY KEY,local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_streams(stream TEXT PRIMARY KEY,peer_local_id TEXT NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS net_engine_direct_choices(request TEXT PRIMARY KEY,invitation TEXT NOT NULL,identity TEXT NOT NULL,name TEXT NOT NULL,access TEXT,grant TEXT) STRICT; CREATE INDEX IF NOT EXISTS net_engine_streams_peer ON net_engine_streams(peer_local_id)'
       )
       // A table from before the journal or address columns gets them.
       const columns = new Set(
@@ -297,7 +311,7 @@ export class EnginePeerStore {
       }
       this.db.database
         .prepare(
-          'INSERT INTO net_engine_peers(local_id,endpoint,fingerprint,grant,name,state,receipt,paired_at,invitation,ticket,addresses,source,approved,share,offered,ssh,link,ways,one_way,revoking,stopped_using) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+          'INSERT INTO net_engine_peers(local_id,endpoint,fingerprint,grant,name,state,receipt,paired_at,invitation,ticket,arrival,confirmed,addresses,source,approved,share,offered,ssh,link,ways,one_way,revoking,stopped_using) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
         )
         .run(
           saved.localId,
@@ -310,6 +324,8 @@ export class EnginePeerStore {
           saved.pairedAt,
           saved.invitation ?? null,
           saved.ticket ?? null,
+          saved.arrival ?? null,
+          saved.confirmed ?? null,
           saved.addresses?.length ? JSON.stringify(saved.addresses) : null,
           saved.source ?? null,
           columnValue('approved', saved.approved),
@@ -604,7 +620,7 @@ export class EnginePeerStore {
         const state = isServingState(row.state) ? 'key_replaced' : 'removed'
         database
           .prepare(
-            "UPDATE net_engine_peers SET state=?,grant='',revoking=NULL,ticket=NULL,link=NULL,retired=? WHERE local_id=?"
+            "UPDATE net_engine_peers SET state=?,grant='',revoking=NULL,ticket=NULL,arrival=NULL,confirmed=NULL,link=NULL,retired=? WHERE local_id=?"
           )
           .run(state, JSON.stringify(kept), row.localId)
         changed.push(row.localId)
@@ -638,7 +654,7 @@ export class EnginePeerStore {
       this.db.charge(16)
       this.dropRows(localId)
       this.db.database
-        .prepare("UPDATE net_engine_peers SET state='removed',ticket=NULL,link=NULL WHERE local_id=?")
+        .prepare("UPDATE net_engine_peers SET state='removed',ticket=NULL,arrival=NULL,confirmed=NULL,link=NULL WHERE local_id=?")
         .run(localId)
     })
   }
@@ -764,6 +780,8 @@ function toRow(row: Record<string, unknown>): EnginePeerRow {
     pairedAt: Number(row.paired_at),
     ...(invitation === undefined ? {} : { invitation }),
     ...(ticket === undefined ? {} : { ticket }),
+    ...(row.arrival === 'scan' || row.arrival === 'link' ? { arrival: row.arrival } : {}),
+    ...(typeof row.confirmed === 'string' ? { confirmed: row.confirmed } : {}),
     ...(addresses.length ? { addresses } : {}),
     ...(row.source === 'ssh' ? { source: 'ssh' as const } : {}),
     ...(approved.length ? { approved } : {}),

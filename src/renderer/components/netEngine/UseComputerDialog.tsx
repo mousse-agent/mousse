@@ -283,15 +283,20 @@ export function CheckStep({
   }, [ticket, arrival, checks, probes, round, checkCall])
 
   const name = preview?.name || check?.name || host || UNNAMED_HOST
-  // A pasted in-person link: its host's id is compared with the other screen before anything is sent.
-  const confirming = arrival === 'link' && (preview?.kind ?? check?.kind) === 1
-  const device = check?.device ?? preview?.device
-  const unsupported = confirming && !!status && !hasFeatures(status, 'confirmed-link')
+  // A pasted in-person link: its host's id is compared with the other screen before anything is sent. The id is the
+  // one networking here read off the ticket in a check that succeeded; until then nothing can be sent.
+  const kind = preview?.kind ?? check?.kind
+  const confirming = arrival === 'link' && kind === 1
+  const device = check?.hostDevice
+  const unsupported = confirming && !!status && (!hasFeatures(status, 'confirmed-link') || !checks)
+  const unread = confirming && !check && !!checker.error && !checker.busy
   const blocked = unsupported
     ? { why: 'This link works only when scanned.', todo: 'Scan its QR code, or update networking here.' }
-    : check
-      ? cannotUse(name, check, probe)
-      : undefined
+    : unread
+      ? { why: 'Couldn’t read this link here.', todo: 'Check again, or ask for a new link.' }
+      : check
+        ? cannotUse(name, check, probe)
+        : undefined
   const ways = check ? linkWays(check) : []
 
   const connect = async () => {
@@ -403,7 +408,7 @@ export function CheckStep({
           }
         />
       )}
-      {(error || checker.error) && (
+      {(error || (checker.error && !unread)) && (
         <p role="alert" className="chat-error">
           {error || checker.error}
         </p>
@@ -417,7 +422,9 @@ export function CheckStep({
         <button
           type="button"
           className="settings-btn ui-btn-primary"
-          disabled={busy || !!blocked || !!preview?.expired || (confirming && !device)}
+          disabled={
+            busy || !!blocked || !!preview?.expired || (arrival === 'link' && kind === undefined) || (confirming && !device)
+          }
           onClick={() => void connect()}
         >
           Connect

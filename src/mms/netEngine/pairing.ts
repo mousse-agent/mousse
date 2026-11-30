@@ -133,6 +133,8 @@ const LINK_ENDED = new Set([
 ])
 
 const LINK_NOT_USED = "This link didn't work. Ask for a new one."
+/** How many ended links keep their reason in the status: enough for every dialog that may still show one. */
+const ENDED_LINKS_KEPT = 16
 const LINK_DAMAGED = 'This link is damaged. Ask for a new one.'
 
 /** What the joiner's dialog says when a Send link join ends, by the helper's reason. */
@@ -209,6 +211,8 @@ export class EnginePairing {
    * expired, revoked or the helper goes, whether or not a dialog shows them. The status lists them without the link.
    */
   private readonly openLinks = new Map<string, { uri: string; way?: NetEngineWay; expiresAt?: number }>()
+  /** The code-free links that ended lately and why (`endedInvites`), oldest first. */
+  private readonly endedLinks = new Map<string, string>()
   /** Invitations being made: each holds its place under the cap until its reply lands (or fails). */
   private reserving = 0
   /**
@@ -324,6 +328,21 @@ export class EnginePairing {
     return list.reverse()
   }
 
+  /**
+   * The code-free links that ended lately, newest last, with the helper's reason (`used`, `cancelled` when revoked,
+   * `expired`, `pairing_declined`…): a dialog still showing one says how it ended. Kept for the last few only.
+   */
+  endedInvites(): Array<{ invitation: string; reason: string }> {
+    return [...this.endedLinks].map(([invitation, reason]) => ({ invitation, reason }))
+  }
+
+  /** A code-free link ended: its reason is kept for `endedInvites`, the first one said winning. */
+  private linkEnded(invitation: string, reason: string): void {
+    if (this.endedLinks.has(invitation)) return
+    this.endedLinks.set(invitation, reason)
+    while (this.endedLinks.size > ENDED_LINKS_KEPT) this.endedLinks.delete(this.endedLinks.keys().next().value!)
+  }
+
   /** What Copy gives for an open invitation, for this computer's own windows only: its link, or its code. */
   inviteShare(invitation: string): { uri?: string; code?: string } {
     const link = this.openLinks.get(invitation)
@@ -370,6 +389,7 @@ export class EnginePairing {
     for (const [invitation, link] of this.openLinks)
       if (link.expiresAt !== undefined && link.expiresAt * 1000 <= now) {
         this.openLinks.delete(invitation)
+        this.linkEnded(invitation, 'expired')
         dropped = true
       }
     const next = [
@@ -399,6 +419,11 @@ export class EnginePairing {
   /** Its Send link did not finish: the row offers Retry while the ticket is valid, and Remove. */
   linkUnfinished(node: NodeId): boolean {
     return this.unfinished.has(node)
+  }
+  /** A join cut short of a pasted link, waiting at a start for networking that takes its confirmed id. */
+  waitsForConfirmedLink(row: EnginePeerRow): boolean {
+    const helper = this.port.helper()
+    return row.state === 'consented' && !row.link && row.arrival === 'link' && !!helper && !helper.has('confirmed-link')
   }
   accepted(node: NodeId): boolean {
     return !this.notAccepted.has(node)
@@ -571,6 +596,7 @@ export class EnginePairing {
    */
   async cancelInvite(invitation: string): Promise<void> {
     await this.helper().request('invite.cancel', { invitation })
+    if (this.openLinks.has(invitation)) this.linkEnded(invitation, 'cancelled')
     this.linkInvites.delete(invitation)
     this.triesBefore.delete(invitation)
     this.directInvites.delete(invitation)
@@ -739,6 +765,11 @@ export class EnginePairing {
     const approved = approvedHints(facts.routes)
     const back = options.back !== false
     const share = back ? (options.share ?? []) : []
+    // How it came is kept with the ticket, so a join repeated at a start sends exactly this (`rejoin`).
+    const arrival = {
+      arrival: came ? ('link' as const) : ('scan' as const),
+      confirmed: came?.confirmed ? came.confirmed.replace(/[\s-]/g, '').toLowerCase() : null
+    }
     let row = peers.byEndpoint(facts.host)
     if (!row && !engineControl('no-consent-journal'))
       row = peers.add({
@@ -750,13 +781,21 @@ export class EnginePairing {
         receipt: facts.invitation,
         invitation: facts.invitation,
         ticket,
+        arrival: arrival.arrival,
+        ...(arrival.confirmed ? { confirmed: arrival.confirmed } : {}),
         ...(approved.length ? { approved } : {}),
         ...(share.length ? { share } : {}),
         ...(back ? {} : { ways: 'out' as const, oneWay: true }),
         pairedAt: Date.now()
       })
     else if (row && isServingState(row.state))
-      row = peers.update(row.localId, { approved, share, ...joinWays(row, back) })
+      row = peers.update(row.localId, {
+        approved,
+        share,
+        ...joinWays(row, back),
+        // A join left at `consented` is repeated with this ticket now, as it came.
+        ...(row.state === 'consented' && !row.link ? { ticket, ...arrival } : {})
+      })
     this.port.changed()
     this.at('consented')
     const joined = await helper
@@ -792,7 +831,9 @@ export class EnginePairing {
             name,
             receipt: facts.invitation,
             invitation: facts.invitation,
-            ticket: null
+            ticket: null,
+            arrival: null,
+            confirmed: null
           })!
         : peers.add({
             endpoint: identity,
@@ -930,11 +971,16 @@ export class EnginePairing {
     if (!row.ticket) return
     const facts = readTicket(row.ticket)
     let joined: Record<string, unknown>
-    // The person consented to this host before the journal was written (a scan, or its device id confirmed), so a
-    // repeat names that host's id: a ticket that came pasted is never repeated as a scan.
-    const came = this.helper().has('confirmed-link')
-      ? { arrival: 'link' as const, confirmed: shortDeviceId(facts.host) }
-      : undefined
+    // Repeated as it came: a pasted ticket with the id the person confirmed, a scan as a scan. A pasted one is never
+    // repeated as a scan; while the helper can't take a confirmed link, the join waits (`waitsForConfirmedLink`).
+    const came =
+      row.arrival === 'link'
+        ? { arrival: 'link' as const, ...(row.confirmed ? { confirmed: row.confirmed } : {}) }
+        : undefined
+    if (came && !this.helper().has('confirmed-link')) {
+      this.port.changed()
+      return
+    }
     try {
       joined = await this.helper().request(
         'join',
@@ -1073,6 +1119,8 @@ export class EnginePairing {
       receipt: link.invitation,
       invitation: link.invitation,
       ticket: null,
+      arrival: null,
+      confirmed: null,
       approved: link.approved,
       share: link.share,
       link: null,
@@ -1406,7 +1454,10 @@ export class EnginePairing {
       shortName(identity)
     if (invitation) this.approvedNames.delete(invitation)
     // Used: a link works once, so it leaves Active invites.
-    if (invitation && this.openLinks.delete(invitation)) this.port.changed()
+    if (invitation && this.openLinks.delete(invitation)) {
+      this.linkEnded(invitation, 'used')
+      this.port.changed()
+    }
     const shown = invitation ? this.linkInvites.get(invitation) : undefined
     const { peers } = this.port
     this.letIn(identity, grant, name, invitation)
@@ -1950,6 +2001,8 @@ export class EnginePairing {
           // Used: its enrollment may still be on its way and takes the Allow's pick with it.
           if (event.reason !== 'used')
             this.dropChoices(String(event.invitation))
+          if (this.openLinks.has(String(event.invitation)))
+            this.linkEnded(String(event.invitation), String(event.reason ?? 'ended'))
           this.openLinks.delete(String(event.invitation))
           const shown = this.linkInvites.get(String(event.invitation))
           if (shown) shown.ended = String(event.reason ?? 'ended')

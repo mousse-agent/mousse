@@ -49,6 +49,9 @@ function daemon(initial: Partial<NetEngineStatus> = {}) {
     }
   }
   const calls: Array<[string, any]> = []
+  // `join.check` held until `check` settles, or refused, as the helper may.
+  // `preview` holds the check step's own read (the dialog's first one, which picks the step, answers at once).
+  const gate: { check?: Promise<void>; refuseCheck?: boolean; preview?: Promise<void> } = {}
   let made = 0
   const listeners = new Set<(change: { profileId?: string }) => void>()
   const open = (invite: NetEngineInvite) => {
@@ -89,15 +92,19 @@ function daemon(initial: Partial<NetEngineStatus> = {}) {
         for (const listener of listeners) listener({})
         return state.status
       case 'netEngine.join.preview':
+        if (gate.preview && calls.filter(([name]) => name === method).length > 1) await gate.preview
         return { invitation: 'inv-k1', kind: 1, name: 'Office', device: DEVICE, destinations: [], shareable: [] }
       case 'netEngine.join':
         return { node: 'n-office', status: state.status }
       case 'netEngine.join.check':
-        // As the helper: a link not confirmed yet is read, and says so.
+        if (gate.check) await gate.check
+        if (gate.refuseCheck) throw new Error('This link can’t be read here.')
+        // As the helper: a link not confirmed yet is read, and says so; the id comes from networking that confirms.
         return {
           kind: 1,
           name: 'Office',
           device: DEVICE,
+          ...(state.status.features?.includes('confirmed-link') ? { hostDevice: DEVICE } : {}),
           needsConfirm: params?.arrival === 'link' && !params?.confirmed,
           hints: [{ route: `tcp://${ADDRESS}`, way: 'lan', eligibility: 'automatic', local: 'interface_present' }]
         }
@@ -128,6 +135,7 @@ function daemon(initial: Partial<NetEngineStatus> = {}) {
   }
   return {
     state,
+    gate,
     called: (method: string) => calls.filter(([name]) => name === method).map(([, params]) => params),
     /** The main process says the status changed. */
     changed: async (next: Partial<NetEngineStatus>) => {
@@ -323,6 +331,47 @@ describe('Let a device in → Link', () => {
     expect(linkCalls(d)).toHaveLength(1)
   })
 
+  it('says a link revoked from Active invites while a device asks on it was revoked, not used', async () => {
+    const d = daemon()
+    const again = await letIn(d)
+    await again()
+    await d.changed({ approvals: [{ request: 'r1', invitation: 'link1', name: 'Laptop', device: '04d2fd75c1269' }] })
+    await again()
+    // Revoke: the helper ends it as cancelled, taking the request with it.
+    await d.changed({ approvals: [], invites: [], endedInvites: [{ invitation: 'link1', reason: 'cancelled' }] })
+    await again()
+    expect(text()).toContain('This link was revoked.')
+    expect(text()).not.toContain('was used')
+  })
+
+  it('opens phone setup for a phone allowed from Active invites, found by the link it came on', async () => {
+    const d = daemon()
+    const again = await letIn(d)
+    await again()
+    await d.changed({ approvals: [{ request: 'r1', invitation: 'link1', name: 'Pixel', device: '7a7b7c7d7e7f7071' }] })
+    await again()
+    const phone = {
+      node: 'n-phone',
+      name: 'Pixel',
+      shortId: '7a7b7c7d',
+      state: 'connected',
+      online: true,
+      direction: 'in',
+      deviceKind: 'phone',
+      phoneInvitation: 'link1',
+      phoneBotsPending: true
+    }
+    await d.changed({
+      approvals: [],
+      invites: [],
+      endedInvites: [{ invitation: 'link1', reason: 'used' }],
+      devices: [phone as unknown as NetEngineStatus['devices'][number]]
+    })
+    await again()
+    expect(text()).toContain('Use my bots on this phone')
+    expect(text()).not.toContain('was used')
+  })
+
   it('tells main which invitation the dialog shows, and that it stopped showing it', async () => {
     const d = daemon()
     const inviteShown = (window as unknown as { mousse: { netEngine: { inviteShown: ReturnType<typeof vi.fn> } } }).mousse
@@ -371,6 +420,41 @@ describe('Use another computer → Link', () => {
     await paste(uriOf('link1'))
     await click(button('Connect'))
     expect(d.called('netEngine.join')).toEqual([{ ticket: uriOf('link1'), back: false, arrival: 'link', confirmed: DEVICE }])
+  })
+
+  it('keeps Connect off for a pasted code-free link until a check gave its id, and while a check is refused', async () => {
+    const d = daemon()
+    let open = () => {}
+    let read = () => {}
+    d.gate.check = new Promise<void>((resolve) => (open = resolve))
+    d.gate.preview = new Promise<void>((resolve) => (read = resolve))
+    await useIt(d)
+    await paste(uriOf('link1'))
+    // Neither read back yet: not even its kind is known.
+    expect(button('Connect')!.disabled).toBe(true)
+    await act(async () => read())
+    await flush()
+    // Read as a code-free link, its id not read yet: nothing can be sent.
+    expect(title()?.textContent).not.toContain('same as on the other screen')
+    expect(button('Connect')!.disabled).toBe(true)
+    await act(async () => open())
+    await flush()
+    expect(title()?.textContent).toContain('0a1b 2c3d 4e5f 6071 — same as on the other screen?')
+    expect(button('Connect')!.disabled).toBe(false)
+    await click(button('Cancel'))
+
+    // Refused by networking here (this computer's own link, say): no id to compare, nothing to send.
+    d.gate.check = undefined
+    d.gate.refuseCheck = true
+    await paste(uriOf('link1'))
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe('Couldn’t read this link here.')
+    expect(text()).not.toContain('same as on the other screen')
+    expect(button('Connect')!.disabled).toBe(true)
+    expect(d.called('netEngine.join')).toEqual([])
+    // Check again reads it once more.
+    d.gate.refuseCheck = false
+    await click(button('Check again'))
+    expect(button('Connect')!.disabled).toBe(false)
   })
 
   it('says a pasted code-free link works only when scanned where networking can’t take its id, and sends nothing', async () => {

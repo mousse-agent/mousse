@@ -393,9 +393,11 @@ status shows whether networking is on, this computer's identity and where it lis
 computers. A <device> is a device's id, its name or the start of its identity.
 invite shows a pairing code for a computer next to this one, and waits: when that computer asks to join, it asks
 you to confirm. It waits until the pairing finishes, the code expires or you press Ctrl+C, which ends the invitation.
-join opens a link with a six-digit code made by an older version. It lists the addresses it will contact and asks before dialling, then
-asks for the code shown on the other computer. The code is read from the terminal only, never from an argument or
-a pipe; without a terminal join refuses. --yes skips the address question and also needs a terminal. join pairs one
+join opens a link from Let a device in: it shows the other computer's name (as the link gives it) and id, and asks
+whether that id is the one on the other computer's screen. A link with a six-digit code, made by an older version,
+asks for that code instead. It lists the addresses it will contact and asks before dialling. The id and the code are
+checked at the terminal only, never from an argument or a pipe; without a terminal join refuses. --yes skips only
+the address question and also needs a terminal. join pairs one
 way, as Mousse does by default: this computer uses the other one, and the other one can't use this one. --both also
 lets the other computer use this one.
 remove ends a pairing on both computers.

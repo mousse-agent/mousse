@@ -115,6 +115,8 @@ describe('Active invites', { timeout: 120_000 }, () => {
     await joined
     await eventually(() => expect(status(owner).invites ?? []).toEqual([]))
     expect(await owner.dispatch('netEngine.invite.code', { invitation: shown.invitation }, true)).toEqual({ code: null })
+    // A dialog still showing it reads how it ended.
+    expect(status(owner).endedInvites).toEqual([{ invitation: shown.invitation, reason: 'used' }])
   })
 
   it('drops a revoked link and ends it at the helper', async () => {
@@ -123,6 +125,7 @@ describe('Active invites', { timeout: 120_000 }, () => {
     await owner.dispatch('netEngine.invite.cancel', { invitation: shown.invitation }, true)
     expect(sent(owner, 'invite.cancel')).toEqual([expect.objectContaining({ invitation: shown.invitation })])
     expect(status(owner).invites ?? []).toEqual([])
+    expect(status(owner).endedInvites).toEqual([{ invitation: shown.invitation, reason: 'cancelled' }])
   })
 
   it('ends a link whose device the owner refused, as the helper ends it, with no second cancel', async () => {
@@ -134,6 +137,7 @@ describe('Active invites', { timeout: 120_000 }, () => {
     await owner.dispatch('netEngine.approve', { request, yes: false }, true)
     await eventually(() => expect(status(owner).invites ?? []).toEqual([]))
     expect(sent(owner, 'invite.cancel')).toEqual([])
+    expect(status(owner).endedInvites).toEqual([{ invitation: shown.invitation, reason: 'pairing_declined' }])
   })
 
   it('drops a link at its expiry with the request waiting on it, as the helper ends both', async () => {

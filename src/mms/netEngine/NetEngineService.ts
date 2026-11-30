@@ -451,6 +451,7 @@ export class NetEngineService implements EngineDirectoryPort {
       ...(this.started?.pairing.joins().length ? { joins: this.started.pairing.joins() } : {}),
       ...(this.started?.pairing.directs().length ? { directs: this.started.pairing.directs() } : {}),
       ...(this.started?.pairing.invites().length ? { invites: this.started.pairing.invites() } : {}),
+      ...(this.started?.pairing.endedInvites().length ? { endedInvites: this.started.pairing.endedInvites() } : {}),
       ...(this.started?.pairing.directJoins().length ? { directJoins: this.started.pairing.directJoins() } : {}),
       ...(this.reach() ? { reach: this.reach() } : {}),
       ...(cloudflare ? { cloudflare } : {}),
@@ -1165,6 +1166,7 @@ export class NetEngineService implements EngineDirectoryPort {
       // The helper's reading of the ticket's host, else the same derivation here.
       device: typeof answer.host_device === 'string' ? answer.host_device : shortDeviceId(facts.host),
       ...(answer.needs_confirm === true ? { needsConfirm: true } : {}),
+      ...(typeof answer.host_device === 'string' && helper.has('confirmed-link') ? { hostDevice: answer.host_device } : {}),
       hints
     }
   }
@@ -1924,6 +1926,7 @@ export class NetEngineService implements EngineDirectoryPort {
                   : {})
               }
             : {}),
+          ...(started.pairing.waitsForConfirmedLink(row) ? { waitsForConfirmedLink: true as const } : {}),
           ...(relay ? { relay } : {}),
           ...(other ? { other } : {}),
           ...(cutOff ? { needsUpdate: cutOff } : {})

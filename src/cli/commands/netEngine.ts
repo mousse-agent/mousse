@@ -8,11 +8,13 @@ import { netCliFailure } from './net'
 import { runNetEngineCommand } from './netEngineSsh'
 import { engineLimits } from '../../mms/netEngine/limits'
 import { readTicket } from '../../mms/netEngine/ticket'
-import type {
-  NetEngineDevice,
-  NetEngineJoinPreview,
-  NetEngineReach,
-  NetEngineStatus
+import {
+  groupedId,
+  type NetEngineDevice,
+  type NetEngineJoinCheck,
+  type NetEngineJoinPreview,
+  type NetEngineReach,
+  type NetEngineStatus
 } from '../../shared/netEngine/local'
 import { NET_ENGINE_HELP } from '../help'
 
@@ -104,15 +106,11 @@ export function prepareNetEngineCommand(args: ParsedArgs): NetEngineCliRequest {
     case 'join': {
       if (!first || rest.length) invalid('net-engine join takes one link.')
       // Read here so a damaged link is refused before the service is asked anything.
-      let kind: number | undefined
       try {
-        kind = readTicket(first).kind
+        readTicket(first)
       } catch {
         invalid('This link is damaged. Ask for a new one.')
       }
-      // An in-person code proves the two computers are side by side only when a camera reads it (§5).
-      if (kind === 1)
-        invalid('This is an in-person pairing code: scan it with Use another computer in Mousse. Use invite --link to pair from a terminal.')
       const yes = args.flags.get('yes')
       const both = args.flags.get('both')
       if (both !== undefined && both !== true) invalid('--both takes no value.')
@@ -217,6 +215,8 @@ export const NET_ENGINE_CLI_METHODS = {
   approve: 'netEngine.approve',
   join: 'netEngine.join',
   joinPreview: 'netEngine.join.preview',
+  /** What networking here reads off a link before anything is dialled: for a code-free link, its computer's id. */
+  joinCheck: 'netEngine.join.check',
   /** The code a Send link's join waits for (Phase 1b M9). */
   joinCode: 'netEngine.join.code',
   remove: 'netEngine.remove',
@@ -500,21 +500,41 @@ async function join(
   client: NetEngineCliClient,
   io: NetEngineCliIO
 ): Promise<number> {
-  // The code is what proves the link was not swapped: it is typed by a person, never passed in (§8).
+  // What proves the link was not swapped is checked by a person at a terminal, never passed in (§8): the code of a
+  // link with one, or the other computer's id for a code-free link.
   if (!io.tty)
     invalid(
       request.yes
-        ? '--yes needs a terminal too: the code is typed there.'
-        : 'net-engine join needs a terminal to type the code in (no_tty).'
+        ? '--yes needs a terminal too: the code or id is checked there.'
+        : 'net-engine join needs a terminal to check the link (no_tty).'
     )
   const facts = readTicket(request.ticket)
   // Where the link would dial, by class, as the join dialog lists it: the service decides, not this command.
   const preview = await client.request<NetEngineJoinPreview>(NET_ENGINE_CLI_METHODS.joinPreview, {
     ticket: request.ticket
   })
-  if (preview.kind === 1)
-    invalid('This is an in-person pairing code: scan it with Use another computer in Mousse.')
   if (preview.expired) invalid('This link has expired. Ask for a new one.')
+  // A code-free link: networking here reads its computer's id off it, and the person compares that id with the other
+  // screen. --yes never skips this; the link's name is its own, so it is labelled.
+  let confirmed: string | undefined
+  if (preview.kind === 1) {
+    const check = await client.request<NetEngineJoinCheck>(NET_ENGINE_CLI_METHODS.joinCheck, {
+      ticket: request.ticket,
+      arrival: 'link'
+    })
+    if (!check.hostDevice) {
+      io.say("Networking here can't pair from a pasted link. Update it, or scan the QR code with Use another computer in Mousse.")
+      return 1
+    }
+    const said = check.name ?? preview.name ?? facts.name
+    io.say(`${said ? `${said} (from the link) · ` : ''}${groupedId(check.hostDevice)}`)
+    const same = await io.ask('Is this the id on the other computer\'s screen? [y/N] ')
+    if (!/^y(es)?$/i.test(same?.trim() ?? '')) {
+      io.say('Nothing was sent.')
+      return 1
+    }
+    confirmed = check.hostDevice
+  }
   const destination = (entry: NetEngineJoinPreview['destinations'][number]): string => `${entry.label} (${entry.cls})`
   const other = preview.name ?? facts.name ?? 'the computer in this link'
   io.say(
@@ -565,7 +585,7 @@ async function join(
     // Connect approves the destinations listed above (§1.3); nothing of this computer's is shared beyond the LAN.
     const answer = await client.request<{ node: string; status: NetEngineStatus }>(
       NET_ENGINE_CLI_METHODS.join,
-      { ticket: request.ticket, arrival: 'link', back: request.both },
+      { ticket: request.ticket, arrival: 'link', ...(confirmed ? { confirmed } : {}), back: request.both },
       engineLimits().cliJoinWaitMs
     )
     const row = answer.status?.devices?.find((device) => device.node === answer.node)

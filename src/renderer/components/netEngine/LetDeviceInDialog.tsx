@@ -410,15 +410,18 @@ function LinkStep({
   onAnswering: (answering: boolean) => void
 }) {
   const [invite, setInvite] = useState<Invite>()
-  const [allowed, setAllowed] = useState<{ name: string }>()
+  // Who was let in on the shown link, and that link: a phone's row is found by the invitation it came on.
+  const [allowed, setAllowed] = useState<{ name: string; invitation?: string }>()
   // A new link, not the one shown before (that one expired, or was refused).
   const [fresh, setFresh] = useState(false)
   // The link shown ended by itself (expired) or from elsewhere (revoked): no new one until New link.
   const [ended, setEnded] = useState<'expired' | 'revoked' | 'used' | 'ended' | undefined>(() =>
     take.ended?.(`link:${way ?? 'any'}`) ? 'ended' : undefined
   )
-  // The devices that asked on the shown link: one answered elsewhere (Active invites, another window) used it.
+  // The devices that asked on the shown link, and the link once it ended: one answered elsewhere (Active invites,
+  // another window) used it.
   const [asked, setAsked] = useState<NetEngineApproval[]>([])
+  const [endedLink, setEndedLink] = useState<string>()
 
   useEffect(() => {
     if (!ready || invite || allowed || ended) return
@@ -482,17 +485,34 @@ function LinkStep({
     // Read when the requests on the link change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [askedNow])
+  // How it ended, as the helper said: used (allowed or refused elsewhere), revoked, expired.
+  const why = invite ? status.endedInvites?.find((item) => item.invitation === invite.invitation)?.reason : undefined
   useEffect(() => {
     if (!gone || !invite) return
-    // Ended with a device asking on it: answered elsewhere, so it was used. Otherwise ended without anyone choosing
-    // it. Say so, and make another only on New link.
+    // Say so, and make another only on New link. With no reason given, a device that asked on it means it was used.
     setEnded(
-      expiresAt !== undefined && Date.now() >= expiresAt ? 'expired' : asked.length ? 'used' : 'revoked'
+      why === 'used' || why === 'pairing_declined'
+        ? 'used'
+        : why === 'cancelled'
+          ? 'revoked'
+          : why === 'expired' || (expiresAt !== undefined && Date.now() >= expiresAt)
+            ? 'expired'
+            : why
+              ? 'ended'
+              : asked.length
+                ? 'used'
+                : 'revoked'
     )
+    setEndedLink(invite.invitation)
     setInvite(undefined)
-  }, [gone, invite, expiresAt, asked.length])
-  // Allowed elsewhere: once its row is here, it shows as let in, as an Allow here does.
-  const letInElsewhere =
+  }, [gone, invite, expiresAt, asked.length, why])
+  // Allowed elsewhere: once its row is here, it shows as let in, as an Allow here does. A phone is found by the link
+  // it came on, a computer by the request it made.
+  const phone =
+    ended === 'used' && !allowed && endedLink
+      ? status.devices.find((device) => device.deviceKind === 'phone' && device.phoneInvitation === endedLink)
+      : undefined
+  const computer =
     ended === 'used' && !allowed
       ? asked.find((item) =>
           status.devices.some(
@@ -503,19 +523,24 @@ function LinkStep({
           )
         )
       : undefined
+  const letInElsewhere = phone ? { name: phone.name, invitation: endedLink } : computer ? { name: computer.name } : undefined
+  const letInName = letInElsewhere?.name
   useEffect(() => {
-    if (letInElsewhere) setAllowed({ name: letInElsewhere.name })
-  }, [letInElsewhere])
+    if (letInElsewhere) setAllowed(letInElsewhere)
+    // Once, when its row shows.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [letInName])
   const newLink = () => {
     setEnded(undefined)
     setAsked([])
+    setEndedLink(undefined)
     setFresh(true)
   }
 
   const answer = async (item: NetEngineApproval, yes: boolean, access?: AccessPresetFields) => {
     setError('')
     if (await call('netEngine.approve', { request: item.request, yes, ...(yes && access ? { access } : {}) })) {
-      if (yes) setAllowed({ name: item.name })
+      if (yes) setAllowed({ name: item.name, invitation: item.invitation })
       else {
         // Refused: the helper ended that link; the next device gets a new one.
         setAsked([])
@@ -527,7 +552,9 @@ function LinkStep({
 
   const joined =
     allowed &&
-    (status.devices.find((device) => device.phoneInvitation === invite?.invitation && device.deviceKind === 'phone') ??
+    (status.devices.find(
+      (device) => device.phoneInvitation === (allowed.invitation ?? invite?.invitation) && device.deviceKind === 'phone'
+    ) ??
       status.devices.find((device) => device.deviceKind !== 'phone' && device.name === allowed.name && device.direction !== 'out'))
   if (allowed)
     return joined ? (

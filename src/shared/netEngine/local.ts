@@ -282,6 +282,11 @@ export interface NetEngineDevice {
   unfinished?: boolean
   /** That link is still valid, so Retry may ask for the code again. */
   linkValid?: boolean
+  /**
+   * Its pairing from a pasted link stopped before it finished, and networking here can't send the id that was
+   * confirmed: it waits, never sent as a scan, until networking is updated (or its QR code is scanned).
+   */
+  waitsForConfirmedLink?: true
   /** Its relays (Phase 3), when anything about them needs showing. */
   relay?: NetEngineDeviceRelay
   /** The missing direction of a pairing made one way, when its row may offer it. */
@@ -469,6 +474,11 @@ export interface NetEngineJoinCheck {
   device?: string
   /** An in-person link not confirmed yet: Connect pairs only once the person says its device id matches. */
   needsConfirm?: boolean
+  /**
+   * The id as the helper read it off the ticket (`host_device`): given only by networking that pairs a pasted link
+   * with its id confirmed. A pasted in-person link is joined only once a check gave it.
+   */
+  hostDevice?: string
   hints: NetEngineJoinHint[]
 }
 
@@ -654,6 +664,11 @@ export interface NetEngineStatus {
   directs?: NetEngineDirectInvite[]
   /** Active invites: every open invitation this computer made, newest first, without its link or code. */
   invites?: NetEngineInvite[]
+  /**
+   * The code-free links that ended lately, with the helper's reason: `used`, `cancelled` (revoked), `expired`,
+   * `pairing_declined` or another. A dialog still showing one says how it ended.
+   */
+  endedInvites?: Array<{ invitation: string; reason: string }>
   /** Pair with IP joins run from here, until the dialog that started one has shown how it ended. */
   directJoins?: NetEngineDirectJoin[]
   /** This computer's own relays, when its helper has relays (Phase 3). */
