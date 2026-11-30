@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { EventEmitter } from 'node:events'
 import type { BrowserWindow, Session, Streams, WebFrameMain } from 'electron'
-import { beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import { PillGlobalShortcuts } from '../src/main/pill/globalShortcuts'
@@ -20,10 +20,12 @@ const electron = vi.hoisted(() => ({
   openExternal: vi.fn(async (_url: string) => {}),
   preloadInvoke: vi.fn(),
   expose: vi.fn(),
-  banners: [] as Array<() => void>
+  banners: [] as Array<() => void>,
+  sound: vi.fn()
 }))
 
 vi.mock('../src/main/pill/textDelivery', () => ({ pasteText: vi.fn(), undoPaste: vi.fn() }))
+vi.mock('../src/main/notifications/completionSound', () => ({ playThreadCompletionSound: electron.sound }))
 vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, handler: Handler) => electron.handlers.set(channel, handler), removeHandler() {}, on() {} },
   ipcRenderer: { invoke: electron.preloadInvoke, on() {} },
@@ -77,6 +79,7 @@ let preloadSender: ReturnType<typeof testWindow>
 let roles: WindowRoles
 let pillApi: MousseAPI['pill']
 let sequence: number
+let completedChannels: { system: boolean; toast: boolean; sound: boolean }
 let displayHandler: Parameters<Session['setDisplayMediaRequestHandler']>[0]
 const openMousse = vi.fn(async (): Promise<BrowserWindow> => main as unknown as BrowserWindow)
 const resizePill = vi.fn(() => ({ width: 236, height: 141, beadX: 180, beadY: 0, menuSide: 'below' }))
@@ -101,6 +104,7 @@ beforeEach(() => {
   bus.removeAllListeners()
   electron.banners.length = 0
   sequence = 0
+  completedChannels = { system: true, toast: true, sound: false }
   main = testWindow(1)
   pill = testWindow(2)
   preloadSender = pill
@@ -127,7 +131,7 @@ beforeEach(() => {
       getCurrentSenderId: () => senderContext.getStore() ?? null,
       getWindowBindingForSender: () => ({ profileId: 'profile' })
     },
-    settings: { get: () => ({ notifications: { events: { completed: { system: true, toast: true, sound: false } } } }) },
+    settings: { get: () => ({ notifications: { events: { completed: completedChannels, question: { system: true, toast: true, sound: false } } } }) },
     presentation: new PresentationState(),
     browserView: { init() {} },
     warmStart: { observe },
@@ -464,4 +468,87 @@ it('refuses pill calls from main and refuses selection calls from the pill', asy
   expect(openMousse).not.toHaveBeenCalled()
   expect(request.mock.calls.some(([method]) => method.startsWith('thread'))).toBe(false)
   expect(main.webContents.send).not.toHaveBeenCalledWith('thread:selected', expect.anything())
+})
+
+describe('a voice chat speaks its replies instead of alerting', () => {
+  const toasts = () => main.webContents.send.mock.calls.filter(([channel]) => channel === 'notifications:threadToast')
+  const alerts = () => electron.banners.length + toasts().length + electron.sound.mock.calls.length
+  const voiceChat = async (win: ReturnType<typeof testWindow>, conversation: unknown) => {
+    const { token } = await invoke('speech:claimMicrophone', win, 'voice chat') as { token: number }
+    await invoke('speech:voiceConversation', win, token, conversation)
+    return token
+  }
+  const finish = (threadId = 't1', state = 'completed') => {
+    deliver([main, pill], 'activity', { state: 'processing' }, threadId)
+    deliver([main, pill], 'activity', { state }, threadId)
+  }
+
+  // Each way a finished turn reaches the person: a banner carrying the sound, toast and banner, or the sound alone.
+  it.each([
+    ['pill', { system: true, toast: true, sound: true }],
+    ['pill', { system: false, toast: false, sound: true }],
+    ['main', { system: true, toast: true, sound: true }],
+    ['main', { system: false, toast: false, sound: true }]
+  ] as const)('a %s voice chat’s finished reply alerts nothing and is seen (%o)', async (where, channels) => {
+    completedChannels = { ...channels }
+    finish()
+    expect(alerts()).toBeGreaterThan(0)
+    electron.banners.length = 0
+    vi.clearAllMocks()
+
+    await voiceChat(where === 'pill' ? pill : main, { threadId: 't1' })
+    finish()
+    expect(alerts()).toBe(0)
+    await vi.waitFor(() => expect(request).toHaveBeenCalledWith('threads.markSeen', { threadId: 't1' }))
+  })
+
+  it('still alerts for another thread', async () => {
+    await voiceChat(pill, { threadId: 't1' })
+    finish('t2')
+    expect(electron.banners).toHaveLength(1)
+    expect(toasts()).toEqual([['notifications:threadToast', expect.objectContaining({ threadId: 't2' })]])
+  })
+
+  it.each([
+    ['End releases its claim', (token: number) => invoke('speech:releaseMicrophone', pill, token)],
+    ['its window closes', () => { pill.webContents.emit('destroyed') }],
+    ['it has no thread yet', () => invoke('speech:voiceConversation', pill, -1, { threadId: 't1' })]
+  ])('alerts as usual once %s', async (_case, change) => {
+    const token = _case === 'it has no thread yet'
+      ? (await invoke('speech:claimMicrophone', pill, 'voice chat') as { token: number }).token
+      : await voiceChat(pill, { threadId: 't1' })
+    await change(token)
+    finish()
+    expect(electron.banners).toHaveLength(1)
+  })
+
+  it('lets only the window holding the voice chat claim name its conversation', async () => {
+    const { token } = await invoke('speech:claimMicrophone', pill, 'voice chat') as { token: number }
+    await invoke('speech:voiceConversation', main, token, { threadId: 't1' })
+    finish()
+    expect(electron.banners).toHaveLength(1)
+  })
+
+  it('announces a question once per voice chat, then again in the next one', async () => {
+    const token = await voiceChat(pill, { threadId: 't1' })
+    finish('t1', 'awaiting_input')
+    finish('t1', 'awaiting_input')
+    expect(electron.banners).toHaveLength(1)
+
+    await invoke('speech:releaseMicrophone', pill, token)
+    await voiceChat(pill, { threadId: 't1' })
+    finish('t1', 'awaiting_input')
+    expect(electron.banners).toHaveLength(2)
+  })
+
+  it('keeps a bot chat’s spoken replies quiet, and other bots’ replies not', async () => {
+    const reply = (botId: string, id: string) => deliver([main], 'bots.message', {
+      botId, botName: 'Helper', message: { seq: 1, id, at: new Date().toISOString(), author: 'bot', kind: 'text', text: 'Done.', chips: [] }
+    })
+    await voiceChat(main, { botId: 'b1' })
+    reply('b1', 'm1')
+    expect(electron.banners).toHaveLength(0)
+    reply('b2', 'm2')
+    expect(electron.banners).toHaveLength(1)
+  })
 })

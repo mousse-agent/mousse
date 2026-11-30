@@ -1513,7 +1513,10 @@ const api = {
     claimMicrophone: (kind: import('../shared/microphone').MicrophoneKind): Promise<import('../shared/microphone').MicrophoneClaim> =>
       invoke('speech:claimMicrophone', kind),
     releaseMicrophone: (token: number): Promise<void> =>
-      invoke('speech:releaseMicrophone', token)
+      invoke('speech:releaseMicrophone', token),
+    /** The conversation the voice chat holding this claim talks in, or null for none yet. Its replies do not alert. */
+    voiceConversation: (token: number, conversation: import('../shared/microphone').VoiceConversation | null): Promise<void> =>
+      invoke('speech:voiceConversation', token, conversation)
   },
 
   dictation: {
