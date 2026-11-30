@@ -1,6 +1,6 @@
 import { createHash, randomUUID, type Hash } from 'node:crypto'
 import { closeSync, fstatSync, ftruncateSync, mkdirSync, openSync, rmSync } from 'node:fs'
-import { open, readdir, rm, type FileHandle } from 'node:fs/promises'
+import { open, readdir, rm, stat, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   BLOB_CHUNK_BYTES,
@@ -408,6 +408,82 @@ export class RoutedStaging {
     row.touched_at = now
     this.moveSend(row, { kind: 'items', complete: held.every((entry) => entry?.state.kind === 'complete') })
     return this.sendReply(row, ids, items)
+  }
+
+  /**
+   * What `openSend` would refuse (the same id with other content, or values over a limit), with nothing held or changed,
+   * for a caller that must give every refusal before it takes the call (`bots.send.open`). Undefined: it would be taken.
+   */
+  openRefusal(request: { send: string; method: string; items: readonly SendItem[] }, caller: NodeId): RoutedReply | undefined {
+    this.sweep()
+    const { send, method, items } = request
+    const row = this.getSend(caller, send)
+    if (row && row.manifest !== manifestOf(method, items))
+      return refusal('send_changed', 'That message was already started with other content. Send it again as a new message.')
+    if (row?.state === 'accepted') return undefined
+    // A value that failed, or is gone, is held again from its start.
+    const missing = items.filter((item, index) => {
+      const entry = this.getParted(sendItemId(caller, send, index, item))
+      return !entry || entry.caller !== caller || this.look(entry).state.kind === 'failed'
+    })
+    return missing.length ? this.admit(missing.reduce((sum, item) => sum + item.size, 0), caller, Math.max(...missing.map((item) => item.size))) : undefined
+  }
+
+  /** The method a value's send was opened for; undefined for a value of no send. */
+  sendMethodOf(stage: string): string | undefined {
+    const of = isStageId(stage) ? this.sendOf(stage) : undefined
+    return of ? this.getSend(of.caller, of.send)?.method : undefined
+  }
+
+  /**
+   * Refuses what `claimFiles` would refuse, without claiming anything, so the refusal can be given before the call is
+   * taken (a message to a bot's check for a new call).
+   */
+  checkFiles(caller: NodeId, ids: readonly string[], method: string): void {
+    this.sendFiles(caller, ids, method)
+  }
+
+  /**
+   * The files of a whole send's values, for a call that hands them on by their paths instead of reading them (a message
+   * to a bot, whose files are copied into the bot's files folder): every id names a value of a send of `caller` opened
+   * for `method`, the send names no other, and each value is complete and not in use. Each is claimed as `resolve`
+   * claims it, so the call gives the claims back with `release` when it is refused and uses the values up with
+   * `consume` once it has gone through. Nothing is read: each byte was checked against its digest as it arrived, and the
+   * file is only looked at to be there at its size.
+   */
+  async claimFiles(caller: NodeId, ids: readonly string[], method: string): Promise<Map<string, string>> {
+    const rows = this.sendFiles(caller, ids, method)
+    for (const row of rows) this.claimed.set(row.id, (this.claimed.get(row.id) ?? 0) + 1)
+    try {
+      const paths = new Map<string, string>()
+      for (const row of rows) {
+        const found = await stat(this.pathOf(row.id)).catch(() => undefined)
+        if (found?.size !== row.size) throw notHeld(row.id)
+        paths.set(row.id, this.pathOf(row.id))
+      }
+      return paths
+    } catch (error) {
+      this.release(ids)
+      throw error
+    }
+  }
+
+  /** The complete values `ids` name, each of a send of `caller` for `method` that they name whole, and none in use. */
+  private sendFiles(caller: NodeId, ids: readonly string[], method: string): Parted[] {
+    this.sweep()
+    // A value of no send, or another computer's, is reported as missing, not as someone else's.
+    for (const id of ids) if (!isStageId(id) || this.sendOf(id)?.caller !== caller) throw notHeld(id)
+    this.assertWholeSends(caller, ids, method)
+    const wanted = new Map<string, number>()
+    return ids.map((id) => {
+      const row = this.getParted(id)
+      const parted = row && row.caller === caller ? this.look(row) : undefined
+      if (parted?.state.kind !== 'complete') throw notHeld(id)
+      if ((this.claimed.get(id) ?? 0) + (wanted.get(id) ?? 0) >= parted.opens)
+        throw new DomainRpcError('stage_in_use', 'Another call is using that staged value. Send it again for this call.', { stage: id })
+      wanted.set(id, (wanted.get(id) ?? 0) + 1)
+      return parted
+    })
   }
 
   /**

@@ -218,6 +218,8 @@ const CONTINUATION_START_UPDATES = new Set(['agent_message_chunk', 'agent_though
 
 /** A connection the core opened, with the turn state it carries. */
 export interface AcpProcess extends AcpConnection {
+  /** Whether the process was started with the bot's isolated launch settings. */
+  bot?: true
   sessionId?: string
   cwd?: string
   threadId?: string
@@ -724,7 +726,7 @@ export interface AcpSessionsOptions {
   /** Bumped when a sign-in succeeds. */
   signInGeneration(): number
   /** The saved sign-in no longer works (the agent asked for sign-in). */
-  markSignedOut(): void
+  markSignedOut(process: AcpProcess): void
   /** What a turn says when the agent wants a sign-in. */
   signInRequiredMessage: string
   /** A line for the thread (a saved session could not be reopened, so its history was handed over). */
@@ -1337,7 +1339,7 @@ export class AcpSessions {
       onAuthUrl: onAuthUrl ?? (() => {
         // The agent wants a sign-in outside a sign-in: the saved sign-in is gone or was never valid.
         if (!active) return
-        if (active.signInGeneration === this.options.signInGeneration()) this.options.markSignedOut()
+        if (active.signInGeneration === this.options.signInGeneration()) this.options.markSignedOut(active)
         active.connection.close(harnessAppError({ code: 'signed_out', message: this.options.signInRequiredMessage }))
       }),
       onExit: () => {
@@ -1354,7 +1356,7 @@ export class AcpSessions {
         if (active.threadId && this.sessions.get(active.threadId) === active) this.sessions.delete(active.threadId)
       }
     })
-    active = Object.assign(connection, { generation: this.options.launchGeneration(), signInGeneration: this.options.signInGeneration(), exited })
+    active = Object.assign(connection, { bot, generation: this.options.launchGeneration(), signInGeneration: this.options.signInGeneration(), exited })
     // Between turns, and while a session opens, keep the agent's command list and watch for background completions/wakeups.
     const resting = active
     resting.onUpdate = (update, sessionId) => this.handleRestingUpdate(resting, update, sessionId)
@@ -1403,7 +1405,7 @@ export class AcpSessions {
    */
   authRequiredError(process: AcpProcess, error: unknown): Error | undefined {
     if (!isAuthRequired(error)) return undefined
-    if (process.signInGeneration === this.options.signInGeneration()) this.options.markSignedOut()
+    if (process.signInGeneration === this.options.signInGeneration()) this.options.markSignedOut(process)
     // A known condition in its own words, never the generic "Something went wrong" a plain Error becomes.
     return harnessAppError({ code: 'signed_out', message: this.options.signInRequiredMessage })
   }

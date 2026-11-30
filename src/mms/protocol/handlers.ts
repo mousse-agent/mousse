@@ -2569,7 +2569,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return {
         bots: router?.list(ctx) ?? [],
         computers: router?.computers?.(ctx) ?? [],
-        allComputers: router?.allComputers?.(ctx) ?? []
+        allComputers: ctx.connection?.clientType === 'gui' ? router?.allComputers?.(ctx) ?? [] : []
       }
     }
     case 'bots.transfer': {

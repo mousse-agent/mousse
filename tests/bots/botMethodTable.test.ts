@@ -56,6 +56,8 @@ describe('the bot method table', () => {
       'bots.chat.attachment': 'use',
       'bots.chat.file': 'use',
       'bots.stage': 'use',
+      // A message's files sent with it: part of chatting with the bot.
+      'bots.send.open': 'use',
       'bots.applets.get': 'use',
       'bots.applets.state.get': 'use',
       'bots.applets.state.save': 'use',

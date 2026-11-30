@@ -325,6 +325,8 @@ export interface NativeCompactRequest {
 export interface DriverRuntime {
   /** The turn runtime of this instance. */
   readonly adapter: ProviderAdapter
+  /** Whether this runtime holds a bot to its authority, when that depends on the entry's selected executable. */
+  botAuthority?(): boolean
   /**
    * The transport of its single-request route (`HarnessDriver.oneShotRoute`): it carries the runner's request once and reports
    * what comes back (`oneShot/runner.ts`). `spec` names the model and what the request is for; its text comes from the

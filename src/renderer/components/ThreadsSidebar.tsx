@@ -58,6 +58,7 @@ import { loadEditors, useEditorsStore } from '../stores/editorsStore'
 import { StartFromPullRequestDialog } from './StartFromPullRequestDialog'
 import { AlsoOnBadge, ThreadComputerBadge } from './ComputerBadge'
 import { ThreadAnsweredAsTag, ThreadBranchLine, ThreadHoverCard, ThreadModelIcon, type ThreadLineShows } from './ThreadRowDetails'
+import { hasTooltipTarget } from './AppTooltip'
 import { UNKNOWN_COMPUTER_NAME, offlineLabel, threadComputerState, useComputers } from '../lib/computers'
 import { groupComputers, groupOnSeveralComputers, groupProjects, type ProjectGroup } from '../lib/projectGroups'
 import { projectHueColor, projectHues } from '../lib/projectHues'
@@ -552,9 +553,13 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
 
       draggable={!isRenaming && !isArchived && !inNeedsMe && !actionless}
 
-      // Resting the pointer on the row, not on its buttons (which sit outside it), opens the thread's card.
-      onPointerEnter={(event) => {
-        if (event.pointerType === 'mouse' && !isRenaming && !unmade && !unsentChat) actions.current.openHoverCardSoon(thread.id, event.currentTarget)
+      // Give badges with their own tooltip the pointer, even when it moves there from inside the row.
+      onPointerOver={(event) => {
+        if (event.pointerType !== 'mouse' || isRenaming || unmade || unsentChat) return
+        if (hasTooltipTarget(event.target)) actions.current.closeHoverCard()
+        else if (!event.currentTarget.contains(event.relatedTarget as Node) || hasTooltipTarget(event.relatedTarget)) {
+          actions.current.openHoverCardSoon(thread.id, event.currentTarget)
+        }
       }}
 
       onPointerLeave={() => actions.current.closeHoverCard()}

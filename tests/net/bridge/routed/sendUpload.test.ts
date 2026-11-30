@@ -12,10 +12,14 @@
  *   again after it was accepted
  * - a short message sent while a long one to the same thread uploads; one to another thread meanwhile
  * - an owner from before `send.open`; a session without the bulk lane; a value damaged once, twice; an owner out of room
+ * - a message with files to a bot there: sent once, the link dropping mid-send, the same message sent again once taken
  */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
-import { sendTransition, sendWithValues, type SendDeps, type SendEvent, type SendState } from '../../../../src/mms/bridge/routed/sendUpload'
+import { sendTransition, sendWithValues, valueOfBytes, type SendDeps, type SendEvent, type SendState } from '../../../../src/mms/bridge/routed/sendUpload'
+import { remoteBotVersions } from '../../../../src/mms/bridge/remote/RemoteBots'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import { routedVersions, type RoutedReply } from '../../../../src/shared/bridge/routed'
 import { NetError, type NodeId } from '../../../../src/shared/net'
@@ -129,8 +133,8 @@ function deps(options: { delayMs: number; stallMs: number; saysHeld?: boolean })
       return offset + bytes.length
     },
     reconnected: async () => undefined,
-    call: async (staged) => {
-      calls.push(`call ${JSON.stringify(staged)}`)
+    call: async (stages) => {
+      calls.push(`call ${JSON.stringify(stages)}`)
       return OK
     },
     stallMs: options.stallMs,
@@ -144,14 +148,14 @@ describe('a send that takes a long time', () => {
     const d = deps({ delayMs: 30, stallMs: 100 })
     const started = Date.now()
     // 1 KB in 100-byte steps of 30 ms: about three times the stall time in all.
-    await expect(sendWithValues([{ key: 'images', value: 'x'.repeat(998) }], { send: 'snd_1', method: 'orchestrator.send' }, d, new AbortController().signal)).resolves.toEqual(OK)
+    await expect(sendWithValues([valueOfBytes(Buffer.alloc(1000, 120))], { send: 'snd_1', method: 'orchestrator.send' }, d, new AbortController().signal)).resolves.toEqual(OK)
     expect(Date.now() - started).toBeGreaterThan(250)
-    expect(d.calls).toEqual(['open', 'put', `call {"images":"stg_${'1'.repeat(32)}"}`])
+    expect(d.calls).toEqual(['open', 'put', `call ["stg_${'1'.repeat(32)}"]`])
   })
 
   it('ends as not answered when the other computer stops holding more for the stall time, and the message never goes', async () => {
     const d = deps({ delayMs: 1, stallMs: 100, saysHeld: false })
-    await expect(sendWithValues([{ key: 'images', value: 'x'.repeat(998) }], { send: 'snd_1', method: 'orchestrator.send' }, d, new AbortController().signal)).rejects.toMatchObject({
+    await expect(sendWithValues([valueOfBytes(Buffer.alloc(1000, 120))], { send: 'snd_1', method: 'orchestrator.send' }, d, new AbortController().signal)).rejects.toMatchObject({
       code: 'deadline_exceeded'
     })
     expect(d.calls.some((call) => call.startsWith('call'))).toBe(false)
@@ -162,8 +166,8 @@ describe('a send that takes a long time', () => {
  * A `RoutedClient` that reaches a real owner: routed calls go to its dispatcher, and the bulk lane (`putStaged`) writes
  * into its staging as the engine's host does, a chunk at a time. The link can be cut and brought back.
  */
-async function routedPair(options: { versions?: Record<string, number>; bulk?: boolean; staging?: Record<string, number> } = {}) {
-  const owner = await routedOwner({ staging: options.staging ?? {} })
+async function routedPair(options: { versions?: Record<string, number>; bulk?: boolean; staging?: Record<string, number>; bots?: boolean } = {}) {
+  const owner = await routedOwner({ staging: options.staging ?? {}, ...(options.bots ? { bots: {} } : {}) })
   const { f, staging } = owner
   const node = 'nod_0123456789abcdefghjkmnpqrs' as NodeId
   let up = true
@@ -180,7 +184,7 @@ async function routedPair(options: { versions?: Record<string, number>; bulk?: b
     state: () => (up ? 'open' : 'closed'),
     rpc: async (method: string, params: unknown, opts: { id: string; idem?: string; deadlineMs: number; signal?: AbortSignal }) => {
       if (!up) throw new NetError('peer_offline')
-      if (method === 'net.info') return { routed: options.versions ?? routedVersions(), bots: {} }
+      if (method === 'net.info') return { routed: options.versions ?? routedVersions(), bots: options.bots ? remoteBotVersions() : {} }
       methods.push(method)
       return f.caller().rpc(method, params, opts as never)
     },
@@ -379,5 +383,57 @@ describe('a message with images to a thread on another computer', () => {
     await expect(client.call(node, 'orchestrator.send', { threadId: t.id, content: 'look', images: IMAGES }, { idem: 'req-1' })).rejects.toMatchObject({ code: 'stage_full' })
     expect(bulk.bytes).toBe(0)
     expect(send).not.toHaveBeenCalled()
+  }, 120_000)
+})
+
+describe('a message with files to a bot on another computer', () => {
+  const FILE = Buffer.alloc(800 * 1024, 9)
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(FILE)
+  const message = (botId: string, request: string) => ({
+    botId,
+    params: { botId, text: 'Look', clientRequestId: request },
+    files: [{ name: 'shot.png', value: valueOfBytes(FILE) }]
+  })
+  type Sent = { message: { text: string; attachments: Array<{ name: string; path: string }> } }
+  const chat = (bots: { f: { bots: { service: { chatList(botId: string, options: object): { messages: Array<{ text: string }> } } } }; botId: string }) =>
+    bots.f.bots.service.chatList(bots.botId, {}).messages.filter((row) => row.text === 'Look')
+
+  it('goes as one send: no file goes ahead of it, its bytes on the bulk lane, and the bot has the file', async () => {
+    const { client, node, methods, bulk, bots } = await routedPair({ bots: true })
+    await expect(client.takesBotSends(node)).resolves.toBe(true)
+    const sent = (await client.sendToBot(node, message(bots!.botId, 'bot-req-1'))) as Sent
+    expect(methods).toEqual(['bots.send.open', 'bots.chat.send'])
+    expect(bulk.bytes).toBe(FILE.length)
+    expect(sent.message.attachments.map((file) => file.name)).toEqual(['shot.png'])
+    expect(readFileSync(join(bots!.f.bots.service.filesFolderOf(bots!.botId), sent.message.attachments[0]!.path)).equals(FILE)).toBe(true)
+  }, 120_000)
+
+  it('goes on from what the bot computer saved when the link drops mid-send', async () => {
+    const { client, node, bulk, hooks, cut, bringBack, bots } = await routedPair({ bots: true })
+    // The link goes after 12 parts (384 KiB) are written; the bot's computer saved every 256 KiB.
+    let cutDone = false
+    hooks.chunk = (at) => {
+      if (!cutDone && at === 12 * 32 * 1024) {
+        cutDone = true
+        cut()
+        setTimeout(bringBack, 50)
+      }
+    }
+    await client.sendToBot(node, message(bots!.botId, 'bot-req-1'))
+    expect(chat(bots!)).toHaveLength(1)
+    // Only what was written past the last save went twice.
+    expect(bulk.bytes).toBe(FILE.length + (12 - 8) * 32 * 1024)
+  }, 120_000)
+
+  it('sent again with the same request after it was taken, gets the same message and sends no bytes', async () => {
+    const { client, node, bulk, methods, bots } = await routedPair({ bots: true })
+    const first = await client.sendToBot(node, message(bots!.botId, 'bot-req-1'))
+    const before = bulk.bytes
+    methods.length = 0
+    // The reply was lost: the window sends the same message again.
+    await expect(client.sendToBot(node, message(bots!.botId, 'bot-req-1'))).resolves.toEqual(first)
+    expect(bulk.bytes).toBe(before)
+    expect(methods).toEqual(['bots.send.open', 'bots.chat.send'])
+    expect(chat(bots!)).toHaveLength(1)
   }, 120_000)
 })

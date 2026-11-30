@@ -228,7 +228,8 @@ export class AntigravityProviderService {
       },
       launchGeneration: () => this.launchGeneration,
       signInGeneration: () => this.signInGeneration,
-      markSignedOut: () => this.markSignedOut(),
+      // The bot's restricted launch can fail independently of the entry's regular sign-in.
+      markSignedOut: (process) => { if (!process.bot) this.markSignedOut() },
       signInRequiredMessage: SIGN_IN_REQUIRED_MESSAGE
     })
     // An install is shared by every profile of the installation; each tells its own clients.
@@ -650,6 +651,12 @@ export class AntigravityProviderService {
   async chat(input: AcpChatInput): Promise<string> {
     input.signal?.throwIfAborted()
     if (!this.configured()) throw new Error('Antigravity is not signed in')
+    // An added entry's bot launch reads which flags this `agy` takes, once per executable (`antigravityPrivateBotArgs`).
+    const runtime = this.runtime()
+    if (input.botAuthority && this.options.entry && runtime?.kind === 'native' && !this.options.connect && !this.options.connectIn) {
+      await readAgyAcpFlags(runtime.binary)
+      input.signal?.throwIfAborted()
+    }
     return this.acp.chat(input)
   }
 

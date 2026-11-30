@@ -37,7 +37,8 @@ import { disposeFixtures, memoryFixture } from './memory/memoryFixture'
 // memory_save's line on dates (without today's, each entry shows it) adds about 70, and thread_archive naming what
 // archiving would stop (a turn, a background command, a wake-up, a question) about 170: the chat lane on Codex and Pi
 // says hello in about 61,010 characters.
-const CEILING = { codexPi: 61_250, claude: 25_700 } as const
+// Command approval and quiet-turn guidance bring the largest cases to 61,720 and 26,309.
+const CEILING = { codexPi: 62_000, claude: 26_600 } as const
 
 let fx: DelegationFixture | undefined
 afterEach(() => {

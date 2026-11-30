@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { open, stat } from 'node:fs/promises'
+import { open, readFile, stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 import { BOT_METHODS, BOT_PERSON_KEY, type BotMethod, type BotMethodRow } from '../../../shared/bots/personal/methodTable'
 import { MAX_BOT_CHAT_ATTACHMENTS, type BotChatAttachment, type BotComputerChoice, type BotElsewhereComputer } from '../../../shared/bots/personal/methods'
@@ -19,7 +19,7 @@ import type {
 import { Lanes } from './lanes'
 import type { RemoteBotFiles } from './remoteBotFiles'
 import type { RemoteAppletIds, RemoteAppletOpened, RemoteBotApplets } from './remoteBotApplets'
-import { isId, type NodeId } from '../../../shared/net'
+import { isId, type BlobId, type NodeId } from '../../../shared/net'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import type { BotChatService } from '../../bots/chat/BotChatService'
@@ -36,6 +36,7 @@ import { computerOffline, computerOutdated, notAvailableRemotely, onlyThisComput
 import type { RemoteBotRegistry, RemoteBotRow } from './RemoteBotRegistry'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import type { RoutedClient } from './RoutedClient'
+import type { SendValue } from './sendUpload'
 import type { RemoteBotViews } from './remoteBotViews'
 import { isCount, isWatchId } from '../../browser/viewer/watchedParams'
 
@@ -99,6 +100,44 @@ async function sizeOf(file: BotChatAttachment): Promise<number> {
   return found.size
 }
 
+/** How much of a file one read takes while its digest is worked out. */
+const DIGEST_CHUNK_BYTES = 1024 * 1024
+
+/**
+ * A file of `size` bytes as a value of a send: its digest, worked out now a megabyte at a time off the daemon's turn,
+ * and its bytes, read again when they go. A file that is gone, or no longer the bytes it was, is refused then.
+ */
+async function fileValue(file: BotChatAttachment, size: number): Promise<SendValue> {
+  const changed = (): DomainRpcError => new DomainRpcError('bot_attachment_refused', `${file.name} changed while it was sent. Send it again.`)
+  const handle = await open(file.path, 'r').catch(() => {
+    throw new DomainRpcError('bot_attachment_refused', `${file.name} is no longer there.`)
+  })
+  const hash = createHash('sha256')
+  try {
+    const chunk = Buffer.allocUnsafe(Math.min(DIGEST_CHUNK_BYTES, size))
+    for (let at = 0; at < size; ) {
+      const { bytesRead } = await handle.read(chunk, 0, Math.min(chunk.length, size - at), at)
+      if (!bytesRead) throw changed()
+      hash.update(chunk.subarray(0, bytesRead))
+      at += bytesRead
+    }
+  } finally {
+    await handle.close()
+  }
+  const blob = `blb_${hash.digest('hex')}` as BlobId
+  return {
+    size,
+    blob,
+    read: async () => {
+      const bytes = await readFile(file.path).catch(() => {
+        throw new DomainRpcError('bot_attachment_refused', `${file.name} is no longer there.`)
+      })
+      if (bytes.length !== size || `blb_${createHash('sha256').update(bytes).digest('hex')}` !== blob) throw changed()
+      return bytes
+    }
+  }
+}
+
 /**
  * A listed bot of another computer as a window's Bots list has it: its summary, and where it lives, with this computer's
  * bot level there (`full` sets it up from here), or why that level could not be read there.
@@ -118,7 +157,7 @@ function windowRow(row: RemoteBotRow, level: BotLevel | undefined, levelProblem:
 
 export interface BotRouterOptions {
   /** Calls to other computers, on the transport their threads use (`ThreadRouter.client`). */
-  client: Pick<RoutedClient, 'callBot' | 'botVersions'>
+  client: Pick<RoutedClient, 'callBot' | 'botVersions' | 'takesBotSends' | 'sendToBot'>
   /** The other computers' bots as this one lists them, with the copies of their chats. */
   registry: Pick<RemoteBotRegistry, 'row' | 'rows' | 'onChange'> &
     Partial<Pick<RemoteBotRegistry, 'computers' | 'levelOn' | 'levelProblemOn' | 'levelRefused'>> & { chats: Pick<RemoteBotRegistry['chats'], 'open' | 'messages'> }
@@ -594,15 +633,53 @@ export class BotRouter implements BotRouterPort {
   }
 
   /**
-   * A message with files to a bot of another computer: each file goes up first, a part at a time (`bots.stage`), then
-   * the message names them (`staged`). Each part's request id comes from the message's, so sending the same message
-   * again (Retry, or a reply that was lost) finds the parts already there instead of sending them twice. Files go one
-   * at a time per computer, in a lane of their own: a bot call never waits behind them.
+   * A message with files to a bot of another computer. To a computer that takes them with the message, they go as one
+   * send (`RoutedClient.sendToBot`): their bytes on the bulk lane, then the message naming them, with one send id for
+   * every attempt of the same message, so sending it again (Retry, or a reply that was lost) goes on from the bytes that
+   * computer holds, or gets the message it already took. To an older computer each file goes up first, a part at a time
+   * (`bots.stage`), then the message names them (`staged`); each part's request id comes from the message's, so sending
+   * it again finds the parts already there. Files go one message at a time per computer, in a lane of their own: a bot
+   * call never waits behind them.
    */
   private async sendWithFiles(node: NodeId, botId: string, owner: Record<string, unknown>, files: readonly BotChatAttachment[], lifetime?: AbortSignal): Promise<unknown> {
     const request = owner.clientRequestId
     if (typeof request !== 'string' || !request) throw new DomainRpcError('invalid_params', 'bots.chat.send needs clientRequestId.')
     const sizes = await Promise.all(files.map((file) => sizeOf(file)))
+    const { client } = this.options
+    let raw: unknown
+    if (await client.takesBotSends(node)) {
+      const values = await Promise.all(files.map((file, index) => fileValue(file, sizes[index]!)))
+      const release = await this.uploads.enter(node, lifetime)
+      try {
+        raw = await client.sendToBot(
+          node,
+          { botId, params: { ...owner, clientRequestId: request }, files: files.map((file, index) => ({ name: file.name, value: values[index]! })) },
+          lifetime
+        )
+      } finally {
+        release()
+      }
+    } else raw = await this.stageAndSend(node, botId, owner, request, files, sizes, lifetime)
+    // The pictures just sent show from the files here, not read back from there; copied in the background, so the reply
+    // never waits on the disk.
+    const sent = (raw as { message?: { attachments?: Array<{ path?: unknown }> } } | null)?.message?.attachments
+    sent?.forEach((copy, index) => {
+      const file = files[index]
+      if (file && typeof copy.path === 'string') void this.options.files?.seed(node, botId, copy.path, file.name, file.path).catch(() => undefined)
+    })
+    return qualifyBotResult(node, raw)
+  }
+
+  /** A message's files to a computer from before sends: each goes up ahead of it (`bots.stage`), then the message names them. */
+  private async stageAndSend(
+    node: NodeId,
+    botId: string,
+    owner: Record<string, unknown>,
+    request: string,
+    files: readonly BotChatAttachment[],
+    sizes: readonly number[],
+    lifetime?: AbortSignal
+  ): Promise<unknown> {
     const send = async (round: string): Promise<unknown> => {
       const release = await this.uploads.enter(node, lifetime)
       const staged: string[] = []
@@ -617,23 +694,14 @@ export class BotRouter implements BotRouterPort {
         ...(lifetime ? { signal: lifetime } : {})
       })
     }
-    let raw: unknown
     try {
-      raw = await send('')
+      return await send('')
     } catch (error) {
       // The files sent before for this message are no longer held there (an hour went by, or that computer started
       // again): they go once more, as new parts. The message was refused before it ran, so its request id is still free.
       if (!(error instanceof DomainRpcError) || (error.details as { reason?: unknown } | undefined)?.reason !== 'stage_not_found') throw error
-      raw = await send(`|again-${Date.now()}`)
+      return send(`|again-${Date.now()}`)
     }
-    // The pictures just sent show from the files here, not read back from there; copied in the background, so the reply
-    // never waits on the disk.
-    const sent = (raw as { message?: { attachments?: Array<{ path?: unknown }> } } | null)?.message?.attachments
-    sent?.forEach((copy, index) => {
-      const file = files[index]
-      if (file && typeof copy.path === 'string') void this.options.files?.seed(node, botId, copy.path, file.name, file.path).catch(() => undefined)
-    })
-    return qualifyBotResult(node, raw)
   }
 
   /** One file, a part at a time; answers the id the bot's computer gave it. */

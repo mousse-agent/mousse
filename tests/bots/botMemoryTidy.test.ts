@@ -10,7 +10,7 @@ afterEach(() => f?.close())
 async function setup() {
   f = botFixture()
   await f.bots.reconcileOnStartup()
-  const created = await createBot(f, { reply: 'Hello.' })
+  const created = await createBot(f, { reply: 'Hello.', commands: false })
   const memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now })
   f.host.memory = createBotMemoryAdmin({ store: memory })
   memory.save(created.botId, { lane: 'chat', kind: 'owner', text: 'A saved fact.' })
