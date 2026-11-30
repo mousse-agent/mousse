@@ -21,12 +21,12 @@ describe('pill settings on an existing profile', () => {
   afterEach(() => rmSync(home, { recursive: true, force: true }))
 
   it('reads a profile written before the pill without adding settings or rewriting the file', () => {
-    open().set({ profile: { username: 'Existing' }, shortcuts: { 'thread.next': null } })
+    open().set({ shortcuts: { 'thread.next': null } })
     const original = readFileSync(confPath, 'utf8')
     const { settings } = JSON.parse(original)
     expect(settings).not.toHaveProperty('pill')
     const reopened = open().get()
-    expect(reopened).toMatchObject({ profile: { username: 'Existing' }, shortcuts: { 'thread.next': null } })
+    expect(reopened).toMatchObject({ shortcuts: { 'thread.next': null } })
     expect(reopened).not.toHaveProperty('pill')
     expect(readFileSync(confPath, 'utf8')).toBe(original)
     expect(reopened.pill?.enabled ?? DEFAULT_PILL_SETTINGS.enabled).toBe(false)

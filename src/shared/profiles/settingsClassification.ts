@@ -32,9 +32,14 @@ export const SETTINGS_CLASSIFICATION: readonly SettingsClassificationEntry[] = [
     notes: 'Leftover of the removed "What bots may do here" switches; it stays with the installation and nothing reads it.'
   },
   {
+    path: 'settings.profile.ownerAddress',
+    scope: 'profile',
+    notes: 'What bots call the owner (docs/plans/what-bots-call-you.md) is personal; only the profile service writes it.'
+  },
+  {
     path: 'settings.profile.username',
     scope: 'profile',
-    notes: 'Display username is personal presentation state.'
+    notes: 'The old random display name: read once, to make settings.profile.ownerAddress, and kept for older builds.'
   },
   { path: 'settings.appearance', scope: 'profile', notes: 'Theme, accent, and acrylic follow the selected profile.' },
   { path: 'settings.notifications', scope: 'profile', notes: 'Notification preferences are personal.' },

@@ -15,6 +15,8 @@ import { Select } from '../ui/Select'
 import { BotLookPicker } from './face/BotLookPicker'
 import { BOT_DEVICES_TIP } from '../../../shared/bots/personal/deviceAccess'
 import { BotDeviceSwitches, accessOf } from './BotDevices'
+import { OWNER_NAME_MAX, ownerNameFieldDue } from '../../../shared/ownerAddress'
+import { markOwnerNameShown, ownerNameFailure, saveOwnerName, useOwnerAddress } from '../../lib/ownerAddress'
 import '../../styles/chats.css'
 import '../../styles/bots.css'
 
@@ -112,6 +114,17 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
     setNewBotDraft({ node: next, slots: null, image: null, model: null, devices: [] })
   }
 
+  // What should bots call you? (docs/plans/what-bots-call-you.md): on What it does while no name is set and no bot asked
+  // yet, once per profile (a draft that showed it keeps it). Not for a bot that lives on another computer: its bots read
+  // that computer's name.
+  const owner = useOwnerAddress()
+  const askName = !node && Boolean(owner && owner.name === null && !owner.invitation) && (draft.ownerNameAsked || ownerNameFieldDue(owner ?? undefined, 'newBot'))
+  useEffect(() => {
+    if (draft.step !== 'about' || draft.ownerNameAsked || node || !ownerNameFieldDue(owner ?? undefined, 'newBot')) return
+    useBotsStore.setState((state) => ({ newBotDraft: { ...state.newBotDraft, ownerNameAsked: true } }))
+    markOwnerNameShown('newBot')
+  }, [draft.step, draft.ownerNameAsked, node, owner])
+
   // Devices only when the owner has another device (phones too) and the service can save the choice. On another
   // computer, this one (`caller` in its list) always reaches the bot, so it has no switch.
   const otherDevices = choices?.reachOnCreate ? (choices.devices ?? []).filter((device) => !device.caller) : []
@@ -154,11 +167,20 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
     // that are still offered.
     const offered = new Set(otherDevices.map((device) => device.node))
     const access = choices?.reachOnCreate ? accessOf(state.newBotDraft.devices.filter((node) => offered.has(node))) : null
+    // The name first, so the new bot's greeting already uses it. The bot is made whether or not it was saved; a name not
+    // saved is said in the new chat.
+    const ownerName = !node && state.newBotDraft.ownerNameAsked ? state.newBotDraft.ownerName.trim() : ''
+    let nameNotSaved: string | undefined
+    if (ownerName) await saveOwnerName(ownerName).catch((failure: unknown) => {
+      const why = ownerNameFailure(failure)
+      nameNotSaved = why.startsWith('Not saved: ') ? `: ${why.slice('Not saved: '.length).replace(/\.$/, '')}` : ''
+    })
     const bot = await state.create({ look: state.newBotDraft.look ?? look, description, ...(name ? { name } : {}), ...(slots ? { slots } : model ? { model } : {}), ...(image ? { image } : {}), ...(access ? { access } : {}), ...(node ? { node } : {}) })
     if (bot && onCreated) onCreated(bot)
     else if (bot) await useChatsStore.getState().openBot(bot.id)
     // Refused because a pick is gone: Runs on (where the store returned) offers what is there now, and that row is empty.
     else if (slots || model) loadChoices()
+    if (bot && nameNotSaved !== undefined) useBotsStore.setState({ error: `What bots call you wasn't saved${nameNotSaved}. Set it in Settings → General.`, errorBotId: bot.id })
   }
   const primary = () => { if (last) void submit(); else forward() }
 
@@ -174,6 +196,11 @@ export function NewBotDialog({ initialDescription = '', onCreated, onClose }: { 
           <label className="bot-new-label" htmlFor="bot-new-text">What should it do?</label>
           <textarea id="bot-new-text" className="bot-new-text" maxLength={500} value={draft.description} placeholder="For example: every morning, tell me which emails need a reply."
             onChange={(event) => setNewBotDraft({ description: event.target.value })} />
+          {askName && <>
+            <label className="bot-new-label bot-new-label-gap" htmlFor="bot-new-owner-name">What should bots call you?</label>
+            <input id="bot-new-owner-name" className="bot-new-name" maxLength={OWNER_NAME_MAX} spellCheck={false} value={draft.ownerName}
+              placeholder="Optional. Every bot will use this name." onChange={(event) => setNewBotDraft({ ownerName: event.target.value })} />
+          </>}
         </>}
         {step === 'runsOn' && <div className="bot-new-runs-on-step">
           {livesOn.length > 0 && <div className="bot-new-row">

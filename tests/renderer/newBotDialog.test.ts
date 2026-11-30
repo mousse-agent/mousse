@@ -628,6 +628,121 @@ describe('Runs on with rows (#673)', () => {
   })
 })
 
+describe('What should bots call you?', () => {
+  const ownerBox = () => dialog()?.querySelector<HTMLInputElement>('#bot-new-owner-name') ?? null
+  const settle = async () => { for (let turn = 0; turn < 4; turn += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) }) }
+  let record: Record<string, unknown>
+  let calls: Array<[string, unknown]>
+  let refuse: string | undefined
+  /** Bots made before the name was saved, when it was. */
+  let madeBefore: number | undefined
+  /** The profile's record as the service keeps it, and what the dialog sends it. */
+  function owner(initial: Record<string, unknown>) {
+    record = initial
+    calls = []
+    refuse = undefined
+    madeBefore = undefined
+    installPreload(fake, {
+      settings: { get: async () => ({ profile: { ownerAddress: record } }), onChanged: () => () => {} },
+      platformRequest: {
+        request: async (method: string, params: Record<string, unknown>) => {
+          // Anything else the chat asks for is offline here, as without this stub.
+          if (!method.startsWith('ownerAddress.')) throw new Error('offline')
+          calls.push([method, params])
+          if (method === 'ownerAddress.set') {
+            madeBefore = creates().length
+            if (refuse) throw new Error(refuse)
+            record = { ...record, name: params.name }
+          } else if (method === 'ownerAddress.shown') record = { ...record, newBotShown: true }
+          return { settings: { profile: { ownerAddress: record } } }
+        }
+      }
+    })
+  }
+  const UNSET = { name: null, invitation: null }
+
+  it('asks on What it does while no name is set; the name is saved before the bot is made', async () => {
+    owner(UNSET)
+    await open([])
+    await toAbout()
+    await settle()
+    expect(dialog()!.querySelector('label[for="bot-new-owner-name"]')?.textContent).toBe('What should bots call you?')
+    expect(ownerBox()?.placeholder).toBe('Optional. Every bot will use this name.')
+    expect(calls).toEqual([['ownerAddress.shown', { surface: 'newBot' }]])
+    await type(ownerBox()!, '  Sam ')
+    await toRunsOn('Sort my inbox.')
+    // Back on What it does, the field and what was typed are still there.
+    await click(backButton())
+    expect(ownerBox()?.value).toBe('  Sam ')
+    await click(nextButton())
+    await click(createButton())
+    await settle()
+    expect(calls.at(-1)).toEqual(['ownerAddress.set', { name: 'Sam' }])
+    expect(madeBefore).toBe(0)
+    expect(creates()).toHaveLength(1)
+  })
+
+  it('an empty field saves nothing', async () => {
+    owner(UNSET)
+    await open([])
+    await toRunsOn('Sort my inbox.')
+    await click(createButton())
+    await settle()
+    expect(calls.map(([method]) => method)).toEqual(['ownerAddress.shown'])
+    expect(creates()).toHaveLength(1)
+  })
+
+  it.each([
+    ['a name is set', { name: 'Sam', invitation: null }],
+    ['New bot asked before', { name: null, newBotShown: true, invitation: null }],
+    ['a bot already asked in its chat', { name: null, invitation: { deliveryId: 'act-1', botId: 'ada', at: '2026-11-30T10:00:00.000Z' } }]
+  ])('is not there when %s', async (_label, initial) => {
+    owner(initial)
+    await open([])
+    await toAbout()
+    await settle()
+    expect(textBox()).not.toBeNull()
+    expect(ownerBox()).toBeNull()
+    expect(calls).toEqual([])
+  })
+
+  it('is not there for a bot that lives on another computer, and nothing is saved here', async () => {
+    owner(UNSET)
+    fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }]
+    await open([])
+    await toAbout()
+    await settle()
+    await type(ownerBox()!, 'Sam')
+    await toRunsOn('Sort my inbox.')
+    await click(dialog()!.querySelector<HTMLElement>('[aria-label="Computer the new bot lives on"]')!)
+    await pickOption('Laptop')
+    await settle()
+    await click(backButton())
+    expect(ownerBox()).toBeNull()
+    await click(nextButton())
+    await click(createButton())
+    await settle()
+    expect(creates()[0]![1]).toMatchObject({ node: 'nod_laptop' })
+    expect(calls.map(([method]) => method)).toEqual(['ownerAddress.shown'])
+  })
+
+  it('a name that is not saved still makes the bot, and its new chat says so', async () => {
+    owner(UNSET)
+    await open([])
+    await toAbout()
+    await settle()
+    await type(ownerBox()!, 'Sam')
+    refuse = 'Not saved: the disk is full.'
+    await toRunsOn('Sort my inbox.')
+    await click(createButton())
+    await settle()
+    expect(creates()).toHaveLength(1)
+    const { error, errorBotId } = useBotsStore.getState()
+    expect(error).toBe('What bots call you wasn\'t saved: the disk is full. Set it in Settings → General.')
+    expect(errorBotId).toBe(useChatsStore.getState().activeBotId)
+  })
+})
+
 describe('Lives on: a new bot made on another computer', () => {
   const livesOn = () => dialog()!.querySelector<HTMLElement>('[aria-label="Computer the new bot lives on"]')
   const optionsShown = () => [...document.querySelectorAll<HTMLElement>('[role="option"]')].map((option) => [option.textContent, option.getAttribute('aria-disabled')])

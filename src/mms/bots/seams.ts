@@ -113,6 +113,11 @@ export interface BotToolHost {
   setModel(botId: string, activationId: string, scope: 'now' | 'always', change: BotModelChange): { changed: boolean }
   /** The owner's own words in a chat activation: its owner messages, oldest first (`use_model` checks them). */
   ownerWords(botId: string, activationId: string): string
+  /**
+   * `save_owner_name` (docs/plans/what-bots-call-you.md): saves what every bot calls the owner when one message the owner
+   * typed in this chat activation names it; otherwise why not. Absent: not here.
+   */
+  saveOwnerName?(botId: string, activationId: string, name: string): { saved: true } | { refused: string }
   /** The bot's rows as they are now (`use_model` keeps each on its entry when two entries offer the model). */
   rows(botId: string): BotModelSlots
   /**

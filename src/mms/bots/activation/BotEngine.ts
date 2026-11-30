@@ -121,6 +121,7 @@ import { allPinned, copyPick, customSlotsOf, imagePickOf, isPinned, limitFamilyO
 import type { BotModelOption, BotSystemInstructions } from '../../../shared/bots/personal/methods'
 import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
 import type { BotDeviceChoice } from '../../../shared/bots/personal/deviceAccess'
+import { nameSaidIn, ownerNameOf, OWNER_NAME_FALLBACK_QUESTION } from '../../../shared/ownerAddress'
 import { defaultChatInput, defaultWorkLine, lateWorkNote, DEFAULT_NUDGE_AFTER_MINUTES, MAX_NUDGES_PER_QUESTION, MAX_QUESTIONS_PER_CALL, QUESTION_DUPLICATE_TEXT, questionIdentity, NUDGE_AGAIN_MS, NUDGE_TEXT, plainChoices, QUESTION_AFTER_ASK_TEXT, QUESTION_ASKED_TEXT, QUESTION_END_TURN_TEXT, QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_NOT_OFFERED_TEXT, QUESTION_WORK_ASKED_TEXT, QUESTION_WORK_WAITING_TEXT, questionGoneText, keepsWorking, openQuestionAnswerNote, questionWorkKeepsWorkingText, waitingQuestionLine, workAnswerLine, type BotQuestionAnswer, type BotQuestionAsk, type BotQuestionFollow, type BotQuestionSpec, type BotQuestionStatus } from '../../../shared/bots/personal/questions'
 import { CARD_SHOWN_TEXT, type BotCard } from '../../../shared/bots/personal/cards'
 import { checkedCard, hasReplyCards, keepMousseCard, keepReplyCard } from '../chat/replyCards'
@@ -262,6 +263,11 @@ export interface BotEngineHost {
   webPictures?(): WebPictures
   settings?: Pick<SettingsStore, 'get' | 'set'>
   settingsChanged?(settings: ReturnType<SettingsStore['get']>): void
+  /**
+   * What bots call the owner (docs/plans/what-bots-call-you.md), the profile's `OwnerAddress`: whether a chat reply about
+   * to be posted carries the one ask, and saving a name `save_owner_name` checked. Absent: neither here.
+   */
+  ownerAddress?: { asking(activationId: string): boolean; setName(name: string): unknown }
   store: BotStore
   definitions: BotDefinitionStore
   threads: {
@@ -6864,7 +6870,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (silent && !asks.length && !waiting && !cards && !questions.length) return
     const lateReport = report && row.trigger.kind === 'schedule' && row.trigger.missed && this.now() - Date.parse(row.trigger.occurrenceAt) > 15 * 60_000
       ? `(Due ${scheduledDueTime(row.trigger.occurrenceAt, this.now())}, this computer was off or asleep) ` : ''
-    const body = silent ? '' : lateReport ? `${lateReport}${written || 'Done.'}` : written
+    const spoken = silent ? '' : lateReport ? `${lateReport}${written || 'Done.'}` : written
+    // The first reply of the one chat turn that holds the ask for what to call the owner carries the question: when the
+    // bot left it out (no question in its words), Mousse adds it at the end. Posting that reply spends the ask.
+    const askOwnerName = row.lane === 'chat' && !silent && Boolean(spoken.trim() || chips.length || asks.length || cards) &&
+      !/[?？؟]/.test(spoken) && this.host.ownerAddress?.asking(row.id) === true
+    const body = askOwnerName ? (spoken.trim() ? `${spoken}\n\n${OWNER_NAME_FALLBACK_QUESTION}` : OWNER_NAME_FALLBACK_QUESTION) : spoken
     if (!body && !chips.length && !asks.length && !report && !waiting && !questions.length && !cards) {
       // A held draft that is itself the silent marker says nothing either: it goes, rather than coming back here.
       const draft = this.chatDraft(row)
@@ -10581,6 +10592,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     profile: (botId) => this.profileFacts(botId),
     setModel: (botId, activationId, scope, choice) => this.setModel(botId, activationId, scope, choice),
     ownerWords: (botId, activationId) => this.ownerWords(botId, activationId),
+    saveOwnerName: (botId, activationId, name) => this.saveOwnerName(botId, activationId, name),
     rows: (botId) => this.ownerSlots(botId),
     mcpServers: (botId, lane) => this.mcpServerList(botId, lane),
     work: {
@@ -10843,13 +10855,43 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * answer the owner tapped (`bots.questions.answer`) is the bot's label, not their words, so it is left out.
    */
   ownerWords(botId: string, activationId: string): string {
+    return this.ownerTyped(botId, activationId).join('\n')
+  }
+
+  /**
+   * The owner's typed messages in a chat activation, one by one, oldest first (`ownerWords` joins them): the message it
+   * answers and any sent at a wall that continued it. Taps are left out; a run has none.
+   */
+  ownerTyped(botId: string, activationId: string): string[] {
     const row = this.store.activation(activationId)
-    if (!row || row.botId !== botId || row.lane !== 'chat') return ''
+    if (!row || row.botId !== botId || row.lane !== 'chat') return []
     const rows = this.store.all(`SELECT m.text FROM bot_messages m WHERE m.activation_id = ? AND m.author = 'owner'
       AND NOT EXISTS (SELECT 1 FROM bot_questions q WHERE q.answer_message = m.id AND ((q.status = 'answered' AND (json_extract(q.answer_json, '$.choice') IS NOT NULL OR json_extract(q.answer_json, '$.tapped')))
         OR (q.status = 'defaulted' AND json_extract(q.answer_json, '$.late.tapped'))))
       ORDER BY m.seq`, activationId)
-    return rows.map((message) => (typeof message.text === 'string' ? message.text : '')).join('\n')
+    return rows.map((message) => (typeof message.text === 'string' ? message.text : ''))
+  }
+
+  /**
+   * `save_owner_name` (docs/plans/what-bots-call-you.md): saves what every bot calls the owner, only from the bot's chat
+   * with its owner and only when one message the owner typed in this turn names it. Never from work, a schedule, another
+   * bot, a thread or a page: their turns hold no typed owner message, and a tapped answer is the bot's own words.
+   */
+  saveOwnerName(botId: string, activationId: string, given: string): { saved: true } | { refused: string } {
+    const row = this.store.activation(activationId)
+    if (!row || row.botId !== botId || row.lane !== 'chat') return { refused: 'only your chat with your owner can save it' }
+    if (!this.host.ownerAddress) return { refused: "it can't be saved on this computer" }
+    const read = ownerNameOf(given)
+    if ('problem' in read) return { refused: read.problem }
+    if (!this.ownerTyped(botId, activationId).some((text) => nameSaidIn(text, read.name)))
+      return { refused: "your owner didn't type that name in a message of theirs in this turn" }
+    try {
+      this.host.ownerAddress.setName(read.name)
+    } catch (failure) {
+      const why = failure instanceof Error ? failure.message.replace(/^Not saved: /, '').replace(/\.$/, '') : String(failure)
+      return { refused: `it couldn't be written (${why})` }
+    }
+    return { saved: true }
   }
 
   /**

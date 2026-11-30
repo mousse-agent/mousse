@@ -3341,7 +3341,7 @@ it('C9 an answered card is carrying on in the chat situation, while ordinary que
   await t.call()
   const a = f.bots.actions.forWork(t.workId)!
   await f.bots.actions.answer({ actionId: a.id, digest: a.args_digest, answer: 'not_now' })
-  const facts = (MmsProfileServices.prototype as any).botSituation.call({ personalBots: f.bots, botStore: f.store, settings: f.host.settings }, t.botId)
+  const facts = (MmsProfileServices.prototype as any).botSituation.call({ personalBots: f.bots, botStore: f.store, settings: f.host.settings, ownerAddress: { name: () => null } }, t.botId)
   expect(facts.work.find((w: any) => w.workId === t.workId)?.status).toBe('carrying on')
   const memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now })
   const journal = createBotJournal({ store: memory, readThread: () => ({ messages: [] }), listThreads: () => [] })

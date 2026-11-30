@@ -4,7 +4,6 @@ import { THEME_CSS_MAX_LENGTH, themeCssTooLong } from '../../shared/themes/cssSa
 import { CONTEXT_COMPACTION_DEFAULT_MARKER, DEFAULT_CONTEXT_COMPACTION_TOKENS, REMOVED_THEME_IDS, getDefaultSettings, normalizeAgentAccessSettings, normalizeAppearance, normalizeContextSettings, normalizeExperimentalSettings, normalizePermissionSettings, normalizeRunSettings, normalizeStorageSettings, normalizeBranchNamingSettings } from '../../shared/settings'
 import { MOUSSE_BUILTIN_TOOL_IDS } from '../../shared/integrations'
 import { canonicalToolName } from '../../shared/toolAliases'
-import { generateRandomUsername } from '../../shared/randomUsername'
 import { normalizeShortcuts } from '../../shared/commands'
 import { parsePillSettings } from '../../shared/pill'
 import type { MousseConfigStore } from '../config/MousseConfigStore'
@@ -116,8 +115,12 @@ function normalizeSettings(settings: MousseSettings): MousseSettings {
   const skills = settings.integrations?.skills
   const { pill: rawPill, ...otherSettings } = settings
   const pill = parsePillSettings(rawPill, process.platform)
+  // The old random `username` stays in the file for older builds, and is read only by the one-time migration
+  // (`OwnerAddress`): no reader of settings sees it.
+  const { username: _legacyUsername, ...profile } = (settings.profile ?? {}) as MousseSettings['profile'] & { username?: unknown }
   return {
     ...otherSettings,
+    profile,
     ...(pill ? { pill } : {}),
     appearance: normalizeAppearance(settings.appearance),
     context: normalizeContextSettings(settings.context),
@@ -160,16 +163,10 @@ export function onSettingsSaved(listener: () => void): () => void {
 }
 
 export class SettingsStore {
-  private shouldPersistUsername = false
+  private shouldPersist = false
 
   constructor(private readonly config: MousseConfigStore) {
     const settings = this.config.assembleSettings()
-    if (!settings.profile?.username?.trim()) {
-      this.config.applySettingsPatch({
-        profile: { username: generateRandomUsername() }
-      })
-      this.shouldPersistUsername = true
-    }
     // Migrate legacy acrylic theme ids into theme + acrylic fields.
     const normalized = normalizeSettings(this.config.assembleSettings())
     const rawTheme = settings.appearance?.theme as string | undefined
@@ -184,7 +181,7 @@ export class SettingsStore {
       settings.appearance?.threadProjectColors !== normalized.appearance.threadProjectColors
     if (needsAppearanceMigrate) {
       this.config.applySettingsPatch({ appearance: normalized.appearance })
-      this.shouldPersistUsername = true
+      this.shouldPersist = true
     }
     // Once: the stored 128k every install wrote as the old default becomes the model's maximum.
     const storedContext = settings.context as (ContextSettings & Record<string, unknown>) | undefined
@@ -192,9 +189,9 @@ export class SettingsStore {
       const context = { ...normalized.context, [CONTEXT_COMPACTION_DEFAULT_MARKER]: true }
       if (storedContext?.compactionTokens === 128000) context.compactionTokens = DEFAULT_CONTEXT_COMPACTION_TOKENS
       this.config.applySettingsPatch({ context })
-      this.shouldPersistUsername = true
+      this.shouldPersist = true
     }
-    if (this.shouldPersistUsername) {
+    if (this.shouldPersist) {
       this.config.persist()
     }
   }
@@ -209,7 +206,9 @@ export class SettingsStore {
 
   set(update: MousseSettingsUpdate): MousseSettings {
     // `bots` (the removed "What bots may do here" switches) is ignored when an older window or script still sends it.
-    const { bots: _retired, ...partial } = update as MousseSettingsUpdate & { bots?: unknown }
+    // So is `profile`: what bots call the owner has one writer (`OwnerAddress`), and the old random username none, so
+    // `settings.set`, `mousse config set` and a whole settings object sent back by an older window can't change either.
+    const { bots: _retired, profile: _profile, ...partial } = update as MousseSettingsUpdate & { bots?: unknown; profile?: unknown }
     // A theme's CSS over the limit is refused, never cut, and nothing in the update is saved.
     const themes = (partial.appearance as { userThemes?: unknown } | undefined)?.userThemes
     if (Array.isArray(themes)) {
@@ -255,7 +254,9 @@ export class SettingsStore {
       for (const [skillId, update] of skillModels) if (model[skillId] && update) model[skillId] = cleared(model[skillId]!, update)
       normalized.integrations = { ...normalized.integrations, skills: { ...normalized.integrations.skills, model } }
     }
-    this.config.applySettingsPatch(normalized)
+    // The profile section is not this writer's: it is left out of what is written.
+    const { profile: _ownedElsewhere, ...written } = normalized
+    this.config.applySettingsPatch(written)
     for (const listener of savedListeners) {
       try { listener() } catch (error) { console.warn('[SettingsStore] a settings listener failed', error) }
     }

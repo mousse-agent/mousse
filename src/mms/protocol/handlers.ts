@@ -4662,6 +4662,31 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       ctx.emitEvent?.('settings.changed', { settings })
       return { settings }
     }
+    // What bots call the owner (docs/plans/what-bots-call-you.md): the owner's own Settings, Set up Mousse and New bot.
+    // `settings.set` can't change it; these are its only way in from a window.
+    case 'ownerAddress.set': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['name'])
+      if (p.name !== null && typeof p.name !== 'string') throw new DomainRpcError('invalid_params', 'name is text, or null to clear it')
+      try {
+        // A blank name clears it, as null does, and opens the chat ask again.
+        ctx.mms.ownerAddress.setName(typeof p.name === 'string' && p.name.trim() ? p.name : null)
+      } catch (error) {
+        throw new DomainRpcError('owner_name_not_saved', error instanceof Error ? error.message : String(error))
+      }
+      const settings = ctx.mms.settings.get()
+      ctx.emitEvent?.('settings.changed', { settings })
+      return { settings }
+    }
+    case 'ownerAddress.shown': {
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['surface'])
+      if (p.surface !== 'setup' && p.surface !== 'newBot') throw new DomainRpcError('invalid_params', 'surface is setup or newBot')
+      ctx.mms.ownerAddress.markShown(p.surface)
+      const settings = ctx.mms.settings.get()
+      ctx.emitEvent?.('settings.changed', { settings })
+      return { settings }
+    }
     case 'settings.titleOptions': {
       // Settings → Agents → Thread titles, from cached state only: no provider check, no bot model read is waited for.
       const harness = ctx.mms.harness

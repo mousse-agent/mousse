@@ -109,6 +109,12 @@ export interface NewBotDraft {
    * computer's.
    */
   node: string | null
+  /**
+   * What should bots call you? (docs/plans/what-bots-call-you.md): what the owner typed on What it does, saved when the
+   * bot is made on this computer. `ownerNameAsked`: this draft showed that field, so it keeps showing it.
+   */
+  ownerName: string
+  ownerNameAsked: boolean
   /** The step New bot shows, so closing and reopening returns to it. */
   step: NewBotStep
   /** The owner typed or picked something: a click beside the dialog no longer closes it. */
@@ -116,7 +122,7 @@ export interface NewBotDraft {
 }
 /** New bot's steps: the look, what it does (name and sentence), where it runs, and (with other devices) which reach it. */
 export type NewBotStep = 'look' | 'about' | 'runsOn' | 'devices'
-const EMPTY_NEW_BOT: NewBotDraft = { look: null, name: '', description: '', model: null, slots: null, image: null, devices: [], node: null, step: 'look', touched: false }
+const EMPTY_NEW_BOT: NewBotDraft = { look: null, name: '', description: '', model: null, slots: null, image: null, devices: [], node: null, ownerName: '', ownerNameAsked: false, step: 'look', touched: false }
 
 /**
  * The step that can fix a refused create: a model no longer offered is Runs on's, a name or sentence the service
@@ -271,7 +277,7 @@ interface BotsState {
   openNewBot(): void
   /** Closes New bot; what was put in stays for the next time it opens. */
   closeNewBot(): void
-  setNewBotDraft(change: Partial<Omit<NewBotDraft, 'touched' | 'step'>>): void
+  setNewBotDraft(change: Partial<Omit<NewBotDraft, 'touched' | 'step' | 'ownerNameAsked'>>): void
   /**
    * New bot's rows once Runs on's choices come: the draft's rows, else `last` (the owner's last bot's picks), each kept
    * only while `offered` (a pick no longer offered is empty again). Seeding is not putting anything in.

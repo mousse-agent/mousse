@@ -1425,6 +1425,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Settings and services of the computer, not thread features.'
   },
   {
+    methods: ['ownerAddress.set', 'ownerAddress.shown'],
+    reason: 'What bots call the owner is set at a window of the computer that holds the profile (Settings, Set up Mousse, New bot), never from another computer.'
+  },
+  {
     prefixes: ['computerUse.'],
     reason: 'Cua Driver is found and installed on the computer itself; only a person at a window of that computer installs software.'
   },

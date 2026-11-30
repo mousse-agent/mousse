@@ -466,6 +466,8 @@ export const PROTOCOL_METHODS = [
   'skills.openFolderIntent',
   'settings.get',
   'settings.set',
+  'ownerAddress.set',
+  'ownerAddress.shown',
   'settings.getOptions',
   'settings.titleOptions',
   'providers.getUsage',

@@ -4,7 +4,9 @@ import type { UpdateState } from '../../../shared/updates'
 import { subscribeToUpdates, updateActions, useUpdateStore } from '../../stores/updateStore'
 import { InstallConfirm, restartToUpdate } from '../updates/InstallConfirm'
 import { UpdateErrorNotice } from '../updates/UpdateErrorNotice'
-import { AlertTriangle, Check, Copy, Download, Info, Loader2, RefreshCw, RotateCcw, ShieldCheck } from '../../lib/icons'
+import { AlertTriangle, Check, Copy, Download, Info, Loader2, RefreshCw, RotateCcw, ShieldCheck, User } from '../../lib/icons'
+import { OWNER_NAME_MAX } from '../../../shared/ownerAddress'
+import { ownerNameFailure, saveOwnerName, useOwnerAddress } from '../../lib/ownerAddress'
 import { normalizeErrorReportSettings } from '../../../shared/bugReports'
 import { FiledReportsList } from '../bugReports/FiledReports'
 import { describePermissionMode, PERMISSION_MODES } from '../../../shared/permissionMode'
@@ -23,10 +25,12 @@ export interface GeneralSettingsProps {
   onUpdate: (partial: MousseSettingsUpdate) => Promise<void>
 }
 
-/** Settings → General: permissions, runs, notifications and the installed version. */
+/** Settings → General: what bots call you, permissions, runs, notifications and the installed version. */
 export function GeneralSettings({ settings, onUpdate }: GeneralSettingsProps) {
   return (
     <section id="general" className="settings-section">
+      <YouGroup />
+
       <SettingsGroup title="Permissions" icon={ShieldCheck}>
         <SettingsRow
           title="Default permission mode"
@@ -53,6 +57,60 @@ export function GeneralSettings({ settings, onUpdate }: GeneralSettingsProps) {
 
       <ErrorReportsGroup settings={settings} onUpdate={onUpdate} />
     </section>
+  )
+}
+
+/**
+ * What bots call you (docs/plans/what-bots-call-you.md): the one name every bot of this profile uses. It saves on Enter
+ * or when the field loses focus; Escape puts back what is saved. Emptying it clears the name, so bots use none, and lets
+ * one bot ask once more. A save that fails says so here and the field shows what is saved. An older service has no such
+ * record: no group.
+ */
+function YouGroup() {
+  const record = useOwnerAddress()
+  const [draft, setDraft] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  if (record === null) return null
+  const saved = record?.name ?? ''
+  const commit = async () => {
+    if (draft === null) return
+    const next = draft.trim()
+    if (next === saved.trim()) { setDraft(null); setError(null); return }
+    try {
+      await saveOwnerName(next || null)
+      setError(null)
+    } catch (failure) {
+      setError(ownerNameFailure(failure))
+    } finally {
+      // Saved, the field shows the saved name; not saved, it goes back to what is saved.
+      setDraft(null)
+    }
+  }
+  return (
+    <SettingsGroup title="You" icon={User}>
+      <SettingsRow
+        title="What bots call you"
+        anchor="general-owner-name"
+        description={error ? <span role="alert" className="owner-name-error">{error}</span> : 'Every bot uses only this name.'}
+        control={
+          <input
+            className="settings-input"
+            aria-label="What bots call you"
+            placeholder="Not set"
+            maxLength={OWNER_NAME_MAX}
+            spellCheck={false}
+            disabled={record === undefined}
+            value={draft ?? saved}
+            onChange={(event) => setDraft(event.target.value)}
+            onBlur={() => void commit()}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() }
+              else if (event.key === 'Escape' && draft !== null) { event.preventDefault(); event.stopPropagation(); setDraft(null) }
+            }}
+          />
+        }
+      />
+    </SettingsGroup>
   )
 }
 

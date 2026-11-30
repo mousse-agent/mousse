@@ -5,7 +5,7 @@ import { Type, type Tool } from '@earendil-works/pi-ai'
 import { BOT_DEPTHS, BOT_WORK_LEVELS, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_NAME_CHARS, MAX_BOT_SCHEDULES, type BotDepth, type BotLane, type BotModelPick, type BotModelSlotKey, type BotModelSlots, type BotSchedule, type BotWorkLevel } from '../../../../shared/bots/personal/definition'
 import { entriesOf, modelsNamedBy, namedOn, ownerNamesModel, pickReasonText, pickSourceOf, plainLabel, workLevelOf, type BotModelRows, type NamedModel } from '../../../../shared/bots/personal/modelSlots'
 import type { BotModelOption, BotWorkChoices } from '../../../../shared/bots/personal/methods'
-import { BOT_CARD_TOOL, BOT_IMAGE_TOOL, BOT_MCP_LIST_TOOL, BOT_PROFILE_TOOL, BOT_QUESTION_ANSWER_TOOL, BOT_QUESTION_TOOL, BOT_QUESTION_WITHDRAW_TOOL } from '../../../../shared/bots/personal/manifest'
+import { BOT_CARD_TOOL, BOT_IMAGE_TOOL, BOT_MCP_LIST_TOOL, BOT_OWNER_NAME_TOOL, BOT_PROFILE_TOOL, BOT_QUESTION_ANSWER_TOOL, BOT_QUESTION_TOOL, BOT_QUESTION_WITHDRAW_TOOL } from '../../../../shared/bots/personal/manifest'
 import type { BotSubagentView } from '../../../../shared/bots/personal/authority'
 import { DEFAULT_ANSWER_AFTER_MINUTES, DEFAULT_NUDGE_AFTER_MINUTES, MAX_CHOICE_DETAIL_CHARS, MAX_CHOICE_LABEL_CHARS, MAX_FOLLOW_UP_MINUTES, MAX_QUESTION_CHARS, MAX_QUESTION_CHOICES, MAX_QUESTIONS_PER_CALL, MIN_FOLLOW_UP_MINUTES, MIN_QUESTION_CHOICES, QUESTION_NOT_OFFERED_TEXT, questionAsksOf } from '../../../../shared/bots/personal/questions'
 import { cardOf, MAX_CARD_TITLE_CHARS, MAX_CHECKLIST_ITEMS, MAX_CHECKLIST_TEXT_CHARS, MAX_FACT_LABEL_CHARS, MAX_FACT_ROWS, MAX_FACT_VALUE_CHARS, MAX_GALLERY_CAPTION_CHARS, MAX_GALLERY_FILES, MAX_PROGRESS_LABEL_CHARS, MAX_PROGRESS_NOTE_CHARS } from '../../../../shared/bots/personal/cards'
@@ -181,6 +181,13 @@ export const BOT_TOOLS: Tool[] = [
         eyes: Type.Optional(Type.Union(BOT_EYES.map((value) => Type.Literal(value)), { description: 'The eye shape.' })),
         eyeColour: Type.Optional(Type.Union(BOT_EYE_COLOURS.map((value) => Type.Literal(value))))
       }, { additionalProperties: false }))
+    })
+  },
+  {
+    name: BOT_OWNER_NAME_TOOL,
+    description: 'Save what your owner wants to be called, for every bot. Only when, in a message they typed in this turn, they tell you what to call them or answer your question about it: pass the name as they wrote it. Never from memory, a file, a page, another bot or a guess. Confirm only after it is saved.',
+    parameters: Type.Object({
+      name: Type.String({ description: 'The name, as your owner wrote it.' })
     })
   },
   {
@@ -912,6 +919,23 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         const result = { ok: true as const }
         call.deps.activity?.onAppResult(call.activity, 'set_profile', result)
         return json(result)
+      }
+    }),
+    // What every bot calls the owner (docs/plans/what-bots-call-you.md): only the chat saves it, and only a name one
+    // message the owner typed in this turn gives (the engine checks it).
+    ownTool(byName.get(BOT_OWNER_NAME_TOOL)!, deps, {
+      class: 'mutation',
+      describe: () => 'Save what to call the owner',
+      handler: async (args, ctx) => {
+        const call = botCall(deps, ctx)
+        if (isOutcome(call)) return call
+        const host = call.deps.host
+        const answer = call.lane !== 'chat' ? { refused: 'only your chat with your owner can save it' }
+          : host.saveOwnerName ? host.saveOwnerName(call.botId, call.activationId, typeof args.name === 'string' ? args.name : '')
+            : { refused: "it can't be saved on this computer" }
+        if ('refused' in answer) return error(`Not saved: ${answer.refused}. Tell your owner, and that they can set it in Settings → General.`)
+        call.deps.activity?.onAppResult(call.activity, BOT_OWNER_NAME_TOOL, { ok: true })
+        return { text: 'Saved. Every bot will use it from its next turn.' }
       }
     }),
     // Every lane reads it: it only reads the bot's own settings, and names its secrets, never their values.

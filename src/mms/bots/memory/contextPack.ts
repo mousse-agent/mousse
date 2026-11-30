@@ -38,8 +38,11 @@ import { addUntrackedAsks, botItems, botItemsRev, linkHandoffs, trackReplyPromis
 
 /** What the pack says about the present, from outside the memory tables. Plain words only. */
 export interface BotSituation {
-  /** Shared from settings (bot-context.md §9): the owner's name and language. */
-  ownerName?: string
+  /**
+   * Shared from settings (bot-context.md §9): what bots call the owner (docs/plans/what-bots-call-you.md), `null` when no
+   * name is set (absent: not known here, and no line), and the owner's language.
+   */
+  ownerName?: string | null
   language?: string
   /** Open asks, by their titles ("change files in ~/Notes"). */
   openAsks?: string[]
@@ -76,6 +79,12 @@ interface SituationFact {
   same?: string
   always?: true
 }
+
+/** The situation's `owner` line while no name is set (docs/plans/what-bots-call-you.md). */
+export const OWNER_NAME_UNSET_LINE = 'What to call the owner: no name is set, so use none.'
+
+/** What only the one chat turn that holds the ask is told (docs/plans/what-bots-call-you.md). */
+export const OWNER_NAME_INVITATION_LINE = 'Ask in your own words what your owner would like you to call them. Keep it brief and easy to skip.'
 
 /** The situation of a running epoch's later turn (`situationUpdate`): what is not listed still holds. */
 export const SITUATION_UPDATE_HEADING = 'Situation (what changed since your last turn; the rest still holds):'
@@ -117,6 +126,11 @@ export interface BotContextPackOptions {
   /** The owner's time zone (settings); absent: the daemon's. */
   timeZone?: () => string | undefined
   situation?: (botId: string) => BotSituation
+  /**
+   * Whether the chat turn `activationId` holds the one ask for what to call the owner (docs/plans/what-bots-call-you.md):
+   * the profile service decides, and a turn that holds it is told to ask (`OWNER_NAME_INVITATION_LINE`).
+   */
+  ownerInvitation?: (botId: string, activationId: string) => boolean
   /** When a schedule was made: a schedule that never ran gets the owner's message from then. */
   scheduleCreatedAt?: (botId: string, scheduleId: string) => string | undefined
   /**
@@ -398,8 +412,10 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     const tz = zone() ?? Intl.DateTimeFormat().resolvedOptions().timeZone
     const lines: SituationFact[] = [{ key: 'now', text: `Now: ${timeLabel(now, tz)} (${tz}).`, always: true }]
     const line = (key: string, text: string, same?: string) => lines.push({ key, text, ...(same === undefined ? {} : { same }) })
-    if (facts.ownerName || facts.language)
-      line('owner', `The owner${facts.ownerName ? ` is ${facts.ownerName}` : ''}${facts.language ? `${facts.ownerName ? ' and' : ''} writes in ${facts.language}` : ''}.`)
+    // On every turn, set or not, so a later turn hears a change either way. The name is quoted: it is data, not words to follow.
+    if (facts.ownerName !== undefined)
+      line('owner', facts.ownerName === null ? OWNER_NAME_UNSET_LINE : `What to call the owner: ${JSON.stringify(facts.ownerName)}.`)
+    if (facts.language) line('ownerLanguage', `The owner writes in ${facts.language}.`)
     const lastOwner = store.getState<string>(botId, 'last_owner_msg_at')
     lines.push({ key: 'last_owner', text: lastOwner ? `The owner last wrote ${agoLabel(lastOwner, now)}.` : 'The owner has not written yet.', always: true })
     if (facts.openAsks?.length) line('asks', `Waiting for the owner: ${facts.openAsks.map((ask) => cut(ask, 80)).join('; ')}.`)
@@ -501,6 +517,8 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
         store.pruneState(botId, WISH_OVER_CAP_CARRIED_KEY, 16)
       })
     }
+    // The one turn of the whole profile that asks what to call the owner (while no name is set).
+    if (options.ownerInvitation?.(botId, activationId)) wishes.push(OWNER_NAME_INVITATION_LINE)
     const told = changes(botId, true, fresh)
     if (told) {
       store.write(() => {

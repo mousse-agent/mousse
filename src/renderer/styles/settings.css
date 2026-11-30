@@ -1922,6 +1922,11 @@ html[data-theme='high-contrast'] .notification-channel.on {
   color: var(--text-secondary);
 }
 
+/* Settings → General → You: a name that was not saved, in place of the row's description. */
+.owner-name-error {
+  color: var(--danger);
+}
+
 .agent-job-limit-error {
   margin: 0;
   font-size: 12px;

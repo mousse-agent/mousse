@@ -129,3 +129,14 @@ export function turnRefusals(rights: BotTurnRights, held: ReadonlySet<string>): 
   }
   return refused
 }
+
+/**
+ * The chat turns that may hold the one ask for what to call the owner (docs/plans/what-bots-call-you.md): a greeting, or
+ * a reply to the owner's message or tapped answer. Work, schedules, wake-ups, threads and other bots never do.
+ */
+const OWNER_INVITATION_STARTS: ReadonlySet<BotActivationProvenance> = new Set(['owner_message', 'owner_tap', 'first_message'])
+
+/** Whether a turn on `lane` that `provenance` started may hold the ask (`OWNER_INVITATION_STARTS`). */
+export function ownerInvitationTurn(lane: BotLane, provenance: BotActivationProvenance): boolean {
+  return lane === 'chat' && OWNER_INVITATION_STARTS.has(provenance)
+}

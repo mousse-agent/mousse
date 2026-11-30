@@ -1,0 +1,50 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import { createBotJournal } from '../../../src/mms/bots/memory/capture'
+import { createBotContextProvider, OWNER_NAME_INVITATION_LINE, OWNER_NAME_UNSET_LINE, type BotContextPackOptions } from '../../../src/mms/bots/memory/contextPack'
+import { BOT_CHANGELOG_LATEST } from '../../../src/mms/bots/changelog'
+import { disposeFixtures, memoryFixture, type MemoryFixture } from './memoryFixture'
+
+/**
+ * What a bot is told about its owner's name (docs/plans/what-bots-call-you.md): the situation's `owner` line on every
+ * pack, set or not, the name quoted as data; and the ask only in the chat pack of the one turn that holds it.
+ */
+
+afterEach(disposeFixtures)
+
+function packs(fx: MemoryFixture, extra: Partial<BotContextPackOptions>) {
+  fx.store.write(() => fx.store.setState('ada', 'changelog_seen', BOT_CHANGELOG_LATEST))
+  const journal = createBotJournal({ store: fx.store, readThread: () => ({ messages: [] }), listThreads: () => [] })
+  return createBotContextProvider({ store: fx.store, journal, ...extra })
+}
+
+describe('the owner line', () => {
+  it.each([
+    ['a name', 'Sam', 'What to call the owner: "Sam".'],
+    ['no name', null, OWNER_NAME_UNSET_LINE],
+    ['a name with quotes in it, as data', 'Sam "the boss"', 'What to call the owner: "Sam \\"the boss\\"".']
+  ])('%s: in the chat pack and the run pack alike', async (_label, ownerName, line) => {
+    const fx = memoryFixture()
+    const provider = packs(fx, { situation: () => ({ ownerName, language: 'English' }) })
+    const chat = await provider.chatPreamble({ botId: 'ada', activationId: 'act-1' })
+    const run = await provider.runPreamble({ botId: 'ada', activationId: 'run-1', input: 'Check the feed.' })
+    for (const pack of [chat, run]) {
+      expect(pack).toContain(line)
+      expect(pack).toContain('The owner writes in English.')
+      expect(pack).not.toContain(OWNER_NAME_INVITATION_LINE)
+    }
+  })
+})
+
+describe('the ask', () => {
+  it('is in the pack of the turn that holds it, and no other', async () => {
+    const fx = memoryFixture()
+    const holder = new Set(['act-2', 'run-2'])
+    const provider = packs(fx, { situation: () => ({ ownerName: null }), ownerInvitation: (_botId, activationId) => holder.has(activationId) })
+    const held = await provider.chatPreamble({ botId: 'ada', activationId: 'act-2' })
+    expect(held).toContain(`${OWNER_NAME_UNSET_LINE}`)
+    expect(held).toContain(OWNER_NAME_INVITATION_LINE)
+    expect(await provider.chatPreamble({ botId: 'ada', activationId: 'act-3' })).not.toContain(OWNER_NAME_INVITATION_LINE)
+    // Work never asks, even were it to hold the ask.
+    expect(await provider.runPreamble({ botId: 'ada', activationId: 'run-2', input: 'Find flights.' })).not.toContain(OWNER_NAME_INVITATION_LINE)
+  })
+})
