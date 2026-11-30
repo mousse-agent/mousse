@@ -27,7 +27,7 @@ export const BOT_ITEM_TOOL_DEFINITIONS: Record<BotItemTool, Tool> = {
     name: 'asks_save',
     description: 'In the turn your owner’s message started, save all its separate new asks that need tracking together before starting work. Mousse gives each ask its own ID and item. Calling again for the same message gives the same asks. Use the existing ask when your owner changes a job.',
     parameters: Type.Object({
-      asks: Type.Array(Type.String({ description: 'One short line for each separate new ask, in message order.' }), { minItems: 1, maxItems: 20 })
+      asks: Type.Array(Type.String({ description: 'One short line for each separate new ask, in message order.' }), { minItems: 1 })
     })
   },
   item_save: {
@@ -151,7 +151,7 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
       })
     }),
     // And so is the list: a status answer reads it first.
-    tool('item_list', true, () => 'Check the list', (args, activation, store) => {
+    tool('item_list', true, () => 'Check the list', (args, activation, store, host) => {
       const state = str(args.state)
       if (state && !LIST_STATES.includes(state)) return error(`state is one of ${LIST_STATES.join(', ')}.`)
       const listing = listBotItems(store, activation.botId, {
@@ -160,9 +160,15 @@ export function botItemTools(source: BotMemoryToolHost | (() => BotMemoryToolHos
         ...(typeof args.limit === 'number' && Number.isFinite(args.limit) ? { limit: args.limit } : {})
       })
       const zone = store.zone()
+      const asks = listing.items.flatMap((item) => {
+        if (!item.ownerAsk) return []
+        const attempt = host.ownerAsks?.attempt(activation.botId, item.ownerAsk)
+        return [{ item: item.id, ask: item.ownerAsk, ...(attempt ? { attempt } : {}) }]
+      })
       return json({
         note: ITEMS_NOTE,
         items: listing.items.map((item) => itemLine(item, { day: (iso) => dayLabel(iso, zone) })),
+        ...(asks.length ? { asks } : {}),
         ...(listing.more ? { more: listing.more } : {}),
         open: listing.open,
         closed: listing.closed,

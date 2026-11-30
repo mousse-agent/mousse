@@ -9779,6 +9779,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   private readonly ownerAskTools: NonNullable<BotToolHost['ownerAsks']> = {
+    attempt: (botId, ask) => this.ownerAsks.attempt(botId, ask),
     save: (botId, from, texts, memory) => {
       const row = this.store.activation(from)
       const messageId = row?.botId === botId && ownerChatTurn(row) ? this.answeredOwnerMessageOf(from) : undefined

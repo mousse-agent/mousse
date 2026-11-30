@@ -143,8 +143,8 @@ describe('a bot\'s threads in the service ("use your threads")', () => {
     const made = await create()
     w.turnRun('act-recovered')
     const again = await create()
-    expect(again).toMatchObject({ threadId: made.threadId, permissionMode: 'ask', replayed: true, firstMessage: made.firstMessage })
     const first = made.firstMessage as { runId: string }
+    expect(again).toMatchObject({ threadId: made.threadId, permissionMode: 'ask', replayed: true, firstMessage: { sent: true, runId: first.runId } })
     await w.settled(first.runId)
     expect(w.d.orch.getMessages(made.threadId).filter((row) => row.role === 'user')).toHaveLength(1)
     assigned = false

@@ -36,7 +36,7 @@ export class OwnerAsks {
       if (previous.length) return previous.map((row) => ({
         ask: String(row.ask_id), item: String(row.item_id), text: botItem(memory, botId, String(row.item_id))?.text
       }))
-      if (!texts.length || texts.length > 20) throw new Error('Save between 1 and 20 asks together.')
+      if (!texts.length) throw new Error('Give at least one ask.')
       return texts.map((text, ordinal) => {
         const ask = `ask_${randomUUID()}`
         const label = text.trim().replace(/\s+/g, ' ')
@@ -55,6 +55,11 @@ export class OwnerAsks {
   item(botId: string, ask: string): string | undefined {
     const id = this.store.get('SELECT item_id FROM bot_owner_asks WHERE bot_id = ? AND ask_id = ?', botId, ask)?.item_id
     return typeof id === 'string' ? id : undefined
+  }
+
+  attempt(botId: string, ask: string): string | undefined {
+    const key = this.store.get('SELECT request_key FROM bot_owner_ask_launches WHERE bot_id = ? AND ask_id = ? ORDER BY attempt DESC LIMIT 1', botId, ask)?.request_key
+    return typeof key === 'string' ? key : undefined
   }
 
   askForItem(botId: string, item: string): string | undefined {

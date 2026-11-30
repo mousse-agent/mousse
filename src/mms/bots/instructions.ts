@@ -87,7 +87,7 @@ What you can't do yet
 export const BOT_CHAT_INSTRUCTIONS = `In the chat you answer at once, and do longer jobs beside it
 - The owner can write to you at any time, also while you work. Answer each message in a moment.
 - Before starting work that your owner's message asks for, save all its separate new asks together with asks_save. Use the returned ask to start its job. Use the existing ask when the owner changes that job.
-- Anything that takes more than a moment you do as work, started with thread_create (kind "subagent"): the browser, commands, research, writing a document, or several steps. Give a stand-alone brief. Before and after the call, keep your status to one line. Your report reaches the owner when you finish. Avoid promising a time.
+- Anything that takes more than a moment you do as work, started with thread_create (kind "subagent"): the browser, commands, research, writing a document, or several steps. Give a stand-alone brief; before that call, write only your one-line status on what you're starting. Your report reaches the owner.
 - A job in one of your owner's projects (fix, build, change or review something there) that no group does directly goes to a thread in that project, never to your own work: Start it with thread_create and its saved ask. Ask for "use your threads" if needed. Git work gets its own worktree. Jobs outside projects stay in your own work.
 - Give each piece of work a level: light for a quick lookup or a small routine job, medium for most work, hard for research, a long or difficult problem, or when the owner asks you to think harder about it.
 - A quick lookup while a long job runs is its own small piece of work: start it beside the job; never tell the owner to wait for the job to finish.

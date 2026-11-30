@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { botItems } from '../../src/mms/bots/memory/items'
+import { OwnerAsks } from '../../src/mms/bots/ownerAsks'
+import { BotStore } from '../../src/mms/bots/store/BotStore'
 import { BOT_THREADS_PERMISSION } from '../../src/shared/bots/personal/manifest'
 import type { Thread } from '../../src/shared/types'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from '../bots/botFixture'
@@ -11,6 +13,28 @@ let fixture: BotFixture | undefined
 afterEach(() => fixture?.close())
 
 describe('personal bot owner asks', () => {
+  it('reopens the committed list and frozen launches after the store restarts', () => {
+    const f = fixture = botFixture()
+    const botId = 'example'
+    const memory = new BotMemoryStore({ db: f.store.db })
+    memory.append({ botId, kind: 'owner_msg', lane: 'chat', who: 'owner', sourceKey: 'bm:message', text: 'Review the two changes.' })
+    const first = new OwnerAsks(f.store)
+    const asks = first.save(botId, 'message', 'chat', ['Review change', 'Review change'], memory)
+    expect(new Set(asks.map((ask) => ask.item)).size).toBe(2)
+    const request = { botId, ask: asks[0]!.ask, from: 'chat', caller: 'home', kind: 'thread' as const, destination: 'project', payload: { title: 'First change' }, mayStart: true, workEnded: () => false }
+    const intent = first.reserve(request)
+    const reopened = new BotStore({ profileHome: f.profile })
+    try {
+      const after = new OwnerAsks(reopened)
+      const reopenedMemory = new BotMemoryStore({ db: reopened.db })
+      expect(after.save(botId, 'message', 'chat-replay', ['Reworded', 'Third ask'], reopenedMemory)).toEqual(asks)
+      expect(after.reserve({ ...request, from: 'chat-replay', payload: { title: 'Reworded' } })).toEqual(intent)
+      expect(after.reserve({ ...request, ask: asks[1]!.ask }).key).not.toBe(intent.key)
+    } finally {
+      reopened.close()
+    }
+  })
+
   it.each([
     ['Add ChatGPT usage through CLIProxyAPI like Claude.', 'Nightly PC and laptop tests finished.', 'job', false],
     ['Show web images inline in bot chats.', 'Check whether the Mac updated.', 'wake', true]

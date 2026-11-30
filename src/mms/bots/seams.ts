@@ -83,6 +83,7 @@ export interface BotToolHost {
     }): { jobId: string } | undefined
     checkThread(botId: string, from: string, threadId: string): void
     item(botId: string, from: string, input: { ask?: string; id?: string; source?: string }): string | undefined
+    attempt(botId: string, ask: string): string | undefined
   }
   /**
    * The bot activation a thread's turn belongs to. Lane and bot always come from here, never from
