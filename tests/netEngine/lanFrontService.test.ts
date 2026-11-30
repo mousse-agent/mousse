@@ -6,7 +6,7 @@
 import { once } from 'node:events'
 import { connect, createServer, type AddressInfo, type Server } from 'node:net'
 import { afterAll, describe, expect, it } from 'vitest'
-import { eventually, Fabric } from './checks/harness'
+import { eventually, Fabric, REAL_HELPER } from './checks/harness'
 
 const TOKEN = 'cd'.repeat(32)
 
@@ -16,7 +16,7 @@ async function listening(server: Server): Promise<number> {
   return (server.address() as AddressInfo).port
 }
 
-describe('the LAN front in the service', () => {
+describe.skipIf(REAL_HELPER)('the LAN front in the service', () => {
   const fabric = new Fabric()
   fabric.network.minor = 2
   fabric.network.features.push('front')
