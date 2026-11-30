@@ -162,8 +162,10 @@ export async function sendQuickChat(): Promise<void> {
     }
     useQuickChatStore.setState({ creating: true })
     try {
-      // Made without selecting it (plan §6.1): `threads:select` would switch the main window.
-      const thread = await window.mousse.threads.create(undefined, undefined, { answeredAs: { botId: bot.id, kind: 'quick_chat' }, started: true })
+      // Made without selecting it (plan §6.1): `threads:select` would switch the main window. Not `started`: that marks a
+      // thread whose first message must be bound to the model and mode a composer shows (`first_send_unbound`), and the
+      // pill shows neither. The thread is listed once its first message is saved.
+      const thread = await window.mousse.threads.create(undefined, undefined, { answeredAs: { botId: bot.id, kind: 'quick_chat' } })
       threadId = thread.id
       // Main forwards the thread's messages, turn and asks to the pill once it is the pill's current thread.
       await window.mousse.pill.setCurrentThread(threadId)

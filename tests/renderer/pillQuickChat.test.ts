@@ -238,7 +238,7 @@ describe('sending', () => {
     await openQuickChat()
     await send('Is 2 pm Lisbon ok for Toronto?')
     expect(bridge.threads.create).toHaveBeenCalledTimes(1)
-    expect(bridge.threads.create).toHaveBeenCalledWith(undefined, undefined, { answeredAs: { botId: 'b-mousse', kind: 'quick_chat' }, started: true })
+    expect(bridge.threads.create).toHaveBeenCalledWith(undefined, undefined, { answeredAs: { botId: 'b-mousse', kind: 'quick_chat' } })
     // Main forwards the thread's events once the pill names it, so it is named before the message goes.
     expect(bridge.calls).toEqual(['create', 'current:t1', 'send:t1'])
     expect(bridge.orchestrator.sendToThread).toHaveBeenLastCalledWith('t1', { content: 'Is 2 pm Lisbon ok for Toronto?', await: 'ack' })
@@ -256,7 +256,7 @@ describe('sending', () => {
     await mount({ botId: 'b-inbox' })
     await openQuickChat()
     await send('Anything urgent?')
-    expect(bridge.threads.create).toHaveBeenCalledWith(undefined, undefined, { answeredAs: { botId: 'b-inbox', kind: 'quick_chat' }, started: true })
+    expect(bridge.threads.create).toHaveBeenCalledWith(undefined, undefined, { answeredAs: { botId: 'b-inbox', kind: 'quick_chat' } })
   })
 
   it('makes no thread when nothing is typed', async () => {
@@ -541,7 +541,7 @@ describe('ending', () => {
 
     await openQuickChat()
     await send('Anything urgent?')
-    expect(bridge.threads.create).toHaveBeenLastCalledWith(undefined, undefined, { answeredAs: { botId: 'b-inbox', kind: 'quick_chat' }, started: true })
+    expect(bridge.threads.create).toHaveBeenLastCalledWith(undefined, undefined, { answeredAs: { botId: 'b-inbox', kind: 'quick_chat' } })
     expect(bridge.orchestrator.sendToThread).toHaveBeenLastCalledWith('t2', { content: 'Anything urgent?', await: 'ack' })
   })
 })
