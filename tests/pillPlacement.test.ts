@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { defaultPillPosition, pillLayoutKey, placePill } from '../src/main/pill/pillPlacement'
+import { defaultPillPosition, pillLayoutKey, placeFrame, placePill } from '../src/main/pill/pillPlacement'
 
 const primary = { x: 0, y: 24, width: 1000, height: 776 }
 const secondary = { x: -800, y: -200, width: 800, height: 800 }
@@ -105,5 +105,41 @@ describe('pill placement at a fractional scale', () => {
       beadPixels.add(`${(bounds.x + content.beadX) * scaleFactor},${(bounds.y + content.beadY) * scaleFactor}`)
     }
     expect([...beadPixels]).toHaveLength(1)
+  })
+})
+
+describe('the pill\'s fixed frame', () => {
+  const area = { x: 0, y: 0, width: 1920, height: 1040, scaleFactor: 1.5 }
+  const reach = { x: 336, y: 440 }
+
+  it('reaches as far on every side of the bead in the middle of the screen', () => {
+    const { position, bounds, content } = placeFrame({ x: 900, y: 500 }, 56, reach, [area])
+    expect(position).toEqual({ x: 900, y: 500 })
+    expect(bounds).toEqual({ x: 900 - 336, y: 500 - 440, width: 56 + 672, height: 56 + 880 })
+    expect(content).toEqual({ width: 728, height: 936, beadX: 336, beadY: 440 })
+  })
+
+  it('stays inside the work area at its edges, with the bead off its centre where the saved position put it', () => {
+    for (const saved of [{ x: 1840, y: 24 }, { x: 4, y: 980 }, { x: 1864, y: 984 }]) {
+      const { position, bounds, content } = placeFrame(saved, 56, reach, [area])
+      expect(position).toEqual(saved)
+      expect(bounds.x).toBeGreaterThanOrEqual(0)
+      expect(bounds.y).toBeGreaterThanOrEqual(0)
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(1920)
+      expect(bounds.y + bounds.height).toBeLessThanOrEqual(1040)
+      expect({ x: bounds.x + content.beadX, y: bounds.y + content.beadY }).toEqual(saved)
+      expect(bounds.width).toBe(728)
+    }
+  })
+
+  it('keeps its edges on whole device pixels at 150%', () => {
+    const { bounds } = placeFrame({ x: 901, y: 499 }, 56, { x: 335, y: 441 }, [area])
+    for (const edge of [bounds.x, bounds.y, bounds.width, bounds.height]) expect(Number.isInteger(edge * 1.5)).toBe(true)
+  })
+
+  it('fits a small screen', () => {
+    const small = { x: 0, y: 0, width: 1366, height: 728 }
+    const { bounds } = placeFrame({ x: 600, y: 300 }, 56, reach, [small])
+    expect(bounds).toMatchObject({ y: 0, height: 728 })
   })
 })
