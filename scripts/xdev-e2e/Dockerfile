@@ -3,13 +3,20 @@
 # scripts/net-qa/packaging/linux/Dockerfile's Node 24 on Debian, without the window libraries: nothing here opens a
 # window. Build context: this checkout.
 
-# The network helper and the relay, from the mousse-net commit the checkout pins (native/net-helper/ENGINE_COMMIT).
-FROM rust:1.96.0-bookworm AS net
+# The mousse-net source: the commit the checkout pins (native/net-helper/ENGINE_COMMIT), or a local checkout's files
+# given as the `engine` build context (`--engine <dir>`), which replaces this stage.
+FROM rust:1.96.0-bookworm AS engine-git
 ARG ENGINE_COMMIT
-RUN apt-get update && apt-get install -y --no-install-recommends libdbus-1-dev pkg-config && rm -rf /var/lib/apt/lists/*
 RUN test -n "$ENGINE_COMMIT" \
  && git clone --quiet --filter=blob:none https://github.com/mousse-agent/mousse-net.git /src \
  && git -C /src checkout --quiet "$ENGINE_COMMIT"
+FROM scratch AS engine
+COPY --from=engine-git /src /
+
+# The network helper and the relay.
+FROM rust:1.96.0-bookworm AS net
+RUN apt-get update && apt-get install -y --no-install-recommends libdbus-1-dev pkg-config && rm -rf /var/lib/apt/lists/*
+COPY --from=engine / /src
 WORKDIR /src
 RUN --mount=type=cache,id=xdev-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=xdev-cargo-target,target=/target \
@@ -20,13 +27,14 @@ RUN --mount=type=cache,id=xdev-cargo-registry,target=/usr/local/cargo/registry \
 # that way yet, so the harness makes one.
 RUN --mount=type=cache,id=xdev-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=xdev-cargo-target-old,target=/target \
-    minor=$(sed -n 's/^pub const PROTOCOL_MINOR_VERSION: u64 = \([0-9][0-9]*\);$/\1/p' crates/mousse-net-core/src/lib.rs) \
+    cp crates/mousse-net-core/src/lib.rs /tmp/core-lib.rs \
+ && minor=$(sed -n 's/^pub const PROTOCOL_MINOR_VERSION: u64 = \([0-9][0-9]*\);$/\1/p' crates/mousse-net-core/src/lib.rs) \
  && test "$minor" -ge 2 \
  && sed -i "s/^pub const PROTOCOL_MINOR_VERSION: u64 = $minor;$/pub const PROTOCOL_MINOR_VERSION: u64 = $((minor - 2));/" \
       crates/mousse-net-core/src/lib.rs \
  && CARGO_TARGET_DIR=/target cargo build --release --locked -p mousse-helper \
  && mkdir -p /out/old && cp /target/release/mousse-helper /out/old/ \
- && git checkout -- crates/mousse-net-core/src/lib.rs
+ && cp /tmp/core-lib.rs crates/mousse-net-core/src/lib.rs
 
 FROM node:24.20.0-bookworm AS app
 RUN apt-get update \

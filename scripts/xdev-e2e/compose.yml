@@ -17,6 +17,9 @@ x-computer: &computer
     MOUSSE_NET_HELPER: /opt/mousse/native/net-helper/target/package/mousse-helper
     # The key in a file: a container has no keystore to unlock.
     MOUSSE_NET_ENGINE_INSECURE_FILE_KEY: "1"
+    # The helper listens on every address, so computers on the "LAN" reach each other directly: the app keeps it on
+    # loopback until LAN is turned on, which no check does.
+    MOUSSE_NET_ENGINE_HELPER_LISTEN_IP: 0.0.0.0
     MOUSSE_NET_ENGINE_APP_STREAMS_PER_CONNECTION: ${XDEV_APP_STREAMS:-}
     MOUSSE_NET_ENGINE_BOT_STREAMS_PER_CONNECTION: ${XDEV_BOT_STREAMS:-}
 

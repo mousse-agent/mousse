@@ -457,6 +457,7 @@ export class EngineClient implements BridgeClient {
       let channel: Channel | undefined
       // How many times the other computer refused the stream unread, and whether the exchange waits to open it again.
       let refusals = 0
+      let firstRefusal: number | undefined
       let waitingToReopen = false
       let reopen: ReturnType<typeof setTimeout> | undefined
       const lost = (): void => finish(new NetError('peer_offline'))
@@ -496,10 +497,16 @@ export class EngineClient implements BridgeClient {
         opened.onEnd((reason) => {
           if (settled || opened !== channel) return
           // Refused before it was read (no room for another stream there yet): the connection is fine and nothing
-          // ran, so the same request opens again after a short wait, within the deadline.
+          // ran, so the same request opens again after a short wait, for at most `refusedStreamWaitMs` and within the
+          // deadline. Still refused then: the other computer is busy.
           if (!answered && REFUSED_STREAM.has(reason ?? '') && on.isOpen()) {
             const limits = engineLimits()
+            const now = Date.now()
+            firstRefusal ??= now
+            const left = firstRefusal + limits.refusedStreamWaitMs - now
+            if (left <= 0) return finish(new NetError('rate_limited'))
             waitingToReopen = true
+            const backoff = Math.min(limits.refusedStreamRetryMaxMs, limits.refusedStreamRetryFirstMs * 2 ** refusals++)
             reopen = setTimeout(() => {
               if (settled) return
               try {
@@ -507,7 +514,7 @@ export class EngineClient implements BridgeClient {
               } catch (error) {
                 failed(error)
               }
-            }, Math.min(limits.refusedStreamRetryMaxMs, limits.refusedStreamRetryFirstMs * 2 ** refusals++))
+            }, Math.min(backoff, left))
             return
           }
           finish(new NetError('peer_offline'))
