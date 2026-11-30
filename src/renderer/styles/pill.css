@@ -540,3 +540,217 @@ html.pill-page[data-theme='high-contrast'] .pill-root {
   opacity: 0.5;
   cursor: default;
 }
+
+/*
+ * Meeting notes' start card: the menu surface beside the bead, 300 px wide. Its title, the sources it records (the
+ * shared switch for computer audio), where speech goes, the line to tell the others, then Cancel and Start recording,
+ * the card's one accent action.
+ */
+.pill-page .pill-meeting-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 12px 10px;
+  user-select: text;
+}
+
+.pill-page .pill-meeting-card-title {
+  font: 600 13.5px/18px var(--font-sans);
+}
+
+.pill-page .pill-meeting-card-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pill-page .pill-meeting-card-source {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  color: var(--text-primary);
+}
+
+.pill-page .pill-meeting-card-source > svg {
+  flex: none;
+  align-self: flex-start;
+  margin-top: 7px;
+  color: var(--text-secondary);
+}
+
+.pill-page .pill-meeting-card-source-name {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 5px 0;
+}
+
+/* Computer audio that cannot be captured here: dimmed, with why and what is recorded instead. */
+.pill-page .pill-meeting-card-source[data-unavailable='true'] .pill-meeting-card-source-name {
+  color: var(--text-secondary);
+}
+
+.pill-page .pill-meeting-card-note {
+  font-size: 12.5px;
+  line-height: 1.35;
+}
+
+.pill-page .pill-meeting-card-line {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+/* Speech sent to a provider: the warning tone names it before Start (rule 13). */
+.pill-page .pill-meeting-card-line[data-tone='provider'] {
+  color: var(--warning);
+}
+
+.pill-page .pill-meeting-card-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.pill-page .pill-meeting-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.pill-page .pill-meeting-start:not(:disabled) {
+  border-color: transparent;
+  background-image: var(--ui-sheen-accent), var(--gradient-accent);
+  color: var(--ui-on-accent);
+  box-shadow: var(--ui-specular-accent);
+}
+
+/*
+ * The recording bar: the composer's shape, one line high, as voice chat's bar is. The composer's recording dot (it
+ * never pulses), the time and what it is doing; then Pause or Resume, and Stop. Paused, the dot turns grey.
+ */
+.pill-page .pill-meeting {
+  align-items: center;
+}
+
+.pill-page .pill-meeting-live {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0 8px 0 12px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.pill-page .pill-meeting[data-mirrored='true'] .pill-meeting-live {
+  padding: 0 12px 0 8px;
+}
+
+.pill-page .pill-meeting-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 18%, transparent);
+}
+
+.pill-page .pill-meeting-dot[data-paused='true'] {
+  background: var(--text-secondary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--text-secondary) 18%, transparent);
+}
+
+.pill-page .pill-meeting-time,
+.pill-page .pill-meeting-percent {
+  flex: none;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.pill-page .pill-meeting-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* After Stop: the share transcribed, as a small ring in the accent. */
+.pill-page .pill-meeting-ring {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  transform: rotate(-90deg);
+}
+
+.pill-page .pill-meeting-ring circle {
+  fill: none;
+  stroke-width: 2.5;
+}
+
+.pill-page .pill-meeting-ring-track {
+  stroke: color-mix(in srgb, var(--text-secondary) 25%, transparent);
+}
+
+.pill-page .pill-meeting-ring-fill {
+  stroke: var(--accent);
+  stroke-linecap: round;
+}
+
+.pill-page .pill-meeting[data-mirrored='true'] .pill-button {
+  margin-left: 0;
+  margin-right: 2px;
+}
+
+.pill-page .pill-meeting .pill-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Stop: the composer's 30 px circle with a filled square, in the recording's red. */
+.pill-page .pill-meeting .pill-meeting-stop {
+  margin: 0 0 0 2px;
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  color: var(--danger);
+}
+
+.pill-page .pill-meeting[data-mirrored='true'] .pill-meeting-stop {
+  margin: 0 2px 0 0;
+}
+
+.pill-page .pill-meeting .pill-meeting-stop:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 26%, transparent);
+}
+
+.pill-page .pill-meeting-stop-square {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+/* "Notes ready": the title and Open in Mousse on one line. */
+.pill-page .pill-meeting-notice-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 22px;
+}
+
+.pill-page .pill-meeting-notice-row .ui-toast-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.pill-page .pill-meeting-notice .pill-toast-error .ui-toast-message {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  white-space: normal;
+}
