@@ -612,7 +612,9 @@ export class MmsProtocolServer {
     if (services.harness) {
       disposers.push(services.harness.instances.subscribe((event) => {
         if (event.type === 'snapshots') emitToSubscribers(this.ring.push('providers.snapshots', event.data))
-        else emitToSubscribers(this.ring.push('providers.operation', { event: event.data }))
+        // A sign-in started from another computer is that computer's: its links, codes and outcome go there only
+        // (`ProviderEventRelay`), never to this computer's windows or the replay they read.
+        else if (event.data.remoteSignIn !== true) emitToSubscribers(this.ring.push('providers.operation', { event: event.data }))
       }))
     }
     // Each usage reading kept, whichever read made it, reaches every window (bot headers' usage rings). The sign-ins

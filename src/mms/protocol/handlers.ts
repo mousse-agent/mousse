@@ -4978,7 +4978,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'providers.instances.cancelInstall': {
       const p = isObject(params) ? params : {}
-      return { cancelled: await harnessGateway(ctx).instances.cancelInstall(asString(p.operationId, 'operationId', 256)) }
+      const operationId = asString(p.operationId, 'operationId', 256)
+      const instances = harnessGateway(ctx).instances
+      // A sign-in started from another computer is cancelled only by a routed call (`respondSignIn` below).
+      return { cancelled: ctx.connection?.clientType === 'bridge' ? await instances.cancelInstall(operationId, { remote: true }) : await instances.cancelInstall(operationId) }
     }
     case 'providers.instances.update': {
       const p = isObject(params) ? params : {}
@@ -4992,12 +4995,19 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const p = isObject(params) ? params : {}
       const instanceId = asInstanceId(p.instanceId)
       const method = asOptionalString(p.method, 64)
-      return { operation: await harnessGateway(ctx).instances.signIn(instanceId, method) }
+      // Another of the user's computers (a routed call, `OwnerRoutes`): the person and their browser are there. Read
+      // from the connection, never from the call.
+      const instances = harnessGateway(ctx).instances
+      const operation = ctx.connection?.clientType === 'bridge' ? await instances.signIn(instanceId, method, { remote: true }) : await instances.signIn(instanceId, method)
+      return { operation }
     }
     case 'providers.instances.respondSignIn': {
       const p = isObject(params) ? params : {}
       const operationId = asString(p.operationId, 'operationId', 256)
-      return { ok: await harnessGateway(ctx).instances.respondSignIn(operationId, asSignInResponse(p.response)) }
+      const instances = harnessGateway(ctx).instances
+      const response = asSignInResponse(p.response)
+      // Answered only from where the sign-in was started: another computer's (routed) or this one's.
+      return { ok: ctx.connection?.clientType === 'bridge' ? await instances.respondSignIn(operationId, response, { remote: true }) : await instances.respondSignIn(operationId, response) }
     }
     case 'providers.instances.signOut': {
       const p = isObject(params) ? params : {}

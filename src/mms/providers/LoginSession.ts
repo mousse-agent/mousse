@@ -14,13 +14,24 @@ type PendingRequest =
       reject: (error: Error) => void
     }
 
+export interface LoginSessionOptions {
+  /**
+   * The sign-in was started from another of the user's computers (a routed call; never a value the caller sends). The
+   * person and their browser are there: a flow shows its link or code there and opens no browser here where it can.
+   */
+  remote?: boolean
+}
+
 export class LoginSession extends EventEmitter {
   private pending?: PendingRequest
   private manualCodePending?: PendingRequest & { kind: 'manual_code' }
   readonly abort = new AbortController()
+  /** {@link LoginSessionOptions.remote}. */
+  readonly remote: boolean
 
-  constructor(readonly sessionId: string) {
+  constructor(readonly sessionId: string, options: LoginSessionOptions = {}) {
     super()
+    this.remote = options.remote === true
     // Auth flows (e.g. OpenAI Codex) await pending prompts before closing their
     // callback servers; leaving them unsettled leaks the server and its port.
     this.abort.signal.addEventListener('abort', () => this.rejectPending(), { once: true })

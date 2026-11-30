@@ -56,14 +56,16 @@ export interface GetAuthStatusResponse {
   authToken?: string | null
 }
 /**
- * `account/login/start` (codex-cli 0.172 v2 schema). Mousse starts only the ChatGPT browser sign-in:
- * Codex runs its own localhost callback server and answers with the link to open.
+ * `account/login/start` (codex-cli 0.172 v2 schema). Mousse starts only ChatGPT sign-ins: the browser one (Codex runs
+ * its own localhost callback server and answers with the link to open), or, for a sign-in started on another computer,
+ * the device code one (a page and a one-time code that work from any browser). Both end with `account/login/completed`.
  */
 export interface LoginAccountParams {
-  type: 'chatgpt'
+  type: 'chatgpt' | 'chatgptDeviceCode'
 }
 export type LoginAccountResponse =
   | { type: 'chatgpt'; loginId: string; authUrl: string }
+  | { type: 'chatgptDeviceCode'; loginId: string; verificationUrl: string; userCode: string }
   | { type: string; loginId?: string }
 /** `account/login/cancel`: ends a sign-in `account/login/start` began. */
 export interface CancelLoginAccountParams {

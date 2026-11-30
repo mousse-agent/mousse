@@ -497,7 +497,8 @@ export function claudeCodeDriver(options: ClaudeCodeDriverOptions = {}): Harness
           const startIn = privateHome ?? context.stateDir
           if (!privateHome) mkdirSync(startIn, { recursive: true, mode: 0o700 })
           run = runInPty(launch.command, [...launch.args, 'auth', 'login'], {
-            env: launch.env,
+            // From another computer the browser is there: Claude shows its link and asks for the code instead.
+            env: session.remote ? claudeEnvWithoutBrowser(launch.env) : launch.env,
             cwd: startIn,
             cols: SIGN_IN_COLUMNS,
             ...(options.pty?.spawn ? { spawn: options.pty.spawn } : {}),
@@ -835,6 +836,20 @@ interface OwnedService {
   users: number
   /** The key store of an API-key entry (`apiKeyCredential`), kept with the service. */
   credential?: ApiKeyCredential
+}
+
+/**
+ * `env` for a `claude auth login` that must not open a browser on this computer. Claude Code opens its sign-in page
+ * with `$BROWSER` when that is set, and `true` is what it sets for its own background sessions (both seen in Claude
+ * Code 2.1.332): nothing opens (on Windows the command is not found, which Claude reads as a browser that did not open),
+ * and Claude goes on showing its link and asking for the code.
+ */
+export function claudeEnvWithoutBrowser(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = {}
+  // Windows treats variable names as case-insensitive: another spelling would win.
+  for (const [key, value] of Object.entries(env)) if (key.toUpperCase() !== 'BROWSER') out[key] = value
+  out.BROWSER = 'true'
+  return out
 }
 
 /** Where an added Claude instance keeps its own Claude home. */

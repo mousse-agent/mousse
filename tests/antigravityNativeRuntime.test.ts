@@ -9,11 +9,12 @@ import { methods, PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sd
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 import { AntigravityProviderService } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
-import { antigravityConnectionFactory, readAgyAcpFlags } from '../src/mms/harness/acp/presets/antigravity'
+import { antigravityConnectionFactory, NO_BROWSER_SSH_CONNECTION, readAgyAcpFlags } from '../src/mms/harness/acp/presets/antigravity'
 import { antigravityDriver } from '../src/mms/harness/drivers/antigravity'
 import { NATIVE_AGENT_NAME } from '../src/mms/harness/acp/presets/antigravity/nativeRelease'
 import { CliVersionCache } from '../src/mms/harness/cliConfig'
 import { LoginSession } from '../src/mms/providers/LoginSession'
+import type { ProviderLoginEvent } from '../src/shared/providerAuth'
 import type { DriverContext } from '../src/mms/harness/driver'
 
 // An earlier 1.1.1 install is recognised by its real sizes; here a test names where one is.
@@ -575,5 +576,92 @@ describe('while agy update replaces the user\'s agy', () => {
     runtime.holdExecutable?.(false)
     expect(await runs()).toBe(service.managedRuntime()?.path)
     expect(service.managedRuntime()).toBeDefined()
+  })
+})
+
+describe('a sign-in started on another computer', () => {
+  const LOGIN_HELP = 'Flags:\n  --cli_dir_name   Subdirectory under app_data_dir\n  --login          Log in with Google interactively, then exit (ACP terminal auth)\n'
+  /** Google's link of `agy acp --login`, its shape as agy 1.5.20 printed it in a probe; the ids are made up. */
+  const loginLink = (state: string) =>
+    `https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=agy-client&code_challenge=x&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid&state=${state}`
+  /** What agy 1.5.20 `acp --login` printed (probed on Linux with no code entered), around a made-up link. */
+  const printLogin = (stdout: PassThrough, state: string) => {
+    stdout.write('Open this link in a browser to log in with Google:\n\n')
+    stdout.write(`  ${loginLink(state)}\n\n`)
+    stdout.write('Then paste the authorization code, or the full URL of the page you land on, and press Enter:\n')
+  }
+  const loginCall = async () => {
+    await vi.waitFor(() => expect(spawned.calls.some((call) => call.args.includes('--login'))).toBe(true))
+    return spawned.calls.find((call) => call.args.includes('--login'))!
+  }
+  const remoteSession = (id: string) => {
+    const session = new LoginSession(id, { remote: true })
+    const events: ProviderLoginEvent[] = []
+    session.on('event', (event: ProviderLoginEvent) => events.push(event))
+    return { session, events }
+  }
+  const typed = (stdin: PassThrough) => String(stdin.read() ?? '')
+
+  it("runs agy's terminal sign-in: its link and a paste field go there, the pasted code is typed in here, and agy's browser sign-in never starts", async () => {
+    spawned.help = LOGIN_HELP
+    const { service, requests, agent, home } = setup({ manual: 'agy', signedOut: true })
+    const { session, events } = remoteSession('remote-1')
+    const signingIn = service.login(session, home)
+    const call = await loginCall()
+    expect(call.args).toEqual(['acp', '--gemini-dir', join(home, 'providers', 'antigravity', 'gemini-home'), '--app-data-dir', 'antigravity-acp', '--login'])
+    // agy 1.5.20 skips its own browser opener inside an SSH session (seen on Linux and macOS, and in its Windows code):
+    // this one process runs as if in one, on every system.
+    expect(call.env.SSH_CONNECTION).toBe(NO_BROWSER_SSH_CONNECTION)
+    // Where an agy opens it all the same, on Linux and macOS the opener it finds first hands the link to Mousse.
+    if (process.platform !== 'win32') expect(call.env.PATH?.split(':')[0]).toBe(join(home, 'providers', 'antigravity', 'no-browser'))
+    printLogin(call.stdout, 'st-1')
+    await vi.waitFor(() => expect(events.some((event) => event.type === 'manual_code')).toBe(true))
+    expect(events.find((event) => event.type === 'auth_url')).toMatchObject({ url: loginLink('st-1'), usesCallbackServer: false })
+    session.respond({ sessionId: 'remote-1', kind: 'manual_code', value: '4/0Acode-xyz' })
+    await vi.waitFor(() => expect(typed(call.stdin)).toBe('4/0Acode-xyz\n'))
+    agent.signedOut = false
+    call.child.emit('exit', 0, null)
+    expect(await signingIn).toMatchObject({ success: true })
+    expect(requests).not.toContain(methods.agent.authenticate)
+  })
+
+  it('types in the address of the page Google ended on only when it belongs to this sign-in; another one brings the field back with why', async () => {
+    spawned.help = LOGIN_HELP
+    const { service, requests, home } = setup({ manual: 'agy', signedOut: true })
+    const { session, events } = remoteSession('remote-2')
+    const signingIn = service.login(session, home)
+    const call = await loginCall()
+    printLogin(call.stdout, 'st-2')
+    await vi.waitFor(() => expect(events.filter((event) => event.type === 'manual_code')).toHaveLength(1))
+    session.respond({ sessionId: 'remote-2', kind: 'manual_code', value: 'https://antigravity.google/oauth-callback?state=someone-else&code=c' })
+    await vi.waitFor(() => expect(events.filter((event) => event.type === 'manual_code')).toHaveLength(2))
+    expect(events.filter((event) => event.type === 'auth_url').at(-1)).toMatchObject({ instructions: expect.stringMatching(/does not belong to this sign-in/) })
+    expect(typed(call.stdin)).toBe('')
+    session.respond({ sessionId: 'remote-2', kind: 'manual_code', value: 'https://antigravity.google/oauth-callback?state=st-2&code=4%2F0Acode' })
+    await vi.waitFor(() => expect(typed(call.stdin)).toBe('https://antigravity.google/oauth-callback?state=st-2&code=4%2F0Acode\n'))
+    // agy refuses the code, naming it (decoded) in its own line: Mousse says why in its own words, with no part of it.
+    call.stdout.write('\ncouldn\'t log in: token exchange failed for code "4/0Acode": oauth2: "invalid_grant" "Malformed auth code."\n')
+    call.child.emit('exit', 1, null)
+    const result = await signingIn
+    expect(result).toMatchObject({ success: false, error: 'Google did not accept that code. Start the sign-in again and paste the new code.' })
+    for (const form of ['4/0Acode', '4%2F0Acode', 'state=st-2']) expect(result.error).not.toContain(form)
+    expect(requests).not.toContain(methods.agent.authenticate)
+  })
+
+  it('refuses, with what to do, on an agy without the terminal sign-in, and never starts its browser sign-in here', async () => {
+    spawned.help = 'Flags:\n  --cli_dir_name   Subdirectory under app_data_dir\n'
+    const { service, requests, home } = setup({ manual: 'agy', signedOut: true })
+    const { session } = remoteSession('remote-3')
+    expect(await service.login(session, home)).toMatchObject({ success: false, error: expect.stringMatching(/only in a browser on the computer it runs on/) })
+    expect(requests).not.toContain(methods.agent.authenticate)
+    expect(spawned.calls.some((call) => call.args.includes('--login'))).toBe(false)
+  })
+
+  it('a sign-in on this computer keeps agy\'s own browser sign-in', async () => {
+    spawned.help = LOGIN_HELP
+    const { service, requests, home } = setup({ manual: 'agy', signedOut: true })
+    await service.login(new LoginSession('here'), home)
+    expect(requests).toContain(methods.agent.authenticate)
+    expect(spawned.calls.some((call) => call.args.includes('--login'))).toBe(false)
   })
 })

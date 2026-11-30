@@ -126,8 +126,8 @@ export const REMOTE_EVENTS_ACTIVE_MS = 1_000
 /** How long an event of an operation whose start has not answered yet waits for it. */
 const REMOTE_EARLY_MS = 10_000
 
-/** Events of operations on another computer that arrived before the call that started them answered, by id. */
-const earlyRemote = new Map<string, { node: string; at: number; events: ProviderOperationEvent[] }>()
+/** Events of operations on another computer that arrived before the call that started them answered, by id, with their entry numbers. */
+const earlyRemote = new Map<string, { node: string; at: number; events: Array<{ seq: number; event: ProviderOperationEvent }> }>()
 
 /**
  * Keeps Settings → Providers of another computer current while it is on screen: asks that computer with
@@ -139,6 +139,16 @@ export function followRemoteProviders(node: string): () => void {
   const binding = currentProfileBinding()
   let stopped = false
   let cursor: number | undefined
+  /**
+   * What this window applied of the operations it started there, by operation (the last entry number): sent with the
+   * next read so that computer forgets them. Other windows of this computer read the same entries; only this one
+   * acknowledges its own operations, so a read of theirs never takes a prompt or outcome from this one.
+   */
+  const applied = new Map<string, number>()
+  const apply = (event: ProviderOperationEvent, seq: number) => {
+    applyOperationEvent(event, node)
+    applied.set(event.operationId, Math.max(seq, applied.get(event.operationId) ?? 0))
+  }
   let timer: ReturnType<typeof setTimeout> | undefined
   let reload: ReturnType<typeof setTimeout> | undefined
   const running = () => {
@@ -156,8 +166,11 @@ export function followRemoteProviders(node: string): () => void {
     if (stopped) return
     if (!isCurrentProfileBinding(binding)) return stop()
     try {
-      const reply = await readRemoteProviderEvents(node, cursor)
+      const ack = Object.fromEntries(applied)
+      const reply = await readRemoteProviderEvents(node, cursor, ack)
       if (stopped || !isCurrentProfileBinding(binding)) return
+      // Acknowledged: forgotten there. A reply that never arrived acknowledges nothing, and the next read sends it again.
+      for (const [operationId, seq] of Object.entries(ack)) if (applied.get(operationId) === seq) applied.delete(operationId)
       cursor = reply.cursor
       for (const entry of reply.events) {
         if (entry.kind === 'changed') {
@@ -165,8 +178,8 @@ export function followRemoteProviders(node: string): () => void {
             reload = undefined
             if (!stopped) void loadProviderSnapshots(DEVICE_SCOPE, node)
           }, LISTING_RELOAD_DELAY_MS)
-        } else if (startedRemotely(node, entry.event.operationId)) applyOperationEvent(entry.event, node)
-        else holdEarly(node, entry.event)
+        } else if (startedRemotely(node, entry.event.operationId)) apply(entry.event, entry.seq)
+        else holdEarly(node, entry.event, entry.seq)
       }
     } catch {
       // That computer does not answer now: the next round asks again.
@@ -178,7 +191,7 @@ export function followRemoteProviders(node: string): () => void {
     if (startedNode !== node || stopped) return
     const held = earlyRemote.get(operationId)
     earlyRemote.delete(operationId)
-    if (held && held.node === node) for (const event of held.events) applyOperationEvent(event, node)
+    if (held && held.node === node) for (const { seq, event } of held.events) apply(event, seq)
     if (cursor !== undefined) schedule(REMOTE_EVENTS_ACTIVE_MS)
   })
   const stop = () => {
@@ -192,11 +205,11 @@ export function followRemoteProviders(node: string): () => void {
   return stop
 }
 
-function holdEarly(node: string, event: ProviderOperationEvent): void {
+function holdEarly(node: string, event: ProviderOperationEvent, seq: number): void {
   const now = Date.now()
   for (const [id, held] of earlyRemote) if (held.at + REMOTE_EARLY_MS <= now) earlyRemote.delete(id)
   const held = earlyRemote.get(event.operationId) ?? { node, at: now, events: [] }
-  held.events.push(event)
+  held.events.push({ seq, event })
   earlyRemote.set(event.operationId, held)
 }
 
