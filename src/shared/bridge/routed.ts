@@ -151,6 +151,8 @@ export const ROUTED_DROPPABLE_KEYS: Readonly<Record<string, readonly string[]>> 
   'threads.delete': ['discard'],
   // An owner from before it starts the terminal in the thread's folder.
   'pty.create': ['cwd'],
+  // An owner from before it removes an operation's events once any window's cursor moved past them.
+  'providers.events': ['ack'],
   'git.status': GIT_READ,
   'git.diff': GIT_READ,
   'git.log': GIT_READ,
@@ -908,7 +910,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   // computer. Editing a provider's own settings file and moving an entry stay with a window of the computer itself. Checking an
   // entry again keeps nothing in the ledger but starts its agent, so it needs the work grant (`METHOD_ACCESS`); what
   // picks the program an agent runs, or removes its install, needs terminal access too (`choosesProgram`).
-  'providers.events': read('computer', ['after']),
+  // `ack` (version 2): what the window that started an operation has applied of it, so its events go for every window.
+  'providers.events': read('computer', ['after', 'ack'], { version: 2, since: { ack: 2 } }),
   'providers.catalog.addOptions': read('computer', []),
   'providers.registry.search': read('computer', ['query']),
   'providers.instances.recheck': read('computer', ['instanceId'], { required: ['instanceId'] }),

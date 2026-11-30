@@ -2074,6 +2074,9 @@ export class ClaudeSubscriptionProviderService {
       if (this.stopped) throw new Error('Claude provider is stopped')
       if (this.settingsError) throw new Error(this.settingsError)
       const interaction = session.createAuthCallbacks()
+      // Which program runs here is set where the terminal permission is checked (the entry's path), never from a sign-in
+      // started on another computer.
+      if (!this.binary() && session.remote) throw new Error('Claude Code not found on that computer. Install it there, or set its path in this entry’s settings.')
       if (!this.binary()) {
         checkpoint()
         const binary = await interaction.prompt({
@@ -2094,7 +2097,7 @@ export class ClaudeSubscriptionProviderService {
         const answer = await interaction.prompt({
           type: 'select',
           message:
-            `Claude Code isn't signed in. Run \`${this.signInCommand()}\` in a terminal, then check again. Mousse uses the same sign-in as your terminal.`,
+            `Claude Code isn't signed in. Run \`${this.signInCommand()}\` in a terminal${session.remote ? ' on that computer' : ''}, then check again. Mousse uses the same sign-in as your terminal.`,
           options: [
             { id: 'check', label: 'Check sign-in' },
             { id: 'cancel', label: 'Cancel' }

@@ -9,7 +9,7 @@ import { join, relative } from 'node:path'
 import { methods, PROTOCOL_VERSION } from '@agentclientprotocol/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AcpConnection } from '../../src/mms/harness/acp/connection'
-import { acpDriver } from '../../src/mms/harness/drivers/acp'
+import { acpDriver, returnsToThisComputer } from '../../src/mms/harness/drivers/acp'
 import type { Harness, TurnSpec } from '../../src/mms/harness/gateway'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { inProcessAgent } from '../../src/mms/run/testkit/acpAgent'
@@ -233,5 +233,27 @@ describe('the generic ACP driver', () => {
     expect(existsSync(expected!)).toBe(true)
     expect(statSync(expected!).isDirectory()).toBe(true)
     expect(relative(home, expected!).startsWith('..')).toBe(false)
+  })
+})
+
+describe('a sign-in link an agent shows', () => {
+  // Settings → Providers of another computer says to finish such a sign-in on the computer it runs on.
+  it.each([
+    ['a loopback page itself', 'http://127.0.0.1:8085/login', true],
+    ['an OAuth link back to localhost', 'https://accounts.example/auth?redirect_uri=http%3A%2F%2Flocalhost%3A8085%2Foauth2callback&state=s', true],
+    ['an OAuth link back to [::1]', 'https://accounts.example/auth?redirect_uri=http%3A%2F%2F%5B%3A%3A1%5D%3A9000%2F', true],
+    // The URL parser writes [::ffff:127.0.0.1] as [::ffff:7f00:1].
+    ['an IPv4-mapped loopback page', 'http://[::ffff:127.0.0.1]:8085/device', true],
+    ['an IPv4-mapped loopback page in hex', 'http://[::ffff:7f01:203]:8085/device', true],
+    ['an OAuth link back to an IPv4-mapped loopback', 'https://accounts.example/auth?redirect_uri=http%3A%2F%2F%5B%3A%3Affff%3A127.0.0.1%5D%3A9000%2F', true],
+    ['a localhost name with a root dot', 'http://localhost.:8085/device', true],
+    ['a name under localhost', 'http://agent.localhost:8085/device', true],
+    ['an IPv4-mapped address that is not loopback', 'http://[::ffff:10.0.0.1]:8085/device', false],
+    ['a name that only ends in localhost', 'https://notlocalhost.example/device', false],
+    ["an OAuth link back to the provider's own page", 'https://accounts.example/auth?redirect_uri=https%3A%2F%2Fagent.example%2Fcallback', false],
+    ['a device page', 'https://agent.example/device', false],
+    ['not a link', 'open your browser', false]
+  ])('ends on this computer for %s: %s', (_name, url, expected) => {
+    expect(returnsToThisComputer(url)).toBe(expected)
   })
 })

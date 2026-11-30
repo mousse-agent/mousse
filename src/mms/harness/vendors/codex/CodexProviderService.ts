@@ -428,7 +428,16 @@ export const CODEX_BROWSER_SIGN_IN_TIMEOUT_MS = 15 * 60_000
 function loginMethodMissing(error: unknown): boolean {
   if (!(error instanceof CodexRpcError)) return false
   if (error.code === RPC_METHOD_NOT_FOUND) return true
-  return error.code === RPC_INVALID_REQUEST && /unknown (?:variant|method)|not (?:found|supported)|unsupported/i.test(error.message)
+  // -32602 (invalid params): an older Codex that has the method, but not the sign-in type asked for.
+  return (error.code === RPC_INVALID_REQUEST || error.code === -32602) && /unknown (?:variant|method)|not (?:found|supported)|unsupported/i.test(error.message)
+}
+
+/** Codex's answer to a device code sign-in (`chatgptDeviceCode`): its id, the page and the one-time code. */
+function isDeviceCodeLogin(started: LoginAccountResponse): started is Extract<LoginAccountResponse, { type: 'chatgptDeviceCode' }> {
+  const answer = started as { type?: unknown; loginId?: unknown; verificationUrl?: unknown; userCode?: unknown }
+  return answer.type === 'chatgptDeviceCode' && typeof answer.loginId === 'string' &&
+    typeof answer.verificationUrl === 'string' && /^https:\/\//.test(answer.verificationUrl) &&
+    typeof answer.userCode === 'string' && answer.userCode.length > 0 && answer.userCode.length <= 64
 }
 
 /** `stopAll`: a closed process gets this long before its tree is killed. */
@@ -1944,6 +1953,9 @@ export class CodexProviderService {
       checkpoint()
       if (this.settingsError) throw new Error(this.settingsError)
       const interaction = session.createAuthCallbacks()
+      // Which program runs here is set where the terminal permission is checked (the entry's path), never from a sign-in
+      // started on another computer.
+      if (!this.binary() && session.remote) throw new Error('Codex CLI not found on that computer. Install it there, or set its path in this entry’s settings.')
       if (!this.binary()) {
         const binary = await interaction.prompt({
           type: 'text',
@@ -1974,7 +1986,9 @@ export class CodexProviderService {
         if (status.state === 'connected') break
         const answer = await interaction.prompt({
           type: 'select',
-          message: terminalOnly
+          message: terminalOnly && session.remote
+            ? 'Codex is not signed in, and this Codex cannot sign in from another computer. Run `codex login --device-auth` in a terminal on that computer, or update Codex there, then choose Check sign-in. Mousse shares that sign-in and its ChatGPT usage limits.'
+            : terminalOnly
             ? 'Codex is not signed in, and this Codex cannot sign in from Mousse. Run `codex login` in a terminal, then choose Check sign-in. Mousse shares that sign-in and its ChatGPT usage limits.'
             : `${status.message ?? 'Codex is not signed in.'} Mousse shares that sign-in and its ChatGPT usage limits.`,
           options: [
@@ -2043,21 +2057,31 @@ export class CodexProviderService {
       }), signal)
       conn.notify('initialized')
       checkpoint()
+      // From another computer the browser sign-in would return to this computer's localhost: Codex's device code
+      // sign-in (codex-cli 0.172 `chatgptDeviceCode`) finishes from any browser instead.
+      const type = session.remote ? 'chatgptDeviceCode' : 'chatgpt'
       let started: LoginAccountResponse
       try {
-        started = await abortable(conn.request('account/login/start', { type: 'chatgpt' }, { timeoutMs: 30_000 }), signal)
+        started = await abortable(conn.request('account/login/start', { type }, { timeoutMs: 30_000 }), signal)
       } catch (error) {
         if (loginMethodMissing(error)) return false
         throw error
       }
-      // Any other answer is not the browser sign-in Mousse asked for: the check loop stands in.
-      if (started.type !== 'chatgpt' || typeof started.loginId !== 'string' || !('authUrl' in started) || typeof started.authUrl !== 'string' || !started.authUrl) return false
-      loginId = started.loginId
-      session.createAuthCallbacks({ usesCallbackServer: true }).notify({
-        type: 'auth_url',
-        url: started.authUrl,
-        instructions: 'Sign in with your ChatGPT account in the browser. Codex finishes the sign-in on its own.'
-      })
+      if (type === 'chatgptDeviceCode') {
+        // Any other answer is not the device code sign-in Mousse asked for: the check loop stands in.
+        if (!isDeviceCodeLogin(started)) return false
+        loginId = started.loginId
+        session.createAuthCallbacks().notify({ type: 'device_code', userCode: started.userCode, verificationUri: started.verificationUrl })
+      } else {
+        // Any other answer is not the browser sign-in Mousse asked for: the check loop stands in.
+        if (started.type !== 'chatgpt' || typeof started.loginId !== 'string' || !('authUrl' in started) || typeof started.authUrl !== 'string' || !started.authUrl) return false
+        loginId = started.loginId
+        session.createAuthCallbacks({ usesCallbackServer: true }).notify({
+          type: 'auth_url',
+          url: started.authUrl,
+          instructions: 'Sign in with your ChatGPT account in the browser. Codex finishes the sign-in on its own.'
+        })
+      }
       const outcome = await new Promise<CodexNotificationMap['account/login/completed'] | 'cancelled' | 'timed_out' | 'exited'>((done) => {
         const check = () => {
           // A completion without an id is this process's only sign-in.

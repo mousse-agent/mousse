@@ -91,7 +91,8 @@ describe('Settings → Providers of another computer', () => {
         case 'providers.instances.recheck': return macEntries[0]
         case 'providers.instances.update': return { operationId: 'op-mac-2', instanceId: params.instanceId, kind: params.version ? 'rollback' : 'update' }
         case 'providers.events': {
-          const events = params.after === undefined ? [] : macEvents.filter((entry) => entry.seq > (params.after as number))
+          // A first read gets the operations still kept there (of any window of this computer), as the Mac answers.
+          const events = params.after === undefined ? macEvents.filter((entry) => entry.kind === 'operation') : macEvents.filter((entry) => entry.seq > (params.after as number))
           macEvents = []
           return { cursor: macCursor, events }
         }
@@ -168,6 +169,73 @@ describe('Settings → Providers of another computer', () => {
       [MAC, 'providers.instances.respondSignIn', { operationId: 'op-mac-1', response: { promptId: 'p1', kind: 'redirect_url', value: 'http://localhost:1455/auth/callback?code=c' } }]
     ])
     expect(local.respondSignIn).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { name: 'an older Mousse', current: false },
+    { name: 'a current Mousse', current: true }
+  ])('says in one line when the sign-in runs on $name there, whose sign-in may open a browser there', async ({ current }) => {
+    const answer = remote.getMockImplementation()!
+    remote.mockImplementation(async (node: string, method: string, params: Record<string, unknown>) =>
+      method === 'providers.instances.signIn' && current ? { ...(await answer(node, method, params)), remoteSignIn: true } : answer(node, method, params))
+    await mount()
+    await chooseComputer('Mac mini')
+    await click(button('Sign in'))
+    expect(text().includes('Mac mini runs an older Mousse')).toBe(!current)
+  })
+
+  it('never opens here a link that returns to that computer with nothing to paste back; it says to finish there and keeps Copy link', async () => {
+    const answer = remote.getMockImplementation()!
+    remote.mockImplementation(async (node: string, method: string, params: Record<string, unknown>) =>
+      method === 'providers.instances.signIn' ? { operationId: 'op-mac-back', instanceId: params.instanceId, kind: 'sign_in' } : answer(node, method, params))
+    await mount()
+    await chooseComputer('Mac mini')
+    await click(button('Sign in'))
+    // An older Mac's Codex sign-in: its page returns to Codex's server on the Mac.
+    macEmits({ operationId: 'op-mac-back', instanceId: 'claude:work', kind: 'sign_in', phase: 'prompt', prompt: { promptId: 'p1', type: 'auth_url', url: 'https://auth.example/start?redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback', usesCallbackServer: true } })
+    await vi.waitFor(() => expect(text()).toContain("returns to Mac mini, so it can’t finish here"), { timeout: 4_000 })
+    expect(openLoginUrl).not.toHaveBeenCalled()
+    expect(button('Open sign-in page again')).toBeUndefined()
+    expect(button('Copy link')).toBeTruthy()
+    expect(document.body.querySelector('#provider-signin-redirect')).toBeNull()
+  })
+
+  it('tells that computer which steps of its own sign-in it applied, so they go there; a sign-in of another window is never applied or opened', async () => {
+    const answer = remote.getMockImplementation()!
+    remote.mockImplementation(async (node: string, method: string, params: Record<string, unknown>) =>
+      method === 'providers.instances.signIn' ? { operationId: 'op-mac-ack', instanceId: params.instanceId, kind: 'sign_in' } : answer(node, method, params))
+    // Another window of this computer signed in there: this page's first read sees it.
+    macEmits({ operationId: 'op-other-window', instanceId: 'claude:work', kind: 'sign_in', phase: 'prompt', prompt: { promptId: 'q1', type: 'auth_url', url: 'https://auth.example/other', usesCallbackServer: false } })
+    await mount()
+    await chooseComputer('Mac mini')
+    await settle()
+    expect(openLoginUrl).not.toHaveBeenCalled()
+    expect(text()).not.toContain('Sign in to')
+    await click(button('Sign in'))
+    macEmits({ operationId: 'op-mac-ack', instanceId: 'claude:work', kind: 'sign_in', phase: 'prompt', prompt: { promptId: 'p1', type: 'device_code', userCode: 'CODE-1', verificationUri: 'https://auth.example/device' } })
+    const seq = macCursor
+    await vi.waitFor(() => expect(text()).toContain('CODE-1'), { timeout: 4_000 })
+    await vi.waitFor(() => expect(remoteCalls('providers.events').some((call) => (call[2] as { ack?: Record<string, number> }).ack?.['op-mac-ack'] === seq)).toBe(true), { timeout: 4_000 })
+    expect(remoteCalls('providers.events').some((call) => (call[2] as { ack?: Record<string, number> }).ack?.['op-other-window'] !== undefined)).toBe(false)
+    expect(openLoginUrl.mock.calls).toEqual([['https://auth.example/device']])
+  })
+
+  it.each([
+    ['op-mac-device', 'http://127.0.0.1:8085/device'],
+    // The URL parser writes it as [::ffff:7f00:1].
+    ['op-mac-device-mapped', 'http://[::ffff:127.0.0.1]:8085/device']
+  ])('never opens here a device page that returns to that computer (%s: %s)', async (operationId, verificationUri) => {
+    const answer = remote.getMockImplementation()!
+    remote.mockImplementation(async (node: string, method: string, params: Record<string, unknown>) =>
+      method === 'providers.instances.signIn' ? { operationId, instanceId: params.instanceId, kind: 'sign_in' } : answer(node, method, params))
+    await mount()
+    await chooseComputer('Mac mini')
+    await click(button('Sign in'))
+    macEmits({ operationId, instanceId: 'claude:work', kind: 'sign_in', phase: 'prompt', prompt: { promptId: 'p1', type: 'device_code', userCode: 'CODE-2', verificationUri } })
+    await vi.waitFor(() => expect(text()).toContain('CODE-2'), { timeout: 4_000 })
+    expect(text()).toContain('is on Mac mini')
+    expect(openLoginUrl).not.toHaveBeenCalled()
+    expect(button('Open page again')).toBeUndefined()
   })
 
   it('rolls back on that computer, and shows why it failed there with Retry', async () => {

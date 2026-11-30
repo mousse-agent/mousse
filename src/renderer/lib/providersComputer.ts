@@ -153,10 +153,14 @@ export function onRemoteOperationStarted(listener: (node: string, operationId: s
 
 /**
  * `providers.events` of `node`: without `after`, only where its entries stand now; with it, the entries after it.
- * Answered from that computer's memory, never from a stream or a ledger.
+ * `ack`: the entries of operations this window started that it has applied (operation id → entry number), which that
+ * computer then forgets. Answered from that computer's memory, never from a stream or a ledger.
  */
-export function readRemoteProviderEvents(node: string, after?: number): Promise<ProviderEventsReply> {
-  return window.mousse.providers.remote<ProviderEventsReply>(node, 'providers.events', after === undefined ? {} : { after })
+export function readRemoteProviderEvents(node: string, after?: number, ack?: Record<string, number>): Promise<ProviderEventsReply> {
+  return window.mousse.providers.remote<ProviderEventsReply>(node, 'providers.events', {
+    ...(after === undefined ? {} : { after }),
+    ...(ack && Object.keys(ack).length ? { ack } : {})
+  })
 }
 
 /** The computer Settings → Providers shows: none for this one, else another computer by its node and name. */

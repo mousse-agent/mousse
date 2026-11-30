@@ -54,6 +54,24 @@ describe('harness provider protocol', () => {
       .toEqual({ operation: { operationId: 'op-1', instanceId: 'claude', kind: 'sign_in' } })
   })
 
+  it('answers or cancels a sign-in as one from another computer only on a routed connection', async () => {
+    const respondSignIn = vi.fn(async () => true)
+    const cancelInstall = vi.fn(async () => true)
+    const base = context({ respondSignIn, cancelInstall } as unknown as Partial<HarnessInstances>)
+    const on = (clientType: string) => ({ ...base, connection: { id: clientType, clientType, capabilities: new Set(), binding: { profileId: 'p', epoch: 1 } } }) as unknown as HandlerContext
+    const response = { promptId: 'p1', kind: 'input', value: 'x' }
+    await dispatchMethod(on('bridge'), 'providers.instances.respondSignIn', { operationId: 'op-1', response })
+    await dispatchMethod(on('bridge'), 'providers.instances.cancelInstall', { operationId: 'op-1' })
+    expect(respondSignIn.mock.calls.at(-1)).toEqual(['op-1', response, { remote: true }])
+    expect(cancelInstall.mock.calls.at(-1)).toEqual(['op-1', { remote: true }])
+    for (const clientType of ['gui', 'cli']) {
+      await dispatchMethod(on(clientType), 'providers.instances.respondSignIn', { operationId: 'op-1', response })
+      await dispatchMethod(on(clientType), 'providers.instances.cancelInstall', { operationId: 'op-1' })
+      expect(respondSignIn.mock.calls.at(-1)).toEqual(['op-1', response])
+      expect(cancelInstall.mock.calls.at(-1)).toEqual(['op-1'])
+    }
+  })
+
   it('refreshes the models of every instance in one call and returns each result', async () => {
     const results = [{ instanceId: 'claude', outcome: 'refreshed', snapshot: { instanceId: 'claude' } }, { instanceId: 'codex', outcome: 'skipped', message: 'Not signed in', snapshot: { instanceId: 'codex' } }]
     const refreshAllModels = vi.fn(async () => results)

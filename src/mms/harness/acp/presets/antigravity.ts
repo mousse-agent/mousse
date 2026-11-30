@@ -2,12 +2,12 @@ import { execFile, spawn, spawnSync, type ChildProcessWithoutNullStreams } from 
 import { chmodSync, existsSync, mkdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join, relative } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join, relative } from 'node:path'
 import { Transform } from 'node:stream'
 import { harnessAppError } from '../../../../shared/harness/types'
 import type { ProviderCapabilities } from '../../adapter'
 import { ACP_BASE_CAPABILITIES } from '../capabilities'
-import { connectAcpProcess, treeKilledChild, type AcpConnectionFactory } from '../connection'
+import { connectAcpProcess, treeKilledChild, type AcpConnectionFactory, type AcpLaunchRequest } from '../connection'
 import type { AcpQuirks } from '../quirks'
 
 /**
@@ -189,68 +189,7 @@ export interface AntigravityLaunchOptions {
  */
 export function antigravityConnectionFactory(options: AntigravityLaunchOptions): AcpConnectionFactory {
   return (request) => {
-    const runtime = options.runtime()
-    if (!runtime) throw new Error('Install Google Antigravity or select its official ACP binary first')
-    const { binary, kind } = runtime
-    if (request.bot && kind !== 'native') throw new Error('Bot turns require the agy CLI.')
-    // A single request's place: `<place>/work` is its folder (`AntigravityProviderService.oneShotTransport`).
-    const place = request.purpose === 'one_shot' ? oneShotPlaceOf(request.cwd) : undefined
-    if (request.purpose === 'one_shot' && (!place || !options.spawnOneShot)) throw new Error('An Antigravity single request runs only in a place of its own.')
-    const oneShot = place !== undefined && kind === 'native'
-    const env = oneShot ? oneShotAntigravityEnv(process.env) : scrubbedAntigravityEnv(process.env)
-    const root = options.privateHome ?? options.profileDir
-    // An added entry's sign-in is a file in its own app data (`privateSignInEnv`): its bot reads that app data, with
-    // settings of its own (`antigravityPrivateBotArgs`). The first entry's bot signs in from the keyring in a home of its own.
-    const entryBot = request.bot === true && options.privateHome !== undefined && kind === 'native' && !oneShot
-    const geminiHome = antigravityGeminiHome(root, request.bot)
-    mkdirSync(geminiHome, { recursive: true, mode: 0o700 })
-    const acpDir = join(entryBot ? antigravityGeminiHome(root) : geminiHome, ANTIGRAVITY_APP_DATA_DIR)
-    mkdirSync(acpDir, { recursive: true, mode: 0o700 })
-    // A one-shot and an added entry's bot read settings of their own (`--cli_dir_name`) and leave the home's alone.
-    if (!oneShot && !entryBot) writeFileSync(join(acpDir, 'settings.json'), JSON.stringify({ auth: { type: ANTIGRAVITY_AUTH_METHOD } }), { mode: 0o600 })
-    for (const part of request.bot || oneShot ? [] : [['config', 'skills'], ['antigravity-cli', 'skills']]) {
-      const link = join(geminiHome, ...part)
-      if (existsSync(link)) continue
-      try {
-        mkdirSync(dirname(link), { recursive: true })
-        symlinkSync(join(homedir(), '.gemini', ...part), link, process.platform === 'win32' ? 'junction' : 'dir')
-      } catch { /* A missing optional user skill link does not affect sign-in. */ }
-    }
-    const browserHelper = join(options.profileDir, process.platform === 'win32' ? 'browser.cmd' : 'browser.sh')
-    if (process.platform === 'win32') {
-      writeFileSync(browserHelper, `@echo off\r\necho ${BROWSER_MARKER}%1 1>&2\r\n`, { mode: 0o700 })
-    } else {
-      writeFileSync(browserHelper, `#!/bin/sh\nprintf '${BROWSER_MARKER}%s\\n' "$1" >&2\n`, { mode: 0o700 })
-      chmodSync(browserHelper, 0o700)
-    }
-    // A one-shot reads its `config` (hooks, MCP servers, plugins) from an empty home of its own (`antigravityOneShotHome`).
-    const oneShotHome = oneShot ? antigravityOneShotHome(place!.dir) : undefined
-    if (oneShotHome) mkdirSync(oneShotHome, { recursive: true, mode: 0o700 })
-    env.GEMINI_HOME = oneShotHome ?? geminiHome
-    if (kind === 'legacy') {
-      env.AGY_ACP_FORCE_FILE_STORAGE = '1'
-      env.ANTIGRAVITY_HARNESS_PATH = join(dirname(binary), process.platform === 'win32' ? 'localharness_external.exe' : 'localharness_external')
-    }
-    if (process.platform !== 'win32') {
-      const probe = spawnSync(browserHelper, ['https://example.invalid/mousse-browser-probe'], { encoding: 'utf8', timeout: 5_000 })
-      if (probe.status !== 0 || probe.stdout || probe.stderr !== `${BROWSER_MARKER}https://example.invalid/mousse-browser-probe\n`) {
-        throw new Error('Antigravity browser suppression could not be verified')
-      }
-    }
-    const quotedHelper = `'${browserHelper.replaceAll("'", "'\"'\"'")}'`
-    env.BROWSER = `${quotedHelper} %s`
-    env.PYTHONUNBUFFERED = '1'
-    env.ELECTRON_RUN_AS_NODE = '1'
-    const tempDir = place ? join(place.dir, 'tmp') : join(options.profileHome, 'antigravity-tmp', crypto.randomUUID())
-    mkdirSync(tempDir, { recursive: true, mode: 0o700 })
-    if (process.platform === 'win32') { env.TEMP = tempDir; env.TMP = tempDir }
-    else env.TMPDIR = tempDir
-    // Bot turns must use ACP approvals and the MCP servers Mousse supplies for their grant; a one-shot runs nothing.
-    const args = oneShotHome ? antigravityOneShotArgs(binary, oneShotHome, acpDir, place!.id)
-      : entryBot ? antigravityPrivateBotArgs(binary, geminiHome, acpDir)
-      : [...antigravityRuntimeArgs(kind, geminiHome), ...(request.bot ? ['--include-default-customizations=false'] : options.args())]
-    const launchEnv = request.bot || oneShot ? env : options.env(env)
-    if (options.privateHome) privateSignInEnv(launchEnv, kind)
+    const { binary, args, env: launchEnv, tempDir, place } = prepareAntigravityLaunch(options, request)
     // A process group on POSIX, so Stop ends the agent's helpers with it (`treeKilledChild`). A single request's tree
     // is its place's (a job, or a group with its watcher).
     const child = place ? options.spawnOneShot!(request.cwd!, { command: binary, args, env: launchEnv }) : spawn(binary, args, {
@@ -281,6 +220,217 @@ export function antigravityConnectionFactory(options: AntigravityLaunchOptions):
     connection.child = treeKilledChild(child)
     return connection
   }
+}
+
+/** What a launch of the agent runs: the executable, its arguments and environment, and its temporary folder. */
+interface PreparedAntigravityLaunch {
+  binary: string
+  kind: AntigravityRuntimeChoice['kind']
+  args: string[]
+  env: NodeJS.ProcessEnv
+  tempDir: string
+  /** A single request's place, which owns `tempDir`. */
+  place?: { dir: string; id: string }
+}
+
+function prepareAntigravityLaunch(options: AntigravityLaunchOptions, request: Pick<AcpLaunchRequest, 'purpose' | 'bot' | 'cwd'>): PreparedAntigravityLaunch {
+  const runtime = options.runtime()
+  if (!runtime) throw new Error('Install Google Antigravity or select its official ACP binary first')
+  const { binary, kind } = runtime
+  if (request.bot && kind !== 'native') throw new Error('Bot turns require the agy CLI.')
+  // A single request's place: `<place>/work` is its folder (`AntigravityProviderService.oneShotTransport`).
+  const place = request.purpose === 'one_shot' ? oneShotPlaceOf(request.cwd) : undefined
+  if (request.purpose === 'one_shot' && (!place || !options.spawnOneShot)) throw new Error('An Antigravity single request runs only in a place of its own.')
+  const oneShot = place !== undefined && kind === 'native'
+  const env = oneShot ? oneShotAntigravityEnv(process.env) : scrubbedAntigravityEnv(process.env)
+  const root = options.privateHome ?? options.profileDir
+  // An added entry's sign-in is a file in its own app data (`privateSignInEnv`): its bot reads that app data, with
+  // settings of its own (`antigravityPrivateBotArgs`). The first entry's bot signs in from the keyring in a home of its own.
+  const entryBot = request.bot === true && options.privateHome !== undefined && kind === 'native' && !oneShot
+  const geminiHome = antigravityGeminiHome(root, request.bot)
+  mkdirSync(geminiHome, { recursive: true, mode: 0o700 })
+  const acpDir = join(entryBot ? antigravityGeminiHome(root) : geminiHome, ANTIGRAVITY_APP_DATA_DIR)
+  mkdirSync(acpDir, { recursive: true, mode: 0o700 })
+  // A one-shot and an added entry's bot read settings of their own (`--cli_dir_name`) and leave the home's alone.
+  if (!oneShot && !entryBot) writeFileSync(join(acpDir, 'settings.json'), JSON.stringify({ auth: { type: ANTIGRAVITY_AUTH_METHOD } }), { mode: 0o600 })
+  for (const part of request.bot || oneShot ? [] : [['config', 'skills'], ['antigravity-cli', 'skills']]) {
+    const link = join(geminiHome, ...part)
+    if (existsSync(link)) continue
+    try {
+      mkdirSync(dirname(link), { recursive: true })
+      symlinkSync(join(homedir(), '.gemini', ...part), link, process.platform === 'win32' ? 'junction' : 'dir')
+    } catch { /* A missing optional user skill link does not affect sign-in. */ }
+  }
+  const browserHelper = join(options.profileDir, process.platform === 'win32' ? 'browser.cmd' : 'browser.sh')
+  if (process.platform === 'win32') {
+    writeFileSync(browserHelper, `@echo off\r\necho ${BROWSER_MARKER}%1 1>&2\r\n`, { mode: 0o700 })
+  } else {
+    writeFileSync(browserHelper, `#!/bin/sh\nprintf '${BROWSER_MARKER}%s\\n' "$1" >&2\n`, { mode: 0o700 })
+    chmodSync(browserHelper, 0o700)
+  }
+  // A one-shot reads its `config` (hooks, MCP servers, plugins) from an empty home of its own (`antigravityOneShotHome`).
+  const oneShotHome = oneShot ? antigravityOneShotHome(place!.dir) : undefined
+  if (oneShotHome) mkdirSync(oneShotHome, { recursive: true, mode: 0o700 })
+  env.GEMINI_HOME = oneShotHome ?? geminiHome
+  if (kind === 'legacy') {
+    env.AGY_ACP_FORCE_FILE_STORAGE = '1'
+    env.ANTIGRAVITY_HARNESS_PATH = join(dirname(binary), process.platform === 'win32' ? 'localharness_external.exe' : 'localharness_external')
+  }
+  if (process.platform !== 'win32') {
+    const probe = spawnSync(browserHelper, ['https://example.invalid/mousse-browser-probe'], { encoding: 'utf8', timeout: 5_000 })
+    if (probe.status !== 0 || probe.stdout || probe.stderr !== `${BROWSER_MARKER}https://example.invalid/mousse-browser-probe\n`) {
+      throw new Error('Antigravity browser suppression could not be verified')
+    }
+  }
+  const quotedHelper = `'${browserHelper.replaceAll("'", "'\"'\"'")}'`
+  env.BROWSER = `${quotedHelper} %s`
+  env.PYTHONUNBUFFERED = '1'
+  env.ELECTRON_RUN_AS_NODE = '1'
+  const tempDir = place ? join(place.dir, 'tmp') : join(options.profileHome, 'antigravity-tmp', crypto.randomUUID())
+  mkdirSync(tempDir, { recursive: true, mode: 0o700 })
+  if (process.platform === 'win32') { env.TEMP = tempDir; env.TMP = tempDir }
+  else env.TMPDIR = tempDir
+  // Bot turns must use ACP approvals and the MCP servers Mousse supplies for their grant; a one-shot runs nothing.
+  const args = oneShotHome ? antigravityOneShotArgs(binary, oneShotHome, acpDir, place!.id)
+    : entryBot ? antigravityPrivateBotArgs(binary, geminiHome, acpDir)
+    : [...antigravityRuntimeArgs(kind, geminiHome), ...(request.bot ? ['--include-default-customizations=false'] : options.args())]
+  const launchEnv = request.bot || oneShot ? env : options.env(env)
+  if (options.privateHome) privateSignInEnv(launchEnv, kind)
+  return { binary, kind, args, env: launchEnv, tempDir, ...(place ? { place } : {}) }
+}
+
+/**
+ * Lines `agy acp --login` prints: "Open this link in a browser to log in with Google:", the link, then "Then paste the
+ * authorization code, or the full URL of the page you land on, and press Enter:". Seen on agy 1.5.20, whose `initialize`
+ * offers it as `terminal-login` ("works over SSH") to a client that can run a terminal sign-in.
+ */
+const TERMINAL_LOGIN_REDIRECT = 'https://antigravity.google/oauth-callback'
+
+/**
+ * The state of a Google sign-in link of `agy acp --login`: Google's own page, an authorization code, and Google's
+ * page that shows the code (`TERMINAL_LOGIN_REDIRECT`), never a loopback address. Undefined for any other link.
+ */
+export function terminalLoginState(url: string): string | undefined {
+  try {
+    if (url.length > 16_384 || /\s/.test(url)) return undefined
+    const signIn = new URL(url)
+    if (signIn.origin !== 'https://accounts.google.com' || !['/o/oauth2/auth', '/o/oauth2/v2/auth'].includes(signIn.pathname) ||
+        signIn.username || signIn.password || signIn.hash || signIn.searchParams.get('response_type') !== 'code' ||
+        signIn.searchParams.getAll('state').length !== 1 || signIn.searchParams.getAll('redirect_uri').length !== 1 ||
+        signIn.searchParams.get('redirect_uri') !== TERMINAL_LOGIN_REDIRECT) return undefined
+    const state = signIn.searchParams.get('state')
+    return state && state.length <= 512 ? state : undefined
+  } catch { return undefined }
+}
+
+/**
+ * What is typed into `agy acp --login` for a pasted answer: the code Google showed, or the address its page ended on
+ * when it is that page with this sign-in's `state`. Throws for anything else (another page, another sign-in, a second
+ * line), so nothing but one answer to this sign-in reaches the agent.
+ */
+export function terminalLoginAnswer(pasted: string, state: string): string {
+  const value = pasted.trim()
+  if (!value || value.length > 4_096 || /[\u0000-\u001f\u007f]/.test(value)) throw new Error('Paste the code Google showed, on one line.')
+  if (!/^https?:/i.test(value)) {
+    if (!/^[\w\-./~+=%]+$/.test(value)) throw new Error('That is not a Google sign-in code. Copy the code again.')
+    return value
+  }
+  let address: URL
+  try { address = new URL(value) } catch { throw new Error('That address is not a Google sign-in page. Paste the code instead.') }
+  if (`${address.origin}${address.pathname}` !== TERMINAL_LOGIN_REDIRECT || address.username || address.password || address.hash ||
+      address.searchParams.getAll('state').length !== 1 || address.searchParams.get('state') !== state ||
+      address.searchParams.getAll('code').length + address.searchParams.getAll('error').length !== 1) {
+    throw new Error('That address does not belong to this sign-in. Paste the code Google showed instead.')
+  }
+  return value
+}
+
+/** A running `agy acp --login`. */
+export interface AntigravityLoginRun {
+  /** Types one answer and Enter. */
+  answer(text: string): void
+  /** Ends it and its helpers. */
+  stop(): void
+}
+
+/**
+ * Starts `agy acp --login` (Antigravity's sign-in from a terminal) with the launch a sign-in has: the same Google
+ * home, app data, variables and arguments, so the sign-in lands where the entry's agent reads it. `line` gets each
+ * line it prints, the link a browser helper was given included; `exit` its exit code once it ends.
+ */
+export type AntigravityLoginLauncher = (handlers: { line(text: string): void; exit(code: number | null): void }) => AntigravityLoginRun
+
+export function antigravityLoginLauncher(options: AntigravityLaunchOptions): AntigravityLoginLauncher {
+  return (handlers) => {
+    const { binary, kind, args, env, tempDir } = prepareAntigravityLaunch(options, { purpose: 'sign_in' })
+    if (kind !== 'native') throw new Error('Only the agy CLI signs in from a terminal.')
+    // `agy` would open the link on this computer as well (`xdg-open` on Linux, `open` on macOS, `rundll32` on Windows,
+    // looked up on the PATH), but skips that inside an SSH session: in agy 1.5.20 the terminal sign-in checks
+    // `SSH_CONNECTION` (and `SSH_CLIENT`, `SSH_TTY`) before it starts its browser opener. Seen running on Linux and
+    // macOS (the link and the paste prompt still print, nothing opens) and in the Windows executable's code. Set for
+    // this one process only. Where an `agy` opens it all the same, the openers Mousse puts first on the PATH on Linux
+    // and macOS print the link for Mousse instead; Windows has no safe stand-in (a `.cmd` would hand the link's `&` to
+    // cmd.exe).
+    setVariable(env, 'SSH_CONNECTION', NO_BROWSER_SSH_CONNECTION)
+    if (process.platform !== 'win32') withoutBrowserOpeners(env, join(options.profileDir, 'no-browser'))
+    const child = spawn(binary, [...args, '--login'], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' })
+    const tree = treeKilledChild(child)
+    let ended = false
+    const end = (code: number | null) => {
+      if (ended) return
+      ended = true
+      void rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
+      handlers.exit(code)
+    }
+    const read = (stream: NodeJS.ReadableStream) => {
+      let pending = ''
+      stream.setEncoding?.('utf8')
+      stream.on('data', (chunk: string) => {
+        pending += chunk
+        // An answer prompt ends without a new line; a runaway line is cut.
+        if (pending.length > 64 * 1024) pending = pending.slice(-64 * 1024)
+        let newline: number
+        while ((newline = pending.indexOf('\n')) !== -1) {
+          const line = pending.slice(0, newline).replace(/\r$/, '')
+          pending = pending.slice(newline + 1)
+          handlers.line(line.startsWith(BROWSER_MARKER) ? line.slice(BROWSER_MARKER.length) : line)
+        }
+      })
+    }
+    read(child.stdout)
+    read(child.stderr)
+    child.stdin.on('error', () => undefined)
+    child.once('error', () => end(null))
+    child.once('exit', (code) => end(code))
+    return {
+      answer: (text) => { if (!ended) child.stdin.write(`${text}\n`) },
+      stop: () => { if (!ended) tree.kill() }
+    }
+  }
+}
+
+/** What `SSH_CONNECTION` reads for `agy acp --login` (client address and port, then server's): any value makes agy skip its browser. */
+export const NO_BROWSER_SSH_CONNECTION = '127.0.0.1 0 127.0.0.1 0'
+
+/** Sets `name` in `env`, replacing any other spelling of it (Windows treats variable names as case-insensitive). */
+function setVariable(env: NodeJS.ProcessEnv, name: string, value: string): void {
+  for (const key of Object.keys(env)) if (key.toUpperCase() === name && key !== name) delete env[key]
+  env[name] = value
+}
+
+/**
+ * Puts a folder first on the PATH whose `xdg-open` and `open` hand the link to Mousse (on stderr, behind the browser
+ * helper's marker) instead of opening a browser on this computer.
+ */
+function withoutBrowserOpeners(env: NodeJS.ProcessEnv, dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  for (const name of ['xdg-open', 'open']) {
+    const file = join(dir, name)
+    writeFileSync(file, `#!/bin/sh\nprintf '${BROWSER_MARKER}%s\\n' "$1" >&2\n`, { mode: 0o700 })
+    chmodSync(file, 0o700)
+  }
+  const key = Object.keys(env).find((name) => name.toUpperCase() === 'PATH') ?? 'PATH'
+  env[key] = env[key] ? `${dir}${delimiter}${env[key]}` : dir
 }
 
 /** The agent's Google home under `root` (an entry's own home, or its state folder): the one a launch passes as `--gemini-dir`. */
@@ -380,8 +530,11 @@ function appDataLaunch(binary: string, home: string, acpDir: string, cliDir: str
   return { args: ['acp', '--gemini-dir', home, '--app-data-dir', appData, '--cli_dir_name', cliDir], flags }
 }
 
-/** What an `agy acp` takes: `--cli_dir_name` (a settings folder of its own) and `--include-default-customizations`. */
-export interface AgyAcpFlags { cliDir: boolean; customizations: boolean }
+/**
+ * What an `agy acp` takes: `--cli_dir_name` (a settings folder of its own), `--include-default-customizations`, and
+ * `--login` (its sign-in from a terminal, {@link antigravityLoginLauncher}).
+ */
+export interface AgyAcpFlags { cliDir: boolean; customizations: boolean; login: boolean }
 
 const agyFlags = new Map<string, AgyAcpFlags>()
 
@@ -408,7 +561,7 @@ export async function readAgyAcpFlags(binary: string): Promise<AgyAcpFlags> {
     execFile(binary, ['acp', '--help'], { env: oneShotAntigravityEnv(process.env), timeout: 10_000, windowsHide: true, maxBuffer: 1024 * 1024 },
       (_error, stdout, stderr) => resolve(`${stdout}\n${stderr}`))
   })
-  const flags = { cliDir: /--cli_dir_name\b/.test(help), customizations: /--include-default-customizations\b/.test(help) }
+  const flags = { cliDir: /--cli_dir_name\b/.test(help), customizations: /--include-default-customizations\b/.test(help), login: /^\s*--login\b/m.test(help) }
   // A help that did not list them is not remembered: the next request reads it again.
   if (key && flags.cliDir) agyFlags.set(key, flags)
   return flags
