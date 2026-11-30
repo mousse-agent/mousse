@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { settleInterruptedSwitch } from '../../src/mms/updates/selfInstall'
 import { RemoteUpdates, type UpdateRequester } from '../../src/mms/updates/remoteUpdates'
 import { HeadlessUpdateAgent, SELF_INSTALLER } from '../../src/mms/updates/selfInstall/headlessAgent'
-import type { LinuxInstaller, Outcome } from '../../src/mms/updates/selfInstall/linuxInstaller'
+import type { BaseInstaller, Outcome } from '../../src/mms/updates/selfInstall/installer'
 import { launcherTarget, readJournal, retargetLauncher, unitExecutable, writeJournal } from '../../src/mms/updates/selfInstall/linuxLayout'
 import { launcherContent } from '../../src/mms/net/ssh/scripts'
 import { parseRemoteUpdateStatus, REMOTE_UPDATE_LIMITS, type RemoteUpdateStep } from '../../src/shared/remoteUpdates'
@@ -23,7 +23,10 @@ function setup(prepared: Outcome = { ok: true }, handoff: () => Promise<void> = 
   let release!: (outcome: Outcome) => void
   const installer = {
     current: '0.1.0',
-    install: { root: '/nonexistent/root', launcher: '/nonexistent/launcher', exe: 'mousse-cli', flavor: 'cli', arch: 'x64', version: '0.1.0' },
+    root: '/nonexistent/root',
+    target: { platform: 'darwin', root: '/nonexistent/root', app: '/nonexistent/Mousse.app', arch: 'arm64' },
+    switchesAtActivate: false,
+    rollbackVersion: () => '0.0.9',
     prepare: vi.fn(async (_version: string, report: { step?: (s: RemoteUpdateStep) => void; percent?: (p: number) => void }) => {
       report.step?.('checking')
       report.step?.('downloading')
@@ -33,7 +36,7 @@ function setup(prepared: Outcome = { ok: true }, handoff: () => Promise<void> = 
     activate: vi.fn(() => ({ from: '0.1.0', release: vi.fn() }))
   }
   const handoffs = vi.fn(handoff)
-  const agent = new HeadlessUpdateAgent({ hub, installer: installer as unknown as LinuxInstaller, limits: LIMITS, handoff: handoffs })
+  const agent = new HeadlessUpdateAgent({ hub, installer: installer as unknown as BaseInstaller, limits: LIMITS, handoff: handoffs })
   hub.subscribe(() => {
     const step = hub.current()?.step
     if (step && steps.at(-1) !== step) steps.push(step)
@@ -103,6 +106,27 @@ describe('the service as its own installer', () => {
     expect(hub.status('laptop', job)).toMatchObject({ phase: 'failed', error: 'install_failed', detail: expect.stringContaining('no user bus') })
   })
 
+  it('rolls back only to the version this computer kept, and only through its own installer', async () => {
+    const { hub, agent, installer, handoffs, asker } = setup()
+    // No installer of its own (a desktop app that has no kept version): a Roll back request is refused.
+    hub.attach('gui-connection')
+    expect(hub.prepare(asker, '0.0.9', undefined, { rollback: true })).toMatchObject({ phase: 'failed', error: 'version_unavailable' })
+    hub.detach('gui-connection')
+    agent.start()
+    // Any older version but the kept one is refused, so no computer can downgrade another.
+    const other = hub.prepare(asker, '0.0.5', undefined, { rollback: true })
+    await flush()
+    expect(hub.status('laptop', other.job)).toMatchObject({ phase: 'failed', error: 'version_unavailable', detail: expect.stringContaining('0.0.9') })
+    const { job } = hub.prepare(asker, '0.0.9', undefined, { rollback: true })
+    await flush()
+    expect(hub.status('laptop', job).phase).toBe('ready')
+    expect(installer.prepare).not.toHaveBeenCalled()
+    hub.install('laptop', job, 0)
+    await flush()
+    expect(installer.activate).toHaveBeenCalledWith('0.0.9', 'rollback')
+    expect(handoffs).toHaveBeenCalledWith({ from: '0.1.0', to: '0.0.9', kind: 'rollback' })
+  })
+
   it('lets a desktop app that registers take the requests, and takes them back when it goes', () => {
     const { hub, agent } = setup()
     agent.start()
@@ -117,22 +141,22 @@ describe('the service as its own installer', () => {
 })
 
 describe('a switch left in the journal', () => {
-  it('is settled by the service only once no handoff runs for it', () => {
+  it('is settled by the service only once no handoff runs for it', async () => {
     const root = mkdtempSync(join(tmpdir(), 'mousse-journal-'))
     try {
-      const installer = { current: '0.2.0', install: { root } } as unknown as LinuxInstaller
+      const installer = { current: '0.2.0', root, switchesAtActivate: false, lock: () => () => undefined } as unknown as BaseInstaller
       const pending = { kind: 'update' as const, from: '0.1.0', to: '0.2.0', at: 0 }
       // Its handoff (here: this test's parent process) still runs: it settles the switch itself, with the reason.
       writeJournal(root, { pending: { ...pending, handoff: process.ppid } })
-      settleInterruptedSwitch(installer, 1_000, 10_000)
+      await settleInterruptedSwitch(installer, 1_000, 10_000)
       expect(readJournal(root).pending).toBeDefined()
       // Too recent to be left over.
       writeJournal(root, { pending: { ...pending, at: 9_500 } })
-      settleInterruptedSwitch(installer, 1_000, 10_000)
+      await settleInterruptedSwitch(installer, 1_000, 10_000)
       expect(readJournal(root).pending).toBeDefined()
       // Long gone, and the version it switched to runs: done, and the one before is kept for Roll back.
       writeJournal(root, { pending })
-      settleInterruptedSwitch(installer, 1_000, 10_000)
+      await settleInterruptedSwitch(installer, 1_000, 10_000)
       expect(readJournal(root)).toMatchObject({ previous: '0.1.0', last: { result: 'updated', from: '0.1.0', to: '0.2.0' } })
       expect(readJournal(root).pending).toBeUndefined()
     } finally {

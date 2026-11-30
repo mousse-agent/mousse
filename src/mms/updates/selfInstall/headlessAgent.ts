@@ -1,14 +1,15 @@
 import { remoteUpdateLimits, type RemoteUpdateJob, type RemoteUpdateLimits } from '../../../shared/remoteUpdates'
 import type { RemoteUpdates } from '../remoteUpdates'
-import { messageOf, settleSwitch, type LinuxInstaller } from './linuxInstaller'
-import { switchLauncher, type SwitchKind } from './linuxLayout'
+import { switchTo } from './handoff'
+import { messageOf, settleSwitch, type BaseInstaller, type Outcome } from './installer'
+import type { SwitchKind } from './linuxLayout'
 
 /** The hub's name for this service's own installer. */
 export const SELF_INSTALLER = 'self-installer'
 
 export interface HeadlessAgentDeps {
   hub: RemoteUpdates
-  installer: LinuxInstaller
+  installer: BaseInstaller
   /** Starts the restart outside this service (`spawnHandoff`); the service stops during it. */
   handoff(input: { from: string; to: string; kind: SwitchKind }): Promise<void>
   limits?: RemoteUpdateLimits
@@ -72,7 +73,7 @@ export class HeadlessUpdateAgent {
     this.preparing = { id: job.id, abort }
     const { hub, installer } = this.deps
     try {
-      const result = await installer.prepare(
+      const result: Outcome = job.rollback ? await this.prepareRollback(job.version) : await installer.prepare(
         job.version,
         {
           step: (step) => hub.progress(SELF_INSTALLER, job.id, { phase: 'preparing', step }),
@@ -87,6 +88,17 @@ export class HeadlessUpdateAgent {
     } finally {
       if (this.preparing?.id === job.id) this.preparing = null
     }
+  }
+
+  /**
+   * Roll back asked from another computer: only to the version this computer kept from before, which it names itself
+   * (`update.rollback` in its report); any other older version is refused, so no computer can downgrade another.
+   */
+  private async prepareRollback(version: string): Promise<Outcome> {
+    const kept = this.deps.installer.rollbackVersion()
+    if (version !== kept)
+      return { ok: false, error: 'version_unavailable', detail: kept ? `Only ${kept}, the version kept from before, can be rolled back to.` : 'No version is kept from before.' }
+    return { ok: true }
   }
 
   private begin(id: string): void {
@@ -111,17 +123,18 @@ export class HeadlessUpdateAgent {
     const { hub, installer } = this.deps
     hub.installStep(SELF_INSTALLER, job.id, 'installing')
     let switched: { from: string; release: () => void } | undefined
+    const kind: SwitchKind = job.rollback ? 'rollback' : 'update'
     try {
-      switched = installer.activate(job.version, 'update')
+      switched = installer.activate(job.version, kind)
       hub.installStep(SELF_INSTALLER, job.id, 'restarting')
-      // The service stops during the handoff; the lock is let go by the handoff once this process is gone.
-      await this.deps.handoff({ from: switched.from, to: job.version, kind: 'update' })
+      // The service stops during the handoff, which takes the install lock over from this process.
+      await this.deps.handoff({ from: switched.from, to: job.version, kind })
     } catch (error) {
       if (switched) {
-        // Nothing restarts: the launcher goes back to the version that runs.
+        // Nothing restarts: what starts goes back to the version that runs.
         try {
-          switchLauncher(installer.install, switched.from)
-          settleSwitch(installer.install, switched.from, `The restart could not start: ${messageOf(error)}`)
+          if (installer.switchesAtActivate) await switchTo(installer.target, switched.from, process.env)
+          settleSwitch(installer.root, switched.from, `The restart could not start: ${messageOf(error)}`)
         } catch {
           // Reported below; the journal keeps the switch for the next start to settle.
         }

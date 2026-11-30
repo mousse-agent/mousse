@@ -164,7 +164,7 @@ export function replaceFile(path: string, text: string, mode: number): void {
 }
 
 /** Points the launcher at `version`. Returns the version it pointed at before. */
-export function switchLauncher(install: LinuxInstall, version: string): string | undefined {
+export function switchLauncher(install: Pick<LinuxInstall, 'root' | 'launcher'>, version: string): string | undefined {
   const text = readSmall(install.launcher)
   const target = text ? launcherTarget(text) : undefined
   if (!text || !target) throw new Error(`The launcher ${install.launcher} changed and is no longer one Mousse manages.`)

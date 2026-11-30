@@ -9,12 +9,12 @@ import { isReleaseVersion, remoteUpdateLimits, type RemoteUpdateStatus } from '.
 import { mousseVersion } from '../../mms/appVersion'
 import { detectSelfInstall } from '../../mms/updates/selfInstall'
 import { fetchText } from '../../mms/updates/selfInstall/download'
-import { LinuxInstaller, messageOf, settleSwitch } from '../../mms/updates/selfInstall/linuxInstaller'
-import { readJournal, launcherTarget, type LinuxInstall, type SwitchKind } from '../../mms/updates/selfInstall/linuxLayout'
+import { messageOf, type BaseInstaller } from '../../mms/updates/selfInstall/installer'
+import { readJournal, type SwitchKind } from '../../mms/updates/selfInstall/linuxLayout'
 import { newestRelease, refuseTarget, releaseFeed } from '../../mms/updates/selfInstall/releaseAssets'
-import { detectSupervisor, readyService, runHandoff, waitForVersion, type Supervisor } from '../../mms/updates/selfInstall/restart'
+import { detectSupervisor, readyService, runHandoff, waitForVersion } from '../../mms/updates/selfInstall/handoff'
 import { SELF_UPDATE_METHODS, type SelfUpdateInfo } from '../../mms/updates/selfInstall/rpc'
-import { readFileSync } from 'node:fs'
+import { describeSupervisor, parseSupervisor, parseTarget } from '../../mms/updates/selfInstall/target'
 
 type Mode = ParsedArgs['globals']['mode']
 /** How often the command reads the request's progress. */
@@ -55,9 +55,22 @@ function say(mode: Mode, line: string): void {
   if (mode !== 'json') process.stdout.write(`${line}\n`)
 }
 
-function support(): { install: LinuxInstall } | { reason: string } {
+function support(): { installer: BaseInstaller } | { reason: string } {
   const detected = detectSelfInstall()
-  return detected.ok ? { install: detected.install } : { reason: detected.reason }
+  return detected.ok ? { installer: detected.installer } : { reason: detected.reason }
+}
+
+/** Where the install is and how it starts, in a few words. */
+function describe(installer: BaseInstaller): string {
+  const t = installer.target
+  switch (t.platform) {
+    case 'linux':
+      return `${t.root} (${t.flavor}, launcher ${t.launcher})`
+    case 'darwin':
+      return `${t.app} (versions kept in ${t.root})`
+    case 'win32':
+      return t.shape === 'portable' ? `${t.exe} (portable; versions kept in ${t.root})` : `${t.installDir} (installed; setup programs kept in ${t.root})`
+  }
 }
 
 async function newest(): Promise<string> {
@@ -71,31 +84,30 @@ async function status(home: string, mode: Mode): Promise<void> {
   const version = mousseVersion()
   const found = support()
   const service = readyService(home)
-  const journal = 'install' in found ? readJournal(found.install.root) : undefined
-  const installer = 'install' in found ? new LinuxInstaller(found.install) : undefined
+  const installer = 'installer' in found ? found.installer : undefined
+  const journal = installer ? readJournal(installer.root) : undefined
+  const supervisor = service ? await detectSupervisor(home) : undefined
   const out = {
     version,
     channel: channelForVersion(version),
-    selfUpdate: 'install' in found,
+    selfUpdate: !!installer,
     ...('reason' in found ? { reason: found.reason } : {}),
-    ...('install' in found
-      ? { install: { root: found.install.root, launcher: found.install.launcher, flavor: found.install.flavor, arch: found.install.arch } }
-      : {}),
+    ...(installer ? { install: installer.target } : {}),
     previous: installer?.rollbackVersion() ?? null,
     pending: journal?.pending ?? null,
     last: journal?.last ?? null,
-    service: service ? { running: true, pid: service.pid, version: service.version ?? null, supervisor: await detectSupervisor(home) } : { running: false }
+    service: service ? { running: true, pid: service.pid, version: service.version ?? null, supervisor } : { running: false }
   }
   writeOutput(mode, out, () =>
     [
       `Mousse ${version} (${out.channel})`,
-      out.selfUpdate ? `Installs its own updates: ${out.install!.root} (${out.install!.flavor}, launcher ${out.install!.launcher})` : `Does not install its own updates: ${out.reason}`,
+      installer ? `Installs its own updates: ${describe(installer)}` : `Does not install its own updates: ${out.reason}`,
       `Roll back to: ${out.previous ?? 'nothing kept'}`,
       ...(out.pending ? [`Switch under way: ${out.pending.from} → ${out.pending.to}`] : []),
       ...(out.last
         ? [`Last ${out.last.kind}: ${out.last.from} → ${out.last.to}: ${RESULT_TEXT[out.last.result]}${out.last.reason ? ` (${out.last.reason})` : ''}`]
         : []),
-      service ? `Service: running ${service.version ?? 'unknown version'}, pid ${service.pid} (${out.service.supervisor})` : 'Service: not running'
+      service ? `Service: running ${service.version ?? 'unknown version'}, pid ${service.pid} (${describeSupervisor(supervisor!)})` : 'Service: not running'
     ].join('\n')
   )
 }
@@ -156,7 +168,7 @@ async function install(home: string, wanted: string | undefined, yes: boolean, m
   const found = support()
   if ('reason' in found) exitWithError(found.reason, mode)
   // No service runs: install here; it starts on the new version next time.
-  const installer = new LinuxInstaller(found.install)
+  const { installer } = found
   let last = ''
   const result = await installer.prepare(target, {
     step: (step) => {
@@ -167,7 +179,19 @@ async function install(home: string, wanted: string | undefined, yes: boolean, m
   if (!result.ok) exitWithError(`Failed: ${result.detail}`, mode)
   const switched = installer.activate(target, 'update')
   try {
-    settleSwitch(found.install, target)
+    const done = await runHandoff({
+      home,
+      target: installer.target,
+      from: switched.from,
+      to: target,
+      kind: 'update',
+      supervisor: { kind: 'none' },
+      timeoutMs: remoteUpdateLimits().restartMs,
+      lockHolder: process.pid,
+      switched: installer.switchesAtActivate,
+      log: () => undefined
+    })
+    if (!done.ok) exitWithError(`Failed: ${done.reason}`, mode)
   } finally {
     switched.release()
   }
@@ -181,7 +205,7 @@ async function installThroughService(home: string, target: string, yes: boolean,
   const client = await connectDaemonClient({ homeDir: home, disableAutoStart: true })
   const started = Date.now()
   let job: string | undefined
-  // Read before the switch: once the launcher points at the new version, this program is no longer the one it starts.
+  // Read before the switch: once the new version starts, this program is no longer the one that runs.
   let root: string | undefined
   const limits = remoteUpdateLimits()
   try {
@@ -230,7 +254,7 @@ async function installThroughService(home: string, target: string, yes: boolean,
   }
   const settled = () => (root ? readJournal(root).last : undefined)
   // Until the new version is ready, or the handoff put the previous one back.
-  const pid = await waitForVersion(home, target, 2 * limits.restartMs + 30_000, {
+  const pid = await waitForVersion(home, target, 2 * limits.restartMs + 60_000, {
     until: () => {
       const last = settled()
       return !!last && last.to === target && last.at >= started - 1000 && last.result !== 'updated' && !!readyService(home)
@@ -253,33 +277,36 @@ function fail(state: RemoteUpdateStatus, mode: Mode): never {
 async function rollback(home: string, yes: boolean, mode: Mode): Promise<void> {
   const found = support()
   if ('reason' in found) exitWithError(found.reason, mode)
-  const installer = new LinuxInstaller(found.install)
+  const { installer } = found
   const target = installer.rollbackVersion()
-  if (!target) exitWithError(`No previous version is kept in ${found.install.root}.`, mode)
+  if (!target) exitWithError(`No previous version is kept in ${installer.root}.`, mode)
+  if (installer.target.platform === 'win32' && installer.target.shape === 'installed')
+    exitWithError('An installed Windows app is rolled back from another computer (Settings → Devices → Roll back), which runs its kept setup program.', mode)
   const supervisor = await detectSupervisor(home)
-  if (supervisor !== 'none') {
+  if (supervisor.kind !== 'none') {
     const turns = await runningTurns(home)
     if (!(await confirmTurns(turns, yes, mode))) exitWithError('Cancelled; nothing changed.', mode)
   }
   say(mode, `Rolling back ${installer.current} → ${target}…`)
   const switched = installer.activate(target, 'rollback')
   try {
-    const limits = remoteUpdateLimits()
     const result = await runHandoff({
       home,
-      install: found.install,
+      target: installer.target,
       from: switched.from,
       to: target,
       kind: 'rollback',
       supervisor,
-      timeoutMs: limits.restartMs,
+      timeoutMs: remoteUpdateLimits().restartMs,
+      lockHolder: process.pid,
+      switched: installer.switchesAtActivate,
       log: (line) => say(mode, line)
     })
     if (!result.ok) exitWithError(`Failed: ${result.reason}`, mode)
   } finally {
     switched.release()
   }
-  writeOutput(mode, { version: target, from: switched.from, rolledBack: true, supervisor }, () => `Rolled back to ${target}.`)
+  writeOutput(mode, { version: target, from: switched.from, rolledBack: true, supervisor: supervisor.kind }, () => `Rolled back to ${target}.`)
 }
 
 async function runningTurns(home: string): Promise<number> {
@@ -296,42 +323,37 @@ async function runningTurns(home: string): Promise<number> {
   }
 }
 
-/** Run by the service it restarts (`spawnHandoff`), outside it, from the version being switched away from. */
+/** Run by the service it restarts (`spawnHandoff`), outside it, from a kept version it never replaces. */
 async function handoff(home: string, args: ParsedArgs): Promise<void> {
   const flag = (name: string): string => {
     const value = args.flags.get(name)
     if (typeof value !== 'string' || !value) throw new Error(`--${name} is required`)
     return value
   }
-  const root = flag('root')
-  const launcher = flag('launcher')
-  const exe = flag('exe')
+  const target = parseTarget(flag('target'))
+  const supervisor = parseSupervisor(flag('supervisor'))
   const from = flag('from')
   const to = flag('to')
   const kind = flag('kind') as SwitchKind
-  const supervisor = flag('supervisor') as Supervisor
-  if (exe !== 'mousse-cli' && exe !== 'mousse') throw new Error('--exe must be mousse-cli or mousse')
+  const lockHolder = Number(flag('lock-holder'))
   if (!isReleaseVersion(from) || !isReleaseVersion(to)) throw new Error('--from and --to must be versions')
   if (kind !== 'update' && kind !== 'rollback') throw new Error('--kind must be update or rollback')
-  if (!['systemd', 'process', 'none'].includes(supervisor)) throw new Error('--supervisor is unknown')
-  if (!launcherTarget(readFileSync(launcher, 'utf8'))) throw new Error(`${launcher} is not a Mousse launcher`)
-  const install: LinuxInstall = {
-    root,
-    version: from,
-    flavor: exe === 'mousse' ? 'full' : 'cli',
-    arch: process.arch === 'arm64' ? 'arm64' : 'x64',
-    exe,
-    launcher
-  }
+  if (!Number.isSafeInteger(lockHolder) || lockHolder <= 0) throw new Error('--lock-holder must be a process id')
+  // What the switch needs later is loaded now: on macOS the handoff's own bundle is never moved, but nothing is
+  // left to load lazily from disk while the service is down either.
+  await import('../daemonShutdown')
+  await import('../../mms/protocol/client')
   const stamp = () => new Date().toISOString()
   const result = await runHandoff({
     home,
-    install,
+    target,
     from,
     to,
     kind,
     supervisor,
     timeoutMs: remoteUpdateLimits().restartMs,
+    lockHolder,
+    switched: target.platform === 'linux',
     log: (line) => process.stdout.write(`${stamp()} ${line}\n`)
   })
   process.exitCode = result.ok ? 0 : 1

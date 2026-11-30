@@ -31,7 +31,11 @@ export function selfUpdateReportOf(state: Pick<UpdateState, 'phase' | 'channel' 
  * app's, or, with no app here, the build's channel and why it can't.
  */
 export function readSelfUpdateReport(home: string, version = mousseVersion()): SelfUpdateReport {
-  if (activeSelfInstaller()) return { channel: channelForVersion(version), self: true }
+  const installer = activeSelfInstaller()
+  if (installer) {
+    const kept = installer.rollbackVersion()
+    return { channel: channelForVersion(version), self: true, ...(kept ? { rollback: kept } : {}) }
+  }
   try {
     const report = parseSelfUpdateReport(JSON.parse(readFileSync(selfUpdateReportPath(home), 'utf8')))
     // Whether it takes requests now is the app's live registration's to say, never a file's.

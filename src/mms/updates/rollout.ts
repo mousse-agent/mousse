@@ -618,15 +618,15 @@ export class UpdateRollouts {
     row.runningTurns = status.runningTurns
     switch (status.phase) {
       case 'preparing':
-        Object.assign(row, { phase: 'downloading', percent: status.percent })
+        Object.assign(row, { phase: 'downloading', percent: status.percent, step: status.step })
         break
       case 'ready':
-        Object.assign(row, { phase: 'ready', percent: undefined })
+        Object.assign(row, { phase: 'ready', percent: undefined, step: undefined })
         break
       case 'countdown':
       case 'waiting':
       case 'installing':
-        Object.assign(row, { phase: 'installing', percent: undefined })
+        Object.assign(row, { phase: 'installing', percent: undefined, step: status.step })
         break
       case 'failed':
       case 'cancelled':
@@ -634,6 +634,7 @@ export class UpdateRollouts {
         Object.assign(row, {
           phase: 'failed',
           percent: undefined,
+          step: undefined,
           error: status.detail ? `${ERROR_TEXT[status.error ?? 'cancelled']}: ${status.detail}` : ERROR_TEXT[status.error ?? 'cancelled']
         })
         break

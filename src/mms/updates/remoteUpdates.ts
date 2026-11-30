@@ -168,15 +168,21 @@ export class RemoteUpdates {
 
   // ------------------------------------------------------------------ the asking computer (`update.*`)
 
-  /** `update.prepare`: answers at once; the app downloads, and `update.status` shows how far. */
-  prepare(from: UpdateRequester, version: string, rollout?: string): RemoteUpdateStatus {
+  /**
+   * `update.prepare`: answers at once; the app downloads, and `update.status` shows how far. `rollback` asks for the
+   * version this computer kept from before; only this service's own installer takes that (a desktop app has none).
+   */
+  prepare(from: UpdateRequester, version: string, rollout?: string, options: { rollback?: boolean } = {}): RemoteUpdateStatus {
+    const rollback = options.rollback === true
     const running = this.live()
     if (running && !isFinishedPhase(running.phase)) {
       // The same ask again (a retry) gets the same request.
-      if (running.node === from.node && running.version === version && running.rollout === rollout) return this.status(from.node, running.id)
+      if (running.node === from.node && running.version === version && running.rollout === rollout && !!running.rollback === rollback)
+        return this.status(from.node, running.id)
       return this.refusal('busy')
     }
     if (!this.accepts()) return this.refusal('not_accepting')
+    if (rollback && this.app !== this.fallback) return this.refusal('version_unavailable')
     const job: Job = {
       id: this.newId(),
       version,
@@ -184,6 +190,7 @@ export class RemoteUpdates {
       node: from.node,
       ...(rollout ? { rollout } : {}),
       ...(from.local ? { local: true as const } : {}),
+      ...(rollback ? { rollback: true as const } : {}),
       phase: 'preparing',
       expiresAt: this.now() + this.limits.requestTtlMs,
       stillAllowed: from.stillAllowed
@@ -299,7 +306,8 @@ export class RemoteUpdates {
       ...(job.detail ? { detail: job.detail } : {}),
       ...(job.installAt !== undefined ? { installAt: job.installAt } : {}),
       ...(job.consentedTurns !== undefined ? { consentedTurns: job.consentedTurns } : {}),
-      ...(job.local ? { local: true as const } : {})
+      ...(job.local ? { local: true as const } : {}),
+      ...(job.rollback ? { rollback: true as const } : {})
     }
   }
 }

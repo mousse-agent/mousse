@@ -38,7 +38,7 @@ export interface SelfUpdateInfo {
   installer: 'app' | 'service' | 'none'
   reason?: string
   runningTurns: number
-  install?: { root: string; launcher: string; flavor: string; previous?: string }
+  install?: { root: string; platform: string; previous?: string }
 }
 
 export function registerSelfUpdateMethods(registry: DomainHandlerRegistry, hub: RemoteUpdates): void {
@@ -59,9 +59,8 @@ export function registerSelfUpdateMethods(registry: DomainHandlerRegistry, hub: 
         ...(installer
           ? {
               install: {
-                root: installer.install.root,
-                launcher: installer.install.launcher,
-                flavor: installer.install.flavor,
+                root: installer.root,
+                platform: installer.target.platform,
                 ...(installer.rollbackVersion() ? { previous: installer.rollbackVersion() } : {})
               }
             }

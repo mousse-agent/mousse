@@ -4781,7 +4781,7 @@ export class NetService {
         ...(method === 'update.status' ? { ephemeral: true } : {}),
         validate: (params) => validateUpdateParams(method, params),
         handle: async (params, context) => {
-          const p = params as { job?: string; version?: string; rollout?: string; runningTurns?: number }
+          const p = params as { job?: string; version?: string; rollout?: string; runningTurns?: number; rollback?: true }
           const caller = context.caller
           switch (method) {
             case 'update.prepare':
@@ -4795,7 +4795,8 @@ export class NetService {
                   }
                 },
                 p.version!,
-                p.rollout
+                p.rollout,
+                { rollback: p.rollback === true }
               )
             case 'update.status':
               return updates.status(caller.node, p.job!)
@@ -5352,12 +5353,13 @@ function validateUpdateParams(method: UpdateNetMethod, params: unknown): unknown
   if (!params || typeof params !== 'object' || Array.isArray(params)) throw new NetError('bad_request')
   const p = params as Record<string, unknown>
   const keys =
-    method === 'update.prepare' ? ['version', 'rollout'] : method === 'update.install' ? ['job', 'runningTurns'] : ['job']
+    method === 'update.prepare' ? ['version', 'rollout', 'rollback'] : method === 'update.install' ? ['job', 'runningTurns'] : ['job']
   if (Object.keys(p).some((key) => !keys.includes(key))) throw new NetError('bad_request')
   if (method === 'update.prepare') {
     if (!isReleaseVersion(p.version)) throw new NetError('bad_request')
     if (p.rollout !== undefined && (typeof p.rollout !== 'string' || !UPDATE_JOB.test(p.rollout)))
       throw new NetError('bad_request')
+    if (p.rollback !== undefined && p.rollback !== true) throw new NetError('bad_request')
     return p
   }
   if (typeof p.job !== 'string' || !UPDATE_JOB.test(p.job)) throw new NetError('bad_request')

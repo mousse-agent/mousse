@@ -94,6 +94,8 @@ export interface RemoteUpdateJob {
   consentedTurns?: number
   /** Asked by this computer itself (Update everywhere): no countdown toast. */
   local?: true
+  /** Roll back to the version this computer kept from before (it is the only older one it takes). */
+  rollback?: true
 }
 
 /** Daemon methods the desktop app's main process calls on its own service. */

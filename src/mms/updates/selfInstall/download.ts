@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
-import { once } from 'node:events'
-import { createWriteStream } from 'node:fs'
+import { createWriteStream, type WriteStream } from 'node:fs'
 import { rm } from 'node:fs/promises'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
 import { allowedUrl } from './releaseAssets'
 
 /** A failed download, with a reason a person can act on. `missing`: the release has no such file. */
@@ -50,6 +52,11 @@ async function get(url: string, signal?: AbortSignal): Promise<Response> {
   throw new DownloadError('Too many redirects.')
 }
 
+/** A new file only this user reads, that must not exist yet. */
+function openFile(path: string): WriteStream {
+  return createWriteStream(path, { flags: 'wx', mode: 0o600 })
+}
+
 /** A small text file (a checksum list, the release list), at most `maxBytes`. */
 export async function fetchText(url: string, maxBytes: number, signal?: AbortSignal): Promise<string> {
   const response = await get(url, signal)
@@ -74,6 +81,8 @@ export async function downloadVerified(input: {
   maxBytes: number
   signal?: AbortSignal
   onProgress?: (percent: number) => void
+  /** Opens the file written (tests stand in a disk that fails). */
+  openFile?: (path: string) => WriteStream
 }): Promise<{ bytes: number }> {
   const response = await get(input.url, input.signal)
   const total = Number(response.headers.get('content-length')) || 0
@@ -82,21 +91,29 @@ export async function downloadVerified(input: {
     throw new DownloadError(`The release file is larger than expected (${total} bytes).`)
   }
   const hash = createHash('sha256')
-  const out = createWriteStream(input.destination, { flags: 'wx', mode: 0o600 })
   let bytes = 0
   let reported = -1
-  try {
-    for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+  // One pipeline owns the file for its whole life: a failure to open or write it (a full disk) rejects here, never
+  // as an unhandled stream error, and the response is cancelled with it.
+  const counted = async function* (source: AsyncIterable<Uint8Array>): AsyncGenerator<Uint8Array> {
+    for await (const chunk of source) {
       bytes += chunk.byteLength
       if (bytes > input.maxBytes) throw new DownloadError('The release file is larger than expected.')
       hash.update(chunk)
-      if (!out.write(chunk)) await once(out, 'drain')
       if (total && input.onProgress) {
         const percent = Math.min(99, Math.floor((bytes / total) * 100))
         if (percent !== reported) input.onProgress((reported = percent))
       }
+      yield chunk
     }
-    await new Promise<void>((resolve, reject) => out.end((error?: Error | null) => (error ? reject(error) : resolve())))
+  }
+  try {
+    await pipeline(
+      Readable.fromWeb(response.body as unknown as NodeReadableStream<Uint8Array>),
+      counted,
+      (input.openFile ?? openFile)(input.destination),
+      ...(input.signal ? [{ signal: input.signal }] : [])
+    )
     if (total && bytes !== total) throw new DownloadError('The download ended early.')
     const actual = hash.digest('hex')
     if (actual !== input.sha256.toLowerCase())
@@ -104,7 +121,7 @@ export async function downloadVerified(input: {
     input.onProgress?.(100)
     return { bytes }
   } catch (error) {
-    out.destroy()
+    await response.body?.cancel().catch(() => undefined)
     await rm(input.destination, { force: true }).catch(() => undefined)
     if (input.signal?.aborted) throw new DownloadError('Cancelled.')
     if (error instanceof DownloadError) throw error
