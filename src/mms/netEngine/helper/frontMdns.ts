@@ -1,5 +1,7 @@
 import makeMulticastDns from 'multicast-dns'
 import { isIP } from 'node:net'
+import { networkInterfaces } from 'node:os'
+import { engineLimits } from '../limits'
 import { advertisedAddresses, FOUND_MAX, type FrontMdns } from './front'
 
 /**
@@ -116,31 +118,132 @@ export function resolved(seen: Parameters<typeof gather>[1]): string[] {
   return [...out].sort().slice(0, FOUND_MAX)
 }
 
-/** mDNS over `multicast-dns`: one socket, opened when made, closed by `close`. */
+/** One network this computer is on, as mDNS sees it: its first IPv4 address and what a record there lists. */
+export interface Link {
+  /** The interface's name (`Ethernet`, `en0`). */
+  name: string
+  /** The IPv4 address its multicast goes out of. */
+  v4: string
+  netmask: string
+  /** The addresses a record sent on this link lists: this interface's own. */
+  addresses: { v4: string[]; v6: string[] }
+}
+
+/** The networks mDNS runs on: every interface off loopback with an IPv4 address. */
+export function eligibleLinks(
+  interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces()
+): Link[] {
+  const links: Link[] = []
+  for (const [name, list] of Object.entries(interfaces)) {
+    const v4 = (list ?? []).filter((one) => !one.internal && one.family === 'IPv4')
+    if (v4.length === 0) continue
+    const v6 = (list ?? [])
+      .filter((one) => !one.internal && one.family === 'IPv6' && !/^fe80:/iu.test(one.address))
+      .map((one) => one.address)
+    links.push({
+      name,
+      v4: v4[0]!.address,
+      netmask: v4[0]!.netmask,
+      addresses: { v4: v4.map((one) => one.address), v6 }
+    })
+  }
+  return links
+}
+
+function v4Number(ip: string): number | undefined {
+  const parts = ip.split('.').map(Number)
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255))
+    return undefined
+  return ((parts[0]! << 24) | (parts[1]! << 16) | (parts[2]! << 8) | parts[3]!) >>> 0
+}
+
+/** Whether `from` (where a query came from) is on `link`'s IPv4 network. */
+export function onLink(from: string | undefined, link: Pick<Link, 'v4' | 'netmask'>): boolean {
+  const ip = from ? v4Number(from.replace(/^::ffff:/iu, '')) : undefined
+  const own = v4Number(link.v4)
+  const mask = v4Number(link.netmask)
+  if (ip === undefined || own === undefined || mask === undefined) return false
+  return ((ip & mask) >>> 0) === ((own & mask) >>> 0)
+}
+
+/**
+ * mDNS over `multicast-dns`, one socket per network (`eligibleLinks`): each sends its queries and answers out of its
+ * own interface, answers only queries from its own network, and lists that interface's addresses, as the helper's own
+ * mDNS did. The networks are read again every `frontMdnsRefreshMs`; one that appears is announced on at once. Opened
+ * when made, closed by `close`.
+ */
 export function makeFrontMdns(
   log: (line: string) => void,
-  make: () => Mdns = defaultMdns
+  make: (link: Link) => Mdns = defaultMdns,
+  links: () => Link[] = eligibleLinks
 ): FrontMdns {
-  const mdns = make()
   let record: { name: string; port: number } | undefined
   let closed = false
   const browses = new Set<(packet: Packet) => void>()
-  mdns.on('error', (error) => log(`LAN front: mDNS: ${error.message}`))
-  mdns.on('warning', () => undefined)
-  mdns.on('query', (packet) => {
-    if (closed || !record) return
-    const current = record
-    if (!(packet.questions ?? []).some((question) => asks(question, current.name))) return
-    mdns.respond(records(current.name, current.port), () => undefined)
-  })
-  mdns.on('response', (packet) => {
-    for (const listener of browses) listener(packet)
-  })
+  const open = new Map<string, { link: Link; mdns: Mdns }>()
+  const key = (link: Link) => `${link.name} ${link.v4}`
+
+  const openLink = (link: Link) => {
+    let mdns: Mdns
+    try {
+      mdns = make(link)
+    } catch (error) {
+      log(`LAN front: mDNS on ${link.name}: ${(error as Error).message}`)
+      return
+    }
+    const held = { link, mdns }
+    open.set(key(link), held)
+    mdns.on('error', (error) => log(`LAN front: mDNS on ${link.name}: ${error.message}`))
+    mdns.on('warning', () => undefined)
+    mdns.on('query', (packet, rinfo) => {
+      if (closed || !record) return
+      const current = record
+      if (!onLink((rinfo as { address?: string } | undefined)?.address, held.link)) return
+      if (!(packet.questions ?? []).some((question) => asks(question, current.name))) return
+      mdns.respond(records(current.name, current.port, TTL, held.link.addresses), () => undefined)
+    })
+    mdns.on('response', (packet) => {
+      for (const listener of browses) listener(packet)
+    })
+    if (record) mdns.respond(records(record.name, record.port, TTL, link.addresses), () => undefined)
+  }
+
+  const closeLink = (held: { link: Link; mdns: Mdns }) => {
+    open.delete(key(held.link))
+    // The goodbye goes out before the socket closes.
+    if (record) held.mdns.respond(records(record.name, record.port, 0, held.link.addresses), () => undefined)
+    setTimeout(() => held.mdns.destroy(), 50).unref?.()
+  }
+
+  /** Opens mDNS on each network that appeared and closes it on each that went. */
+  const refresh = () => {
+    if (closed) return
+    let now: Link[]
+    try {
+      now = links()
+    } catch {
+      return
+    }
+    const keep = new Set(now.map(key))
+    for (const held of [...open.values()]) if (!keep.has(key(held.link))) closeLink(held)
+    for (const link of now) {
+      const held = open.get(key(link))
+      if (held) held.link = link
+      else openLink(link)
+    }
+  }
+
+  refresh()
+  const timer = setInterval(refresh, engineLimits().frontMdnsRefreshMs)
+  timer.unref?.()
+
   const announce = (next: { name: string; port: number } | undefined) => {
-    if (record && (!next || next.name !== record.name || next.port !== record.port))
-      mdns.respond(records(record.name, record.port, 0), () => undefined)
+    for (const { link, mdns } of open.values()) {
+      if (record && (!next || next.name !== record.name || next.port !== record.port))
+        mdns.respond(records(record.name, record.port, 0, link.addresses), () => undefined)
+      if (next) mdns.respond(records(next.name, next.port, TTL, link.addresses), () => undefined)
+    }
     record = next
-    if (record) mdns.respond(records(record.name, record.port), () => undefined)
   }
   return {
     advertise: (next) => {
@@ -155,25 +258,30 @@ export function makeFrontMdns(
         }
         const listener = (packet: Packet) => gather(packet, seen)
         browses.add(listener)
-        mdns.query({ questions: [{ name: SERVICE, type: 'PTR' }] })
-        const timer = setTimeout(() => {
+        for (const { mdns } of open.values()) mdns.query({ questions: [{ name: SERVICE, type: 'PTR' }] })
+        const wait = setTimeout(() => {
           browses.delete(listener)
           resolve(resolved(seen))
         }, waitMs)
-        timer.unref?.()
+        wait.unref?.()
       }),
     close: () => {
       if (closed) return
-      if (record) mdns.respond(records(record.name, record.port, 0), () => undefined)
+      clearInterval(timer)
+      for (const held of [...open.values()]) closeLink(held)
       record = undefined
       closed = true
       browses.clear()
-      // The goodbye goes out before the socket closes.
-      setTimeout(() => mdns.destroy(), 50).unref?.()
     }
   }
 }
 
-function defaultMdns(): Mdns {
-  return makeMulticastDns({ reuseAddr: true, loopback: true }) as unknown as Mdns
+/** One network's socket: any address on port 5353, its multicast group joined and sent to on that interface only. */
+function defaultMdns(link: Link): Mdns {
+  return makeMulticastDns({
+    reuseAddr: true,
+    loopback: true,
+    interface: link.v4,
+    bind: '0.0.0.0'
+  }) as unknown as Mdns
 }
