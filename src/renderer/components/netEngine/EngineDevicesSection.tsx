@@ -123,7 +123,7 @@ const PLATFORM_WORDS: Readonly<Record<string, string>> = { darwin: 'macOS', win3
  * other computers reach it. A pairing both ways is one device. The old networking's devices (paired before the
  * engine, and phones) sit in the same list and open the same Access panel.
  */
-export function EngineDevicesSection() {
+export function EngineDevicesSection({ computerMenu }: { computerMenu?: ReactNode } = {}) {
   const { status, read } = useEngineStatus()
   const legacy = useLegacyNet()
   const v1 = legacy.status
@@ -1019,14 +1019,18 @@ export function EngineDevicesSection() {
               </span>
             )}
           </span>
-          {(!notInBuild || switchOn) && (
+          {(computerMenu || !notInBuild || switchOn) && (
             <span className="engine-group-actions engine-toolbar-end">
-              <Switch
-                checked={switchOn}
-                label="Networking"
-                disabled={busy}
-                onChange={(next) => void toggleNetworking(next)}
-              />
+              {/* Applying settings for: this device, or another computer's Devices page. */}
+              {computerMenu}
+              {(!notInBuild || switchOn) && (
+                <Switch
+                  checked={switchOn}
+                  label="Networking"
+                  disabled={busy}
+                  onChange={(next) => void toggleNetworking(next)}
+                />
+              )}
             </span>
           )}
         </div>

@@ -28,7 +28,9 @@ export function checkNodePolicy(
     )
   // Installing an update stops every turn and the service here: only a device the owner gave Full control, and has not
   // blocked, may ask, see a request's status or cancel it. Read on every call, so a change applies at once.
-  if (methodAccess(method.method) === 'update') {
+  // Changing this computer's Settings → Devices from another one is held to Full control the same way.
+  const access = methodAccess(method.method)
+  if (access === 'update' || access === 'devices_full') {
     if (policy.isBlocked(node)) throw new NetError('forbidden', undefined, { details: { reason: 'blocked' } })
     if (accessPresetOf(policy.get(node)) !== 'full')
       throw new NetError('forbidden', undefined, { details: { reason: 'full_control_needed' } })

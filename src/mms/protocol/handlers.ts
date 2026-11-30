@@ -2531,6 +2531,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       )
     }
   }
+  // Settings → Devices of another computer: answered there (`DevicesHost`). This computer's own page uses its own calls.
+  if (method.startsWith('devices.'))
+    throw new DomainRpcError('invalid_params', `${method} names another computer.`)
   if (method !== 'git.heads') checkGitReadParams(method, params)
   if (isObject(params) && typeof params.threadId === 'string' &&
       !['threads.delete', 'threads.inventory', 'threads.focus',

@@ -80,7 +80,7 @@ export function withRows(
   }
   const byNode: Record<string, ComputerProjects> = {}
   for (const [node, list] of Object.entries(lists)) {
-    const { node: _node, models: _models, ...state } = list
+    const { node: _node, models: _models, devices: _devices, ...state } = list
     byNode[node] = retrying[node] ? { kind: 'loading', revision: state.revision } : state.kind === 'ready' ? { ...state, projects: rows.get(node) ?? [] } : state
   }
   return byNode

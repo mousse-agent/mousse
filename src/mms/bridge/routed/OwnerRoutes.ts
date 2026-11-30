@@ -74,6 +74,7 @@ import { RoutedTerminals, type TerminalClaim } from './terminals'
 import { withHiddenBots } from '../remote/botReach'
 import { withLegacySettledAtIn } from '../../../shared/archivedAt'
 import { parseRoutedAgentBot, parseRoutedAgentMark, RemoteAgentCalls, type RemoteAgentCall } from './remoteAgent'
+import { DevicesHost, devicesHostPorts } from './devicesHost'
 
 /** Ids are text of this length at most, as in the protocol handlers. */
 const ID_MAX = 256
@@ -149,6 +150,8 @@ export interface OwnerRoutesOptions {
    * row of its own in the audit (`project.first_open`). It stands in for the first-use notice when both are due.
    */
   onFirstProject?: (info: { node: NodeId; name: string; projectName?: string }) => void
+  /** Settings → Devices of this computer for another one (`devices.*`); made from `services` and `policy` without it. */
+  devices?: DevicesHost
   /** How long a device may be away before its terminals end, and how often that is looked at (tests shorten them). */
   terminalAwayMs?: number
   terminalSweepMs?: number
@@ -415,9 +418,12 @@ export class OwnerRoutes {
       policy: options.policy,
       deviceName: (node) => options.deviceName?.(node) ?? 'another computer'
     })
+    this.devices = options.devices ?? new DevicesHost(devicesHostPorts(options.services, options.policy))
   }
   /** Calls marked as an agent's (`remoteAgent.ts`). */
   private readonly remoteAgent: RemoteAgentCalls
+  /** Settings → Devices of this computer, read and changed from another one (`devices.*`). */
+  readonly devices: DevicesHost
 
   register(): void {
     for (const [method, row] of Object.entries(ROUTED_METHODS))
@@ -718,8 +724,9 @@ export class OwnerRoutes {
     // The first folder it registers as a project here, in the same way.
     const firstFolder = method === 'projects.open' && !audit.has(node, 'project.first_open')
     // The first change a device makes on a thread here, in any form (a send, a rename, a save, a Git action).
+    // A change of this computer's devices is not work on its threads.
     const firstUse =
-      row.durable && !row.sequenced && !row.terminal && !this.toldFirstUse.has(node) && !audit.has(node, 'thread.first_use')
+      row.durable && !row.sequenced && !row.terminal && !method.startsWith('devices.') && !this.toldFirstUse.has(node) && !audit.has(node, 'thread.first_use')
     let slot: TerminalClaim | undefined
     try {
       // Nothing has run yet: a call that was cancelled before it started is a refusal, not an unknown outcome.
@@ -798,7 +805,10 @@ export class OwnerRoutes {
           } satisfies RoutedReply
         const sent = typeof params.data === 'string' ? Buffer.byteLength(params.data) : 0
         result = await verdict.apply(sent, () => this.dispatch(method, row, params, context, head))
-      } else if (method === 'providers.events')
+      } else if (method === 'devices.read') result = await this.devices.read(node)
+      // Settings → Devices of this computer: the host decides, from this computer's own row for the caller.
+      else if (method.startsWith('devices.')) result = await this.devices.write(node, method, params)
+      else if (method === 'providers.events')
         // What happened to the provider operations this computer started here, from memory (never the ledger or disk).
         result = this.options.providerEvents?.read(node, params.after) ?? { cursor: 0, events: [] }
       else result = marked ? await this.remoteAgent.run(method, params, marked) : await this.dispatch(method, row, params, context, head, slot)
