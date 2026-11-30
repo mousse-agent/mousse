@@ -72,6 +72,27 @@
   object-fit: cover;
 }
 
+/* A new page fades in and settles; the navigation below stays still. Backwards fill only: once it ends
+   no transform stays on the page, which would trap Add phone's fixed dialog inside it. */
+.onb-art,
+.onb-content {
+  animation: onb-page-in 220ms cubic-bezier(0.2, 0, 0, 1) backwards;
+}
+
+@keyframes onb-page-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .onb-art,
+  .onb-content {
+    animation: none;
+  }
+}
+
 /* A page: its title and one line, centred under the picture, then its rows. */
 .onb-section {
   display: flex;

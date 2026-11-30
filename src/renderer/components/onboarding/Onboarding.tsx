@@ -136,10 +136,11 @@ function Onboarding() {
       </header>
       <div className="onb-body" ref={body}>
         <div className="onb-column">
-          <div className="onb-art">
+          {/* Keyed by page so each new page plays its short fade-in. */}
+          <div className="onb-art" key={`art-${step}`}>
             <img src={art.src} alt={art.alt} draggable={false} />
           </div>
-          <div className="onb-content">
+          <div className="onb-content" key={`content-${step}`}>
             {step === 'welcome' && <WelcomeSection />}
             {step === 'connect' && <ConnectSection snapshots={snapshots} />}
             {step === 'project' && <ProjectSection project={project} />}
