@@ -1394,6 +1394,16 @@ describe('a reply as it is written', () => {
     expect(stopped()).toBeNull()
   })
 
+  it('never shows the name question a bot marks for its chat, nor its marker as it is written, from a service that sends them', async () => {
+    await openWriting()
+    const whole = 'Hi, I\'m Ada.\n\n**[[ask-name]] What would you like me to call you?**'
+    for (let at = 1; at <= whole.length; at += 1) {
+      await write(whole.slice(0, at))
+      expect(transcript().textContent).not.toMatch(/\[|ask-|call you/i)
+    }
+    expect(live()?.textContent).toBe('Hi, I\'m Ada.')
+  })
+
   it('a turn that fails before its message keeps its words marked Stopped beside the error', async () => {
     await openWriting()
     await write('The first drive is faster.\n\n')

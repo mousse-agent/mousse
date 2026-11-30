@@ -10,6 +10,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { OnboardingHost, useOnboarding } from '../../src/renderer/components/onboarding/Onboarding'
+import { forgetOwnerNameClaims } from '../../src/renderer/lib/ownerAddress'
 import { applySnapshot, useProviderSnapshotsStore } from '../../src/renderer/lib/providerSnapshots'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useMousseIdStore } from '../../src/renderer/stores/mousseIdStore'
@@ -18,6 +19,20 @@ import type { Project } from '../../src/shared/types'
 import { snapshot } from '../providerSnapshotFixture'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+/** Every toast's line, as it is shown, and the Retry of each that has one. */
+const { toasts, retries } = vi.hoisted(() => ({ toasts: [] as string[], retries: [] as Array<() => void> }))
+vi.mock('../../src/renderer/components/ui/Toast', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/renderer/components/ui/Toast')>()
+  return {
+    ...real,
+    showToast: (input: { message?: string; action?: { run: () => void } }) => {
+      toasts.push(input.message ?? '')
+      if (input.action) retries.push(input.action.run)
+      return real.showToast(input)
+    }
+  }
+})
 
 const PROFILE = 'profile-1'
 const site: Project = { id: 'p-site', name: 'website', path: '/home/me/website', createdAt: '2026-11-23T10:00:00.000Z', order: 0 }
@@ -127,6 +142,138 @@ afterEach(() => {
   useMousseIdStore.getState().cancelSignIn()
   act(() => root.unmount())
   host.remove()
+})
+
+describe('What should bots call you?', () => {
+  let record: Record<string, unknown>
+  let saved: Array<[string, unknown]>
+  /** The next name save fails to be written. */
+  let failNext: boolean
+  /** The profile's record as the service keeps it, and what the page sends it (a new window: no claims yet). */
+  function owner(initial: Record<string, unknown>, claimedElsewhere = false) {
+    record = initial
+    saved = []
+    toasts.length = 0
+    retries.length = 0
+    failNext = false
+    forgetOwnerNameClaims()
+    const mousse = window.mousse as unknown as { settings?: unknown; platformRequest: { request: (method: string, params?: unknown) => Promise<unknown> } }
+    const base = mousse.platformRequest.request
+    mousse.settings = { get: async () => ({ profile: { ownerAddress: record } }), onChanged: () => () => {} }
+    mousse.platformRequest.request = async (method, params) => {
+      if (!method.startsWith('ownerAddress.')) return base(method, params)
+      saved.push([method, params])
+      if (method === 'ownerAddress.set') {
+        const { name, setup, replaces } = params as { name: string; setup?: boolean; replaces?: string }
+        if (failNext) { failNext = false; throw { code: 'owner_name_not_saved', message: 'EIO: i/o error, rename' } }
+        // A setup save keeps a name saved since, unless it is the one this field saved.
+        if (setup && record.name !== null && record.name !== replaces) return { saved: false, settings: { profile: { ownerAddress: record } } }
+        record = { ...record, name }
+        return { saved: true, settings: { profile: { ownerAddress: record } } }
+      }
+      const claimed = !claimedElsewhere && !record.setupShown
+      record = { ...record, setupShown: true }
+      return { claimed, settings: { profile: { ownerAddress: record } } }
+    }
+  }
+  const field = () => document.body.querySelector<HTMLInputElement>('input[aria-label="What should bots call you?"]')
+  async function type(value: string) {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => { setter.call(field()!, value); field()!.dispatchEvent(new Event('input', { bubbles: true })) })
+  }
+
+  it('Welcome asks once, optional; Get started saves a typed name and Back still shows it', async () => {
+    owner({ name: null, invitation: null })
+    await mount()
+    expect(rowOf('What should bots call you?')?.textContent).toContain('Optional. Change it later in Settings.')
+    expect(field()?.placeholder).toBe('Your name')
+    expect(saved).toEqual([['ownerAddress.shown', { surface: 'setup' }]])
+    await type('  Sam ')
+    await click('Get started')
+    expect(title()).toBe('Connect an AI')
+    expect(saved.at(-1)).toEqual(['ownerAddress.set', { name: 'Sam', setup: true }])
+    await click('Back')
+    expect(field()?.value).toBe('  Sam ')
+    // Going on again with the same name sends nothing more.
+    await click('Get started')
+    expect(saved.filter(([method]) => method === 'ownerAddress.set')).toHaveLength(1)
+  })
+
+  it('an empty field is a skip, and Skip setup keeps a name typed on Welcome', async () => {
+    owner({ name: null, invitation: null })
+    await mount()
+    await click('Get started')
+    expect(saved).toEqual([['ownerAddress.shown', { surface: 'setup' }]])
+    await click('Back')
+    await type('Ana')
+    await click('Skip setup')
+    expect(page()).toBeNull()
+    expect(saved.at(-1)).toEqual(['ownerAddress.set', { name: 'Ana', setup: true }])
+  })
+
+  it('a name corrected on Welcome replaces the one it saved', async () => {
+    owner({ name: null, invitation: null })
+    await mount()
+    await type('Sam')
+    await click('Get started')
+    await click('Back')
+    await type('Samuel')
+    await click('Get started')
+    expect(saved.at(-1)).toEqual(['ownerAddress.set', { name: 'Samuel', setup: true, replaces: 'Sam' }])
+    expect(record.name).toBe('Samuel')
+    expect(toasts).toEqual([])
+  })
+
+  it('Retry of a save that failed never replaces a name corrected since', async () => {
+    owner({ name: null, invitation: null })
+    await mount()
+    await type('Sam')
+    await click('Get started')
+    await click('Back')
+    await type('Samuel')
+    failNext = true
+    await click('Get started')
+    expect(retries).toHaveLength(1)
+    await click('Back')
+    await type('Samantha')
+    await click('Get started')
+    expect(record.name).toBe('Samantha')
+    // The older toast's Retry, clicked last: it still replaces only Sam, so Samantha stays.
+    await act(async () => retries[0]!())
+    await settle()
+    expect(saved.at(-1)).toEqual(['ownerAddress.set', { name: 'Samuel', setup: true, replaces: 'Sam' }])
+    expect(record.name).toBe('Samantha')
+  })
+
+  it('a name saved elsewhere first stays, and Welcome says its own was not saved', async () => {
+    owner({ name: null, invitation: null })
+    await mount()
+    await type('Sam')
+    // Settings in another window saves Alex before this window hears of it.
+    record = { ...record, name: 'Alex' }
+    await click('Get started')
+    expect(record.name).toBe('Alex')
+    expect(toasts).toEqual(['Not saved: bots already use another name. Change it in Settings.'])
+  })
+
+  it('shows only in the window that got it', async () => {
+    owner({ name: null, invitation: null }, true)
+    await mount()
+    expect(saved).toEqual([['ownerAddress.shown', { surface: 'setup' }]])
+    expect(field()).toBeNull()
+  })
+
+  it.each([
+    ['a name is set', { name: 'Sam', invitation: null }],
+    ['Welcome asked before', { name: null, setupShown: true, invitation: null }],
+    ['a bot already asked in its chat', { name: null, invitation: { deliveryId: 'act-1', botId: 'ada', at: '2026-11-30T10:00:00.000Z', spentAt: '2026-11-30T10:00:05.000Z' } }]
+  ])('is not there when %s', async (_label, initial) => {
+    owner(initial)
+    await mount()
+    expect(title()).toBe('Welcome to Mousse')
+    expect(field()).toBeNull()
+    expect(saved).toEqual([])
+  })
 })
 
 describe('when first-run setup opens', () => {

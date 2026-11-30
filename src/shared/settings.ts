@@ -11,7 +11,7 @@ import type { ChatMode } from './types'
 import type { ModelOverride } from './providerInstances'
 import { getSkillIdFromMode } from './chatMode'
 import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, type PermissionMode } from './permissionMode'
-import { generateRandomUsername } from './randomUsername'
+import type { OwnerAddressRecord } from './ownerAddress'
 import { normalizeBranchPrefix, type BranchNamingMode } from './mousseBranches'
 import type { ShortcutOverrides } from './commands'
 import { DEFAULT_FONT_CHOICE, normalizeFontChoice, type FontChoice } from './fontSettings'
@@ -530,7 +530,11 @@ export function normalizeBranchNamingSettings(raw?: Partial<BranchNamingSettings
 
 export interface MousseSettings {
   profile: {
-    username: string
+    /**
+     * What bots call the owner (docs/plans/what-bots-call-you.md). Absent until this profile's first start on a build
+     * that has it; only the profile service's `OwnerAddress` writes it, never a settings update.
+     */
+    ownerAddress?: OwnerAddressRecord
   }
   appearance: AppearanceSettings
   notifications: NotificationSettings
@@ -979,9 +983,7 @@ function roundAlpha(n: number): number {
 
 export function getDefaultSettings(): MousseSettings {
   return {
-    profile: {
-      username: generateRandomUsername()
-    },
+    profile: {},
     appearance: {
       theme: 'blacksphere-plus',
       userThemes: [],

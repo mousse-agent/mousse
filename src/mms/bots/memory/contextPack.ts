@@ -25,6 +25,7 @@ import { BOT_CHAT_FOLD_TAIL_TOKENS, type BotChatDigestState, type BotChatEpoch, 
 import { BOT_PACK_JOB_CHANGES, BOT_PACK_JOBS, LEDGER_CHANGES_HEADING, LEDGER_HEADING, capReport, ledgerLine, type BotJob } from '../../../shared/bots/personal/jobs'
 import { BOT_ITEMS_PACK_TOKENS, ITEMS_CHANGES_HEADING, itemLine, itemThreads, itemsBlock, itemsCountLine, openItems, shortItemLine, type BotItem } from '../../../shared/bots/personal/items'
 import { addUntrackedAsks, botItems, botItemsRev, linkHandoffs, trackReplyPromises } from './items'
+import { OWNER_NAME_QUESTION_MARKER } from '../../../shared/ownerAddress'
 
 /**
  * The context packs (docs/plans/bot-context.md §5): Mousse builds every bot turn from `bots.db`, so
@@ -38,8 +39,11 @@ import { addUntrackedAsks, botItems, botItemsRev, linkHandoffs, trackReplyPromis
 
 /** What the pack says about the present, from outside the memory tables. Plain words only. */
 export interface BotSituation {
-  /** Shared from settings (bot-context.md §9): the owner's name and language. */
-  ownerName?: string
+  /**
+   * Shared from settings (bot-context.md §9): what bots call the owner (docs/plans/what-bots-call-you.md), `null` when no
+   * name is set (absent: not known here, and no line), and the owner's language.
+   */
+  ownerName?: string | null
   language?: string
   /** Open asks, by their titles ("change files in ~/Notes"). */
   openAsks?: string[]
@@ -76,6 +80,24 @@ interface SituationFact {
   same?: string
   always?: true
 }
+
+/** The situation's `owner` line while no name is set (docs/plans/what-bots-call-you.md). */
+export const OWNER_NAME_UNSET_LINE = 'What to call the owner: no name is set, so use none.'
+
+/**
+ * What only the one chat turn that holds the ask is told (docs/plans/what-bots-call-you.md). Its marked line is posted
+ * as a message of its own (`takeNameQuestion`).
+ */
+export const OWNER_NAME_INVITATION_LINE = `In this reply only, unless your owner already told you, ask in your own words what they'd like you to call them. Keep it brief and easy to skip. Put that question alone on the last line of your reply, starting with ${OWNER_NAME_QUESTION_MARKER}. Mousse removes the marker and shows that line as its own message, so don't ask it anywhere else.`
+
+/**
+ * The format of the packs frozen per activation. One frozen before what bots call the owner changed may name a made-up
+ * owner ("The owner is Wobbly Pickle."), so a pack without this version is built again (a waiting run's next turn too).
+ */
+const FROZEN_PACK_VERSION = 2
+
+/** Heads the chat rows a running epoch's later turn reads (`chatDelta`), each `[j<seq> · <time>] …`, oldest first. */
+const DELTA_ROWS_HEADING = 'New in the chat since your last turn (oldest first):'
 
 /** The situation of a running epoch's later turn (`situationUpdate`): what is not listed still holds. */
 export const SITUATION_UPDATE_HEADING = 'Situation (what changed since your last turn; the rest still holds):'
@@ -117,6 +139,11 @@ export interface BotContextPackOptions {
   /** The owner's time zone (settings); absent: the daemon's. */
   timeZone?: () => string | undefined
   situation?: (botId: string) => BotSituation
+  /**
+   * Whether the chat turn `activationId` holds the one ask for what to call the owner (docs/plans/what-bots-call-you.md):
+   * the profile service decides, and a turn that holds it is told to ask (`OWNER_NAME_INVITATION_LINE`).
+   */
+  ownerInvitation?: (botId: string, activationId: string) => boolean
   /** When a schedule was made: a schedule that never ran gets the owner's message from then. */
   scheduleCreatedAt?: (botId: string, scheduleId: string) => string | undefined
   /**
@@ -398,8 +425,10 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     const tz = zone() ?? Intl.DateTimeFormat().resolvedOptions().timeZone
     const lines: SituationFact[] = [{ key: 'now', text: `Now: ${timeLabel(now, tz)} (${tz}).`, always: true }]
     const line = (key: string, text: string, same?: string) => lines.push({ key, text, ...(same === undefined ? {} : { same }) })
-    if (facts.ownerName || facts.language)
-      line('owner', `The owner${facts.ownerName ? ` is ${facts.ownerName}` : ''}${facts.language ? `${facts.ownerName ? ' and' : ''} writes in ${facts.language}` : ''}.`)
+    // On every turn, set or not, so a later turn hears a change either way. The name is quoted: it is data, not words to follow.
+    if (facts.ownerName !== undefined)
+      line('owner', facts.ownerName === null ? OWNER_NAME_UNSET_LINE : `What to call the owner: ${JSON.stringify(facts.ownerName)}.`)
+    if (facts.language) line('ownerLanguage', `The owner writes in ${facts.language}.`)
     const lastOwner = store.getState<string>(botId, 'last_owner_msg_at')
     lines.push({ key: 'last_owner', text: lastOwner ? `The owner last wrote ${agoLabel(lastOwner, now)}.` : 'The owner has not written yet.', always: true })
     if (facts.openAsks?.length) line('asks', `Waiting for the owner: ${facts.openAsks.map((ask) => cut(ask, 80)).join('; ')}.`)
@@ -468,11 +497,11 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
   /** A pack built once per activation: the frozen text, or `build`'s, frozen now. */
   const frozen = (botId: string, activationId: string, build: () => string): string => {
     const key = `pack:${activationId}`
-    const saved = store.getState<{ text: string }>(botId, key)
-    if (saved?.text) return saved.text
+    const saved = store.getState<{ text: string; v?: number }>(botId, key)
+    if (saved?.text && saved.v === FROZEN_PACK_VERSION) return saved.text
     const text = build()
     store.write(() => {
-      store.setState(botId, key, { text, at: store.now() })
+      store.setState(botId, key, { text, v: FROZEN_PACK_VERSION, at: store.now() })
       store.pruneState(botId, 'pack:', 16)
     })
     return text
@@ -501,6 +530,8 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
         store.pruneState(botId, WISH_OVER_CAP_CARRIED_KEY, 16)
       })
     }
+    // The one turn of the whole profile that asks what to call the owner (while no name is set).
+    if (options.ownerInvitation?.(botId, activationId)) wishes.push(OWNER_NAME_INVITATION_LINE)
     const told = changes(botId, true, fresh)
     if (told) {
       store.write(() => {
@@ -564,7 +595,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       const { core, runNotes } = memoryBlocks(botId)
       blocks.push('Your memory changed outside this conversation. It is now as follows, and this copy wins over earlier ones.', core, runNotes)
     }
-    if (rows.length) blocks.push(`New in the chat since your last turn (oldest first):\n${rows.map(windowLine).join('\n')}`)
+    if (rows.length) blocks.push(`${DELTA_ROWS_HEADING}\n${rows.map(windowLine).join('\n')}`)
     // The jobs that changed since the base or the last update: the ledger stays in the conversation, kept current.
     const jobs = ledger(botId, epoch.jobsAt ?? epoch.startedAt)
     if (jobs.text) blocks.push(jobs.text)
@@ -757,20 +788,30 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
   const chatContext = (input: BotChatContextInput): BotChatContext => {
     const { botId, activationId } = input
     const key = `pack:${activationId}`
-    const saved = store.getState<{ text: string; epochId?: string; fresh?: boolean }>(botId, key)
-    // Frozen per activation, as every pack is: a continuation sends the same text, so the turn's cache holds.
-    if (saved?.text && saved.epochId) return { text: saved.text, fresh: saved.fresh === true, epochId: saved.epochId }
+    const saved = store.getState<{ text: string; epochId?: string; fresh?: boolean; v?: number }>(botId, key)
+    // Frozen per activation, as every pack is: a continuation sends the same text, so the turn's cache holds. One frozen
+    // in an older format is built again: a running epoch's update then says what changed (the owner line among it).
+    if (saved?.text && saved.epochId && saved.v === FROZEN_PACK_VERSION) return { text: saved.text, fresh: saved.fresh === true, epochId: saved.epochId }
     // A reply whose promises were not read yet (the daemon stopped right after it posted) is read before the list is shown.
     readPromises(botId, activationId)
     const freeze = (result: BotChatContext): BotChatContext => {
       store.write(() => {
-        store.setState(botId, key, { text: result.text, epochId: result.epochId, fresh: result.fresh, at: store.now() })
+        store.setState(botId, key, { text: result.text, epochId: result.epochId, fresh: result.fresh, v: FROZEN_PACK_VERSION, at: store.now() })
         store.pruneState(botId, 'pack:', 16)
       })
       return result
     }
     const epochKey = chatEpochKey(input.side)
-    const current = epochOf(botId, input.side)
+    let current = epochOf(botId, input.side)
+    // One an older build froze for this turn on the running epoch was never sent (the service stopped first), and moved
+    // the epoch's cursor past what it listed: it is built again from where it started, so the chat rows it held (a work
+    // report) still reach the conversation; an epoch it was the start of starts again.
+    const older = saved?.text && saved.epochId && current && !current.ended && current.id === saved.epochId ? saved : undefined
+    if (older?.fresh) current = { ...current!, ended: 'reload' }
+    else if (older) {
+      const from = /^\[j(\d+) ·/m.exec(older.text.split(`${DELTA_ROWS_HEADING}\n`)[1] ?? '')?.[1]
+      if (from !== undefined && Number(from) <= current!.deliveredSeq) current = { ...current!, deliveredSeq: Number(from) - 1 }
+    }
     const delta = (epoch: BotChatEpoch): BotChatContext => {
       const next = chatDelta(botId, activationId, epoch)
       store.write(() => store.setState(botId, epochKey, next.epoch))
@@ -779,7 +820,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     // A continuation never starts an epoch (its thread is not cleared): it reads what is new on the running one, or,
     // when that one ended meanwhile, the whole pack, as before epochs.
     if (!input.start) return current && !current.ended ? delta(current) : freeze({ text: chatPack(botId, activationId), fresh: false, epochId: current?.id ?? activationId })
-    const verdict = input.keep(current, digestState(botId))
+    const verdict = older?.fresh ? 'reload' : input.keep(current, digestState(botId))
     if (current && (!verdict || verdict === 'prepare')) {
       // Near the fold point the digest of the coming fold is written in the background, so it is ready when the epoch folds.
       if (verdict === 'prepare') requestDigest(botId, input.selection)

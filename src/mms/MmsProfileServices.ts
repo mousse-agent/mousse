@@ -1,4 +1,5 @@
 import { workWaits } from './bots/store/BotStore'
+import { botInvitationClaim, botInvitationLedger } from './bots/ownerInvitation'
 import { readSelfUpdateReport } from './updates/selfUpdateReport'
 import { remoteUpdatesFor } from './updates/remoteUpdates'
 import { UpdateRollouts } from './updates/rollout'
@@ -23,6 +24,7 @@ import { homedir, hostname } from 'os'
 import { MousseConfigStore } from './config/MousseConfigStore'
 import { MmsEventBus } from './events'
 import { SettingsStore } from './settings/SettingsStore'
+import { OwnerAddress } from './settings/OwnerAddress'
 import { normalizeExperimentalSettings, type MousseSettingsUpdate } from '../shared/settings'
 import { normalizeErrorReportSettings } from '../shared/bugReports'
 import { rewriteMovedDefaults } from './settings/movedDefaults'
@@ -312,6 +314,8 @@ export class MmsProfileServices {
   readonly domains: DomainHandlerRegistry
   readonly config: MousseConfigStore
   readonly settings: SettingsStore
+  /** What bots call the owner (docs/plans/what-bots-call-you.md): the only writer of `settings.profile.ownerAddress`. */
+  readonly ownerAddress: OwnerAddress
   private forgetBranchNamer?: () => void
   readonly providerAuth: ProviderAuthService
   readonly antigravity: AntigravityProviderService
@@ -590,6 +594,10 @@ export class MmsProfileServices {
     })
     this.events = new MmsEventBus()
     this.settings = new SettingsStore(config)
+    // Before any bot reads it: a profile without the record gets it once, from its old username as the file holds it.
+    // A bot's turn taking or spending the chat ask shows in every window at once (their setup fields hide).
+    this.ownerAddress = new OwnerAddress(config, undefined, () => this.ownerAddressChanged())
+    this.ownerAddress.migrate()
     // Before anything reads or moves a worktree: the folders this profile chose for them are Mousse's (`worktreeLayout`).
     setWorktreeFolders(homeDir, this.settings.get().storage)
     this.providerAuth = shared.providerAuth
@@ -978,6 +986,16 @@ export class MmsProfileServices {
       // A resumed bot's due schedules are claimed at once; before the scheduler started this does nothing.
       settings: this.settings,
       settingsChanged: (settings) => this.events.emit({ channel: 'protocol:event', data: { type: 'settings.changed', data: { settings } } }),
+      // What bots call the owner: a name saved from a chat shows at once in every window's Settings.
+      ownerAddress: {
+        asking: (activationId) => this.ownerAddress.asking(activationId),
+        spend: (activationId) => this.ownerAddress.spend(activationId),
+        setName: (name) => {
+          const saved = this.ownerAddress.setName(name)
+          this.ownerAddressChanged()
+          return saved
+        }
+      },
       schedulesChanged: () => { this.scheduled?.wake() },
       // A device's limit now, for a turn held to it; while Bridge is off it can't be read, and the saved limit holds.
       deviceLimit: (botId, node) => this.botReach?.turnLimit?.(botId, node),
@@ -1092,6 +1110,8 @@ export class MmsProfileServices {
           asksFirstEnabled: () => botAsksFirst(this.settings.get()),
           filesFolder: (botId) => botFilesFolder(homeDir, botId),
           situation: (botId) => this.botSituation(botId),
+          // The one chat ask (docs/plans/what-bots-call-you.md): only a greeting or a reply to the owner can hold it.
+          ownerInvitation: botInvitationClaim(store, this.ownerAddress),
           scheduleCreatedAt: (botId, scheduleId) => this.botSchedules?.get(botId, scheduleId)?.createdAt,
           jobs: (botId, limit, since) => store.recentJobs(botId, limit, since),
           jobOn: (botId, threadId) => store.latestJobOn(botId, threadId),
@@ -1129,6 +1149,8 @@ export class MmsProfileServices {
       return { journal, context, progress: memory, ownerAskMemory: memory, memory: admin, supervision: botProcesses }
     })
     this.botStore = opened?.store ?? null
+    // Whether the chat turn that holds the one ask can still post its name question.
+    if (opened) this.ownerAddress.bind(botInvitationLedger(opened.store, (activationId) => opened.engine.replyPending(activationId)))
     let pillBotsEnsured = false
     const ensurePillBots = (): void => {
       if (!opened) return
@@ -2802,12 +2824,18 @@ export class MmsProfileServices {
     return this.threadDeletes.finishCutShort(skip)
   }
 
+  /** What bots call the owner changed outside a window's request (a bot's chat): every window reads the settings again. */
+  private ownerAddressChanged(): void {
+    this.events.emit({ channel: 'protocol:event', data: { type: 'settings.changed', data: { settings: this.settings.get() } } })
+  }
+
   /** What a bot's context pack says about the present (bot-context.md §5.1): the owner's name, open asks and schedules. */
   private botSituation(botId: string): BotSituation {
     const engine = this.personalBots
     const store = this.botStore
     if (!engine || !store) return {}
-    const ownerName = this.settings.get().profile.username.trim()
+    // The name the owner gave, or null (unset): never any other name.
+    const ownerName = this.ownerAddress.name()
     const openAsks = store.openAsks(botId).filter((ask) => ask.messageId !== null).map((ask) => engine.chat.card(ask).title)
     const schedules = engine.listSchedules(botId).map((schedule) => ({ label: schedule.label, ...(schedule.nextAt ? { nextAt: schedule.nextAt } : {}) }))
     // What its work is doing and what it will say later, so a chat turn answers "how's it going?" without a tool.
@@ -2823,7 +2851,7 @@ export class MmsProfileServices {
     // The owner's custom slots: the chat routes work whose job matches one to it (`work_start`'s `slot`).
     const slots = engine.customSlots(botId).map((slot) => ({ name: slot.name, ...(slot.description ? { description: slot.description } : {}) }))
     return {
-      ...(ownerName ? { ownerName } : {}), ...(openAsks.length ? { openAsks } : {}), ...(schedules.length ? { schedules } : {}),
+      ownerName, ...(openAsks.length ? { openAsks } : {}), ...(schedules.length ? { schedules } : {}),
       work, ...(reminders.length ? { reminders } : {}), ...(blocked.length ? { blocked } : {}), ...(questions.length ? { questions } : {}),
       ...(slots.length ? { slots } : {})
     }

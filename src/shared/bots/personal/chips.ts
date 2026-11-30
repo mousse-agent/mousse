@@ -211,6 +211,7 @@ function classify(name: string, input: unknown, ctx: BotChipContext): Classified
       return words ? { kind: 'depth', icon: 'think', live: words } : null
     }
     case 'set_profile': return { kind: 'profile', icon: 'name', live: 'updating its profile' }
+    case 'save_owner_name': return { kind: 'profile', icon: 'name', live: 'saving your name' }
     // `use_model` (#673): the owner sees the change, never the model's name (About → Runs on names it).
     case 'use_model': return { kind: 'model', icon: 'think', live: 'switching models' }
     case 'consult': {

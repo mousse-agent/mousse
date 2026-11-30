@@ -37,6 +37,13 @@ export const BOT_OWN_APP_TOOLS: readonly string[] = [
 export const BOT_WORK_TOOLS: readonly string[] = ['work_start', 'model_list', 'work_list', 'work_stop', 'work_note', 'remind', 'reminder_list', 'reminder_cancel', 'wake', 'watch_start', 'watch_list', 'watch_stop']
 
 /**
+ * Saving what every bot calls the owner (docs/plans/what-bots-call-you.md): only a chat turn has it, never work, a
+ * consult or a subagent, and it saves only a name a message the owner typed in that turn gives. Always on and never
+ * grantable, like the chat's other tools.
+ */
+export const BOT_OWNER_NAME_TOOL = 'save_owner_name'
+
+/**
  * The tools a bot's work splits a job among subagents with: start one on a title and a brief (on the work's model, or one
  * from `model_list`), send it a follow-up, wait for it, read its result, stop it. Like memory they are always on and
  * never grantable: they give no power the work lacks, since each subagent is compiled from the same grant and holds less
@@ -381,6 +388,7 @@ const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   ...BOT_QUICK_ACTION_TOOLS,
   ...BOT_TASK_TOOLS,
   ...BOT_WORK_TOOLS,
+  BOT_OWNER_NAME_TOOL,
   'work_wait',
   ...BOT_SUBAGENT_TOOLS,
   ...BOT_MEMORY_TOOLS,

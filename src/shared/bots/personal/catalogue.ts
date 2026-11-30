@@ -34,6 +34,8 @@ export const BOT_CORE_TOOLS: readonly string[] = [
   'permission_ask', 'question_ask',
   // A card under a message: listed only in a group, Codex asked the owner instead of showing one (§15).
   'show_card',
+  // Saving what to call the owner (the chat's only): the base instructions name it, so it is never a lookup away.
+  'save_owner_name',
   // The chat's work is a variant of three of these (S7d4a): work_start, work_note and work_list before them.
   'thread_list', 'thread_read', 'thread_send', 'thread_create', 'thread_archive',
   // A run's own: its report, its wait, its schedule's end; and the web, which the chat calls too, for a quick lookup.

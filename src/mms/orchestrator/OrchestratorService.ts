@@ -452,6 +452,7 @@ import { ComputerUseDriver } from '../computerUse/ComputerUseDriver'
 import { ComputerUseSetupRequests } from '../computerUse/ComputerUseSetupRequests'
 import { computerNameIfKnown } from '../computerName'
 import { computerUseAllowed } from '../run/mcp/appTools/computer'
+import { takeNameQuestion, withoutNameQuestion } from '../../shared/ownerAddress'
 
 /** What an agent in a private thread is told when it asks for work on another computer. */
 const PRIVATE_THREAD_REMOTE_REFUSAL = 'This is a private thread: it stays on this computer, so it cannot start or continue subagents on other computers.'
@@ -1549,6 +1550,19 @@ export class OrchestratorService extends EventEmitter {
     const mask = this.secretMaskerFor?.(threadId)
     if (!mask) return
     for (const message of messages) maskInPlace(message, mask)
+  }
+
+  /**
+   * A message of a bot's chat (its home thread) as the message events send it to windows, phones and other computers:
+   * without the name question the bot marks for the chat (docs/plans/what-bots-call-you.md, `withoutNameQuestion`),
+   * which the chat posts as a message of its own. A copy: while the turn runs the thread keeps what the bot wrote, which
+   * its reply is read from; the turn's end drops it from the stored row. Reads of the stored thread are not filtered.
+   */
+  private shownMessage(threadId: string, message: ChatMessage): ChatMessage {
+    if (message.role !== 'assistant' || typeof message.content !== 'string' || !message.content.includes('[')) return message
+    const content = withoutNameQuestion(message.content)
+    if (content === message.content || this.botDispatcher?.homeOf?.(threadId) !== threadId) return message
+    return { ...message, content }
   }
   /**
    * The Automations inbox's hooks: each scheduled run's hidden first message (the report levels, the automation's
@@ -11962,7 +11976,7 @@ export class OrchestratorService extends EventEmitter {
 
   private emitThreadMessages(threadId: string, messages: ChatMessage[], replace = false): void {
     this.maskThreadSecrets(threadId, messages)
-    const visible = messages.filter((message) => !message.hidden)
+    const visible = messages.filter((message) => !message.hidden).map((message) => this.shownMessage(threadId, message))
     this.emit('thread-messages', { threadId, messages: [...visible], ...(replace ? { replace: true } : {}) })
     // Legacy unscoped mirror only for the GUI-bound (selected) thread.
     if (threadId === this.boundSession.threadId) {
@@ -11980,16 +11994,17 @@ export class OrchestratorService extends EventEmitter {
     const changed = session.messages.filter((message) => !rowsAtStart.has(message) && !message.hidden)
     if (!changed.length) return
     this.maskThreadSecrets(session.threadId, changed)
-    this.emit('thread-messages', { threadId: session.threadId, messages: changed, partial: true })
+    this.emit('thread-messages', { threadId: session.threadId, messages: changed.map((message) => this.shownMessage(session.threadId, message)), partial: true })
   }
 
   /** Always emit thread-scoped add; legacy `message` only for the bound session. */
   private emitMessageAdded(message: ChatMessage): void {
     const threadId = this.session.threadId
     this.maskThreadSecrets(threadId, [message])
-    this.emit('thread-message', { threadId, message })
+    const shown = this.shownMessage(threadId, message)
+    this.emit('thread-message', { threadId, message: shown })
     if (threadId === this.boundSession.threadId) {
-      this.emit('message', message)
+      this.emit('message', shown)
     }
   }
 
@@ -11997,9 +12012,10 @@ export class OrchestratorService extends EventEmitter {
   private emitMessageUpdated(message: ChatMessage): void {
     const threadId = this.session.threadId
     this.maskThreadSecrets(threadId, [message])
-    this.emit('thread-message-updated', { threadId, message })
+    const shown = this.shownMessage(threadId, message)
+    this.emit('thread-message-updated', { threadId, message: shown })
     if (threadId === this.boundSession.threadId) {
-      this.emit('message-updated', message)
+      this.emit('message-updated', shown)
     }
   }
 
@@ -17911,6 +17927,15 @@ export class OrchestratorService extends EventEmitter {
           resultText = redactAppletFences(displayText, placed ? published : { after: [...(published.at?.values() ?? []), ...(published.after ?? [])] })
         }
       }
+    }
+
+    // A bot's home thread keeps its chat reply without the name question it marked, which the chat posts as a message of
+    // its own (docs/plans/what-bots-call-you.md); the turn's reply below is read with it. A reply whose applets were
+    // published keeps its text, where they stand; work never marks one.
+    if (opts?.bot?.lane === 'chat' && finalMessageId) {
+      const row = session.messages.find((message) => message.id === finalMessageId)
+      const shown = row && !row.presentationParts ? takeNameQuestion(row.content).text : undefined
+      if (row && shown !== undefined && shown !== row.content) this.updateStreamingAssistantMessage(finalMessageId, shown, false, responseMetadata)
     }
 
     for (const action of actions) {

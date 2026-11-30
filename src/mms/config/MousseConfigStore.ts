@@ -431,11 +431,15 @@ export class MousseConfigStore {
   }
 
   persist(): void {
+    this.write(this.conf)
+  }
+
+  private write(conf: MousseConf): void {
     // Mirrors must never write: their in-memory conf is loaded once and can go
     // stale relative to daemon-owned sections (e.g. scheduled). A whole-file write
     // from a stale mirror silently reverts those sections on disk.
     if (!this.autoPersist) return
-    const payload = { ...this.conf } as Record<string, unknown>
+    const payload = { ...conf } as Record<string, unknown>
     if (this.scope === 'installation') {
       for (const key of MOUSSE_CONF_PROFILE_KEYS) delete payload[key]
     } else if (this.scope === 'profile') {
@@ -444,6 +448,19 @@ export class MousseConfigStore {
       delete payload.bots
     }
     atomicWriteJson(this.confPath, payload)
+  }
+
+  /**
+   * Replaces one key under `settings.profile` whole (a merge could not remove a field of it): the file is written first,
+   * and only then the live copy changes, so a failed write throws and leaves both as they were.
+   */
+  replaceProfileKey(key: string, value: unknown): void {
+    this.assertPersonalMutation('settings')
+    if (['__proto__', 'prototype', 'constructor'].includes(key)) throw new Error('Unsafe config key path')
+    const profile = { ...(this.conf.settings?.profile ?? {}), [key]: structuredClone(value) }
+    const next: MousseConf = { ...this.conf, settings: { ...this.conf.settings, profile: profile as MousseSettingsSection['profile'] } }
+    this.write(next)
+    this.conf = next
   }
 
   /** Writes one key under `settings.runs` and keeps the others. */

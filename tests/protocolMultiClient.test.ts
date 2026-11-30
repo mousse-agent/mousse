@@ -47,9 +47,9 @@ describe('daemon protocol across clients', () => {
   it('GUI and CLI clients share the same daemon settings and jobs', async () => {
     const gui = await connect('gui')
     const cli = await connect('cli')
-    await gui.request('settings.set', { partial: { profile: { username: 'shared' } } })
-    const fromCli = await cli.request<{ settings: { profile: { username: string } } }>('settings.get')
-    expect(fromCli.settings.profile.username).toBe('shared')
+    await gui.request('settings.set', { partial: { appearance: { renderMath: false } } })
+    const fromCli = await cli.request<{ settings: { appearance: { renderMath: boolean } } }>('settings.get')
+    expect(fromCli.settings.appearance.renderMath).toBe(false)
 
     const job = await cli.request<{ job: { id: string } }>('scheduled.create', {
       input: { name: 'shared-job', prompt: 'x', schedule: { kind: 'interval', minutes: 45 } }
@@ -144,11 +144,11 @@ describe('daemon protocol across clients', () => {
     const unsub = b.onEvent((ev) => {
       if (ev.type === 'settings.changed') seen.push(ev)
     })
-    await a.request('settings.set', { partial: { profile: { username: 'event-user' } } })
+    await a.request('settings.set', { partial: { appearance: { renderMath: false } } })
     await new Promise((r) => setTimeout(r, 300))
     expect(seen.length).toBeGreaterThanOrEqual(1)
-    const data = seen[0].data as { settings?: { profile?: { username?: string } } }
-    expect(data?.settings?.profile?.username).toBe('event-user')
+    const data = seen[0].data as { settings?: { appearance?: { renderMath?: boolean } } }
+    expect(data?.settings?.appearance?.renderMath).toBe(false)
     unsub()
     await a.close()
     await b.close()

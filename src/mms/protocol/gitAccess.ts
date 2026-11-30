@@ -207,6 +207,8 @@ export const GIT_ACCESS = {
   'skills.openFolderIntent': 'none',
   'settings.get': 'none',
   'settings.set': 'none',
+  'ownerAddress.set': 'none',
+  'ownerAddress.shown': 'none',
   'settings.getOptions': 'none',
   'settings.titleOptions': 'none',
   'providers.getUsage': 'none',

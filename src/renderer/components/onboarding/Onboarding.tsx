@@ -17,6 +17,8 @@ import { ProviderIcon } from '../../lib/providerIcons'
 import { openAddProvider, openSettingsSection } from '../../lib/settingsNavigation'
 import { listProjectAndStartThread } from '../../lib/threadActions'
 import { useAppStore } from '../../stores/appStore'
+import { OWNER_NAME_MAX, ownerNameFieldDue } from '../../../shared/ownerAddress'
+import { claimOwnerNameField, saveSetupOwnerName, useOwnerAddress } from '../../lib/ownerAddress'
 import { mousseIdSignedIn, useMousseId, useMousseIdAvailable } from '../../stores/mousseIdStore'
 import { MousseLogoOutline } from '../MousseLogoOutline'
 import { CommandBox } from '../providers/parts'
@@ -24,6 +26,7 @@ import { formatVersion, iconIdOf, isApiInstance } from '../providers/providerVie
 import { shortPath } from '../newThreadPickerLogic'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Spinner } from '../ui/Spinner'
+import { showToast } from '../ui/Toast'
 import { WindowCaptionButtons } from '../WindowCaptionButtons'
 import '../../styles/settings.css'
 import '../../styles/providers.css'
@@ -112,7 +115,34 @@ function Onboarding() {
   const needs: { step: Step; label: string }[] = []
   if (!anyReady) needs.push({ step: 'connect', label: 'connect an AI' })
   if (!project) needs.push({ step: 'project', label: 'pick a project' })
-  const done = () => finish(project)
+  // What should bots call you? (docs/plans/what-bots-call-you.md): on Welcome, in the one window that claims it, while no
+  // name is set and no bot asked yet, once per profile. Once shown it stays for this setup, its words kept across Back.
+  // Leaving Welcome saves a name typed there, without waiting, while no name is set or it is still the one this field
+  // saved (a correction after Back); one saved elsewhere since stays, and the page says it wasn't saved. A save that
+  // fails says so and offers Retry, and setup goes on either way.
+  const profileId = useAppStore((state) => state.profileId)
+  const owner = useOwnerAddress()
+  const [askName, setAskName] = useState(false)
+  const [nameDraft, setNameDraft] = useState('')
+  // The name last sent, and the one this field last saved.
+  const sentName = useRef('')
+  const savedName = useRef('')
+  useEffect(() => {
+    if (askName || step !== 'welcome' || owner === undefined) return
+    void claimOwnerNameField(profileId, 'setup', ownerNameFieldDue(owner ?? undefined, 'setup')).then((claimed) => { if (claimed) setAskName(true) })
+  }, [askName, step, owner, profileId])
+  const keepName = () => {
+    const name = nameDraft.trim()
+    if (!askName || !name || name === sentName.current) return
+    sentName.current = name
+    // What it replaces is read now: a Retry of this save never replaces a name this field saved after it.
+    const replaces = savedName.current || undefined
+    void runWithToast('save what bots call you', async () => {
+      if (await saveSetupOwnerName(name, replaces)) savedName.current = name
+      else showToast({ message: 'Not saved: bots already use another name. Change it in Settings.', tone: 'error' })
+    }, { retry: true })
+  }
+  const done = () => { if (step === 'welcome') keepName(); finish(project) }
   const body = useRef<HTMLDivElement>(null)
   const shown = useRef(step)
   useEffect(() => {
@@ -139,7 +169,7 @@ function Onboarding() {
             <img src={art.src} alt={art.alt} draggable={false} />
           </div>
           <div className="onb-content" key={`content-${step}`}>
-            {step === 'welcome' && <WelcomeSection />}
+            {step === 'welcome' && <WelcomeSection {...(askName ? { name: { value: nameDraft, onChange: setNameDraft } } : {})} />}
             {step === 'connect' && <ConnectSection snapshots={snapshots} />}
             {step === 'project' && <ProjectSection project={project} />}
             {step === 'phone' && <PhoneSection />}
@@ -185,7 +215,7 @@ function Onboarding() {
                   Start chatting
                 </button>
               ) : (
-                <button type="button" className="btn btn-primary onb-btn onb-btn-primary" onClick={() => setIndex(at + 1)}>
+                <button type="button" className="btn btn-primary onb-btn onb-btn-primary" onClick={() => { if (step === 'welcome') keepName(); setIndex(at + 1) }}>
                   {step === 'welcome' ? 'Get started' : 'Next'}
                 </button>
               )}
@@ -218,10 +248,30 @@ function SectionHead({ title, children }: { title: string; children: ReactNode }
   )
 }
 
-function WelcomeSection() {
+/** `name`: the optional field for what bots call you, while it is asked. */
+function WelcomeSection({ name }: { name?: { value: string; onChange: (value: string) => void } }) {
   return (
     <section className="onb-section" aria-label="Welcome">
       <SectionHead title="Welcome to Mousse">A few quick steps and you’re ready to start.</SectionHead>
+      {name && (
+        <SettingsGroup className="onb-group">
+          <SettingsRow
+            title="What should bots call you?"
+            description="Optional. Change it later in Settings."
+            control={
+              <input
+                className="settings-input"
+                aria-label="What should bots call you?"
+                placeholder="Your name"
+                maxLength={OWNER_NAME_MAX}
+                spellCheck={false}
+                value={name.value}
+                onChange={(event) => name.onChange(event.target.value)}
+              />
+            }
+          />
+        </SettingsGroup>
+      )}
     </section>
   )
 }

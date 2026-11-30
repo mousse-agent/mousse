@@ -239,6 +239,11 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-11-30',
     text: 'Save all separate new asks in the owner message with asks_save before starting work. Use the returned ask to start its job and update the item Mousse keeps for it. On a wake-up or notice, continue only its assigned work. If a cleanup schedule adds owner items from recent chat, take that line out. Use item_save for a separate promise you make.',
     gone: [/Call it first, with a brief/i, /item_save what comes next/i, /adds an item for each ask or promise that has none/i]
+  },
+  {
+    id: 45,
+    date: '2026-11-30',
+    text: "Your owner's name now comes only from your situation. If none is set, use no name, even if you used one before."
   }
 ]
 

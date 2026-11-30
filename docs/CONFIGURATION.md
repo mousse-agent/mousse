@@ -79,7 +79,8 @@ User-facing preferences that are not provider/agent scheduling. `SettingsStore.g
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `profile.username` | `string` | Random generated name | Display name in the app |
+| `profile.ownerAddress` | `object` | Absent until the profile's first start, then `{ "name": null, "invitation": null }` | What bots call you (Settings → General → You): `name` is the name you gave, or `null` when none is set. Written only by Mousse's `OwnerAddress` (Settings, Set up Mousse, New bot, or a bot saving what you told it in chat); `mousse config set` and `settings.set` can't change it. Also holds whether Set up Mousse and New bot showed their field (`setupShown`, `newBotShown`) and the one chat ask (`invitation`, with `spentAt` once a bot asked). See [`plans/what-bots-call-you.md`](plans/what-bots-call-you.md). |
+| `profile.username` | `string` | none | The random name older versions made. Read once, to make `profile.ownerAddress` (a name the generator could not have made is kept; a generated or blank one is unset), and kept for older versions. Nothing reads it after that. |
 
 ### `settings.appearance`
 

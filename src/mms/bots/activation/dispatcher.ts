@@ -28,6 +28,8 @@ export interface BotTurnDispatcher {
   settle(payload: BotTurnPayload, outcome: { text?: string; messageId?: string; unanswered?: boolean }): void
   /** The bot's name when `threadId` is one of its threads: ordinary sends there are refused. */
   ownerOf(threadId: string): string | undefined
+  /** The chat thread (home) of the bot `threadId` is one of, if it is a bot's: its chat replies' events are filtered. */
+  homeOf?(threadId: string): string | undefined
 }
 
 export interface PreparedBotTurn {

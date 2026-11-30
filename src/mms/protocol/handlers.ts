@@ -60,6 +60,7 @@ import { isBotId } from '../bots/definitions/BotDefinitionStore'
 import { privateThreadOf } from '../automations/sharedAutomations'
 import { AGENT_JOB_LIMIT_RANGES, AGENT_JOB_LIMIT_SETTINGS, type AgentJobLimitKey } from '../../shared/agentJobLimits'
 import type { MousseConfigStore } from '../config/MousseConfigStore'
+import { OwnerNameRefused } from '../settings/OwnerAddress'
 import type { ScheduledConfigSection } from '../config/types'
 import { AppError, createErrorProvider, knownAppError } from '../../shared/errors'
 import type { DiscardedCopy, GitOperationHandle } from '../git/GitService'
@@ -4688,6 +4689,39 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // Fan-out so all clients observe the same daemon-owned settings immediately.
       ctx.emitEvent?.('settings.changed', { settings })
       return { settings }
+    }
+    // What bots call the owner (docs/plans/what-bots-call-you.md): the owner's own Settings, Set up Mousse and New bot,
+    // at a Mousse window of this computer only; no CLI, agent or other computer. `settings.set` can't change it.
+    case 'ownerAddress.set': {
+      if (!isLocalWindow(ctx) || ctx.connection?.bridgeCaller) throw new DomainRpcError('forbidden', 'Only a Mousse window on this computer sets what bots call you')
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['name', 'setup', 'replaces'])
+      if (p.name !== null && typeof p.name !== 'string') throw new DomainRpcError('invalid_params', 'name is text, or null to clear it')
+      if (p.setup !== undefined && typeof p.setup !== 'boolean') throw new DomainRpcError('invalid_params', 'setup is true or false')
+      if (p.replaces !== undefined && (typeof p.replaces !== 'string' || p.setup !== true)) throw new DomainRpcError('invalid_params', 'replaces is the name a setup field saved before')
+      let saved: boolean
+      try {
+        // A blank name clears it, as null does, and opens the chat ask again. From setup: only while no name is set, or
+        // while it is still the name that field saved (`replaces`).
+        saved = ctx.mms.ownerAddress.setName(typeof p.name === 'string' && p.name.trim() ? p.name : null, p.setup === true, typeof p.replaces === 'string' ? p.replaces : undefined)
+      } catch (error) {
+        if (error instanceof OwnerNameRefused) throw new DomainRpcError('invalid_params', error.message)
+        throw new DomainRpcError('owner_name_not_saved', error instanceof Error ? error.message : String(error))
+      }
+      const settings = ctx.mms.settings.get()
+      if (saved) ctx.emitEvent?.('settings.changed', { settings })
+      return { saved, settings }
+    }
+    case 'ownerAddress.shown': {
+      if (!isLocalWindow(ctx) || ctx.connection?.bridgeCaller) throw new DomainRpcError('forbidden', 'Only a Mousse window on this computer shows what bots call you')
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['surface'])
+      if (p.surface !== 'setup' && p.surface !== 'newBot') throw new DomainRpcError('invalid_params', 'surface is setup or newBot')
+      // Only the window that gets the claim shows the field.
+      const claimed = ctx.mms.ownerAddress.claimField(p.surface)
+      const settings = ctx.mms.settings.get()
+      if (claimed) ctx.emitEvent?.('settings.changed', { settings })
+      return { claimed, settings }
     }
     case 'settings.titleOptions': {
       // Settings → Agents → Thread titles, from cached state only: no provider check, no bot model read is waited for.
