@@ -20,6 +20,13 @@ import { snapshot } from '../providerSnapshotFixture'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
+/** Every toast's line, as it is shown. */
+const toasts = vi.hoisted(() => [] as string[])
+vi.mock('../../src/renderer/components/ui/Toast', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/renderer/components/ui/Toast')>()
+  return { ...real, showToast: (input: { message?: string }) => { toasts.push(input.message ?? ''); return real.showToast(input) } }
+})
+
 const PROFILE = 'profile-1'
 const site: Project = { id: 'p-site', name: 'website', path: '/home/me/website', createdAt: '2026-11-23T10:00:00.000Z', order: 0 }
 const draft = { id: 't-draft', name: 'New Chat', projectId: null }
@@ -137,6 +144,7 @@ describe('What should bots call you?', () => {
   function owner(initial: Record<string, unknown>, claimedElsewhere = false) {
     record = initial
     saved = []
+    toasts.length = 0
     forgetOwnerNameClaims()
     const mousse = window.mousse as unknown as { settings?: unknown; platformRequest: { request: (method: string, params?: unknown) => Promise<unknown> } }
     const base = mousse.platformRequest.request
@@ -145,7 +153,10 @@ describe('What should bots call you?', () => {
       if (!method.startsWith('ownerAddress.')) return base(method, params)
       saved.push([method, params])
       if (method === 'ownerAddress.set') {
-        record = { ...record, name: (params as { name: string }).name }
+        const { name, setup, replaces } = params as { name: string; setup?: boolean; replaces?: string }
+        // A setup save keeps a name saved since, unless it is the one this field saved.
+        if (setup && record.name !== null && record.name !== replaces) return { saved: false, settings: { profile: { ownerAddress: record } } }
+        record = { ...record, name }
         return { saved: true, settings: { profile: { ownerAddress: record } } }
       }
       const claimed = !claimedElsewhere && !record.setupShown
@@ -186,6 +197,30 @@ describe('What should bots call you?', () => {
     await click('Skip setup')
     expect(page()).toBeNull()
     expect(saved.at(-1)).toEqual(['ownerAddress.set', { name: 'Ana', setup: true }])
+  })
+
+  it('a name corrected on Welcome replaces the one it saved', async () => {
+    owner({ name: null, invitation: null })
+    await mount()
+    await type('Sam')
+    await click('Get started')
+    await click('Back')
+    await type('Samuel')
+    await click('Get started')
+    expect(saved.at(-1)).toEqual(['ownerAddress.set', { name: 'Samuel', setup: true, replaces: 'Sam' }])
+    expect(record.name).toBe('Samuel')
+    expect(toasts).toEqual([])
+  })
+
+  it('a name saved elsewhere first stays, and Welcome says its own was not saved', async () => {
+    owner({ name: null, invitation: null })
+    await mount()
+    await type('Sam')
+    // Settings in another window saves Alex before this window hears of it.
+    record = { ...record, name: 'Alex' }
+    await click('Get started')
+    expect(record.name).toBe('Alex')
+    expect(toasts).toEqual(['Not saved: bots already use another name. Change it in Settings.'])
   })
 
   it('shows only in the window that got it', async () => {

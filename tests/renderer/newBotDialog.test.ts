@@ -724,6 +724,48 @@ describe('What should bots call you?', () => {
     expect(calls.map(([method]) => method)).toEqual(['ownerAddress.shown'])
   })
 
+  it('a name typed there is kept through closing on Runs on, and saved on Create bot after the dialog opens again there', async () => {
+    owner(UNSET)
+    await open([])
+    await toAbout()
+    await settle()
+    await type(ownerBox()!, 'Sam')
+    await toRunsOn('Sort my inbox.')
+    await act(async () => useBotsStore.getState().closeNewBot())
+    await act(async () => useBotsStore.setState({ newBotOpen: true }))
+    await settle()
+    expect(stepNow()).toBe('runsOn')
+    await click(createButton())
+    await settle()
+    expect(calls).toEqual([['ownerAddress.shown', { surface: 'newBot' }], ['ownerAddress.set', { name: 'Sam', setup: true }]])
+    expect(creates()).toHaveLength(1)
+  })
+
+  it('after this window moves to another profile, that profile\'s own claim decides', async () => {
+    const first = useAppStore.getState().profileId
+    owner(UNSET)
+    try {
+      act(() => useAppStore.setState({ profileId: 'profile-a' }))
+      await open([])
+      await toAbout()
+      await settle()
+      expect(ownerBox()).not.toBeNull()
+      await act(async () => useBotsStore.getState().closeNewBot())
+      // Profile B, whose field another window got.
+      record = { ...UNSET }
+      claimedElsewhere = true
+      act(() => useAppStore.setState({ profileId: 'profile-b' }))
+      await act(async () => changed?.({ profile: { ownerAddress: record } }))
+      await act(async () => useBotsStore.setState({ newBotOpen: true }))
+      await settle()
+      expect(stepNow()).toBe('about')
+      expect(ownerBox()).toBeNull()
+      expect(calls).toEqual([['ownerAddress.shown', { surface: 'newBot' }], ['ownerAddress.shown', { surface: 'newBot' }]])
+    } finally {
+      act(() => useAppStore.setState({ profileId: first }))
+    }
+  })
+
   it('an empty field saves nothing', async () => {
     owner(UNSET)
     await open([])
