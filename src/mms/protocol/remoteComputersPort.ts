@@ -25,8 +25,9 @@ export interface RemoteComputersPort {
   /** This computer's own Net node id, when it has one: an id another computer qualifies with it is one of this computer's. */
   self?(): string | undefined
   /**
-   * The versions of the routed rows `node` takes, asked once per link: the step that reaches the computer, which a call
-   * gives a deadline of its own (`signal`). Throws like `call` when it cannot be asked (offline, Bridge off, not shared).
+   * The versions of the routed rows `node` takes, read once per link through the routed client: gated on the computer's
+   * status as a call is, so a computer connecting is waited for (within the client's own limit). `signal` ends this
+   * caller's wait. Throws like `call` when it cannot be asked (offline, needs an update, not letting this one in).
    */
   versions?(node: string, signal?: AbortSignal): Promise<Record<string, number> | undefined>
   /** One routed call to `node`. Throws a `DomainRpcError` a person could read (offline, outdated, refused). */

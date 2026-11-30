@@ -239,11 +239,12 @@ export class RoutedClient {
 
   /**
    * The versions `node` advertises, read like a call: a computer that cannot be asked fails with what a person would
-   * see (offline, outdated), never with a bare transport error.
+   * see (offline, outdated), never with a bare transport error. Gated on its status as a call is, and read once per
+   * session: a later read answers what the first one learned. `signal` ends only this caller's wait for the computer.
    */
-  async versionsOrRefusal(node: NodeId): Promise<Record<string, number> | undefined> {
+  async versionsOrRefusal(node: NodeId, signal?: AbortSignal): Promise<Record<string, number> | undefined> {
     const computer = this.deps.computer(node)
-    const session = await this.sessionFor(node, computer)
+    const session = await this.sessionFor(node, computer, signal)
     return this.guard(node, session, computer, () => this.versions(node, session))
   }
 

@@ -1,5 +1,5 @@
 import { isThreadStarted } from '../../shared/threadTitle'
-import { callable, unreachableRefusal, type ComputerStatusKind } from '../../shared/netEngine/computerStatus'
+import type { ComputerStatusKind } from '../../shared/netEngine/computerStatus'
 import { profilerService } from '../diagnostics/profilerService'
 import type { BugReportService } from '../bugReports/BugReportService'
 import { turnTimingMark } from '../diagnostics/turnTiming'
@@ -6374,14 +6374,11 @@ export class OrchestratorService extends EventEmitter {
     const computer = found.computer
     const at = { computer: computer.name }
     // That computer decides, by the access level it gives this one and its agent reach (`remoteAgent.ts` there).
-    // A computer connecting is called: the call waits for it. Otherwise its status says why not.
-    if (!callable(computer.status)) {
-      const refusal = unreachableRefusal(computer.status, computer.name)
-      return refuse(refusal.code, refusal.message, at)
-    }
-    // Never an unmarked call: a computer that does not know the agent mark would take the launch as a person's.
+    // Never an unmarked call: a computer that does not know the agent mark would take the launch as a person's. Its
+    // versions are the first thing asked of it, through the routed client: a computer connecting is waited for, and one
+    // that cannot be asked (offline, needs an update, not letting this one in) is refused with that call's own reason.
     try {
-      if (!(await this.remoteComputers.takesAgentMark(computer.node, AbortSignal.timeout(20_000))))
+      if (!(await this.remoteComputers.takesAgentMark(computer.node)))
         return refuse('computer_outdated', `Update Mousse on ${computer.name} to start threads there: it does not know calls an agent makes.`, at)
     } catch (error) {
       const failed = remoteThreadRefusal(error, computer.name)
@@ -6505,11 +6502,12 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * `routedBot` for a launch's first message, when `node` takes it. A computer from before it, or one whose versions
-   * cannot be read now, gets none, so every attempt of the launch sends what the first one did.
+   * cannot be read now, gets none, so every attempt of the launch sends what the first one did. The versions are those
+   * the routed client read for its session (the launch's own check read them just before).
    */
   private async routedBotFor(node: string, bot: BotSender): Promise<RoutedAgentBot | undefined> {
     try {
-      const versions = await this.remoteComputers?.versions?.(node, AbortSignal.timeout(20_000))
+      const versions = await this.remoteComputers?.versions?.(node)
       return (versions?.['orchestrator.send'] ?? 0) >= ROUTED_AGENT_BOT_SINCE ? this.routedBot(bot) : undefined
     } catch {
       return undefined
@@ -9670,10 +9668,8 @@ export class OrchestratorService extends EventEmitter {
     const computer = found.computer
     if (!prior) {
       // That computer decides, by the access level it gives this one and its agent reach.
-      if (!callable(computer.status)) {
-        const refusal = unreachableRefusal(computer.status, computer.name)
-        return refuse(refusal.code, refusal.message)
-      }
+      const unreached = await this.remoteFirstRead(computer.node)
+      if (unreached) return refuse(unreached.code, unreached.message)
       if (Boolean(input.model?.trim()) !== Boolean(input.instanceId?.trim() || input.provider?.trim()))
         return refuse('selection_incomplete', `On another computer an agent is named with its model: pass both instanceId and model, or leave both out to use ${computer.name}'s default.`)
       // The model is one that computer offers on an entry that can run there now. A listing that cannot be read
@@ -9801,11 +9797,25 @@ export class OrchestratorService extends EventEmitter {
       return { listed: false, code: 'remote_unavailable', message: 'Subagents on other computers need Mousse to be connected to your other computers (Settings → Devices).' }
     const found = this.findComputer(input.computer)
     if (!found.ok) return { listed: false, code: found.code, message: found.message, ...found.extra }
-
-    if (!callable(found.computer.status)) return { listed: false, ...unreachableRefusal(found.computer.status, found.computer.name) }
+    // Its status is not read here: the read waits for a computer connecting, and its refusal says why not.
     const listed = await this.remoteModelEntries(found.computer)
     if (!listed.ok) return { listed: false, code: listed.code, message: listed.message }
     return { computer: found.computer.name, entries: listed.entries, note: 'Without instanceId and model, a subagent there runs on that computer\'s default.' }
+  }
+
+  /**
+   * The first thing a new task asks of another computer: its versions, through the routed client, which the start reads
+   * next anyway (kept per session, so nothing more is sent). A computer connecting is waited for; one that cannot be asked
+   * is refused with that read's own reason (offline, needs an update, not letting this one in) before anything is
+   * committed here. Undefined once it answered.
+   */
+  private async remoteFirstRead(node: string): Promise<{ code: string; message: string } | undefined> {
+    try {
+      await this.remoteComputers?.versions?.(node)
+      return undefined
+    } catch (error) {
+      return { code: error instanceof DomainRpcError ? error.code : 'computer_unreachable', message: error instanceof Error ? error.message : String(error) }
+    }
   }
 
   /** The entries another computer offers, read with its `providers.snapshots` (a routed read its windows make). */
@@ -9869,7 +9879,8 @@ export class OrchestratorService extends EventEmitter {
     const port = this.remoteComputers
     const computers = await Promise.all(listed.map(async (computer) => {
       let repository: 'same' | 'none' | 'unknown' | 'no_project' = projectPath ? 'unknown' : 'no_project'
-      if (projectPath && callable(computer.status)) {
+      // Asked of every computer: the routed client refuses one it cannot reach at once (its status is only shown here).
+      if (projectPath) {
         const match = await port.matchProject(computer.node, projectPath, AbortSignal.timeout(15_000)).catch(() => undefined)
         if (match !== undefined) repository = match && !match.weak ? 'same' : 'none'
       }
@@ -10059,11 +10070,8 @@ export class OrchestratorService extends EventEmitter {
       const open = bindings.find((binding) => binding.state === 'starting' || binding.state === 'running')
       if (open?.waitingInput) return refuse('needs_answer', `"${target.title}" is waiting for an answer on ${name}; the user answers it there.`)
       if (open) return refuse('subagent_busy', `"${target.title}" is still working on ${name}. Wait for its result, then continue it.`)
-      const status = remote.computers().find((computer) => computer.node === first.node)?.status ?? 'offline'
-      if (!callable(status)) {
-        const refusal = unreachableRefusal(status, name)
-        return refuse(refusal.code, refusal.message)
-      }
+      const unreached = await this.remoteFirstRead(first.node)
+      if (unreached) return refuse(unreached.code, unreached.message)
     }
     const tasks = engine.delegations.listForChildThread(target.childThreadId)
     const task = tasks.find((entry) => entry.parentThreadId === parentThreadId)

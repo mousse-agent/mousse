@@ -63,6 +63,8 @@ class FakeComputer implements RemoteComputersPort {
 
   async versions(node: string): Promise<Record<string, number> | undefined> {
     expect(node).toBe(MAC)
+    // As the routed client: a computer it cannot reach is refused, never answered from a guess.
+    if (!this.online) throw new DomainRpcError('computer_offline', 'Studio Mac is offline.')
     return this.routedVersions
   }
 
@@ -192,6 +194,18 @@ describe('remote subagents (issue #469)', () => {
     expect(out.half).toMatchObject({ started: false, code: 'selection_incomplete' })
     expect(mac.calls).toEqual([])
     expect(d.engine.delegations.listForParentThread(parent.id)).toEqual([])
+  })
+
+  it('a computer the list shows offline that answers takes the task: the call decides, not the list', async () => {
+    const { steps, out, say, mac, startOnMac } = remoteWorld()
+    mac.allowed = [{ node: MAC, name: 'Studio Mac', status: 'offline' }]
+    steps['go'] = async (tools) => {
+      out.started = await startOnMac(tools, 'Listed offline')
+    }
+    await say('go')
+    expect(out.started).toMatchObject({ computer: 'Studio Mac', childThreadId: expect.any(String) })
+    expect(out.started.started).not.toBe(false)
+    expect(mac.calls.map((call) => call.method)).toContain('threads.create')
   })
 
   it('a list of computers that can\'t be read is named so, never taken as a refusal there', async () => {

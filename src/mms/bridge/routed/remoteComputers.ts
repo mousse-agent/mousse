@@ -1,10 +1,9 @@
-import { unreachableRefusal, type ComputerStatusKind } from '../../../shared/netEngine/computerStatus'
+import type { ComputerStatusKind } from '../../../shared/netEngine/computerStatus'
 import type { NodeId } from '../../../shared/net'
 import { ROUTED_AGENT_METHODS } from '../../../shared/bridge/routed'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import type { RemoteComputer, RemoteComputersPort } from '../../protocol/remoteComputersPort'
 import { repositoryIdentitiesFor } from '../remote/repositoryIdentity'
-import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { RoutedClient } from './RoutedClient'
 
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -28,27 +27,12 @@ export function remoteComputersPort(options: {
     computers: (): RemoteComputer[] | undefined =>
       options.computers()?.map(({ node, name }) => ({ node, name, status: options.status(node) })),
     self: () => options.self?.(),
-    versions: async (node, signal) => {
-      const asked = client.versionsOrRefusal(node as NodeId)
-      if (!signal) return asked
-      // The connect deadline: a handshake that stalls fails here, whatever the call's own deadline is.
-      return new Promise((resolve, reject) => {
-        // Its status says which: online and silent is "did not answer", anything else is what the status says.
-        const give = (): void => {
-          const name = client.nameOf(node as NodeId)
-          const status = options.status(node as NodeId)
-          if (status === 'online') return reject(new DomainRpcError('deadline_exceeded', `${name} did not answer in time.`))
-          const refusal = unreachableRefusal(status, name)
-          reject(new DomainRpcError(refusal.code, refusal.message))
-        }
-        if (signal.aborted) return give()
-        signal.addEventListener('abort', give, { once: true })
-        asked.then(resolve, reject).finally(() => signal.removeEventListener('abort', give))
-      })
-    },
+    // Read through the client, gated on the computer's status like any call and kept per session: never a probe of
+    // its own, and never a reason picked here from the status.
+    versions: (node, signal) => client.versionsOrRefusal(node as NodeId, signal),
     call: (node, method, params, callOptions) => client.call(node as NodeId, method, params, callOptions),
-    takesAgentMark: async (node) => {
-      const versions = await client.versionsOrRefusal(node as NodeId)
+    takesAgentMark: async (node, signal) => {
+      const versions = await client.versionsOrRefusal(node as NodeId, signal)
       return Object.entries(ROUTED_AGENT_METHODS).every(([method, since]) => (versions?.[method] ?? 0) >= since)
     },
     projectCandidates: async (node, projectPath, signal) => {
