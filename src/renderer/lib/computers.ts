@@ -66,7 +66,19 @@ export function routedThreadsOn(status: Pick<NetStatus, 'features'> | undefined)
   return status?.features?.netBridge === true && status.features.netBridgeThreads === true
 }
 
-/** The computers among the user's devices: not this one, not revoked, not a phone. */
+/**
+ * Whether a device is one of the user's other computers, the one rule every picker of computers uses (Run on, the side
+ * card's menu, Add to machine): not this one, not revoked, not a phone, and not a device whose kind was never recorded.
+ * A device from a daemon that predates `kind` counts as a computer.
+ */
+export function isOtherComputer(device: Pick<Device, 'self' | 'revoked' | 'kind'>): boolean {
+  return !device.self && !device.revoked && device.kind !== 'phone' && device.kind !== 'unknown'
+}
+
+/**
+ * The computers a thread row can name: not this one, not revoked, not a phone. A device whose kind was never recorded
+ * is named too, so a thread it holds never shows as of an unknown computer.
+ */
 export function computersFrom(devices: readonly Device[]): Record<string, Computer> {
   const byNode: Record<string, Computer> = {}
   for (const device of devices) {

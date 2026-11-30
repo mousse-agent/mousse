@@ -105,7 +105,12 @@ function withRemoteLists(event: ProtocolEvent, remote: RemoteListsPort): Protoco
       if (data && typeof data === 'object' && Array.isArray((data as { projects?: unknown }).projects))
         return {
           ...event,
-          data: { ...data, projects: [...ownRows((data as { projects: Project[] }).projects), ...remote.projects()] }
+          data: {
+            ...data,
+            projects: [...ownRows((data as { projects: Project[] }).projects), ...remote.projects()],
+            // Where this computer is with each other computer's list, taken by the window with the rows.
+            ...(remote.projectLists ? { computers: remote.projectLists() } : {})
+          }
         }
       return undefined
     }

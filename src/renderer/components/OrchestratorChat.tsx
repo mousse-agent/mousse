@@ -98,6 +98,7 @@ import { openingThreadForSend } from '../lib/threadActions'
 import { boundSendRefusal, errorCodeOf, needsSetup, sameModel, sendIsFirst, setupRefusalLine, type ThreadSetup } from '../lib/threadSetup'
 import { openRemoteProject, referenceRefusal, refreshRemoteComposerOptions, remoteErrorMessage, remotePermissionCeiling, remotePermissionView, workspaceOnDevice } from '../lib/remoteComputers'
 import { UNKNOWN_COMPUTER_NAME, useComputer } from '../lib/computers'
+import { retryComputerProjects, useComputerProjects } from '../lib/computerProjects'
 import { useRemoteComposerOptions, useRunOnDevices } from '../hooks/useRunOnDevices'
 import { localProjectsOf } from '../hooks/useLocalProjects'
 import { localDeviceName, runOnLabel } from './sideCard/deviceMenu'
@@ -2205,15 +2206,16 @@ export function OrchestratorChat() {
 
   // The draft's project and the computers that have it, wherever the draft runs: the computer menu lists this computer
   // and those, and Add to machine puts it on any other, this computer included when it does not have it.
+  // Which other computers have it comes from their project lists, the one store every computer picker reads.
   const { node: draftNode, projectId: draftProjectId, localProjectId: draftLocalId } = workspace
+  const computerLists = useComputerProjects()
   const places = useMemo(
-    () => draftProjectPlaces({ node: draftNode, projectId: draftProjectId, localProjectId: draftLocalId, worktreeEnabled: false }, projects),
-    [draftNode, draftProjectId, draftLocalId, projects]
+    () => draftProjectPlaces({ node: draftNode, projectId: draftProjectId, localProjectId: draftLocalId, worktreeEnabled: false }, projects, computerLists),
+    [draftNode, draftProjectId, draftLocalId, projects, computerLists]
   )
   const draftProject = places?.source
-  const projectComputers = places?.computers
   const addHere = places && !places.here ? localName : undefined
-  const canAddToMachine = Boolean(places && addTargets(runOnDevices, places.computers, undefined, addHere).length > 0)
+  const canAddToMachine = Boolean(places && addTargets(runOnDevices, places, undefined, addHere).length > 0)
   const [addingToMachine, setAddingToMachine] = useState<{ projectId: string; threadId: string | null } | null>(null)
   // Add project in an empty new chat on another computer: a folder of that computer.
   const [addingRemoteProject, setAddingRemoteProject] = useState(false)
@@ -2340,7 +2342,7 @@ export function OrchestratorChat() {
     onRefresh: refreshRunOnDevices,
     onSelect: (node) => void selectRunOnDevice(node),
     onOpenRemoteProject: openProjectOnRunOnDevice,
-    ...(projectComputers ? { projectComputers } : {}),
+    ...(places ? { places, onRetryProjects: (node: string) => void retryComputerProjects(node) } : {}),
     ...(canAddToMachine && draftProject ? { onAddToMachine: () => setAddingToMachine({ projectId: draftProject.id, threadId: activeThreadId }) } : {})
   }
 
@@ -2471,12 +2473,13 @@ export function OrchestratorChat() {
         {/* The dock on the composer's top edge: the top notice, one at a time. */}
         <ComposerNoticeSlot />
 
-        {addingToMachine && draftProject?.id === addingToMachine.projectId && projectComputers && (
+        {addingToMachine && draftProject?.id === addingToMachine.projectId && places && (
           <AddToMachineDialog
             project={draftProject}
             projects={projects}
             devices={runOnDevices}
-            withProject={projectComputers}
+            places={places}
+            lists={computerLists}
             {...(addHere ? { here: addHere } : {})}
             notSharing={notSharing}
             onAdded={addedToMachine}
