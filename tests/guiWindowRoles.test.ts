@@ -1,23 +1,34 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { EventEmitter } from 'node:events'
 import type { BrowserWindow, Session, Streams, WebFrameMain } from 'electron'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import { PillGlobalShortcuts } from '../src/main/pill/globalShortcuts'
+import { pasteText, undoPaste } from '../src/main/pill/textDelivery'
 import { WindowRoles } from '../src/main/windows/windowRoles'
 import type { ProtocolEvent } from '../src/mms/protocol/types'
+import type { MousseAPI } from '../src/preload'
+import type { PasteResult, UndoResult } from '../src/shared/pillTextDelivery'
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>
 const electron = vi.hoisted(() => ({
   handlers: new Map<string, Handler>(),
   windows: [] as BrowserWindow[],
   showOpenDialog: vi.fn(async () => ({ canceled: false, filePaths: ['/worktrees'] })),
+  openExternal: vi.fn(async (_url: string) => {}),
+  preloadInvoke: vi.fn(),
+  expose: vi.fn(),
   banners: [] as Array<() => void>
 }))
 
+vi.mock('../src/main/pill/textDelivery', () => ({ pasteText: vi.fn(), undoPaste: vi.fn() }))
 vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, handler: Handler) => electron.handlers.set(channel, handler), removeHandler() {}, on() {} },
+  ipcRenderer: { invoke: electron.preloadInvoke, on() {} },
+  contextBridge: { exposeInMainWorld: electron.expose },
+  webFrame: {},
+  webUtils: {},
   BrowserWindow: { getAllWindows: () => electron.windows },
   Notification: class {
     static isSupported() { return true }
@@ -27,7 +38,7 @@ vi.mock('electron', () => ({
   },
   app: { getPath: () => '', getVersion: () => 'test', on() {} },
   dialog: { showOpenDialog: electron.showOpenDialog },
-  shell: {},
+  shell: { openExternal: electron.openExternal },
   clipboard: {},
   nativeTheme: { on() {} },
   screen: { on() {}, getAllDisplays: () => [] },
@@ -38,8 +49,9 @@ vi.mock('electron', () => ({
 function testWindow(id: number) {
   return {
     destroyed: false,
+    focused: false,
     isDestroyed() { return this.destroyed },
-    isFocused: () => false,
+    isFocused() { return this.focused },
     isMinimized: () => true,
     restore: vi.fn(),
     show: vi.fn(),
@@ -59,22 +71,36 @@ const request = vi.fn(async (method: string, _params: unknown) => {
 })
 let main: ReturnType<typeof testWindow>
 let pill: ReturnType<typeof testWindow>
+let preloadSender: ReturnType<typeof testWindow>
+let roles: WindowRoles
+let pillApi: MousseAPI['pill']
 let sequence: number
 let displayHandler: Parameters<Session['setDisplayMediaRequestHandler']>[0]
 const openMousse = vi.fn(async (): Promise<BrowserWindow> => main as unknown as BrowserWindow)
 const resizePill = vi.fn(() => ({ width: 236, height: 141, beadX: 180, beadY: 0, menuSide: 'below' }))
+const focusForTyping = vi.fn((typing: boolean) => { pill.focused = typing })
+
+beforeAll(async () => {
+  await import('../src/preload/index')
+  const api = electron.expose.mock.calls.find(([name]) => name === 'mousse')![1] as MousseAPI
+  pillApi = api.pill
+})
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(pasteText).mockReset()
+  vi.mocked(undoPaste).mockReset()
   bus.removeAllListeners()
   electron.banners.length = 0
   sequence = 0
   main = testWindow(1)
   pill = testWindow(2)
+  preloadSender = pill
+  electron.preloadInvoke.mockImplementation((channel, ...args) => invoke(channel, preloadSender, ...args))
   const mainWindow = main as unknown as BrowserWindow
   const pillWindow = pill as unknown as BrowserWindow
   electron.windows.splice(0, electron.windows.length, mainWindow, pillWindow)
-  const roles = new WindowRoles(mainWindow)
+  roles = new WindowRoles(mainWindow)
   roles.register(pillWindow, 'pill')
   const shortcuts = new PillGlobalShortcuts(
     { register: vi.fn(), unregisterAll: vi.fn() },
@@ -97,7 +123,11 @@ beforeEach(() => {
     presentation: new PresentationState(),
     browserView: { init() {} },
     warmStart: { observe },
-    pill: { getWindow: () => ({ window: pillWindow, resize: resizePill }), openMousse, shortcutStatus: () => shortcuts.getStatus() },
+    pill: {
+      getWindow: () => ({ window: pillWindow, resize: resizePill, focusForTyping }),
+      openMousse,
+      shortcutStatus: () => shortcuts.getStatus()
+    },
     systemAudio: {
       session: { setDisplayMediaRequestHandler: (handler: typeof displayHandler) => { displayHandler = handler } },
       isPillFrame: (frame: WebFrameMain) => frame === pill.webContents.mainFrame,
@@ -109,6 +139,100 @@ beforeEach(() => {
 
 const invoke = (channel: string, window: ReturnType<typeof testWindow>, ...args: unknown[]) =>
   electron.handlers.get(channel)!({ sender: window.webContents, senderFrame: window.webContents.mainFrame }, ...args)
+
+const dictated = 'Hello\nfrom the pill'
+const sent = { status: 'sent', undo: { target: '42:123:456' }, clipboard: 'restored', text: dictated } as const
+const settingsUrl = 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+
+it.each(['main window', 'pill without the pill role'])('refuses text delivery calls from the %s', async (caller) => {
+  if (caller === 'main window') preloadSender = main
+  else roles.register(pill as unknown as BrowserWindow, 'main')
+
+  await expect(pillApi.deliverText(dictated)).rejects.toThrow('only available in the pill')
+  await expect(pillApi.undoDelivery()).rejects.toThrow('only available in the pill')
+  await expect(pillApi.openInputPermissionSettings()).rejects.toThrow('only available in the pill')
+  expect(pasteText).not.toHaveBeenCalled()
+  expect(undoPaste).not.toHaveBeenCalled()
+  expect(electron.openExternal).not.toHaveBeenCalled()
+})
+
+it('refuses an invalid transcript before touching text delivery', async () => {
+  await expect(invoke('pill:deliverText', pill, { text: dictated })).rejects.toThrow('must be a string')
+  expect(pasteText).not.toHaveBeenCalled()
+})
+
+it.each([
+  sent,
+  { ...sent, clipboard: 'restore-skipped' },
+  { ...sent, clipboard: 'changed' },
+  { ...sent, clipboard: 'restore-failed' },
+  { status: 'copied', reason: 'accessibility', openSettings: settingsUrl, text: dictated },
+  { status: 'copied', reason: 'wayland', text: dictated },
+  { status: 'failed', reason: 'clipboard-write-failed', text: dictated },
+  { status: 'failed', reason: 'clipboard-read-failed', text: dictated },
+  { status: 'failed', reason: 'clipboard-changed', text: dictated },
+  { status: 'empty' }
+] satisfies PasteResult[])('passes through text delivery result %j', async (result) => {
+  const text = result.status === 'empty' ? '' : dictated
+  vi.mocked(pasteText).mockResolvedValueOnce(result)
+
+  await expect(pillApi.deliverText(text)).resolves.toEqual(result)
+  expect(pasteText).toHaveBeenCalledExactlyOnceWith(text)
+  expect(focusForTyping).not.toHaveBeenCalled()
+  expect(pill.focus).not.toHaveBeenCalled()
+})
+
+it('returns focus before sending Paste if the pill was typing', async () => {
+  pill.focused = true
+  vi.mocked(pasteText).mockImplementationOnce(async () => {
+    expect(pill.isFocused()).toBe(false)
+    return sent
+  })
+  await expect(pillApi.deliverText(dictated)).resolves.toEqual(sent)
+  expect(focusForTyping).toHaveBeenCalledExactlyOnceWith(false)
+})
+
+it.each([
+  { status: 'sent' },
+  { status: 'refused', reason: 'target-changed' },
+  { status: 'refused', reason: 'accessibility', openSettings: settingsUrl },
+] satisfies UndoResult[])('returns the Undo result %j for the last sent transcript', async (result) => {
+  vi.mocked(pasteText).mockResolvedValueOnce(sent)
+  vi.mocked(undoPaste).mockResolvedValueOnce(result)
+  await pillApi.deliverText(dictated)
+
+  await expect(pillApi.undoDelivery()).resolves.toEqual(result)
+  expect(undoPaste).toHaveBeenCalledExactlyOnceWith(sent.undo)
+  expect(focusForTyping).not.toHaveBeenCalled()
+})
+
+it('refuses Undo when no transcript was sent or a newer transcript was copied', async () => {
+  const expired = { status: 'refused', reason: 'expired-undo' }
+  await expect(pillApi.undoDelivery()).resolves.toEqual(expired)
+
+  vi.mocked(pasteText).mockResolvedValueOnce(sent).mockResolvedValueOnce({
+    status: 'copied', reason: 'wayland', text: 'New dictation'
+  })
+  await pillApi.deliverText(dictated)
+  await pillApi.deliverText('New dictation')
+  await expect(pillApi.undoDelivery()).resolves.toEqual(expired)
+  expect(undoPaste).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['darwin', true],
+  ['win32', false],
+  ['linux', false]
+] as const)('reports and opens the input permission settings on %s', async (platform, available) => {
+  const original = process.platform
+  Object.defineProperty(process, 'platform', { value: platform })
+  try {
+    await expect(pillApi.openInputPermissionSettings()).resolves.toBe(available)
+    expect(electron.openExternal.mock.calls).toEqual(available ? [[settingsUrl]] : [])
+  } finally {
+    Object.defineProperty(process, 'platform', { value: original })
+  }
+})
 
 it('returns the Wayland launcher from the registered shortcut status handler', async () => {
   await expect(invoke('pill:shortcutStatus', main)).resolves.toMatchObject({
