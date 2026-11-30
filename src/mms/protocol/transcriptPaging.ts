@@ -58,6 +58,15 @@ export function newestPage<T extends Identified>(
   return left > 0 && kept.length ? { messages: kept, earlier: { before: cursorAt(messages, left), count: left } } : { messages: kept }
 }
 
+/** The newest `limit` messages, counted only (no sizes read); `earlier` names the older ones left out. */
+export function newestByCount<T extends Identified>(
+  messages: readonly T[],
+  limit: number
+): { messages: T[]; earlier?: EarlierMessages } {
+  const left = messages.length - limit
+  return left > 0 ? { messages: messages.slice(left), earlier: { before: cursorAt(messages, left), count: left } } : { messages: messages.slice() }
+}
+
 /** What is left after the last message a reader was given: load it from `after` with `thread.messages`. */
 export interface LaterMessages {
   after: string

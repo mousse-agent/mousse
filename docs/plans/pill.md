@@ -49,11 +49,14 @@ bot at all.
 3. Type again to go on: same thread. The toast shows the latest reply only.
 4. The toast leaves after 8 s unless the pointer or focus is on it. Copy copies the reply. Open in Mousse shows the
    main window on that thread, where the whole conversation is.
-5. Esc or × closes Quick chat. The conversation is over; the thread stays in the sidebar under No project, labelled
+5. Esc or a click on the face closes Quick chat (× on the toast closes only the toast). The conversation is over; the thread stays in the sidebar under No project, labelled
    "Quick chat". The next Quick chat is a new thread.
 6. Failure paths: the agent asks a question or for an approval → the toast shows the choices and stays until
    answered. The run fails → an error toast with Open in Mousse. Quick chat is closed while a run is going → the run
-   carries on, the bead shows "working", and its reply comes as a toast with Open in Mousse.
+   carries on, the bead shows "working", and its reply comes as a toast with Open in Mousse. Opened again while that
+   thread still waits (a question, a reply on its way, a usage limit), the same Quick chat comes back; the next one
+   after it settles is new. After a change of bot it does not come back: its toast, with Open in Mousse, stays until
+   the next message, which starts a new thread with the new bot.
 7. Nothing typed → no thread is made.
 
 **Changing the bot**: click the arrow beside the face → pick a bot. If a Quick chat is open it ends; the next message
@@ -66,8 +69,9 @@ starts a new thread with the new bot.
 2. Click it. The footer becomes the voice bar: wave, Mute, End. The words appear in the box as they are heard.
 3. Stop talking for 0.8 s. The words are sent as a normal message. The reply streams in the conversation as it always
    does, and is spoken sentence by sentence as it arrives.
-4. Talk while it is speaking → the voice stops and the new words are heard. End, Esc or opening another thread ends
-   voice chat. The conversation looks like any typed one.
+4. Tap the wave while it is speaking → the voice stops and the run goes on. Talking over it does the same when
+   interrupting by voice is turned on (off by default, section 4.4). End, Esc or opening another thread ends voice
+   chat. The conversation looks like any typed one.
 5. Failure paths: no speech model chosen → the existing model picker opens first. Microphone refused → the composer's
    microphone error. Nothing heard → nothing is sent.
 
@@ -456,11 +460,16 @@ as too much memory (then option B of 4.3).
 - **At rest**: the bot's face, still. Signs on the bead: working, waiting for you (an ask is open in the pill's
   thread), reply ready, recording. Hover shows the buttons; the arrow beside the face opens the bot list (every bot
   of this profile on this computer, 16 px face and name, a check on the current one), which writes
-  `settings.pill.botId`.
+  `settings.pill.botId`. An open menu asks main for its own `menu` size, which grows toward the side with room.
+  Known gap in rule 11: each time the pill window is made, its first face compiles the shared face shader and asks
+  for a frame every display frame until it is ready (a few seconds), even when a saved picture of the face exists;
+  after that the still face asks for no frame.
 - **Quick chat**: the first Send calls `threads:create` with `answeredAs` and no project, then
   `orchestrator.sendToThread`. It never calls `threads:select` or `createAndSelect` (6.1). Later sends go to the same
   thread. The toast shows the streaming reply of the latest turn. Questions and approvals use the existing request
-  calls. Open in Mousse calls `pill:openThread`.
+  calls. Open in Mousse calls `pill:openThread`. The composer and its toast ask main for the `menu` size, which keeps the
+  bead in place and grows the window sideways like the composer and up or down toward room; main's `toast` size
+  centres the window on the bead, which a composer that grows sideways from it does not fit.
 - The renderer build makes one stylesheet for all pages (`cssCodeSplit: false`), so the pill page loads the app's
   whole stylesheet: every rule in `pill.css` is scoped under the pill's root class and none of it styles a bare
   element.
@@ -485,7 +494,8 @@ as too much memory (then option B of 4.3).
   - a bot chat: `submitBotChat`, and the bot's live reply;
   - the pill's Quick chat thread.
   Because the target sends through the same call as the Send button, rule 6 holds by construction: queueing,
-  steering and attachments behave as typed.
+  open questions and attachments behave as typed. A spoken turn during a run is queued, never steered. A thread's
+  Send answers when its turn ends, so its voice target resolves once the message is saved or queued instead.
 - **Interrupting**: speech that starts while the voice plays, and lasts 250 ms, stops the voice. It does not stop the
   run. What is said next is sent like any message typed while a turn runs.
 - **Ending**: End, Esc, the shortcut, or opening another thread in the main window. A voice chat never listens for a
@@ -499,7 +509,9 @@ as too much memory (then option B of 4.3).
   existing turn uses that turn's preamble, and sends to another computer use the existing send protocol.
 - **The composer**: in `ComposerFooter`, when there is nothing to send and no run, the send slot shows the Voice chat
   button instead of the disabled Send. During voice chat the footer is the voice bar (wave, Mute, Send now, End) the
-  way the recorder bar replaces it today. The dictation microphone button stays as it is.
+  way the recorder bar replaces it today. The dictation microphone button stays as it is. The words heard show in
+  the box without becoming the draft, and the box is read-only until voice chat ends. A new chat offers no voice
+  chat: it has no thread to follow until its first message.
 - **`BotFace`** gains listening, thinking and speaking, from the mockup's poses
   (`docs/plans/mockups/pill-ui/source/pet/`). Unlike the bot states, which the face shader moves on its own ticks,
   these hold their pose, drawn once, and move only by CSS in steps while they show (rule 11).
@@ -531,12 +543,14 @@ as too much memory (then option B of 4.3).
   `MmsProfileServices` recovers interrupted meetings when each profile starts. The Bridge table classifies these
   methods as local, and clients on the recording computer use the daemon's owner token to call them.
 - **The recorder** (`src/renderer/meeting/`, in the pill's page): each source is cut at pauses into pieces of at most
-  30 s and transcribed in order by the existing speech-to-text worker; each piece's text is appended to the daemon as
+  20 s, or less if the speech model requires it, and transcribed in order; each piece's text is appended to the daemon as
   soon as it exists. If transcription falls behind, sound waits in a temporary file under the profile, deleted once
   transcribed (rule 13). The microphone is "You", computer audio is "Others".
-- **Computer audio** (main): `session.setDisplayMediaRequestHandler` with loopback audio where Electron gives it;
-  spike S7 settles each system. Where it cannot be captured, the start card says so and the meeting is microphone
-  only.
+- **Computer audio** (main): Windows uses audio-only loopback through `session.setDisplayMediaRequestHandler` when
+  an output device is available, with macOS and Linux capture in follow-up slices. Where it cannot be captured,
+  the start card offers microphone-only recording. If a confirmed source becomes unavailable before Start, the
+  card asks again before recording. If computer audio cannot restart on Resume, an already confirmed microphone
+  can continue and the pill says computer audio stopped.
 - **The notes**: `meetings.finish` makes a No project thread with `answeredAs` the Meeting notes bot and kind
   `meeting_notes`, titled "Meeting notes · <date, time>", attaches the transcript as a file and sends one fixed first
   message asking for the notes. The reply is the notes. The owner can go on asking in that thread.

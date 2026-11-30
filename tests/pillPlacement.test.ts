@@ -32,6 +32,30 @@ describe('pill placement', () => {
     expect(placed.content).toEqual({ ...offset, width: 360, height: 120 })
   })
 
+  const menu = { ...bead, layout: 'menu', width: 236, height: bead.height + 6 + 79 } as const
+
+  it.each([
+    ['below', defaultPillPosition(primary, bead.beadSize), { beadX: 180, beadY: 0 }],
+    ['above', { x: 24, y: 720 }, { beadX: 0, beadY: 85 }]
+  ] as const)('fits the bead, gap and menu exactly with the menu %s the bead', (menuSide, position, offset) => {
+    const placed = placePill(position, menu, [primary])
+    expect(placed.bounds).toEqual({
+      x: position.x - offset.beadX,
+      y: position.y - offset.beadY,
+      width: menu.width,
+      height: menu.height
+    })
+    expect(placed.content).toEqual({ ...offset, width: menu.width, height: menu.height, menuSide })
+  })
+
+  it('limits a tall menu to the space on its chosen side', () => {
+    const workArea = { ...primary, height: 120 }
+    const position = defaultPillPosition(workArea, bead.beadSize)
+    const placed = placePill(position, menu, [workArea])
+    expect(placed.bounds).toMatchObject({ y: position.y, height: 96 })
+    expect(placed.content).toMatchObject({ beadY: 0, height: 96, menuSide: 'below' })
+  })
+
   it('constrains oversized content to the work area without moving the bead', () => {
     const position = { x: 500, y: 32 }
     const placed = placePill(position, { ...bead, layout: 'toast', width: 1600, height: 900 }, [primary])

@@ -9,14 +9,15 @@ import { DELETE_TOO_LONG } from '../../shared/resourceLifecycle'
 export interface ArchivedThreadRef {
   id: string
   name: string
-  /** Set for a thread of another computer: it is deleted on that computer, not from here. */
-  node?: string
 }
 
-/** What the confirmation asks about: one archived thread, or every archived thread of this computer. */
+/**
+ * What the confirmation asks about: one archived thread, or every archived thread listed. A thread of another
+ * computer is deleted on that computer, like one of this computer's here.
+ */
 export type DeleteRequest =
   | { kind: 'one'; thread: ArchivedThreadRef }
-  | { kind: 'all'; threads: ArchivedThreadRef[]; elsewhere: number }
+  | { kind: 'all'; threads: ArchivedThreadRef[] }
 
 export interface DeleteDialogCopy {
   title: string
@@ -39,16 +40,11 @@ export function deleteDialogCopy(request: DeleteRequest): DeleteDialogCopy {
   const threads = count === 1 ? 'thread' : 'threads'
   return {
     title: `Delete ${count} archived ${threads}?`,
-    body: `Deletes ${count === 1 ? 'it and its' : 'them and their'} subagent threads for good. ${WORKTREES_STAY}${request.elsewhere ? ' Threads on other computers stay.' : ''}`,
+    body: `Deletes ${count === 1 ? 'it and its' : 'them and their'} subagent threads for good. ${WORKTREES_STAY}`,
     confirm: count === 1 ? 'Delete' : `Delete ${count}`
   }
 }
 
-/** The archived threads Clear all deletes: this computer's own. */
-export function clearAllRequest(archived: readonly ArchivedThreadRef[]): DeleteRequest {
-  const local = archived.filter((thread) => !thread.node)
-  return { kind: 'all', threads: local, elsewhere: archived.length - local.length }
-}
 
 /**
  * How long the dialog waits for one thread's delete. The service answers a delete well inside its requests' 60 s, and

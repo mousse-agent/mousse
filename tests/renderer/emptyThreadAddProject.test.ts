@@ -13,10 +13,9 @@ describe('an empty new chat', () => {
     document.body.innerHTML = ''
   })
 
-  it('offers Add project only on this computer with no projects', () => {
-    expect(offersAddProject(0, undefined)).toBe(true)
-    expect(offersAddProject(1, undefined)).toBe(false)
-    expect(offersAddProject(0, 'mac-mini')).toBe(false)
+  it('offers Add project only with no projects', () => {
+    expect(offersAddProject(0)).toBe(true)
+    expect(offersAddProject(1)).toBe(false)
   })
 
   it('has one Add project button that runs the action', () => {

@@ -82,9 +82,13 @@ describe('notifications of another computer’s bots', () => {
 
   it('tells what came while the owner was away once, without a sound, and what follows as usual', async () => {
     const count = told().length
-    await fabric.restartHelper(owner)
-    await vi.waitFor(() => expect(viewer.mms.bridge.remoteBots.row(ownerOnViewer, keeper)?.offline).toBe(true), { timeout: 30_000 })
+    // Said while the owner's helper is down (it exits at once and a new one starts a moment later): in the owner's feed
+    // before the viewer can reach the owner again. Said once the new helper runs, it could reach the feed only after
+    // the viewer caught up (the feed takes a moment to publish a change), and be told as new.
+    const restarted = fabric.restartHelper(owner)
     const away = say('Restore the backup now?', 'now')
+    await vi.waitFor(() => expect(viewer.mms.bridge.remoteBots.row(ownerOnViewer, keeper)?.offline).toBe(true), { timeout: 30_000 })
+    await restarted
     await fabric.connect(viewer, ownerOnViewer)
     await listedUpTo(away.id)
     await vi.waitFor(() => expect(shown()).toHaveLength(1), { timeout: 30_000 })

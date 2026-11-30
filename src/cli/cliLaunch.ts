@@ -1,6 +1,17 @@
 import { existsSync } from 'fs'
 import { basename, dirname, join } from 'path'
+import { fileURLToPath } from 'url'
 import { HEADLESS_DISPLAY_SWITCHES } from '../shared/headlessSwitches'
+
+/**
+ * The runnable CLI script for code in `moduleUrl`: the `index.js` beside it. The CLI bundle is split into chunks next
+ * to `index.js`, and a chunk run on its own does nothing. Outside the bundle (sources), the module itself.
+ */
+export function cliEntryScript(moduleUrl: string): string {
+  const here = fileURLToPath(moduleUrl)
+  const entry = join(dirname(here), 'index.js')
+  return existsSync(entry) ? entry : here
+}
 
 /** True when this process should run headless mousse-cli (not the GUI). */
 export function detectCliMode(argv: string[] = process.argv): boolean {

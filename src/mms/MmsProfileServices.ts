@@ -153,6 +153,7 @@ import type { SpaceProfileService } from './spaces/SpaceProfileService'
 import type { BotProfileService } from './bots/space/BotProfileService'
 import { randomUUID } from 'crypto'
 import { ThreadExpiryService } from './lifecycle/ThreadExpiryService'
+import { threadAncestors } from './secrets/threadAncestors'
 import { threadFolderExpired, threadFolderRoot } from './data/expiredThreads'
 import { isThreadExpired } from '../shared/threadExpiry'
 import { DomainHandlerRegistry, DomainRpcError } from './protocol/domainRegistry'
@@ -1509,13 +1510,7 @@ export class MmsProfileServices {
       threadAlive: (threadId) => Boolean(this.threads.getThread(threadId)),
       threadTitle: (threadId) => this.threads.getThread(threadId)?.name,
       // A subagent's thread is masked with its parents' secrets: their agents may hand it the value.
-      ancestorsOf: (threadId) => {
-        const lineage = this.threads.getThread(threadId)?.lineage
-        if (!lineage) return []
-        const ancestors = [lineage.rootThreadId]
-        for (let id: string | undefined = lineage.parentThreadId; id && !ancestors.includes(id) && ancestors.length < 32; id = this.threads.getThread(id)?.lineage?.parentThreadId) ancestors.push(id)
-        return ancestors
-      },
+      ancestorsOf: (threadId) => threadAncestors(this.threads, threadId),
       threadBusy: (threadId) => secretThreadBusy(threadId, this.orchestrator, this.runEngine),
       changed: () => this.secretsChanged.emit('changed')
     })
@@ -1636,6 +1631,15 @@ export class MmsProfileServices {
         this.events.emit({
           channel: 'protocol:event',
           data: { type: 'ui.notify', data: { kind: 'net-engine', profileId: this.profileId } }
+        }),
+      // Each computer's one status, pushed as it changes (`docs/plans/online-status.md`).
+      onStatus: (node, status) =>
+        this.events.emit({
+          channel: 'protocol:event',
+          data: {
+            type: 'ui.notify',
+            data: { kind: 'computer-status', profileId: this.profileId, node, ...(status ? { status } : {}) }
+          }
         })
     })
     this.peers = new PeerDirectory({ net: this.net, engine: () => this.netEngine })

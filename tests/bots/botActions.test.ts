@@ -4540,7 +4540,7 @@ async function aloneAsk(answer: 'allow' | 'not_now' | 'pending' = 'allow', toolN
   const card = f.bots.chat.card(ask)
   expect(card.title).toContain('Mail')
   expect(card).toMatchObject({ kind: 'permission', details: { items: expect.arrayContaining([expect.stringContaining('one@example.test')]) } })
-  expect(f.bots.service.askKind(t.botId, ask.id)).toBe('export_memory')
+  expect(f.bots.service.askKind(t.botId, ask.id)).toBe('let_alone')
   if (answer !== 'pending') await f.bots.service.answer(t.botId, ask.id, answer)
   return { ...t, request, consent: ask, consentActivation: row.id, asked }
 }

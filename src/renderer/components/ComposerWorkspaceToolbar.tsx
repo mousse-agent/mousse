@@ -20,6 +20,7 @@ import { shortPath } from './newThreadPickerLogic'
 import { shortenPathMiddle } from '../lib/projectTooltip'
 import { branchSearchAria, localBranchNames } from './sideCard/gitSectionLogic'
 import '../styles/composer-workspace.css'
+import { errorText } from '../lib/errorText'
 
 /** What the settings row needs to offer other computers. Without it, or with no other computer, it reads "This computer". */
 export interface ComposerDeviceProps {
@@ -196,7 +197,7 @@ export function ComposerProjectPicker({ projects, workspace, disabled, device, o
                   return
                 }
                 setOpening(true)
-                void onOpenProject().catch((error) => onError(error instanceof Error ? error.message : String(error)))
+                void onOpenProject().catch((error) => onError(errorText(error)))
                   .finally(() => setOpening(false))
               }}
             >
@@ -207,18 +208,32 @@ export function ComposerProjectPicker({ projects, workspace, disabled, device, o
         </FloatingPortal>
       )}
       {remoteDialog && device && workspace.node && (
-        <RemoteProjectDialog
-          deviceName={runOnLabel(device.localName, device.devices, workspace.node)}
-          recents={projects.map((entry) => entry.path)}
-          browse={(path) => sourceControlClient.browse(workspace.node!, path).catch((error: unknown) => {
-            // In that computer's own words when it gave a reason (an older Mousse there cannot browse).
-            throw new Error(remoteReason(error, runOnLabel(device.localName, device.devices, workspace.node)))
-          })}
-          onSubmit={device.onOpenRemoteProject}
-          onClose={() => setRemoteDialog(false)}
-        />
+        <AddRemoteProjectDialog node={workspace.node} device={device} projects={projects} onClose={() => setRemoteDialog(false)} />
       )}
     </div>
+  )
+}
+
+/** Add project for a new chat on another computer: a folder of that computer, browsed there or typed. */
+export function AddRemoteProjectDialog({ node, device, projects, onClose }: {
+  node: NodeId
+  device: ComposerDeviceProps
+  /** The projects listed for that computer: their folders are offered as recent. */
+  projects: readonly Project[]
+  onClose: () => void
+}) {
+  const name = runOnLabel(device.localName, device.devices, node)
+  return (
+    <RemoteProjectDialog
+      deviceName={name}
+      recents={projects.map((entry) => entry.path)}
+      browse={(path) => sourceControlClient.browse(node, path).catch((error: unknown) => {
+        // In that computer's own words when it gave a reason (an older Mousse there cannot browse).
+        throw new Error(remoteReason(error, name))
+      })}
+      onSubmit={device.onOpenRemoteProject}
+      onClose={onClose}
+    />
   )
 }
 

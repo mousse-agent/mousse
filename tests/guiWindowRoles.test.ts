@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { EventEmitter } from 'node:events'
-import type { BrowserWindow } from 'electron'
+import type { BrowserWindow, Session, Streams, WebFrameMain } from 'electron'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
 import { PresentationState } from '../src/main/mms/PresentationState'
@@ -45,7 +45,7 @@ function testWindow(id: number) {
     show: vi.fn(),
     focus: vi.fn(),
     minimize: vi.fn(),
-    webContents: Object.assign(new EventEmitter(), { id, send: vi.fn(), isDestroyed: () => false })
+    webContents: Object.assign(new EventEmitter(), { id, send: vi.fn(), isDestroyed: () => false, mainFrame: {} as WebFrameMain })
   }
 }
 
@@ -60,7 +60,9 @@ const request = vi.fn(async (method: string, _params: unknown) => {
 let main: ReturnType<typeof testWindow>
 let pill: ReturnType<typeof testWindow>
 let sequence: number
+let displayHandler: Parameters<Session['setDisplayMediaRequestHandler']>[0]
 const openMousse = vi.fn(async (): Promise<BrowserWindow> => main as unknown as BrowserWindow)
+const resizePill = vi.fn(() => ({ width: 236, height: 141, beadX: 180, beadY: 0, menuSide: 'below' }))
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -95,13 +97,18 @@ beforeEach(() => {
     presentation: new PresentationState(),
     browserView: { init() {} },
     warmStart: { observe },
-    pill: { getWindow: () => ({ window: pillWindow }), openMousse, shortcutStatus: () => shortcuts.getStatus() },
+    pill: { getWindow: () => ({ window: pillWindow, resize: resizePill }), openMousse, shortcutStatus: () => shortcuts.getStatus() },
+    systemAudio: {
+      session: { setDisplayMediaRequestHandler: (handler: typeof displayHandler) => { displayHandler = handler } },
+      isPillFrame: (frame: WebFrameMain) => frame === pill.webContents.mainFrame,
+      platform: 'win32'
+    },
     repoRoot: ''
   } as unknown as GuiIpcServices, roles)
 })
 
 const invoke = (channel: string, window: ReturnType<typeof testWindow>, ...args: unknown[]) =>
-  electron.handlers.get(channel)!({ sender: window.webContents }, ...args)
+  electron.handlers.get(channel)!({ sender: window.webContents, senderFrame: window.webContents.mainFrame }, ...args)
 
 it('returns the Wayland launcher from the registered shortcut status handler', async () => {
   await expect(invoke('pill:shortcutStatus', main)).resolves.toMatchObject({
@@ -137,6 +144,19 @@ it('starts a meeting through the calling pill window only when it owns the meeti
   })
 })
 
+it('registers the Windows meeting capture policy on the GUI session', async () => {
+  const { token } = await invoke('speech:claimMicrophone', pill, 'meeting') as { token: number }
+  await invoke('meetings:start', pill, 'profile', token, ['microphone', 'computerAudio'])
+  const requestAudio = (frame: WebFrameMain): Streams | null => {
+    const callback = vi.fn<(streams: Streams | null) => void>()
+    displayHandler!({ frame, audioRequested: true, videoRequested: false, securityOrigin: 'file://', userGesture: true }, callback)
+    expect(callback).toHaveBeenCalledOnce()
+    return callback.mock.calls[0][0]
+  }
+  expect(requestAudio(main.webContents.mainFrame)).toBeNull()
+  expect(requestAudio(pill.webContents.mainFrame)).toEqual({ audio: 'loopback' })
+})
+
 it.each([
   ['main', 'render-process-gone'],
   ['main', 'did-navigate'],
@@ -170,6 +190,12 @@ it('uses the main window for caption controls, even when called from the pill', 
   await invoke('window:minimize', pill)
   expect(main.minimize).toHaveBeenCalledOnce()
   expect(pill.minimize).not.toHaveBeenCalled()
+})
+
+it('resizes the pill for a menu and returns the menu side', async () => {
+  const size = { layout: 'menu', width: 236, height: 141, beadSize: 56 }
+  await expect(invoke('pill:resize', pill, size)).resolves.toMatchObject({ menuSide: 'below' })
+  expect(resizePill).toHaveBeenCalledWith(size)
 })
 
 it.each(['pill first', 'main first'])('only the main window announces a completion and receives focus (%s)', (order) => {

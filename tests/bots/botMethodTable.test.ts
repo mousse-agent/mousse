@@ -68,6 +68,8 @@ describe('the bot method table', () => {
       'bots.chat.markRead': 'use',
       'bots.questions.answer': 'use',
       'bots.reminders.snooze': 'use',
+      // A reaction is the owner's feeling about a message: it grants nothing.
+      'bots.chat.react': 'use',
       'bots.actions.answer': 'use',
       // Continue sends only what the bot already sent: it grants nothing.
       'bots.chainHold.answer': 'use',
@@ -96,6 +98,7 @@ describe('the bot method table', () => {
       'bots.permissions.revoke': 'full',
       'bots.memory.forget': 'full',
       'bots.memory.edit': 'full',
+      'bots.memory.export': 'full',
       // A bot's browser: watched (and its state read) at Use; taken over, used, opened and its tabs moved at Full.
       'bots.browser.get': 'use',
       'bots.browser.open': 'full',

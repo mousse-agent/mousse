@@ -13,6 +13,7 @@ import { WorkflowLibrary } from './WorkflowLibrary'
 import { WorkflowRunPanel } from './WorkflowRunPanel'
 import { Modal } from '../ui/Modal'
 import './workflows.css'
+import { errorText } from '../../lib/errorText'
 
 export interface WorkflowsWorkspaceProps {
   profileId: string
@@ -139,7 +140,7 @@ function LibraryRunDialog({
         setRevisionId(document.head.revisionId)
       })
       .catch((caught) => {
-        if (!cancelled) setError(caught instanceof Error ? caught.message : String(caught))
+        if (!cancelled) setError(errorText(caught))
       })
     return () => {
       cancelled = true

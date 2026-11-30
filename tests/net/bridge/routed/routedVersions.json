@@ -389,6 +389,11 @@
     "digest": "17e18b3b34ebef49",
     "security": "56bf730c16aa9cd1"
   },
+  "projects.icon": {
+    "version": 1,
+    "digest": "0b514123a517746d",
+    "security": "066fa977e9dd8084"
+  },
   "projects.list": {
     "version": 1,
     "digest": "e1b2634dfa7c5469",
@@ -418,6 +423,16 @@
     "version": 1,
     "digest": "10c6fd7389bbd96b",
     "security": "de3ef6c62fff7e7d"
+  },
+  "projects.setIcon": {
+    "version": 1,
+    "digest": "e90dfab85c98dffc",
+    "security": "de3ef6c62fff7e7d"
+  },
+  "projects.setPath": {
+    "version": 1,
+    "digest": "12954c638088693e",
+    "security": "dd3394ef8e4f6b34"
   },
   "projects.trustGitSettings": {
     "version": 1,
@@ -560,8 +575,8 @@
     "security": "2455464eaace895f"
   },
   "pty.create": {
-    "version": 1,
-    "digest": "be1cfae362a90041",
+    "version": 3,
+    "digest": "9f94ef2e8884c0a8",
     "security": "a45a3a455870a3f6"
   },
   "pty.isAlive": {
@@ -975,8 +990,8 @@
     "security": "38223490f704a80a"
   },
   "threads.delete": {
-    "version": 1,
-    "digest": "d536a70a70cc7c8c",
+    "version": 2,
+    "digest": "3018ebf01571707f",
     "security": "ceacd93869361a7a"
   },
   "threads.dismissArchiveKept": {

@@ -9,15 +9,18 @@ import { MMS_PROTOCOL_REPLAY_RING_BYTES, MMS_PROTOCOL_REPLAY_RING_SIZE } from '.
  * Events that carry the whole state of what they name, keyed by that thing: a newer one makes an older one with the
  * same key useless for replay. A streaming reply sends its whole message about 20 times a second, so without this the
  * ring held hundreds of copies of the same growing reply, thinking or tool output (several MB per turn) long after
- * the turn ended. `thread.messages` carries a thread's whole visible transcript, sharing its message objects with the
- * live session, so each older copy kept a released thread's transcript in memory.
+ * the turn ended. `thread.messages` carries a thread's whole visible transcript (its newest page), sharing its message
+ * objects with the live session, so each older copy kept a released thread's transcript in memory. One that is
+ * `partial` (the rows a turn changed) is not the whole transcript and replaces nothing: each is kept for replay.
  */
 function supersededKey(type: string, data: unknown, threadId?: string): string | undefined {
   if (type === 'threads.updated') return type
   // A thread's row carries its whole state: a later row of the same thread replaces it (a list sent between them
   // holds an older state still, so the later row is applied after it).
   if (type === 'threads.row') return `${type}\0${threadId ?? ''}`
-  if (type === 'thread.messages') return `${type}\0${threadId ?? ''}`
+  if (type === 'thread.messages') {
+    return (data as { partial?: unknown } | null)?.partial === true ? undefined : `${type}\0${threadId ?? ''}`
+  }
   if (type !== 'thread.message-updated') return undefined
   const id = (data as { message?: { id?: unknown } } | null | undefined)?.message?.id
   return typeof id === 'string' ? `${type}\0${threadId ?? ''}\0${id}` : undefined

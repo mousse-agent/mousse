@@ -11,6 +11,7 @@ import { isQualifiedId } from '../../shared/threadRef'
 import { X } from '../lib/icons'
 import { openSettingsSection } from '../lib/settingsNavigation'
 import '../styles/computerUse.css'
+import { errorMessage } from '../lib/errorText'
 
 /**
  * The setup card an agent's `computer_use_request` opened in a thread (`src/shared/computerUse.ts`): above the composer,
@@ -158,7 +159,7 @@ function LocalComputerUseCard({ threadId }: { threadId: string }) {
     try {
       await work()
     } catch (error) {
-      setActionError(error instanceof Error && error.message ? error.message : 'That did not work. Try again in Settings → Computer use.')
+      setActionError(errorMessage(error) || 'That did not work. Try again in Settings → Computer use.')
     } finally {
       setBusy(false)
     }

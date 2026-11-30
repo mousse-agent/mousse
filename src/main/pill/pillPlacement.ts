@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { Rectangle } from 'electron'
-import type { PillPosition, PillSizeRequest } from '../../shared/pill'
+import type { PillContentBounds, PillPosition, PillSizeRequest } from '../../shared/pill'
 
 const DEFAULT_INSET = 24
 
@@ -29,22 +29,25 @@ export function placePill(position: PillPosition, size: PillSizeRequest, workAre
   const x = clamp(position.x, area.x, right - beadSize)
   const y = clamp(position.y, area.y, bottom - beadSize)
   const width = Math.min(size.width, area.width)
-  const height = Math.min(size.height, area.height)
   const leftGap = x - area.x
   const rightGap = right - x - beadSize
   const topGap = y - area.y
   const bottomGap = bottom - y - beadSize
   const nearestHorizontalEdge = Math.min(leftGap, rightGap)
   const nearestVerticalEdge = Math.min(topGap, bottomGap)
-  const vertical = size.layout === 'toast' && nearestVerticalEdge <= nearestHorizontalEdge
-  const windowX = clamp(vertical ? x - Math.floor((width - beadSize) / 2) : rightGap >= leftGap ? x : x - width + beadSize,
+  const verticalToast = size.layout === 'toast' && nearestVerticalEdge <= nearestHorizontalEdge
+  const menu = size.layout === 'menu'
+  const growsDown = bottomGap >= topGap
+  const height = Math.min(size.height, menu ? beadSize + Math.max(topGap, bottomGap) : area.height)
+  const windowX = clamp(verticalToast ? x - Math.floor((width - beadSize) / 2) : rightGap >= leftGap ? x : x - width + beadSize,
     area.x, right - width)
-  const windowY = clamp(vertical ? bottomGap >= topGap ? y : y - height + beadSize : y - Math.floor((height - beadSize) / 2),
+  const windowY = clamp(menu || verticalToast ? growsDown ? y : y - height + beadSize : y - Math.floor((height - beadSize) / 2),
     area.y, bottom - height)
+  const menuSide: PillContentBounds['menuSide'] = growsDown ? 'below' : 'above'
 
   return {
     position: { x, y },
     bounds: { x: windowX, y: windowY, width, height },
-    content: { width, height, beadX: x - windowX, beadY: y - windowY }
+    content: { width, height, beadX: x - windowX, beadY: y - windowY, ...(menu && { menuSide }) }
   }
 }

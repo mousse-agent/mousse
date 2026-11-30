@@ -2,13 +2,13 @@
  * A read of a thread's durable queue takes the queue lock only when `queue.json` changed since the last locked read,
  * and still returns exactly what the file holds after any change, by this process or another.
  */
-import { mkdtempSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ProjectManager } from '../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../src/mms/data/ThreadDataStore'
-import { mutateDurableQueue, readDurableQueue } from '../src/mms/queue/durableQueue'
+import { mutateDurableQueue, peekUnchangedDurableQueue, readDurableQueue } from '../src/mms/queue/durableQueue'
 import { enqueueMessage } from '../src/mms/queue/ThreadMessageQueue'
 import * as lease from '../src/mms/queue/ThreadExecutionLease'
 import type { QueuedMessage } from '../src/shared/types'
@@ -105,4 +105,38 @@ it('gives each reader its own copy', () => {
   first[0]!.content = 'changed by a caller'
   first.push({ ...first[0]! })
   expect(contents(readDurableQueue(store, threadId))).toEqual(['one'])
+})
+
+it('peeks an unchanged queue without finding the thread folder, and gives way to a full read after any change', () => {
+  const threadId = store.createThread('Polled').id
+  const dir = store.getThreadDir(threadId)
+  const file = join(dir, 'queue.json')
+  readDurableQueue(store, threadId)
+  const finds = vi.spyOn(store, 'getThreadDir')
+  for (const row of changes) {
+    const expected = row.change(threadId, file)
+    expect(peekUnchangedDurableQueue(threadId), row.case).toBeUndefined()
+    expect(contents(readDurableQueue(store, threadId)), row.case).toEqual(expected)
+    const found = finds.mock.calls.length
+    // A running turn's steer poll, ten times a second.
+    for (let poll = 0; poll < 10; poll++) expect(contents(peekUnchangedDurableQueue(threadId) ?? []), `${row.case}, peeked`).toEqual(expected)
+    expect(peekUnchangedDurableQueue(threadId), row.case).toBeDefined()
+    expect(finds.mock.calls.length - found, row.case).toBe(0)
+  }
+})
+
+it('does not peek a thread whose folder moved away or was replaced at the same path', () => {
+  // No queue file: the queue is empty, and the folder alone shows whether the thread is still where it was read.
+  const threadId = store.createThread('Moved').id
+  const dir = store.getThreadDir(threadId)
+  rmSync(join(dir, 'queue.json'), { force: true })
+  expect(readDurableQueue(store, threadId)).toEqual([])
+  expect(peekUnchangedDurableQueue(threadId)).toEqual([])
+
+  // Moved by rename, as to the trash: nothing is left at the old path.
+  renameSync(dir, `${dir}-moved`)
+  expect(peekUnchangedDurableQueue(threadId)).toBeUndefined()
+  // A new folder at the old path: another directory.
+  mkdirSync(dir)
+  expect(peekUnchangedDurableQueue(threadId)).toBeUndefined()
 })

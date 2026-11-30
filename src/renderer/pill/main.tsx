@@ -1,22 +1,20 @@
 import { createRoot } from 'react-dom/client'
-import { DEFAULT_PILL_SETTINGS, PILL_BEAD_SIZE } from '../../shared/pill'
-import type { MousseSettings } from '../../shared/settings'
+import { startFaceFrameStore } from '../components/bots/face/faceRenderer'
+import { PillApp } from './PillApp'
+import { startPill } from './startPill'
 import '../styles/global.css'
-import './pill.css'
+import '../styles/polish.css'
+import '../styles/specular.css'
+import '../styles/geist-fonts.css'
+import '../styles/threads-sidebar.css'
+import '../styles/thread-filter.css'
+// Quick chat's reply toast and its ask buttons and typing row.
+import '../styles/toast.css'
+import '../styles/bots.css'
+import '../styles/pill.css'
 
-createRoot(document.getElementById('root')!).render(<div className="pill-shell" />)
-
-// Open this window's daemon connection and keep its bare shell at the configured bead size.
-let receivedLiveSettings = false
-function sizeShell(settings: MousseSettings): void {
-  const beadSize = PILL_BEAD_SIZE[settings.pill?.size ?? DEFAULT_PILL_SETTINGS.size]
-  void window.mousse.pill.resize({ layout: 'bead', width: beadSize, height: beadSize, beadSize })
-    .catch((error: unknown) => console.error('Pill size could not be applied:', error))
-}
-window.mousse.settings.onChanged((settings) => {
-  receivedLiveSettings = true
-  sizeShell(settings)
-})
-void window.mousse.settings.get().then((settings) => {
-  if (!receivedLiveSettings) sizeShell(settings)
-}).catch((error: unknown) => console.error('Pill settings could not be read:', error))
+// Bot faces: the pictures saved in earlier runs, so the face shows its real picture from its first paint. The face
+// makes the shared renderer itself when it mounts; the pill does not warm it ahead of time.
+startFaceFrameStore()
+startPill()
+createRoot(document.getElementById('root')!).render(<PillApp />)

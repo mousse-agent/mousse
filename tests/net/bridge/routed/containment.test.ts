@@ -717,6 +717,18 @@ describe('opening a folder from another computer', () => {
       expect(await o.ok('projects.open', { path }), path).toMatchObject({ project: { path } })
   }, 180_000)
 
+  it('moves a project to another folder only where projects.open would open one', async () => {
+    const o = await routedOwner()
+    const { folder } = home()
+    const project = o.f.mms.projects.openProject(join(folder, 'code', 'project'))
+    for (const path of [join(folder, '.ssh'), folder, join(folder, 'missing')])
+      expect(await o.call('projects.setPath', { projectId: project.id, path }), path).toMatchObject(refused('project_refused'))
+    expect(o.f.mms.projects.getProject(project.id)?.path).toBe(join(folder, 'code', 'project'))
+    const moved = join(folder, '.config', 'nvim')
+    expect(await o.ok('projects.setPath', { projectId: project.id, path: moved })).toMatchObject({ project: { id: project.id, path: moved } })
+    expect(o.f.mms.projects.getProject(project.id)?.path).toBe(moved)
+  }, 180_000)
+
   it('keeps credential folders closed in a project that was registered before, such as the home folder itself', async () => {
     const o = await routedOwner()
     const { folder } = home()

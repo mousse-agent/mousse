@@ -26,6 +26,7 @@ import {
   useInboxShowsThread, useInboxStore, openEdit, openDrafts, type InboxFilter
 } from './inboxStore'
 import './inbox.css'
+import { errorText } from '../../../lib/errorText'
 
 /** How often the open page reads again, for what sends no change event (bots' runs, next runs). */
 const POLL_MS = 15_000
@@ -170,7 +171,7 @@ export function AutomationsInbox({ active }: { active: boolean }) {
       else await window.mousse.scheduled.pause(item.id)
     }
     void work()
-      .catch((cause) => useInboxStore.setState({ actionError: cause instanceof Error ? cause.message : String(cause) }))
+      .catch((cause) => useInboxStore.setState({ actionError: errorText(cause) }))
       .then(() => refreshInbox())
       .finally(() => setToggling((current) => { const next = { ...current }; delete next[item.id]; return next }))
   }
@@ -349,7 +350,7 @@ function AskRow({ item }: { item: AutomationItem }) {
     void answerAttention(target, allow, {
       transport: window.mousse.platformRequest,
       answerQuestions: (requestId, answers, threadId) => window.mousse.orchestrator.answerQuestionsDetailed(requestId, answers, threadId)
-    }).catch((cause) => useInboxStore.setState({ actionError: cause instanceof Error ? cause.message : String(cause) })).finally(() => { setBusy(false); void refreshInbox() })
+    }).catch((cause) => useInboxStore.setState({ actionError: errorText(cause) })).finally(() => { setBusy(false); void refreshInbox() })
   }
   return (
     <div className="inbox-ask-row" data-testid="inbox-ask" data-mousse-decision="">

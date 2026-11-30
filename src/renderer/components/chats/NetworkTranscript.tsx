@@ -9,6 +9,7 @@ import { MarkdownPreview } from '../editors/MarkdownPreview'
 import { ChatAvatar } from './ChatsSidebar'
 import { PrivateAsideComposer } from './PrivateAsideComposer'
 import { BotPermissionDecision } from './BotPermissionDecision'
+import { errorText } from '../../lib/errorText'
 
 export function networkRecordText(envelope: Envelope, privateBody?: unknown): string {
   const body = (privateBody ?? envelope.body) as Record<string, unknown> | undefined
@@ -39,7 +40,7 @@ function WorkView({ chatId, stream, network, aside, onClose }: { chatId: string;
         const records = [...previous.records, ...next.records]
         return records.length <= 2048 ? { ...next, records } : next
       })
-    } catch (cause) { if (alive.current && generation === operation.current) { setWork(undefined); setError(cause instanceof Error ? cause.message : String(cause)) } }
+    } catch (cause) { if (alive.current && generation === operation.current) { setWork(undefined); setError(errorText(cause)) } }
     finally { if (alive.current && generation === operation.current) setLoading(false) }
   }, [aside, chatId, stream])
   useEffect(() => {

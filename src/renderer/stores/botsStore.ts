@@ -227,6 +227,11 @@ interface BotsState {
    */
   react(botId: string, messageId: string, emoji: string | null): Promise<void>
   exportMemory(botId: string, askId: string): Promise<void>
+  /**
+   * A bot of another computer's memory export, into `dir`, a folder on that computer picked by browsing it; then Allow.
+   * Resolves with why it was refused (that computer's words for a folder it does not save into), for the picker to say.
+   */
+  exportMemoryTo(botId: string, askId: string, dir: string): Promise<string | undefined>
   openNewBot(): void
   /** Closes New bot; what was put in stays for the next time it opens. */
   closeNewBot(): void
@@ -331,7 +336,7 @@ const reactions = new Map<string, { confirmed: string | undefined; latest: numbe
 let reactionPicks = 0
 /** The service does not know the method (an older one), by its code or, over IPC, its message. */
 const missingMethod = (cause: unknown) => ['method_not_available', 'method_not_found', 'unknown_method', 'platform_method_not_allowed'].includes(String((cause as { code?: unknown } | null)?.code ?? ''))
-  || /method[ _]not[ _](?:allowed|found|available)|unknown[ _]method|domain method is unavailable|not allowlisted/i.test(cause instanceof Error ? cause.message : String(cause))
+  || /method[ _]not[ _](?:allowed|found|available)|unknown[ _]method|domain method is unavailable|not allowlisted/i.test(errorText(cause))
 /**
  * The bots of the owner's other computers (`bots.remote.list`). None from a service without them (no Bridge, or older);
  * undefined when they could not be read now, so the ones listed before stay.
@@ -1081,6 +1086,19 @@ export const useBotsStore = create<BotsState>((set, get) => {
         const message = await bots().answer(botId, askId, 'allow')
         if (owner === epoch) putMessages(botId, [message])
       } catch (cause) { fail(owner, cause, botId) }
+    },
+
+    async exportMemoryTo(botId, askId, dir) {
+      const owner = epoch
+      try {
+        await bots().exportMemory(botId, dir)
+        if (owner !== epoch) return undefined
+        const message = await bots().answer(botId, askId, 'allow')
+        if (owner === epoch) putMessages(botId, [message])
+        return undefined
+      } catch (cause) {
+        return errorText(cause)
+      }
     },
 
     openNewBot() { set({ newBotOpen: true, error: null, errorBotId: null }) },
