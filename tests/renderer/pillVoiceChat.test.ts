@@ -2,14 +2,13 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useDictationStore } from '../../src/renderer/dictation/dictationStore'
 import { PillApp } from '../../src/renderer/pill/PillApp'
 import { resetPillStore, usePillStore } from '../../src/renderer/pill/pillStore'
 import { resetPillVoice } from '../../src/renderer/pill/pillVoice'
 import { resetQuickChat } from '../../src/renderer/pill/quickChatStore'
 import { startPill } from '../../src/renderer/pill/startPill'
-import { useReadAloudStore } from '../../src/renderer/readAloud/readAloudStore'
 import type { StreamingReadOptions } from '../../src/renderer/readAloud/readAloudStore'
+import { profilePreferenceKey } from '../../src/renderer/lib/profilePreferences'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { VAD_FRAME_SAMPLES } from '../../src/renderer/voice/vad'
 import type { BotSummary } from '../../src/shared/bots/personal/chat'
@@ -68,8 +67,15 @@ class VadWorker extends EventTarget {
 }
 
 const PROFILE = 'p1'
-const STT: DictationSelection = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' }
-const TTS = { source: 'local', modelId: 'kitten-nano', label: 'Kitten' } as unknown as ReadAloudSelection
+const STT: DictationSelection = { source: 'local', modelId: 'moonshine-tiny', label: 'Moonshine Tiny' }
+const TTS: ReadAloudSelection = { source: 'local', modelId: 'kitten-tts-nano', label: 'Kitten TTS Nano' }
+/** The speech choices as the main window saves them: per profile, in the storage the pill shares. */
+const choose = (stt: DictationSelection | null, tts: ReadAloudSelection | null) => {
+  for (const [name, value] of [['dictationModel', stt], ['readAloudModel', tts]] as const) {
+    if (value) localStorage.setItem(profilePreferenceKey(PROFILE, name), JSON.stringify(value))
+    else localStorage.removeItem(profilePreferenceKey(PROFILE, name))
+  }
+}
 const MOUSSE = {
   id: 'b-mousse', name: 'Mousse', builtIn: 'mousse', look: { colour: 'coral', accessory: 'none', kind: 'mousse' },
   state: 'idle', stateText: '', description: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z'
@@ -169,8 +175,7 @@ beforeEach(() => {
   resetQuickChat()
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
   vi.stubGlobal('Worker', VadWorker)
-  useDictationStore.setState({ selection: STT, selectionProfileId: PROFILE })
-  useReadAloudStore.setState({ selection: TTS, selectionProfileId: PROFILE })
+  choose(STT, TTS)
   const track = { enabled: true }
   mic = { stream: { getAudioTracks: () => [track] } as unknown as MediaStream, stop: vi.fn(), levels: () => [] }
   mocks.openMicrophone.mockResolvedValue(mic)
@@ -194,8 +199,7 @@ afterEach(() => {
   resetPillVoice()
   document.body.replaceChildren()
   useAppStore.setState({ profileId: 'default' })
-  useDictationStore.setState({ selection: null, selectionProfileId: null })
-  useReadAloudStore.setState({ selection: null, selectionProfileId: null })
+  localStorage.clear()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   vi.clearAllMocks()
@@ -385,12 +389,23 @@ describe('when voice chat cannot run', () => {
 
   it('says which speech model is missing and offers Open Mousse, without opening the microphone', async () => {
     await mount()
-    useReadAloudStore.setState({ selection: null })
+    choose(STT, null)
     await bridge.action('voice-chat')
     await vi.waitFor(() => expect(toast()?.textContent).toContain('Voice chat needs a read aloud voice. Choose one in Mousse under Settings › Speech.'))
     expect(bridge.speech.claimMicrophone).not.toHaveBeenCalled()
     await click(button('Open Mousse'))
     expect(bridge.pill.openMousse).toHaveBeenCalledOnce()
     expect(toast()).toBeNull()
+  })
+
+  it('uses a model chosen in Mousse after a start that lacked one', async () => {
+    await mount()
+    choose(null, TTS)
+    await bridge.action('voice-chat')
+    await vi.waitFor(() => expect(toast()?.textContent).toContain('Voice chat needs a dictation model.'))
+    choose(STT, TTS)
+    await startVoice()
+    expect(toast()).toBeNull()
+    expect(bridge.speech.claimMicrophone).toHaveBeenCalledOnce()
   })
 })
