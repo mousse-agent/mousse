@@ -125,6 +125,11 @@
       "name": "team workflow scripts have their own node:test files",
       "when": ["scripts/team-status.mjs", "scripts/team-cleanup.mjs", "scripts/team-*.test.mjs"],
       "run": ["tests/teamWorkflowScripts.test.ts"]
+    },
+    {
+      "name": "the opt-in Docker cross-device harness runs by hand; its fake gh is checked against the app's parsers",
+      "when": ["scripts/xdev-e2e.mjs", "scripts/xdev-e2e/**"],
+      "run": ["tests/xdevE2eFakes.test.ts"]
     }
   ]
 }
