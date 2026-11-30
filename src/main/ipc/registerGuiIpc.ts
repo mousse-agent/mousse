@@ -2194,11 +2194,24 @@ export function registerGuiIpc(
     async (_e, threadId: string, request: OrchestratorSendInput) => runSend(request, threadId)
   )
 
+  // A side chat's whole transcript: the newest page, then each older page before it until none is left. The panel
+  // keeps every row, so a replacement that begins at a row it holds keeps the shared rows before it.
   registerHandler('orchestrator:getMessages', async (_e, threadId?: string) => {
     const id = threadId ?? currentPresentation().getActiveThreadId()
     if (!id) return []
     const snap = await guiMms.snapshotThread(id)
-    return snap.messages
+    let messages = snap.messages as unknown[]
+    let earlier = snap.earlier
+    while (earlier) {
+      const page = await guiMms.request<{ messages: unknown[]; earlier?: { before: string; count: number } }>(
+        'thread.messages',
+        withThreadId({ before: earlier.before, limit: EARLIER_PAGE_MESSAGES }, id)
+      )
+      if (!page.messages.length) break
+      messages = [...page.messages, ...messages]
+      earlier = page.earlier
+    }
+    return messages
   })
 
   registerHandler(
