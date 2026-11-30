@@ -154,9 +154,7 @@ export function dismissPillVoiceNotice(): void {
 export function startPillVoiceChat(): () => void {
   const running = () => usePillVoiceStore.getState().snapshot !== null
   // Not for the blink of Quick chat giving focus back as voice chat starts from its composer.
-  const stopHidden = onPillHidden(() => {
-    if (running()) endPillVoice()
-  })
+  const stopHidden = onPillHidden(endPillVoice, running)
   const stops = [
     window.mousse.pill.onAction((action) => {
       if (action === 'voice-chat') togglePillVoice()

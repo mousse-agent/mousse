@@ -272,9 +272,7 @@ export function resetPillDictation(): void {
 export function connectPillDictation(): () => void {
   const running = () => phase() !== null
   // Not for the blink of Quick chat giving focus back as dictation starts from its composer.
-  const stopHidden = onPillHidden(() => {
-    if (running()) interruptPillDictation()
-  })
+  const stopHidden = onPillHidden(interruptPillDictation, running)
   const onPageHide = () => interruptPillDictation()
   window.addEventListener('pagehide', onPageHide)
   const stops = [
