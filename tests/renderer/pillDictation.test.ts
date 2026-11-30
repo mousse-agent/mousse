@@ -614,3 +614,28 @@ describe('ending dictation', () => {
     expect(bar()).toBeNull()
   })
 })
+
+describe('a refusal while another mode has the pill', () => {
+  it('says at once that voice chat holds the microphone, over the open Quick chat, and does not come back later', async () => {
+    await mount()
+    await bridge.action('quick-chat')
+    bridge.speech.claimMicrophone.mockResolvedValueOnce({ holder: 'voice chat' })
+    await bridge.action('dictate')
+    await vi.waitFor(() => expect(toastText()).toContain('The microphone is in use by voice chat.'))
+    expect(usePillStore.getState().mode).toBe('quickChat')
+    expect(host.querySelector('.pill-composer-field')).not.toBeNull()
+    await act(async () => { host.querySelector('.pill-composer-field')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    await settle()
+    expect(usePillStore.getState().mode).toBe('rest')
+    expect(toast()).toBeNull()
+  })
+
+  it('says at once that a model is needed, over the open Quick chat', async () => {
+    choose(null)
+    await mount()
+    await bridge.action('quick-chat')
+    await bridge.action('dictate')
+    await vi.waitFor(() => expect(toastText()).toContain('Dictation needs a dictation model.'))
+    expect(button('Open Mousse')).toBeTruthy()
+  })
+})
