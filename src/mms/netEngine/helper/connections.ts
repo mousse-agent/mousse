@@ -7,6 +7,7 @@ import {
   ENGINE_LABELS,
   GRANT_ROLE,
   isBotLabel,
+  isControlLabel,
   type EngineConnection,
   type EngineRoute,
   type EngineLabel,
@@ -199,7 +200,7 @@ class HelperStream implements EngineStream {
   }
 }
 
-/** The places of one pool of a connection: the thread labels', or the bot labels' (`isBotLabel`). */
+/** The places of one pool of a connection: the thread labels', the bot labels' (`isBotLabel`) or the control labels' (`isControlLabel`). */
 class SlotPool {
   live = 0
   readonly started = new Set<HelperStream>()
@@ -214,13 +215,15 @@ class SlotPool {
  * Shared stream-slot accounting for one physical helper connection (`STREAMS_PER_CONNECTION` counts both directions
  * together, so a both-ways connection and its reverse view share one slot pool). The bot labels have places of their
  * own (`botStreamsPerConnection`), as the helper keeps them: a bot open never waits behind thread opens, and a thread
- * stream never takes a bot place.
+ * stream never takes a bot place. So does `mousse.hello` (`controlStreamsPerConnection`): it stays open as long as the
+ * connection, and never holds one of the places calls need.
  */
 class ConnectionSlots {
   private readonly app = new SlotPool(() => engineLimits().appStreamsPerConnection)
   private readonly bot = new SlotPool(() => engineLimits().botStreamsPerConnection)
+  private readonly control = new SlotPool(() => engineLimits().controlStreamsPerConnection)
   private pool(label: EngineLabel): SlotPool {
-    return isBotLabel(label) ? this.bot : this.app
+    return isBotLabel(label) ? this.bot : isControlLabel(label) ? this.control : this.app
   }
 
   hasRoom(label: EngineLabel): boolean {
@@ -246,7 +249,7 @@ class ConnectionSlots {
     next?.start()
   }
   clearWaitingFor(streams: Set<HelperStream>): void {
-    for (const pool of [this.app, this.bot])
+    for (const pool of [this.app, this.bot, this.control])
       for (let i = pool.waiting.length - 1; i >= 0; i -= 1) {
         if (streams.has(pool.waiting[i]!.stream)) pool.waiting.splice(i, 1)
       }
