@@ -1,4 +1,5 @@
 import { ALWAYS_OPTION_ID, PERMISSION_KEYS } from '../../../../shared/permissionKeys'
+import { callable, unreachableRefusal } from '../../../../shared/netEngine/computerStatus'
 import { modelFacingReplyText } from '../../../../shared/applets'
 import type { PermissionMode } from '../../../../shared/permissionMode'
 import { isLocalOnlyThread, isNativeHelperThread, isSideChatThread, ownBotOf, subagentDescendantsIn, visibleThreads } from '../../../../shared/threadLineage'
@@ -932,7 +933,7 @@ function remoteWaitView(threadId: string, computer: string, result: RemoteWaitRe
 }
 
 /** What the descriptions of the five tools say about a thread on another computer. */
-const REMOTE_REACH = 'A thread on another of the user\'s computers is reached by its qualified id (<computer id>:<thread id>, from thread_create, thread_list or thread_search with computer), when the user lets agents work on that computer (or your thread launched it there). Reading it works as that computer shares it with this one; a change there (send, steer, Stop) is decided by that computer: its person chose which threads this computer\'s agents may change there (only the threads they started, by default; all threads; or none), and a refusal of that (outside_agent_reach) is final: tell the user, never try again. A refusal there names its reason in code: computer_offline, computer_not_shared, computer_outdated, computer_not_allowed, outside_agent_reach, remote_from_remote, private_thread, unknown_computer or remote_thread_gone.'
+const REMOTE_REACH = 'A thread on another of the user\'s computers is reached by its qualified id (<computer id>:<thread id>, from thread_create, thread_list or thread_search with computer), as that computer allows. Reading it works as that computer shares it with this one; a change there (send, steer, Stop) is decided by that computer: its person chose which threads this computer\'s agents may change there (only the threads they started, by default; all threads; or none), and a refusal of that (outside_agent_reach) is final: tell the user, never try again. A refusal there names its reason in code: computer_offline, computer_not_shared, computer_outdated, computer_not_allowed, outside_agent_reach, private_thread, unknown_computer, computers_unreadable or remote_thread_gone.'
 
 /** What `thread_list` and `thread_search` say about `computer`. */
 /** One of the caller's subagents named the way `task_status` and `task_cancel` named it (`toolVariant`). */
@@ -943,7 +944,7 @@ const SUBAGENT_STATUS = 'With subagent or delegationId instead of threadId it do
 /** `thread_stop` with `subagent` or `delegationId`: today's `task_cancel`. */
 const SUBAGENT_CANCEL = 'With subagent or delegationId instead of threadId (no runId: your own subagents need none) it cancels that task and everything that subagent delegated, deepest first; a subagent by title cancels all of its open tasks.'
 
-const REMOTE_LISTS ='computer (a name or id from computer_list) lists or searches another of the user\'s computers instead, when the user lets agents work there (Settings → Agents → Agent access) and your thread is not private nor started from another device: its threads come with qualified ids (<computer id>:<thread id>) and links, and never a private thread of that computer.'
+const REMOTE_LISTS ='computer (a name or id from computer_list) lists or searches another of the user\'s computers instead, when your thread is not private, as far as that computer shares its threads with this one: its threads come with qualified ids (<computer id>:<thread id>) and links, and never a private thread of that computer.'
 
 /** How a `thread_wait` ended before its result was read. */
 type WaitEnd = { kind: 'finished' } | { kind: 'timeout' } | { kind: 'needs_input' } | { kind: 'caller_ended' } | { kind: 'refused'; text: string }
@@ -1756,7 +1757,11 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       if (args[key] !== undefined && typeof args[key] !== 'boolean') throw new Error(`${key} must be a boolean`)
     const limit = boundedInt(args.limit, 'limit', 1, THREAD_LIST_MAX_LIMIT, THREAD_LIST_DEFAULT_LIMIT)
     const computer = listedComputer(args, ctx, 'thread_list')
-    if (!computer.online) throw new RemoteThreadRefusal('computer_offline', `${computer.computer} is offline, so its threads cannot be listed.`, computer.computer)
+    // A computer connecting is listed: the call waits for it. Otherwise its status says why not.
+    if (!callable(computer.status)) {
+      const refusal = unreachableRefusal(computer.status, computer.computer)
+      throw new RemoteThreadRefusal(refusal.code, `${refusal.message.replace(/\.$/, '')}, so its threads cannot be listed.`, computer.computer)
+    }
     const listed = await host.remoteThreads!.list(ctx.caller.threadId, computer, typeof args.projectId === 'string' ? { projectId: args.projectId } : {})
     const known = new Set(listed.threads.map((thread) => thread.id))
     const projectNames = new Map(listed.projects.map((project) => [project.id, project.name]))

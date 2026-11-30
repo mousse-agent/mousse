@@ -93,10 +93,10 @@ describe('Settings → Computer use', () => {
   it('switches agents off, keeping the rest of the setting', async () => {
     bridge(found, found)
     const base = getDefaultSettings()
-    const onUpdate = await show({ ...base, agentAccess: { ...base.agentAccess, remoteSubagents: true } })
+    const onUpdate = await show({ ...base, agentAccess: { ...base.agentAccess, answerApprovals: true } })
     const toggle = host.querySelector<HTMLElement>('[role="switch"]#computer-agents')
     expect(toggle?.getAttribute('aria-checked')).toBe('true')
     await click(toggle!)
-    expect(onUpdate).toHaveBeenCalledWith({ agentAccess: expect.objectContaining({ computerUse: false, remoteSubagents: true }) })
+    expect(onUpdate).toHaveBeenCalledWith({ agentAccess: expect.objectContaining({ computerUse: false, answerApprovals: true }) })
   })
 })

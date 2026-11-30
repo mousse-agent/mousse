@@ -4,7 +4,10 @@
  * Bridge port that answers the routed calls the way an owner does. The service's background passes are
  * stopped, so each test moves the tasks along with `pass()`.
  */
-import { describe, expect, it } from 'vitest'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
 import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
 import type { PermissionMode } from '../../src/shared/permissionMode'
 import type { RemoteComputer, RemoteComputersPort } from '../../src/mms/protocol/remoteComputersPort'
@@ -19,7 +22,7 @@ const MAC = 'node-mac'
 class FakeComputer implements RemoteComputersPort {
   readonly calls: Array<{ method: string; params: Record<string, unknown>; idem?: string }> = []
   online = true
-  allowed: RemoteComputer[] = [{ node: MAC, name: 'Studio Mac', online: true }]
+  allowed: RemoteComputer[] = [{ node: MAC, name: 'Studio Mac', status: 'online' }]
   farRun: Json = { status: 'running', userMessageId: 'far-user-1' }
   /** What the thread there still runs (`threads.backgroundWork`), and its runs newest first (`runs.list`). */
   farWork: Json = { items: [], providerWork: false, busy: false }
@@ -43,7 +46,7 @@ class FakeComputer implements RemoteComputersPort {
   private runs = 0
 
   computers(): RemoteComputer[] {
-    return this.allowed.map((computer) => ({ ...computer, online: this.online && computer.online }))
+    return this.allowed.map((computer) => ({ ...computer, status: this.online ? computer.status : 'offline' }))
   }
 
   async matchProject(): Promise<{ projectId: string; weak: boolean } | null> {
@@ -115,11 +118,10 @@ class FakeComputer implements RemoteComputersPort {
 describe('remote subagents (issue #469)', () => {
   const world = useSubagentWorld()
 
-  /** A world whose parent may start subagents on the fake Mac. */
-  const remoteWorld = (options: { on?: boolean; allow?: boolean } = {}) => {
+  /** A world whose parent starts subagents on the fake Mac. */
+  const remoteWorld = () => {
     const w = world()
     const mac = new FakeComputer()
-    w.d.settings.agentAccess = { level: 'lineage', projectIds: [], answerApprovals: false, remoteSubagents: options.on !== false, computers: options.allow === false ? [] : [MAC] }
     w.d.orch.setRemoteComputers(mac)
     const service = (w.d.orch as unknown as { remoteSubagents: RemoteSubagents }).remoteSubagents
     // The tests move the tasks along themselves.
@@ -174,14 +176,9 @@ describe('remote subagents (issue #469)', () => {
     expect(messages.map((message) => message.role)).toEqual(['user', 'assistant'])
   })
 
-  it('refuses before anything exists: the switch off, a computer the user did not allow, an unknown one, one that is offline', async () => {
-    const { d, parent, steps, out, say, mac, startOnMac } = remoteWorld({ on: false, allow: false })
+  it('refuses before anything exists: an unknown computer, one that is offline, a model without its entry', async () => {
+    const { d, parent, steps, out, say, mac, startOnMac } = remoteWorld()
     steps['go'] = async (tools) => {
-      out.off = await startOnMac(tools, 'O')
-      out.offList = await tools.listComputers() as Json
-      d.settings.agentAccess = { ...d.settings.agentAccess, remoteSubagents: true }
-      out.notAllowed = await startOnMac(tools, 'A')
-      d.settings.agentAccess = { ...d.settings.agentAccess, computers: [MAC] }
       out.unknown = await startOnMac(tools, 'B', { computer: 'Windows box' })
       mac.online = false
       out.offline = await startOnMac(tools, 'C')
@@ -189,11 +186,6 @@ describe('remote subagents (issue #469)', () => {
       out.half = await startOnMac(tools, 'E', { model: 'opus' })
     }
     await say('go')
-    expect(out.off).toMatchObject({ started: false, code: 'remote_subagents_off' })
-    expect(out.off.message).toContain('Settings → Agents → Agent access')
-    expect(out.offList).toMatchObject({ computers: [] })
-    expect(out.notAllowed).toMatchObject({ started: false, code: 'computer_not_allowed' })
-    expect(out.notAllowed.message).toContain('Settings → Agents → Agent access')
     expect(out.unknown).toMatchObject({ started: false, code: 'unknown_computer' })
     expect(out.unknown.message).toContain('Studio Mac')
     expect(out.offline).toMatchObject({ started: false, code: 'computer_offline' })
@@ -202,6 +194,18 @@ describe('remote subagents (issue #469)', () => {
     expect(d.engine.delegations.listForParentThread(parent.id)).toEqual([])
   })
 
+  it('a list of computers that can\'t be read is named so, never taken as a refusal there', async () => {
+    const { steps, out, say, mac, startOnMac } = remoteWorld()
+    mac.computers = () => undefined as never
+    steps['go'] = async (tools) => {
+      out.started = await startOnMac(tools, 'Mac tester')
+      out.list = await tools.listComputers() as Json
+    }
+    await say('go')
+    expect(out.started).toMatchObject({ started: false, code: 'computers_unreadable' })
+    expect(out.list).toMatchObject({ code: 'computers_unreadable' })
+    expect(mac.calls).toEqual([])
+  })
   it('a refusal on the other computer is the tool result, and the parent gets no notice for it', async () => {
     const { d, parent, steps, out, say, mac, startOnMac } = remoteWorld()
     mac.refuse['threads.create'] = 'computer_forbidden'
@@ -583,14 +587,38 @@ describe('remote subagents (issue #469)', () => {
     expect(mac.calls[0]!.params.worktreeEnabled).toBe(true)
   })
 
-  it('a read-only task is not started on another computer, which cannot hold it read-only', async () => {
-    const { steps, out, say, mac, startOnMac } = remoteWorld()
-    steps['go'] = async (tools) => {
-      out.started = await startOnMac(tools, 'Mac reader', { workspace: 'shared', role: 'research', readOnly: true })
+  it('a read-only task goes only to a computer that holds it read-only, in its project folder; an older one refuses it and nothing is made there', async () => {
+    const { d, parent, steps, out, say, mac, startOnMac } = remoteWorld()
+    mac.marks = true
+    mac.routedVersions = { 'threads.create': 6, 'orchestrator.send': 8 }
+    // The parent is in a project here, whose repository that computer has.
+    const project = d.projects.openProject(mkdtempSync(join(tmpdir(), 'mousse-remote-reader-')))
+    const inProject = async (work: () => Promise<void>) => {
+      const real = d.store.getThread.bind(d.store)
+      const thread = vi.spyOn(d.store, 'getThread').mockImplementation((id) => id === parent.id ? { ...real(id)!, projectId: project.id } : real(id))
+      try { await work() } finally { thread.mockRestore() }
     }
+    steps['old'] = (tools) => inProject(async () => { out.old = await startOnMac(tools, 'Old reader', { workspace: 'shared', role: 'research', readOnly: true }) })
+    steps['go'] = (tools) => inProject(async () => { out.started = await startOnMac(tools, 'Mac reader', { workspace: 'shared', role: 'research', readOnly: true }) })
+    await say('old')
+    expect(out.old).toMatchObject({ started: false, code: 'update_needed', message: expect.stringContaining('Update Mousse there') })
+    expect(mac.methods()).not.toContain('threads.create')
+
+    mac.routedVersions = { 'threads.create': 7, 'orchestrator.send': 8 }
     await say('go')
-    expect(out.started).toMatchObject({ started: false, code: 'read_only_not_remote' })
-    expect(mac.calls).toEqual([])
+    expect(out.started).toMatchObject({ title: 'Mac reader', computer: 'Studio Mac', access: 'read-only' })
+    expect(d.engine.remoteSubagents.get(out.started.delegationId)).toMatchObject({ readOnly: true, worktree: false, legacyReadOnly: false })
+    expect(mac.calls.find((call) => call.method === 'threads.create')!.params).toMatchObject({ projectId: 'far-project', worktreeEnabled: false, subagent: true, readOnly: true })
+  })
+
+  it('a read-only task from a thread with no project is refused before anything is made there', async () => {
+    const { steps, out, say, mac, startOnMac } = remoteWorld()
+    mac.marks = true
+    mac.routedVersions = { 'threads.create': 7, 'orchestrator.send': 8 }
+    steps['go'] = async (tools) => { out.started = await startOnMac(tools, 'Mac reader', { readOnly: true }) }
+    await say('go')
+    expect(out.started).toMatchObject({ started: false, code: 'read_only_needs_folder' })
+    expect(mac.methods()).not.toContain('threads.create')
   })
 
   it('a follow-up runs no looser than the run that sends it', async () => {
@@ -616,14 +644,14 @@ describe('remote subagents (issue #469)', () => {
     await expect(d.orch.send('hello', false, { threadId: out.started.childThreadId, clientRequestId: 'person-1' })).rejects.toMatchObject({ code: 'runs_on_other_computer' })
   })
 
-  it('computer_list says which computers can take a subagent', async () => {
+  it('computer_list lists every computer, online or not, and whether it has this repository', async () => {
     const { steps, out, say, mac } = remoteWorld()
-    mac.allowed.push({ node: 'node-win', name: 'Windows box', online: false })
+    mac.allowed.push({ node: 'node-win', name: 'Windows box', status: 'offline' })
     steps['go'] = async (tools) => { out.list = await tools.listComputers() as Json }
     await say('go')
     expect(out.list.computers).toEqual([
-      { id: MAC, name: 'Studio Mac', online: true, allowed: true, repository: 'no_project' },
-      { id: 'node-win', name: 'Windows box', online: false, allowed: false, repository: 'no_project' }
+      { id: MAC, name: 'Studio Mac', online: true, status: 'online', repository: 'no_project' },
+      { id: 'node-win', name: 'Windows box', online: false, status: 'offline', repository: 'no_project' }
     ])
   })
 
@@ -641,8 +669,6 @@ describe('remote subagents (issue #469)', () => {
       out.typo = await startOnMac(tools, 'Typo', { instanceId: 'codex', model: 'gpt-7' })
       out.unknown = await startOnMac(tools, 'Unknown', { instanceId: 'claude', model: 'opus' })
       out.good = await startOnMac(tools, 'Mac reviewer', { instanceId: 'codex', model: 'gpt-6', effort: 'high' })
-      d.settings.agentAccess = { ...d.settings.agentAccess, computers: [] }
-      out.notAllowed = await tools.listModels!({ computer: 'studio mac' }) as Json
     }
     await say('go')
     expect(out.list).toMatchObject({ computer: 'Studio Mac', entries: [{ instanceId: 'codex', name: 'Codex', ready: true, models: [{ id: 'gpt-6', name: 'GPT-6', efforts: ['low', 'high'] }] }] })
@@ -653,14 +679,11 @@ describe('remote subagents (issue #469)', () => {
     expect(mac.methods().filter((method) => method === 'threads.create')).toHaveLength(1)
     expect(mac.calls.find((call) => call.method === 'threads.setModel')!.params.model).toEqual({ instanceId: 'codex', model: 'gpt-6:high' })
     expect(d.engine.delegations.listForParentThread(parent.id)).toHaveLength(1)
-    // A computer the user did not allow is not even asked what it offers.
-    expect(out.notAllowed).toMatchObject({ listed: false, code: 'computer_not_allowed' })
     expect(mac.methods().filter((method) => method === 'providers.snapshots')).toHaveLength(4)
   })
 
   it('without Bridge an agent is told how to connect its computers', async () => {
     const w = world()
-    w.d.settings.agentAccess = { level: 'lineage', projectIds: [], answerApprovals: false, remoteSubagents: true, computers: [MAC] }
     w.steps['go'] = async (tools) => { w.out.started = await w.start(tools, 'Mac tester', { computer: MAC, workspace: 'isolated', role: 'implement' }) }
     await w.say('go')
     expect(w.out.started).toMatchObject({ started: false, code: 'remote_unavailable' })

@@ -321,7 +321,7 @@ function unreachablePhrase(status: string, computer: string): string {
     case 'computer_outdated':
       return `can no longer be followed from here: Mousse on ${computer} is too old to report on it. Update Mousse there; until then Mousse does not watch it.`
     case 'computer_not_allowed':
-      return `is no longer followed: the user turned off agents of this computer working on ${computer} (Settings → Agents → Agent access), so Mousse stopped watching it.`
+      return `is no longer followed: ${computer} no longer lets this computer's agents read it (Settings → Devices on ${computer}), so Mousse stopped watching it.`
     default:
       return `can no longer be followed from here (${code ?? 'refused'}). ${stopped}`
   }

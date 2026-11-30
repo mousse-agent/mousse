@@ -1,6 +1,6 @@
 /**
- * Entry of the thread database workers (`threadDbWorker.js`). The write worker answers one synchronous request at a
- * time through a shared flag and a message port; the read worker answers requests by id. See `threadDbClient.ts`.
+ * Entry of the thread database workers (`threadDbWorker.js`). The write worker answers its requests in order on a
+ * message port, counting the answers in a shared flag; the read worker answers requests by id. See `threadDbClient.ts`.
  */
 import v8 from 'node:v8'
 import { parentPort, workerData, type MessagePort } from 'node:worker_threads'
@@ -37,8 +37,9 @@ if (data.role === 'write') {
     } catch (error) {
       reply = { id: request.id, ok: false, error: toWireError(error) }
     }
+    // The answer first, then the doorbell: the daemon matches answers by id and only waits on the doorbell (`threadDbClient`).
     data.port.postMessage(reply)
-    Atomics.store(data.flag, 0, 1)
+    Atomics.add(data.flag, 0, 1)
     Atomics.notify(data.flag, 0)
     noteHeap()
   })

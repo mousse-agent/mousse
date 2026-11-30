@@ -1,4 +1,5 @@
 import { isThreadStarted } from '../../shared/threadTitle'
+import { callable, unreachableRefusal, type ComputerStatusKind } from '../../shared/netEngine/computerStatus'
 import { profilerService } from '../diagnostics/profilerService'
 import type { BugReportService } from '../bugReports/BugReportService'
 import { turnTimingMark } from '../diagnostics/turnTiming'
@@ -167,7 +168,7 @@ import { taskCheckpoint } from '../run/delegation/checkpoint'
 import { remoteSubagentPreamble, subagentPreamble, withoutSubagentPreamble } from '../run/delegation/guidance'
 import { parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { RemoteThreadLaunches, type RemoteLaunchOutcome } from './RemoteThreadLaunches'
-import { RemoteLaunchedThreads, RemoteThreadRefusal, chainRefusal } from './RemoteLaunchedThreads'
+import { COMPUTERS_UNREADABLE, RemoteLaunchedThreads, RemoteThreadRefusal } from './RemoteLaunchedThreads'
 import { RemoteHeldSends } from './remoteHeldSends'
 import { ROUTED_AGENT_BOT_SINCE, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import { lookFields, normalizeBotLook, type BotLook } from '../../shared/bots/personal/look'
@@ -182,7 +183,7 @@ import type { DelegationRequest, ForkPointSeed, ThreadCreation } from '../run/Ru
 import type { HandoffItem } from '../run/handoff/budget'
 import { committedTransfers, TurnHandoffs, type PlannedHandoff } from './turnHandoffs'
 import { nestedUnderSubagentOrBackground, stoppedReplyText, TranscriptAssembler, unshownReplyText } from '../run/transcript/TranscriptAssembler'
-import { forkStrategy, handoffDelivery, mcpAttachable, subagentTargetRefusal, type SubagentRefusal } from '../run/policy/featureGates'
+import { forkStrategy, handoffDelivery, isSubagentRefusal, mcpAttachable, subagentTargetRefusal, type ChildPreflight, type SubagentRefusal } from '../run/policy/featureGates'
 import { isContextOverflowError, retryContextOverflowOnce } from '../run/transcript/retryContextOverflow'
 import {
   TERMINAL_RUN_STATUSES,
@@ -1443,6 +1444,8 @@ export class OrchestratorService extends EventEmitter {
     for (const session of new Set([this.boundSession, ...this.sessions.values()])) {
       if (session.threadId !== '__unbound__') this.persistFn?.(session.threadId)
     }
+    // A timed save still on its way is finished before the database closes (each save above already finished its own).
+    this.threadStore?.finishBackgroundSaves()
   }
 
   private workflowChat?: WorkflowChatExecutor
@@ -2639,6 +2642,8 @@ export class OrchestratorService extends EventEmitter {
   }
   private readonly sessionAls = new AsyncLocalStorage<ThreadSession>()
   private persistFn?: (threadId?: string | null) => void
+  /** The timed save's (`persist` without `immediate`): sent to the database without blocking the event loop. */
+  private persistInBackgroundFn?: (threadId: string) => Promise<void>
   /** Per-thread delayed persist timers (concurrent turns must not suppress each other). */
   private persistTimers = new Map<string, ReturnType<typeof setTimeout>>()
   /** Optional thread store for durable queue persistence. */
@@ -3259,6 +3264,15 @@ export class OrchestratorService extends EventEmitter {
     return undefined
   }
 
+  /**
+   * The save the 500 ms timer runs, which nothing waits on: the database worker commits it while the event loop runs
+   * on. Every save that is waited on (`persist(true)`, a release, shutdown) still uses the synchronous one, which first
+   * finishes a background save of the same thread.
+   */
+  setPersistInBackgroundCallback(fn: (threadId: string) => Promise<void>): void {
+    this.persistInBackgroundFn = fn
+  }
+
   setPersistCallback(fn: (threadId?: string | null) => void): void {
     this.persistFn = fn
   }
@@ -3334,7 +3348,6 @@ export class OrchestratorService extends EventEmitter {
     this.remoteLaunches = new RemoteThreadLaunches({
       records: engine.remoteLaunches,
       port: () => this.remoteComputers,
-      allowed: (node, launcherThreadId) => !this.remoteThreadDenial(node, node) && !this.chainRefused(launcherThreadId, node),
       launched: (record) => this.noteRemoteLaunch(record)
     })
     // Launches a restart cut off are finished (or archived there) once that computer can be reached.
@@ -3342,10 +3355,8 @@ export class OrchestratorService extends EventEmitter {
     this.remoteThreads = new RemoteLaunchedThreads({
       records: engine.remoteLaunches,
       port: () => this.remoteComputers,
-      denial: (node, name) => this.remoteThreadDenial(node, name),
       related: (callerThreadId, launcherThreadId) => callerThreadId === launcherThreadId || lineageRelation(engine, callerThreadId, launcherThreadId) !== null,
       localOnly: (threadId) => this.isLocalOnly(threadId),
-      chainRefused: (threadId, node) => this.chainRefused(threadId, node),
       remoteSubagentThread: (node, threadId) => {
         const runsOn = this.threadStore?.getThread(threadId)?.runsOn
         const there = runsOn?.node === node && runsOn.ref ? parseQualifiedId(runsOn.ref) : undefined
@@ -3920,7 +3931,6 @@ export class OrchestratorService extends EventEmitter {
           const computer = this.remoteComputers?.computers()?.find((entry) => entry.node === node)?.name
           return computer ? { computer } : undefined
         },
-        denial: (node, computer) => this.remoteThreadDenial(node, computer),
         // What `remoteAgentMark` carried for a message of that run: its own count plus one.
         sentHops: (runId) => (engine.getRun(runId)?.outcome?.agentHops ?? 0) + 1,
         ...(this.remoteWatchRetryMs !== undefined ? { retryMs: this.remoteWatchRetryMs, needsInputRecheckMs: this.remoteWatchRetryMs } : {})
@@ -6450,9 +6460,7 @@ export class OrchestratorService extends EventEmitter {
       const receipt = engine.store.getReceipt(key)
       const earlier = receipt?.commandKind === REMOTE_THREAD_COMMAND ? (receipt.result as { fingerprint?: unknown } | null)?.fingerprint : undefined
       if (receipt?.threadId !== callerThreadId || earlier !== fingerprint) throw this.creationKeyConflict(key)
-      const denied = this.remoteThreadDenial(stored.node, stored.computerName)
-      if (denied) return refuse(denied.code, denied.message, { computer: stored.computerName })
-      if (this.chainRefused(callerThreadId, stored.node)) return refuse('remote_from_remote', chainRefusal('threads', stored.computerName), { computer: stored.computerName })
+
       const before = stored.state
       return this.remoteThreadResult(await launches.launch(key), before === 'launched' || before === 'abandoned')
     }
@@ -6461,11 +6469,12 @@ export class OrchestratorService extends EventEmitter {
     if (!found.ok) return refuse(found.code, found.message, found.extra as { computers?: Array<{ id: string; name: string }> })
     const computer = found.computer
     const at = { computer: computer.name }
-    // Work another device started here reaches that device back, and a third computer only when the person here allows it.
-    if (this.chainRefused(callerThreadId, computer.node)) return refuse('remote_from_remote', chainRefusal('threads', computer.name), at)
-    const denied = this.remoteThreadDenial(computer.node, computer.name)
-    if (denied) return refuse(denied.code, denied.message, at)
-    if (!computer.online) return refuse('computer_offline', `${computer.name} is offline.`, at)
+    // That computer decides, by the access level it gives this one and its agent reach (`remoteAgent.ts` there).
+    // A computer connecting is called: the call waits for it. Otherwise its status says why not.
+    if (!callable(computer.status)) {
+      const refusal = unreachableRefusal(computer.status, computer.name)
+      return refuse(refusal.code, refusal.message, at)
+    }
     // Never an unmarked call: a computer that does not know the agent mark would take the launch as a person's.
     try {
       if (!(await this.remoteComputers.takesAgentMark(computer.node, AbortSignal.timeout(20_000))))
@@ -6546,30 +6555,6 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * Whether reaching `node` from `threadId` would chain work on to a computer the person here has not allowed. A thread
-   * another device started (or under a lineage whose top thread was, `startedFrom`) always reaches that device back:
-   * two computers working on each other is no chain, and that device's own limits for this one decide what happens
-   * there. Any other computer is a third one, reached only with "Threads started from other devices" on
-   * (`agentAccess.fromOtherDevices`). A thread started here is never chained.
-   */
-  private chainRefused(threadId: string, node: string): boolean {
-    const thread = this.threadStore?.getThread(threadId)
-    const root = thread?.lineage ? this.threadStore?.getThread(thread.lineage.rootThreadId) : thread
-    const from = root?.startedFrom?.node
-    return from !== undefined && from !== node && !this.agentAccessSettings().fromOtherDevices
-  }
-
-  /** Why an agent may not start a thread on `node` now: the switch in Agent access is off, or that computer is not ticked. */
-  private remoteThreadDenial(node: string, name: string): { code: string; message: string } | undefined {
-    const access = this.agentAccessSettings()
-    if (!access.remoteSubagents)
-      return { code: 'computer_not_allowed', message: 'The user has not turned on "Let agents work on your other devices". They can turn it on in Settings → Agents → Agent access.' }
-    if (!access.computers.includes(node))
-      return { code: 'computer_not_allowed', message: `The user has not turned on ${name} under "Let agents work on your other devices". They can turn it on in Settings → Agents → Agent access.` }
-    return undefined
-  }
-
-  /**
    * A person's Stop, the deletion or the expiry of these threads reaches the threads they launched on other computers: a
    * marked Stop there, which stops only runs this computer's agents started. Kept until it is delivered (or a day passed).
    */
@@ -6637,11 +6622,7 @@ export class OrchestratorService extends EventEmitter {
       events: (target, page) => service.events(target, page),
       messages: (target, page) => service.messages(target, page),
       summary: (target) => service.summary(target),
-      wait: (target, request) => {
-        const denied = this.remoteThreadDenial(target.node, target.computer)
-        if (denied) return Promise.reject(new RemoteThreadRefusal(denied.code, denied.message, target.computer))
-        return service.follow(target, request)
-      },
+      wait: (target, request) => service.follow(target, request),
       send: async (target, input, options) => {
         const mark = this.remoteAgentMark(options.actor, true, 'thread_send')
         // The owner's bot is shown there by its name and face; a computer from before it drops them (`ROUTED_DROPPABLE_KEYS`).
@@ -8691,7 +8672,7 @@ export class OrchestratorService extends EventEmitter {
           purpose: 'turn',
           scope: this.threadScope(session.threadId)
         }).instanceId
-      this.harness.warm(instanceId)
+      this.harness.warm(instanceId, session.threadId)
     } catch {
       // Nothing to warm: the turn resolves its selection again and says what is wrong.
     }
@@ -9017,6 +8998,7 @@ export class OrchestratorService extends EventEmitter {
    * Issue #142 preflight, before any thread is created: a target whose provider cannot hold a
    * child to its policy gets a structured refusal instead of a child it could not keep read-only.
    * `instanceId` is the requested instance; without one the child runs on the parent's selection.
+   * A child that starts without part of the user's setup (`ChildPreflightNotice`) comes back as `notice`.
    */
   private async delegationRefusal(parentThreadId: string, instanceId: string | undefined, readOnly: boolean) {
     let target: ResolvedTurnSelection
@@ -9028,14 +9010,21 @@ export class OrchestratorService extends EventEmitter {
       // An unresolvable target fails loudly when the child is created, as before.
       return null
     }
-    const refusal = await this.targetRefusal(target, readOnly, this.sharedWorkspaceOf(parentThreadId)?.path ?? null)
-    return refusal ? { started: false as const, ...refusal } : null
+    const answer = await this.targetPreflight(target, readOnly, this.sharedWorkspaceOf(parentThreadId)?.path ?? null)
+    if (!answer) return null
+    return isSubagentRefusal(answer) ? { started: false as const, ...answer } : { notice: answer.notice }
   }
 
   /** The static check of the instance's capabilities, then the instance's look at the user's setup. */
-  private async targetRefusal(target: ResolvedTurnSelection, readOnly: boolean, cwd: string | null): Promise<SubagentRefusal | null> {
+  private async targetPreflight(target: ResolvedTurnSelection, readOnly: boolean, cwd: string | null): Promise<ChildPreflight> {
     return subagentTargetRefusal(target.caps, target.driver, readOnly)
       ?? await this.harness.childPreflight(target.instanceId, { readOnly, cwd })
+  }
+
+  /** `targetPreflight`'s refusal, if it refuses. */
+  private async targetRefusal(target: ResolvedTurnSelection, readOnly: boolean, cwd: string | null): Promise<SubagentRefusal | null> {
+    const answer = await this.targetPreflight(target, readOnly, cwd)
+    return isSubagentRefusal(answer) ? answer : null
   }
 
   /**
@@ -9053,6 +9042,13 @@ export class OrchestratorService extends EventEmitter {
         const binding = thread.workspaceBinding
         if (binding?.policy === 'shared' && binding.sharedPath)
           session.sharedWorkspace = { path: binding.sharedPath, parentThreadId: thread.lineage.parentThreadId, access: binding.access === 'write' ? 'write' : 'read-only' }
+        return
+      }
+      // A read-only subagent another computer's agent started here (`threads.create` `readOnly`): it has no lineage here,
+      // and its binding holds it to the read-only tools in its project's folder.
+      const startedBinding = thread?.startedFrom?.agent?.subagent ? thread.workspaceBinding : undefined
+      if (startedBinding?.policy === 'shared' && startedBinding.access === 'read-only' && startedBinding.sharedPath) {
+        session.sharedWorkspace = { path: startedBinding.sharedPath, parentThreadId: session.threadId, access: 'read-only' }
         return
       }
       const lineage = engine.delegations.getLineage(session.threadId)
@@ -9717,8 +9713,8 @@ export class OrchestratorService extends EventEmitter {
     // A read-only subagent is held to the read-only tools in its parent's folder: with no folder, nothing could hold it.
     if (input.readOnly && !this.sharedWorkspaceOf(parentThreadId))
       return { started: false as const, code: 'read_only_needs_folder' as const, message: 'This thread has no folder, so a read-only subagent could not be held read-only here. Leave readOnly out, or start it from a thread in a project.' }
-    const refusal = await this.delegationRefusal(parentThreadId, instanceId, input.readOnly === true)
-    if (refusal) return refusal
+    const preflight = await this.delegationRefusal(parentThreadId, instanceId, input.readOnly === true)
+    if (preflight && 'started' in preflight) return preflight
     const title = input.title?.trim() || undefined
     let accepted: Awaited<ReturnType<RunEngine['requestDelegation']>>
     try {
@@ -9754,16 +9750,17 @@ export class OrchestratorService extends EventEmitter {
       ...(ownWorktree ? { workspace: 'isolated' as const } : {}),
       // What it holds, so the caller never has to guess: everything it has, or the read-only tools only.
       access: input.readOnly ? 'read-only' as const : 'full' as const,
-      note: ownWorktree
+      note: `${ownWorktree
         ? 'Started in a worktree of its own, not your folder: this computer gives every subagent one. Mousse sends you the result when it finishes; end your turn.'
-        : 'Started. Mousse sends you the result when it finishes; end your turn.'
+        : 'Started. Mousse sends you the result when it finishes; end your turn.'}${preflight?.notice ? ` ${preflight.notice}` : ''}`
     }
   }
 
   /**
    * `delegate_task` with `computer` (issue #469): the subagent runs on another of the user's computers.
    * Everything that can be checked here is checked before anything exists: Bridge is on, the computer is
-   * one of the user's, the user allowed it, it is online, and it has this repository. Then the task is
+   * one of the user's, it is online, and it has this repository. That computer decides the rest (the access level it
+   * gives this one, its agent reach). Then the task is
    * committed like a local one, except that its child run is a stand-in, and the first call to that
    * computer is made at once, so a refusal there reaches the caller instead of a notice later.
    */
@@ -9783,11 +9780,9 @@ export class OrchestratorService extends EventEmitter {
     const prior = engine.store.getReceipt(requestKey)
     const remote = this.remoteSubagents
     if (!prior) {
-      // Another computer cannot hold a subagent read-only, so a read-only task (or one from a read-only caller) stays here.
-      if (input.readOnly)
-        return refuse('read_only_not_remote', 'A read-only subagent runs on this computer only. Leave out computer to start it here, or leave out readOnly to run it there as an ordinary subagent.')
-      if (this.isReadOnlyChild(parentThreadId))
-        return refuse('read_only_caller_requires_shared', `${READ_ONLY_CALLER_MESSAGE} A read-only subagent runs on this computer only, so leave out computer.`)
+      // Authority only narrows down the tree: a read-only caller's subagent there is read-only too.
+      if (!input.readOnly && this.isReadOnlyChild(parentThreadId))
+        return refuse('read_only_caller_requires_shared', READ_ONLY_CALLER_MESSAGE)
     }
     if (!remote || !this.remoteComputers)
       return refuse('remote_unavailable', 'Subagents on other computers need Mousse to be connected to your other computers (Settings → Devices).')
@@ -9795,11 +9790,11 @@ export class OrchestratorService extends EventEmitter {
     if (!found.ok) return refuse(found.code, found.message, found.extra)
     const computer = found.computer
     if (!prior) {
-      // Work another device started here reaches that device back, and a third computer only when the person here allows it.
-      if (this.chainRefused(parentThreadId, computer.node)) return refuse('remote_from_remote', chainRefusal('subagents', computer.name))
-      const denied = this.remoteSubagentDenial(computer.node, computer.name)
-      if (denied) return refuse(denied.code, denied.message)
-      if (!computer.online) return refuse('computer_offline', `${computer.name} is offline.`)
+      // That computer decides, by the access level it gives this one and its agent reach.
+      if (!callable(computer.status)) {
+        const refusal = unreachableRefusal(computer.status, computer.name)
+        return refuse(refusal.code, refusal.message)
+      }
       if (Boolean(input.model?.trim()) !== Boolean(input.instanceId?.trim() || input.provider?.trim()))
         return refuse('selection_incomplete', `On another computer an agent is named with its model: pass both instanceId and model, or leave both out to use ${computer.name}'s default.`)
       // The model is one that computer offers on an entry that can run there now. A listing that cannot be read
@@ -9828,6 +9823,9 @@ export class OrchestratorService extends EventEmitter {
           : `${computer.name} has no project for this repository. Open (or clone) it there first.`)
       farProjectId = match.projectId
     }
+    // A read-only subagent there is held in that computer's copy of this repository: with none, there is no folder to hold it in.
+    if (!prior && input.readOnly && !farProjectId)
+      return refuse('read_only_needs_folder', `A read-only subagent on ${computer.name} reads its copy of this repository, and this thread has no project. Start it from a thread in a project, or leave readOnly out.`)
     // Never looser than the thread's mode or the run that asks. No fixed cap: the other computer narrows it to the
     // limit it set for this one (`RemoteSubagents.advanceStart`), so Full access is used only when both allow it.
     const permissionMode = narrowPermissionMode(this.requestedPermissionMode(parentThreadId), this.runPermissionMode(parentRunId))
@@ -9855,8 +9853,10 @@ export class OrchestratorService extends EventEmitter {
           node: computer.node,
           prompt: `${remoteSubagentPreamble(this.titleOf(parentThreadId), selfNode ? qualifyId(selfNode, parentThreadId) : undefined)}\n\n${input.prompt}`,
           permissionMode,
-          // It may edit, so it gets a worktree there, never that computer's project folder, which is nobody's own folder here.
-          worktree: true,
+          // One that may edit gets a worktree there, never that computer's project folder, which is nobody's own folder
+          // here. A read-only one reads that folder, held read-only there (`threads.create` `readOnly`).
+          worktree: !input.readOnly,
+          ...(input.readOnly ? { readOnly: true } : {}),
           projectId: farProjectId,
           instanceId: input.instanceId?.trim() || input.provider?.trim() || null,
           model: remoteModel ?? null,
@@ -9899,18 +9899,6 @@ export class OrchestratorService extends EventEmitter {
     }
   }
 
-  /**
-   * Why an agent may not start a subagent on `node` now (issue #469): the switch in Agent access is off, or
-   * that computer is not checked under it. Undefined when it may.
-   */
-  private remoteSubagentDenial(node: string, name: string): { code: string; message: string } | undefined {
-    const access = this.agentAccessSettings()
-    if (!access.remoteSubagents)
-      return { code: 'remote_subagents_off', message: 'The user has not turned on "Let agents work on your other devices". They can turn it on in Settings → Agents → Agent access.' }
-    if (!access.computers.includes(node))
-      return { code: 'computer_not_allowed', message: `The user has not turned on ${name} under "Let agents work on your other devices". They can turn it on in Settings → Agents → Agent access.` }
-    return undefined
-  }
 
   /**
    * `model_list`: what `delegate_task` and `thread_create` may name, read as the model picker reads it
@@ -9934,10 +9922,8 @@ export class OrchestratorService extends EventEmitter {
       return { listed: false, code: 'remote_unavailable', message: 'Subagents on other computers need Mousse to be connected to your other computers (Settings → Devices).' }
     const found = this.findComputer(input.computer)
     if (!found.ok) return { listed: false, code: found.code, message: found.message, ...found.extra }
-    if (this.chainRefused(parentThreadId, found.computer.node)) return { listed: false, code: 'remote_from_remote', message: chainRefusal('subagents', found.computer.name) }
-    const denied = this.remoteSubagentDenial(found.computer.node, found.computer.name)
-    if (denied) return { listed: false, ...denied }
-    if (!found.computer.online) return { listed: false, code: 'computer_offline', message: `${found.computer.name} is offline.` }
+
+    if (!callable(found.computer.status)) return { listed: false, ...unreachableRefusal(found.computer.status, found.computer.name) }
     const listed = await this.remoteModelEntries(found.computer)
     if (!listed.ok) return { listed: false, code: listed.code, message: listed.message }
     return { computer: found.computer.name, entries: listed.entries, note: 'Without instanceId and model, a subagent there runs on that computer\'s default.' }
@@ -9971,9 +9957,12 @@ export class OrchestratorService extends EventEmitter {
 
   /** The computer `ref` names among the user's other computers: its id, or its name (any case). */
   private findComputer(ref: string):
-    | { ok: true; computer: { node: string; name: string; online: boolean } }
+    | { ok: true; computer: { node: string; name: string; status: ComputerStatusKind } }
     | { ok: false; code: string; message: string; extra: Record<string, unknown> } {
-    const computers = this.remoteSubagents?.computers() ?? []
+    const listed = this.remoteSubagents?.listed()
+    // A device list that cannot be read is not a list without that computer.
+    if (!listed) return { ok: false, ...COMPUTERS_UNREADABLE, extra: {} }
+    const computers = listed
     const wanted = ref.trim().toLowerCase()
     const byNode = computers.find((computer) => computer.node === ref.trim())
     const byName = computers.filter((computer) => computer.name.trim().toLowerCase() === wanted)
@@ -9986,31 +9975,31 @@ export class OrchestratorService extends EventEmitter {
   }
 
   /**
-   * `computer_list`: the user's other computers, each with what decides whether a subagent can start
-   * there now. The repository match is asked of each online computer that is allowed, in parallel.
+   * `computer_list`: the user's other computers, each with what decides whether a subagent can start there now. The
+   * repository match is asked of each online computer, in parallel. What this computer's agents may do there is that
+   * computer's to decide (the access level it gives this one and its agent reach), so it says so when it refuses.
    */
   private async listComputers(parentThreadId: string) {
     if (this.isLocalOnly(parentThreadId)) return { computers: [], note: PRIVATE_THREAD_REMOTE_REFUSAL }
     if (!this.remoteSubagents || !this.remoteComputers)
       return { computers: [], note: 'This computer is not connected to the user\'s other computers.' }
-    const access = this.agentAccessSettings()
-    if (!access.remoteSubagents)
-      return { computers: [], note: 'The user has not turned on "Let agents work on your other devices" (Settings → Agents → Agent access).' }
-    const allowed = new Set(access.computers)
+    const listed = this.remoteSubagents.listed()
+    if (!listed) return { computers: [], code: COMPUTERS_UNREADABLE.code, note: COMPUTERS_UNREADABLE.message }
     const projectId = this.threadStore?.getThread(parentThreadId)?.projectId
     const projectPath = projectId ? this.projectManager?.getProject(projectId)?.path : undefined
     const port = this.remoteComputers
-    const computers = await Promise.all(this.remoteSubagents.computers().map(async (computer) => {
+    const computers = await Promise.all(listed.map(async (computer) => {
       let repository: 'same' | 'none' | 'unknown' | 'no_project' = projectPath ? 'unknown' : 'no_project'
-      if (projectPath && computer.online && allowed.has(computer.node)) {
+      if (projectPath && callable(computer.status)) {
         const match = await port.matchProject(computer.node, projectPath, AbortSignal.timeout(15_000)).catch(() => undefined)
         if (match !== undefined) repository = match && !match.weak ? 'same' : 'none'
       }
-      return { id: computer.node, name: computer.name, online: computer.online, allowed: allowed.has(computer.node), repository }
+      // `online` as agents read it; `status` says more: connecting (a call waits for it), offline, update or denied.
+      return { id: computer.node, name: computer.name, online: computer.status === 'online', status: computer.status, repository }
     }))
     return {
       computers,
-      note: 'A subagent can start on a computer that is online and allowed, and that has this repository (repository "same"; "no_project" when this thread has none). The threads of an allowed computer can be listed and searched with thread_list and thread_search with computer, and read by their qualified ids.'
+      note: 'A subagent can start on a computer that is online and has this repository (repository "same"; "no_project" when this thread has none); that computer decides what this computer\'s agents may do there. Its threads can be listed and searched with thread_list and thread_search with computer, and read by their qualified ids.'
     }
   }
 
@@ -10184,17 +10173,18 @@ export class OrchestratorService extends EventEmitter {
     if (!replay) {
       if (!remote || !this.remoteComputers) return refuse('remote_unavailable', 'Subagents on other computers need Mousse to be connected to your other computers (Settings → Devices).')
       if (!first?.remoteThreadId) return refuse('not_started', `"${target.title}" never started on its computer, so it cannot be continued. Start a new subagent.`)
-      // Started read-only by an older version: that computer can no longer hold it read-only, so it takes no more work.
-      if (bindings.some((binding) => binding.readOnly))
-        return refuse('read_only_not_remote', `"${target.title}" was started read-only, and a subagent on another computer can no longer be held read-only. Start a new subagent.`)
+      // Started read-only by an older version, which that computer did not hold read-only: it takes no more work.
+      if (bindings.some((binding) => binding.legacyReadOnly))
+        return refuse('read_only_legacy', `"${target.title}" was started read-only by an older version, which its computer did not hold read-only. Start a new subagent.`)
       const name = remote.computerName(first.node)
       const open = bindings.find((binding) => binding.state === 'starting' || binding.state === 'running')
       if (open?.waitingInput) return refuse('needs_answer', `"${target.title}" is waiting for an answer on ${name}; the user answers it there.`)
       if (open) return refuse('subagent_busy', `"${target.title}" is still working on ${name}. Wait for its result, then continue it.`)
-      const denied = this.remoteSubagentDenial(first.node, name)
-      if (denied) return refuse(denied.code, denied.message)
-      if (this.chainRefused(parentThreadId, first.node)) return refuse('remote_from_remote', chainRefusal('continue', name))
-      if (!remote.computers().find((computer) => computer.node === first.node)?.online) return refuse('computer_offline', `${name} is offline.`)
+      const status = remote.computers().find((computer) => computer.node === first.node)?.status ?? 'offline'
+      if (!callable(status)) {
+        const refusal = unreachableRefusal(status, name)
+        return refuse(refusal.code, refusal.message)
+      }
     }
     const tasks = engine.delegations.listForChildThread(target.childThreadId)
     const task = tasks.find((entry) => entry.parentThreadId === parentThreadId)
@@ -10222,6 +10212,7 @@ export class OrchestratorService extends EventEmitter {
           // Never looser than the run that asks now, nor than the subagent started with.
           permissionMode: narrowPermissionMode(this.runPermissionMode(parentRunId), base?.permissionMode),
           worktree: base?.worktree ?? false,
+          ...(base?.readOnly ? { readOnly: true } : {}),
           projectId: base?.projectId ?? null,
           instanceId: null,
           model: null,
@@ -11106,7 +11097,13 @@ export class OrchestratorService extends EventEmitter {
     if (this.persistTimers.has(timerKey)) return
     const timer = setTimeout(() => {
       this.persistTimers.delete(timerKey)
-      this.persistFn?.(threadId)
+      const background = threadId ? this.persistInBackgroundFn : undefined
+      if (!background || !threadId) {
+        this.persistFn?.(threadId)
+        return
+      }
+      // A failed save is thrown from a timer callback, as the synchronous timed save's failure always was.
+      background(threadId).catch((error: unknown) => setImmediate(() => { throw error }))
     }, 500)
     this.persistTimers.set(timerKey, timer)
   }
@@ -16950,7 +16947,9 @@ export class OrchestratorService extends EventEmitter {
       })
       promptCacheInstanceId = instance.instanceId
       // Issue #142: a read-only child is checked on every turn, not only when it was created. Its
-      // provider may have been switched, or the user's setup changed, since then.
+      // provider may have been switched, or the user's setup changed, since then. A binding written after the session
+      // was made (a read-only subagent another computer started here) is read now.
+      if (!session.sharedWorkspace && this.readOnlyBinding(session.threadId)) this.restoreDelegatedWorkspace(session)
       if (session.sharedWorkspace && isReadOnlyShared(session.sharedWorkspace)) {
         const refusal = await this.targetRefusal(instance, true, session.sharedWorkspace.path)
         // A known error keeps its message; an unknown one would reach the thread as a generic failure.

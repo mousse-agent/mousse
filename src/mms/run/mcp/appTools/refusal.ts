@@ -154,7 +154,7 @@ const LATER_CONFLICTS: ReadonlySet<string> = new Set([
 const NEVER_CONFLICTS: ReadonlySet<string> = new Set(['agent_hops_exceeded', 'device_limit', 'not_started_by_this_computer'])
 
 /** Codes of another computer's refusals that no retry from this one gets past. */
-const REMOTE_SCOPE_CODES: ReadonlySet<string> = new Set(['outside_agent_reach', 'computer_not_shared', 'computer_not_allowed', 'remote_from_remote', 'private_thread', 'computer_forbidden'])
+const REMOTE_SCOPE_CODES: ReadonlySet<string> = new Set(['outside_agent_reach', 'computer_not_shared', 'computer_not_allowed', 'private_thread', 'computer_forbidden'])
 
 /**
  * Another computer's refusal (or one about reaching it), as an error result. Its own code stays as it was, in
@@ -163,7 +163,8 @@ const REMOTE_SCOPE_CODES: ReadonlySet<string> = new Set(['outside_agent_reach', 
 export function remoteRefusal(code: string, message: string, data: Record<string, unknown> = {}): { text: string; isError: true } {
   const options: RefusalOptions = { data: { ok: false, code, ...data } }
   if (REMOTE_SCOPE_CODES.has(code)) return refused('scope_denied', message, options)
-  return refused('unavailable', message, code === 'computer_offline' ? { ...options, retry: 'later' } : options)
+  // Offline or still connecting: asking later may work. Cut off for its version: not until one of them is updated.
+  return refused('unavailable', message, code === 'computer_offline' || code === 'computer_connecting' ? { ...options, retry: 'later' } : options)
 }
 
 /**

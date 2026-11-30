@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { NetError, type NodeId } from '../../../../src/shared/net'
-import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
+import { RoutedClient, type RoutedClientDeps } from '../../../../src/mms/bridge/routed/RoutedClient'
 import { FIRST_SEND_BINDING_CAPABILITY } from '../../../../src/mms/protocol/types'
 import { atomicWriteJsonSync } from '../../../../src/mms/data/AtomicFs'
 import { ThreadWorkspaceManager } from '../../../../src/mms/workspace/ThreadWorkspaceManager'
@@ -48,6 +48,8 @@ function clientWith(overrides: (session: SyncSessionLike) => SyncSessionLike): R
     },
     computer: (node) => t.router.computer(node),
     signal: new AbortController().signal,
+    // A wait for the computer listens to the router's own directory, as the router's client does.
+    changed: (t.router.client as unknown as { deps: Pick<RoutedClientDeps, 'changed'> }).deps.changed,
     stager: (t.router.client as unknown as { deps: { stager?: never } }).deps.stager
   })
 }
@@ -759,7 +761,8 @@ describe('a call that takes too long', () => {
       )
       await new Promise((resolve) => setTimeout(resolve, 300))
       windows[2].abort()
-      expect((await calls[2]).code).toBe('deadline_exceeded')
+      // It gave up waiting for one of this computer's own slots for that computer: busy, not an unanswered call.
+      expect((await calls[2]).code).toBe('rate_limited')
       windows[0].abort()
       windows[1].abort()
       await Promise.all(calls.slice(0, 2))

@@ -34,6 +34,8 @@ export interface QuickChatToast {
 export interface QuickChatState {
   /** The composer is open. */
   open: boolean
+  /** Voice chat is talking in this Quick chat (C5): its toast shows as it does under the composer. */
+  voice: boolean
   /** What is typed in the composer. */
   draft: string
   /** The thread, once the first Send made it. */
@@ -44,23 +46,39 @@ export interface QuickChatState {
   creating: boolean
   /** The thread's messages as they arrive. */
   messages: ChatMessage[]
-  /** The ids the thread had when the latest message was sent: none of them is its reply. */
+  /** The ids the thread had when the message the toast answers was sent: none of them is its reply. */
   before: ReadonlySet<string>
-  /** The turn of the latest Send has been seen running, or its send was taken, so its end is that turn's end. */
+  /**
+   * The messages sent whose turns have not ended, oldest first. The toast follows the first. Voice chat can send while a
+   * reply runs (the thread queues it as a turn of its own); typed Quick chat cannot.
+   */
+  unanswered: Array<{ question: string; before: ReadonlySet<string>; acked: boolean }>
+  /** The turn of the first unanswered message has been seen running, or its send was taken, so its end is that turn's end. */
   turnSeen: boolean
+  /**
+   * The turn whose end was counted last (its id, null when the end named none), until a turn is seen running or a new
+   * message starts the toast. The same end told again (`completed`, then `idle`) is not counted twice.
+   */
+  endedTurn: { turnId: string | null } | null
+  /** The thread's latest turn state as main forwards it. Voice chat follows the reply's turn by it. */
+  turn: TurnState | null
   toast: QuickChatToast | null
   setDraft(draft: string): void
 }
 
 const initial = (): Omit<QuickChatState, 'setDraft'> => ({
   open: false,
+  voice: false,
   draft: '',
   threadId: null,
   botId: null,
   creating: false,
   messages: [],
   before: new Set(),
+  unanswered: [],
   turnSeen: false,
+  endedTurn: null,
+  turn: null,
   toast: null
 })
 
@@ -114,7 +132,7 @@ let session = 0
 function forgetThread(): void {
   session += 1
   const { threadId } = quick()
-  useQuickChatStore.setState({ ...initial(), open: quick().open, draft: quick().draft })
+  useQuickChatStore.setState({ ...initial(), open: quick().open, voice: quick().voice, draft: quick().draft })
   usePillStore.getState().setPanel({ toastHeight: 0 })
   if (threadId) void window.mousse.pill.setCurrentThread(null).catch(report('stop following its thread'))
 }
@@ -146,6 +164,8 @@ function threadNeedsPill(): boolean {
  * toast (with Open in Mousse) stays above it until its first Send lets that thread go.
  */
 export function openQuickChat(): void {
+  // Voice chat gives way to the composer; what it said stays in its thread.
+  endQuickChatVoice()
   if (quick().open) {
     void window.mousse.pill.focusForTyping(true).catch(report('take focus'))
     return
@@ -175,23 +195,62 @@ export function closeQuickChat(): void {
   } else forgetThread()
 }
 
+/**
+ * Voice chat (C5) starts talking in a Quick chat. An open composer gives way, and focus goes back to the app behind:
+ * nothing is typed (rule 10). As when Quick chat opens, it is a new Quick chat, made by its first spoken message,
+ * unless the last one still needs the pill, which comes back instead.
+ */
+export function startQuickChatVoice(): void {
+  if (quick().open) closeQuickChat()
+  if (threadNeedsPill()) {
+    if (quick().toast) patchToast({ shown: 'shown' })
+  } else if (quick().threadId) forgetThread()
+  useQuickChatStore.setState({ voice: true })
+  usePillStore.getState().setSigns({ replyReady: false })
+}
+
+/**
+ * Voice chat stopped talking in its Quick chat (End, Esc, the shortcut, a change of bot). As when Quick chat closes, the
+ * conversation is over and its thread stays as it is (rule 6); one that still needs the pill is kept, and its reply
+ * comes beside the bead. A composer opened meanwhile has taken the Quick chat over.
+ */
+export function endQuickChatVoice(): void {
+  if (!quick().voice) return
+  useQuickChatStore.setState({ voice: false })
+  if (quick().open) return
+  if (threadNeedsPill()) {
+    if (!quick().toast?.ask) patchToast({ shown: 'hidden' })
+  } else forgetThread()
+}
+
 /** Sends what is typed. The first Send makes the thread; later ones go to the same thread. Nothing typed sends nothing. */
 export async function sendQuickChat(): Promise<void> {
   const text = quick().draft.trim()
   if (!text || !quick().open || quick().creating) return
   // The pill's bot changed since this thread started: the message starts a new thread with the new bot.
   if (quick().threadId && botChanged()) forgetThread()
-  const state = quick()
-  if (state.toast?.status === 'working') return
+  if (quick().toast?.status === 'working') return
   useQuickChatStore.setState({ draft: '' })
+  // A refusal shows in the toast.
+  await sendQuickChatText(text).catch(() => undefined)
+}
+
+/** A message the pill could not send. The toast already says why. */
+class QuickChatSendError extends Error {}
+
+/**
+ * Sends one message of this Quick chat, typed or spoken (`spoken`, rule 6: the same path as Send). The first message
+ * makes the thread; later ones go to the same thread. Resolves once the thread has taken it, saved or queued, and
+ * rejects when it was refused or its Quick chat ended first; a refusal shows in the toast.
+ */
+export async function sendQuickChatText(text: string, options: { spoken?: true } = {}): Promise<void> {
+  if (quick().threadId && botChanged()) forgetThread()
+  const state = quick()
   let threadId = state.threadId
   if (!threadId) {
     const pill = usePillStore.getState()
     const bot = currentPillBot(pill.bots, pill.look.botId)
-    if (!bot) {
-      showError(text, "The pill's bot is not ready yet. Try again in a moment.")
-      return
-    }
+    if (!bot) throw failure(text, "The pill's bot is not ready yet. Try again in a moment.")
     useQuickChatStore.setState({ creating: true })
     const mine = session
     try {
@@ -201,41 +260,62 @@ export async function sendQuickChat(): Promise<void> {
       const thread = await window.mousse.threads.create(undefined, undefined, { answeredAs: { botId: bot.id, kind: 'quick_chat' } })
       threadId = thread.id
       // The Quick chat it was made for has ended meanwhile: its thread is not the next one's, and the message is not sent.
-      if (session !== mine) return
+      if (session !== mine) throw new QuickChatSendError('The Quick chat ended before its message was sent.')
       // Main forwards the thread's messages, turn and asks to the pill once it is the pill's current thread.
       await window.mousse.pill.setCurrentThread(threadId)
     } catch (error) {
+      if (error instanceof QuickChatSendError) throw error
       useQuickChatStore.setState({ creating: false })
       if (threadId) useQuickChatStore.setState({ threadId, botId: bot.id })
-      showError(text, errorText(error, 'The Quick chat could not start.'))
-      return
+      throw failure(text, errorText(error, 'The Quick chat could not start.'))
     }
     useQuickChatStore.setState({ creating: false, threadId, botId: bot.id })
   }
-  // Closed while the thread was being made, the message still goes: its reply comes beside the bead.
-  useQuickChatStore.setState((current) => ({
-    before: new Set(current.messages.map((message) => message.id)),
-    turnSeen: false,
-    toast: { question: text, reply: '', status: 'working', shown: current.open ? 'shown' : 'hidden' }
-  }))
+  // Closed while the thread was being made, the message still goes: its reply comes beside the bead. Sent while an
+  // earlier reply runs (voice chat), it waits its turn: the toast keeps answering the earlier one until its turn ends.
+  // `acked` is set once the thread has taken it, which is when its end may come with only an idle state.
+  const sent = { question: text, before: new Set(quick().messages.map((message) => message.id)) as ReadonlySet<string>, acked: false }
+  useQuickChatStore.setState((current) => {
+    const answering = current.toast?.status === 'working' || current.toast?.status === 'paused'
+    if (answering && current.unanswered.length > 0) return { unanswered: [...current.unanswered, sent] }
+    return {
+      unanswered: [sent],
+      before: sent.before,
+      turnSeen: false,
+      endedTurn: null,
+      toast: { question: text, reply: '', status: 'working', shown: current.open || current.voice ? 'shown' : 'hidden' }
+    }
+  })
+  const unsent = () => useQuickChatStore.setState((current) => ({ unanswered: current.unanswered.filter((item) => item !== sent) }))
   let response: OrchestratorResponse
   try {
-    response = await window.mousse.orchestrator.sendToThread(threadId, { content: text, await: 'ack' })
+    response = await window.mousse.orchestrator.sendToThread(threadId, { content: text, await: 'ack', ...(options.spoken ? { spoken: true as const } : {}) })
   } catch (error) {
-    if (quick().threadId === threadId) showError(text, errorText(error, 'The message could not be sent.'))
-    return
+    const message = errorText(error, 'The message could not be sent.')
+    unsent()
+    if (quick().threadId === threadId) showError(text, message)
+    throw new QuickChatSendError(message)
   }
   if (quick().threadId !== threadId) return
   // Refused: nothing ran. An error without that is a send that may have gone through (an answer lost on the way), as
   // the thread's composer reads it: the toast keeps working, and the thread's turn events say how it went.
   if (response.error && response.requestAcknowledged === false) {
-    showError(text, errorText(response.error, 'The message could not be sent.'))
-    return
+    unsent()
+    throw failure(text, errorText(response.error, 'The message could not be sent.'))
   }
   if (response.error) return
+  sent.acked = true
+  // Taken behind an earlier reply: that reply's turn is the one the toast follows.
+  if (quick().unanswered[0] !== sent) return
   useQuickChatStore.setState({ turnSeen: true })
   // The thread is paused at a usage limit and the message waits behind it.
   if (response.heldByPause) patchToast({ status: 'paused' })
+}
+
+/** Shows why a message could not be sent in the toast, and returns the error its sender gets. */
+function failure(question: string, error: string): QuickChatSendError {
+  showError(question, error)
+  return new QuickChatSendError(error)
 }
 
 function showError(question: string, error: string): void {
@@ -250,6 +330,7 @@ function showError(question: string, error: string): void {
 export function stopQuickChat(): void {
   const { threadId, toast } = quick()
   if (threadId) void window.mousse.orchestrator.abort(threadId).catch(report('stop the run'))
+  useQuickChatStore.setState({ unanswered: [] })
   if (toast && (toast.status === 'working' || toast.status === 'paused')) patchToast({ status: 'done', ask: undefined, pause: undefined })
 }
 
@@ -277,6 +358,7 @@ export function openQuickChatInMousse(): void {
   void window.mousse.pill.openThread(threadId).catch(report('open its thread in Mousse'))
   usePillStore.getState().setSigns({ replyReady: false })
   if (quick().open) closeQuickChat()
+  else if (quick().voice) endQuickChatVoice()
   else if (!threadNeedsPill()) forgetThread()
   else patchToast({ shown: 'hidden' })
 }
@@ -306,16 +388,18 @@ export function recallQuickChatToast(): void {
 
 /** With Quick chat closed and nothing left to show or answer, the pill lets the thread go. */
 function afterToastChange(): void {
-  const { open, toast } = quick()
-  if (!open && toast?.shown !== 'shown' && !threadNeedsPill()) forgetThread()
+  const { open, voice, toast } = quick()
+  if (!open && !voice && toast?.shown !== 'shown' && !threadNeedsPill()) forgetThread()
 }
 
 /** The thread's turn changed. Its end before the latest Send was seen running is an older turn's, and is ignored. */
 function onTurnState(turn: TurnState): void {
-  const { threadId, toast, turnSeen, open } = quick()
+  if (turn.threadId && turn.threadId === quick().threadId) useQuickChatStore.setState({ turn })
+  const { threadId, toast, turnSeen } = quick()
+  const open = quick().open || quick().voice
   if (!threadId || turn.threadId !== threadId || !toast || (toast.status !== 'working' && toast.status !== 'paused')) return
   if (turnGoing(turn.phase)) {
-    if (!turnSeen) useQuickChatStore.setState({ turnSeen: true })
+    useQuickChatStore.setState({ turnSeen: true, endedTurn: null })
     // A paused run that goes on again (its limit reset, or Resume now in Mousse) is working again.
     if (toast.status === 'paused') patchToast({ status: 'working', pause: undefined })
     return
@@ -323,11 +407,32 @@ function onTurnState(turn: TurnState): void {
   // Before the latest Send was seen running (or taken), an end is an older turn's. After it, idle is an end too: a turn
   // can end with only an idle state.
   if (!turnSeen) return
+  const endedTurn = quick().endedTurn
+  if (endedTurn && endedTurn.turnId === (turn.turnId ?? null)) return
   // A usage limit: the run waits, and is not over. The pill keeps following it and says so, with Open in Mousse.
   if (turn.phase === 'paused') {
     patchToast({ status: 'paused', pause: turn.pause, ...(toast.shown !== 'dismissed' ? { shown: 'shown' as const } : {}) })
     return
   }
+  // A message sent while this turn ran is answered next: the toast moves on to it, and keeps working. Its end counts as
+  // a new send's does (once its send was taken, a lone idle too); this turn's end told again does not. This turn has
+  // ended, so every message the thread has now is this turn's or older: none is the next one's reply. (The ids taken at
+  // its send miss this turn's rows when it was sent before they came.)
+  const [, next, ...later] = quick().unanswered
+  if (next) {
+    useQuickChatStore.setState((current) => {
+      const before = new Set(current.messages.map((message) => message.id))
+      return {
+        unanswered: [next, ...later],
+        before,
+        turnSeen: next.acked,
+        endedTurn: { turnId: turn.turnId ?? null },
+        toast: current.toast && { ...current.toast, question: next.question, reply: replyOf(current.messages, before), status: 'working', pause: undefined }
+      }
+    })
+    return
+  }
+  useQuickChatStore.setState({ unanswered: [], endedTurn: { turnId: turn.turnId ?? null } })
   if (turn.phase === 'failed') {
     patchToast({ status: 'error', error: shownError(turn.errorDescriptor?.message || turn.error, 'The reply did not come.'), shown: 'shown' })
   } else {
@@ -386,11 +491,12 @@ export function startQuickChat(): () => void {
     // answered as the new bot.
     usePillStore.subscribe((pill, previous) => {
       if (pill.look.botId === previous.look.botId && pill.bots === previous.bots) return
-      const { open, botId } = quick()
+      const { open, voice, botId } = quick()
       const now = currentPillBot(pill.bots, pill.look.botId)?.id
-      if (!open || !botId || !now || now === botId) return
+      if ((!open && !voice) || !botId || !now || now === botId) return
       // A run still going carries on, as when Quick chat is closed by hand.
-      closeQuickChat()
+      if (open) closeQuickChat()
+      else endQuickChatVoice()
     })
   ]
   return () => {

@@ -1,3 +1,4 @@
+import type { ComputerStatusKind } from '../../shared/netEngine/computerStatus'
 /**
  * What remote subagents (issue #469) need from Bridge: the user's other computers and the routed calls
  * that create, drive and read a thread on one of them (`bridge/routed/remoteComputers.ts`). Composed
@@ -11,8 +12,11 @@ export interface RemoteComputer {
   /** Its Net node id. */
   node: string
   name: string
-  /** Connected to this computer right now. */
-  online: boolean
+  /**
+   * Its one status kind (`docs/plans/online-status.md`): `online`, `connecting` (a call waits for it), `offline`,
+   * `update` or `denied`. A computer of the older networking is online or offline.
+   */
+  status: ComputerStatusKind
 }
 
 export interface RemoteComputersPort {

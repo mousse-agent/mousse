@@ -1,3 +1,4 @@
+import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { qualifyRoutedEvent, qualifyRoutedResult } from '../../../shared/bridge/routedIds'
 import { NetError, type NodeId, type StreamDescriptor } from '../../../shared/net'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
@@ -120,7 +121,6 @@ interface Computer {
    * failed, or a repository here could not be read), once the answers held are stale after one that did.
    */
   matchAgainAt: number
-  online: boolean
   /** A snapshot of the current stream has arrived: what follows are changes, not a first look. */
   live: boolean
   /** `stream`: its private lists stream; `read`: an older computer, asked now and then; `none`: not reachable for lists. */
@@ -223,7 +223,7 @@ interface Transition {
 /** Why a computer was not asked or did not answer, as a search names it. */
 function skipReason(error: unknown): ThreadSearchSkipped['reason'] {
   if (error instanceof DomainRpcError) {
-    if (error.code === 'computer_offline') return 'offline'
+    if (isUnreachedCode(error.code)) return 'offline'
     if (error.code === 'deadline_exceeded') return 'slow'
     if (error.code === 'computer_forbidden') return 'refused'
     return 'unavailable'
@@ -313,7 +313,8 @@ export class MergedLists implements RemoteListsPort {
   }> {
     return [...this.computersByNode.values()].map((c) => ({
       node: c.node,
-      online: c.online,
+      // Whether it can be reached is its status (`options.online`), never a copy kept here.
+      online: this.options.online(c.node),
       live: c.live,
       mode: c.mode,
       threads: c.threads.size,
@@ -408,7 +409,6 @@ export class MergedLists implements RemoteListsPort {
         positions: new Map(),
         positionsLoaded: false,
         ownerOrders: new Map(),
-        online: false,
         live: false,
         mode: 'none',
         retryAt: 0,
@@ -491,10 +491,11 @@ export class MergedLists implements RemoteListsPort {
     for (const ref of present.values()) {
       const c = this.computerOf(ref)
       this.syncHidden(c)
-      const online = this.options.online(c.node)
-      if (!online && c.online) this.markOffline(c)
-      c.online = online
-      if (!online) continue
+      if (!this.options.online(c.node)) {
+        // Its rows are marked once; marking rows already marked changes and tells nothing.
+        this.markOffline(c)
+        continue
+      }
       if (c.mode === 'read') {
         if (this.now() - (c.lastRead ?? 0) >= (this.options.readPollMs ?? READ_POLL_MS))
           await this.readOlder(c)
@@ -592,7 +593,6 @@ export class MergedLists implements RemoteListsPort {
     const c = this.computersByNode.get(node)
     if (c) this.syncHidden(c)
     if (!c || this.options.online(node)) return
-    c.online = false
     this.markOffline(c)
   }
 
@@ -725,8 +725,8 @@ export class MergedLists implements RemoteListsPort {
           this.refuse(c)
           return
         }
-        if (error instanceof DomainRpcError && error.code === 'computer_offline') c.online = false
-        else if (this.options.online(c.node)) {
+        // Its status says whether it is offline, not the words of one failed call.
+        if (this.options.online(c.node)) {
           // The session is up, so the computer is not offline: its rows stay as they are (their statuses go), and
           // the stream is opened again, once a copy that cannot be read is dropped.
           this.clearActivity(c)
@@ -904,10 +904,7 @@ export class MergedLists implements RemoteListsPort {
     if (live && !this.options.enabled()) return
     const snapshot = listsSnapshot(raw)
     if (!snapshot) return
-    if (live) {
-      c.online = true
-      c.refused = false
-    }
+    if (live) c.refused = false
     const context = { node: c.node, offline: !live, notShared: !live && c.refused, self: this.options.self() }
     const qualified = qualifyRoutedResult('lists.snapshot', snapshot, {
       node: c.node,
@@ -1497,7 +1494,7 @@ export class MergedLists implements RemoteListsPort {
       c.matched = true
       this.noteLists()
     }
-    if (!c.online || !c.projects.size) return
+    if (!this.options.online(c.node) || !c.projects.size) return
     if (c.matching) {
       c.matchAgain = true
       return

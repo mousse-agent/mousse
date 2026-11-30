@@ -28,6 +28,12 @@ export interface FolderBrowseOptions {
   homes: readonly string[]
   rules?: FolderRuleEnvironment
   places?: () => Promise<FilesPlaces>
+  /**
+   * The asking device has Full control here (`BridgeCaller.fullControl`): shell access as the owner already, so hidden
+   * folders, the Mousse data folder and folders that hold credentials or settings are listed and opened too. Network
+   * and device paths stay out for every device.
+   */
+  fullControl?: boolean
 }
 
 /**
@@ -51,7 +57,8 @@ export async function browseFolders(path: string | undefined, options: FolderBro
   // Hidden folders are not listed, so naming one does not open it either; checked before the disk is read, so the
   // answer does not say whether it exists.
   const refused = () => new DomainRpcError('forbidden', 'That folder cannot be browsed from another computer.')
-  if (hasHiddenSegment(resolve(path))) throw refused()
+  const full = options.fullControl === true
+  if (!full && hasHiddenSegment(resolve(path))) throw refused()
   let real: string
   try {
     real = await realpath(resolve(path))
@@ -60,14 +67,14 @@ export async function browseFolders(path: string | undefined, options: FolderBro
     throw new DomainRpcError('not_found', 'That folder does not exist on this computer.')
   }
   const hidden = (folder: string) =>
-    options.homes.some((home) => isInsidePath(folder, home)) || sensitiveFolderContaining(folder, rules) !== undefined
-  if (isNetworkOrDevicePath(real) || hasHiddenSegment(real) || hidden(real)) throw refused()
+    !full && (options.homes.some((home) => isInsidePath(folder, home)) || sensitiveFolderContaining(folder, rules) !== undefined)
+  if (isNetworkOrDevicePath(real) || (!full && hasHiddenSegment(real)) || hidden(real)) throw refused()
   const entries = await readdir(real, { withFileTypes: true })
   const folders: BrowsedFolder[] = []
   let truncated = false
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))) {
     // Links are left out: where one leads is not checked here.
-    if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name.startsWith('$')) continue
+    if (!entry.isDirectory() || (!full && (entry.name.startsWith('.') || entry.name.startsWith('$')))) continue
     const child = join(real, entry.name)
     if (hidden(child)) continue
     if (folders.length >= FOLDER_BROWSE_MAX) {

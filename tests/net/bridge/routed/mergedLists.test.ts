@@ -692,7 +692,8 @@ describe('lists that cannot be read while the session with the computer is open'
         [new NetError('conflict'), false, true],
         [new NetError('snapshot_required'), false, true],
         [new DomainRpcError('deadline_exceeded', 'slow'), false, false],
-        [new DomainRpcError('computer_offline', 'gone'), true, false]
+        // Its status says it is online: the words of one failed call do not mark its rows offline.
+        [new DomainRpcError('computer_offline', 'gone'), false, false]
       ] as const
     ).map(([error, offline, dropped]) => ({
       name: `opening it again fails with ${error.code}`,
@@ -706,7 +707,21 @@ describe('lists that cannot be read while the session with the computer is open'
       offline,
       dropped,
       error: error.code
-    }))
+    })),
+    {
+      name: 'opening it again fails while its status says offline',
+      fail: async (h: ReturnType<typeof harness>) => {
+        h.attachments.get(h.node)!.error('cancelled' as never)
+        h.hub.attach.mockRejectedValueOnce(new DomainRpcError('computer_offline', 'gone'))
+        h.online.delete(h.node)
+        h.now.at += 10 * 60_000
+        await h.lists.reconcile()
+      },
+      session: 'open' as const,
+      offline: true,
+      dropped: false,
+      error: 'cancelled'
+    }
   ]
   it.each(cases)('$name (session $session)', async ({ fail, session, offline, dropped, error }) => {
     const h = harness()

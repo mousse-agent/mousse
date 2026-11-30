@@ -1,3 +1,4 @@
+import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { qualifyRoutedEvent, qualifyRoutedResult, type QualifyContext } from '../../../shared/bridge/routedIds'
 import { NetError, type NodeId, type StreamDescriptor } from '../../../shared/net'
 import { qualifyId } from '../../../shared/threadRef'
@@ -605,9 +606,9 @@ export class AttachedThreads {
         // An owner from before the stream API still has the whole read.
         streamed = false
       } else {
-        if (error instanceof DomainRpcError && error.code !== 'computer_offline' && error.code !== 'attach_timeout')
+        if (error instanceof DomainRpcError && !isUnreachedCode(error.code) && error.code !== 'attach_timeout')
           throw error
-        if (error instanceof DomainRpcError && error.code === 'computer_offline') unreached = error
+        if (error instanceof DomainRpcError && isUnreachedCode(error.code)) unreached = error
         online =
           !unreached && !(error instanceof NetError && ['peer_offline', 'route_unreachable'].includes(error.code))
         if (!attachment.view.ready) await this.fromReplica(attachment)
@@ -627,7 +628,7 @@ export class AttachedThreads {
         if (error instanceof DomainRpcError && error.code === 'computer_outdated')
           // This owner's snapshot has no way to leave the transcript out: it is read whole.
           return this.wholeRead(attachment, node, threadId)
-        if (!(error instanceof DomainRpcError && error.code === 'computer_offline')) throw error
+        if (!(error instanceof DomainRpcError && isUnreachedCode(error.code))) throw error
         online = false
       }
     }

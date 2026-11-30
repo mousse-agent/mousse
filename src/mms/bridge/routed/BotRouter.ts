@@ -6,7 +6,7 @@ import { MAX_BOT_CHAT_ATTACHMENTS, type BotChatAttachment, type BotElsewhereComp
 import { BOT_DEVICES_REFUSALS, type BotDevicesRefusal } from '../../../shared/bots/personal/deviceAccess'
 import { BOT_SETUP_REFUSALS, BOT_SETUP_REFUSAL_METHODS, isBotSetupRefusal } from '../../bots/setupRefusals'
 import type { BotLevel } from '../../../shared/net/local'
-import type { ComputerProblem } from '../../../shared/bridge/computerErrors'
+import type { ComputerFailureKind } from '../../../shared/bridge/computerErrors'
 import { attachmentTooLargeText } from '../../../shared/bots/personal/attachments'
 import { BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, isBotStageId, isSvgName } from '../../../shared/bots/personal/remoteFiles'
 import { Lanes } from './lanes'
@@ -75,7 +75,7 @@ async function sizeOf(file: BotChatAttachment): Promise<number> {
  * A listed bot of another computer as a window's Bots list has it: its summary, and where it lives, with this computer's
  * bot level there (`full` sets it up from here), or why that level could not be read there.
  */
-function windowRow(row: RemoteBotRow, level: BotLevel | undefined, levelProblem: ComputerProblem | 'unknown' | undefined): BotSummary {
+function windowRow(row: RemoteBotRow, level: BotLevel | undefined, levelProblem: ComputerFailureKind | 'unknown' | undefined): BotSummary {
   // What the feed adds for telling and reading is the viewing computer's own business, not the window's.
   const { botId: _botId, node, computerName, offline, readSeq: _readSeq, telling: _telling, activity: _activity, id, ...summary } = row
   const lives = {

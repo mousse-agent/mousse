@@ -1,3 +1,4 @@
+import type { ComputerStatusKind } from '../../../shared/netEngine/computerStatus'
 import {
   ROUTED_JOB_METHODS,
   ROUTED_METHODS,
@@ -99,7 +100,7 @@ export interface ThreadRouterOptions {
   services: MmsProfileServices
   net: Pick<NetService, 'runtime'>
   /** The other computers and a client for each, over v1 or an engine pairing. */
-  peers: Pick<PeerDirectory, 'client' | 'computers' | 'online' | 'name'> & Partial<Pick<PeerDirectory, 'cutOff' | 'connecting'>>
+  peers: Pick<PeerDirectory, 'client' | 'computers' | 'online' | 'name' | 'nextChange'> & Partial<Pick<PeerDirectory, 'cutOff' | 'connecting' | 'status'>>
   /** Whether threads route to other computers (`bridgeThreadsOn`). */
   enabled(): boolean
   hub: BridgeHub
@@ -140,6 +141,7 @@ export class ThreadRouter implements ThreadRouterPort {
       new RoutedClient({
         session: (node) => options.peers.client(node),
         connecting: (node) => options.peers.connecting?.(node) === true,
+        changed: (node, signal) => options.peers.nextChange(node, signal),
         computer: (node) => this.computer(node),
         signal: options.signal,
         resolveArtifact: options.resolveArtifact,
@@ -192,9 +194,14 @@ export class ThreadRouter implements ThreadRouterPort {
     return this.options.peers.computers()
   }
 
-  /** Whether a client for `node` is open. */
+  /** Whether calls to `node` can go now (its status, for a computer of the new networking). */
   isOnline(node: NodeId): boolean {
     return this.options.peers.online(node)
+  }
+
+  /** Its one status kind; a computer of the older networking, which has none, is online or offline. */
+  statusOf(node: NodeId): ComputerStatusKind {
+    return this.options.peers.status?.(node)?.kind ?? (this.options.peers.online(node) ? 'online' : 'offline')
   }
 
   /** Which computer needs a Mousse update while `node` is cut off for its version: nothing of it is used then. */

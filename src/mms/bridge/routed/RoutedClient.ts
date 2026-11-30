@@ -23,6 +23,7 @@ import { engineLimits } from '../../netEngine/limits'
 import type { BridgeClient } from '../peers'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import {
+  computerConnecting,
   computerOffline,
   computerOutdated,
   isLinkLoss,
@@ -38,7 +39,6 @@ import { uploadInParts, type RoutedStager } from './stager'
 export const ROUTED_INLINE_MAX_BYTES = 48 * 1024
 /** How long a call waits for a lost link to come back before it gives up with "offline". */
 const RECONNECT_WINDOW_MS = 30_000
-const RECONNECT_POLL_MS = 150
 /** Deadlines of a call: most are quick, a Git action or a publish can run for minutes. */
 const DEFAULT_DEADLINE_MS = 60_000
 const LONG_DEADLINE_MS = 10 * 60_000
@@ -66,6 +66,11 @@ export interface RoutedClientDeps {
   session(node: NodeId): BridgeClient
   /** No session with `node` is ready yet, but one is coming up: a call waits a moment for it (`connectWaitMs`). */
   connecting?(node: NodeId): boolean
+  /**
+   * Settles at the next change of whether `node` can be reached (its status), or when `signal` aborts: a call waiting
+   * for a computer listens here instead of asking again on a timer (`PeerDirectory.nextChange`).
+   */
+  changed(node: NodeId, signal: AbortSignal): Promise<void>
   computer(node: NodeId): ComputerRef
   stager?: RoutedStager
   /**
@@ -362,8 +367,9 @@ export class RoutedClient {
   }
 
   /**
-   * The session with `node`. None ready yet but one coming up (the other computer is connected here, or this
-   * computer's connection is saying hello): it is waited for, at most `connectWaitMs`, instead of failing at once.
+   * The session with `node`. None ready yet but one coming up (its status is `connecting`): the call waits for the status
+   * to change, at most `connectWaitMs`, and goes on once it is online; any other kind fails at once with its own reason.
+   * One still coming up when the wait runs out is "connecting", not offline.
    */
   private async sessionOrOffline(node: NodeId, computer: ComputerRef, signal?: AbortSignal): Promise<BridgeClient> {
     const giveUpAt = Date.now() + engineLimits().connectWaitMs
@@ -372,10 +378,27 @@ export class RoutedClient {
       try {
         return this.deps.session(node)
       } catch (error) {
-        if (!isLinkLoss(error) || !this.deps.connecting?.(node) || Date.now() >= giveUpAt || wait.aborted)
-          throw translateNetError(error, computer, 'session') ?? error
+        const coming = isLinkLoss(error) && this.deps.connecting?.(node) === true
+        if (!coming || wait.aborted) throw translateNetError(error, computer, 'session') ?? error
+        if (Date.now() >= giveUpAt) throw computerConnecting(computer)
       }
-      await this.sleep(RECONNECT_POLL_MS, wait).catch(() => undefined)
+      await this.nextChange(node, giveUpAt, wait)
+    }
+  }
+
+  /** Settles at `node`'s next change (`changed`), at `until` at the latest, or when `signal` aborts. */
+  private async nextChange(node: NodeId, until: number, signal: AbortSignal): Promise<void> {
+    const left = until - Date.now()
+    if (left <= 0 || signal.aborted) return
+    const settled = new AbortController()
+    const either = AbortSignal.any([signal, settled.signal])
+    try {
+      await Promise.race([
+        this.deps.changed(node, either).catch(() => undefined),
+        this.sleep(left, either).catch(() => undefined)
+      ])
+    } finally {
+      settled.abort()
     }
   }
 
@@ -417,7 +440,10 @@ export class RoutedClient {
           reject(
             this.deps.signal.aborted
               ? new DomainRpcError('cancelled', 'Mousse is shutting down.')
-              : new DomainRpcError('deadline_exceeded', `${computer.name} is busy with other reads. Try again in a moment.`)
+              : new DomainRpcError('rate_limited', `${computer.name} is busy with other reads. Try again in a moment.`, {
+                  node: computer.node,
+                  name: computer.name
+                })
           )
         }
         if (signal.aborted) return give()
@@ -632,7 +658,7 @@ export class RoutedClient {
                 { node: computer.node, name: computer.name, offline: true }
               )
             : computerOffline(computer)
-        await this.sleep(RECONNECT_POLL_MS, signal)
+        await this.nextChange(node, giveUpAt, signal)
       }
     }
   }

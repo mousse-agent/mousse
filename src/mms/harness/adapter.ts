@@ -9,7 +9,7 @@ import type { BrowserExecutionBinding } from '../orchestrator/browser'
 import type { DelegationToolHost } from '../run/mcp/appTools/delegation'
 import type { StreamingLlmTextEvent, StreamingLlmThinkingEvent, StreamingLlmToolEvent } from './turnEvents'
 import type { NativeMessageCheckpoint } from '../orchestrator/nativeContext'
-import type { ChildPreflightContext, SubagentRefusal } from '../run/policy/featureGates'
+import type { ChildPreflight, ChildPreflightContext, SubagentRefusal } from '../run/policy/featureGates'
 import type { PermissionPrompter } from './acp/permissions'
 import type { TurnBudget } from './budget'
 import type { DefinitionAuthority } from '../agentDefinitions/definitionGate'
@@ -557,10 +557,11 @@ export interface ProviderAdapter {
   /**
    * Issue #142: a check of the user's own setup before a child is created on this adapter, for
    * shared and isolated children alike. Returns why the child cannot be held to its policy (the
-   * runtime's native subagents are enabled, or a read-only child would sit beside MCP servers whose
-   * tool calls Mousse cannot deny), or null. It reads the setup and never changes it.
+   * runtime's native subagents are enabled, or the user's setup can't be read), what the child runs
+   * without (a notice: a read-only Codex child runs with the user's MCP servers off), or null. It
+   * reads the setup and never changes it.
    */
-  childPreflight?(context: ChildPreflightContext): Promise<SubagentRefusal | null>
+  childPreflight?(context: ChildPreflightContext): Promise<ChildPreflight>
   /**
    * Runs one turn. Settling is the turn's terminal signal for every adapter: the vendor runtimes
    * resolve when their stream closes, so there is no separate "stream closed without a terminal

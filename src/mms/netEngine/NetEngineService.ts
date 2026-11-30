@@ -254,6 +254,7 @@ export class NetEngineService implements EngineDirectoryPort {
   ) {
     this.statuses.onChange((node, status, before) => {
       this.callBackWhenIn(node, status, before)
+      this.tellBridge(node, status, before)
       options.onStatus?.(node, status)
     })
     this.cloudflare = new ManagedCloudflare(
@@ -662,17 +663,9 @@ export class NetEngineService implements EngineDirectoryPort {
     if (cleared.length) this.saveTold()
     if (before && sameRefusals(before, after)) return
     this.refusals = after
+    // A pairing cut off leaves `online` (and the bridge hears it goes offline), one that agreed a version comes back:
+    // its status follows here, and the bridge follows the status.
     this.changed()
-    const started = this.started
-    const bridge = this.options.bridge()
-    if (!started || !bridge) return
-    for (const row of started.peers.all()) {
-      const identity = row.endpoint.toLowerCase()
-      const was = !!before?.has(identity)
-      if (was === after.has(identity)) continue
-      if (!was) bridge.peerOffline(row.localId)
-      else if (this.online(row.localId)) bridge.peerOnline(row.localId)
-    }
   }
 
   /**
@@ -1796,6 +1789,20 @@ export class NetEngineService implements EngineDirectoryPort {
     void this.dial(node).catch(() => undefined)
   }
 
+  /**
+   * The bridge's router, lists, bots and terminals hear a computer come and go exactly when its status enters or leaves
+   * `online` (a client ready, a cut-off cleared) and leaves it (closed, cut off, removed, networking stopped).
+   */
+  private tellBridge(node: NodeId, status: ComputerStatus | undefined, before: ComputerStatus | undefined): void {
+    const was = before?.kind === 'online'
+    const is = status?.kind === 'online'
+    if (was === is) return
+    const bridge = this.options.bridge()
+    if (!bridge) return
+    if (is) bridge.peerOnline(node)
+    else bridge.peerOffline(node)
+  }
+
   /** Tells the windows to read the status again. */
   private changed(): void {
     try {
@@ -1943,8 +1950,8 @@ export class NetEngineService implements EngineDirectoryPort {
         features: () => access.features()
       },
       hooks: {
+        // The bridge hears of the computer coming and going from its status (`tellBridge`), not from here.
         onClientReady: (node) => {
-          this.options.bridge()?.peerOnline(node)
           void this.askPeerInfo(node)
           pairing.clientReady(node)
           access.ensure(node)
@@ -1955,7 +1962,6 @@ export class NetEngineService implements EngineDirectoryPort {
           this.changed()
         },
         onClientClosed: (node) => {
-          this.options.bridge()?.peerOffline(node)
           this.notePeer((presence) => presence.seen(node))
           this.changed()
         },
@@ -2679,6 +2685,10 @@ export class NetEngineService implements EngineDirectoryPort {
   /** Its status now (fed first from what is known, so a read never trails a change); undefined for no serving pairing. */
   computerStatus(node: NodeId): ComputerStatus | undefined {
     return this.syncStatuses(node)
+  }
+  /** Hears each computer whose status changed (or went with its pairing). */
+  onComputerStatus(listener: (node: NodeId) => void): () => void {
+    return this.statuses.onChange((node) => listener(node))
   }
   online(node: NodeId): boolean {
     return this.computerStatus(node)?.kind === 'online'

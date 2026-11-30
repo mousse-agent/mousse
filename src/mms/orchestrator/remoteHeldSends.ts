@@ -52,8 +52,8 @@ type Decision = { state: Exclude<RemoteHeldState, { status: 'held' }>; told?: tr
 
 /** Kept this long, then the sender is told it is no longer followed. */
 const FOLLOW_MS = 30 * 24 * 60 * 60 * 1000
-/** Refusals that pass: the computer is offline or slow now, and is asked again on a later pass. */
-const PASSING = new Set(['computer_offline', 'computer_slow', 'outcome_uncertain', 'cancelled'])
+/** Refusals that pass: the computer cannot be reached or is slow now, and is asked again on a later pass. */
+const PASSING = new Set(['computer_offline', 'computer_connecting', 'computer_needs_update', 'computer_slow', 'outcome_uncertain', 'cancelled'])
 const STOPPED = 'The person chose Stop, so it was not sent. Do not send it again unless the person asks.'
 
 /**

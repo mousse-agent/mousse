@@ -79,7 +79,6 @@ beforeAll(async () => {
   git(copy, 'clone', '-q', path, '.')
   git(copy, 'remote', 'set-url', 'origin', remote)
   t.owner.projects.openProject(copy)
-  t.caller.settings.set({ agentAccess: { ...t.caller.settings.get().agentAccess, remoteSubagents: true, computers: [t.node] } } as never)
   // A watch that did not reach the computer tries again in a fifth of a second here, not in 5 s.
   callerOrch().remoteWatchRetryMs = 200
   restartWatches()

@@ -108,7 +108,7 @@ import { CODEX_ONE_SHOT_ITEMS, codexOneShotConfig, codexOneShotRunsOn } from './
 import { runCodexDirectOneShot, type CodexDirectStream } from './directOneShot'
 import type { OneShotEvents, OneShotTransport, OneShotWireRequest } from '../../oneShot/route'
 import type { BotAuthority } from '../../../../shared/bots/personal/authority'
-import { CODEX_BOT_USER_MCP_UNREADABLE, codexBotCommand, codexBotFileChange, codexBotMcpOverrides } from './botApprovals'
+import { CODEX_BOT_USER_MCP_UNREADABLE, codexBotCommand, codexBotFileChange, codexUserMcpOff, readOnlyCodexMcpOff } from './botApprovals'
 import type { ChildTurnPolicy, PlanWindowUse } from '../../adapter'
 import { ONE_SHOT_TASK_TEXT, type OneShotSpec } from '../../driver'
 import { harnessAppError } from '../../../../shared/harness/types'
@@ -2179,7 +2179,7 @@ export class CodexProviderService {
 
   /**
    * The user's effective Codex setup for `cwd` (its enabled MCP servers), read without changing it;
-   * see `readCodexUserSetup`. A read-only child runs only where the user has no MCP server, because
+   * see `readCodexUserSetup`. A read-only child runs with those MCP servers off for its thread, because
    * Mousse cannot deny a Codex MCP tool call. A null field could not be read.
    */
   async userSetup(cwd: string | null): Promise<CodexUserSetup> {
@@ -3853,12 +3853,19 @@ export class CodexProviderService {
         const files = [...new Set(collisions.flatMap((name) => setup.reservedMcpFiles?.[name] ?? ["Codex's config.toml"]))]
         throw refuse(codexBotMcpCollisionText(collisions, files))
       }
-      botOverrides = codexBotMcpOverrides(setup.mcpServers)
+      botOverrides = codexUserMcpOff(setup.mcpServers)
       if (!botOverrides) throw refuse(CODEX_BOT_USER_MCP_UNREADABLE)
       // A feature a thread's config can't switch off, on in the owner's config: the bot's turn doesn't run.
       const features = setup.features
       const processWide = CODEX_BOT_FEATURES_REFUSED.filter((name) => features[name] === true)
       if (processWide.length) throw refuse(codexBotSettingText(processWide))
+    } else if (input.child?.readOnly) {
+      // A read-only subagent runs with the user's own MCP servers off for its thread: Mousse can't deny one of their tool
+      // calls, and their tools would run under Codex's rules. A setup that can't be read or switched off refuses the turn.
+      const setup = await readCodexUserSetup(conn, cwd)
+      signal.throwIfAborted()
+      botOverrides = readOnlyCodexMcpOff(setup.mcpServers)
+      if (!botOverrides) throw new AppError({ code: 'policy_unenforceable', message: 'Mousse could not read your Codex MCP servers, or switch them off, for this read-only subagent, so it does not run on Codex now.', errorInfo: { category: 'unavailable', retryable: false } })
     }
     const overrides = {
       ...botOverrides,

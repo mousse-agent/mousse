@@ -131,4 +131,18 @@ describe('a clone for another computer', () => {
     expect(existsSync(join(root, 'out'))).toBe(false)
     expect(existsSync(join(root, 'streamed'))).toBe(false)
   })
+
+  it('a device with Full control here may name a hidden folder or one in the data folder; a network path stays refused for it too', async () => {
+    const here = services({ fullControl: true })
+    const hidden = join(root, 'full-control', '.config', 'web-app')
+    const data = join(root, 'mousse-home', 'clones', 'web-app')
+    for (const path of [hidden, data]) await cloneHere({ repository: 'acme/web-app', path }, here, action)
+    expect(here.projects.map((project) => project.path)).toEqual([hidden, data])
+    expect(git(hidden, 'branch', '--show-current')).toBe('main')
+    if (process.platform === 'win32') {
+      const clone = vi.fn(async () => '')
+      await expect(cloneHere({ repository: 'acme/web-app', path: '\\\\server\\share\\web-app' }, services({ clone, fullControl: true }), action)).rejects.toThrow(/Network/)
+      expect(clone).not.toHaveBeenCalled()
+    }
+  })
 })

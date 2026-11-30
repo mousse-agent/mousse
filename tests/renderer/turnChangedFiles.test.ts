@@ -250,7 +250,8 @@ describe('a changed file of a thread on another computer', () => {
 
   it('says to update that computer when it is too old to look the file up', async () => {
     ;(window.mousse.review as { turnFile: unknown }).turnFile = async () => {
-      throw new Error("Error invoking remote method 'review:turnFile': Error: Update Mousse on Laptop to do this.")
+      // As the window receives the router's refusal: its code and the computer it names.
+      throw { name: 'AppError', code: 'computer_outdated', message: 'Update Mousse on Laptop to do this.', details: { node: 'nod_laptop', name: 'Laptop', method: 'review.turnFile' } }
     }
     await clickFile(outside)
     expect(document.body.textContent).toContain('Update Mousse on Laptop to open this file')
