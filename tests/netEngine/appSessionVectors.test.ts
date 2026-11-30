@@ -23,13 +23,13 @@ const head = { epoch: 1, seq: 0 }
 const results: Record<string, unknown> = {
   'routed.threads.list': { threads: [] },
   'routed.projects.list': { projects: [] },
-  'routed.stream.open': { descriptor: { id: 'stm_fixture' }, kind: 'lists', subject: 'lists', head },
+  'routed.stream.open': { descriptor: { id: 'str_00000000000000000000000001' }, kind: 'lists', subject: 'mousse:lists', head },
   'routed.thread.messages': { messages: [] },
   'routed.orchestrator.send': { runId: 'run-1' },
   'routed.orchestrator.answerQuestions': { ok: true }
 }
 
-it.each(vectors.cases)('$name', async (vector) => {
+async function replay(vector: Vector): Promise<void> {
   expect(vectors.version).toBe(1)
   const caller = newId('node') as NodeId
   const link = fakeLink({ ownerOnCaller: newId('node') as NodeId, callerOnOwner: caller, grant: '1', endpoint: 'e' })
@@ -52,7 +52,7 @@ it.each(vectors.cases)('$name', async (vector) => {
     assertReadable: () => undefined,
     store: {
       head: () => head,
-      snapshotReason: (_stream: string, cursor: typeof head) => cursor.epoch === 0 ? 'stale' : undefined,
+      snapshotReason: (_stream: string, cursor: typeof head) => cursor.epoch === 0 ? 'epochChanged' : undefined,
       openSnapshot: () => ({
         target: head,
         next: () => ({
@@ -82,6 +82,8 @@ it.each(vectors.cases)('$name', async (vector) => {
     const stream = link.outbound.open(vector.label)
     const channel = new Channel(stream)
     const received: EngineMessage[] = []
+    const ended = vi.fn()
+    channel.onEnd(ended)
     channel.onMessage((message) => received.push(message))
     let count = 0
     for (const step of vector.steps) {
@@ -102,6 +104,8 @@ it.each(vectors.cases)('$name', async (vector) => {
     }
     const call = vector.steps.find((step) => 'send' in step && step.send.t === 'call')
     if (call && 'send' in call) {
+      await vi.waitFor(() => expect(ended).toHaveBeenCalledExactlyOnceWith(undefined))
+      expect(received).toHaveLength(count)
       const refused = vector.steps.some((step) => 'receive' in step && step.receive.t === 'error')
       if (refused) expect(dispatch).not.toHaveBeenCalled()
       else expect(dispatch).toHaveBeenCalledExactlyOnceWith(
@@ -117,4 +121,19 @@ it.each(vectors.cases)('$name', async (vector) => {
   } finally {
     link.cut()
   }
+}
+
+it.each(vectors.cases)('$name', replay)
+
+it('rejects a supposedly successful RPC replay when the caller sends a zero deadline', async () => {
+  const vector = structuredClone(vectors.cases.find((item) => item.name === 'poll threads'))
+  if (!vector || !('steps' in vector)) throw new Error('Missing poll threads vector')
+  const [call] = vector.steps
+  if (!call || !('send' in call)) throw new Error('Missing poll threads call')
+  call.send.deadline = 0
+
+  await expect(replay(vector)).rejects.toMatchObject({
+    actual: { t: 'error', error: { code: 'bad_request' } },
+    expected: { t: 'result' }
+  })
 })

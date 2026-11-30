@@ -36,7 +36,7 @@
         {
           "send": {
             "t": "call",
-            "id": "rpc_fixture",
+            "id": "rpc_00000000000000000000000001",
             "method": "routed.threads.list",
             "deadline": 5000,
             "params": {}
@@ -62,7 +62,7 @@
         {
           "send": {
             "t": "call",
-            "id": "rpc_fixture",
+            "id": "rpc_00000000000000000000000001",
             "method": "routed.projects.list",
             "deadline": 5000,
             "params": {}
@@ -88,7 +88,7 @@
         {
           "send": {
             "t": "call",
-            "id": "rpc_fixture",
+            "id": "rpc_00000000000000000000000001",
             "method": "routed.stream.open",
             "deadline": 5000,
             "params": {
@@ -103,10 +103,10 @@
               "ok": true,
               "result": {
                 "descriptor": {
-                  "id": "stm_fixture"
+                  "id": "str_00000000000000000000000001"
                 },
                 "kind": "lists",
-                "subject": "lists",
+                "subject": "mousse:lists",
                 "head": {
                   "epoch": 1,
                   "seq": 0
@@ -124,7 +124,7 @@
         {
           "send": {
             "t": "call",
-            "id": "rpc_fixture",
+            "id": "rpc_00000000000000000000000001",
             "method": "routed.thread.messages",
             "deadline": 5000,
             "params": {
@@ -154,7 +154,7 @@
         {
           "send": {
             "t": "call",
-            "id": "rpc_fixture",
+            "id": "rpc_00000000000000000000000001",
             "method": "routed.orchestrator.send",
             "deadline": 5000,
             "params": {
@@ -184,7 +184,7 @@
         {
           "send": {
             "t": "call",
-            "id": "rpc_fixture",
+            "id": "rpc_00000000000000000000000001",
             "method": "routed.orchestrator.answerQuestions",
             "deadline": 5000,
             "params": {
@@ -216,7 +216,7 @@
         {
           "send": {
             "t": "subscribe",
-            "stream": "stm_fixture",
+            "stream": "str_00000000000000000000000001",
             "after": {
               "epoch": 1,
               "seq": 0
@@ -240,7 +240,7 @@
         },
         {
           "publishDelta": {
-            "stream": "stm_fixture",
+            "stream": "str_00000000000000000000000001",
             "data": {
               "threadId": "thread-1",
               "type": "questions.updated",
@@ -273,7 +273,7 @@
         {
           "send": {
             "t": "subscribe",
-            "stream": "stm_fixture",
+            "stream": "str_00000000000000000000000001",
             "after": {
               "epoch": 0,
               "seq": 0
@@ -324,7 +324,7 @@
         {
           "send": {
             "t": "call",
-            "id": "rpc_fixture",
+            "id": "rpc_00000000000000000000000001",
             "method": "routed.threads.list",
             "deadline": 0,
             "params": {}
@@ -347,7 +347,7 @@
         {
           "send": {
             "t": "call",
-            "id": "rpc_fixture",
+            "id": "rpc_00000000000000000000000001",
             "method": "routed.threads.list",
             "deadline": 5000,
             "params": {}
