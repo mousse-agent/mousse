@@ -43,29 +43,29 @@ export function useMeetingRecording(): boolean {
   return recording
 }
 
-/** The picker's value for Mousse, which is stored as no bot (null) so the choice outlives Mousse's id. */
+/** The picker's value for Voice bot, which is stored as no bot (null) so the choice outlives its id. */
 const MOUSSE = ''
 
-/** Mousse's face before Mousse is made: the service makes it the first time the pill is turned on. */
+/** Voice bot's face before it is made: the service makes it the first time the pill is turned on. */
 const MOUSSE_LOOK: BotLook = { ...DEFAULT_BOT_LOOK, kind: 'mousse' }
 
 export type PillBotChoice = { value: string; name: string; look: BotLook; builtIn: boolean }
 
 /**
  * The bots the pill can wear (rule 2): this profile's bots on this computer, the owner's first, then the built-in
- * ones with Mousse always among them. A bot of another computer carries `lives` and is left out.
+ * ones with Voice bot always among them. A bot of another computer carries `lives` and is left out.
  */
 export function pillBotChoices(bots: readonly BotSummary[]): PillBotChoice[] {
   const here = bots.filter((bot) => !bot.lives)
   const mousse = here.find((bot) => bot.builtIn === 'mousse')
   return [
     ...here.filter((bot) => !bot.builtIn).map((bot) => ({ value: bot.id, name: bot.name, look: bot.look, builtIn: false })),
-    { value: MOUSSE, name: mousse?.name ?? 'Mousse', look: mousse?.look ?? MOUSSE_LOOK, builtIn: true },
+    { value: MOUSSE, name: mousse?.name ?? 'Voice bot', look: mousse?.look ?? MOUSSE_LOOK, builtIn: true },
     ...here.filter((bot) => bot.builtIn && bot.builtIn !== 'mousse').map((bot) => ({ value: bot.id, name: bot.name, look: bot.look, builtIn: true }))
   ]
 }
 
-/** The choice the pill shows: the stored bot while it is listed here, else Mousse (unset or deleted). */
+/** The choice the pill shows: the stored bot while it is listed here, else Voice bot (unset or deleted). */
 export function chosenPillBot(choices: readonly PillBotChoice[], botId: string | null | undefined): string {
   return botId && choices.some((choice) => choice.value === botId) ? botId : MOUSSE
 }
@@ -225,7 +225,7 @@ export function PillSettings({
   }))
 
   // New bot is offered while the owner has no bot of their own. The picker shows once they do, and whenever the pill
-  // wears a bot other than Mousse (a built-in one such as Meeting notes), so the row names that bot and Mousse is a
+  // wears a bot other than Voice bot (a built-in one such as Meeting notes), so the row names that bot and Voice bot is a
   // choice away.
   const ownBots = Boolean(choices?.some((choice) => !choice.builtIn))
   const newBot = <button type="button" className="settings-btn" onClick={() => useBotsStore.getState().openNewBot()}>New bot</button>
@@ -238,7 +238,7 @@ export function PillSettings({
           <SettingsRow
             title="Bot for the pill"
             anchor="pill-bot"
-            description="Mousse, the default. Make a bot in Chats to give the pill its own."
+            description="Voice bot, the default. Make a bot in Chats to give the pill its own."
             control={newBot}
           />
         ) : (

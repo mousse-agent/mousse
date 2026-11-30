@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type { AudioLevels } from '../speech/audioLevels'
 import type { VoiceSession, VoiceSessionSnapshot } from '../voice/VoiceSession'
+import { currentPillBot } from './pillBots'
 import { meetingHoldsPill } from './pillMeeting'
 import { usePillStore } from './pillStore'
 import { onPillHidden, pillShown } from './pillVisibility'
@@ -30,6 +31,8 @@ export function resetPillVoice(): void {
 }
 
 let session: VoiceSession | null = null
+/** Lets go of the bot's chat voice chat talks in: main stops forwarding it. */
+let releaseTarget: (() => void) | undefined
 /** Stops following the read-aloud levels of the running voice chat. */
 let stopSpeakerLevels: (() => void) | undefined
 /** Bumped by every start and end: a start that finishes loading after an end, or after a newer start, does nothing. */
@@ -43,8 +46,8 @@ const MISSING_MODEL_TEXT = {
 
 /**
  * Starts voice chat in the pill (its hover button or the shortcut): the pill shows the voice bar, and what is said goes
- * to a Quick chat thread, made by the first spoken message. It never takes focus (rule 10): there is nothing to type.
- * The voice session's code and the speech models load now, not before (rule 11).
+ * to the pill's bot's own chat, the one the main window shows for that bot. It never takes focus (rule 10): there is
+ * nothing to type. The voice session's code, the bots store and the speech models load now, not before (rule 11).
  */
 export function startPillVoice(): void {
   if (usePillVoiceStore.getState().snapshot) return
@@ -53,9 +56,15 @@ export function startPillVoice(): void {
   if (!pillShown()) return
   // One microphone use at a time (rule 7): a meeting recording says so, and voice chat does not start.
   if (meetingHoldsPill('voice chat')) return
+  const pill = usePillStore.getState()
+  const bot = currentPillBot(pill.bots, pill.look.botId)
+  if (!bot) {
+    usePillVoiceStore.setState({ notice: { text: "The pill's bot is not ready yet. Try again in a moment." } })
+    return
+  }
   const mine = ++generation
   usePillVoiceStore.setState({ snapshot: { state: 'starting', partial: '', levels: null }, notice: null })
-  startQuickChatVoice()
+  startQuickChatVoice(bot.id)
   usePillStore.getState().setMode('voice')
   void (async () => {
     let runtime: typeof import('./pillVoiceRuntime')
@@ -78,7 +87,13 @@ export function startPillVoice(): void {
         stopWith({ text: MISSING_MODEL_TEXT[missing], openMousse: true })
         return
       }
-      const created: VoiceSession = runtime.createPillVoiceSession(settings?.pill?.voice, (next) => {
+      const voice = await runtime.openPillVoiceTarget(bot.id)
+      if (mine !== generation) {
+        voice.release()
+        return
+      }
+      releaseTarget = voice.release
+      const created: VoiceSession = runtime.createPillVoiceSession(voice.target, settings?.pill?.voice, (next) => {
         if (session !== created) return
         if (next.state !== 'ended') {
           usePillVoiceStore.setState({ snapshot: next })
@@ -116,6 +131,8 @@ export function endPillVoice(): void {
     session = null
     stopSpeakerLevels?.()
     stopSpeakerLevels = undefined
+    releaseTarget?.()
+    releaseTarget = undefined
     usePillVoiceStore.setState({ snapshot: null, speakerLevels: null, notice: null })
     running?.end()
     endQuickChatVoice()

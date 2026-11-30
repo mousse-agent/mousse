@@ -27,8 +27,9 @@ export type SystemAudioAvailability = { available: true; reason: null } | { avai
 /** The bead's position in screen coordinates. Negative coordinates can be on a display. */
 export type PillPosition = { x: number; y: number }
 
-// Measurements are in CSS pixels at the pill's default zoom. The bead's
-// offset tells the renderer where to draw it inside the returned window size.
+// Measurements are in the pill page's CSS pixels. Main sizes the window for the
+// page's zoom. The bead's offset tells the renderer where to draw it inside the
+// returned window size.
 export type PillSizeRequest = {
   layout: 'bead' | 'composer' | 'toast' | 'menu'
   width: number
@@ -46,6 +47,16 @@ export type PillContentBounds = {
 }
 
 export const PILL_BEAD_SIZE: Record<PillSize, number> = { small: 48, medium: 56, large: 64 }
+
+/**
+ * How far the pill's fixed window reaches past the bead's box on each side, in the page's CSS pixels. Sideways it holds
+ * the 360 px composer and toasts beside the smallest bead, with their shadow. Up or down it holds Quick chat's
+ * seven-line composer with a full reply toast, a bot list of a dozen bots, More and the meeting card.
+ */
+export const PILL_FRAME_REACH = { x: 336, y: 440 }
+
+/** A part the pill draws, in the page's CSS pixels: the window takes clicks there and lets the rest through. */
+export type PillShapeRect = { x: number; y: number; width: number; height: number }
 
 export type PillSettings = {
   enabled?: boolean

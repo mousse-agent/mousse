@@ -15,7 +15,7 @@ A bot is an agent made from a **look** and one sentence ("What should it do?"). 
 
 ## Built-in bot
 
-Enabling the pill adds Mousse, a helper for quick questions, to the profile's Chats tab. A profile that opens with the pill enabled gets the same bot if it is missing. The format 2 definition and the chat summary both carry `builtIn: 'mousse'`, so renaming it or changing its look keeps its identity. It stays in Chats when the pill is turned off.
+Enabling the pill adds Voice bot, a helper for quick questions, to the profile's Chats tab. Its bot chat is where the pill's voice chat talks. A profile that opens with the pill enabled gets the same bot if it is missing. The format 2 definition and the chat summary both carry `builtIn: 'mousse'`, so renaming it or changing its look keeps its identity. It stays in Chats when the pill is turned off. A profile whose built-in bot is still named Mousse, its name before Voice bot, has it renamed Voice bot when it opens (`renameOldDefaultBot`); a name the owner chose is kept.
 
 The first meeting you finish adds **Meeting notes**, which summarizes transcripts, records decisions and action items, and answers questions about past meetings. Each finished meeting has a No project thread answered as this bot, with the transcript attached to the first message. Continue the conversation in that thread to ask about the meeting.
 

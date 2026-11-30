@@ -170,6 +170,7 @@ const PULL_REQUEST: Phrase = phrase('Worked on a pull request', 'worked on a pul
 const PR_THREAD: Phrase = phrase('Started a thread from a pull request', 'started a thread from a pull request', 'started {n} threads from pull requests')
 const TERMINAL: Phrase = phrase('Opened a terminal', 'opened a terminal', 'opened {n} terminals')
 const TERMINAL_KILL: Phrase = phrase('Closed a terminal', 'closed a terminal', 'closed {n} terminals')
+const BOT_TERMINAL: Phrase = phrase("Opened a terminal in a bot's folder", "opened a terminal in a bot's folder", "opened {n} terminals in bots' folders")
 const CREATE: Phrase = phrase('Created a thread', 'created a thread', 'created {n} threads')
 const PROJECT: Phrase = phrase('Changed a project', 'changed a project', 'changed projects {n} times')
 // Its own words: a new folder also trusts that repository's Git settings, so the owner can find it in the log.
@@ -307,6 +308,8 @@ const PHRASES: Record<string, Phrase> = {
   'pullRequests.watch': PULL_REQUEST,
   'pty.create': TERMINAL,
   'pty.kill': TERMINAL_KILL,
+  'pty.bot.create': BOT_TERMINAL,
+  'pty.bot.kill': TERMINAL_KILL,
   'threads.create': CREATE,
   'projects.rename': PROJECT,
   'projects.pin': PROJECT,

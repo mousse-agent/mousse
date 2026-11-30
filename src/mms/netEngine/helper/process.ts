@@ -179,9 +179,46 @@ export function helperArgs(state: string, command: string[], insecureFileKey: bo
   return [...(insecureFileKey ? ['--insecure-file-key'] : []), '--state', state, ...command]
 }
 
-/** The arguments of `init` for a new endpoint, run for the app: it exits when its stdin closes (§1). */
-export function initArgs(state: string, profile: string, insecureFileKey: boolean): string[] {
-  return helperArgs(state, ['init', '--app', '--profile', profile], insecureFileKey)
+/**
+ * The arguments of `init` for a new endpoint, run for the app: it exits when its stdin closes (§1). `settingsFrom`:
+ * the endpoint folder set aside when this computer's key was lost, whose listener settings the new one keeps.
+ */
+export function initArgs(
+  state: string,
+  profile: string,
+  insecureFileKey: boolean,
+  settingsFrom?: string
+): string[] {
+  return helperArgs(
+    state,
+    ['init', '--app', '--profile', profile, ...(settingsFrom ? ['--settings-from', settingsFrom] : [])],
+    insecureFileKey
+  )
+}
+
+/**
+ * The helper's exit statuses the app acts on, as its app-protocol doc lists them (0, 2 and 3 are its others). The
+ * app decides on these numbers only; stderr is for people.
+ */
+export const HELPER_EXIT = {
+  /** The key (or relay seed) is gone for good: every place it could be said so. */
+  identityLost: 20,
+  /** The keystore is locked; nothing was decided. */
+  keystoreLocked: 21,
+  /** This build is not the signed one and can't read the signed build's key. */
+  keystoreOtherBuild: 22,
+  /** `init` could not store a new key. */
+  keystoreStoreFailed: 23
+} as const
+
+/** A helper command that ended unasked: what it said last on stderr, and its exit status. */
+export class HelperExited extends Error {
+  constructor(
+    message: string,
+    readonly code: number | null
+  ) {
+    super(message)
+  }
 }
 
 /**
@@ -190,15 +227,19 @@ export function initArgs(state: string, profile: string, insecureFileKey: boolea
  */
 export const INIT_STDIO = ['pipe', 'ignore', 'pipe'] as const
 
-/** Runs `init` for a new endpoint; rejects with what the helper said, or `HelperNeedsGlibc` when it could not load. */
+/**
+ * Runs `init` for a new endpoint; rejects with what the helper said and its exit status (`HelperExited`), or with
+ * `HelperNeedsGlibc` when it could not load.
+ */
 export function initEndpoint(
   binary: string,
   state: string,
   profile: string,
-  insecureFileKey: boolean
+  insecureFileKey: boolean,
+  settingsFrom?: string
 ): Promise<void> {
   return new Promise((resolvePromise, reject) => {
-    const child = spawn(binary, initArgs(state, profile, insecureFileKey), {
+    const child = spawn(binary, initArgs(state, profile, insecureFileKey, settingsFrom), {
       stdio: [...INIT_STDIO],
       env: helperEnv(),
       windowsHide: true
@@ -217,7 +258,7 @@ export function initEndpoint(
       clearTimeout(timer)
       const glibc = glibcNeeded(stderr)
       if (code === 0) resolvePromise()
-      else reject(glibc ? new HelperNeedsGlibc(glibc) : new Error(lastLine(stderr) || `init exited ${code}`))
+      else reject(glibc ? new HelperNeedsGlibc(glibc) : new HelperExited(lastLine(stderr) || `init exited ${code}`, code))
     })
   })
 }

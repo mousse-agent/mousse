@@ -7,15 +7,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppChannel } from '../../src/mms/netEngine/helper/appChannel'
 import { EngineHelper } from '../../src/mms/netEngine/helper/connections'
-import { glibcNeeded, HelperNeedsGlibc, type LaunchedHelper } from '../../src/mms/netEngine/helper/process'
+import { glibcNeeded, HELPER_EXIT, HelperExited, HelperNeedsGlibc, type LaunchedHelper } from '../../src/mms/netEngine/helper/process'
 import { HELPER_TEXT, HelperNotInBuild, HelperSupervisor } from '../../src/mms/netEngine/helper/supervisor'
 import { FakeNetwork, type FakeHelper } from './fakeHelper'
 
 interface Run {
   fake: FakeHelper
   launched: LaunchedHelper
-  /** The exit it reports; a kill ends it too. */
-  exit(stderr?: string): void
+  /** The exit it reports (status 1 unless given); a kill ends it too. */
+  exit(stderr?: string, code?: number): void
 }
 
 function harness(
@@ -26,25 +26,35 @@ function harness(
     expectedBuild?: string
     ignoreShutdown?: boolean
     failLaunch?: () => Error | undefined
-    /** What a helper says on its way out as soon as it starts, before any hello. */
+    /** What a helper says on its way out as soon as it starts, before any hello, and its exit status. */
     exitAtStart?: () => string | undefined
+    exitCodeAtStart?: () => number | undefined
+    /** What the app does about a lost key (`identity_lost`); `null`: the app cannot replace one. */
+    identityLost?: (() => 'again' | 'backoff' | 'stop') | null
     /** The profile the helper's endpoint belongs to (the app says `mine`). */
     endpointProfile?: () => string
   } = {}
 ) {
   const network = new FakeNetwork()
   const runs: Run[] = []
+  /** Every launch, a failed one too. */
+  const launches = { count: 0 }
   const mismatch = vi.fn()
   const wrongProfile = vi.fn()
+  const stopped = vi.fn()
+  const identityLost = vi.fn(options.identityLost ?? (() => 'backoff' as const))
+  const replaces = options.identityLost !== null
   const supervisor = new HelperSupervisor({
     launch: async () => {
+      launches.count += 1
       const failure = options.failLaunch?.()
       if (failure) throw failure
       const fake = network.helper('endpoint-a', options.endpointProfile?.())
       let exit!: (value: { code: number; signal: null; stderr: string }) => void
       const exited = new Promise<{ code: number; signal: null; stderr: string }>((resolve) => (exit = resolve))
       let said = ''
-      fake.pipe.onClose(() => exit({ code: 1, signal: null, stderr: said }))
+      let status = 1
+      fake.pipe.onClose(() => exit({ code: status, signal: null, stderr: said }))
       if (options.ignoreShutdown) fake.ignoreShutdown = true
       const launched: LaunchedHelper = {
         pipe: options.ignoreShutdown ? { ...fake.pipe, close: () => undefined } : fake.pipe,
@@ -54,14 +64,15 @@ function harness(
       const run: Run = {
         fake,
         launched,
-        exit: (stderr = '') => {
+        exit: (stderr = '', code = 1) => {
           said = stderr
+          status = code
           fake.kill()
         }
       }
       runs.push(run)
       const last = options.exitAtStart?.()
-      if (last) run.exit(last)
+      if (last) run.exit(last, options.exitCodeAtStart?.())
       return launched
     },
     use: async (pipe) => {
@@ -78,9 +89,11 @@ function harness(
     },
     expectedBuild: () => options.expectedBuild,
     mismatch,
-    wrongProfile
+    wrongProfile,
+    ...(replaces ? { identityLost } : {}),
+    stopped
   })
-  return { supervisor, runs, mismatch, wrongProfile }
+  return { supervisor, runs, launches, mismatch, wrongProfile, identityLost, stopped }
 }
 
 /** Lets the in-memory pipes and promises settle without moving the clock. */
@@ -236,6 +249,114 @@ describe('the helper supervisor', () => {
     expect(supervisor.status().state).toBe('running')
     expect(runs).toHaveLength(2)
     await supervisor.stop()
+  })
+
+  // The keystore exit statuses (`HELPER_EXIT`), from `serve` (an exit at start) and from `init` (a failed launch).
+  describe.each([
+    ['serve', 'exit'],
+    ['init', 'launch']
+  ] as const)('a keystore failure %s reports', (_command, how) => {
+    const failing = (code: () => number | undefined) =>
+      how === 'exit'
+        ? { exitAtStart: () => (code() === undefined ? undefined : 'error: keystore'), exitCodeAtStart: code }
+        : {
+            failLaunch: () => {
+              const status = code()
+              return status === undefined ? undefined : new HelperExited('keystore', status)
+            }
+          }
+
+    it.each([
+      [HELPER_EXIT.keystoreOtherBuild, HELPER_TEXT.otherBuild],
+      [HELPER_EXIT.keystoreStoreFailed, HELPER_TEXT.storeFailed]
+    ])('stops the restarts on status %i and says why', async (code, text) => {
+      const { supervisor, launches, stopped } = harness(failing(() => code))
+      supervisor.start()
+      await settle()
+      expect(supervisor.status()).toEqual({ state: 'off' })
+      expect(stopped).toHaveBeenCalledWith(text)
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(launches.count).toBe(1)
+      // The switch starts it again.
+      supervisor.start()
+      await settle()
+      expect(launches.count).toBe(2)
+      await supervisor.stop()
+    })
+
+    it('waits for a locked keystore with the usual waits, never saying it keeps stopping', async () => {
+      let locked = true
+      const { supervisor, stopped } = harness(failing(() => (locked ? HELPER_EXIT.keystoreLocked : undefined)))
+      supervisor.start()
+      const waits: number[] = []
+      for (let i = 0; i < 6; i++) {
+        await settle()
+        const status = supervisor.status() as { state: string; inMs: number; text?: string }
+        expect(status).toMatchObject({ state: 'restarting', text: HELPER_TEXT.keystoreLocked })
+        waits.push(status.inMs)
+        await vi.advanceTimersByTimeAsync(status.inMs)
+      }
+      expect(waits).toEqual([500, 1000, 2000, 4000, 8000, 16000])
+      expect(stopped).not.toHaveBeenCalled()
+      locked = false
+      await vi.advanceTimersByTimeAsync(32_000)
+      await settle()
+      expect(supervisor.status().state).toBe('running')
+      await supervisor.stop()
+    })
+
+    it.each([
+      ['again', 'starts at once', 0],
+      ['backoff', 'waits as after any exit', 500]
+    ] as const)('asks the app about a lost key once its helper is gone: %s %s', async (answer, _what, wait) => {
+      let lost = true
+      const { supervisor, runs, identityLost } = harness({
+        ...failing(() => (lost ? HELPER_EXIT.identityLost : undefined)),
+        identityLost: () => {
+          if (how === 'exit') expect(runs.at(-1)!.fake.alive).toBe(false)
+          lost = false
+          return answer
+        }
+      })
+      const waits: number[] = []
+      supervisor.onStatus((status) => {
+        if (status.state === 'restarting') waits.push(status.inMs)
+      })
+      supervisor.start()
+      await settle()
+      await vi.advanceTimersByTimeAsync(wait)
+      await settle()
+      expect(identityLost).toHaveBeenCalledTimes(1)
+      expect(waits).toEqual([wait])
+      expect(supervisor.status().state).toBe('running')
+      await supervisor.stop()
+    })
+
+    it('stops the restarts on a lost key when the app cannot replace one', async () => {
+      const { supervisor, launches, stopped } = harness({
+        ...failing(() => HELPER_EXIT.identityLost),
+        identityLost: null
+      })
+      supervisor.start()
+      await settle()
+      expect(supervisor.status()).toEqual({ state: 'off' })
+      expect(stopped).toHaveBeenCalledWith(HELPER_TEXT.keyLost)
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(launches.count).toBe(1)
+    })
+
+    it('stops the restarts when the app may not replace a lost key again', async () => {
+      const { supervisor, launches, stopped } = harness({
+        ...failing(() => HELPER_EXIT.identityLost),
+        identityLost: () => 'stop'
+      })
+      supervisor.start()
+      await settle()
+      expect(supervisor.status()).toEqual({ state: 'off' })
+      expect(stopped).toHaveBeenCalledWith(HELPER_TEXT.newKeyLost)
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(launches.count).toBe(1)
+    })
   })
 
   it('says "Not in this build" when there is no helper', async () => {

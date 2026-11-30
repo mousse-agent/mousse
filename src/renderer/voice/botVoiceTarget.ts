@@ -16,6 +16,7 @@ export function createBotVoiceTarget(botId: string): VoiceTarget {
     if (useBotsStore.getState().profileId !== profileId) throw new Error('The conversation was closed')
     await submitBotChat(botId, text, (saved) => { spoken = saved }, options)
   }, {
+    conversation: () => ({ botId }),
     subscribe: (refresh) => {
       const unsubscribe = useBotsStore.subscribe((state, previous) => {
         if (state.profileId !== previous.profileId || state.bots !== previous.bots ||
