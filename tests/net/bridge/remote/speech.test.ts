@@ -92,6 +92,9 @@ describe('phone speech methods', () => {
     for (const method of [
       'speech.choose',
       'speech.download',
+      'speech.cancelDownload',
+      'speech.delete',
+      'speech.configure',
       'speech.upload',
       'speech.transcribe',
       'speech.speak'
@@ -127,6 +130,22 @@ describe('phone speech methods', () => {
     })
     bad('speech.choose', { kind: 'readAloud', selection: { source: 'file', modelId: 'x' } })
     bad('speech.download', { kind: 'dictation', modelId: '../../etc' })
+    ok('speech.cancelDownload', { kind: 'readAloud', modelId: 'kokoro-82m' })
+    bad('speech.cancelDownload', { kind: 'readAloud', modelId: '../bad' })
+    ok('speech.delete', { kind: 'dictation', modelId: 'moonshine-base' })
+    bad('speech.delete', { kind: 'other', modelId: 'moonshine-base' })
+    ok('speech.configure', { speed: 1.25 })
+    ok('speech.configure', { reduceNoise: false })
+    ok('speech.configure', {
+      voice: { selection: { source: 'local', modelId: 'kokoro-82m' }, voice: 'bm_george' }
+    })
+    bad('speech.configure', {})
+    bad('speech.configure', { speed: 9 })
+    // Whether a computer serves speech, and its vocabulary, change only on that computer.
+    bad('speech.configure', { serveRemoteSpeech: true })
+    bad('speech.configure', { speed: 1, serveRemoteSpeech: true })
+    bad('speech.configure', { voice: { selection: { source: 'local', modelId: 'kokoro-82m' }, voice: '' } })
+    bad('speech.configure', { vocabulary: [{ term: 'Mousse', soundsLike: ['moose'] }] })
     ok('speech.upload', { upload: 'rec_12345678', index: 0, data: 'AAAA' })
     bad('speech.upload', { upload: 'rec_12345678', index: 0, data: 'AAA' })
     bad('speech.upload', { upload: 'rec_12345678', index: 0, data: '****' })

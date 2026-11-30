@@ -371,9 +371,9 @@ function NewProjectPanel() {
 
   let position = 0
   return (
-    <div className="thread-search-overlay new-project-overlay" onClick={close} role="presentation">
+    <div className="ui-modal-overlay thread-search-overlay new-project-overlay" onClick={close} role="presentation">
       <div
-        className="thread-search-dialog new-project-dialog"
+        className="ui-modal-surface thread-search-dialog new-project-dialog"
         onClick={(event) => event.stopPropagation()}
         onKeyDown={onKeyDown}
         role="dialog"

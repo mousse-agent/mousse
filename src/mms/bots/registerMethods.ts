@@ -1,5 +1,5 @@
-import { BOT_ASK_ANSWERS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, MAX_BOT_CHAT_TEXT, type BotAskAnswer, type BotChatAttachment, type BotsPersonalV2Method } from '../../shared/bots/personal/methods'
-import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, type BotModelPick, type BotModelSlots, type BotSchedule } from '../../shared/bots/personal/definition'
+import { BOT_ASK_ANSWERS, BOT_WEB_PICTURE_PIECE_BYTES, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, MAX_BOT_CHAT_TEXT, type BotAskAnswer, type BotChatAttachment, type BotsPersonalV2Method } from '../../shared/bots/personal/methods'
+import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, MAX_BOT_SYSTEM_TEXT_BYTES, type BotModelPick, type BotModelSlots, type BotSchedule } from '../../shared/bots/personal/definition'
 import { modelPickProblem, modelRowsProblem } from '../../shared/bots/personal/modelSlots'
 import { MAX_CHOICE_LABEL_CHARS } from '../../shared/bots/personal/questions'
 import { isAbsolutePath } from '../../shared/bots/personal/manifest'
@@ -13,6 +13,7 @@ import { assertLocalCaller } from './localCallers'
 import { localBotMethod, localBotMethods } from '../../shared/bots/personal/methodTable'
 import { BotDefinitionError, isBotId } from './definitions/BotDefinitionStore'
 import { isFacePictureKey, MAX_FACE_PICTURE_BYTES } from './facePicture'
+import { WEB_PICTURE_MAX_BYTES } from '../net-public/publicImageFetch'
 
 /**
  * The Bot UI's methods (`bots.personal.v2`, Bot Phase 1 §5.11): profile-bound, validated with exact
@@ -122,6 +123,10 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       if (p.description !== undefined && p.description !== null && !text(p.description, MAX_BOT_DESCRIPTION_CHARS))
         throw new DomainRpcError('invalid_params', `Say what the bot should do in 1 to ${MAX_BOT_DESCRIPTION_CHARS} characters`)
       break
+    case 'bots.systemInstructions.set':
+      // Text, or null for Mousse's own; its length is checked once its line endings are made `\n` (`setSystemInstructions`).
+      if (p.text !== null && (typeof p.text !== 'string' || p.text.length > MAX_BOT_SYSTEM_TEXT_BYTES)) throw new DomainRpcError('invalid_params', 'The instructions are text, or null')
+      break
     case 'bots.chat.list':
       if (p.beforeSeq !== undefined && !whole(p.beforeSeq, 1)) throw new DomainRpcError('invalid_params', 'beforeSeq must be a positive whole number')
       if (p.limit !== undefined && (!whole(p.limit, 1) || p.limit > MAX_BOT_CHAT_PAGE)) throw new DomainRpcError('invalid_params', `limit must be 1 to ${MAX_BOT_CHAT_PAGE}`)
@@ -146,6 +151,11 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       break
     case 'bots.chat.markRead':
       if (!whole(p.seq, 0)) throw new DomainRpcError('invalid_params', 'seq must be a whole number')
+      break
+    case 'bots.chat.webPicture':
+      if (!text(p.messageId, 200)) throw new DomainRpcError('invalid_params', 'A message id is required')
+      if (!text(p.src, 4096)) throw new DomainRpcError('invalid_params', 'A picture address is required')
+      if (p.offset !== undefined && (!whole(p.offset, 0) || p.offset > WEB_PICTURE_MAX_BYTES)) throw new DomainRpcError('invalid_params', 'offset is outside the picture')
       break
     case 'bots.chat.react':
       if (!text(p.messageId, 200)) throw new DomainRpcError('invalid_params', 'A message id is required')
@@ -228,6 +238,8 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.create': return bots.create({ look: p.look as BotLook, ...(typeof p.name === 'string' && p.name.trim() ? { name: p.name } : {}), description: p.description as string, clientRequestId: p.clientRequestId as string, ...(typeof p.model === 'string' ? { model: p.model.trim() } : {}), ...(p.slots !== undefined ? { slots: p.slots as BotModelSlots } : {}), ...(p.image !== undefined ? { image: p.image as BotModelPick } : {}), ...(p.access !== undefined ? { access: p.access as NewBotAccess } : {}) })
     case 'bots.get': return bots.get(botId)
     case 'bots.update': return bots.update(botId, { ...(p.name !== undefined ? { name: p.name as string } : {}), ...(p.look !== undefined ? { look: p.look as BotLook } : {}), ...(p.description !== undefined ? { description: p.description as string | null } : {}) })
+    case 'bots.systemInstructions.get': return bots.systemInstructionsGet(botId)
+    case 'bots.systemInstructions.set': return bots.systemInstructionsSet(botId, p.text as string | null)
     case 'bots.personal.pause': return bots.pause(botId)
     case 'bots.personal.resume': return bots.resume(botId)
     case 'bots.delete': return bots.delete(botId)
@@ -239,6 +251,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.reminders.cancel': return bots.reminderCancel(botId, p.reminderId as string)
     case 'bots.chat.markRead': return bots.markRead(botId, p.seq as number)
     case 'bots.chat.react': return bots.react(botId, p.messageId as string, p.emoji as string | null)
+    case 'bots.chat.webPicture': return bots.webPicture(botId, p.messageId as string, p.src as string, (p.offset as number | undefined) ?? 0, BOT_WEB_PICTURE_PIECE_BYTES)
     case 'bots.asks.answer': return bots.answer(botId, p.askId as string, p.answer as BotAskAnswer)
     case 'bots.chainHold.answer': return bots.answerChainHold(botId, p.holdId as string, p.answer as 'continue' | 'stop')
     case 'bots.actions.answer': return bots.answerAction({ forBot: botId, actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now' })

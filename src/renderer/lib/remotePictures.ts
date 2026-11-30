@@ -16,14 +16,24 @@ import { useComputersStore } from './computers'
 const RETRY_DELAYS_MS = [1000, 4000]
 /** Reads under way at once: the rest wait their turn instead of being refused by a busy computer. */
 const AT_ONCE = 2
+/**
+ * Pictures from the web (`webPictures.ts`) wait in a line of their own: a slow web server never holds up a picture of
+ * another computer, nor the other way round.
+ */
+const WEB_AT_ONCE = 4
 
 const states = new Map<string, PictureLoad>()
 /** How each picture is read, as its first look gave it. */
 const readers = new Map<string, () => Promise<FileAsset>>()
 const timers = new Map<string, ReturnType<typeof setTimeout>>()
 const listeners = new Set<() => void>()
-let running = 0
-const waiting: Array<() => void> = []
+interface Line { running: number; waiting: Array<() => void>; atOnce: number }
+const lines: Record<'computer' | 'web', Line> = {
+  computer: { running: 0, waiting: [], atOnce: AT_ONCE },
+  web: { running: 0, waiting: [], atOnce: WEB_AT_ONCE }
+}
+/** A picture from the web: its key names it so (`webPictureKey`). */
+export const isWebPictureKey = (key: string): boolean => key.includes('\nweb\n')
 /** Bumped by `resetRemotePictures`: a read begun before keeps nothing. */
 let generation = 0
 
@@ -37,17 +47,18 @@ export function pictureUrl(key: string): string | undefined {
   return state?.step === 'ready' ? state.url : undefined
 }
 
-async function turn<T>(run: () => Promise<T>): Promise<T> {
-  if (running >= AT_ONCE) await new Promise<void>((go) => waiting.push(go))
+async function turn<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const line = lines[isWebPictureKey(key) ? 'web' : 'computer']
+  if (line.running >= line.atOnce) await new Promise<void>((go) => line.waiting.push(go))
   const owner = generation
-  running += 1
+  line.running += 1
   try {
     return await run()
   } finally {
     // A read begun before a reset counts toward nothing after it.
     if (owner === generation) {
-      running -= 1
-      waiting.shift()?.()
+      line.running -= 1
+      line.waiting.shift()?.()
     }
   }
 }
@@ -73,7 +84,7 @@ async function read(key: string): Promise<void> {
   if (!reader) return
   const owner = generation
   try {
-    const asset = await turn(reader)
+    const asset = await turn(key, reader)
     if (owner !== generation) return
     if (!SHOWN_IMAGE_TYPES.has(asset.mimeType)) return step(key, { type: 'failed', reason: 'not_picture' })
     const bytes = Uint8Array.from(asset.data)
@@ -144,6 +155,8 @@ export function resetRemotePictures(): void {
   states.clear()
   readers.clear()
   timers.clear()
-  waiting.length = 0
-  running = 0
+  for (const line of Object.values(lines)) {
+    line.waiting.length = 0
+    line.running = 0
+  }
 }

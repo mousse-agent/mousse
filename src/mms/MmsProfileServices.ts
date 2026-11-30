@@ -8,6 +8,7 @@ import { onSettingsSaved } from './settings/SettingsStore'
 import { ResourceLifecycleError } from './lifecycle/ResourceLifecycleStore'
 import { SecretVault, secretThreadBusy } from './secrets/SecretVault'
 import { BugReportService } from './bugReports/BugReportService'
+import { WebPictures } from './webPictures/WebPictures'
 import { createGhFallbackRunner, execRunner } from './git/ghRunner'
 import { userAction } from './git/gitPolicy'
 import { SecretRequests } from './secrets/SecretRequests'
@@ -541,6 +542,11 @@ export class MmsProfileServices {
   private readonly homeDir: string
   private readonly installationHome: string
 
+  /** A bot's files folder in this profile (`<profile>/bots/files/<botId>`), whether or not the bot is kept here. */
+  botFilesFolder(botId: string): string {
+    return botFilesFolder(this.homeDir, botId)
+  }
+
   constructor(
     config: MousseConfigStore,
     opts: MmsOptions | undefined,
@@ -886,6 +892,7 @@ export class MmsProfileServices {
     this.backgroundJobs = backgroundJobs
     const opened = openPersonalBots({
       profileHome: homeDir,
+      webPictures: () => this.webPictures,
       backgroundJobs,
       threads: {
         // Every thread the bot engine makes is the bot's: no thread list or search shows it.
@@ -1809,6 +1816,9 @@ export class MmsProfileServices {
         this.threads.projectPurgedIndex(record)
         this.threadRuntimes.disposeRuntime(record.taskId)
         this.orchestrator.markThreadDeleted(record.taskId, { purged: true })
+        // The copies of web pictures its replies showed go with it (each thread of the family, also a purge finished at
+        // the next start); nothing could ask for them again.
+        void this.webPictures.drop({ kind: 'thread', id: record.taskId }).catch(() => undefined)
       },
       configurationChanged: () => {
         this.config.reloadFromDisk()
@@ -2600,6 +2610,13 @@ export class MmsProfileServices {
 
   getProfileHomeDir(): string {
     return this.homeDir
+  }
+
+  private webPicturesKept?: WebPictures
+  /** The pictures from the web that replies show, fetched and kept by this service for its bots' chats and threads. */
+  get webPictures(): WebPictures {
+    this.webPicturesKept ??= new WebPictures({ folder: join(this.homeDir, 'web-pictures') })
+    return this.webPicturesKept
   }
 
   getProfileId(): string {

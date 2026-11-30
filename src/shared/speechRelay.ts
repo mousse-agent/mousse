@@ -1,38 +1,76 @@
 import type { LocalModelState } from './localModels'
 import { PROVIDER_STT_MAX_BYTES } from './dictation'
 
+/** Supported read aloud playback speeds, shared by desktop settings and remote configuration. */
+export const SPEECH_SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2] as const
+
 /**
- * Phone speech: a paired phone dictates and listens to messages with the speech models of this
- * computer. The phone's requests reach the daemon over Net; the daemon hands each one to an open
- * Mousse window, which runs it with the same model, voice and speed the window uses itself
- * (dictation and read aloud keep their model choice per profile in the window).
+ * Remote speech: a paired phone or another of the user's computers manages speech models and
+ * settings here, and dictates or listens to messages with this computer's speech models.
+ * Requests reach the daemon over Net; the daemon hands each one to an open Mousse window, which
+ * runs it with the same model, voice, speed and preferences the window uses itself.
  */
 
 /** `dictation` is speech-to-text, `readAloud` is text-to-speech. */
 export type PhoneSpeechKind = 'dictation' | 'readAloud'
 export const PHONE_SPEECH_KINDS: readonly PhoneSpeechKind[] = ['dictation', 'readAloud']
 
-/** A model choice as the phone names it; the window adds the label it shows. */
+/** A model choice as a remote device names it; the window adds the label it shows. */
 export type PhoneSpeechChoice =
   | { source: 'provider'; providerId: string; modelId: string }
   | { source: 'local'; modelId: string }
 
-/** Methods a phone calls. */
+/** Methods a paired phone or another computer calls over Net. */
 export const PHONE_SPEECH_METHODS = {
   options: 'speech.options',
   choose: 'speech.choose',
   download: 'speech.download',
+  cancelDownload: 'speech.cancelDownload',
+  deleteModel: 'speech.delete',
+  configure: 'speech.configure',
   upload: 'speech.upload',
   transcribe: 'speech.transcribe',
   speak: 'speech.speak'
 } as const
+export type PhoneSpeechMethod = (typeof PHONE_SPEECH_METHODS)[keyof typeof PHONE_SPEECH_METHODS]
 
 /** Work the daemon hands to a window. */
-export type SpeechJobOp = 'options' | 'choose' | 'download' | 'transcribe' | 'speak'
+export type SpeechJobOp =
+  | 'options'
+  | 'choose'
+  | 'download'
+  | 'cancelDownload'
+  | 'delete'
+  | 'configure'
+  | 'transcribe'
+  | 'speak'
 
-/** Methods the window uses to serve phone speech requests (local GUI connection only). */
+/** Methods the window uses to serve remote speech requests (local GUI connection only). */
 export const SPEECH_HOST_METHODS = ['speech.host.wait', 'speech.host.take', 'speech.host.progress', 'speech.host.finish'] as const
 export type SpeechHostMethod = (typeof SPEECH_HOST_METHODS)[number]
+
+/** Methods a desktop window uses to call another computer's speech API (local GUI connection only). */
+export const SPEECH_REMOTE_METHODS = ['speech.remote.call', 'speech.remote.cancel'] as const
+export type SpeechRemoteMethod = (typeof SPEECH_REMOTE_METHODS)[number]
+
+/** Connection event carrying live progress of a `speech.remote.call` back to the calling window. */
+export const SPEECH_REMOTE_PROGRESS_EVENT = 'speech.remote.progress' as const
+
+export interface SpeechRemoteProgressEvent {
+  requestId: string
+  node: string
+  data: unknown
+}
+
+/**
+ * Patch accepted by `speech.configure` to update speech settings on a remote computer. Whether that
+ * computer serves speech, and its vocabulary (too large for one answer), change only on it.
+ */
+export interface SpeechConfigureParams {
+  speed?: number
+  voice?: { selection: PhoneSpeechChoice; voice: string }
+  reduceNoise?: boolean
+}
 
 // ---------------------------------------------------------------------------------------------
 // Limits
@@ -110,13 +148,21 @@ export interface PhoneSpeechSelection {
   label: string
 }
 
-/** `speech.options`: what the chooser shows, and the model in use (null before the first choice). */
+/** `speech.options`: what the chooser shows, and the model and settings in use (null before the first choice). */
 export interface PhoneSpeechOptions {
   ok: true
   kind: PhoneSpeechKind
   selection: PhoneSpeechSelection | null
   /** Read aloud only: the voice the computer reads with for the selected model. */
   voice?: string
+  /** Read aloud only: saved playback speed on the computer. */
+  speed?: number
+  /** Read aloud only: saved voice overrides keyed by `readAloudVoiceKey`. */
+  voices?: Record<string, string>
+  /** Dictation only: whether microphone noise reduction is enabled on the computer. */
+  reduceNoise?: boolean
+  /** Whether the computer currently serves remote TTS/STT requests from other devices. */
+  serveRemoteSpeech?: boolean
   providers: PhoneSpeechProviderModel[]
   local: PhoneSpeechLocalModel[]
 }

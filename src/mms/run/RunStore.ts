@@ -416,6 +416,22 @@ export class RunStore {
   }
 
   /**
+   * The runs of `threadIds` that have not ended, as `listNonTerminalRuns` lists them (by thread, then ordinal), read
+   * through the thread index: a lookup over a few threads never reads every run of the profile.
+   */
+  listNonTerminalRunsOf(threadIds: Iterable<string>): RunRecord[] {
+    const ids = [...new Set(threadIds)]
+    if (!ids.length) return []
+    return this.db
+      .statement(
+        `SELECT * FROM runs WHERE thread_id IN (SELECT value FROM json_each(?)) AND status NOT IN (${TERMINAL_PLACEHOLDERS})
+         ORDER BY thread_id, ordinal`
+      )
+      .all(JSON.stringify(ids), ...TERMINAL_LIST)
+      .map(toRun)
+  }
+
+  /**
    * Runs a daemon shutdown interrupted (`interrupted`, `interruptedBy: 'daemon_restart'`) that
    * completed at or after `since`, oldest first (SPEC §12.5: the next boot notes them).
    */

@@ -4,6 +4,7 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   writeFileSync
 } from 'node:fs'
 import { connect as netConnect, createServer as createNetServer, type Socket } from 'node:net'
@@ -67,6 +68,8 @@ import { reachForEditor, updateThereGated, type StatusGate } from './gatedCalls'
 import type { EngineConnection, EngineStream } from './session/transport'
 import { AppChannel, helperCode, type AppPipe } from './helper/appChannel'
 import { EngineHelper } from './helper/connections'
+import { LanFront, readFront } from './helper/front'
+import { makeFrontMdns } from './helper/frontMdns'
 import {
   findNetHelper,
   helperProfileId,
@@ -79,6 +82,7 @@ import {
 } from './helper/process'
 import {
   HELPER_TEXT,
+  HelperHalted,
   HelperNotInBuild,
   HelperSupervisor,
   type HelperStatus
@@ -109,7 +113,7 @@ import {
 import { needsUpdate, readVersionRefusals, refusalMayChange, sameRefusals, type VersionRefusal } from './versionRefusals'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { automatic, handedRoutes, loopbackClass, privateRoute } from './routes'
-import { EnginePeerStore, type EnginePeerRow } from './store'
+import { EnginePeerStore, isServingState, type EnginePeerRow } from './store'
 import { readTicket } from './ticket'
 import { SshAdd } from './ssh/add'
 import { removeRequestsOf, type PrepareEngine } from './ssh/prepare'
@@ -121,6 +125,47 @@ export const NON_KEEPER_MESSAGE =
 /** The relay lists the app reads from its helper (Phase 3): own relays, pairings' relay info, callers' entries. */
 type RelayList = 'relays' | 'peers' | 'grants'
 const RELAY_LISTS: readonly RelayList[] = ['relays', 'peers', 'grants']
+
+/** A lost key's replacement (`recovery.json`): the endpoint set aside, and when. */
+interface KeyRecovery {
+  state: 'replacing' | 'done'
+  aside: string
+  at: number
+  /** Once done: whether the old endpoint had relays of its own and a Mousse Plus sign-in, which went with it. */
+  relays?: boolean
+  plus?: boolean
+  /** Once done: the owner dismissed its notice. */
+  dismissed?: boolean
+}
+
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+
+/** The public key an endpoint folder's `identity.json` records, if it can be read. */
+function endpointKey(folder: string): string | undefined {
+  try {
+    const record = JSON.parse(readFileSync(join(folder, 'identity.json'), 'utf8')) as { public_key?: unknown }
+    return typeof record?.public_key === 'string' && record.public_key ? record.public_key : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Whether an endpoint folder set aside had relays of its own (`relays.json`) and a Mousse Plus sign-in (`plus.json`). */
+function lostWithEndpoint(folder: string): { relays: boolean; plus: boolean } {
+  const read = (name: string): Record<string, unknown> | undefined => {
+    try {
+      return JSON.parse(readFileSync(join(folder, name), 'utf8')) as Record<string, unknown>
+    } catch {
+      return undefined
+    }
+  }
+  const relays = read('relays.json')?.relays
+  const plus = read('plus.json')
+  return {
+    relays: Array.isArray(relays) && relays.length > 0,
+    plus: typeof plus?.endpoint_id === 'string' && plus.endpoint_id !== ''
+  }
+}
 
 interface EngineSettings {
   enabled: boolean
@@ -188,9 +233,8 @@ export class NetEngineService implements EngineDirectoryPort {
   private aliasedComputers?: string
   /** The pairings an editor can open a folder on: every serving one, by its name. */
   private editorComputers(): Array<{ node: NodeId; name: string }> {
-    const rows = this.started?.peers.all().filter((row) => !row.phoneBots) ?? []
-    return rows
-      .filter((row) => row.state !== 'removing' && row.state !== 'removed')
+    return (this.started?.peers.all() ?? [])
+      .filter((row) => !row.phoneBots && isServingState(row.state))
       .map((row) => ({ node: row.localId, name: row.name }))
   }
   private starting?: Promise<void>
@@ -406,6 +450,7 @@ export class NetEngineService implements EngineDirectoryPort {
       ...(this.reach() ? { reach: this.reach() } : {}),
       ...(cloudflare ? { cloudflare } : {}),
       ...(this.relayView ? { relays: relaysStatus(this.relayView) } : {}),
+      ...(this.keyNotice() ? { keyReplaced: this.keyNotice() } : {}),
       ...(this.options.net.v1On()
         ? {}
         : { workOnThreads: this.options.net.nodePolicyConfig().workOnThreads !== false }),
@@ -556,6 +601,147 @@ export class NetEngineService implements EngineDirectoryPort {
     } catch {
       // Kept for this run.
     }
+  }
+
+  // ---------------------------------------------------------------- a lost network key
+
+  /**
+   * `recovery.json` in this profile's engine folder, outside `endpoint/`: a lost key's replacement, `replacing` from
+   * the set-aside until the new endpoint's hello, then `done`. It is what allows one replacement per lost key, across
+   * the switch and app restarts.
+   */
+  private get recoveryPath(): string {
+    return join(this.directory, 'recovery.json')
+  }
+
+  /** The replacement on record; one that can't be read counts as running, so it never allows a second one. */
+  private recovery(): KeyRecovery | undefined {
+    if (!existsSync(this.recoveryPath)) return undefined
+    try {
+      const value = JSON.parse(readFileSync(this.recoveryPath, 'utf8')) as Partial<KeyRecovery>
+      if (
+        (value?.state === 'replacing' || value?.state === 'done') &&
+        typeof value.aside === 'string' &&
+        typeof value.at === 'number'
+      )
+        return {
+          state: value.state,
+          aside: value.aside,
+          at: value.at,
+          ...(value.relays === true ? { relays: true } : {}),
+          ...(value.plus === true ? { plus: true } : {}),
+          ...(value.dismissed === true ? { dismissed: true } : {})
+        }
+    } catch {
+      // Unreadable: as below.
+    }
+    return { state: 'replacing', aside: '', at: 0 }
+  }
+
+  /**
+   * Whether the endpoint in place is the replacement `recovery` records: the old one is set aside, and the one here
+   * has another key (an old record that can't be read counts as another). Only then are the old key's pairings
+   * retired and the replacement told; a record whose set-aside never happened, or one that can't be read, only
+   * stops a second replacement.
+   */
+  private replacedNow(recovery: KeyRecovery | undefined): recovery is KeyRecovery {
+    if (recovery?.state !== 'replacing' || !recovery.aside || !existsSync(recovery.aside)) return false
+    const now = endpointKey(this.endpointPath)
+    return !!now && now !== endpointKey(recovery.aside)
+  }
+
+  /**
+   * The helper exited saying this computer's key is gone for good (`identity_lost`). Once per lost key: the endpoint
+   * goes aside as `endpoint.lost-<time>` (kept), `recovery.json` says a replacement runs, and the next start makes a
+   * new endpoint with the old one's listener settings; the pairings made with the old key are retired once it is in
+   * place. A replacement that is lost too before its hello stops the restarts instead.
+   */
+  private identityLost(): 'again' | 'backoff' | 'stop' {
+    const earlier = this.recovery()
+    // The set-aside happened, and the new key went before it ever said hello: no second replacement.
+    if (earlier?.state === 'replacing' && (!earlier.aside || existsSync(earlier.aside))) return 'stop'
+    const at = Date.now()
+    const aside = `${this.endpointPath}.lost-${at}`
+    // Recorded before the rename: a stop between them finds the record and an endpoint still in place, and goes on.
+    try {
+      mkdirSync(this.directory, { recursive: true })
+      atomicWriteJsonSync(this.recoveryPath, { state: 'replacing', aside, at } satisfies KeyRecovery)
+    } catch (error) {
+      console.warn(`could not record the network key's replacement: ${errorText(error)}`)
+      return 'backoff'
+    }
+    try {
+      if (existsSync(this.endpointPath)) renameSync(this.endpointPath, aside)
+    } catch (error) {
+      console.warn(`could not set the endpoint aside: ${errorText(error)}`)
+      try {
+        if (earlier) atomicWriteJsonSync(this.recoveryPath, earlier)
+        else rmSync(this.recoveryPath, { force: true })
+      } catch {
+        // The record says replacing with an aside that does not exist: the next loss tries again.
+      }
+      return 'backoff'
+    }
+    this.changed()
+    return 'again'
+  }
+
+  /**
+   * The pairings made with the old key become `key_replaced` (kept, shown as "Pair again"), removals of the old key
+   * finish here, and this profile's Add over SSH requests end, so a new request gets a new grant. Runs before the new
+   * helper's hello, whose recovery would otherwise dial and resume them.
+   */
+  private retireOldKey(at: number): void {
+    const started = this.started
+    if (!started) return
+    const retired = started.peers.retireForNewKey(at)
+    for (const node of retired) this.teardown(node)
+    const host = this.sshHost
+    if (host) host.requests.retireProfile(host.selector())
+    if (retired.length) this.changed()
+  }
+
+  /**
+   * The new endpoint said hello: the replacement is done, and its notice shows until dismissed. It names the relays
+   * and the Mousse Plus sign-in the old endpoint had, as they stayed with it.
+   */
+  private keyReplaced(recovery: KeyRecovery): void {
+    const lost = lostWithEndpoint(recovery.aside)
+    try {
+      atomicWriteJsonSync(this.recoveryPath, {
+        state: 'done',
+        aside: recovery.aside,
+        at: recovery.at,
+        ...(lost.relays ? { relays: true } : {}),
+        ...(lost.plus ? { plus: true } : {})
+      } satisfies KeyRecovery)
+    } catch (error) {
+      console.warn(`could not record the new network key: ${errorText(error)}`)
+    }
+    this.changed()
+  }
+
+  /** The "new network key" notice, while it is not dismissed. */
+  private keyNotice(): NetEngineStatus['keyReplaced'] {
+    const recovery = this.recovery()
+    if (recovery?.state !== 'done' || recovery.dismissed) return undefined
+    return {
+      at: recovery.at,
+      ...(recovery.relays ? { relays: true } : {}),
+      ...(recovery.plus ? { plus: true } : {})
+    }
+  }
+
+  /** Dismiss on the "new network key" notice: it does not show again. */
+  dismissKeyNotice(): void {
+    const recovery = this.recovery()
+    if (recovery?.state !== 'done' || recovery.dismissed) return
+    try {
+      atomicWriteJsonSync(this.recoveryPath, { ...recovery, dismissed: true } satisfies KeyRecovery)
+    } catch {
+      // It shows again; dismissing again tries again.
+    }
+    this.changed()
   }
 
   // ---------------------------------------------------------------- version refusals (pair-with-IP design §5)
@@ -1125,7 +1311,10 @@ export class NetEngineService implements EngineDirectoryPort {
       ...(this.leak ? { listener: this.leak.route } : {}),
       rowFor: (joiner) => {
         // A row being removed counts too: the request waits for it (busy).
-        const row = started.peers.all().find((item) => item.endpoint === joiner && item.state !== 'removed')
+        // A row made with this computer's old key holds no grant here: a new request makes a new one.
+        const row = started.peers
+          .all()
+          .find((item) => item.endpoint === joiner && item.state !== 'removed' && item.state !== 'key_replaced')
         if (!row) return undefined
         return {
           key: row.localId,
@@ -1570,6 +1759,10 @@ export class NetEngineService implements EngineDirectoryPort {
     const row = started.peers.get(node)
     if (!row || row.state === 'removed') throw new NetError('bad_request', 'Unknown device.')
     if (row.state === 'removing') return started.pairing.remove(node)
+    if (row.state === 'key_replaced')
+      throw new NetError('bad_request', 'Pair it again: this computer has a new network key.', {
+        details: { reason: 'key_replaced' }
+      })
     // The owner's Retry is what a parked SSH login waits for (§1.4).
     started.pairing.unpark(node)
     if (started.pairing.linkUnfinished(node)) {
@@ -1609,9 +1802,11 @@ export class NetEngineService implements EngineDirectoryPort {
       if (at === undefined) this.since.set(key, (at = now))
       return now - at
     }
-    const devices = started.peers
-      .all()
-      .filter((row) => row.state !== 'removed')
+    const rows = started.peers.all()
+    // A pairing made with this computer's old key stays until removed, unless that computer was paired again.
+    const pairedAgain = new Set(rows.filter((row) => isServingState(row.state)).map((row) => row.endpoint))
+    const devices = rows
+      .filter((row) => row.state !== 'removed' && !(row.state === 'key_replaced' && pairedAgain.has(row.endpoint)))
       .map((row): NetEngineDevice => {
         const node = row.localId
         const online = started.sessions.online(node)
@@ -1626,7 +1821,9 @@ export class NetEngineService implements EngineDirectoryPort {
         const state =
           row.state === 'removing'
             ? 'removing'
-            : ssh && row.state !== 'connected' && row.state !== 'removed'
+            : row.state === 'key_replaced'
+              ? 'offline'
+              : ssh && row.state !== 'connected' && row.state !== 'removed'
               ? 'connecting'
               : row.state !== 'connected'
                 ? 'finishing'
@@ -1667,6 +1864,7 @@ export class NetEngineService implements EngineDirectoryPort {
           node,
           name: row.name,
           shortId: row.endpoint.slice(0, 8),
+          ...(row.state === 'key_replaced' ? { keyReplaced: true } : {}),
           ...(started.pairing.accepted(node) && !row.ssh?.removed ? {} : { notAccepted: true }),
           ...(direction ? { direction } : {}),
           // Its app does not know one-way pairing. Used one way: its own row waits to be let in here. Only let in:
@@ -2232,6 +2430,10 @@ export class NetEngineService implements EngineDirectoryPort {
         void this.stop()
       },
       wrongProfile: () => this.setEndpointAside('wrong-profile'),
+      identityLost: () => this.identityLost(),
+      stopped: (text) => {
+        this.problem = text
+      },
       log: (message) => console.warn(message)
     })
     this.supervisor.onStatus(() => this.changed())
@@ -2265,11 +2467,18 @@ export class NetEngineService implements EngineDirectoryPort {
     const insecure = insecureFileKey()
     if (!existsSync(join(this.endpointPath, 'identity.json'))) {
       mkdirSync(this.directory, { recursive: true })
+      // A replacement for a lost key keeps the owner's listener settings from the endpoint set aside.
+      const recovery = this.recovery()
+      // A replacement whose record can't be read: which folder holds those settings is unknown, so nothing starts.
+      if (recovery?.state === 'replacing' && !recovery.aside) throw new HelperHalted(HELPER_TEXT.recoveryUnreadable)
+      const settingsFrom =
+        recovery?.state === 'replacing' && recovery.aside && existsSync(recovery.aside) ? recovery.aside : undefined
       await initEndpoint(
         binary,
         this.endpointPath,
         helperProfileId(this.options.profileId),
-        insecure
+        insecure,
+        settingsFrom
       )
     }
     return launchHelper(binary, this.endpointPath, insecure, options.port)
@@ -2453,7 +2662,17 @@ export class NetEngineService implements EngineDirectoryPort {
       void this.cloudflare.useOrigin(undefined)
     })
     const told = this.selfName()
+    // A replacement for a lost key: the old key's pairings are retired before the hello's recovery could resume them.
+    const recovery = this.recovery()
+    const replaced = this.replacedNow(recovery)
+    if (replaced) this.retireOldKey(recovery.at)
+    // The helper listens on loopback only: this service opens its LAN-facing sockets and mDNS (`front.ts`), before
+    // anything reads its routes, and closes them when it exits. It follows the helper's events from before the hello,
+    // so a plan that changes while the hello is on its way is applied after it, not lost.
+    const front = this.frontFor(helper)
     await helper.hello()
+    await this.useFront(helper, front)
+    if (this.helper === helper && replaced) this.keyReplaced(recovery)
     // Straight after the hello, before the helper reads as running: every grant's role follows its device's level
     // (a role an older build made `owner` under a lower level, or a write that failed). One not applied stays
     // pending on its row and is tried again until it is.
@@ -2492,6 +2711,40 @@ export class NetEngineService implements EngineDirectoryPort {
       this.recoverSsh()
     }
     return helper
+  }
+
+  /**
+   * The LAN front of `helper` (`serve --front`): every socket its plan puts beyond loopback, and its mDNS, opened by
+   * this service so the OS names Mousse, never `mousse-helper`. Closed when the helper's channel closes. A helper that
+   * does not list `front` listens by itself, as before.
+   */
+  private frontFor(helper: EngineHelper): LanFront {
+    const log = (line: string) => console.warn(line)
+    const front: LanFront = new LanFront({
+      log,
+      makeMdns: () => makeFrontMdns(log),
+      onBound: (answer) => {
+        if (this.helper !== helper) return
+        if (Array.isArray(answer.routes)) helper.info.routes = strings(answer.routes)
+        if (Array.isArray(answer.unbound)) helper.info.unbound = strings(answer.unbound)
+        // A kept port another program held moved to a free one: the helper keeps it, and Reach shows it.
+        const port = typeof answer.port === 'number' ? answer.port : front.listenPort()
+        if (port !== undefined) helper.info.port = port
+        this.changed()
+      }
+    })
+    front.watch(helper)
+    helper.channel.onClose(() => front.close())
+    return front
+  }
+
+  private async useFront(helper: EngineHelper, front: LanFront): Promise<void> {
+    const info = helper.has('front') ? readFront(helper.info.front) : undefined
+    if (!info) {
+      front.close()
+      return
+    }
+    await front.attach(helper, info)
   }
 
   /** Asks the helper to connect to a pairing; its client attaches when the connection comes up. */
@@ -2569,7 +2822,7 @@ export class NetEngineService implements EngineDirectoryPort {
     const current = mousseVersion()
     return started.peers
       .all()
-      .filter((row) => row.state !== 'removing' && row.state !== 'removed')
+      .filter((row) => isServingState(row.state))
       .map((row) => {
         // Online and last seen are the computer's one status (`docs/plans/online-status.md`).
         const status = this.computerStatus(row.localId)

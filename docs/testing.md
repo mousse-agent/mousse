@@ -49,6 +49,10 @@ Three outcomes short-circuit the graph:
 
 Tests check behaviour. They do not measure frame rates, frame timing, motion, throughput or visual smoothness, do not hold work to a speed budget (a time limit on how fast something runs), and do not keep a window open beyond the check. A bound that only proves something does not hang or wait for a timer is fine. Report such numbers from a one-off script, not from the suite.
 
+## Cross-device checks in Docker
+
+`node scripts/xdev-e2e.mjs` is opt-in and never part of the suite. It runs three paired computers, an older one and a local relay in Docker, with a fake model server and a fake `gh`, so nothing signs in or leaves the machine. Each check drives a computer through its service connection, injects a fault (delay and loss, a dropped link, a paused, stopped or restarted computer, fewer call slots, an older build), and prints the error kind a window would show and how long it took. `--list` names the checks, `--only` picks some, `--keep` leaves the containers up, and `--down` removes everything it made. The first run builds the images (about 12 GB).
+
 ## What must stay
 
 Some tests are the only place a real boundary is exercised. Shrink their fixtures, do not delete them, and do not replace the boundary with a fake:

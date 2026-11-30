@@ -62,6 +62,8 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.access.let',
   // A device cut off for its version: a window asks to be the one that shows its notice (pair-with-IP design §5)
   'netEngine.versionNotice.claim',
+  // This computer's network key was replaced: Dismiss on its one notice
+  'netEngine.keyNotice.dismiss',
   // Pair with IP, joiner side (pair-with-IP design §4): an address and a code typed here, its Cancel, and the
   // outcome dropped once the dialog has shown it. The host's side is `netEngine.invite {kind: "direct"}`, and
   // `netEngine.invite.code` gives a reopened dialog the code of the invitation it shows (never in the status).
@@ -208,6 +210,8 @@ export interface NetEngineDevice {
   online: boolean
   /** It refuses this computer (it removed it, or never let it in): only Remove helps. */
   notAccepted?: boolean
+  /** Paired with this computer's old network key, which was lost and replaced: it must be paired again. */
+  keyReplaced?: boolean
   /** Pairing has been finishing for longer than it should (`rowStuckMs`): Retry and Remove are offered. */
   stuck?: boolean
   /**
@@ -405,7 +409,9 @@ export const ENGINE_FEATURES = [
   'grant-add-connected',
   'managed-tunnel',
   'version-refusals',
-  'pair-with-ip'
+  'pair-with-ip',
+  // The app's service owns every LAN-facing socket and mDNS; the helper listens on loopback only (`serve --front`).
+  'front'
 ] as const
 export type EngineFeature = (typeof ENGINE_FEATURES)[number]
 
@@ -573,7 +579,7 @@ export interface NetEngineStatus {
   enabled: boolean
   /** The engine runs and serves this profile's pairings now. */
   on: boolean
-  /** The helper process: `off`, `starting`, `running`, `restarting`, `not_in_build`, `mismatch` or `failed`. */
+  /** The helper process: `off`, `starting`, `running`, `restarting`, `not_in_build`, `mismatch`, `needs_glibc` or `failed`. */
   /** `step`, while `starting`: `launch` (the process starts) or `hello` (it says who it is). */
   helper: { state: string; text?: string; step?: 'launch' | 'hello' }
   /** Why networking is paused (a removal not saved yet), while it is. */
@@ -623,5 +629,10 @@ export interface NetEngineStatus {
   directJoins?: NetEngineDirectJoin[]
   /** This computer's own relays, when its helper has relays (Phase 3). */
   relays?: NetEngineRelays
+  /**
+   * This computer's network key was lost and replaced (when, ms since 1970): its notice shows until dismissed. The
+   * old endpoint's own relays and Mousse Plus sign-in went with it, when it had them.
+   */
+  keyReplaced?: { at: number; relays?: boolean; plus?: boolean }
 }
 

@@ -167,8 +167,8 @@ describe('a reply shaped by a web page', () => {
     expect(shown.querySelector('script, iframe, source')).toBeNull()
     expect((window as { __botRan?: unknown }).__botRan).toBeUndefined()
     expect([...shown.querySelectorAll('a[href]')].some((link) => /^(javascript|file):/i.test(link.getAttribute('href')!))).toBe(false)
-    // A web picture is a quiet link to it, never loaded.
-    expect([...shown.querySelectorAll('a.bot-image-link')].map((link) => link.getAttribute('title'))).toEqual(expect.arrayContaining(['https://tracker.example/chart.png', 'https://tracker.example/a.gif']))
+    // A web picture is never loaded here: the bot's computer is asked for it, by the message that shows it.
+    expect(fake.calls.filter(([name]) => name === 'webPicture').map((call) => call[3])).toEqual(expect.arrayContaining(['https://tracker.example/chart.png', 'https://tracker.example/a.gif']))
   })
 
   it('keeps the bot\'s rule for text a thread drew first', async () => {
@@ -177,11 +177,16 @@ describe('a reply shaped by a web page', () => {
     document.body.append(thread)
     const threadRoot = createRoot(thread)
     await act(async () => threadRoot.render(createElement(Markdown, { content: text })))
-    expect(thread.querySelector('img')?.getAttribute('src')).toBe('https://example.com/map.png')
+    // Markdown with no reply behind it shows a web picture as its link.
+    expect(thread.querySelector('img')).toBeNull()
+    expect(thread.querySelector('a.an-md-image-web')?.getAttribute('href')).toBe('https://example.com/map.png')
     fake.chats.trip = [message(1, { text })]
+    URL.createObjectURL = vi.fn(() => 'blob:map')
+    URL.revokeObjectURL = vi.fn()
     await open()
-    expect(reply().querySelector('img')).toBeNull()
-    expect(reply().querySelector('a.bot-image-link')?.getAttribute('title')).toBe('https://example.com/map.png')
+    // The bot's rule asks the bot's computer for it, for this message.
+    expect(fake.calls.filter(([name]) => name === 'webPicture')).toEqual([['webPicture', 'trip', 'm1', 'https://example.com/map.png', 0]])
+    expect(reply().querySelector('button[aria-label="Open image: Map"]')).not.toBeNull()
     act(() => threadRoot.unmount())
     thread.remove()
   })

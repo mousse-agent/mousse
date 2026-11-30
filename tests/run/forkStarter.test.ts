@@ -77,7 +77,7 @@ describe('a fork records who made it (#2004 T5)', () => {
   const filter = (patch: Partial<ThreadFilter>): ThreadFilter => ({ query: '', show: 'mine', projectId: null, botId: null, computerIds: [], archived: false, ...patch })
   const context = { groupOf: (projectId: string) => projectId, projectName: () => undefined, botName: () => undefined }
   const botList = (threads: ReturnType<ReturnType<typeof world>['threads']>, creator: string) =>
-    botLaunchedThreads({ creators: new Set([creator]), threads, activeRuns: [], lastRun: () => undefined, asks: () => false, standing: () => 'never' }).map((row) => row.threadId)
+    botLaunchedThreads({ creators: new Set([creator]), threads, activeRuns: () => [], lastRun: () => undefined, asks: () => false, standing: () => 'never' }).map((row) => row.threadId)
 
   it('an agent\'s fork is in its thread\'s Started threads, not nested, and shown in the sidebar', async () => {
     const w = world()

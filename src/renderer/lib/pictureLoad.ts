@@ -12,7 +12,23 @@ import { computerFailureKind, computerFailureKindOfCode, computerFailureLine, ty
  * - `failed`: it can't be shown, and why; read again only when asked to (`again`: its chat read again, its computer
  *   back).
  */
-export type PictureFailure = ComputerFailureKind | 'missing' | 'outside' | 'not_picture' | 'too_large' | 'unreadable'
+export type PictureFailure = ComputerFailureKind | 'missing' | 'outside' | 'not_picture' | 'too_large' | 'unreadable' | WebPictureFailure
+
+/**
+ * Why a picture from the web could not be read, as the computer that fetches it says (`web_…` in the error's details):
+ * `blocked`, its address leads to a private or local network; `unreachable`, its server could not be reached, refused,
+ * or was too slow.
+ */
+export type WebPictureFailure = 'blocked' | 'unreachable'
+const WEB_REASONS: Readonly<Record<string, PictureFailure>> = {
+  web_blocked_address: 'blocked',
+  web_not_picture: 'not_picture',
+  web_too_large: 'too_large',
+  web_not_https: 'unreachable',
+  web_too_slow: 'unreachable',
+  web_refused: 'unreachable',
+  web_unreachable: 'unreachable'
+}
 
 export type PictureLoad =
   | { step: 'idle' }
@@ -85,6 +101,8 @@ export function pictureFailure(error: unknown): PictureFailure {
   if (kind) return kind
   const { code, details } = (error && typeof error === 'object' ? error : {}) as { code?: unknown; details?: { reason?: unknown } }
   if (typeof code !== 'string') return 'unreadable'
+  // A picture from the web: why, as the computer that fetched it says (here, or the bot's computer).
+  if (typeof details?.reason === 'string' && details.reason.startsWith('web_')) return WEB_REASONS[details.reason] ?? 'unreachable'
   // An SVG, or bytes that are no picture whatever the name says; a file with other names (`linked`) can't be read.
   if (code === 'conflict') return details?.reason === 'linked' ? 'unreadable' : 'not_picture'
   return REASON_OF_CODE[code] ?? computerFailureKindOfCode(code) ?? 'unreadable'
@@ -103,7 +121,20 @@ export function pictureFailureLine(reason: PictureFailure, computer: string): st
       return 'Too large to show'
     case 'unreadable':
       return 'Can’t be read'
+    case 'blocked':
+      return 'Private address'
+    case 'unreachable':
+      return 'Couldn’t load'
     default:
       return computerFailureLine(reason, computer)
   }
+}
+
+/**
+ * The few words a picture from the web that can't be shown says. Its reply or chat gone, or an older computer that
+ * does not fetch pictures from the web (it answers as for a missing file), read as "Couldn't load": the link beside it
+ * still opens the picture.
+ */
+export function webPictureFailureLine(reason: PictureFailure, computer: string): string {
+  return reason === 'missing' || reason === 'outside' || reason === 'unreadable' ? 'Couldn’t load' : pictureFailureLine(reason, computer)
 }

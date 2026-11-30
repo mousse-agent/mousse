@@ -2,7 +2,7 @@ import type { BotChatMessage, BotChip, BotDetail, BotSummary } from '../../share
 import type { BotLook } from '../../shared/bots/personal/look'
 import type { BotMemoryEntry, BotMemoryListing } from '../../shared/bots/personal/memory'
 import type { BotModelPick, BotModelSlots, BotSchedule } from '../../shared/bots/personal/definition'
-import type { BotAskAnswer, BotChatAttachment, BotComputerChoice, BotElsewhereComputer, BotReplyEvent, BotsElsewhereApi, BotsElsewhereMethod, BotsPersonalV2EventData, BotsPersonalV2Method, BotsPersonalV2Params, BotsPersonalV2Result } from '../../shared/bots/personal/methods'
+import type { BotAskAnswer, BotChatAttachment, BotComputerChoice, BotElsewhereComputer, BotReplyEvent, BotsElsewhereApi, BotsElsewhereMethod, BotsPersonalV2EventData, BotsPersonalV2Method, BotsPersonalV2Params, BotsPersonalV2Result, BotWebPicturePiece } from '../../shared/bots/personal/methods'
 import type { BotTransferResult } from '../../shared/bots/personal/transfer'
 import type { PlatformRequestApi } from '../../shared/platform'
 import type { BotDeviceAccess, BotDevicesView, NewBotAccess } from '../../shared/bots/personal/deviceAccess'
@@ -28,6 +28,11 @@ export interface PersonalBotsClient {
    * (`bots.remote.file`), read from there when there is none or it changed.
    */
   remoteFile(botId: string, path: string): Promise<{ path: string; name: string; size: number }>
+  /**
+   * A piece of a picture from the web a message of the bot shows (`bots.chat.webPicture`), fetched and kept by the
+   * bot's computer; a qualified id reads it from there. An older service lacks it and rejects.
+   */
+  webPicture(botId: string, messageId: string, src: string, offset: number): Promise<BotWebPicturePiece>
   /** What this computer marks on the bots it lists (pin, hide, mute, marked unread), by bot ref. An older service lacks it. */
   marks(): Promise<BotMarksByRef>
   /** Sets or clears one mark on one bot, on this computer only; every bot's marks as they are now. */
@@ -108,6 +113,10 @@ export interface PersonalBotsClient {
   devices(botId: string): Promise<BotDevicesView>
   /** Saves which devices reach the bot; only this computer's window and command line may. */
   setDevices(botId: string, access: BotDeviceAccess): Promise<BotDevicesView>
+  /** The Mousse-written part of the bot's chat system text, and whether the owner's edit stands in for it. */
+  systemInstructions(botId: string): Promise<BotsPersonalV2Result<'bots.systemInstructions.get'>>
+  /** Keeps the owner's edit of it, or (null) goes back to Mousse's text. */
+  setSystemInstructions(botId: string, text: string | null): Promise<BotsPersonalV2Result<'bots.systemInstructions.set'>>
 }
 
 export function createPersonalBotsClient(transport: PlatformRequestApi): PersonalBotsClient {
@@ -121,11 +130,14 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     transfer: (botId, targetNode) => elsewhere('bots.transfer', { botId, targetNode }),
     focus: async (botId, focused) => { await elsewhere('bots.focus', { botId, focused }) },
     remoteFile: (botId, path) => elsewhere('bots.remote.file', { botId, path }),
+    webPicture: (botId, messageId, src, offset) => call('bots.chat.webPicture', { botId, messageId, src, ...(offset ? { offset } : {}) }),
     marks: async () => (await transport.request<BotMarksApi['bots.marks.list']['result']>('bots.marks.list', {})).marks,
     setMark: async (botId, mark, on) => (await transport.request<BotMarksApi['bots.marks.set']['result']>('bots.marks.set', { botId, mark, on })).marks,
     create: async ({ look, name, description, clientRequestId, model, slots, image, access, node }) =>
       (await call('bots.create', { look, description, clientRequestId, ...(name ? { name } : {}), ...(slots ? { slots } : model ? { model } : {}), ...(image ? { image } : {}), ...(access ? { access } : {}), ...(node ? { node } : {}) })).bot,
     get: (botId) => call('bots.get', { botId }),
+    systemInstructions: (botId) => call('bots.systemInstructions.get', { botId }),
+    setSystemInstructions: (botId, text) => call('bots.systemInstructions.set', { botId, text }),
     update: async (botId, change) => (await call('bots.update', { botId, ...change })).bot,
     pause: async (botId) => (await call('bots.personal.pause', { botId })).bot,
     resume: async (botId) => (await call('bots.personal.resume', { botId })).bot,

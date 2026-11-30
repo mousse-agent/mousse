@@ -111,6 +111,7 @@ import type {
   ThreadApprovalRequest,
   UserQuestionAnswers, UserQuestionAttachments
 } from '../shared/types'
+import type { BotTerminalCreated, BotTerminalRef } from '../shared/bots/personal/terminal'
 import type {
   CreatePullRequestResult,
   PullRequestActionResult,
@@ -578,6 +579,19 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, payload: { ptyId: string }) => cb(payload)
       ipcRenderer.on('pty:activated', handler)
       return () => ipcRenderer.removeListener('pty:activated', handler)
+    },
+    /**
+     * A bot's terminals: a shell in the bot's files folder, on this computer or on another of the owner's computers
+     * (`ref.node`). The computer it runs on picks the folder and answers with it. Output and the end come as any
+     * terminal's (`onData`, `onExit`).
+     */
+    bot: {
+      create: (ref: BotTerminalRef, agentId: string): Promise<BotTerminalCreated> => invoke('pty:bot:create', ref, agentId),
+      write: (ref: BotTerminalRef, ptyId: string, data: string): Promise<void> => invoke('pty:bot:write', ref, ptyId, data),
+      resize: (ref: BotTerminalRef, ptyId: string, cols: number, rows: number): Promise<void> =>
+        invoke('pty:bot:resize', ref, ptyId, cols, rows),
+      kill: (ref: BotTerminalRef, ptyId: string): Promise<void> => invoke('pty:bot:kill', ref, ptyId),
+      isAlive: (ref: BotTerminalRef, ptyId: string): Promise<boolean> => invoke('pty:bot:isAlive', ref, ptyId)
     }
   },
   fs: {
@@ -1516,7 +1530,18 @@ const api = {
       invoke('speech:releaseMicrophone', token),
     /** The conversation the voice chat holding this claim talks in, or null for none yet. Its replies do not alert. */
     voiceConversation: (token: number, conversation: import('../shared/microphone').VoiceConversation | null): Promise<void> =>
-      invoke('speech:voiceConversation', token, conversation)
+      invoke('speech:voiceConversation', token, conversation),
+    /** Live progress of a remote speech RPC (`speech.remote.call`) sent by this window. */
+    onRemoteProgress: (
+      cb: (event: import('../shared/speechRelay').SpeechRemoteProgressEvent) => void
+    ): (() => void) => {
+      const handler = (
+        _: Electron.IpcRendererEvent,
+        event: import('../shared/speechRelay').SpeechRemoteProgressEvent
+      ) => cb(event)
+      ipcRenderer.on('speech:remoteProgress', handler)
+      return () => ipcRenderer.removeListener('speech:remoteProgress', handler)
+    }
   },
 
   dictation: {

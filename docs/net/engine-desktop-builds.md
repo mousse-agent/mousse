@@ -10,8 +10,8 @@ from the engine commit in `native/net-helper/ENGINE_COMMIT`. This is what the ow
 | windows-arm64 | `aarch64-pc-windows-msvc` | `windows-11-arm` (GitHub-hosted) | `win-arm64-unpacked` |
 | macos-arm64 | `aarch64-apple-darwin` | `macos-15` | `mac-arm64/Mousse.app` |
 | macos-x64 | `x86_64-apple-darwin` | `macos-15-intel` | `mac/Mousse.app` |
-| linux-x64 | `x86_64-unknown-linux-gnu` | `ubuntu-24.04` | `linux-unpacked` |
-| linux-arm64 | `aarch64-unknown-linux-gnu` | `ubuntu-24.04-arm` | `linux-arm64-unpacked` |
+| linux-x64 | `x86_64-unknown-linux-gnu` | `ubuntu-22.04` | `linux-unpacked` |
+| linux-arm64 | `aarch64-unknown-linux-gnu` | `ubuntu-22.04-arm` | `linux-arm64-unpacked` |
 
 ## Building
 
@@ -26,6 +26,12 @@ computer's architecture; electron-builder's targets follow it too, or `--x64` / 
   `CARGO_TARGET_DIR`. A target other than the computer's own needs `rustup target add <triple>`.
 - On Linux the helper keeps its keys in the OS keyring over D-Bus, so its build needs `libdbus-1-dev` and
   `pkg-config` (on Debian or Ubuntu: `sudo apt-get install libdbus-1-dev pkg-config`).
+- A Linux helper links the glibc of the computer that builds it and needs at least that version to start, so the
+  Linux packages build on Ubuntu 22.04 (glibc 2.35, the floor in `scripts/glibc-floor.mjs`). The package job fails
+  when `mousse-helper`, `mousse-input` or `mousse-voice` needs a newer glibc; check a file with
+  `node scripts/glibc-floor.mjs <file>`. The voice engine's prebuilt ONNX Runtime needs GCC 14's C++ runtime, so
+  the job installs `g++-14` from the toolchain PPA and links that runtime into `mousse-voice`. On a computer with an
+  older glibc, networking says "Networking needs glibc X.Y or newer" and does not restart the helper.
 - The helper names its build in `--version` (`mousse-helper <version> build <commit>+release control none`), from
   the commit it was built from. The script does not pass `MOUSSE_BUILD_ID` to the build, and stops when a helper it
   can run here names anything else.
@@ -51,6 +57,41 @@ computer's architecture; electron-builder's targets follow it too, or `--x64` / 
   `helper_does_not_run`, `stale_helper` or `app_not_started`.
 
 The `stale-helper` control sets `MOUSSE_BUILD_ID=0000000+release`, which this check fails as `stale_helper`.
+
+## Who the operating system sees listening
+
+The helper never opens a socket that faces the LAN, and never opens mDNS. The service runs it as `serve --app
+--front`: the helper listens on loopback only, and the service opens every socket the helper's listen plan puts beyond
+loopback, on the helper's port, and passes each connection to the helper's loopback front listener after one line
+naming the real peer (`src/mms/netEngine/helper/front.ts`). The service also runs the mDNS advertising and browsing
+the helper asks for (`frontMdns.ts`), on each network this computer is on. The service always runs as one program:
+`Mousse.exe --cli service run` on Windows, whether the app, the CLI (`mousse-cli service start` or `service run`)
+or the login entry starts it, and the app bundle's executable on macOS.
+
+What Mousse decides:
+
+- With LAN, Tailnet and port forwarding off in Settings → Reach, nothing listens beyond loopback and no multicast
+  socket opens, so a first run causes no prompt. This is the default until Reach is saved; a saved Reach is kept.
+- Turning one of them on is the opt-in: only then does the service listen beyond loopback.
+- mDNS names the helper's port only while a socket listens on it. A kept port another program holds on a LAN address
+  moves to a free one, which the helper keeps from then on; a port set by hand never moves.
+- Mousse never adds or changes firewall rules, and needs no administrator rights.
+
+What the operating system decides:
+
+- Windows Defender Firewall asks the first time a program with no rule listens beyond loopback, and keeps the answer as
+  rules for that program's path. Allowing may need an administrator (a UAC prompt). Cancelling leaves block rules, so
+  Windows does not ask again, and LAN connections in then fail while the other routes carry the pair. Since the service
+  is always `Mousse.exe` at the same path, which an update keeps, that is one ask, once. An administrator's policy can
+  turn the prompt off or block the program; Mousse follows whatever the firewall allows.
+- On macOS the login agent names the app bundle (`AssociatedBundleIdentifiers`), so Login Items and the local network
+  prompt name Mousse. A login agent installed by an older version gains the key at the next service start, and loads
+  again at once when it started that service, so it is credited from then on.
+- Outgoing connections (dialing a paired computer, relays, Plus, Test on a route) stay in the helper: they need no
+  listening socket.
+
+The Windows builds are not Authenticode-signed yet: the firewall rule names the program by its path only, and a prompt
+shows no publisher.
 
 An installed app also checks its helper: when the helper's hello names a build other than `ENGINE_COMMIT` beside it,
 the switch turns off and reads "Networking helper doesn't match this app".

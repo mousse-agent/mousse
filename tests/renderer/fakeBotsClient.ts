@@ -41,6 +41,8 @@ export interface FakeBots {
   remoteComputers: BotElsewhereComputer[]
   /** Every paired other computer with online and Full-bot-access state (`bots.remote.list`'s `allComputers`). */
   allComputers?: BotComputerChoice[]
+  /** Each bot's edit of Mousse's text (About → System instructions); absent: Mousse's text, `FAKE_MOUSSE_TEXT`. */
+  systemText: Record<string, string>
   calls: Array<[string, ...unknown[]]>
   emit: {
     changed(botId: string): void
@@ -69,6 +71,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
     devices: {},
     marks: { ...(initial.marks ?? {}) },
     remoteComputers: [],
+    systemText: {},
     calls: [],
     client: undefined as unknown as PersonalBotsClient,
     events: {
@@ -150,6 +153,8 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       const name = path.split('/').pop() ?? path
       return { path: `/home/me/.mousse/bots/remote-files/${name}`, name, size: 1 }
     })),
+    // A picture from the web a bot's message shows, as the bot's computer hands it over (`bots.chat.webPicture`): three bytes.
+    webPicture: vi.fn((botId, messageId, src, offset) => record('webPicture', [botId, messageId, src, offset], () => ({ mime: 'image/png', size: 3, offset, dataB64: 'AQID' }))),
     stop: vi.fn((botId) => record('stop', [botId], () => undefined)),
     stopWork: vi.fn((botId, workId) => record('stopWork', [botId, workId], () => undefined)),
     markRead: vi.fn((botId, at) => record('markRead', [botId, at], () => undefined)),
@@ -247,10 +252,23 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       // The list says it too, as the service's own summaries do on the home computer.
       fake.bots = fake.bots.map((bot) => (bot.id === botId && bot.reach !== undefined ? { ...bot, reach: access.mode } : bot))
       return next
+    })),
+    systemInstructions: vi.fn((botId) => record('systemInstructions', [botId], () => systemOf(botId))),
+    setSystemInstructions: vi.fn((botId, text) => record('setSystemInstructions', [botId, text], () => {
+      if (text === null || text === FAKE_MOUSSE_TEXT) delete fake.systemText[botId]
+      else fake.systemText[botId] = text
+      const { systemEdited: _edited, ...rest } = find(botId)
+      const next = put(botId in fake.systemText ? { ...rest, systemEdited: true } : rest)
+      if (fake.details[botId]) fake.details[botId] = { ...fake.details[botId]!, summary: next }
+      return systemOf(botId)
     }))
   }
+  const systemOf = (botId: string) => ({ text: fake.systemText[botId] ?? FAKE_MOUSSE_TEXT, edited: botId in fake.systemText, behind: false, maxBytes: 40_000 })
   return fake
 }
+
+/** Mousse's text of a bot's chat turns in the fake service. */
+export const FAKE_MOUSSE_TEXT = 'You are a personal bot in Mousse.\n\nHow you talk\n- Answer first.'
 
 /**
  * A preload stand-in: the bot events come from `fake`, `overrides` replace whole groups or single
