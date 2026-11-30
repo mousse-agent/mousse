@@ -5,6 +5,10 @@
  * (`plainCard`) for older apps, notifications, other devices, the journal and Forget. Browser-safe.
  */
 
+import { isOfferId, offerMessageProblem, plainOffer, MAX_OFFER_TO_CHARS, type BotOfferCard } from './offers'
+
+export type { BotOfferCard } from './offers'
+
 export type BotChecklistState = 'done' | 'doing' | 'todo' | 'skipped'
 
 export interface BotFactsCard {
@@ -60,8 +64,11 @@ export interface BotWatcherCard {
   command: string
 }
 
-/** A card as the bot made it, or Mousse for it, and `bots.db` keeps it (`bot_messages.cards_json`). */
-export type BotCard = BotFactsCard | BotChecklistCard | BotProgressCard | BotGalleryCard | BotAutomationCard | BotWatcherCard
+/**
+ * A card as the bot made it, or Mousse for it, and `bots.db` keeps it (`bot_messages.cards_json`). An offer
+ * (`bot_offer`) is Mousse's, as an automation's and a background command's are.
+ */
+export type BotCard = BotFactsCard | BotChecklistCard | BotProgressCard | BotGalleryCard | BotAutomationCard | BotWatcherCard | BotOfferCard
 
 /**
  * A gallery as the app gets it: each picture with its file's name too. `remote`: a picture of a bot of another
@@ -72,7 +79,7 @@ export interface BotChatGalleryCard extends Omit<BotGalleryCard, 'files'> {
 }
 
 /** A card on a chat message, as the app draws it. */
-export type BotChatCard = BotFactsCard | BotChecklistCard | BotProgressCard | BotChatGalleryCard | BotAutomationCard | BotWatcherCard
+export type BotChatCard = BotFactsCard | BotChecklistCard | BotProgressCard | BotChatGalleryCard | BotAutomationCard | BotWatcherCard | BotOfferCard
 
 export const BOT_CARD_TYPES = ['facts', 'checklist', 'progress', 'gallery'] as const
 export const BOT_CHECKLIST_STATES: readonly BotChecklistState[] = ['done', 'doing', 'todo', 'skipped']
@@ -97,7 +104,7 @@ export const CARD_SHOWN_TEXT = 'Shown with your next message. Don\'t repeat what
 /** Over `MAX_CARDS_JSON_BYTES` for one message. */
 export const CARDS_FULL_TEXT = `Your next message already has as many cards as it can hold (${MAX_CARDS_JSON_BYTES / 1024} KB). Say the rest in words.`
 
-const FIELDS: Record<Exclude<BotCard['type'], 'automation' | 'watcher'>, readonly string[]> = {
+const FIELDS: Record<Exclude<BotCard['type'], 'automation' | 'watcher' | 'offer'>, readonly string[]> = {
   facts: ['type', 'title', 'rows'],
   checklist: ['type', 'title', 'items'],
   progress: ['type', 'label', 'done', 'total', 'note'],
@@ -210,8 +217,32 @@ export function keptCardOf(value: unknown): BotCard | undefined {
     if (typeof watcherId !== 'string' || !watcherId || typeof title !== 'string' || typeof command !== 'string') return undefined
     return { type: 'watcher', watcherId, title: oneLine(title).slice(0, 120), command: oneLine(command).slice(0, 300) }
   }
+  if (given?.type === 'offer') return keptOfferOf(given)
   const card = cardOf(value)
   return 'problem' in card ? undefined : card
+}
+
+/**
+ * An offer as `bots.db` kept it, or as another device's copy of a chat holds it: its id, its words within the limits and
+ * the computer it is for; anything else, or a field out of shape, is no offer. `forYou` is kept only as a device was
+ * told it; the bot's computer never keeps one.
+ */
+export function keptOfferOf(given: Record<string, unknown>): BotOfferCard | undefined {
+  const { offerId, message, to, computer, node, forYou } = given
+  if (Object.keys(given).some((key) => !['type', 'offerId', 'message', 'to', 'computer', 'node', 'forYou'].includes(key))) return undefined
+  if (!isOfferId(offerId) || typeof message !== 'string' || offerMessageProblem(message) || typeof computer !== 'string' || !computer.trim()) return undefined
+  if (to !== undefined && (typeof to !== 'string' || !to.trim() || to.length > MAX_OFFER_TO_CHARS)) return undefined
+  if (node !== undefined && (typeof node !== 'string' || !node)) return undefined
+  if (forYou !== undefined && forYou !== true) return undefined
+  return {
+    type: 'offer',
+    offerId,
+    message,
+    ...(typeof to === 'string' ? { to: oneLine(to) } : {}),
+    computer: oneLine(computer).slice(0, 120),
+    ...(typeof node === 'string' ? { node } : {}),
+    ...(forYou === true ? { forYou: true as const } : {})
+  }
 }
 
 /** Why `cards` can't go on one message (too large), or undefined when they can. */
@@ -234,6 +265,7 @@ const CHECK_MARKS: Record<BotChecklistState, string> = { done: '[x]', doing: '[~
 export function plainCard(card: BotCard | BotChatCard): string {
   if (card.type === 'automation') return `Automation: ${card.name} · ${card.label}`
   if (card.type === 'watcher') return `Background: ${card.title} · ${card.command}`
+  if (card.type === 'offer') return plainOffer(card)
   const head = 'title' in card && card.title ? [card.title] : []
   if (card.type === 'facts') return [...head, ...card.rows.map((row) => `${row.label}: ${row.value}`)].join('\n')
   if (card.type === 'checklist') return [...head, ...card.items.map((item) => `${CHECK_MARKS[item.state]} ${item.text}`)].join('\n')

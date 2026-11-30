@@ -457,6 +457,13 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-progress-fill { height: 100%; border-radius: inherit; background: var(--accent); }
 .bot-progress-note { margin: 6px 0 0; color: var(--text-secondary); overflow-wrap: anywhere; }
 .bot-gallery { padding-bottom: 4px; }
+/* An offered message (`bot_offer`): its exact words as written, a pick of this computer's bots and Send, one state line. */
+.bot-offer { max-width: 520px; }
+.bot-offer-text { margin: 0; color: var(--text-primary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.bot-offer-send { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.bot-offer-state { margin: 6px 0 0; color: var(--text-secondary); }
+.bot-offer-state.is-sent { color: var(--success, var(--text-secondary)); }
+.bot-offer-state.is-refused { color: var(--danger, var(--text-secondary)); }
 .bot-gallery .bot-reply-media { margin: 2px 0 4px; }
 
 /* Asking for something, inside the bot's message; the approval look (#590). */

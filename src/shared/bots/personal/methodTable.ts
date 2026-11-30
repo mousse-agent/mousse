@@ -126,7 +126,8 @@ export const BOT_METHODS = {
     local: chat(['botId', 'text', 'attachments', 'clientRequestId', 'replyTo', 'spoken']),
     // `staged`: files another device sent ahead with `bots.stage`, for this bot and from that device alone. 2: `sent`,
     // the files of a send that device opened for this bot's chat (`bots.send.open`), each with its name; never with `staged`.
-    remote: chats(['botId', 'text', 'clientRequestId'], ['replyTo', 'staged', 'sent'], 2)
+    // 3: `offers` (`BOT_OFFERS_KEY`), set by the sending computer's router: it takes offered messages (`bot_offer`).
+    remote: chats(['botId', 'text', 'clientRequestId'], ['replyTo', 'staged', 'sent', 'offers'], 3)
   },
   'bots.chat.stop': { level: 'use', local: chat(['botId']), remote: chats(['botId']) },
   'bots.chat.markRead': { level: 'use', local: chat(['botId', 'seq']), remote: chats(['botId', 'seq']) },
@@ -232,6 +233,8 @@ export const BOT_METHODS = {
   // From another device the list always keeps that device: it never shuts itself out of a bot it sets up.
   'bots.devices.get': { level: 'full', local: devices(['botId']), remote: reads(['botId']) },
   'bots.devices.set': { level: 'full', local: devices(['botId', 'access']), remote: writes(['botId', 'access']) },
+  // Whether the bot takes offered messages (issue #2490): set on its own computer alone, never from another device.
+  'bots.devices.offers': { level: 'local', local: devices(['botId', 'open']) },
 
   // ---------------------------------------------------------------- the bot's browser (`BOTS_BROWSER_METHODS`)
   // Taking over, input, a fresh picture, opening and closing are the desktop app's on this computer alone; each handler

@@ -1,3 +1,4 @@
+import type { BotOfferApi } from '../../shared/bots/personal/offers'
 import type { BotChatMessage, BotChip, BotDetail, BotSummary } from '../../shared/bots/personal/chat'
 import type { BotLook } from '../../shared/bots/personal/look'
 import type { BotMemoryEntry, BotMemoryListing } from '../../shared/bots/personal/memory'
@@ -114,6 +115,12 @@ export interface PersonalBotsClient {
   devices(botId: string): Promise<BotDevicesView>
   /** Saves which devices reach the bot; only this computer's window and command line may. */
   setDevices(botId: string, access: BotDeviceAccess): Promise<BotDevicesView>
+  /** Opens or closes a bot of this computer to offered messages (About; Make private closes it). An older service rejects. */
+  setOffers(botId: string, open: boolean): Promise<BotDevicesView>
+  /** Send on a message a bot of another computer offered for a bot here (issue #2490): a person at this window only. */
+  offerSend(input: BotOfferApi['bots.remote.offerSend']['params']): Promise<BotOfferApi['bots.remote.offerSend']['result']>
+  /** The bots here an offered message may go to, and which offers of that bot's chat are kept here. */
+  offerState(botId: string, offerIds: string[]): Promise<BotOfferApi['bots.remote.offerState']['result']>
   /** The Mousse-written part of the bot's chat system text, and whether the owner's edit stands in for it. */
   systemInstructions(botId: string): Promise<BotsPersonalV2Result<'bots.systemInstructions.get'>>
   /** Keeps the owner's edit of it, or (null) goes back to Mousse's text. */
@@ -176,7 +183,10 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     forgetMemory: async (botId, id) => { await call('bots.memory.forget', { botId, id }) },
     editMemory: async (botId, ref, text) => (await call('bots.memory.edit', { botId, id: ref, text })).entry,
     devices: (botId) => transport.request<BotDevicesView>('bots.devices.get', { botId }),
-    setDevices: (botId, access) => transport.request<BotDevicesView>('bots.devices.set', { botId, access })
+    setDevices: (botId, access) => transport.request<BotDevicesView>('bots.devices.set', { botId, access }),
+    setOffers: (botId, open) => transport.request<BotDevicesView>('bots.devices.offers', { botId, open }),
+    offerSend: (input) => transport.request<BotOfferApi['bots.remote.offerSend']['result']>('bots.remote.offerSend', input),
+    offerState: (botId, offerIds) => transport.request<BotOfferApi['bots.remote.offerState']['result']>('bots.remote.offerState', { botId, offerIds })
   }
 }
 

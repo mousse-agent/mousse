@@ -3,6 +3,7 @@ import { BROWSER_AUTOMATION_TOOLS } from '../../browser/automation'
 import { PROFILER_TOOL_NAMES } from '../../diagnostics/profiler'
 import { COMPUTER_TOOL_NAMES, COMPUTER_USE_REQUEST_TOOL } from '../../computerUse'
 import { BOT_LIST_TOOL } from './botMessages'
+import { BOT_OFFER_TOOL } from './offers'
 
 /**
  * A bot's tool catalogue (docs/plans/bot-context.md §15). A bot's main turn sees a small core set of tools directly
@@ -173,7 +174,7 @@ export const BOT_CATALOGUE: readonly BotCatalogueGroup[] = [
   { id: 'memory', line: 'save owner asks, list or forget memory', tools: ['memory_list', 'memory_forget', 'asks_save'], guidance: MEMORY_GUIDANCE },
   { id: 'showing', line: 'applets and pictures under your message', tools: ['publish_applet', 'read_applet', 'preview_applet', 'make_image'], guidance: SHOWING_GUIDANCE },
   // A message to one is thread_send to `bot:<name>` (S7d4b2), a core tool: the group holds the list.
-  { id: 'bots', line: "your owner's other bots", tools: [BOT_LIST_TOOL], guidance: BOTS_GUIDANCE },
+  { id: 'bots', line: "your owner's other bots", tools: [BOT_LIST_TOOL, BOT_OFFER_TOOL], guidance: BOTS_GUIDANCE },
   {
     id: 'schedules',
     line: 'scheduled jobs in your owner\'s threads',
