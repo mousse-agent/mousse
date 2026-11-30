@@ -1,7 +1,8 @@
 import type { WindowRoles } from '../windows/windowRoles'
 import type { PillWindow } from '../pill/PillWindow'
+import type { SystemAudioHost } from '../pill/systemAudio'
 import { forwardPillEvent } from '../pill/pillEvents'
-import type { PillSizeRequest } from '../../shared/pill'
+import type { PillShortcutStatus, PillSizeRequest } from '../../shared/pill'
 import { ROLLOUT_METHOD_LIST } from '../../shared/updateRollout'
 import type { BotTelling } from '../../shared/bots/personal/telling'
 import { registerAppletIpc } from '../applets/registerAppletIpc'
@@ -91,6 +92,7 @@ import {
 import { LocalModelManager, defaultLocalModelsRoot } from '../localModels/LocalModelManager'
 import { NativeTtsSlots } from '../readAloud/NativeTtsSlots'
 import { registerMicrophoneIpc } from './microphoneIpc'
+import { registerMeetingIpc } from './meetingIpc'
 import { kokoroOnnxFile, spawnVoiceEngine, voiceEnginePath } from '../readAloud/voiceEngineProcess'
 import type { KokoroFrontEnd } from '../readAloud/kokoroText'
 import type { PlatformRequestMethod, PlatformResponse } from '../../shared/platform'
@@ -246,7 +248,9 @@ export interface GuiIpcServices {
   attachedBrowserHost?: AttachedBrowserHost
   repoRoot: string
   requestAppRestart?: () => Promise<void>
+  systemAudio?: SystemAudioHost
   pill?: {
+    shortcutStatus?: () => PillShortcutStatus
     getWindow(): Pick<PillWindow, 'window' | 'resize' | 'focusForTyping'> | null
     openMousse(): Promise<BrowserWindow | null>
     hide(): Promise<void>
@@ -463,6 +467,7 @@ function normalizeSendContent(request: OrchestratorSendInput): {
   await?: 'ack'
   steer?: boolean
   steerRunId?: string
+  spoken?: true
 } {
   if (typeof request === 'string') return { content: request }
   return {
@@ -475,6 +480,7 @@ function normalizeSendContent(request: OrchestratorSendInput): {
       : {}),
     ...(request.expect && typeof request.expect === 'object' ? { expect: request.expect } : {}),
     ...(request.steer === true ? { steer: true, ...(typeof request.steerRunId === 'string' ? { steerRunId: request.steerRunId } : {}) } : {}),
+    ...(request.spoken === true ? { spoken: true } : {}),
     mode: request.mode,
     images: request.images
   }
@@ -517,6 +523,9 @@ export const REMOTE_PROVIDER_RESULTS: Readonly<Record<string, string>> = Object.
   'providers.instances.refreshModels': 'snapshot',
   'providers.instances.refreshAllModels': 'results',
   'providers.instances.setModelPrefs': 'snapshot',
+  'providers.instances.modelRoute': 'route',
+  'providers.instances.setModelRoute': 'route',
+  'providers.instances.addPreview': '.',
   'providers.local.detect': 'rows',
   'providers.local.connect': '.',
   'providers.local.setModel': 'ok',
@@ -565,6 +574,25 @@ export function registerGuiIpc(
 
   // Bot names seen in the Bot UI's replies, and the bot rows already announced, for bot notifications.
   const botNotifications = new BotNotificationIndex()
+  async function sendWithSpokenHint<T>(
+    method: 'orchestrator.send' | 'bots.chat.send',
+    params: Record<string, unknown>,
+    targetId: string,
+    spoken?: true
+  ): Promise<T> {
+    if (!spoken || isQualifiedId(targetId)) return guiMms.request<T>(method, params)
+    try {
+      return await guiMms.request<T>(method, { ...params, spoken })
+    } catch (error) {
+      // Older daemons reject the field before admission. Retry that refusal with the same request ID.
+      const [code, message] = method === 'orchestrator.send'
+        ? ['invalid_params', 'spoken is not allowed']
+        : ['unknown_field', 'Unexpected field: spoken']
+      if (!(error instanceof MmsProtocolError) || error.code !== code || error.message !== message) throw error
+      return guiMms.request<T>(method, params)
+    }
+  }
+
   const BOT_NAMED_REPLIES = new Set(['bots.personal.list', 'bots.create', 'bots.get', 'bots.update', 'bots.personal.pause', 'bots.personal.resume'])
   registerHandler('platform:request', async (event, request: unknown): Promise<PlatformResponse<unknown>> => {
     try {
@@ -587,7 +615,14 @@ export function registerGuiIpc(
       if (Buffer.byteLength(encoded, 'utf8') > 512 * 1024) {
         throw new PlatformRequestError('platform_params_too_large', 'Platform parameters exceed the size limit')
       }
-      const value = await guiMms.request(method, params)
+      const botSend = method === 'bots.chat.send' ? params as Record<string, unknown> | undefined : undefined
+      let value: unknown
+      if (botSend?.spoken === true && typeof botSend.botId === 'string') {
+        const { spoken, ...body } = botSend
+        value = await sendWithSpokenHint('bots.chat.send', body, botSend.botId, spoken)
+      } else {
+        value = await guiMms.request(method, params)
+      }
       if (BOT_NAMED_REPLIES.has(method)) {
         const profileId = guiMms.getWindowBindingForSender(event.sender.id)?.profileId
         if (profileId) botNotifications.note(profileId, value)
@@ -660,9 +695,11 @@ export function registerGuiIpc(
     if (typeof threadId !== 'string' || !threadId.trim()) throw new Error('Choose a thread first.')
     return threadId
   }
+  registerHandler('pill:shortcutStatus', (): PillShortcutStatus =>
+    services.pill?.shortcutStatus?.() ?? { waylandFallback: false, bindings: {} })
   registerHandler('pill:resize', (event, size: PillSizeRequest) => {
     const pill = requirePill(event.sender.id)
-    if (!size || !['bead', 'composer', 'toast'].includes(size.layout) ||
+    if (!size || !['bead', 'composer', 'toast', 'menu'].includes(size.layout) ||
         ![size.width, size.height, size.beadSize].every((value) => Number.isSafeInteger(value) && value > 0) ||
         size.beadSize > Math.min(size.width, size.height)) {
       throw new Error('The pill needs a valid content size.')
@@ -1930,6 +1967,9 @@ export function registerGuiIpc(
   })
   // The window's own connection dropped and was opened again: everything since is unknown.
   guiMms.on('window-session-reopened', ({ senderId }: { senderId: number }) => {
+    // What the window remembers of where its threads work may have changed meanwhile (`app.onWindowReconnected`).
+    const win = windowBySender(senderId)
+    if (win && !win.isDestroyed()) win.webContents.send('app:windowReconnected')
     if (isPillSender(senderId)) {
       void catchUpPill(senderId)
       return
@@ -2087,7 +2127,7 @@ export function registerGuiIpc(
       // SPEC §16.4: a continuation of a run is `continue:<runId>`, so a second click replays the first. Only the
       // receipt key: `requestId` stays the send's own (a slash workflow's receipt, 64 characters at most).
       const clientRequestId = body.continuationOfRunId ? `continue:${body.continuationOfRunId}` : requestId
-      const result = await guiMms.request<{ queued?: boolean; heldByPause?: boolean; message?: string }>(
+      const result = await sendWithSpokenHint<{ queued?: boolean; heldByPause?: boolean; message?: string }>(
         'orchestrator.send',
         {
           threadId: targetThreadId,
@@ -2106,7 +2146,9 @@ export function registerGuiIpc(
           ...(body.steer && !isQualifiedId(targetThreadId) ? { steer: true, ...(body.steerRunId ? { steerRunId: body.steerRunId } : {}) } : {}),
           // Opt-in: answer once the run is committed, so a caller that watches the turn is not held for all of it.
           ...(body.await === 'ack' ? { await: 'ack' } : {})
-        }
+        },
+        targetThreadId,
+        body.spoken
       )
       if (result.heldByPause) {
         // The message waits behind a usage-limit pause: nothing started, so the thread shows what it showed before.
@@ -4192,7 +4234,13 @@ export function registerGuiIpc(
   })
 
   // Dictation. Same installation-wide model state as read aloud, for speech-to-text.
-  registerMicrophoneIpc(registerHandler)
+  const ownsMicrophone = registerMicrophoneIpc(registerHandler)
+  registerMeetingIpc(
+    registerHandler,
+    guiMms,
+    (sender, token) => isPillSender(sender.id) && ownsMicrophone(sender, 'meeting', token),
+    services.systemAudio
+  )
   const localSttModels = new LocalModelManager({
     rootDir: defaultLocalModelsRoot('stt'),
     models: LOCAL_STT_MODELS,
@@ -4262,6 +4310,7 @@ export function registerGuiIpc(
   const setInstanceVendorSetting = instanceCommand('providers.instances.setVendorSetting', 'settings')
   const instanceModelRoute = instanceCommand('providers.instances.modelRoute', 'route')
   const setInstanceModelRoute = instanceCommand('providers.instances.setModelRoute', 'route')
+  const addPreview = (params: Record<string, unknown>) => guiMms.request('providers.instances.addPreview', params as never)
   const moveInstance = instanceCommand('providers.instances.move', 'result')
   const removeInstanceInstall = instanceCommand('providers.instances.removeInstall', 'result')
   const searchRegistry = instanceCommand('providers.registry.search', 'agents')
@@ -4284,7 +4333,8 @@ export function registerGuiIpc(
   registerHandler('providers:instances:install', async (_e, instanceId: string) => installInstance({ instanceId }))
   registerHandler('providers:instances:cancelInstall', async (_e, operationId: string) =>
     cancelInstanceInstall({ operationId }))
-  registerHandler('providers:instances:update', async (_e, instanceId: string) => updateInstance({ instanceId }))
+  registerHandler('providers:instances:update', async (_e, instanceId: string, version?: string) =>
+    updateInstance({ instanceId, ...(typeof version === 'string' ? { version } : {}) }))
   registerHandler('providers:instances:signIn', async (_e, instanceId: string, method?: string) =>
     signInInstance({ instanceId, method }))
   registerHandler('providers:instances:respondSignIn', async (_e, operationId: string, response: unknown) =>
@@ -4307,6 +4357,7 @@ export function registerGuiIpc(
       instanceId: input?.instanceId,
       route: input?.route ? { table: input.route.table, baseUrl: input.route.baseUrl } : null
     }))
+  registerHandler('providers:instances:addPreview', async (_e, input: unknown) => addPreview(objectParams(input)))
   registerHandler('providers:instances:move', async (_e, instanceId: string, toInstanceId: string, options?: { copyKey?: boolean }) =>
     moveInstance({ instanceId, toInstanceId, copyKey: options?.copyKey === true }))
   registerHandler('providers:instances:removeInstall', async (_e, instanceId: string, force: unknown) =>

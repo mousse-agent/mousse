@@ -814,7 +814,8 @@ export function ChangesPanel() {
 
   // ---- Render
   if (!folderId) {
-    return <div className="changes-panel"><p className="changes-empty">{location.loading ? '' : 'No project open'}</p></div>
+    // A new worktree has no folder until the first message makes it: nothing to list yet, and a project is open.
+    return <div className="changes-panel"><p className="changes-empty">{location.loading || location.plannedWorktree ? '' : 'No project open'}</p></div>
   }
   if (git.loaded && status && !status.isRepo) {
     const initialize = async () => {

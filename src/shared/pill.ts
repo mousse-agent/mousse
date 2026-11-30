@@ -1,7 +1,25 @@
-import { normalizeShortcuts, parseBinding, reservedMatches, type ShortcutOverrides } from './commands'
+import { normalizeShortcuts, parseBinding, reservedMatches, type CommandId, type ShortcutOverrides } from './commands'
+
+export const PILL_SHORTCUT_ACTIONS = {
+  'pill.quickChat': 'quick-chat',
+  'pill.voiceChat': 'voice-chat',
+  'pill.dictate': 'dictate',
+  'pill.toggle': 'toggle-pill',
+  'pill.meetingNotes': 'meeting-notes'
+} as const satisfies Partial<Record<CommandId, string>>
+
+export type PillShortcutCommand = keyof typeof PILL_SHORTCUT_ACTIONS
+export type PillAction = (typeof PILL_SHORTCUT_ACTIONS)[PillShortcutCommand]
+export type PillShortcutStatus = {
+  /** Use system shortcuts that run `mousse --pill=<action>` in a Wayland session. */
+  waylandFallback: boolean
+  /** Entries exist for bound commands when desktop registration is in use. */
+  bindings: Partial<Record<PillShortcutCommand, 'registered' | 'in-use' | 'duplicate' | 'unsupported'>>
+}
 
 export type PillSize = 'small' | 'medium' | 'large'
 export type PillMeetingSource = 'microphone' | 'computerAudio'
+export type SystemAudioAvailability = { available: true; reason: null } | { available: false; reason: string }
 
 /** The bead's position in screen coordinates. Negative coordinates can be on a display. */
 export type PillPosition = { x: number; y: number }
@@ -9,13 +27,20 @@ export type PillPosition = { x: number; y: number }
 // Measurements are in CSS pixels at the pill's default zoom. The bead's
 // offset tells the renderer where to draw it inside the returned window size.
 export type PillSizeRequest = {
-  layout: 'bead' | 'composer' | 'toast'
+  layout: 'bead' | 'composer' | 'toast' | 'menu'
   width: number
   height: number
   beadSize: number
 }
 
-export type PillContentBounds = { width: number; height: number; beadX: number; beadY: number }
+export type PillContentBounds = {
+  width: number
+  height: number
+  beadX: number
+  beadY: number
+  /** The side with room for the menu, returned for the menu layout. */
+  menuSide?: 'above' | 'below'
+}
 
 export const PILL_BEAD_SIZE: Record<PillSize, number> = { small: 48, medium: 56, large: 64 }
 

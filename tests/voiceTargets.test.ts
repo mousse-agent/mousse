@@ -39,8 +39,8 @@ it('uses the thread Send callback and observes both the live overlay and the fin
   const send = vi.fn(async () => {})
   const target = createThreadVoiceTarget('thread', send)
   const replies = read(target)
-  await target.send('A new question')
-  expect(send).toHaveBeenCalledWith('A new question')
+  await target.send('A new question', { spoken: true })
+  expect(send).toHaveBeenCalledWith('A new question', { spoken: true })
 
   const draft = assistant('answer', 'new', 'First', true)
   useAppStore.setState({ turnStates: { thread: turn('new', 'streaming') }, messages: [old, draft] })
@@ -75,7 +75,8 @@ it('starts Quick chat on the first send and ends even a turn with no reply text'
   })
   const replies = read(target)
   expect(snapshot.threadId).toBeNull()
-  await target.send('First Quick chat message')
+  await target.send('First Quick chat message', { spoken: true })
+  expect(send).toHaveBeenCalledWith('First Quick chat message', { spoken: true })
   snapshot = { ...snapshot, turn: turn('quick-run', 'completed') }
   notify?.()
   expect(replies.texts()).toEqual(['end quick-run'])

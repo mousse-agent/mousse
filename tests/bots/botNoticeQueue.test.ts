@@ -1,19 +1,19 @@
 /**
- * A bot's two queues (docs/bots.md, "Notices"): the owner's turns start first, always; notices (wake-ups, a thread's
- * notice or message, another bot's message) wait a short settle and reach the bot as one input. Each notice stays its
- * own row until its batch starts; those the batch took in end `merged` only when the turn that took them ends done,
- * and run after it as they were when it doesn't. A thread waiting on a person is fast; an owner's message sees the
- * acting notices that wait, as data; the owner writing during a notice turn tells it to wrap up. Each request's job
- * notices end with one line on whether its other jobs still go.
+ * A bot's two queues (docs/bots.md, "Notices"). The owner's turns and the notices' (wake-ups, a thread's notice or
+ * message, another bot's message) run side by side, each on its own thread (`ChatSide`): the owner writing while a
+ * notice turn runs starts their turn at once. A notice starts at once when no notice turn runs; those that come while
+ * one runs reach it at its next step, or go as one batch after it. Each notice stays its own row until a turn takes it;
+ * those a turn took in end `merged` only when that turn ends done, and run after it as they were when it doesn't, and
+ * no other turn takes them meanwhile. A thread waiting on a person goes first. An owner's turn takes no notice in: it
+ * answers only its owner. Each request's job notices end with one line on whether its other jobs still go.
  *
  * Inputs: the notice classes (acting: wake, job, thread message; read-only: another bot's message), the owner's turn
- * on this computer or another device's (`owner.limit`), the leader ending done or failed, a burst within the settle,
- * one that keeps arriving past the max, a fast notice, a batch past the character cap.
+ * on this computer, the leader ending done or failed, notices coming while a notice
+ * turn runs (read at its next step, handed back, or never offered), a fast notice, a batch past the character cap.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { NOTICE_BATCH_MAX_CHARS, NOTICE_SETTLE_MAX_MS, NOTICE_SETTLE_MS, OWNER_WAITS_STEER } from '../../src/mms/bots/activation/BotEngine'
+import { NOTICE_BATCH_MAX_CHARS, NOTICES_CAME_STEER } from '../../src/mms/bots/activation/BotEngine'
 import type { JobThreadView } from '../../src/mms/bots/jobs'
-import { OWNER_TURN_NOTICES_HEADING } from '../../src/shared/bots/personal/jobs'
 import { notice } from '../../src/shared/mousseContext'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
@@ -23,8 +23,6 @@ const threads = new Map<string, JobThreadView>()
 
 beforeEach(async () => {
   f = botFixture()
-  f.host.noticeSettleMs = NOTICE_SETTLE_MS
-  f.host.noticeSettleMaxMs = NOTICE_SETTLE_MAX_MS
   threads.clear()
   f.host.jobThread = (threadId) => threads.get(threadId)
   await f.bots.reconcileOnStartup()
@@ -39,18 +37,11 @@ const queued = () => f.store.laneActivations(botId, 'chat', ['queued'])
 /** A notice queued as its delivery queues it (`queueChatInTx`), then the lane looks. */
 async function queueNotice(key: string, input: string, fromBot?: { botId: string; name: string; chain: number }): Promise<string> {
   const id = `act_${key.replace(/\W/g, '_')}`
-  f.store.db.transaction(() => f.bots.queueChatInTx(botId, key, input, id, undefined, fromBot))
+  f.store.db.transaction(() => f.bots.queueChatInTx(botId, key, input, id, undefined, { fromBot }))
   await f.bots.startQueuedChat(botId, id)
   return id
 }
 const wake = (n: number) => notice({ kind: 'bot_wake', reply: 'if-needed' }, [`Wake-up ${n} is due.`])
-/** The settle timer the lane set last, fired at its time. */
-async function fireSettle(): Promise<void> {
-  const timer = f.timers.at(-1)!
-  f.clock.now += timer.ms
-  timer.fn()
-  await flush()
-}
 
 /** The owner asks; their turn hands each of `jobs` to a thread, as thread_create does, and ends. */
 async function handOff(jobs: Array<{ threadId: string; title: string }>, clientRequestId: string): Promise<{ turn: string; jobIds: string[] }> {
@@ -72,32 +63,34 @@ async function threadEnds(threadId: string, result: string): Promise<void> {
 const noticeOf = (jobId: string) => f.store.listActivations(botId).find((activation) => activation.idempotencyKey.startsWith(`job:${jobId}:`))!
 
 describe('a burst of notices', () => {
-  it('three threads ending within the settle are one turn; the others end merged only once it is done', async () => {
+  it('the first starts at once; two more threads ending while it runs reach it at its next step, and end merged only once it is done', async () => {
     const { jobIds } = await handOff([{ threadId: 't1', title: 'Page A' }, { threadId: 't2', title: 'Page B' }, { threadId: 't3', title: 'Page C' }], 'm1')
     await threadEnds('t1', 'Fixed A.')
+    // Nothing to wait for: it starts as it comes.
+    const [leader, ...others] = running()
+    expect(others).toEqual([])
+    expect(leader!.id).toBe(noticeOf(jobIds[0]!).id)
+    expect(prompt(leader!.id)).toContain('Fixed A.')
+    const { payload, prepared } = await start(f, leader!.id)
     f.clock.now += 1_000
     await threadEnds('t2', 'Fixed B.')
     f.clock.now += 1_000
     await threadEnds('t3', 'Fixed C.')
-    // Nothing starts while they still arrive; the lane looks again the settle after the newest.
-    expect(running()).toEqual([])
-    expect(f.timers.at(-1)!.ms).toBe(NOTICE_SETTLE_MS)
-    await fireSettle()
-
-    const [leader, ...others] = running()
-    expect(others).toEqual([])
-    expect(leader!.id).toBe(noticeOf(jobIds[0]!).id)
-    const text = prompt(leader!.id)
-    for (const answer of ['Fixed A.', 'Fixed B.', 'Fixed C.']) expect(text).toContain(answer)
-    expect(text.indexOf('Fixed A.')).toBeLessThan(text.indexOf('Fixed B.'))
-    expect(text.indexOf('Fixed B.')).toBeLessThan(text.indexOf('Fixed C.'))
-    // Every job of that request was in this batch: one line says nothing else goes.
-    expect(text.match(/Nothing else for that request is still going\./g)).toHaveLength(1)
-    // The others wait, untouched, while it runs.
+    // They wait, untouched, until the turn reads them: nothing else starts for them.
     const followers = [noticeOf(jobIds[1]!).id, noticeOf(jobIds[2]!).id]
     expect(followers.map((id) => row(id).status)).toEqual(['queued', 'queued'])
+    expect(running().map((activation) => activation.id)).toEqual([leader!.id])
+    const steer = prepared.steer!
+    const text = steer.peek()!
+    expect(text.startsWith(NOTICES_CAME_STEER)).toBe(true)
+    expect(text.indexOf('Fixed B.')).toBeGreaterThan(0)
+    expect(text.indexOf('Fixed B.')).toBeLessThan(text.indexOf('Fixed C.'))
+    // Every other job of that request is in this step: one line says nothing else goes.
+    expect(text.match(/Nothing else for that request is still going\./g)).toHaveLength(1)
+    const taken = steer.take()!
+    steer.accepted(taken.token)
+    expect(steer.peek()).toBeUndefined()
 
-    const { payload } = await start(f, leader!.id)
     await finish(f, payload, 'completed', { text: 'All three pages are fixed: mousse://thread/t1' })
     expect(followers.map((id) => [row(id).status, row(id).endReason])).toEqual([['cancelled', 'merged'], ['cancelled', 'merged']])
     expect(running()).toEqual([])
@@ -107,7 +100,6 @@ describe('a burst of notices', () => {
   })
 
   it('a turn that fails leaves the notices it took in queued, and they run after it as the next batch', async () => {
-    f.host.noticeSettleMs = 0
     const first = await queueNotice('wake:w1', wake(1))
     const second = await queueNotice('wake:w2', wake(2))
     expect(running().map((activation) => activation.id)).toEqual([first])
@@ -126,24 +118,21 @@ describe('a burst of notices', () => {
     expect(row(third).status).toBe('running')
   })
 
-  it('the settle extends while notices keep arriving, and the oldest never waits past the max', async () => {
-    const first = await queueNotice('threadmsg:t0:k', notice({ kind: 'thread_message', reply: 'if-needed' }, ['Message 0']))
-    for (let n = 1; f.clock.now + 3_000 < Date.parse(row(first).createdAt) + NOTICE_SETTLE_MAX_MS; n += 1) {
-      f.clock.now += 3_000
-      await queueNotice(`threadmsg:t${n}:k`, notice({ kind: 'thread_message', reply: 'if-needed' }, [`Message ${n}`]))
-      expect(running()).toEqual([])
-    }
-    // The newest is under the settle old, but the oldest reached the max: the lane looks then, and they start.
-    const maxAt = Date.parse(row(first).createdAt) + NOTICE_SETTLE_MAX_MS
-    expect(f.clock.now + f.timers.at(-1)!.ms).toBe(maxAt)
-    await fireSettle()
-    expect(running().map((activation) => activation.id)).toEqual([first])
-    expect(prompt(first)).toContain('Message 9')
-    expect(queued()).toHaveLength(9)
+  it('a notice offered to the running turn that it never had stays queued, and runs next as its own batch', async () => {
+    const first = await queueNotice('wake:w1', wake(1))
+    const { payload, prepared } = await start(f, first)
+    const second = await queueNotice('wake:w2', wake(2))
+    const offered = prepared.steer!.take()!
+    expect(offered.text).toContain('Wake-up 2 is due.')
+    // Offered once: the next step offers nothing more while it is in doubt.
+    expect(prepared.steer!.peek()).toBeUndefined()
+    prepared.steer!.handedBack(offered.token)
+    await finish(f, payload, 'completed', { text: '[SILENT]' })
+    expect(row(second).status).toBe('running')
+    expect(row(second).threadId).toBe(f.store.noticesThread(botId))
   })
 
   it('takes whole notices up to the character cap; the rest start the next turn', async () => {
-    f.host.noticeSettleMs = 0
     // The lane is busy, so the three wait together.
     const busy = await queueNotice('wake:busy', wake(0))
     const big = (n: number) => notice({ kind: 'bot_wake', reply: 'if-needed' }, [`Big ${n} ${'x'.repeat(Math.floor(NOTICE_BATCH_MAX_CHARS * 0.4))}`])
@@ -161,10 +150,12 @@ describe('a burst of notices', () => {
 })
 
 describe('a thread that waits on a person', () => {
-  it('is a fast notice: its turn starts at once, with what it asks as data, and takes in what else waits', async () => {
+  it('is a fast notice: its turn goes first, with what it asks as data, and takes in what else waits', async () => {
     await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    // A notice turn runs; a thread's message and the waiting thread come while it does.
+    const busy = await queueNotice('wake:w0', wake(0))
+    const busyTurn = await start(f, busy)
     const message = await queueNotice('threadmsg:t9:k', notice({ kind: 'thread_message', reply: 'if-needed' }, ['A blocker']))
-    expect(running()).toEqual([])
     threads.set('t1', {
       status: 'needs_input',
       title: 'Page A',
@@ -172,9 +163,12 @@ describe('a thread that waits on a person', () => {
     })
     f.bots.checkJobs('t1')
     await flush()
-    // No settle: the thread is waiting.
-    expect(running().map((activation) => activation.id)).toEqual([message])
-    const text = prompt(message)
+    await finish(f, busyTurn.payload, 'completed', { text: '[SILENT]' })
+    // The waiting thread's notice leads, though the message came first, and takes the message in.
+    const [lead] = running()
+    expect(lead!.idempotencyKey.startsWith('job:')).toBe(true)
+    expect(f.store.dispatch(lead!.id, 1)!.prompt.merged).toEqual([message])
+    const text = prompt(lead!.id)
     expect(text).toContain('A blocker')
     expect(text).toContain('<quoted from="approval req-1">\n[q1] Run npm test?\nOptions: once = "Approve once"; no = "Reject"\n</quoted>')
     expect(text).toContain('request_answer')
@@ -184,66 +178,73 @@ describe('a thread that waits on a person', () => {
 describe('the owner\'s turn', () => {
   const sender = { botId: 'other', name: 'Plusy', chain: 1 }
 
-  it('starts before notices that wait, and takes the acting ones in as data; another bot\'s message runs after it', async () => {
+  it('takes no notice in: it answers only its owner, and the notices that wait run on the notices\' side', async () => {
+    // A notice turn runs, so these wait.
+    const busy = await queueNotice('wake:w0', wake(0))
+    const busyTurn = await start(f, busy)
     const acting = await queueNotice('wake:w1', wake(1))
     const fromBot = await queueNotice('botmsg:other:m1', notice({ kind: 'bot_message', reply: 'if-needed' }, ['Hello from Plusy']), sender)
-    expect(running()).toEqual([])
     await f.bots.service.chatSend({ botId, text: 'How are things?', clientRequestId: 'o1' })
-    const [owner] = running()
-    expect(owner!.idempotencyKey).toBe('chat:o1')
-    const text = prompt(owner!.id)
-    expect(text.indexOf('How are things?')).toBeLessThan(text.indexOf(OWNER_TURN_NOTICES_HEADING))
-    expect(text).toContain('<mousse_notice kind="bot_wake">\nWake-up 1 is due.')
-    // Data only: nothing in the owner's turn reads as leave to answer with silence.
-    expect(text).not.toContain('if-needed')
-    expect(text).not.toContain('Hello from Plusy')
-
-    const { payload } = await start(f, owner!.id)
-    await finish(f, payload, 'completed', { text: 'All good, and your wake-up is handled.' })
-    expect([row(acting).status, row(acting).endReason]).toEqual(['cancelled', 'merged'])
-    // The other bot's message only reads the owner's threads: it runs on its own, after.
-    f.clock.now += NOTICE_SETTLE_MS
-    await f.bots.startQueuedChat(botId, fromBot)
+    const owner = running().find((activation) => activation.idempotencyKey === 'chat:o1')!
+    expect(prompt(owner.id)).not.toContain('Wake-up 1')
+    expect(prompt(owner.id)).not.toContain('Hello from Plusy')
+    expect(f.store.dispatch(owner.id, 1)!.prompt.merged ?? []).toEqual([])
+    const { payload } = await start(f, owner.id)
+    await finish(f, payload, 'completed', { text: 'All good.' })
+    expect(row(acting).status).toBe('queued')
+    // The notice turn ends: the acting notice runs next, and the other bot's message, of another class, after it.
+    await finish(f, busyTurn.payload, 'completed', { text: '[SILENT]' })
+    expect(running().map((activation) => activation.id)).toEqual([acting])
+    await finish(f, (await start(f, acting)).payload, 'completed', { text: '[SILENT]' })
     expect(running().map((activation) => activation.id)).toEqual([fromBot])
   })
 
-  it('from another device takes nothing in', async () => {
-    const acting = await queueNotice('wake:w1', wake(1))
-    await f.bots.service.chatSend({ botId, text: 'From my phone', clientRequestId: 'p1', from: { limit: 'ask' } })
-    const [owner] = running()
-    expect(owner!.idempotencyKey).toBe('chat:p1')
-    expect(prompt(owner!.id)).not.toContain(OWNER_TURN_NOTICES_HEADING)
-    const { payload } = await start(f, owner!.id)
-    await finish(f, payload, 'completed', { text: 'Hi.' })
-    expect(row(acting).status).toBe('queued')
+  it('written while a notice turn runs: their turn starts at once on the home thread, beside the notice turn on the notices thread, which is not hurried', async () => {
+    const first = await queueNotice('wake:w1', wake(1))
+    const notice = await start(f, first)
+    const later = await queueNotice('wake:w2', wake(2))
+    await f.bots.service.chatSend({ botId, text: 'Look at this', clientRequestId: 'o1' })
+    const owner = running().find((activation) => activation.idempotencyKey === 'chat:o1')
+    expect(owner).toBeDefined()
+    expect(running().map((activation) => activation.id).sort()).toEqual([first, owner!.id].sort())
+    // Each on its own thread: the owner's on the home thread, the notice's on the notices thread.
+    const home = f.store.registry(botId)!.homeThreadId!
+    const notices = f.store.noticesThread(botId)
+    expect(notices).toEqual(expect.any(String))
+    expect(notices).not.toBe(home)
+    expect([row(owner!.id).threadId, row(first).threadId]).toEqual([home, notices])
+    // A thread's tools act for the turn on that thread.
+    expect(f.bots.tools.activationOf(home)?.activationId).toBe(owner!.id)
+    expect(f.bots.tools.activationOf(notices!)?.activationId).toBe(first)
+    // The notice turn is not hurried for the owner: at its next step it is only offered the notice that came meanwhile.
+    expect(notice.prepared.steer?.peek()).toBe(`${NOTICES_CAME_STEER}\n\n${wake(2)}`)
+    // The notice that came meanwhile is not the owner's turn's: it runs next on the notices' side.
+    expect(prompt(owner!.id)).not.toContain('Wake-up 2')
+    const ownerTurn = await start(f, owner!.id)
+    await finish(f, notice.payload, 'completed', { text: '[SILENT]' })
+    expect(running().map((activation) => activation.id).sort()).toEqual([owner!.id, later].sort())
+    expect(row(later).threadId).toBe(notices)
+    await finish(f, ownerTurn.payload, 'completed', { text: 'Here it is.' })
   })
 
-  it('written while a notice turn runs: that turn is told to wrap up without their words, and their message goes next', async () => {
-    f.host.noticeSettleMs = 0
-    const first = await queueNotice('wake:w1', wake(1))
-    const { payload, prepared } = await start(f, first)
-    const later = await queueNotice('wake:w2', wake(2))
-    await f.bots.service.chatSend({ botId, text: 'Stop what you are doing and look at this', clientRequestId: 'o1' })
-    expect(running().map((activation) => activation.id)).toEqual([first])
-    const steer = prepared.steer!
-    expect(steer.peek()).toBe(OWNER_WAITS_STEER)
-    const taken = steer.take()!
-    steer.accepted(taken.token)
-    expect(steer.peek()).toBeUndefined()
-
-    await finish(f, payload, 'completed', { text: '[SILENT]' })
-    const [owner] = running()
-    expect(owner!.idempotencyKey).toBe('chat:o1')
-    // The notice that waited is the owner's turn's data now.
-    expect(prompt(owner!.id)).toContain('Wake-up 2 is due.')
-    expect(row(later).status).toBe('queued')
+  it('shows as the reply coming while it waits to start: a message sent just after Stop, while the stopped turn lets go', async () => {
+    await f.bots.service.chatSend({ botId, text: 'Write me a poem', clientRequestId: 'o1' })
+    const first = running()[0]!
+    const turn = await start(f, first.id)
+    await f.bots.service.chatStop(botId)
+    await f.bots.service.chatSend({ botId, text: 'Actually, a joke', clientRequestId: 'o2' })
+    const next = f.store.listActivations(botId).find((activation) => activation.idempotencyKey === 'chat:o2')!
+    expect(row(next.id).status).toBe('queued')
+    expect(f.bots.service.get(botId).summary.chat).toEqual({ activationId: next.id })
+    await finish(f, turn.payload, 'interrupted')
+    expect(running().map((activation) => activation.id)).toEqual([next.id])
+    expect(f.bots.service.get(botId).summary.chat).toEqual({ activationId: next.id })
   })
 })
 
 describe('the related-jobs line', () => {
   it('names the request\'s other jobs that still go, a job opened from a notice turn included, until none is left', async () => {
     const { jobIds } = await handOff([{ threadId: 't1', title: 'Page A' }, { threadId: 't2', title: 'Page B' }], 'm1')
-    f.host.noticeSettleMs = 0
     await threadEnds('t1', 'Fixed A.')
     const first = noticeOf(jobIds[0]!)
     expect(prompt(first.id)).toContain('Fixed A.\n')
@@ -267,20 +268,20 @@ describe('the related-jobs line', () => {
   it('a job opened from a turn that took notices of two requests belongs to neither', async () => {
     const a = await handOff([{ threadId: 't1', title: 'Page A1' }, { threadId: 't2', title: 'Page A2' }], 'm1')
     const b = await handOff([{ threadId: 't3', title: 'Page B1' }, { threadId: 't4', title: 'Page B2' }], 'm2')
-    // A1 and B1 end within the settle: one notice turn takes both requests in.
+    // B1 ends while A1's notice turn runs, and reaches it at its next step: one notice turn takes both requests in.
     await threadEnds('t1', 'Fixed A1.')
+    const [leader] = running()
+    const turn = await start(f, leader!.id)
     f.clock.now += 1_000
     await threadEnds('t3', 'Fixed B1.')
-    await fireSettle()
-    const [leader] = running()
-    expect(prompt(leader!.id)).toContain('Fixed B1.')
+    const step = turn.prepared.steer!.take()!
+    expect(step.text).toContain('Fixed B1.')
+    turn.prepared.steer!.accepted(step.token)
     // The bot opens a job from that turn (for B, say): nothing tells which request it carries on.
-    const turn = await start(f, leader!.id)
     threads.set('t5', { status: 'running', title: 'Page B3' })
     f.bots.openJob(botId, leader!.id, { threadId: 't5', title: 'Page B3', sent: 'Now page B3.' })
     await finish(f, turn.payload, 'completed', { text: '[SILENT]' })
 
-    f.host.noticeSettleMs = 0
     const related = (id: string) => prompt(id).split('\n').find((line) => /^(Still going|Nothing else)/.test(line))
     await threadEnds('t2', 'Fixed A2.')
     const aNotice = noticeOf(a.jobIds[1]!).id
@@ -292,7 +293,6 @@ describe('the related-jobs line', () => {
   })
 
   it('names the bot\'s own work for the same request while it has not ended, never work for another request', async () => {
-    f.host.noticeSettleMs = 0
     const related = (id: string) => prompt(id).split('\n').find((line) => /^(Still going|Nothing else)/.test(line))
     // Another request's work, still running throughout.
     await f.bots.service.chatSend({ botId, text: 'Watch the build', clientRequestId: 'm0' })
@@ -329,7 +329,6 @@ describe('the related-jobs line', () => {
   })
 
   it('names only work that goes on, as work_list lists it: never work stopped for good, and work held for the owner says so', async () => {
-    f.host.noticeSettleMs = 0
     const related = (id: string) => prompt(id).split('\n').find((line) => /^(Still going|Nothing else)/.test(line))
     await f.bots.service.chatSend({ botId, text: 'Fix pages A, B and C, compare prices and book the trip', clientRequestId: 'm1' })
     const turn = running()[0]!
@@ -361,11 +360,13 @@ describe('the related-jobs line', () => {
     expect(report(0).length).toBeLessThanOrEqual(4_000)
     const requests: Array<{ turn: string; jobIds: string[] }> = []
     for (let r = 0; r < 5; r += 1) requests.push(await handOff(Array.from({ length: 10 }, (_, j) => ({ threadId: `t${r}-${j}`, title: `Task ${r}-${j}: ${'a long description of the part to fix '.repeat(4)}` })), `m${r}`))
+    // A notice turn runs, so the five answers wait for the next batch together.
+    const busy = await start(f, await queueNotice('wake:w0', wake(0)))
     for (let r = 0; r < 5; r += 1) {
       await threadEnds(`t${r}-0`, report(r))
       f.clock.now += 500
     }
-    await fireSettle()
+    await finish(f, busy.payload, 'completed', { text: '[SILENT]' })
     const [leader] = running()
     const text = prompt(leader!.id)
     expect(text.length).toBeLessThanOrEqual(24_000)

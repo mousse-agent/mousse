@@ -1,4 +1,5 @@
 import type { AppletApi, AppletUiEvent } from '../shared/appletRuntime'
+import type { MeetingAudioChunk, MeetingDetail, MeetingRecord, MeetingSegment, MeetingSource } from '../mms/meetings/types'
 import type { GitSetup } from '../shared/gitSetup'
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 import type { BreachKind, MemoryNotice, MemoryStatus } from '../shared/diagnostics/memory'
@@ -10,9 +11,10 @@ import { MAX_STAGED_FILE_BYTES, stagedFileTooLargeText } from '../shared/attache
 import { MAX_DRAG_BYTES, type FileDragAnswer, type FileDragRequest } from '../shared/fileDrag'
 import type { FontRole, LoadedGoogleFont } from '../shared/fontSettings'
 import type { NetStatus } from '../shared/net/local'
+import type { ComputerStatusChange } from '../shared/netEngine/computerStatus'
 import type { ThreadToastPayload } from '../shared/threadToast'
 import type { RemoteAskResult, RemoteOpenResult, RemoteRoute } from '../shared/remoteEditor'
-import type { CommandId } from '../shared/commands'
+import type { CommandId, CommandRun } from '../shared/commands'
 import type { ProjectIconChoice, ProjectIconImage } from '../shared/projectIcon'
 import type { StoredWallpaperInfo, WallpaperPieceResult } from '../shared/themes/wallpaperImage'
 import type { LocalTtsModelId, LocalTtsModelStatus, NativeSpeechResult, ProviderSpeechRequest, ProviderSpeechResult } from '../shared/readAloud'
@@ -128,7 +130,7 @@ import type {
 import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '../shared/profiles/types'
 import type { WarmStartView } from '../shared/warmStart'
 import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent, TitleOptions } from '../shared/settings'
-import type { PillContentBounds, PillSizeRequest } from '../shared/pill'
+import type { PillAction, PillContentBounds, PillShortcutStatus, PillSizeRequest, SystemAudioAvailability } from '../shared/pill'
 import type { LineEditStatsSnapshot, UsageStatsSnapshot } from '../shared/lineEditStats'
 import type {
   McpConfigSourceDescriptor,
@@ -147,6 +149,7 @@ import type { MoveResult } from '../shared/harness/move'
 import type { LocalCheckToolsInput, LocalCheckToolsResult, LocalConnectInput, LocalConnectResult, LocalServerRow, LocalSetModelInput } from '../shared/localServers'
 import type {
   AddInstanceInput,
+  AddPreview,
   InstanceConfigPatch,
   ModelPrefsPatch,
   ProviderAddOption,
@@ -1400,8 +1403,9 @@ const api = {
       /** Cancels a running install or update; false when it is not running. */
       cancelInstall: (operationId: string): Promise<boolean> =>
         ipcRenderer.invoke('providers:instances:cancelInstall', operationId),
-      update: (instanceId: string): Promise<ProviderOperationStarted> =>
-        ipcRenderer.invoke('providers:instances:update', instanceId),
+      /** With `version`, goes back to that earlier version (the snapshot's `rollback`) instead. */
+      update: (instanceId: string, version?: string): Promise<ProviderOperationStarted> =>
+        ipcRenderer.invoke('providers:instances:update', instanceId, version),
       signIn: (instanceId: string, method?: string): Promise<ProviderOperationStarted> =>
         ipcRenderer.invoke('providers:instances:signIn', instanceId, method),
       /** Answers a sign-in prompt, or cancels the sign-in with `{ kind: 'cancel' }`. */
@@ -1424,6 +1428,9 @@ const api = {
       /** Agrees to the offered provider (as shown), or `route: null` for ChatGPT again. */
       setModelRoute: (input: SetModelRouteInput): Promise<ModelRouteView> =>
         ipcRenderer.invoke('providers:instances:setModelRoute', input),
+      /** The settings file an entry added with `input` would read, before it is added (Codex's setup choice). */
+      addPreview: (input: Pick<AddInstanceInput, 'driver' | 'config'>): Promise<AddPreview> =>
+        ipcRenderer.invoke('providers:instances:addPreview', input),
       /**
        * Moves a model API entry to the agent that now serves it; lists the defaults rewritten.
        * `copyKey` gives the agent the entry's saved API key.
@@ -1559,6 +1566,12 @@ const api = {
       ipcRenderer.on('app:serviceConnectionChanged', handler)
       return () => ipcRenderer.removeListener('app:serviceConnectionChanged', handler)
     },
+    /** This window's own connection to the service was opened again: events sent meanwhile may be missing. */
+    onWindowReconnected: (cb: () => void): (() => void) => {
+      const handler = () => cb()
+      ipcRenderer.on('app:windowReconnected', handler)
+      return () => ipcRenderer.removeListener('app:windowReconnected', handler)
+    },
     gitSetup: (): Promise<GitSetup> => ipcRenderer.invoke('app:gitSetup'),
     onGitSetupChanged: (cb: (setup: GitSetup) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, setup: GitSetup) => cb(setup)
@@ -1616,10 +1629,10 @@ const api = {
       return () => ipcRenderer.removeListener('notifications:threadToast', handler)
     }
   },
-  /** Registry commands started outside the renderer: the application menu and keys typed in the browser surface. */
+  /** Registry commands and keys captured outside the renderer. */
   commands: {
-    onRun: (cb: (run: { id: CommandId; source: 'menu' | 'guest' }) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, run: { id: CommandId; source: 'menu' | 'guest' }) => cb(run)
+    onRun: (cb: (run: CommandRun) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, run: CommandRun) => cb(run)
       ipcRenderer.on('commands:run', handler)
       return () => ipcRenderer.removeListener('commands:run', handler)
     },
@@ -1647,6 +1660,12 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, change: { profileId?: string }) => cb(change)
       ipcRenderer.on('netEngine:changed', handler)
       return () => ipcRenderer.removeListener('netEngine:changed', handler)
+    },
+    /** One computer's status changed (`status` absent: its pairing went away). */
+    onComputerStatus: (cb: (change: ComputerStatusChange) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, change: ComputerStatusChange) => cb(change)
+      ipcRenderer.on('netEngine:computerStatus', handler)
+      return () => ipcRenderer.removeListener('netEngine:computerStatus', handler)
     },
     /** A `mousse://pair` link reached Mousse: take it with `takePairLink`. */
     onPairLink: (cb: () => void): (() => void) => {
@@ -1733,7 +1752,41 @@ const api = {
     pickFolder: (options?: { title?: string; buttonLabel?: string }): Promise<string | null> =>
       ipcRenderer.invoke('dialog:pickFolder', options ?? {})
   },
+  meetings: {
+    systemAudioAvailability: (hasOutput?: boolean): Promise<SystemAudioAvailability> =>
+      ipcRenderer.invoke('meetings:systemAudioAvailability', hasOutput),
+    disarmComputerAudio: (id: string): Promise<void> => ipcRenderer.invoke('meetings:disarmComputerAudio', id),
+    start: (profileId: string, token: number, sources: MeetingSource[]): Promise<MeetingRecord> =>
+      ipcRenderer.invoke('meetings:start', profileId, token, sources),
+    append: (profileId: string, id: string, segment: MeetingSegment): Promise<{ ok: true }> =>
+      ipcRenderer.invoke('meetings:append', profileId, id, segment),
+    pause: (profileId: string, id: string): Promise<MeetingRecord> => ipcRenderer.invoke('meetings:pause', profileId, id),
+    resume: (profileId: string, id: string, captureComputerAudio = true): Promise<MeetingRecord> =>
+      ipcRenderer.invoke('meetings:resume', profileId, id, captureComputerAudio),
+    transcribe: (profileId: string, id: string): Promise<MeetingRecord> => ipcRenderer.invoke('meetings:transcribe', profileId, id),
+    interrupt: (profileId: string, id: string): Promise<MeetingRecord> => ipcRenderer.invoke('meetings:interrupt', profileId, id),
+    finish: (profileId: string, id: string): Promise<MeetingRecord> => ipcRenderer.invoke('meetings:finish', profileId, id),
+    get: (profileId: string, id: string): Promise<MeetingDetail> => ipcRenderer.invoke('meetings:get', profileId, id),
+    list: (profileId: string): Promise<MeetingRecord[]> => ipcRenderer.invoke('meetings:list', profileId),
+    appendAudio: (profileId: string, id: string, index: number, chunk: MeetingAudioChunk): Promise<{ ok: true }> =>
+      ipcRenderer.invoke('meetings:appendAudio', profileId, id, index, chunk),
+    readAudio: (profileId: string, id: string, index: number): Promise<MeetingAudioChunk> =>
+      ipcRenderer.invoke('meetings:readAudio', profileId, id, index),
+    deleteAudio: (profileId: string, id: string, index: number): Promise<{ ok: true }> =>
+      ipcRenderer.invoke('meetings:deleteAudio', profileId, id, index)
+  },
   pill: {
+    shortcutStatus: (): Promise<PillShortcutStatus> => ipcRenderer.invoke('pill:shortcutStatus'),
+    onShortcutStatusChanged: (cb: (status: PillShortcutStatus) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, status: PillShortcutStatus) => cb(status)
+      ipcRenderer.on('pill:shortcutStatusChanged', handler)
+      return () => ipcRenderer.removeListener('pill:shortcutStatusChanged', handler)
+    },
+    onAction: (cb: (action: PillAction) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, action: PillAction) => cb(action)
+      ipcRenderer.on('pill:action', handler)
+      return () => ipcRenderer.removeListener('pill:action', handler)
+    },
     resize: (size: PillSizeRequest): Promise<PillContentBounds> => ipcRenderer.invoke('pill:resize', size),
     focusForTyping: (typing: boolean): Promise<boolean> => ipcRenderer.invoke('pill:focusForTyping', typing),
     openThread: (threadId: string): Promise<void> => ipcRenderer.invoke('pill:openThread', threadId),

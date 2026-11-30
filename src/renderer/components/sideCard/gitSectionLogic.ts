@@ -270,20 +270,34 @@ export interface GitCollapseInput {
   hasProject: boolean
   /** The folder is still being resolved. */
   pathPending: boolean
-  /** The folder and its first status have been read for so long that the section stops saying "Checking…". */
+  /** The folder and its first status have been read for so long that the section says it is still checking, with Retry. */
   pathSlow?: boolean
+  /** A new worktree not made yet (`ActiveProject.plannedWorktree`): `from` is the branch it starts from, null until known. */
+  planned?: { from: string | null }
   /** Why the thread's own worktree cannot be read now (`ActiveProject.unavailable`). */
   unavailable?: string
   hasPath: boolean
   /** The first fetch has finished. */
   loaded: boolean
   status: GitStatusSnapshot | null
+  /** Why the first status read failed, when it did. */
+  error?: string | null
 }
 
 /** Shown while the folder or its status is still being read. */
 export const GIT_CHECKING_LABEL = 'Checking…'
-/** Shown once the folder or its status has not answered in time, or its drive is not answering; Retry reads again. */
+/** Shown once the folder or its status has been read for longer than its budget with no answer yet; Retry reads again. */
+export const GIT_STILL_CHECKING_LABEL = 'Still checking…'
+/** Shown only when the service answers that the folder's drive is not answering; Retry reads again. */
 export const GIT_NOT_ANSWERING_LABEL = 'Not answering'
+
+/** Whether a service's answer says the folder's drive is not answering (`git.heads`, or a status read's `folder_not_answering`). */
+const saysNotAnswering = (reason: string | null | undefined): boolean => Boolean(reason && /not answering/i.test(reason))
+
+/** Where a new worktree not made yet will start: "New worktree · from main". */
+export function plannedWorktreeLabel(from: string | null): string {
+  return from ? `New worktree · from ${from}` : 'New worktree'
+}
 
 /**
  * The single muted line shown under the Git heading instead of the section's controls when there is
@@ -291,20 +305,22 @@ export const GIT_NOT_ANSWERING_LABEL = 'Not answering'
  */
 export function gitCollapsedLabel(input: GitCollapseInput): string | null {
   if (!input.hasProject) return 'No project'
-  if (input.pathPending) return input.pathSlow ? GIT_NOT_ANSWERING_LABEL : GIT_CHECKING_LABEL
+  // A new worktree: nothing to read until the first message makes it.
+  if (input.planned) return plannedWorktreeLabel(input.planned.from)
+  if (input.pathPending) return input.pathSlow ? GIT_STILL_CHECKING_LABEL : GIT_CHECKING_LABEL
   // Its drive not answering, or a worktree a storage rule put away (`WORKTREE_NOT_ON_DISK`): said, never brought back.
-  if (input.unavailable) return /not answering/i.test(input.unavailable) ? GIT_NOT_ANSWERING_LABEL : input.unavailable
+  if (input.unavailable) return saysNotAnswering(input.unavailable) ? GIT_NOT_ANSWERING_LABEL : input.unavailable
   if (!input.hasPath) return 'No project folder'
-  if (!input.loaded) return input.pathSlow ? GIT_NOT_ANSWERING_LABEL : GIT_CHECKING_LABEL
-  if (!input.status) return input.pathSlow ? GIT_NOT_ANSWERING_LABEL : 'Unavailable'
+  if (!input.loaded) return input.pathSlow ? GIT_STILL_CHECKING_LABEL : GIT_CHECKING_LABEL
+  if (!input.status) return saysNotAnswering(input.error) ? GIT_NOT_ANSWERING_LABEL : 'Unavailable'
   if (input.status.missing === true) return 'Folder not found'
   if (!input.status.isRepo) return 'Not a repository'
   return null
 }
 
-/** Whether the section offers Retry: what it shows is a read that did not answer or failed, not an answer. */
+/** Whether the section offers Retry: what it shows is a read that has not answered yet past its budget, or failed. */
 export function gitCanRetry(label: string | null): boolean {
-  return label === GIT_NOT_ANSWERING_LABEL || label === 'Unavailable'
+  return label === GIT_STILL_CHECKING_LABEL || label === GIT_NOT_ANSWERING_LABEL || label === 'Unavailable'
 }
 
 /**

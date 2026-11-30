@@ -12,9 +12,9 @@ export function createBotVoiceTarget(botId: string): VoiceTarget {
   const liveRows = new Map<string, { rowId: string; afterSeq: number }>()
   const replyRows = new Map<string, string>()
   const landedRows = new Set<string>()
-  return observeVoiceTarget(async (text) => {
+  return observeVoiceTarget(async (text, options) => {
     if (useBotsStore.getState().profileId !== profileId) throw new Error('The conversation was closed')
-    await submitBotChat(botId, text, (saved) => { spoken = saved })
+    await submitBotChat(botId, text, (saved) => { spoken = saved }, options)
   }, {
     subscribe: (refresh) => {
       const unsubscribe = useBotsStore.subscribe((state, previous) => {

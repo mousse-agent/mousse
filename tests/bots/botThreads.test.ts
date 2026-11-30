@@ -214,7 +214,7 @@ describe('"use your threads" in the bot engine', () => {
     expect(homeThreadId).toEqual(expect.any(String))
     await f.bots.remove(botId)
     expect(withdrawn).toHaveBeenCalledTimes(1)
-    expect(withdrawn).toHaveBeenCalledWith({ botId, homeThreadId, name: 'Alpha' })
+    expect(withdrawn).toHaveBeenCalledWith({ botId, threadIds: [homeThreadId], name: 'Alpha' })
   })
 
   it('Remove withdraws what the bot sent that has not started; removing another permission does not, and a wait that ends after either is refused', async () => {
@@ -240,7 +240,7 @@ describe('"use your threads" in the bot engine', () => {
 
     f.bots.service.revokePermission(botId, f.bots.service.get(botId).permissions.find((entry) => entry.title === 'use your threads')!.id)
     expect(withdrawn).toHaveBeenCalledTimes(1)
-    expect(withdrawn).toHaveBeenCalledWith({ botId, homeThreadId: f.store.registry(botId)!.homeThreadId, name: 'Alpha' })
+    expect(withdrawn).toHaveBeenCalledWith({ botId, threadIds: [f.store.registry(botId)!.homeThreadId], name: 'Alpha' })
     // Removed while the turn ran: a wait that ends now returns the refusal, nothing else.
     expect(authority.stillHolds?.('thread_wait')).toEqual(expect.any(String))
     await finish(f, running.payload, 'completed', { text: 'Stopped.' })
@@ -261,7 +261,7 @@ describe('"use your threads" in the bot engine', () => {
     f.bots.service.setPermission(botId, f.bots.service.get(botId).permissions.find((entry) => entry.title === 'use the browser')!.id, false)
     expect(withdrawn).not.toHaveBeenCalled()
     setThreads(false)
-    expect(withdrawn).toHaveBeenCalledWith({ botId, homeThreadId: f.store.registry(botId)!.homeThreadId, name: 'Alpha' })
+    expect(withdrawn).toHaveBeenCalledWith({ botId, threadIds: [f.store.registry(botId)!.homeThreadId], name: 'Alpha' })
     // The turn no longer holds it, and nothing is asked or shown for it.
     expect(running.prepared.authority.stillHolds?.('thread_wait')).toMatch(SWITCHED_OFF)
     expect(cards().filter((card) => card.ask?.status === 'open')).toEqual([])

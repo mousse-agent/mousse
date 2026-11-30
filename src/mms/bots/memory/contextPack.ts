@@ -21,7 +21,7 @@ import {
 import { agoLabel, cut, dayLabel, renderMemoryBlocks, timeLabel } from './render'
 import { BOT_CHANGELOG, BOT_CHANGELOG_PACK_ENTRIES, changelogBlock, type BotChangelogEntry } from '../changelog'
 import { createHash } from 'node:crypto'
-import { BOT_CHAT_EPOCH_MARKS, type BotChatDigestState, type BotChatEpoch, type BotChatEpochEnd, type BotChatEpochVerdict } from './contextBudget'
+import { BOT_CHAT_FOLD_TAIL_TOKENS, type BotChatDigestState, type BotChatEpoch, type BotChatEpochEnd, type BotChatEpochVerdict } from './contextBudget'
 import { BOT_PACK_JOB_CHANGES, BOT_PACK_JOBS, LEDGER_CHANGES_HEADING, LEDGER_HEADING, capReport, ledgerLine, type BotJob } from '../../../shared/bots/personal/jobs'
 import { BOT_ITEMS_PACK_TOKENS, ITEMS_CHANGES_HEADING, itemLine, itemThreads, itemsBlock, itemsCountLine, openItems, shortItemLine, type BotItem } from '../../../shared/bots/personal/items'
 import { addUntrackedAsks, botItems, botItemsRev, linkHandoffs } from './items'
@@ -195,8 +195,18 @@ const RUN_PROTOCOL_LINE ='- In a run, memory_save keeps run notes only, and only
 /** The base pack's own protocol line (chat epochs): what later turns of the conversation add wins over the base. */
 export const BOT_EPOCH_PROTOCOL_LINE = "- This conversation goes on across the owner's messages. A later message may carry a <bot_memory> update: what it says wins over what this one says."
 
-/** The memory state that holds the chat's epoch (`BotChatEpoch`). */
+/** The memory state that holds the chat's epoch (`BotChatEpoch`): the owner's side's. */
 export const CHAT_EPOCH_KEY = 'chat_epoch'
+/**
+ * Where a bot's chat turns run (`ChatSide` in the engine): the owner's on the home thread, the notices' on the notices
+ * thread. Each side keeps an epoch of its own, as its thread keeps a conversation of its own; what the other side wrote
+ * reaches it as chat rows no turn of its epoch wrote.
+ */
+export type BotChatEpochSide = 'owner' | 'notices'
+/** The memory state that holds one side's epoch. */
+export function chatEpochKey(side: BotChatEpochSide = 'owner'): string {
+  return side === 'notices' ? `${CHAT_EPOCH_KEY}:notices` : CHAT_EPOCH_KEY
+}
 /** The memory state that holds the digest of the next fold while it is written and until it is adopted (`DigestPending`). */
 export const CHAT_DIGEST_PENDING_KEY = 'chat_digest_pending'
 /** Most characters of one chat row a digest call reads. */
@@ -240,7 +250,7 @@ export interface BotChatContext {
   epochId: string
   /** Why the epoch before it ended, when `fresh`. */
   reason?: BotChatEpochEnd
-  /** The new epoch folded a conversation that grew too long (`full`) or went cold: the chat shows a quiet line. */
+  /** The new epoch folded a conversation that reached its fold point (`full`): the chat shows a quiet line. */
   folded?: { digest: boolean }
 }
 
@@ -250,9 +260,12 @@ export interface BotChatContextInput {
   /** The activation's first dispatch: only it may start a new epoch (a continuation runs on the thread as it is). */
   start: boolean
   selection: { instanceId: string; model: string }
+  /** Which side's epoch the turn is on (`BotChatEpochSide`); the owner's when absent. */
+  side?: BotChatEpochSide
   /**
-   * Whether the epoch goes on (undefined), goes on while its digest is written (`due`), or why it ends: the engine
-   * decides from what the turns cost and whether a digest is ready (`chatEpochEnd`).
+   * Whether the epoch goes on (undefined), goes on while the digest of its coming fold is written (`prepare`), or why
+   * it ends: the engine decides from what the turns sent, the Compact context setting and whether a digest is ready
+   * (`chatEpochEnd`).
    */
   keep(epoch: BotChatEpoch | undefined, digest: BotChatDigestState): BotChatEpochVerdict
 }
@@ -262,7 +275,8 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
   moveWindow(botId: string): boolean
   chatContext(input: BotChatContextInput): Promise<BotChatContext>
   chatPackNow(input: { botId: string; activationId: string }): string
-  endChatEpoch(botId: string, reason: BotChatEpochEnd): void
+  /** Ends one side's epoch, or both when `side` is absent. */
+  endChatEpoch(botId: string, reason: BotChatEpochEnd, side?: BotChatEpochSide): void
   epochTools(botId: string, epochId: string): BotEpochTools | undefined
   /** The digest call running for a bot, if any (tests wait on it). */
   digestRunning(botId: string): Promise<void> | undefined
@@ -525,7 +539,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
 
   // -- Chat epochs (docs/plans/bot-context.md §14) ------------------------------------------------
 
-  const epochOf = (botId: string) => store.getState<BotChatEpoch>(botId, CHAT_EPOCH_KEY)
+  const epochOf = (botId: string, side?: BotChatEpochSide) => store.getState<BotChatEpoch>(botId, chatEpochKey(side))
 
   /** Which saved entries are current: a change shows as a different signature. */
   const memorySignature = (botId: string): string =>
@@ -750,28 +764,28 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       })
       return result
     }
-    const current = epochOf(botId)
+    const epochKey = chatEpochKey(input.side)
+    const current = epochOf(botId, input.side)
     const delta = (epoch: BotChatEpoch): BotChatContext => {
       const next = chatDelta(botId, activationId, epoch)
-      store.write(() => store.setState(botId, CHAT_EPOCH_KEY, next.epoch))
+      store.write(() => store.setState(botId, epochKey, next.epoch))
       return freeze({ text: next.text, fresh: false, epochId: epoch.id })
     }
     // A continuation never starts an epoch (its thread is not cleared): it reads what is new on the running one, or,
     // when that one ended meanwhile, the whole pack, as before epochs.
     if (!input.start) return current && !current.ended ? delta(current) : freeze({ text: chatPack(botId, activationId), fresh: false, epochId: current?.id ?? activationId })
     const verdict = input.keep(current, digestState(botId))
-    if (current && (!verdict || verdict === 'due' || verdict === 'prepare')) {
-      // From the prepare mark the digest of the coming fold is written in the background, so it is ready when the epoch
-      // folds; past the high mark the epoch goes on until it is.
-      if (verdict === 'due' || verdict === 'prepare') requestDigest(botId, input.selection)
+    if (current && (!verdict || verdict === 'prepare')) {
+      // Near the fold point the digest of the coming fold is written in the background, so it is ready when the epoch folds.
+      if (verdict === 'prepare') requestDigest(botId, input.selection)
       else rebuildStale(botId, input.selection)
       return delta(current)
     }
-    const reason: BotChatEpochEnd = verdict && verdict !== 'due' && verdict !== 'prepare' ? verdict : 'none'
+    const reason: BotChatEpochEnd = verdict && verdict !== 'prepare' ? verdict : 'none'
     // A new epoch: a ready digest joins the summary, the window folds to its tail in one step, and the base carries the
     // summary and that tail. A fold without a digest asks for one when enough chat is in none yet; the next fold uses it.
     const digest = adoptPending(botId)
-    foldWindow(botId, BOT_CHAT_EPOCH_MARKS.tail, BOT_CHAT_EPOCH_MARKS.tail)
+    foldWindow(botId, BOT_CHAT_FOLD_TAIL_TOKENS, BOT_CHAT_FOLD_TAIL_TOKENS)
     if (!digest && undigested(botId) >= BOT_CHAT_DIGEST.minimum) requestDigest(botId, input.selection)
     rebuildStale(botId, input.selection)
     const through = options.jobs?.(botId, 1)[0]?.updatedAt
@@ -794,44 +808,53 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
       // And the situation: later updates send the facts that changed.
       situation: situationHeld
     }
-    store.write(() => store.setState(botId, CHAT_EPOCH_KEY, epoch))
-    const folded = reason === 'full' || reason === 'cold' ? { folded: { digest } } : {}
+    store.write(() => store.setState(botId, epochKey, epoch))
+    const folded = reason === 'full' ? { folded: { digest } } : {}
     return { ...freeze({ text, fresh: true, epochId: epoch.id, reason }), ...folded }
   }
 
-  /** The tools list the running epoch `epochId` holds (`BotChatEpoch.tools`); undefined once it ended or another runs. */
+  /**
+   * The tools list the running epoch `epochId` holds (`BotChatEpoch.tools`), on whichever side it runs
+   * (`BotChatEpochSide`); undefined once it ended or another runs.
+   */
   const epochTools = (botId: string, epochId: string): BotEpochTools | undefined => {
-    const epoch = epochOf(botId)
-    if (!epoch || epoch.id !== epochId || epoch.ended) return undefined
+    const side = (['owner', 'notices'] as const).find((each) => epochOf(botId, each)?.id === epochId)
+    const epoch = side ? epochOf(botId, side) : undefined
+    if (!side || !epoch || epoch.ended) return undefined
     return {
       ...(epoch.tools ? { held: epoch.tools } : {}),
       hold: (signature) => {
-        const now = epochOf(botId)
-        if (now && now.id === epochId && !now.ended && now.tools !== signature) store.write(() => store.setState(botId, CHAT_EPOCH_KEY, { ...now, tools: signature }))
+        const now = epochOf(botId, side)
+        if (now && now.id === epochId && !now.ended && now.tools !== signature) store.write(() => store.setState(botId, chatEpochKey(side), { ...now, tools: signature }))
       }
     }
   }
 
-  const endChatEpoch = (botId: string, reason: BotChatEpochEnd): void => {
-    const epoch = epochOf(botId)
-    if (epoch && !epoch.ended) store.write(() => store.setState(botId, CHAT_EPOCH_KEY, { ...epoch, ended: reason }))
+  const endChatEpoch = (botId: string, reason: BotChatEpochEnd, side?: BotChatEpochSide): void => {
+    for (const each of side ? [side] : ['owner', 'notices'] as const) {
+      const epoch = epochOf(botId, each)
+      if (epoch && !epoch.ended) store.write(() => store.setState(botId, chatEpochKey(each), { ...epoch, ended: reason }))
+    }
   }
 
   /**
-   * A chat turn of the epoch ended. Settled: its own rows are in the conversation, and their size counts. Failed,
-   * stopped or reloaded: the runtime's transcript and the journal may differ now, so the epoch ends.
+   * A chat turn of an epoch (the owner's side's or the notices', whichever it ran on) ended. Settled: its own rows are in
+   * the conversation, and their size counts. Failed, stopped or reloaded: the runtime's transcript and the journal may
+   * differ now, so the epoch ends.
    */
   const epochAfterDispatch = (botId: string, activationId: string, endedBy: string): void => {
-    const epoch = epochOf(botId)
-    if (!epoch || epoch.ended || !epoch.ran.includes(activationId)) return
+    const side = (['owner', 'notices'] as const).find((each) => epochOf(botId, each)?.ran.includes(activationId))
+    const epoch = side ? epochOf(botId, side) : undefined
+    if (!side || !epoch || epoch.ended) return
+    const key = chatEpochKey(side)
     if (endedBy === 'failed' || endedBy === 'stopped' || endedBy === 'reload') {
-      store.write(() => store.setState(botId, CHAT_EPOCH_KEY, { ...epoch, ended: endedBy }))
+      store.write(() => store.setState(botId, key, { ...epoch, ended: endedBy }))
       return
     }
     if (endedBy !== 'settled') return
     const own = store.windowRows(botId, store.getState<number>(botId, 'window_start_seq') ?? 0).filter((row) => row.activationId === activationId)
     const added = own.reduce((sum, row) => sum + estimateTokens(windowLine(row)) + 1, 0)
-    store.write(() => store.setState(botId, CHAT_EPOCH_KEY, { ...epoch, addedTokens: epoch.addedTokens + added }))
+    store.write(() => store.setState(botId, key, { ...epoch, addedTokens: epoch.addedTokens + added }))
   }
 
   const runPack = (botId: string, activationId: string, scheduleId: string | undefined): string => {
@@ -875,7 +898,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     chatContext: async (input) => guarded(() => chatContext(input)),
     // The plain pack: its window folds first, so it is no larger than a turn without epochs reads (the epoch ends anyway).
     chatPackNow: ({ botId, activationId }) => guarded(() => chatPack(botId, activationId)),
-    endChatEpoch: (botId, reason) => guarded(() => endChatEpoch(botId, reason)),
+    endChatEpoch: (botId, reason, side) => guarded(() => endChatEpoch(botId, reason, side)),
     epochTools: (botId, epochId) => guarded(() => epochTools(botId, epochId)),
     digestRunning: (botId) => running.get(botId),
     chatPreamble: async ({ botId, activationId }) => guarded(() => frozen(botId, activationId, () => chatPack(botId, activationId))),

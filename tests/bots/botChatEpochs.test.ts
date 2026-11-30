@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { BOT_CHAT_EPOCH_MARKS } from '../../src/mms/bots/memory/contextBudget'
-import { getDefaultSettings } from '../../src/shared/settings'
+import { getDefaultSettings, settingCompactionPoint } from '../../src/shared/settings'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
 import { createBotMemoryAdmin } from '../../src/mms/bots/memory/admin'
 import { BOT_MEMORY_PROTOCOL, createBotContextProvider } from '../../src/mms/bots/memory/contextPack'
@@ -11,10 +10,14 @@ import { BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TEXT, BOT_FOLD_LINE_TITLE } from '.
  * Chat epochs (docs/plans/bot-context.md §14), at the engine, with the real pack provider: on a runtime that resumes a
  * thread's conversation, a bot's chat turn after the first of its epoch is not cleared and runs
  * on the thread's history, with the same system text and tool list, so what the runtime already sent stays byte for
- * byte the start of its next request. A failed turn, /clear, a forget, a model change, a full conversation and a cold
- * one past the mid mark, and a resume the runtime lost each start the next turn from a cleared context. The pack's side is in
+ * byte the start of its next request. A failed turn, /clear, a forget, a model change, a conversation that reached the
+ * point where a thread compacts under the owner's setting, and a resume the runtime lost each start the next turn from a
+ * cleared context. The pack's side is in
  * tests/bots/memory/botChatEpochPack.test.ts.
  */
+
+/** Where a thread compacts under the default Compact context setting on a 400k-token model: the bot's fold point. */
+const FOLD_AT = settingCompactionPoint(getDefaultSettings().context, 400_000)!
 
 describe('a bot chat on epochs', () => {
   let f: BotFixture
@@ -102,17 +105,12 @@ describe('a bot chat on epochs', () => {
       f.candidates = [{ instanceId: PI.instanceId, model: 'some/other-model' }]
     }],
     ['a full conversation', async (turn: Awaited<ReturnType<typeof chatTurn>>) => {
-      turn.prepared.metrics!({ totalResponseTimeMs: 1, context: { input: 2_000, cacheRead: 18_000 + 48_000, cacheWrite: 0, contextWindow: 400_000 } })
+      turn.prepared.metrics!({ totalResponseTimeMs: 1, context: { input: 2_000, cacheRead: FOLD_AT, cacheWrite: 0, contextWindow: 400_000 } })
       await finish(f, turn.payload, 'completed', { text: 'OK.' })
     }],
     ['a resume the runtime lost (it ran the turn in a new conversation)', async (turn: Awaited<ReturnType<typeof chatTurn>>) => {
       turn.prepared.metrics!({ totalResponseTimeMs: 1, resumeLost: true })
       await finish(f, turn.payload, 'completed', { text: 'OK.' })
-    }],
-    ['a cold conversation past the mid mark', async (turn: Awaited<ReturnType<typeof chatTurn>>) => {
-      turn.prepared.metrics!({ totalResponseTimeMs: 1, context: { input: 2_000, cacheRead: 18_000 + 30_000, cacheWrite: 0, contextWindow: 400_000 }, promptCache: { at: f.clock.now, ttlMs: 3_600_000 } })
-      await finish(f, turn.payload, 'completed', { text: 'OK.' })
-      f.clock.now += 3_600_000 + 1
     }]
   ] as const)('%s starts the next turn from a cleared context', async (_name, between) => {
     const first = await chatTurn('Hi', 'u1')
@@ -143,30 +141,31 @@ describe('a bot chat on epochs', () => {
     expect((await chatTurn('And now?', 'u3')).prepared.history).toBe('cleared')
   })
 
-  it('a warm conversation past the mid mark goes on', async () => {
+  it('a conversation goes on past 100k tokens and an idle hour while it is short of where a thread would compact', async () => {
     const first = await chatTurn('Hi', 'u1')
     first.prepared.metrics!({ totalResponseTimeMs: 1, context: { input: 2_000, cacheRead: 18_000, cacheWrite: 0, contextWindow: 400_000 } })
     await finish(f, first.payload, 'completed', { text: 'Hi.' })
     const turn = await chatTurn('Go on', 'u2')
-    turn.prepared.metrics!({ totalResponseTimeMs: 1, context: { input: 2_000, cacheRead: 18_000 + 30_000, cacheWrite: 0, contextWindow: 400_000 }, promptCache: { at: f.clock.now, ttlMs: 3_600_000 } })
+    turn.prepared.metrics!({ totalResponseTimeMs: 1, context: { input: 2_000, cacheRead: 120_000, cacheWrite: 0, contextWindow: 400_000 }, promptCache: { at: f.clock.now, ttlMs: 3_600_000 } })
     await finish(f, turn.payload, 'completed', { text: 'OK.' })
-    f.clock.now += 10 * 60_000
+    f.clock.now += 2 * 3_600_000
     expect((await chatTurn('And now?', 'u3')).prepared.history).toBe('thread')
   })
 
-  it('past the high mark the conversation goes on while its digest is written; at the hard mark it folds without it and the chat shows one quiet line', async () => {
+  it('where a thread would compact it folds, without waiting for a digest that has not come, and the chat shows one quiet line', async () => {
     // A digest that never comes.
     f.host.context = createBotContextProvider({ store: memory, journal: { syncThread: async () => {} }, digest: () => new Promise<string>(() => {}) })
     const first = await chatTurn('Hi', 'u1')
     first.prepared.metrics!({ totalResponseTimeMs: 1, context: { input: 2_000, cacheRead: 8_000, cacheWrite: 0, contextWindow: 400_000 } })
     await finish(f, first.payload, 'completed', { text: 'Hi.' })
+    // Close to the point: the digest is asked for, and the conversation goes on.
     const turn = await chatTurn('Go on', 'u2')
-    turn.prepared.metrics!({ totalResponseTimeMs: 1, context: { input: 2_000, cacheRead: 8_000 + BOT_CHAT_EPOCH_MARKS.high + 2_000, cacheWrite: 0, contextWindow: 400_000 } })
+    turn.prepared.metrics!({ totalResponseTimeMs: 1, context: { input: 2_000, cacheRead: FOLD_AT - 10_000, cacheWrite: 0, contextWindow: 400_000 } })
     await finish(f, turn.payload, 'completed', { text: 'OK.' })
-    const due = await chatTurn('More', 'u3')
-    expect(due.prepared.history).toBe('thread')
-    due.prepared.metrics!({ totalResponseTimeMs: 1, context: { input: 2_000, cacheRead: 8_000 + BOT_CHAT_EPOCH_MARKS.hard + 2_000, cacheWrite: 0, contextWindow: 400_000 } })
-    await finish(f, due.payload, 'completed', { text: 'Sure.' })
+    const near = await chatTurn('More', 'u3')
+    expect(near.prepared.history).toBe('thread')
+    near.prepared.metrics!({ totalResponseTimeMs: 1, context: { input: 2_000, cacheRead: FOLD_AT, cacheWrite: 0, contextWindow: 400_000 } })
+    await finish(f, near.payload, 'completed', { text: 'Sure.' })
     expect(chatOf(f, botId).filter((message) => message.id.startsWith(BOT_FOLD_LINE_PREFIX))).toEqual([])
     const next = await chatTurn('And now?', 'u4')
     expect(next.prepared.history).toBe('cleared')

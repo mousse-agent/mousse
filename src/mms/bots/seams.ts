@@ -1,5 +1,5 @@
 import type { OtherComputerBotsStatus } from '../../shared/bots/personal/botMessages'
-import type { BotChatContext, BotChatContextInput, BotEpochTools } from './memory/contextPack'
+import type { BotChatContext, BotChatContextInput, BotChatEpochSide, BotEpochTools } from './memory/contextPack'
 import type { BotChatEpochEnd } from './memory/contextBudget'
 import type { BotChip } from '../../shared/bots/personal/chat'
 import type { BotChipCall, BotChipContext } from '../../shared/bots/personal/chips'
@@ -324,8 +324,11 @@ export interface BotContextProvider {
    * compacted the conversation (its own pack holds only what was new).
    */
   chatPackNow?(input: { botId: string; activationId: string }): string
-  /** Ends the chat's epoch: its next turn starts from a cleared context (`/clear`, a runtime compaction). */
-  endChatEpoch?(botId: string, reason: BotChatEpochEnd): void
+  /**
+   * Ends a side's chat epoch (`BotChatEpochSide`), or both when `side` is absent: that side's next turn starts from a
+   * cleared context (`/clear`, a runtime compaction).
+   */
+  endChatEpoch?(botId: string, reason: BotChatEpochEnd, side?: BotChatEpochSide): void
   /** The list of Mousse tools the running chat epoch `epochId` holds: a later turn of it lists them only when they changed. */
   epochTools?(botId: string, epochId: string): BotEpochTools | undefined
   /** The run brief. `scheduleId` absent: a manual run. */
