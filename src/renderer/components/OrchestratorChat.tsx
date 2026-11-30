@@ -1622,9 +1622,10 @@ export function OrchestratorChat() {
   /**
    * Sends the composer's message. `text` sends those words in place of the draft (voice chat's spoken turn): the same
    * path, but words refused never come back to the composer. Resolves true once the message, an answer to the open
-   * questions or a composer command was taken; anything else was refused or stopped and said so.
+   * questions or a composer command was taken; anything else was refused or stopped and said so. `onThread` names the
+   * thread a new chat's send made, just before the chat moves to it.
    */
-  const handleSend = async (skillMode?: SkillChatMode, options?: { steer?: boolean; skipQuestions?: boolean; spoken?: true; text?: string; onAdmitted?: () => void }) => {
+  const handleSend = async (skillMode?: SkillChatMode, options?: { steer?: boolean; skipQuestions?: boolean; spoken?: true; text?: string; onAdmitted?: () => void; onThread?: (threadId: string) => void }) => {
     if (!useAppStore.getState().workspaceReady) return
     const spokenText = options?.text
     const draft = spokenText ?? input
@@ -1943,6 +1944,7 @@ export function OrchestratorChat() {
         // The message shown since the click moves with the chat to its thread.
         const carried = firstPrompt ? store.messages.find((message) => message.id === firstPrompt?.id) : undefined
         if (carried) firstPromptIn.add(thread.id)
+        options?.onThread?.(thread.id)
         store.switchToThread(thread.id, carried ? { carry: [carried] } : undefined)
       }
       const id = await prepareComposerThread({
