@@ -284,6 +284,9 @@ export function connectPillDictation(): () => void {
     }),
     usePillStore.subscribe((state, previous) => {
       if (previous.mode === 'dictation' && state.mode !== 'dictation' && running()) interruptPillDictation()
+      // Another mode takes the pill, or ends: what the toast said is over, and Undo with it. Kept text stays (rule 9).
+      const handover = state.mode !== previous.mode && state.mode !== 'dictation' && previous.mode !== 'dictation'
+      if (handover && usePillDictationStore.getState().toast) clearPillDictationToast()
     }),
     stopHidden,
     () => window.removeEventListener('pagehide', onPageHide),
