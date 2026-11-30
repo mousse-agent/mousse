@@ -184,6 +184,11 @@ const AUTOMATION_RUN: Phrase = phrase('Ran an automation', 'ran an automation', 
 const PROVIDER: Phrase = phrase('Changed a provider', 'changed a provider', 'changed providers {n} times')
 const PROVIDER_KEY: Phrase = phrase("Saved a provider's key", "saved a provider's key", 'saved provider keys {n} times')
 const PROVIDER_SIGN_IN: Phrase = phrase('Signed a provider in or out', 'signed a provider in or out', 'signed providers in or out {n} times')
+// Settings → Devices of this computer, changed from another of the user's computers with Full control here.
+const DEVICE_ACCESS: Phrase = phrase('Changed what a device may do here', 'changed what a device may do here', 'changed what devices may do here {n} times')
+const DEVICE_BLOCK: Phrase = phrase('Blocked or unblocked a device', 'blocked or unblocked a device', 'blocked or unblocked devices {n} times')
+const DEVICE_REMOVE: Phrase = phrase('Removed a device', 'removed a device', 'removed {n} devices')
+const DEVICE_WORK: Phrase = phrase('Changed whether your other devices may work here', 'changed whether your other devices may work here', 'changed whether your other devices may work here {n} times')
 const OTHER: Phrase = phrase('Made a change', 'made a change', 'made {n} other changes')
 
 /** A change that is a notice to the owner, not a thing to count. */
@@ -345,7 +350,11 @@ const PHRASES: Record<string, Phrase> = {
   'providers.local.checkTools': PROVIDER,
   'providers.instances.signIn': PROVIDER_SIGN_IN,
   'providers.instances.respondSignIn': PROVIDER_SIGN_IN,
-  'providers.instances.signOut': PROVIDER_SIGN_IN
+  'providers.instances.signOut': PROVIDER_SIGN_IN,
+  'devices.policy': DEVICE_ACCESS,
+  'devices.block': DEVICE_BLOCK,
+  'devices.remove': DEVICE_REMOVE,
+  'devices.workOnThreads': DEVICE_WORK
 }
 
 /** Every method the owner audits as a change that has words of its own; the test checks it against the routed table. */

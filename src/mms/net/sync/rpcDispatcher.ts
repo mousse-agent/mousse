@@ -258,7 +258,8 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
         })
         throw new NetError('outcome_uncertain')
       }
-      this.authorize(name, context.caller, capability)
+      // A change that ended the caller's own access answers the call that made it (`answersOwnCut`).
+      if (!method.answersOwnCut?.(result)) this.authorize(name, context.caller, capability)
       let publication: { result: unknown; commit(): void } | undefined
       if (bytes.byteLength > 63 * 1024 || !fitsWire(result)) {
         if (!this.resultPublisher)

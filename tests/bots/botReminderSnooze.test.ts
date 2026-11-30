@@ -23,6 +23,10 @@ it.each([
   for (const work of [undefined, { title: 'Check', brief: 'Check it' }]) {
     const add = () => f.bots.addReminder(botId, turn.id, { dueAt: new Date(f.clock.now + 60_000).toISOString(), text: 'Tea', work })
     if (ownerSet === null) { expect(add).toThrow(/can't set a reminder/); continue }
+    if (work && (key === 'wake:r1' || key === 'botmsg:b2')) {
+      expect(add).toThrow(/can continue only its assigned work/)
+      continue
+    }
     expect(f.store.reminder(add().reminderId)?.ownerSet).toBe(ownerSet)
   }
   const job = f.bots.tools.schedules.add(botId, { when: { kind: 'interval', minutes: 5 }, prompt: 'Check' }, turn.id)

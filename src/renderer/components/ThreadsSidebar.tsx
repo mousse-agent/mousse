@@ -77,7 +77,6 @@ import { ThreadSpeechIndicator, ThreadSpeechMark, useSpeakingThreadId } from '..
 import { ProjectRunsDot } from './automations/inbox/ProjectRunsDot'
 import { countRender } from '../chat/components/agent-elements/render-counts'
 import { plainThreads, sameListedActivity, ThreadCardStatus, ThreadExpiryIcon, ThreadRowStatusIcon } from './ThreadRowStatus'
-import { ThreadOpeningMark } from './ThreadOpening'
 import '../styles/threads-sidebar.css'
 import '../styles/sidebar-view-motion.css'
 
@@ -359,14 +358,11 @@ export function ThreadCardBody({
           <span className="threads-sidebar-card-project">{projectName ?? 'No project'}</span>
           <ThreadAnsweredAsTag answeredAs={thread.answeredAs} />
           {thread.pinnedAt && <Pin size={11} strokeWidth={2} className="threads-sidebar-card-pin" aria-label="Pinned" />}
-          {/* A thread slow to open shows its ring where the status sits, as a row does in its gutter. */}
-          <ThreadOpeningMark threadId={threadId}>
-            {unsent ? (
-              <ThreadRowStatusIcon threadId={threadId} live={false} awaitsApproval={false} draft />
-            ) : (
-              <ThreadCardStatus threadId={threadId} activity={activity} live={liveActivity} awaitsApproval={awaitsApproval} updatedAt={thread.updatedAt} withAge={statusWithAge} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} linkStatus={linkStatus} terse={terseStatus} />
-            )}
-          </ThreadOpeningMark>
+          {unsent ? (
+            <ThreadRowStatusIcon threadId={threadId} live={false} awaitsApproval={false} draft />
+          ) : (
+            <ThreadCardStatus threadId={threadId} activity={activity} live={liveActivity} awaitsApproval={awaitsApproval} updatedAt={thread.updatedAt} withAge={statusWithAge} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} linkStatus={linkStatus} terse={terseStatus} />
+          )}
           <ThreadModelIcon thread={thread} />
         </span>
         {isRenaming ? (
@@ -656,9 +652,9 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
           the branch, the pull requests, the time and the model; a thread with none of the first three has one line,
           with its time and model after the title (ThreadBranchLine's data-single). The gap shows that it is read
           aloud, else its status, else its unsent draft. */}
-      <span className="threads-sidebar-thread-gutter"><ThreadOpeningMark threadId={thread.id}>{speaking ? <ThreadSpeechMark /> : (
+      <span className="threads-sidebar-thread-gutter">{speaking ? <ThreadSpeechMark /> : (
         <TreeRowStatusIcon threadId={thread.id} activity={activity} live={live} awaitsApproval={awaitsApproval} setupFailed={thread.setupFailure?.reason} archiveKept={thread.archiveKept} />
-      )}</ThreadOpeningMark></span>
+      )}</span>
       <span className="threads-sidebar-thread-text">
         <span className="threads-sidebar-thread-line">
           {thread.pinnedAt && <Pin size={12} strokeWidth={2} className="threads-sidebar-pin-icon" aria-hidden="true" />}

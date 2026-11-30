@@ -8,6 +8,7 @@ import type { BotMemoryEntry } from '../../src/shared/bots/personal/memory'
 import type { BotDevicesView } from '../../src/shared/bots/personal/deviceAccess'
 import type { BotComputerChoice, BotElsewhereComputer, BotReplyEvent } from '../../src/shared/bots/personal/methods'
 import type { BotTransferResult } from '../../src/shared/bots/personal/transfer'
+import type { BotTalkUsageEvent } from '../../src/shared/bots/personal/talkUsage'
 import { noMarks, withMark, type BotMarksByRef } from '../../src/shared/bots/personal/marks'
 import type { PersonalBotsClient, PersonalBotsEvents } from '../../src/renderer/services/personalBotsClient'
 
@@ -54,6 +55,8 @@ export interface FakeBots {
     remote(): void
     /** A bot of another computer writing its reply (`bots:reply`). */
     reply(event: BotReplyEvent): void
+    /** What a bot of another computer's computer told of the provider it talks on (`bots:usage`). */
+    usage(event: BotTalkUsageEvent): void
     message(botId: string, message: BotChatMessage): void
     /** `status`: what the activation said it is doing now; absent clears it. */
     activity(botId: string, chip: BotChip | null, activationId?: string, status?: string): void
@@ -61,7 +64,7 @@ export interface FakeBots {
 }
 
 export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, BotChatMessage[]>; details?: Record<string, BotDetail>; memory?: Record<string, BotMemoryEntry[]>; marks?: BotMarksByRef } = {}): FakeBots {
-  const listeners = { changed: new Set<(e: { botId?: string; reread?: boolean; remote?: boolean; marks?: boolean }) => void>(), message: new Set<(e: { botId: string; message: BotChatMessage }) => void>(), activity: new Set<(e: { botId: string; activationId: string; chip: BotChip | null; status?: string }) => void>(), reply: new Set<(e: BotReplyEvent) => void>() }
+  const listeners = { changed: new Set<(e: { botId?: string; reread?: boolean; remote?: boolean; marks?: boolean }) => void>(), message: new Set<(e: { botId: string; message: BotChatMessage }) => void>(), activity: new Set<(e: { botId: string; activationId: string; chip: BotChip | null; status?: string }) => void>(), reply: new Set<(e: BotReplyEvent) => void>(), usage: new Set<(e: BotTalkUsageEvent) => void>() }
   const fake: FakeBots = {
     bots: [...(initial.bots ?? [])],
     chats: { ...(initial.chats ?? {}) },
@@ -79,6 +82,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       onMessage: (cb) => { listeners.message.add(cb); return () => listeners.message.delete(cb) },
       onActivity: (cb) => { listeners.activity.add(cb); return () => listeners.activity.delete(cb) },
       onReply: (cb) => { listeners.reply.add(cb); return () => listeners.reply.delete(cb) },
+      onUsage: (cb) => { listeners.usage.add(cb); return () => listeners.usage.delete(cb) },
       // The preload's path for a composer file: a picked or dropped file's own, a temporary copy of a pasted one.
       attachmentPath: vi.fn(async (file: File) => (file.name.startsWith('image-') ? `/tmp/mousse-bot-attachments/1/${file.name}` : `/home/me/Desktop/${file.name}`))
     },
@@ -88,6 +92,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       reread: (botId) => { for (const cb of listeners.changed) cb({ reread: true, ...(botId ? { botId } : {}) }) },
       remote: () => { for (const cb of listeners.changed) cb({ remote: true }) },
       reply: (event) => { for (const cb of listeners.reply) cb(event) },
+      usage: (event) => { for (const cb of listeners.usage) cb(event) },
       message: (botId, row) => { for (const cb of listeners.message) cb({ botId, message: row }) },
       activity: (botId, chip, activationId = 'act1', status) => { for (const cb of listeners.activity) cb({ botId, activationId, chip, ...(status ? { status } : {}) }) }
     }

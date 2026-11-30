@@ -646,6 +646,31 @@ describe('the helper, as the app sees it', () => {
     channel.close()
   })
 
+  it("keeps a connection's hello out of the call places: every one of them still opens beside it", () => {
+    const { appStreamsPerConnection: cap, controlStreamsPerConnection: controlCap } = engineLimits()
+    const p = pipe()
+    const channel = new AppChannel(p.app)
+    let outbound!: EngineConnection
+    new EngineHelper(channel, {
+      peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
+      attach: async (connection) => void (outbound = connection),
+      name: () => 'Desk'
+    })
+    const opens = () =>
+      p.written
+        .filter((frame) => frame.type === FRAME_JSON)
+        .map((frame) => JSON.parse(frame.body.toString('utf8')) as { op: string; label?: string })
+        .filter((message) => message.op === 'stream.open')
+    p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'out' }))
+    outbound.open('mousse.hello')
+    for (let i = 0; i < cap; i += 1) outbound.open('mousse.rpc')
+    expect(opens().filter((open) => open.label === 'mousse.rpc')).toHaveLength(cap)
+    // The control places fill on their own and never take a call's.
+    for (let i = 1; i <= controlCap; i += 1) outbound.open('mousse.hello')
+    expect(opens().filter((open) => open.label === 'mousse.hello')).toHaveLength(controlCap)
+    channel.close()
+  })
+
   it('resets a closed subscription stream after linger if an older peer never sends FIN on unsubscribe', async () => {
     vi.useFakeTimers()
     try {

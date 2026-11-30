@@ -758,3 +758,25 @@
 .engine-pair-form > .settings-input + .engine-field-label {
   margin-top: var(--space-8);
 }
+
+/* Another computer's Devices page: the one line saying why it can't be changed sits left of the picker. */
+.remote-devices .prov-toolbar {
+  flex-wrap: nowrap;
+}
+
+.remote-devices-line {
+  margin: 0;
+  min-width: 0;
+}
+
+/* A change waiting for that computer's answer: the spinner and its words stand in for the value, clearly visible. */
+.remote-devices-saving {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+  color: var(--text-primary);
+}
+
+.remote-devices-saving .ui-loader.small {
+  --ui-loader-size: 18px;
+}

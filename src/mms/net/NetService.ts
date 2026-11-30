@@ -1353,32 +1353,8 @@ export class NetService {
           this.emit()
           return { ok: true }
         }
-        case 'bridge.policy': {
-          const rt = this.requireEnrolled(),
-            node = params.node as NodeId
-          if (node === rt.identity.self()!.node) throw new NetError('bad_request')
-          // Only a device on the roster; a revoked or unknown id has nothing to limit.
-          try {
-            this.currentNode(node)
-          } catch {
-            throw new NetError('bad_request', 'Unknown device.')
-          }
-          const policy = rt.policy.set(node, {
-            ...(params.blocked === undefined ? {} : { blocked: params.blocked as boolean }),
-            ...(params.maxPermissionMode === undefined
-              ? {}
-              : { maxPermissionMode: params.maxPermissionMode as PermissionMode }),
-            ...(params.terminal === undefined ? {} : { terminal: params.terminal as boolean }),
-            ...(params.editor === undefined ? {} : { editor: params.editor as boolean }),
-            ...(params.bots === undefined ? {} : { bots: params.bots as BotLevel }),
-            ...(params.work === undefined ? {} : { work: params.work as boolean }),
-            ...(params.agentReach === undefined
-              ? {}
-              : { agentReach: params.agentReach as AgentReach })
-          })
-          this.emit()
-          return { policy: policyView(policy) }
-        }
+        case 'bridge.policy':
+          return this.savePolicy(params)
         case 'bridge.connect':
         case 'bridge.disconnect': {
           const rt = this.requireEnrolled(),
@@ -1464,6 +1440,45 @@ export class NetService {
       available: this.tunnels?.endpointAvailable() === true
     }
   }
+  /** `bridge.policy`: what a device of the roster may do here. In the serial queue, as every other network change. */
+  private savePolicy(params: Record<string, unknown>): { policy: BridgeNodePolicy } {
+    const rt = this.requireEnrolled(),
+      node = params.node as NodeId
+    if (node === rt.identity.self()!.node) throw new NetError('bad_request')
+    // Only a device on the roster; a revoked or unknown id has nothing to limit.
+    try {
+      this.currentNode(node)
+    } catch {
+      throw new NetError('bad_request', 'Unknown device.')
+    }
+    const policy = rt.policy.set(node, {
+      ...(params.blocked === undefined ? {} : { blocked: params.blocked as boolean }),
+      ...(params.maxPermissionMode === undefined
+        ? {}
+        : { maxPermissionMode: params.maxPermissionMode as PermissionMode }),
+      ...(params.terminal === undefined ? {} : { terminal: params.terminal as boolean }),
+      ...(params.editor === undefined ? {} : { editor: params.editor as boolean }),
+      ...(params.bots === undefined ? {} : { bots: params.bots as BotLevel }),
+      ...(params.work === undefined ? {} : { work: params.work as boolean }),
+      ...(params.agentReach === undefined
+        ? {}
+        : { agentReach: params.agentReach as AgentReach })
+    })
+    this.emit()
+    return { policy: policyView(policy) }
+  }
+
+  /**
+   * `bridge.policy` for a change another computer asked for (`DevicesHost`): `check` runs when its turn in the serial
+   * queue comes, right before the save, so a local edit queued before it, or a block, is seen.
+   */
+  policyChecked(node: NodeId, change: Record<string, unknown>, check: () => void): Promise<{ policy: BridgeNodePolicy }> {
+    return this.serial(async () => {
+      check()
+      return this.savePolicy({ ...change, node })
+    })
+  }
+
   private serial<T>(work: () => Promise<T>): Promise<T> {
     const result = this.mutation.then(() => {
       this.assertInstanceOpen()
@@ -1793,12 +1808,13 @@ export class NetService {
     this.config = { ...this.config, workOnThreads: enabled }
     this.saveConfig()
     if (was && !enabled) {
-      this.endPrivateServing(this.domain?.privateStreams?.release() ?? [])
+      const released = this.domain?.privateStreams?.release() ?? []
+      this.endPrivateServing(released)
       // ...and the editor tunnels, which are shell access on this computer.
       this.tunnels?.reconcile()
       for (const listener of this.workOffListeners) {
         try {
-          listener()
+          listener(released)
         } catch {
           // The engine's own reconcile cannot stop v1's.
         }
@@ -1806,12 +1822,15 @@ export class NetService {
     }
     this.emit()
   }
-  /** Turning "Work on threads" off is heard by the engine too, which ends its editor tunnels. */
-  onWorkOnThreadsOff(listener: () => void): () => void {
+  /**
+   * Turning "Work on threads" off is heard by the engine too, which ends its editor tunnels and, for `released` (the
+   * private streams it closed), what its own connections served of them.
+   */
+  onWorkOnThreadsOff(listener: (released: readonly StreamId[]) => void): () => void {
     this.workOffListeners.add(listener)
     return () => this.workOffListeners.delete(listener)
   }
-  private readonly workOffListeners = new Set<() => void>()
+  private readonly workOffListeners = new Set<(released: readonly StreamId[]) => void>()
   /** "Use this computer's SSH server": the engine's tunnels end at the system's SSH server too, not the endpoint. */
   editorUsesSystemSsh(): boolean {
     return this.config.editorSystemSsh === true

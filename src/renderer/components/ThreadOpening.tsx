@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useState } from 'react'
 import { parseQualifiedId } from '../../shared/threadRef'
 import { DelayedLoader } from './ui/DelayedLoader'
 import { RefreshCw } from '../lib/icons'
@@ -10,7 +10,7 @@ import { retryOpenThread } from '../lib/threadActions'
 import { openingCueOf, useAppStore } from '../stores/appStore'
 import '../styles/threadOpening.css'
 
-/** The thread slow to open, if any (`openingCueOf`): its row and the title say it is opening. */
+/** The thread slow to open, if any (`openingCueOf`): the title says it is opening. */
 export function useOpeningCue(): string | null {
   return useAppStore(openingCueOf)
 }
@@ -32,18 +32,6 @@ function useOpeningLabel(threadId: string | null): string {
   const name = useAppStore((s) => (threadId ? s.threads.find((thread) => thread.id === threadId)?.name.trim() : undefined))
   if (node) return `Loading from ${computer}…`
   return name ? `Opening ${name}…` : 'Opening…'
-}
-
-/** A row's status mark, or a small turning ring while its thread is slow to open. */
-export function ThreadOpeningMark({ threadId, children }: { threadId: string; children: ReactNode }) {
-  const opening = useAppStore((s) => openingCueOf(s) === threadId)
-  if (!opening) return <>{children}</>
-  return <ThreadRowOpening threadId={threadId} />
-}
-
-function ThreadRowOpening({ threadId }: { threadId: string }) {
-  const label = useOpeningLabel(threadId)
-  return <span className="thread-opening-mark" title={label}><DelayedLoader size="small" delayMs={0} label={label} /></span>
 }
 
 /**
@@ -70,22 +58,35 @@ function ThreadOpeningTitleView({ threadId }: { threadId: string }) {
 }
 
 /**
- * The transcript of the shown thread while it has none to show: waiting for it after a moment (one still line under
- * a turning ring), or "Couldn't reach <computer>" with Retry when it could not be read. A thread of another computer
- * follows that computer's status too: one that can't be reached says so at once (never an empty new-thread screen),
- * and one connecting shows it is loading. Null otherwise.
+ * The transcript of the shown thread while it has none to show: "Couldn't reach <computer>" with Retry when it could
+ * not be read, or when its computer can't be reached (never an empty new-thread screen). While it is still loading
+ * nothing is drawn here: the composer shows it is connecting instead (`useThreadLoadingShown`). Null otherwise.
  */
 export function ThreadOpeningView() {
   const activeThreadId = useAppStore((s) => s.activeThreadId)
   const empty = useAppStore((s) => s.messages.length === 0)
-  const loading = useAppStore((s) => s.activeThreadId !== null && openingCueOf(s) === s.activeThreadId)
   const failed = useAppStore((s) => (s.transcriptFailed && s.transcriptFailed.threadId === s.activeThreadId ? s.transcriptFailed : null))
-  const { node, status, unreachable } = useThreadComputerStatus(activeThreadId)
+  const { node, unreachable } = useThreadComputerStatus(activeThreadId)
   if (!activeThreadId || !empty) return null
   if (failed) return <ThreadOpenFailed threadId={activeThreadId} reason={failed.reason} kind={failed.kind} />
   if (node && unreachable) return <ThreadOpenFailed threadId={activeThreadId} reason={undefined} kind={unreachable} />
-  if (loading || (node && status === 'connecting')) return <ThreadOpenLoading threadId={activeThreadId} />
   return null
+}
+
+/**
+ * Whether the shown thread is still loading with nothing to show: slow to open (`openingCueOf`), or of another
+ * computer that is still connecting. Its composer then shows the same connecting dots as while the app connects to
+ * its service, rather than a ring over the transcript or on its row.
+ */
+export function useThreadLoadingShown(): boolean {
+  const activeThreadId = useAppStore((s) => s.activeThreadId)
+  const { node, status, unreachable } = useThreadComputerStatus(activeThreadId)
+  return useAppStore((s) => {
+    // Nothing is loading while the failure view says it could not be read (ThreadOpeningView).
+    if (s.activeThreadId === null || s.messages.length > 0 || (node && unreachable)) return false
+    if (s.transcriptFailed !== null && s.transcriptFailed.threadId === s.activeThreadId) return false
+    return openingCueOf(s) === s.activeThreadId || (!!node && status === 'connecting')
+  })
 }
 
 /** The status of the computer a thread runs on; `unreachable` is its kind when nothing can be asked of it (the window's problem names). */
@@ -94,18 +95,6 @@ function useThreadComputerStatus(threadId: string | null) {
   const status = useComputer(node)?.status?.kind
   const unreachable = status === 'offline' || status === 'update' || status === 'denied' ? status : undefined
   return { node, status, unreachable }
-}
-
-function ThreadOpenLoading({ threadId }: { threadId: string }) {
-  const node = useThreadNode(threadId)
-  const computer = useComputerName(node)
-  const label = node ? `Loading from ${computer}…` : 'Loading…'
-  return (
-    <div className="thread-opening-view" role="status">
-      <DelayedLoader delayMs={0} label={label} />
-      {node && <p className="thread-opening-line">{label}</p>}
-    </div>
-  )
 }
 
 function ThreadOpenFailed({ threadId, reason, kind }: { threadId: string; reason: string | undefined; kind: ComputerFailureKind | undefined }) {

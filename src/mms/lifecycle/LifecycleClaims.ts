@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import type { LifecycleResource, ResourceInventorySnapshot, TaskLifecycleRecord } from '../../shared/resourceLifecycle'
 import { ProfileManager } from '../profiles/ProfileManager'
 import { createInstallationPaths } from '../profiles/paths'
-import { collectingReads, createInventoryStorePass, finalReads, inventoryFrom, OWNER_SCAN_LIMIT, OwnershipFacts, readOwnershipFacts, type InventoryStorePass, type OwnershipNeed, type OwnershipReads } from './ResourceInventory'
+import { collectingReads, createInventoryStorePass, finalReads, inventorySteps, OWNER_SCAN_LIMIT, OwnershipFacts, readOwnershipFacts, type InventoryStorePass, type OwnershipNeed, type OwnershipReads } from './ResourceInventory'
 import { assertLifecyclePath, ResourceLifecycleStore } from './ResourceLifecycleStore'
 import { canonicalPathAsync, comparablePath, pathsOverlap, registeredWorktreesAsync } from './canonicalPath'
 import { repositoryKeyOf } from '../git/RepositoryIdentity'
@@ -217,7 +217,7 @@ export async function getExternalResourceClaims(current: ResourceLifecycleStore,
  * event loop run between steps (`runYielding`): with a thousand threads a pass reads for many seconds, and under load
  * long enough that the app takes the service for stuck and replaces it, ending every running turn. A caller that must
  * act on the answer before anything else runs (`getExternalResourceClaimsFromFacts`) still runs them in one go
- * (`runSteps`). Each step is one thread's inventory or one folder of the ownership scan.
+ * (`runSteps`). Each step is one thread of a tree inventoried, one entry of its journal, or one folder of the ownership scan.
  */
 type Steps<T> = Generator<void, T, void>
 
@@ -284,7 +284,8 @@ function* claimsSteps(current: ResourceLifecycleStore, ownedIds: Set<string>, re
     for (const record of included) if (!covered.has(record.taskId)) { roots.push(record); markCovered(record.taskId) }
     for (const record of roots) {
       yield
-      const inventory = inventoryFrom(store, record, {}, reads, pass)
+      // Steps within the tree too: one tree of hundreds of threads, or a thread with thousands of journal entries, is long.
+      const inventory = yield* inventorySteps(store, record, {}, reads, pass)
       // Paths are compared by their real paths, so an alias (a link, `/tmp` for `/private/tmp`) names the same folder.
       for (const resource of inventory.resources) all.push({ ...resource, peerProfileId: store.profileId, ...(isAbsolute(resource.identity) ? { canonicalIdentity: reads.canonical(resource.identity) } : {}) })
       if (!inventory.blockers.length) continue

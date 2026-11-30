@@ -1808,6 +1808,16 @@ describe('each computer\'s project list state (stage 4 of #2287)', () => {
     expect(stateOf(h)).toMatchObject({ kind: 'failed', failure: 'update' })
   })
 
+  it('a refusal drops the Devices revision a computer sent, so a window showing its Devices page clears it', async () => {
+    const h = harness()
+    await h.lists.reconcile()
+    h.attachments.get(h.node)!.update({ kind: 'snapshot', value: { ...snapshot([], { projects }), devices: 'd1' } } as never)
+    await vi.waitFor(() => expect(stateOf(h)).toMatchObject({ kind: 'ready', devices: 'd1' }))
+    ;(h.attachments.get(h.node)!.error as unknown as (code: string) => void)('forbidden')
+    expect(stateOf(h)).toMatchObject({ kind: 'failed', failure: 'denied' })
+    expect(stateOf(h)!.devices).toBeUndefined()
+  })
+
   it('lists none while routing is off', async () => {
     const h = harness()
     await h.feed(snapshot([], { projects }))

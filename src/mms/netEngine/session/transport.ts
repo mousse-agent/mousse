@@ -24,6 +24,13 @@ export const BOT_ENGINE_LABELS: ReadonlySet<EngineLabel> = new Set(['mousse.bots
 export const isBotLabel = (label: EngineLabel): boolean => BOT_ENGINE_LABELS.has(label)
 
 /**
+ * The labels that take the control places of a connection (mousse-net `CONTROL_LABELS`), apart from the thread and bot
+ * ones: `mousse.hello`, which stays open as long as the connection, so it never holds a place a call needs.
+ */
+export const CONTROL_ENGINE_LABELS: ReadonlySet<EngineLabel> = new Set(['mousse.hello'])
+export const isControlLabel = (label: EngineLabel): boolean => CONTROL_ENGINE_LABELS.has(label)
+
+/**
  * What this app understands beyond protocol 1, said in `mousse.hello` both ways. `one-way`: a computer it let in
  * may never pair back, and its row is complete without that.
  */

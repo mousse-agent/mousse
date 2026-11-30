@@ -10585,6 +10585,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     mcpServers: (botId, lane) => this.mcpServerList(botId, lane),
     work: {
       start: (botId, from, input) => this.startWork(botId, from, input),
+      replay: (botId, workId) => {
+        const row = this.store.activation(workId)
+        return row?.botId === botId && row.trigger.kind === 'work' ? this.workStarted(row, true) : undefined
+      },
       list: (botId) => this.listWork(botId),
       stop: (botId, workId) => this.stopWork(botId, workId),
       note: (botId, workId, note, from) => this.noteWork(botId, workId, note, from),
@@ -11179,7 +11183,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // enqueue writes before its first await, so concurrent repeats also see the first request's row.
     const replayed = previous !== undefined
     const summary = await this.enqueue(botId, key, trigger, 'run', undefined, own)
-    const row = this.store.activation(summary.id)!
+    return this.workStarted(this.store.activation(summary.id)!, replayed)
+  }
+
+  private workStarted(row: BotActivationRow, replayed: boolean): BotWorkStarted {
     const named = {
       ...(replayed ? { replayed: true as const } : {}),
       ...(row.trigger.kind === 'work' && row.trigger.model ? { model: row.trigger.model } : {})

@@ -23,11 +23,14 @@ import { botMethodAccess } from '../bots/personal/methodTable'
  * - `editor`: an editor connection or its folder (the device's editor switch governs it).
  * - `update`: installs an update of Mousse here, which stops every turn and the service. Only a device with Full
  *   control that is not blocked reaches it (`checkNodePolicy`), whatever its grant says.
+ * - `devices_view`: reads this computer's Settings → Devices (no keys, addresses or routes). Passes for every device
+ *   this computer serves. `devices_full`: changes it (access rows, Block, Remove, "Let my other devices work here"):
+ *   only a device with Full control that is not blocked (`checkNodePolicy`, and `DevicesHost` again).
  *
  * "Work on threads from this device" off (`net_node_policy.work`) refuses `work` in every family, with the reason
  * `work_off`. Kept apart from the rows of `ROUTED_METHODS` and keyed by the Net method name.
  */
-export const ACCESS_CLASSES = ['view', 'bots_use', 'bots_full', 'speech', 'work', 'terminal', 'editor', 'update'] as const
+export const ACCESS_CLASSES = ['view', 'bots_use', 'bots_full', 'speech', 'work', 'terminal', 'editor', 'update', 'devices_view', 'devices_full'] as const
 export type AccessClass = (typeof ACCESS_CLASSES)[number]
 
 const routed = (classes: Record<string, AccessClass>): Record<string, AccessClass> =>
@@ -381,7 +384,14 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'providers.local.detect': 'view',
     'providers.local.connect': 'work',
     'providers.local.setModel': 'work',
-    'providers.local.checkTools': 'work'
+    'providers.local.checkTools': 'work',
+    // Settings → Devices of this computer, from another one: viewing it passes for any device this computer serves;
+    // changing it needs Full control (`checkNodePolicy`), checked again by `DevicesHost` after any wait.
+    'devices.read': 'devices_view',
+    'devices.policy': 'devices_full',
+    'devices.block': 'devices_full',
+    'devices.remove': 'devices_full',
+    'devices.workOnThreads': 'devices_full'
   })
 })
 
