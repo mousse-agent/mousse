@@ -146,6 +146,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'thread.messageImage': 'view',
     // A picture a reply shows by its file's path, read only when that reply names it.
     'thread.replyImage': 'view',
+    // A file in the thread's attachment folder, read in pages by another device.
+    'thread.attachedFile': 'view',
     'orchestrator.isTurnActive': 'view',
     'orchestrator.contextUsage': 'view',
     'orchestrator.pendingQuestions': 'view',

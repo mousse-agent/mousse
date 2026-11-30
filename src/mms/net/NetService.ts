@@ -85,6 +85,7 @@ import type { PermissionMode } from '../../shared/permissionMode'
 import { isBotStreamKind, routedVersions, type PrivateStreamKind } from '../../shared/bridge/routed'
 import { bridgeRemoteMethodNames } from '../bridge/remote/capabilities'
 import { remoteBotVersions } from '../bridge/remote/RemoteBots'
+import { threadFilesInfo } from '../../shared/bridge/threadFiles'
 import type { AgentReach, NodePolicy } from './store/nodePolicy'
 import type {
   AddonRecordStore,
@@ -823,6 +824,9 @@ export class NetService {
           // The version of each bot method a device may call here, so it sends only keys this computer knows (a choice
           // of reach for a bot it makes). Absent: an older computer.
           bots: remoteBotVersions(),
+          // The files a message to a thread here may carry (`files` on `orchestrator.send` version 11): how many, how
+          // large together, and of which types. Absent: an older computer, whose threads take images only.
+          threadFiles: threadFilesInfo(),
           // `bridge.access.mine` is here, so a refusal of it is a refusal, not an older build.
           access: 1,
           // Its channel and whether it updates itself, so another computer can say how to update it. Absent: an
