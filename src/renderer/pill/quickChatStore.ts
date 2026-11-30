@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { ChatMessage, OrchestratorResponse, PendingUserQuestions, TurnState } from '../../shared/types'
+import type { ChatMessage, OrchestratorResponse, PendingUserQuestions, TurnPause, TurnState } from '../../shared/types'
 import { currentPillBot } from './pillBots'
 import { usePillStore } from './pillStore'
 import { mergeMessages, replyOf, turnGoing, upsertMessage } from './quickChatReply'
@@ -15,9 +15,12 @@ export interface QuickChatToast {
   question: string
   /** The reply so far. */
   reply: string
-  status: 'working' | 'done' | 'error'
+  /** `paused`: the run waits for a provider usage limit to reset. */
+  status: 'working' | 'paused' | 'done' | 'error'
   /** With `error`: what went wrong, in the app's words. */
   error?: string
+  /** With `paused`: the limit, when the turn said it (a message held behind a pause does not). */
+  pause?: TurnPause
   /** An open question or approval of the thread: the toast shows its choices and stays until it is answered. */
   ask?: PendingUserQuestions
   shown: QuickChatToastShown
@@ -112,10 +115,10 @@ function forgetThread(): void {
   if (threadId) void window.mousse.pill.setCurrentThread(null).catch(report('stop following its thread'))
 }
 
-/** Whether the thread still needs the pill: a run going, or a question or approval open. */
+/** Whether the thread still needs the pill: a run going or paused at a usage limit, or a question or approval open. */
 function threadNeedsPill(): boolean {
   const { toast, creating } = quick()
-  return creating || Boolean(toast && (toast.status === 'working' || toast.ask))
+  return creating || Boolean(toast && (toast.status === 'working' || toast.status === 'paused' || toast.ask))
 }
 
 /**
@@ -205,6 +208,8 @@ export async function sendQuickChat(): Promise<void> {
     return
   }
   useQuickChatStore.setState({ turnSeen: true })
+  // The thread is paused at a usage limit and the message waits behind it.
+  if (response.heldByPause) patchToast({ status: 'paused' })
 }
 
 function showError(question: string, error: string): void {
@@ -277,12 +282,19 @@ function afterToastChange(): void {
 /** The thread's turn changed. Its end before the latest Send was seen running is an older turn's, and is ignored. */
 function onTurnState(turn: TurnState): void {
   const { threadId, toast, turnSeen, open } = quick()
-  if (!threadId || turn.threadId !== threadId || !toast || toast.status !== 'working') return
+  if (!threadId || turn.threadId !== threadId || !toast || (toast.status !== 'working' && toast.status !== 'paused')) return
   if (turnGoing(turn.phase)) {
     if (!turnSeen) useQuickChatStore.setState({ turnSeen: true })
+    // A paused run that goes on again (its limit reset, or Resume now in Mousse) is working again.
+    if (toast.status === 'paused') patchToast({ status: 'working', pause: undefined })
     return
   }
   if (turn.phase === 'idle' || !turnSeen) return
+  // A usage limit: the run waits, and is not over. The pill keeps following it and says so, with Open in Mousse.
+  if (turn.phase === 'paused') {
+    patchToast({ status: 'paused', pause: turn.pause, ...(toast.shown !== 'dismissed' ? { shown: 'shown' as const } : {}) })
+    return
+  }
   if (turn.phase === 'failed') {
     patchToast({ status: 'error', error: shownError(turn.errorDescriptor?.message || turn.error, 'The reply did not come.'), shown: 'shown' })
   } else {
