@@ -262,14 +262,14 @@ describe('the window before the service answers', () => {
     const reachable = () => [...host.querySelectorAll('[data-mousse="chat"] [data-mousse="composer"] button')]
       .filter((button) => !button.closest('[inert], [aria-hidden="true"]'))
       .map((button) => button.getAttribute('aria-label'))
+    // An empty box offers Voice chat where Send is (`ComposerFooter`'s send slot).
     expect(composer().placeholder).toBe('Connecting…')
-    expect(reachable()).not.toContain('Send message')
-    expect(reachable()).not.toContain('Attach files')
+    for (const label of ['Send message', 'Voice chat', 'Attach files']) expect(reachable()).not.toContain(label)
 
     await connect(WARM_PROFILE, { threads: freshThreads, messages: freshMessages })
     expect(host.querySelector('[data-warm-start]')).toBeNull()
     await vi.waitFor(() => expect(composer().placeholder).not.toBe('Connecting…'))
-    expect(reachable()).toContain('Send message')
+    expect(reachable()).toEqual(expect.arrayContaining(['Voice chat', 'Attach files']))
   })
 
   it('keeps showing it behind the error when the service never answers, and Retry asks again', async () => {
