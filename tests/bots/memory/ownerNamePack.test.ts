@@ -99,6 +99,8 @@ describe('the ask', () => {
     const held = await provider.chatPreamble({ botId: 'ada', activationId: 'act-2' })
     expect(held).toContain(`${OWNER_NAME_UNSET_LINE}`)
     expect(held).toContain(OWNER_NAME_INVITATION_LINE)
+    // It says the marker is taken out, so the bot doesn't ask a second time without it.
+    expect(held).toMatch(/Mousse removes the marker and shows that line as its own message, so don't ask it anywhere else\./)
     expect(await provider.chatPreamble({ botId: 'ada', activationId: 'act-3' })).not.toContain(OWNER_NAME_INVITATION_LINE)
     // Work never asks, even were it to hold the ask.
     expect(await provider.runPreamble({ botId: 'ada', activationId: 'run-2', input: 'Find flights.' })).not.toContain(OWNER_NAME_INVITATION_LINE)
