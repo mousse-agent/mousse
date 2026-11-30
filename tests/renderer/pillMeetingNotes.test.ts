@@ -408,6 +408,16 @@ describe('recording', () => {
     expect(notice()).toBeNull()
   })
 
+  it('leaves a recording alone when Meeting notes is chosen again', async () => {
+    await mount()
+    await startRecording()
+    await bridge.action('meeting-notes')
+    expect(card()).toBeNull()
+    expect(barStatus()?.getAttribute('aria-label')).toBe('Meeting: recording')
+    expect(bridge.meetings.start).toHaveBeenCalledTimes(1)
+    expect(bridge.speech.claimMicrophone).toHaveBeenCalledTimes(1)
+  })
+
   it('shows main\'s refusal to hide the pill while recording', async () => {
     await mount()
     await startRecording()
