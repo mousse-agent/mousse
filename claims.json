@@ -286,21 +286,6 @@
       ],
       "claimedAt": "2026-11-30T03:19:50.640Z",
       "expiresAt": "2026-11-30T06:06:16.264Z"
-    },
-    {
-      "task": "update-button-actionable-only",
-      "session": "Animatrix-a9032a",
-      "machine": "Animatrix",
-      "branch": "update-button-actionable-only",
-      "paths": [
-        "src/renderer/components/downloads/DownloadsIndicator.tsx",
-        "src/renderer/stores/downloadsStore.ts",
-        "src/renderer/lib/updateEverywhere.ts",
-        "src/renderer/lib/netDevices.ts",
-        "tests/renderer/computersBehindButton.test.ts"
-      ],
-      "claimedAt": "2026-11-30T21:45:08.877Z",
-      "expiresAt": "2026-11-30T23:45:08.877Z"
     }
   ]
 }
