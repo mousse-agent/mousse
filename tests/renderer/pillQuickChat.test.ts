@@ -437,6 +437,48 @@ describe('questions and approvals', () => {
   })
 })
 
+describe('a usage limit', () => {
+  const pause = { runId: 'run-1', until: '2026-11-30T15:30:00.000Z', estimated: false, autoResume: true }
+
+  it('says the run waits for the limit, with Open in Mousse, keeps the thread, and goes on when the run does', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    await mount()
+    await openQuickChat()
+    await send('Hi')
+    await bridge.turn('t1', 'thinking')
+    await bridge.turn('t1', 'paused', { pause })
+    expect(toast()!.textContent).toContain('Waiting for the usage limit')
+    expect(toast()!.textContent).toContain('It goes on by itself at')
+    expect(button('Open in Mousse')).toBeTruthy()
+    expect(button('Copy')).toBeUndefined()
+    await act(async () => { field()!.blur() })
+    await advance(60_000)
+    expect(toast()).not.toBeNull()
+
+    // Closed, the pill keeps following the thread; reopened, the same Quick chat comes back.
+    await press('Escape', host.querySelector('.pill-root')!)
+    expect(bridge.pill.setCurrentThread).not.toHaveBeenCalledWith(null)
+    await openQuickChat()
+    expect(toast()!.textContent).toContain('Waiting for the usage limit')
+
+    await bridge.turn('t1', 'streaming')
+    expect(toast()!.textContent).toContain('Working…')
+    await bridge.message('t1', bridge.reply('t1', 'Hello.'))
+    await bridge.turn('t1', 'completed')
+    expect(toast()!.querySelector('.pill-toast-reply')!.textContent).toBe('Hello.')
+    expect(bridge.threads.create).toHaveBeenCalledTimes(1)
+  })
+
+  it('says so when the message waits behind a pause the thread is already in', async () => {
+    await mount()
+    await openQuickChat()
+    bridge.orchestrator.sendToThread.mockResolvedValueOnce({ message: '', actions: [], requestAcknowledged: true, queued: true, heldByPause: true } as never)
+    await send('Hi')
+    expect(toast()!.textContent).toContain('Waiting for the usage limit')
+    expect(toast()!.textContent).toContain('It goes on from Mousse.')
+  })
+})
+
 describe('errors', () => {
   it('shows a failed run as an error toast with Open in Mousse, and it stays', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
