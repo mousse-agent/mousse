@@ -108,7 +108,7 @@ import { localProjectsOf } from '../hooks/useLocalProjects'
 import { localDeviceName, runOnLabel } from './sideCard/deviceMenu'
 import { ComputerNotice, composerFailure, type ComposerFailure } from './ComputerNotice'
 import { ThreadComputerBar } from './ThreadComputerBar'
-import { ThreadOpeningView, useOpenFailedShown } from './ThreadOpening'
+import { ThreadOpeningView, useOpenFailedShown, useThreadLoadingShown } from './ThreadOpening'
 import { ThreadStartedByBar } from './ThreadStartedByBar'
 import { ThreadModeBar } from './ThreadModeBar'
 import { EarlierMessagesBar } from './EarlierMessagesBar'
@@ -266,6 +266,8 @@ export function OrchestratorChat() {
   const transcriptPending = useAppStore((s) => s.transcriptPending)
   // A thread whose transcript could not be read says so (ThreadOpeningView) rather than looking like a new thread.
   const openFailed = useOpenFailedShown()
+  // A thread still loading shows the composer's connecting dots, as while the app connects to its service.
+  const threadLoading = useThreadLoadingShown()
   const setLoading = useAppStore((s) => s.setLoading)
   const chatMode = useAppStore((s) => s.chatMode)
   const activeThreadId = useAppStore((s) => s.activeThreadId)
@@ -2548,6 +2550,7 @@ export function OrchestratorChat() {
           />
         )}
             <ChatComposer
+              connecting={threadLoading || undefined}
               disabled={workspacePending || !workspaceReady || isWatchOnlyThread(activeThread)}
               input={composerHeld ? '' : input}
               onInputChange={setInput}
