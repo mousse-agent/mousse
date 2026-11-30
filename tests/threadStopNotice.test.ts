@@ -2,7 +2,7 @@
 import { beforeAll, expect, it, vi } from 'vitest'
 const h = vi.hoisted(() => ({ events: new Map<string, Function>(), shown: [] as any[], windows: [] as any[] }))
 vi.mock('electron', () => ({
-  ipcMain: { handle() {}, removeHandler() {}, on() {} },
+  ipcMain: { handle() {}, removeHandler() {}, removeAllListeners() {}, on() {} },
   BrowserWindow: { getAllWindows: () => h.windows },
   Notification: class {
     static isSupported() { return true }

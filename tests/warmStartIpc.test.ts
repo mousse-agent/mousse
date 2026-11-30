@@ -13,7 +13,7 @@ const handlers = vi.hoisted(() => new Map<string, (event: unknown, ...args: unkn
 const listeners = vi.hoisted(() => new Map<string, (event: unknown) => void>())
 
 vi.mock('electron', () => ({
-  ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, on: (channel: string, listener: (event: unknown) => void) => { listeners.set(channel, listener) } },
+  ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, removeAllListeners: () => undefined, on: (channel: string, listener: (event: unknown) => void) => { listeners.set(channel, listener) } },
   BrowserWindow: { getAllWindows: () => [], fromWebContents: (sender: unknown) => sender === event.sender ? window : null },
   Notification: class {},
   app: { getPath: () => '', getVersion: () => '0.0.0', on: () => undefined },

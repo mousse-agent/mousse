@@ -16,7 +16,7 @@ const h = vi.hoisted(() => ({
   windows: [] as any[]
 }))
 vi.mock('electron', () => ({
-  ipcMain: { handle() {}, removeHandler() {}, on() {} },
+  ipcMain: { handle() {}, removeHandler() {}, removeAllListeners() {}, on() {} },
   BrowserWindow: { getAllWindows: () => h.windows },
   Notification: class {
     static isSupported() {
