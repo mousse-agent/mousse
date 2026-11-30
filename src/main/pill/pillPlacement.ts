@@ -4,8 +4,6 @@ import type { PillContentBounds, PillPosition, PillSizeRequest } from '../../sha
 
 const DEFAULT_INSET = 24
 
-const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(value, max))
-
 export function pillLayoutKey(displays: readonly { bounds: Rectangle; scaleFactor: number }[]): string {
   const layout = displays.map(({ bounds: { x, y, width, height }, scaleFactor }) =>
     [x, y, width, height, scaleFactor].join(',')).sort().join('|')
@@ -16,38 +14,26 @@ export function defaultPillPosition(workArea: Rectangle, beadSize: number): Pill
   return { x: workArea.x + workArea.width - beadSize - DEFAULT_INSET, y: workArea.y + DEFAULT_INSET }
 }
 
-/** Keep the bead on the display nearest its center, including displays left or above the primary. */
-export function placePill(position: PillPosition, size: PillSizeRequest, workAreas: readonly Rectangle[]) {
-  const centerX = position.x + size.beadSize / 2
-  const centerY = position.y + size.beadSize / 2
-  const distance = ({ x, y, width, height }: Rectangle): number =>
-    (centerX - clamp(centerX, x, x + width)) ** 2 + (centerY - clamp(centerY, y, y + height)) ** 2
-  const area = workAreas.reduce((nearest, candidate) => distance(candidate) < distance(nearest) ? candidate : nearest)
-  const right = area.x + area.width
-  const bottom = area.y + area.height
-  const beadSize = Math.min(size.beadSize, area.width, area.height)
-  const x = clamp(position.x, area.x, right - beadSize)
-  const y = clamp(position.y, area.y, bottom - beadSize)
-  const width = Math.min(size.width, area.width)
-  const leftGap = x - area.x
-  const rightGap = right - x - beadSize
-  const topGap = y - area.y
-  const bottomGap = bottom - y - beadSize
-  const nearestHorizontalEdge = Math.min(leftGap, rightGap)
-  const nearestVerticalEdge = Math.min(topGap, bottomGap)
-  const verticalToast = size.layout === 'toast' && nearestVerticalEdge <= nearestHorizontalEdge
-  const menu = size.layout === 'menu'
-  const growsDown = bottomGap >= topGap
-  const height = Math.min(size.height, menu ? beadSize + Math.max(topGap, bottomGap) : area.height)
-  const windowX = clamp(verticalToast ? x - Math.floor((width - beadSize) / 2) : rightGap >= leftGap ? x : x - width + beadSize,
-    area.x, right - width)
-  const windowY = clamp(menu || verticalToast ? growsDown ? y : y - height + beadSize : y - Math.floor((height - beadSize) / 2),
-    area.y, bottom - height)
-  const menuSide: PillContentBounds['menuSide'] = growsDown ? 'below' : 'above'
+/**
+ * The page's request in window DIPs. The renderer measures in CSS pixels, and the page can be zoomed: Chromium keeps
+ * zoom per host, so the main window's zoom also reaches the pill page when both load from one dev server. Rounding up
+ * keeps the zoomed page inside the window.
+ */
+export function requestInWindow(size: PillSizeRequest, zoom: number): PillSizeRequest {
+  const dip = (css: number): number => Math.ceil(css * zoom - 0.001)
+  return { layout: size.layout, width: dip(size.width), height: dip(size.height), beadSize: dip(size.beadSize) }
+}
 
+/** The window's content in the page's CSS pixels, the units the renderer lays out in. */
+export function contentInPage(content: PillContentBounds, zoom: number): PillContentBounds {
+  const css = (dip: number): number => dip / zoom
   return {
-    position: { x, y },
-    bounds: { x: windowX, y: windowY, width, height },
-    content: { width, height, beadX: x - windowX, beadY: y - windowY, ...(menu && { menuSide }) }
+    ...content,
+    width: css(content.width),
+    height: css(content.height),
+    beadX: css(content.beadX),
+    beadY: css(content.beadY)
   }
 }
+
+export { pixelGrid, placeFrame, placePill, type PillArea } from '../../shared/pillPlacement'

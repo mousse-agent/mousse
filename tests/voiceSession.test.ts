@@ -17,7 +17,8 @@ const mocks = vi.hoisted(() => ({
   transcribeRecording: vi.fn(),
   startStreamingSpeaker: vi.fn(),
   selection: null as DictationSelection | null,
-  ttsSelection: true,
+  ttsSelection: true as unknown,
+  holdLocalEngine: vi.fn(),
   sttPicker: vi.fn(),
   ttsPicker: vi.fn()
 }))
@@ -32,7 +33,11 @@ vi.mock('../src/renderer/voice/streamingSpeaker', () => ({ startStreamingSpeaker
 vi.mock('../src/renderer/readAloud/readAloudStore', () => ({
   useReadAloudStore: { getState: () => ({ selection: mocks.ttsSelection, syncProfile() {}, openPicker: mocks.ttsPicker }) }
 }))
-vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ reduceNoise: true }) }))
+vi.mock('../src/renderer/readAloud/localEngine', () => ({ holdLocalEngine: mocks.holdLocalEngine }))
+vi.mock('../src/renderer/speech/speechPreferences', () => ({
+  currentSpeechPreferences: () => ({ reduceNoise: true }),
+  voiceFor: () => 'warm-voice'
+}))
 
 class VadWorker extends EventTarget {
   static current: VadWorker
@@ -60,13 +65,14 @@ class VadWorker extends EventTarget {
   }
 }
 
-function fakeTarget() {
+function fakeTarget(conversation: () => ReturnType<VoiceTarget['conversation']> = () => null) {
   const replies = new Set<(value: VoiceReply) => void>()
   const ends = new Set<(turnId: string, error?: string) => void>()
   const target: VoiceTarget = {
     send: vi.fn(async () => {}),
     onReply: (listener) => { replies.add(listener); return () => { replies.delete(listener) } },
-    onTurnEnd: (listener) => { ends.add(listener); return () => { ends.delete(listener) } }
+    onTurnEnd: (listener) => { ends.add(listener); return () => { ends.delete(listener) } },
+    conversation
   }
   return {
     target,
@@ -90,6 +96,7 @@ let mic: { stop: ReturnType<typeof vi.fn>; stream: MediaStream; levels: { value:
 const closePcm = vi.fn()
 const releaseMicrophone = vi.fn(async () => {})
 const claimMicrophone = vi.fn(async () => ({ token: 7 }))
+const voiceConversation = vi.fn(async () => {})
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -100,7 +107,7 @@ beforeEach(() => {
   mocks.selection = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' }
   mocks.ttsSelection = true
   claimMicrophone.mockResolvedValue({ token: 7 })
-  vi.stubGlobal('window', { mousse: { speech: { claimMicrophone, releaseMicrophone } } })
+  vi.stubGlobal('window', { mousse: { speech: { claimMicrophone, releaseMicrophone, voiceConversation } } })
   vi.stubGlobal('Worker', VadWorker)
   mocks.openMicrophone.mockResolvedValue(mic)
   mocks.capturePcm.mockImplementation(async (_stream, _rate, onSamples) => {
@@ -161,6 +168,21 @@ it('shows live words, sends a completed turn, and streams and finishes just its 
   chat.end()
   await vi.waitFor(() => expect(session.snapshot.state).toBe('listening'))
   expect(finishAudio).toHaveBeenCalledOnce()
+})
+
+// Main keeps the replies a voice chat speaks from alerting, by the conversation its claim names.
+it.each([
+  ['a thread on screen', true],
+  ['a Quick chat, whose thread its first spoken message makes', false]
+])('tells main the conversation it talks in: %s', async (_case, known) => {
+  let threadId: string | null = known ? 'thread' : null
+  chat = fakeTarget(() => threadId ? { threadId } : null)
+  vi.mocked(chat.target.send).mockImplementation(async () => { threadId = 'thread' })
+  await start()
+  expect(voiceConversation.mock.calls).toEqual(known ? [[7, { threadId: 'thread' }]] : [])
+  frames(405, 0.9)
+  frames(25, 0)
+  await vi.waitFor(() => expect(voiceConversation.mock.calls).toEqual([[7, { threadId: 'thread' }]]))
 })
 
 it('uses one provider recording on Send now, then accepts a new turn', async () => {
@@ -346,4 +368,23 @@ it('keeps the claim until a device that opens after End has stopped', async () =
   expect(mic.stop).toHaveBeenCalledOnce()
   expect(releaseMicrophone).toHaveBeenCalledWith(7)
   expect(mocks.capturePcm).not.toHaveBeenCalled()
+})
+
+it('keeps a local voice loaded for the whole voice chat and lets it go when the chat ends', async () => {
+  const release = vi.fn()
+  mocks.holdLocalEngine.mockReturnValue(release)
+  mocks.ttsSelection = { source: 'local', modelId: 'kitten-tts-mini', label: 'Kitten' }
+  const session = await start()
+  expect(mocks.holdLocalEngine).toHaveBeenCalledExactlyOnceWith('kitten-tts-mini', 'warm-voice')
+  expect(release).not.toHaveBeenCalled()
+
+  session.end()
+  session.end()
+  expect(release).toHaveBeenCalledOnce()
+})
+
+it('does not load a local voice when replies use a provider voice', async () => {
+  mocks.ttsSelection = { source: 'provider', providerId: 'openai', modelId: 'tts-1', label: 'OpenAI' }
+  await start()
+  expect(mocks.holdLocalEngine).not.toHaveBeenCalled()
 })

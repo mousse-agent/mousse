@@ -134,7 +134,7 @@ import type {
 import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '../shared/profiles/types'
 import type { WarmStartView } from '../shared/warmStart'
 import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent, TitleOptions } from '../shared/settings'
-import type { PillAction, PillContentBounds, PillShortcutStatus, PillSizeRequest, SystemAudioAvailability } from '../shared/pill'
+import type { PillAction, PillContentBounds, PillShapeRect, PillShortcutStatus, PillSizeRequest, SystemAudioAvailability } from '../shared/pill'
 import type { PasteResult, UndoResult } from '../shared/pillTextDelivery'
 import type { LineEditStatsSnapshot, UsageStatsSnapshot } from '../shared/lineEditStats'
 import type {
@@ -1527,7 +1527,10 @@ const api = {
     claimMicrophone: (kind: import('../shared/microphone').MicrophoneKind): Promise<import('../shared/microphone').MicrophoneClaim> =>
       invoke('speech:claimMicrophone', kind),
     releaseMicrophone: (token: number): Promise<void> =>
-      invoke('speech:releaseMicrophone', token)
+      invoke('speech:releaseMicrophone', token),
+    /** The conversation the voice chat holding this claim talks in, or null for none yet. Its replies do not alert. */
+    voiceConversation: (token: number, conversation: import('../shared/microphone').VoiceConversation | null): Promise<void> =>
+      invoke('speech:voiceConversation', token, conversation)
   },
 
   dictation: {
@@ -1825,6 +1828,23 @@ const api = {
       return () => ipcRenderer.removeListener('pill:action', handler)
     },
     resize: (size: PillSizeRequest): Promise<PillContentBounds> => invoke('pill:resize', size),
+    /**
+     * Main moves the window with the pointer from `dragStart` until `dragEnd`, which returns the window as placed. The
+     * pointer is the event's screen point (`screenX`, `screenY`).
+     */
+    dragStart: (pointer: { x: number; y: number }): Promise<void> => invoke('pill:dragStart', pointer),
+    dragMove: (pointer: { x: number; y: number }): Promise<void> => invoke('pill:dragMove', pointer),
+    dragEnd: (): Promise<PillContentBounds> => invoke('pill:dragEnd'),
+    /** The window's frame changed under the page (a drag at a screen's edge, a display change): where the bead is now. */
+    onFrame: (cb: (frame: PillContentBounds) => void): (() => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, frame: PillContentBounds) => cb(frame)
+      ipcRenderer.on('pill:frame', handler)
+      return () => ipcRenderer.removeListener('pill:frame', handler)
+    },
+    /** What the page draws, in its CSS pixels: on Windows and Linux the window takes clicks only there. */
+    setShape: (rects: PillShapeRect[]): Promise<void> => invoke('pill:setShape', rects),
+    /** macOS: clicks go through the window while the pointer is off what the page draws. */
+    setPointerThrough: (through: boolean): Promise<void> => invoke('pill:setPointerThrough', through),
     focusForTyping: (typing: boolean): Promise<boolean> => invoke('pill:focusForTyping', typing),
     deliverText: (text: string): Promise<PasteResult> => invoke('pill:deliverText', text),
     undoDelivery: (): Promise<UndoResult> => invoke('pill:undoDelivery'),
@@ -1832,6 +1852,10 @@ const api = {
     openInputPermissionSettings: (): Promise<boolean> => invoke('pill:openInputPermissionSettings'),
     openThread: (threadId: string): Promise<void> => invoke('pill:openThread', threadId),
     setCurrentThread: (threadId: string | null): Promise<void> => invoke('pill:setCurrentThread', threadId),
+    /** Voice chat talks in this bot's chat: main forwards its chat rows and its home thread's reply (null: none). */
+    followBot: (target: { botId: string; homeThreadId?: string } | null): Promise<void> => invoke('pill:followBot', target),
+    /** Opens the bot's chat in the main window. */
+    openBot: (botId: string): Promise<void> => invoke('pill:openBot', botId),
     hide: (): Promise<void> => invoke('pill:hide'),
     onHideRefused: (cb: (message: string) => void): (() => void) => {
       const handler = (_event: Electron.IpcRendererEvent, message: string) => cb(message)
