@@ -29,21 +29,21 @@ export function ThreadMarkdownImage({ src, alt }: { src?: string; alt?: string }
   if (source.kind === "file") {
     if (!isQualifiedId(threadId)) return <ThreadFileImage path={source.path} alt={alt} />;
     if (src && messageId) return <RemoteReplyImage threadId={threadId} messageId={messageId} src={src} path={source.path} alt={alt} />;
-    return <NotShown label={alt?.trim() || fileNameOf(source.path)} title={source.path} />;
+    return <PictureNotShown label={alt?.trim() || fileNameOf(source.path)} title={source.path} />;
   }
   if (source.kind === "data") return <MessageImage src={source.url} alt={alt} />;
   if (source.kind === "link") {
     const url = safeMarkdownUrl(source.url);
     if (url) return <MessageImage src={url} alt={alt} />;
   }
-  return <NotShown label={alt} />;
+  return <PictureNotShown label={alt} />;
 }
 
 function ThreadFileImage({ path, alt }: { path: string; alt?: string }) {
   const image = useFileImage(path);
   const label = alt?.trim() || fileNameOf(path);
   if (image?.url) return <MessageImage src={image.url} alt={label} title={path} />;
-  if (image?.failed) return <NotShown label={label} title={path} />;
+  if (image?.failed) return <PictureNotShown label={label} title={path} />;
   return null;
 }
 
@@ -52,11 +52,9 @@ function RemoteReplyImage({ threadId, messageId, src, path, alt }: { threadId: s
   const computer = useComputer(parseQualifiedId(threadId)?.node)?.name ?? UNKNOWN_COMPUTER_NAME;
   const label = alt?.trim() || fileNameOf(path);
   if (image.step === "ready") return <MessageImage src={image.url} alt={label} title={path} />;
-  if (image.step === "failed") return <NotShown label={label} title={path} why={pictureFailureLine(image.reason, computer)} />;
+  if (image.step === "failed") return <PictureNotShown label={label} title={path} why={pictureFailureLine(image.reason, computer)} />;
   return null;
 }
-
-const NotShown = PictureNotShown;
 
 /** A thread's image rule (`MarkdownImages`), kept at module scope so its parsed blocks stay cached. */
 export const THREAD_IMAGES: MarkdownImages = { Image: ThreadMarkdownImage };

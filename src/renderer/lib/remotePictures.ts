@@ -2,11 +2,14 @@ import { useEffect, useState } from 'react'
 import type { FileAsset } from '../../shared/types'
 import { SHOWN_IMAGE_TYPES } from '../../shared/replyImages'
 import { PICTURE_IDLE, nextPicture, pictureFailure, type PictureEvent, type PictureLoad } from './pictureLoad'
+import { useComputersStore } from './computers'
 
 /**
  * The pictures of other computers this window shows, each in one state (`pictureLoad.ts`), kept by a key its caller
- * makes (a thread's reply and path, a bot and its file's place). A read that fails for a passing reason is read again
- * after a wait; one that can't succeed says why and waits for `againPictures`.
+ * makes (a thread's reply and path, a bot and its file's place), each starting with `thread\n` or `bot\n` and the
+ * qualified id (`<node>:<id>`) of the thread or bot. A read that fails for a passing reason is read again after a wait;
+ * one that can't succeed says why and is read again when asked (`againPictures`: its chat read again) or when its
+ * computer comes back online (`followComputers`).
  */
 
 /** The waits before each read again after a passing failure. */
@@ -80,8 +83,29 @@ async function read(key: string): Promise<void> {
   }
 }
 
+/** The pictures of the computer `node` (its threads' and its bots') that could not be shown are read again now. */
+export function againPicturesOf(node: string): void {
+  againPictures(`thread\n${node}:`)
+  againPictures(`bot\n${node}:`)
+}
+
+let following = false
+
+/** A computer whose status turns online (stage 2's pushed status) has its pictures that could not be shown read again. */
+function followComputers(): void {
+  if (following) return
+  following = true
+  useComputersStore.subscribe((state, before) => {
+    if (state.statuses === before.statuses) return
+    for (const [node, status] of Object.entries(state.statuses)) {
+      if (status.kind === 'online' && before.statuses[node]?.kind !== 'online') againPicturesOf(node)
+    }
+  })
+}
+
 /** Asks for the picture of `key`, read with `reader`; a picture already shown, being read or given up on is left. */
 export function loadPicture(key: string, reader: () => Promise<FileAsset>): void {
+  followComputers()
   if (!readers.has(key)) readers.set(key, reader)
   step(key, { type: 'start' })
 }

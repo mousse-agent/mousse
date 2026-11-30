@@ -763,6 +763,26 @@ describe('a picture a bot of another computer names in its words by its full pat
     expect(picture()?.getAttribute('src')).toBe('blob:preview')
   })
 
+  it('reads it again when its computer comes back online, without the chat being read again', async () => {
+    const { takeComputerStatus } = await import('../../src/renderer/lib/computers')
+    const status = (kind: 'online' | 'offline', revision: number) => ({
+      kind, since: revision, revision,
+      links: { out: kind === 'online' ? 'ready' : 'down', in: kind === 'online' },
+      facts: { calls: true, accepted: true }
+    }) as never
+    await act(async () => takeComputerStatus({ node: NODE, status: status('offline', 1) }))
+    vi.mocked(fake.client.remoteFile).mockImplementation(async () => { throw { code: 'computer_offline', message: 'Laptop is offline.' } })
+    await open(maker(), reply(`${FOLDER}\\mocks\\panel.png`))
+    await settle()
+    expect(blocked('Laptop is offline')).not.toBeNull()
+    vi.mocked(fake.client.remoteFile).mockImplementation(async (_botId, path) => ({ path: `/home/me/.mousse/bots/remote-files/${path.split('/').pop()}`, name: 'panel.png', size: 4 }))
+    const reads = vi.mocked(fake.client.messages).mock.calls.length
+    await act(async () => takeComputerStatus({ node: NODE, status: status('online', 2) }))
+    await settle()
+    expect(vi.mocked(fake.client.messages).mock.calls.length).toBe(reads)
+    expect(picture()?.getAttribute('src')).toBe('blob:preview')
+  })
+
   it('reads it from there again when this computer let its copy go, rather than calling it missing', async () => {
     // The bot sent the file first: its copy here is known.
     await open(maker(), [message(1, { text: 'Sent.', attachments: [{ name: 'panel.png', path: 'mocks/panel.png' }] })])
