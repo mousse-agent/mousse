@@ -1757,8 +1757,11 @@ export class NetService {
     owns(node: NodeId): boolean
     /** Its paired computers, for the editor aliases. */
     computers(): LiveComputer[]
-    /** The engine's tunnels and the link to `node`; throws `TunnelError('offline')` when it is not connected. */
-    link(node: NodeId): { tunnels: EditorTunnels; link: TunnelLink }
+    /**
+     * The engine's tunnels and the link to `node`, once the computer's status lets a call through (a connecting one is
+     * waited for); a `TunnelError` with the kind's words when it does not.
+     */
+    link(node: NodeId, signal?: AbortSignal): Promise<{ tunnels: EditorTunnels; link: TunnelLink }>
   }
   setEngineEditor(editor: NetService['engineEditor']): void {
     this.engineEditor = editor
@@ -3305,7 +3308,7 @@ export class NetService {
     node: NodeId,
     signal?: AbortSignal
   ): Promise<{ tunnel: ClientTunnel; info: EditorTunnelInfo }> {
-    const { tunnels, editor, link } = await this.editorLink(node)
+    const { tunnels, editor, link } = await this.editorLink(node, signal)
     return this.track(
       (async () => {
         const tunnel = await tunnels.open(link, signal)
@@ -3354,7 +3357,7 @@ export class NetService {
     }
   }
   /** What opening or checking an editor connection to `node` needs: the service, this computer's editor settings, a session. */
-  private async editorLink(node: NodeId): Promise<{
+  private async editorLink(node: NodeId, signal?: AbortSignal): Promise<{
     tunnels: EditorTunnels
     editor: EditorSshConfig | undefined
     link: TunnelLink
@@ -3367,7 +3370,7 @@ export class NetService {
           'unknown_computer',
           'This computer has no editor alias for that computer yet.'
         )
-      return { ...this.engineEditor.link(node), editor }
+      return { ...(await this.engineEditor.link(node, signal)), editor }
     }
     this.assertFeature('netBridge')
     const rt = this.requireEnrolled(),
