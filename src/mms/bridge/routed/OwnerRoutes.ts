@@ -669,7 +669,8 @@ export class OwnerRoutes {
           throw new NetError('forbidden', undefined, { details: { reason: 'terminal_off' } })
         // A bot's terminal is read by its bot (`botTerminalOwner`), as a thread's is by its thread.
         const owner = bot ? botTerminalOwner(request.botId!) : request.threadId!
-        if (!(await this.belongs('pty', request.ptyId!, owner))) throw notFoundFor('pty', request.ptyId!, owner)
+        if (!(await this.belongs('pty', request.ptyId!, owner)) || (bot && !this.openedBy(node, request.ptyId!)))
+          throw notFoundFor('pty', request.ptyId!, owner)
       }
       const opened = await streams!.open(node, request, stillAllowed)
       audit.countRead(node, 0)
@@ -784,7 +785,7 @@ export class OwnerRoutes {
         }
         params = rest
       }
-      await this.assertOwned(method, row, params)
+      await this.assertOwned(node, method, row, params)
       if (method.startsWith('providers.')) {
         this.options.providerEvents?.admit(node, method, params)
         // Which program an agent is, and what it runs with, decide what runs here: as much as a terminal, so the same switch.
@@ -1092,7 +1093,16 @@ export class OwnerRoutes {
   }
 
   /** The thread, project and secondary ids the call names are this profile's, and the thread's. */
+  /**
+   * A bot's terminal is the computer's that opened it, and no other's: bots' ids are the callers' own, so two computers
+   * naming the same id never reach each other's shells, nor one a person here opened.
+   */
+  private openedBy(node: NodeId, ptyId: string): boolean {
+    return this.terminals.holderOf(ptyId)?.node === node
+  }
+
   private async assertOwned(
+    node: NodeId,
     method: string,
     row: RoutedRow,
     params: Record<string, unknown>
@@ -1144,6 +1154,7 @@ export class OwnerRoutes {
       if (typeof id !== 'string' || kind === 'thread') continue
       if (typeof owner !== 'string') throw new NetError('bad_request')
       if (!(await this.belongs(kind, id, owner))) throw notFoundFor(kind, id, owner)
+      if (row.target === 'bot' && kind === 'pty' && !this.openedBy(node, id)) throw notFoundFor(kind, id, owner)
     }
     if (method.startsWith('scheduled.')) this.assertAutomation(method, params)
   }

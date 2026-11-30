@@ -9,6 +9,7 @@ import { resolve } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import { PROJECT_SHELL_AGENT_ID } from '../../../../src/shared/types'
+import { botTerminalOwner } from '../../../../src/shared/bots/personal/terminal'
 import { cleanup, resources } from '../hub/fixture'
 import { fakeShells, type Spawned } from './terminalFixture'
 import { routedOwner } from './routedFixture'
@@ -73,6 +74,24 @@ describe('on the computer the terminal runs on', () => {
     expect((await o.ok('pty.bot.isAlive', { botId: 'pip', ptyId: bots })).alive).toBe(true)
     await o.ok('pty.bot.kill', { botId: 'pip', ptyId: bots })
     await o.ok('pty.kill', { threadId: thread.id, ptyId: threads })
+  }, 180_000)
+
+  it('is the computer’s that opened it: one a person here opened for a bot of the same id is not found from there', async () => {
+    const o = await routedOwner()
+    fakeShells(o.f.mms.ptyManager, resources)
+    o.policy.set(o.f.callerNode, { terminal: true })
+    const here = o.f.mms.ptyManager.create(agentId, o.f.mms.botFilesFolder('pip'), undefined, { threadId: botTerminalOwner('pip') })
+    for (const [method, params] of [
+      ['pty.bot.isAlive', {}],
+      ['pty.bot.outputSince', { afterSequence: 0 }],
+      ['pty.bot.write', { seq: 1, data: 'x' }],
+      ['pty.bot.kill', {}]
+    ] as const) {
+      const reply = await o.call(method, { botId: 'pip', ptyId: here, ...params })
+      expect(reply.ok ? 'ok' : reply.error.code, method).toBe('pty_not_found')
+    }
+    expect(o.f.mms.ptyManager.isAlive(here)).toBe(true)
+    o.f.mms.ptyManager.kill(here)
   }, 180_000)
 })
 
