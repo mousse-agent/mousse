@@ -1,6 +1,7 @@
 import type { WindowRoles } from '../windows/windowRoles'
 import type { PillWindow } from '../pill/PillWindow'
 import { pasteText, undoPaste } from '../pill/textDelivery'
+import { ACCESSIBILITY_SETTINGS_URL } from '../pill/textDelivery/keys'
 import type { SystemAudioHost } from '../pill/systemAudio'
 import { forwardPillEvent } from '../pill/pillEvents'
 import type { PillShortcutStatus, PillSizeRequest } from '../../shared/pill'
@@ -740,6 +741,12 @@ export function registerGuiIpc(
     if (!undo) return { status: 'refused', reason: 'expired-undo' }
     if (pill.window.isFocused()) pill.focusForTyping(false)
     return undoPaste(undo)
+  })
+  registerHandler('pill:openInputPermissionSettings', async (event): Promise<boolean> => {
+    requirePill(event.sender.id)
+    if (process.platform !== 'darwin') return false
+    await shell.openExternal(ACCESSIBILITY_SETTINGS_URL)
+    return true
   })
   registerHandler('pill:setCurrentThread', (event, threadId: unknown) => {
     const pill = requirePill(event.sender.id)

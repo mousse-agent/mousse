@@ -5,11 +5,11 @@ import { INPUT_HELPER_REFUSAL_REASONS, type KeyFailure } from '../../../shared/p
 
 type KeyResult = { status: 'sent'; target: string } | ({ status: 'refused' } & KeyFailure)
 
-const accessibilitySettings = 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+export const ACCESSIBILITY_SETTINGS_URL = 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
 
 function refused(reason: KeyFailure['reason']): KeyResult {
   return reason === 'accessibility'
-    ? { status: 'refused', reason, openSettings: accessibilitySettings }
+    ? { status: 'refused', reason, openSettings: ACCESSIBILITY_SETTINGS_URL }
     : { status: 'refused', reason }
 }
 

@@ -1800,6 +1800,8 @@ const api = {
     focusForTyping: (typing: boolean): Promise<boolean> => invoke('pill:focusForTyping', typing),
     deliverText: (text: string): Promise<PasteResult> => invoke('pill:deliverText', text),
     undoDelivery: (): Promise<UndoResult> => invoke('pill:undoDelivery'),
+    /** Available when delivery reports the Accessibility settings link. Returns false off macOS. */
+    openInputPermissionSettings: (): Promise<boolean> => invoke('pill:openInputPermissionSettings'),
     openThread: (threadId: string): Promise<void> => invoke('pill:openThread', threadId),
     setCurrentThread: (threadId: string | null): Promise<void> => invoke('pill:setCurrentThread', threadId),
     hide: (): Promise<void> => invoke('pill:hide'),
