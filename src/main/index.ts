@@ -294,6 +294,10 @@ function startGuiApp(): void {
         // A cold toggle starts from a hidden pill, so the first press shows it.
         showOnReady: !(pendingPillActions && launchPillAction === 'toggle-pill'),
         settings: () => pillSettings,
+        isMeetingRecording: sender => controller.runWithSender(sender, async () => {
+          const { active } = await controller.request<{ active: boolean }>('meetings.active')
+          return active
+        }),
         savePosition: (layout: string, position: PillPosition) =>
           controller.request('settings.set', { partial: { pill: { position: { [layout]: position } } } }),
         onVisibilityChanged: refreshPillTray,
@@ -350,7 +354,7 @@ function startGuiApp(): void {
       toggle: () => {
         if (isQuitting || quitAndStopService.closing) return
         if (pillWindow) {
-          pillWindow.setVisible(!pillWindow.window.isVisible())
+          pillWindow.toggleVisibility()
           return
         }
         void setPillEnabled(true).catch((error: unknown) => {

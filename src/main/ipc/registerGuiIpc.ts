@@ -741,9 +741,14 @@ export function registerGuiIpc(
     requirePill(event.sender.id)
     await services.pill?.openMousse()
   })
-  registerHandler('pill:hide', (event) => {
-    requirePill(event.sender.id)
-    return services.pill?.hide()
+  registerHandler('pill:hide', async (event) => {
+    const pill = requirePill(event.sender.id)
+    try {
+      await services.pill?.hide()
+    } catch (error) {
+      if (!(error instanceof MmsProtocolError) || error.code !== 'meeting_recording') throw error
+      pill.notifyHideRefused()
+    }
   })
   registerHandler('pill:quit', (event) => {
     requirePill(event.sender.id)
@@ -1400,6 +1405,10 @@ export function registerGuiIpc(
     const binding = guiMms.getWindowBindingForSender(senderId)
     if (windows.roleOf(win) === 'pill') {
       if (binding && event.profileId === binding.profileId) {
+        if (!replay && event.type === 'meetings.activeChanged' && (event.data as { active?: boolean } | null)?.active) {
+          const pill = services.pill?.getWindow()
+          if (pill?.window === win) pill.recordingStarted()
+        }
         forwardPillEvent(event, pillPresentation(win), (channel, data) => win.webContents.send(channel, data))
       }
       return
@@ -1964,6 +1973,8 @@ export function registerGuiIpc(
   })
 
   guiMms.on('window-resnapshot', ({ senderId, subscribed }: { senderId: number; subscribed?: boolean }) => {
+    const win = windowBySender(senderId)
+    if (win && !win.isDestroyed()) win.webContents.send('meetings:activeChanged')
     if (isPillSender(senderId)) {
       void catchUpPill(senderId)
       return
@@ -1983,7 +1994,10 @@ export function registerGuiIpc(
   guiMms.on('window-session-reopened', ({ senderId }: { senderId: number }) => {
     // What the window remembers of where its threads work may have changed meanwhile (`app.onWindowReconnected`).
     const win = windowBySender(senderId)
-    if (win && !win.isDestroyed()) win.webContents.send('app:windowReconnected')
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('app:windowReconnected')
+      win.webContents.send('meetings:activeChanged')
+    }
     if (isPillSender(senderId)) {
       void catchUpPill(senderId)
       return
@@ -3584,7 +3598,11 @@ export function registerGuiIpc(
     ipcMain.on('app:warmStartView', (event) => answerWarmStartView(event))
   }
   registerHandler('profiles:status', () => guiMms.request('profiles.status'))
-  registerHandler('profiles:bind', (_e, profile: string) => guiMms.request('profiles.bind', { profile }))
+  registerHandler('profiles:bind', async ({ sender }, profile: string) => {
+    const result = await guiMms.request('profiles.bind', { profile })
+    if (!sender.isDestroyed()) sender.send('meetings:activeChanged')
+    return result
+  })
   registerHandler('profiles:create', (_e, input: unknown) => guiMms.request('profiles.create', input))
   registerHandler('profiles:update', (_e, input: unknown) => guiMms.request('profiles.update', input))
   // A profile archived or removed is not shown at the next launch.
