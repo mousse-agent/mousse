@@ -88,6 +88,7 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.systemInstructions.set': { botId, text: 'My own rules.', window: 'person' },
     'bots.devices.get': { botId },
     'bots.devices.set': { botId, access: { mode: 'this_computer' } },
+    'bots.offers.outcome': { botId, offerId: '0d6b3b62-8a5b-4b0c-9f1e-2f6c1d1a7b10', state: 'delivered' },
     'bots.browser.get': { botId },
     'bots.browser.open': { botId },
     'bots.browser.hold': { botId, viewId: 'v1', request: { op: 'take' } },

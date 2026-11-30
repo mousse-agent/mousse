@@ -1829,6 +1829,21 @@ export class BotStore {
     return this.run('UPDATE bot_activations SET trigger_json = ? WHERE id = ?', JSON.stringify(trigger), id) > 0
   }
 
+  /**
+   * An owner's message joined or continued chat activation `id` (issue #2490 stage 2): the turn keeps the run token of its
+   * grant only when that message carried one too (its window holds the grant), and then the newer one. A message with
+   * none (another window, another device) leaves the turn with none, so nothing it offers from then on is sent on its
+   * own. Inside the caller's transaction.
+   */
+  narrowOwnerRun(id: string, run: string | undefined): void {
+    const row = this.activation(id)
+    const held = row?.trigger.kind === 'manual' ? row.trigger.owner?.run : undefined
+    if (!row || held === undefined || held === run) return
+    const { run: _dropped, ...owner } = (row.trigger as { owner: BotOwnerTurn }).owner
+    const trigger = { ...row.trigger, owner: run ? { ...owner, run } : owner }
+    this.run('UPDATE bot_activations SET trigger_json = ? WHERE id = ?', JSON.stringify(trigger), id)
+  }
+
   /** A running activation waits for the internet, or no longer does. False when it is not running (or did not wait). */
   setOffline(id: string, offline: boolean): boolean {
     return offline
@@ -2583,6 +2598,11 @@ export class BotStore {
     return row ? messageOf(row) : undefined
   }
 
+  /** Replaces a message's cards (an offer's outcome, issue #2490): Mousse's own cards only, never the bot's. */
+  setMessageCards(messageId: string, cards: readonly BotCard[]): boolean {
+    return this.run('UPDATE bot_messages SET cards_json = ? WHERE id = ?', cards.length ? JSON.stringify(cards) : null, messageId) > 0
+  }
+
   /** Sets the owner's reaction on a message (one per message: a new one replaces it), or removes it (`null`). */
   setOwnerReaction(messageId: string, emoji: string | null, at: string): boolean {
     return this.run('UPDATE bot_messages SET owner_reaction = ?, owner_reaction_at = ? WHERE id = ?', emoji, emoji === null ? null : at, messageId) > 0
@@ -3122,11 +3142,11 @@ export class BotStore {
   }
 
   /**
-   * How many chat rows of any bot whose id starts with `prefix` were kept at or after `since` (ISO): the offered
-   * messages this computer kept in the last hour.
+   * How many receipts kept under `owner` (`bot_memory_state` rows whose value says `at`) were kept at or after `since`
+   * (ISO): the offered messages this computer kept in the last hour, whether their chat rows are still there or not.
    */
-  countRowsSince(prefix: string, since: string): number {
-    return num(this.get('SELECT COUNT(*) AS n FROM bot_messages WHERE substr(id, 1, ?) = ? AND at >= ?', prefix.length, prefix, since)?.n) ?? 0
+  countReceiptsSince(owner: string, since: string): number {
+    return num(this.get("SELECT COUNT(*) AS n FROM bot_memory_state WHERE bot_id = ? AND json_extract(value, '$.at') >= ?", owner, since)?.n) ?? 0
   }
 
   /** How many of bot `botId`'s chat rows whose id starts with `prefix` came after row `afterSeq`. */

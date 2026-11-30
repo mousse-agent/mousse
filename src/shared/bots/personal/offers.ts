@@ -20,10 +20,37 @@ export const BOT_OFFER_TOOL = 'bot_offer'
  * says `bots.chat.send` version 3 or more in `net.info` takes it; an older one is never sent it.
  */
 export const BOT_OFFERS_KEY = 'offers'
-/** The offers the computer the owner writes from takes; one kind so far. */
+/** The offers the computer the owner writes from takes: offered messages, each sent by a person there (stage 1). */
 export const BOT_OFFERS_VERSION = 1
+/**
+ * It also says what becomes of each (`bots.offers.outcome`) and may hold a grant for the chat (stage 2): the offers of a
+ * turn its granting window started carry that message's run token back (`BOT_OFFER_RUN_KEY`).
+ */
+export const BOT_OFFERS_REPORTED = 2
+/** What `offers` may say. */
+export type BotOffersTaken = typeof BOT_OFFERS_VERSION | typeof BOT_OFFERS_REPORTED
+export const isOffersTaken = (value: unknown): value is BotOffersTaken => value === BOT_OFFERS_VERSION || value === BOT_OFFERS_REPORTED
 /** The `bots.chat.send` version from which a bot's computer takes `offers`. */
 export const BOT_OFFERS_SEND_VERSION = 3
+/** The `bots.chat.send` version from which it takes `offers: 2` and a run token: it reports outcomes and takes grants. */
+export const BOT_GRANT_SEND_VERSION = 4
+/**
+ * The key the router of the computer the owner writes from adds to a message sent from the window that holds that chat's
+ * grant (`bots.chat.send`): a token it made for this message alone and keeps with the grant. The bot's computer keeps it on
+ * the turn the message starts and stamps it on that turn's offers; the model never sees or sets it.
+ */
+export const BOT_OFFER_RUN_KEY = 'run'
+/** A run token: a UUID, lower case. */
+export const isRunToken = (value: unknown): value is string => isOfferId(value)
+
+/** An offer older than this is expired: never sent, by Send or by a grant. */
+export const OFFER_TTL_MS = 24 * 60 * 60_000
+/** A grant ends after this long without a message from its window or a message it sent on. */
+export const CHAT_GRANT_IDLE_MS = 10 * 60_000
+/** A grant ends this long after it was opened, however busy. */
+export const CHAT_GRANT_MAX_MS = 60 * 60_000
+/** At most this many bots of this computer in one grant. */
+export const MAX_CHAT_GRANT_RECIPIENTS = 8
 
 /** At most this many offers from one chat turn. */
 export const MAX_OFFERS_PER_TURN = 3
@@ -63,6 +90,42 @@ export interface BotOfferCard {
   node?: string
   /** Another device only: this offer is for the device reading it. */
   forYou?: true
+  /**
+   * The run token of the owner's message that started the turn (`BOT_OFFER_RUN_KEY`), stamped by the bot's computer from
+   * that turn: only the device it is for gets it, and sends the offer on its own only under the grant that made it.
+   */
+  run?: string
+  /**
+   * What became of it, as the device it is for said (`bots.offers.outcome`); `queued` until then, and `unsupported` when
+   * that device does not say (an older Mousse). Absent on an offer made before outcomes.
+   */
+  state?: BotOfferStored
+  /** `delivered`: the name of the bot it was sent to there. */
+  sentTo?: string
+  /** When `state` last changed. */
+  stateAt?: string
+}
+
+/** What the device an offer is for may report of it. */
+export const BOT_OFFER_OUTCOMES = ['delivered', 'busy', 'expired'] as const
+export type BotOfferOutcome = (typeof BOT_OFFER_OUTCOMES)[number]
+export const isBotOfferOutcome = (value: unknown): value is BotOfferOutcome => typeof value === 'string' && (BOT_OFFER_OUTCOMES as readonly string[]).includes(value)
+/** What the bot's computer keeps on an offer's card. */
+export type BotOfferStored = 'queued' | 'unsupported' | BotOfferOutcome
+
+/** Whether an offer made at `at` is past its time (`OFFER_TTL_MS`) at `now`. A time that can't be read is past. */
+export function offerExpired(at: string, now: number): boolean {
+  const made = Date.parse(at)
+  return !Number.isFinite(made) || now - made > OFFER_TTL_MS
+}
+
+/**
+ * Where an offer stands, as the chat of the bot that offered it shows it: what the device it is for said, and `unknown`
+ * when it is past its time with nothing said (a report that was lost).
+ */
+export function offerShownState(card: Pick<BotOfferCard, 'state'>, at: string, now: number): BotOfferStored | 'unknown' {
+  const state = card.state ?? 'queued'
+  return state === 'queued' && offerExpired(at, now) ? 'unknown' : state
 }
 
 /** Why `message` can't be offered, in words for the bot, or undefined when it can. */
@@ -93,12 +156,13 @@ export function plainOffer(card: Pick<BotOfferCard, 'computer' | 'message' | 'to
 const quote = (message: string): string => message.split('\n').map((line) => (line ? `> ${line}` : '>')).join('\n')
 
 /**
- * The card as `device` gets it from the bot's computer: never the node id kept there, and `forYou` when the offer is
- * that device's. With no device (a stream every device may read), never for anyone.
+ * The card as `device` gets it from the bot's computer: never the node id kept there, and `forYou` with the run token
+ * when the offer is that device's. With no device (a stream every device may read), never for anyone.
  */
 export function offerCardFor(card: BotOfferCard, device: string | undefined): BotOfferCard {
-  const { node, forYou: _forYou, ...rest } = card
-  return { ...rest, ...(device !== undefined && node !== undefined && node === device ? { forYou: true as const } : {}) }
+  const { node, forYou: _forYou, run, ...rest } = card
+  const mine = device !== undefined && node !== undefined && node === device
+  return { ...rest, ...(mine ? { forYou: true as const, ...(run ? { run } : {}) } : {}) }
 }
 
 /**
@@ -117,8 +181,9 @@ export function offeredRowText(input: { fromName: string; computer: string; mess
  * - `offline`: it can't be checked against the offering bot's computer now, so it was not sent.
  * - `unsupported`: the computer it would go to, or the one it came from, takes no offered messages (an older Mousse).
  * - `unknown`: a Send whose answer was lost: looked up here by the offer's id before Send is offered again.
+ * - `expired`: past its time (`OFFER_TTL_MS`), or made under a grant that ended: never sent.
  */
-export type BotOfferState = 'queued' | 'delivered' | 'busy' | 'offline' | 'unsupported' | 'unknown'
+export type BotOfferState = 'queued' | 'delivered' | 'busy' | 'offline' | 'unsupported' | 'unknown' | 'expired'
 
 /** A bot of this computer an offered message may be sent to. */
 export interface BotOfferRecipient {
@@ -147,7 +212,8 @@ export const BOT_OFFER_REFUSALS = {
   recipient_gone: 'That bot is no longer on this computer.',
   sender_blocked: "Messages from that computer's bots can't be sent here now.",
   too_many: `This computer took ${MAX_OFFERS_KEPT_PER_HOUR} offered messages in the last hour. Try again later.`,
-  too_large: 'This message is too large to send.'
+  too_large: 'This message is too large to send.',
+  offer_expired: 'This offer expired.'
 } as const
 export type BotOfferRefusal = keyof typeof BOT_OFFER_REFUSALS
 export const isBotOfferRefusal = (value: unknown): value is BotOfferRefusal => typeof value === 'string' && Object.hasOwn(BOT_OFFER_REFUSALS, value)
@@ -169,11 +235,79 @@ export interface BotOfferApi {
     params: { botId: string; messageId: string; seq: number; offerId: string; message: string; to: string }
     result: { state: 'delivered'; delivered: BotOfferDelivered; replayed?: true }
   }
-  /** `offerIds`: the offers of that chat the window shows, at most `MAX_OFFER_STATE_IDS`. */
+  /**
+   * `offerIds`: the offers of that chat the window shows, at most `MAX_OFFER_STATE_IDS`. `expired`: those of them made
+   * under a grant that is not open now (it ended, or this computer restarted since), which are never sent; one past its
+   * time the window tells from its row. Absent from an older service.
+   */
   'bots.remote.offerState': {
     params: { botId: string; offerIds: string[] }
-    result: { recipients: BotOfferRecipient[]; delivered: Record<string, BotOfferDelivered> }
+    result: { recipients: BotOfferRecipient[]; delivered: Record<string, BotOfferDelivered>; expired?: string[] }
   }
 }
 /** The most offers one `bots.remote.offerState` names. */
 export const MAX_OFFER_STATE_IDS = 200
+
+/**
+ * Why a chat grant ended (`BotChatGrantView.ended`):
+ * - `ended`: End access.
+ * - `left`: its window left the chat, or `closed`: closed.
+ * - `idle`: nothing for `CHAT_GRANT_IDLE_MS`, or `expired`: `CHAT_GRANT_MAX_MS` since it opened.
+ * - `offline`: the chat's connection to the bot's computer dropped or came back anew (either computer restarted).
+ * - `private`: a bot it named was made private here, or no longer takes offered messages.
+ * - `blocked`: the bot's computer was blocked here, or `removed`: removed, or no longer lists the bot.
+ */
+export const CHAT_GRANT_ENDS = ['ended', 'left', 'closed', 'idle', 'expired', 'offline', 'private', 'blocked', 'removed'] as const
+export type BotChatGrantEnd = (typeof CHAT_GRANT_ENDS)[number]
+
+/**
+ * A chat grant ("Allow for this chat", issue #2490 stage 2) as a window sees it. It is kept on this computer alone, for
+ * one bot of another computer: while it is open, what that bot offers one of `recipients` is sent here without a Send,
+ * when the turn that offered it was started by a message from the window that opened it.
+ */
+export interface BotChatGrantView {
+  active: boolean
+  /** This window opened it: its messages are covered, and it ends it. Another window shows it only. */
+  mine?: true
+  /** The bots of this computer it names. */
+  recipients: BotOfferRecipient[]
+  openedAt?: string
+  /**
+   * When it ends unless its window sends a message first: the earlier of its idle time and its end. Windows learn that
+   * it opened or ended from `bots.changed` with `grant` (the bot's qualified id), and read it again.
+   */
+  endsAt?: string
+  /** None is open: why the last one ended, while this computer remembers. */
+  ended?: BotChatGrantEnd
+  /** The bot's computer takes no grants (an older Mousse): offers there wait for Send, as before. */
+  unsupported?: true
+}
+
+/**
+ * Why a grant was not opened. Only the code crosses into the window, which says it in these words.
+ */
+export const BOT_GRANT_REFUSALS = {
+  grant_unsupported: "That bot's computer needs a newer Mousse to allow this.",
+  grant_elsewhere: 'Another window allowed this chat. End it there first.',
+  grant_not_shown: 'Open the chat first, then allow it.',
+  grant_offline: "That bot's computer is offline.",
+  grant_recipients: 'Pick at least one bot that takes messages from your bots on other computers.',
+  recipient_closed: BOT_OFFER_REFUSALS.recipient_closed,
+  recipient_gone: BOT_OFFER_REFUSALS.recipient_gone,
+  sender_blocked: BOT_OFFER_REFUSALS.sender_blocked
+} as const
+export type BotGrantRefusal = keyof typeof BOT_GRANT_REFUSALS
+export const isBotGrantRefusal = (value: unknown): value is BotGrantRefusal => typeof value === 'string' && Object.hasOwn(BOT_GRANT_REFUSALS, value)
+
+/**
+ * The window's calls about chat grants, served by this computer alone and never routed or offered to another device:
+ * open one (a person at a Mousse window showing that chat), end it (that window), and read it (any window).
+ */
+export const BOT_GRANT_METHODS = ['bots.remote.grantOpen', 'bots.remote.grantEnd', 'bots.remote.grantState'] as const
+export type BotGrantMethod = (typeof BOT_GRANT_METHODS)[number]
+export interface BotGrantApi {
+  /** `botId`: the bot of another computer (qualified id). `recipients`: bots of this computer. */
+  'bots.remote.grantOpen': { params: { botId: string; recipients: string[] }; result: { grant: BotChatGrantView } }
+  'bots.remote.grantEnd': { params: { botId: string }; result: { grant: BotChatGrantView } }
+  'bots.remote.grantState': { params: { botId: string }; result: { grant: BotChatGrantView } }
+}

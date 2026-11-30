@@ -1,4 +1,4 @@
-import type { BotOfferApi } from '../../shared/bots/personal/offers'
+import type { BotGrantApi, BotOfferApi } from '../../shared/bots/personal/offers'
 import type { BotSummary } from '../../shared/bots/personal/chat'
 import type { BotComputerChoice, BotElsewhereComputer } from '../../shared/bots/personal/methods'
 import type { BotTransferResult } from '../../shared/bots/personal/transfer'
@@ -49,4 +49,10 @@ export interface BotRouterPort {
   offerSend?(ctx: HandlerContext, input: BotOfferApi['bots.remote.offerSend']['params']): Promise<BotOfferApi['bots.remote.offerSend']['result']>
   /** The bots here an offer may go to, and which offers of one chat are kept here (`bots.remote.offerState`). */
   offerState?(ctx: HandlerContext, input: BotOfferApi['bots.remote.offerState']['params']): BotOfferApi['bots.remote.offerState']['result']
+  /** "Allow for this chat": opens the chat's grant (`bots.remote.grantOpen`, issue #2490 stage 2). */
+  grantOpen?(ctx: HandlerContext, input: BotGrantApi['bots.remote.grantOpen']['params']): Promise<BotGrantApi['bots.remote.grantOpen']['result']>
+  /** End access (`bots.remote.grantEnd`). */
+  grantEnd?(ctx: HandlerContext, input: BotGrantApi['bots.remote.grantEnd']['params']): BotGrantApi['bots.remote.grantEnd']['result']
+  /** The chat's grant as a window sees it (`bots.remote.grantState`). */
+  grantState?(ctx: HandlerContext, input: BotGrantApi['bots.remote.grantState']['params']): Promise<BotGrantApi['bots.remote.grantState']['result']>
 }

@@ -113,8 +113,11 @@ export interface PersonalBotsClient {
   editMemory(botId: string, ref: string, text: string): Promise<BotMemoryEntry>
   /** Which of the owner's devices reach the bot, and the devices to pick from. An older service lacks it and rejects. */
   devices(botId: string): Promise<BotDevicesView>
-  /** Saves which devices reach the bot; only this computer's window and command line may. */
-  setDevices(botId: string, access: BotDeviceAccess): Promise<BotDevicesView>
+  /**
+   * Saves which devices reach the bot; only this computer's window and command line may. `closeOffers`: Make private of a
+   * bot of another computer, which takes no offered messages there either (when that computer takes the word).
+   */
+  setDevices(botId: string, access: BotDeviceAccess, closeOffers?: boolean): Promise<BotDevicesView>
   /** Opens or closes a bot of this computer to offered messages (About; Make private closes it). An older service rejects. */
   setOffers(botId: string, open: boolean): Promise<BotDevicesView>
   /** Send on a message a bot of another computer offered for a bot here (issue #2490): a person at this window only. */
@@ -183,7 +186,7 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     forgetMemory: async (botId, id) => { await call('bots.memory.forget', { botId, id }) },
     editMemory: async (botId, ref, text) => (await call('bots.memory.edit', { botId, id: ref, text })).entry,
     devices: (botId) => transport.request<BotDevicesView>('bots.devices.get', { botId }),
-    setDevices: (botId, access) => transport.request<BotDevicesView>('bots.devices.set', { botId, access }),
+    setDevices: (botId, access, closeOffers) => transport.request<BotDevicesView>('bots.devices.set', { botId, access, ...(closeOffers ? { offers: false } : {}) }),
     setOffers: (botId, open) => transport.request<BotDevicesView>('bots.devices.offers', { botId, open }),
     offerSend: (input) => transport.request<BotOfferApi['bots.remote.offerSend']['result']>('bots.remote.offerSend', input),
     offerState: (botId, offerIds) => transport.request<BotOfferApi['bots.remote.offerState']['result']>('bots.remote.offerState', { botId, offerIds })

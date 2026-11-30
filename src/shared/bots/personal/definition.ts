@@ -356,9 +356,15 @@ export interface BotOwnerTurn {
   node?: string
   /**
    * The other device takes offered messages for its own bots (`BOT_OFFERS_VERSION`, issue #2490): its window's router
-   * said so with the owner's message. A chat turn it started may offer it a message (`bot_offer`). Older builds ignore it.
+   * said so with the owner's message. A chat turn it started may offer it a message (`bot_offer`). `2`: it also reports
+   * what becomes of each (`BOT_OFFERS_REPORTED`). Older builds ignore it.
    */
-  offers?: 1
+  offers?: 1 | 2
+  /**
+   * The run token the device's router sent with the message, when its window holds a grant for this chat
+   * (`BOT_OFFER_RUN_KEY`): the turn's offers carry it back. Kept with `offers: 2` only.
+   */
+  run?: string
   /**
    * The device was saved but can't be read (a bad saved value): the turn, and what it sets up, only reads the owner's
    * threads (`savedDevice`). `limit` is then the strictest, for builds that ignore this.

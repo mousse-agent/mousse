@@ -639,7 +639,9 @@ export class BridgeProfileService {
         devices: () => botReach.devices(),
         // The account's devices whether connected now or not: a choice sent from another device may name only these.
         known: () => this.peers.accountDevices(),
-        changed: (botId) => services.personalBots?.reachChanged(botId)
+        changed: (botId) => services.personalBots?.reachChanged(botId),
+        // Make private from a device closes the bot to offered messages here (`offers: false`); a device never opens it.
+        offers: services.botOfferAccess
       },
       // The bots feed and one bot's chat, read by the device that opened them alone.
       openStream: async (reader, stream, caller) => {
@@ -877,6 +879,7 @@ export class BridgeProfileService {
       marks: services.botMarks,
       onTransferred: () => void this.remoteBots.reconcile(),
       blocked: (node) => rt.policy.isBlocked(node),
+      offersClosed: (listener) => services.botOfferAccess.onClosed(listener),
       online: (node) => this.router.isOnline(node),
       name: (node) => this.router.computer(node).name,
       self: () => rt.identity.self()?.node,

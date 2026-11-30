@@ -66,10 +66,10 @@ describe('an offered message over a one-way pairing', () => {
       params
     )
   /** The owner writes to Loki from a PC window; the Mac's chat turn it queued, set running as a provider would. */
-  const ownerWrites = async (text: string, id: string) => {
+  const ownerWrites = async (text: string, id: string, local = false) => {
     // The turn before has ended, so this message starts a turn of its own rather than joining that one.
     macStore().run("UPDATE bot_activations SET status = 'done', ended_at = ? WHERE bot_id = ? AND status = 'running'", new Date().toISOString(), loki)
-    await pc.dispatch('bots.chat.send', { botId: q, text, clientRequestId: id })
+    await pc.dispatch('bots.chat.send', { botId: q, text, clientRequestId: id }, local)
     let activation: ReturnType<BotStore['laneActivations']>[number] | undefined
     await eventually(() => {
       activation = macStore().laneActivations(loki, 'chat', ['queued']).find((row) => row.idempotencyKey === `chat:${id}`)
@@ -118,8 +118,10 @@ describe('an offered message over a one-way pairing', () => {
 
   it('is offered by the Mac bot, read by the PC on its own stream, and kept once on the PC by a person', async () => {
     const turn = await ownerWrites('If the build breaks, tell Alpha.', 'one-way-1')
-    // The PC's router said with the owner's message that the PC takes offers; the Mac kept it on that turn.
-    expect(turn.trigger).toMatchObject({ kind: 'manual', owner: { node: pcOnMac, offers: 1 } })
+    // The PC's router said with the owner's message that the PC takes offers and reports them; the Mac kept it on that
+    // turn. No grant: no run token.
+    expect(turn.trigger).toMatchObject({ kind: 'manual', owner: { node: pcOnMac, offers: 2 } })
+    expect((turn.trigger as { owner?: { run?: unknown } }).owner?.run).toBeUndefined()
     const offered = mac.mms.personalBots!.tools.bots!.offer!(loki, turn.id, { message: 'Build 412 fails on the login page.', to: 'Alpha', requestKey: 'k1' })
     expect(offered).toMatchObject({ offerId: expect.any(String) })
 
@@ -172,4 +174,109 @@ describe('an offered message over a one-way pairing', () => {
     }
     expect(macCalledPc()).toBe(0)
   }, 120_000)
+
+  describe('with "Allow for this chat" (stage 2)', () => {
+    /** The PC's window-1, or with `local` its second window, as the harness's `dispatch` names them. */
+    const grantOpen = (local = false) => pc.dispatch('bots.remote.grantOpen', { botId: q, recipients: [alpha] }, local) as Promise<{ grant: Record<string, unknown> }>
+    const grantState = async (local = false) => ((await pc.dispatch('bots.remote.grantState', { botId: q }, local)) as { grant: Record<string, unknown> }).grant
+    /** The PC's window-1 shows Loki's chat, with its stream open, then allows it for Alpha. */
+    const allow = async () => {
+      await vi.waitFor(() => expect(pc.mms.bridge.remoteBots.row(macOnPc, loki)?.offline).toBeUndefined(), { timeout: 60_000 })
+      await pc.dispatch('bots.focus', { botId: q, focused: true })
+      await vi.waitFor(() => expect(pc.mms.bridge.botRouter.attached.state().find((chat) => chat.botId === loki)?.open).toBe(true), { timeout: 30_000 })
+      return grantOpen()
+    }
+    const runOf = (turn: { trigger: unknown }) => (turn.trigger as { owner?: { run?: string } }).owner?.run
+    const offer = (turnId: string, message: string, to: string) => mac.mms.personalBots!.tools.bots!.offer!(loki, turnId, { message, to, requestKey: `k-${Math.random()}` })
+    const onMac = (offerId: string) => mac.mms.personalBots!.service.chatList(loki, { limit: 200 }).messages.find((row) => row.id === `bm_offer_${offerId}`)!.cards!.find((card) => card.type === 'offer') as BotOfferCard
+    const ended = async (reason: string) => vi.waitFor(async () => expect(await grantState()).toMatchObject({ active: false, ended: reason }), { timeout: 60_000 })
+
+    it('sends a granted bot\'s offer with no Send, once, and the Mac hears it went; a second window sees it and does nothing else', async () => {
+      expect((await allow()).grant).toMatchObject({ active: true, mine: true, recipients: [{ botId: alpha, name: 'Alpha' }] })
+      const before = keptOnPc(alpha).length
+      const turn = await ownerWrites('If the build breaks, tell Alpha.', 'grant-1')
+      expect(runOf(turn)).toEqual(expect.any(String))
+      const { offerId } = offer(turn.id, 'Build 413 fails too.', 'Alpha')
+      await vi.waitFor(() => expect(keptOnPc(alpha)).toHaveLength(before + 1), { timeout: 30_000 })
+      await vi.waitFor(() => expect(onMac(offerId)).toMatchObject({ state: 'delivered', sentTo: 'Alpha' }), { timeout: 30_000 })
+      // The stream brings the offer in again, with its outcome: still once.
+      await vi.waitFor(() => expect(offerIn(copied().find((row) => row.id === `bm_offer_${offerId}`)!).state).toBe('delivered'), { timeout: 30_000 })
+      expect(keptOnPc(alpha)).toHaveLength(before + 1)
+
+      // The second window: it sees the grant, can't end it or take it, and its messages carry no token.
+      expect(await grantState(true)).toMatchObject({ active: true, recipients: [{ botId: alpha, name: 'Alpha' }] })
+      expect(await grantState(true)).not.toHaveProperty('mine')
+      expect(codeOf(await pc.dispatch('bots.remote.grantEnd', { botId: q }, true).catch((error: unknown) => error))).toBe('grant_elsewhere')
+      const second = await ownerWrites('From the other window.', 'grant-w2', true)
+      expect(runOf(second)).toBeUndefined()
+      expect(runOf(await ownerWrites('From the first window again.', 'grant-w1-again'))).toEqual(expect.any(String))
+
+      // End access, from the window that allowed it.
+      expect(((await pc.dispatch('bots.remote.grantEnd', { botId: q })) as { grant: unknown }).grant).toMatchObject({ active: false, ended: 'ended' })
+      expect(macCalledPc()).toBe(0)
+    }, 240_000)
+
+    it('a forged token, an older Mac and a lost report: never sent on its own, refused, told again', async () => {
+      await allow()
+      // A turn whose token the PC never issued: expired, and the Mac hears so.
+      const turn = await ownerWrites('Tell Alpha.', 'grant-forged')
+      const trigger = { ...(turn.trigger as object), owner: { ...(turn.trigger as { owner: object }).owner, run: '6f1d2a8e-4b0c-4c3e-9a1b-7d2e5f3a9c11' } }
+      macStore().run('UPDATE bot_activations SET trigger_json = ? WHERE id = ?', JSON.stringify(trigger), turn.id)
+      const before = keptOnPc(alpha).length
+      const forged = offer(turn.id, 'Forged token.', 'Alpha')
+      await vi.waitFor(() => expect(onMac(forged.offerId).state).toBe('expired'), { timeout: 30_000 })
+      expect(keptOnPc(alpha)).toHaveLength(before)
+
+      // A report the Mac lost: told again when the offer next comes in (the chat's stream opens again).
+      const turn2 = await ownerWrites('Tell Alpha again.', 'grant-lost')
+      const lost = vi.spyOn(mac.mms.personalBots!.service, 'offerOutcome').mockImplementationOnce(() => { throw Object.assign(new Error('lost'), { code: 'internal' }) })
+      const kept = offer(turn2.id, 'Report lost once.', 'Alpha')
+      await vi.waitFor(() => expect(keptOnPc(alpha)).toHaveLength(before + 1), { timeout: 30_000 })
+      await vi.waitFor(() => expect(lost).toHaveBeenCalled(), { timeout: 30_000 })
+      expect(onMac(kept.offerId).state).toBe('queued')
+      lost.mockRestore()
+      await pc.dispatch('bots.focus', { botId: q, focused: false })
+      await pc.dispatch('bots.focus', { botId: q, focused: true })
+      await vi.waitFor(() => expect(onMac(kept.offerId)).toMatchObject({ state: 'delivered', sentTo: 'Alpha' }), { timeout: 30_000 })
+      // Leaving the chat ended that grant.
+      await ended('left')
+
+      // A Mac from before grants: refused, and no wider way.
+      const client = (pcRouter() as unknown as { options: { client: RoutedClient } }).options.client
+      const versions = vi.spyOn(client, 'botVersions').mockResolvedValue({ 'bots.chat.send': 3 })
+      try {
+        expect(codeOf(await grantOpen().catch((error: unknown) => error))).toBe('grant_unsupported')
+        expect(await grantState()).toMatchObject({ active: false, unsupported: true })
+      } finally {
+        versions.mockRestore()
+      }
+      expect(macCalledPc()).toBe(0)
+    }, 240_000)
+
+    it.each([
+      ['private', 'Make private of Alpha', async () => { await pc.dispatch('bots.devices.offers', { botId: alpha, open: false }) }, async () => { await pc.dispatch('bots.devices.offers', { botId: alpha, open: true }) }],
+      ['blocked', 'blocking the Mac', async () => { await pc.dispatch('bridge.policy', { node: macOnPc, blocked: true }, true) }, async () => { await pc.dispatch('bridge.policy', { node: macOnPc, blocked: false }, true); await fabric.connect(pc, macOnPc) }],
+      ['removed', 'the Mac leaving the PC out of Loki\'s Devices', async () => { mac.mms.botDeviceAccess.set(loki, { mode: 'this_computer' }); mac.mms.personalBots!.reachChanged?.(loki) }, async () => { mac.mms.botDeviceAccess.set(loki, { mode: 'chosen', nodes: [pcOnMac] }); mac.mms.personalBots!.reachChanged?.(loki) }],
+      ['offline', 'the PC\'s networking restarting', async () => { await fabric.restartEngine(pc) }, async () => { await fabric.connect(pc, macOnPc) }],
+      ['offline', 'the Mac going away', async () => { await fabric.away(mac) }, async () => { await fabric.back(mac); await fabric.connect(pc, macOnPc) }]
+    ] as const)('ends on %s (%s); what it left unsent is expired; nothing reopens it', async (reason, _what, endIt, undo) => {
+      await allow()
+      const turn = await ownerWrites('Tell Beta.', `grant-end-${reason}-${Math.random()}`)
+      // An offer under the grant that waits for a Send: Beta is not in it.
+      const waiting = offer(turn.id, 'For Beta.', 'Beta')
+      try {
+        await endIt()
+        await ended(reason)
+      } finally {
+        await undo()
+      }
+      // The next message from the window carries no token, and the waiting offer is expired.
+      await vi.waitFor(() => expect(pc.mms.bridge.remoteBots.row(macOnPc, loki)?.offline).toBeUndefined(), { timeout: 60_000 })
+      const next = await ownerWrites('Again.', `grant-after-${reason}-${Math.random()}`)
+      expect(runOf(next)).toBeUndefined()
+      await pc.dispatch('bots.focus', { botId: q, focused: true })
+      await vi.waitFor(() => expect(onMac(waiting.offerId).state).toBe('expired'), { timeout: 60_000 })
+      expect(macCalledPc()).toBe(0)
+    }, 240_000)
+  })
 })

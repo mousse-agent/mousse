@@ -72,6 +72,8 @@ export interface RemoteBotChatListener {
   delta?(type: string, data: unknown): void
   /** The chat stream ended (`code`); the copy stays unless the bot was lost. */
   ended?(code: string): void
+  /** The open stream starts again from its copy (a dropped connection came back, or a new snapshot): news may be missed. */
+  restarted?(): void
 }
 
 export interface RemoteBotChatsOptions {
@@ -116,9 +118,29 @@ export const botChatSubject = (botId: string): string => privateRecordSubject({ 
  */
 export class RemoteBotChats {
   private readonly chats = new Map<string, OpenChat>()
+  private readonly observers = new Set<(node: NodeId, botId: string, messages: readonly RemoteBotMessage[]) => void>()
   private closed = false
 
   constructor(private readonly options: RemoteBotChatsOptions) {}
+
+  /**
+   * Hears every message a chat stream brings into the copy (a snapshot's, then each added or changed), after it is
+   * written, for whichever window opened it: offered messages are sent on and their outcomes told from it (`BotRouter`).
+   */
+  observe(listener: (node: NodeId, botId: string, messages: readonly RemoteBotMessage[]) => void): () => void {
+    this.observers.add(listener)
+    return () => this.observers.delete(listener)
+  }
+
+  private observed(chat: OpenChat, messages: readonly RemoteBotMessage[]): void {
+    for (const observer of [...this.observers]) {
+      try {
+        observer(chat.node, chat.botId, messages)
+      } catch {
+        // One observer's failure does not keep the copy or the windows from hearing.
+      }
+    }
+  }
 
   /** The copy of a bot's chat, oldest first: what was last received, whether its computer is reached or not. */
   messages(node: NodeId, botId: string): RemoteBotMessage[] {
@@ -171,7 +193,11 @@ export class RemoteBotChats {
       (code) => this.ended(chat, code),
       this.streamOptions(node, botId),
       // Display only: passed on as it comes, never written.
-      (type, data) => this.each(chat, (listener) => listener.delta?.(type, data))
+      (type, data) => this.each(chat, (listener) => listener.delta?.(type, data)),
+      // The open stream replays from its copy again (a connection that dropped and came back, a new snapshot).
+      (caught) => {
+        if (!caught && chat.handle) this.each(chat, (listener) => listener.restarted?.())
+      }
     )
     if (this.closed || this.chats.get(keyOf(node, botId)) !== chat || !chat.listeners.size) {
       handle.close()
@@ -199,6 +225,7 @@ export class RemoteBotChats {
     if (isRecord(value.bot)) this.row(chat, value.bot)
     this.each(chat, (listener) => listener.changed?.())
     this.each(chat, (listener) => listener.snapshot?.())
+    this.observed(chat, messages)
   }
 
   private event(chat: OpenChat, type: string, data: unknown): void {
@@ -209,6 +236,7 @@ export class RemoteBotChats {
       this.trimmed(this.options.safely('copy a bot chat message', () => this.options.store.putMessage(chat.node, chat.botId, message, this.kept())))
       this.each(chat, (listener) => listener.changed?.())
       this.each(chat, (listener) => listener.message?.(message))
+      this.observed(chat, [message])
     } else if (type === 'bots.changed' && isRecord(data.bot)) {
       this.row(chat, data.bot)
     }
