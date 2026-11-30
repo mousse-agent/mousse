@@ -611,6 +611,53 @@ describe('the helper, as the app sees it', () => {
     channel.close()
   })
 
+  it('ends an open that finds no place on this side refused after the refused-stream wait; one a place frees for in time opens', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    onTestFinished(() => void vi.useRealTimers())
+    const { appStreamsPerConnection: cap, refusedStreamWaitMs: wait } = engineLimits()
+    const p = pipe()
+    const channel = new AppChannel(p.app)
+    let outbound!: EngineConnection
+    new EngineHelper(channel, {
+      peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
+      attach: async (connection) => void (outbound = connection),
+      name: () => 'Desk'
+    })
+    const opens = () =>
+      p.written
+        .filter((frame) => frame.type === FRAME_JSON)
+        .map((frame) => JSON.parse(frame.body.toString('utf8')) as { id: number; op: string })
+        .filter((message) => message.op === 'stream.open')
+    p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'out' }))
+    // Every place taken by streams that stay open (a thread's subscription holds its place as long as it is read).
+    const live: EngineStream[] = []
+    for (let i = 0; i < cap; i += 1) live.push(outbound.open('mousse.rpc'))
+    const ends = (stream: EngineStream) => {
+      const seen: Array<string | undefined> = []
+      stream.onEnd((reason) => seen.push(reason))
+      return seen
+    }
+    const waiting = outbound.open('mousse.rpc')
+    const waitingEnds = ends(waiting)
+    vi.advanceTimersByTime(wait - 1)
+    expect(waitingEnds).toEqual([])
+    vi.advanceTimersByTime(1)
+    // Refused as a full owner refuses one, so a call over it says busy; nothing was sent to the helper for it.
+    expect(waitingEnds).toEqual(['refused'])
+    expect(opens()).toHaveLength(cap)
+
+    // One that gets a place before the wait ends opens there and is not ended later.
+    const served = outbound.open('mousse.rpc')
+    const servedEnds = ends(served)
+    for (const open of opens()) p.push(jsonFrame({ re: open.id, handle: 100 + open.id }))
+    await new Promise((resolve) => setImmediate(resolve))
+    live[0]!.reset('cancelled')
+    expect(opens()).toHaveLength(cap + 1)
+    vi.advanceTimersByTime(wait * 2)
+    expect(servedEnds).toEqual([])
+    channel.close()
+  })
+
   it('opens a bot stream at once with every thread place taken, and a thread open never takes a bot place', () => {
     const { appStreamsPerConnection: cap, botStreamsPerConnection: botCap } = engineLimits()
     const p = pipe()
