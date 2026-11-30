@@ -444,9 +444,10 @@ describe('errors', () => {
     await openQuickChat()
     await send('Hi')
     await bridge.turn('t1', 'thinking')
-    await bridge.turn('t1', 'failed', { errorDescriptor: { code: 'provider_unavailable', message: "Anthropic didn't answer." } as TurnState['errorDescriptor'] })
+    // The service's `[code]` goes, as in the Inbox.
+    await bridge.turn('t1', 'failed', { error: "[provider_unavailable] Anthropic didn't answer." })
     const error = host.querySelector('[role="alert"]')
-    expect(error!.textContent).toContain("Anthropic didn't answer.")
+    expect(error!.querySelector('.pill-toast-error')!.textContent).toBe("Error: Anthropic didn't answer.")
     expect(bead().getAttribute('aria-label')).toBe('Mousse')
     await act(async () => { field()!.blur() })
     await advance(60_000)

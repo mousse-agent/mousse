@@ -77,10 +77,15 @@ const patchToast = (toast: Partial<QuickChatToast>) =>
 
 const report = (what: string) => (error: unknown) => console.error(`Quick chat could not ${what}:`, error)
 
+/** A failure's words for a toast: without the `[code]` the service puts first, as the Inbox shows a run's error. */
+function shownError(message: string | undefined, fallback: string): string {
+  return message?.replace(/^\[[a-z0-9_.-]+\]\s*/i, '').trim() || fallback
+}
+
 /** The words of an error for a toast: its message, without a stack. */
 function errorText(error: unknown, fallback: string): string {
   const message = error instanceof Error ? error.message : typeof error === 'object' && error && 'message' in error ? String((error as { message: unknown }).message) : ''
-  return message.trim() || fallback
+  return shownError(message, fallback)
 }
 
 /**
@@ -275,7 +280,7 @@ function onTurnState(turn: TurnState): void {
   }
   if (turn.phase === 'idle' || !turnSeen) return
   if (turn.phase === 'failed') {
-    patchToast({ status: 'error', error: turn.errorDescriptor?.message || turn.error || 'The reply did not come.', shown: 'shown' })
+    patchToast({ status: 'error', error: shownError(turn.errorDescriptor?.message || turn.error, 'The reply did not come.'), shown: 'shown' })
   } else {
     patchToast({ status: 'done', ...(!open && toast.shown !== 'dismissed' ? { shown: 'shown' as const } : {}) })
     // The reply came while Quick chat was closed: the bead keeps its unread dot until it is seen.
