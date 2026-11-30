@@ -4,7 +4,7 @@
  */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -13,9 +13,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { installFolderLockPath, takeInstallFolderLock, takeOverInstallFolderLock } from '../../src/main/updates/installFolderLock'
 import { downloadVerified, DownloadError } from '../../src/mms/updates/selfInstall/download'
 import { launchdPrintMatches, serviceArguments, supervisingTask, taskStartsThis } from '../../src/mms/updates/selfInstall/handoff'
-import { lockFolderOf } from '../../src/mms/updates/selfInstall/installer'
+import { lockFolderOf, runProgram } from '../../src/mms/updates/selfInstall/installer'
 import { readReleaseRecord, treeDigest, writeReleaseRecord } from '../../src/mms/updates/selfInstall/integrity'
-import { atomicExchange, checkBundle, designatedRequirement, macAssetName, macBundleProblem, MacInstaller, swapBundle, teamIdentifier } from '../../src/mms/updates/selfInstall/macInstaller'
+import { atomicExchange, checkBundle, cloneBundle, designatedRequirement, macAssetName, macBundleProblem, MacInstaller, swapBundle, teamIdentifier } from '../../src/mms/updates/selfInstall/macInstaller'
 import { parseSupervisor, parseTarget } from '../../src/mms/updates/selfInstall/target'
 import { carriesVersion, installedHandoffScript, psQuote, setupArguments, swapPortable, winArg, winPortableAssetName, winSetupAssetName } from '../../src/mms/updates/selfInstall/winInstaller'
 import { buildSystemdUnitContent, parseExecStart, systemdWord } from '../../src/mms/startup/linuxSystemd'
@@ -261,6 +261,26 @@ describe('macOS: the signed bundle', () => {
       expect(readReleaseRecord(dir)).toBeUndefined()
       writeReleaseRecord(dir, { version: '0.1.0', asset: macAssetName('0.1.0', 'arm64'), source: 'running' })
       expect(readReleaseRecord(dir)).toBeUndefined()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it.runIf(process.platform === 'darwin')('copies a kept bundle without changing permissions under a restrictive umask', async () => {
+    const dir = temp('mousse-bundle-copy-')
+    try {
+      const kept = join(dir, 'kept.app')
+      const clone = join(dir, 'clone.app')
+      const contents = join(kept, 'Contents')
+      const executable = join(contents, 'mousse-cli')
+      mkdirSync(contents, { recursive: true })
+      writeFileSync(executable, 'executable')
+      chmodSync(contents, 0o755)
+      chmodSync(executable, 0o755)
+      await cloneBundle(kept, clone, process.env, (command, args, options) =>
+        runProgram('/bin/sh', ['-c', 'umask 077; exec "$@"', 'sh', command, ...args], options)
+      )
+      expect(await treeDigest(clone, [])).toBe(await treeDigest(kept, []))
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

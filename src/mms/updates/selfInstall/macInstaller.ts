@@ -223,14 +223,14 @@ export async function checkBundle(bundle: string, record: ReleaseRecord, signatu
   await signature.check(bundle)
 }
 
-/** Copies a bundle as an APFS clone (`cp -c`), falling back to `ditto`; the copy appears in one rename. */
+/** Preserves bundle permissions with an APFS clone (`cp -cRp`), falling back to `ditto`; the copy appears in one rename. */
 export async function cloneBundle(from: string, to: string, env: NodeJS.ProcessEnv, run: InstallerDeps['run'] = runProgram): Promise<void> {
   // Copied next to where it goes (one volume), then renamed into place whole.
   const temporary = join(dirname(to), `${STAGING_PREFIX}keep-${randomBytes(4).toString('hex')}`)
   const into = join(temporary, basename(to))
   try {
     await run('/bin/mkdir', ['-p', temporary], { env, timeoutMs: TOOL_TIMEOUT_MS })
-    await run('/bin/cp', ['-cR', from, into], { env, timeoutMs: TOOL_TIMEOUT_MS }).catch(() => run('/usr/bin/ditto', [from, into], { env, timeoutMs: TOOL_TIMEOUT_MS }))
+    await run('/bin/cp', ['-cRp', from, into], { env, timeoutMs: TOOL_TIMEOUT_MS }).catch(() => run('/usr/bin/ditto', [from, into], { env, timeoutMs: TOOL_TIMEOUT_MS }))
     renameSync(into, to)
   } finally {
     rmSync(temporary, { recursive: true, force: true })
