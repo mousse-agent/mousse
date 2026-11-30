@@ -256,7 +256,7 @@ beforeEach(async () => {
   native = fakeNative()
   vi.stubGlobal('Worker', FakeWorker)
   vi.stubGlobal('AudioContext', FakeAudioContext)
-  vi.stubGlobal('window', { mousse: { readAloud: { readLocalModelFile: vi.fn(async () => new Uint8Array()), ...native } } })
+  vi.stubGlobal('window', { addEventListener: vi.fn(), mousse: { readAloud: { readLocalModelFile: vi.fn(async () => new Uint8Array()), ...native } } })
   // The engine keeps its worker pool, timer and request ids at module level.
   vi.resetModules()
   engine = await import('../src/renderer/readAloud/localEngine')
