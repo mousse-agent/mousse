@@ -51,27 +51,6 @@
       "expiresAt": "2026-11-30T07:24:42.597Z"
     },
     {
-      "task": "bot-system-instructions",
-      "session": "Animatrix-9dc916",
-      "machine": "Animatrix",
-      "branch": "bot-system-instructions",
-      "paths": [
-        "src/mms/bots/instructions.ts",
-        "src/mms/bots/activation/BotEngine.ts",
-        "src/mms/bots/chat/BotChatService.ts",
-        "src/mms/bots/registerMethods.ts",
-        "src/shared/bots/personal",
-        "src/mms/bridge/remote/RemoteBots.ts",
-        "src/renderer/components/bots",
-        "src/renderer/components/ui/Modal.tsx",
-        "src/renderer/styles/modal-surface.css",
-        "docs/plans/bot-system-instructions.md",
-        "docs/bots.md"
-      ],
-      "claimedAt": "2026-11-30T05:43:38.350Z",
-      "expiresAt": "2026-11-30T07:43:38.350Z"
-    },
-    {
       "task": "cache-roster-verification",
       "session": "LAPTOP-HIEROJK7-27e633",
       "machine": "LAPTOP-HIEROJK7",
