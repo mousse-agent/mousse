@@ -55,7 +55,8 @@ export function PillApp() {
   }, [quickChat])
   // A voice notice takes the toast's place beside the bead.
   const toastShown = toast?.shown === 'shown' && (panelOpen || menu === null) && !notice
-  useToastTimer(toast, toastShown, toastHeld || focusInside, look.toastSeconds)
+  // Voice chat holds the reply on screen as the composer's focus does: it is still being spoken, or answered aloud.
+  useToastTimer(toast, toastShown, toastHeld || focusInside || voice !== null, look.toastSeconds)
   const onToastHeight = useCallback((height: number) => usePillStore.getState().setPanel({ toastHeight: height }), [])
   const onComposerHeight = useCallback((height: number) => usePillStore.getState().setPanel({ composerHeight: height }), [])
   const box = beadBox(look.size)
