@@ -5,22 +5,31 @@
  * pairs. Inputs, by row: confirmed with the right id (grouped and in capitals, as read off a screen); none; another
  * device's id; a helper without the feature; a scan; the check before Connect; the repeat of a consented join at a
  * start.
+ *
+ * With `MOUSSE_NET_HELPER` set the first two run on that real helper: its `host_device` must be the id the app
+ * derives, and it must refuse what the app would. What each app sent its helper is read only from the fake.
  */
 import { afterAll, describe, expect, it } from 'vitest'
 import { shortDeviceId } from '../../src/mms/netEngine/pairing'
 import { groupedId } from '../../src/shared/netEngine/local'
-import { Fabric, eventually, rowFor, type Computer } from './checks/harness'
+import { Fabric, REAL_HELPER, eventually, rowFor, type Computer } from './checks/harness'
 
 let made = 0
 
 function computer(fabric: Fabric, name: string): Promise<Computer> {
-  const identity = Buffer.from(`endpoint-${name}`).toString('hex')
-  fabric.network.routes.set(identity, [`tcp://192.168.73.${++made}:47100`])
-  fabric.network.ports.set(identity, 47100)
+  if (!REAL_HELPER) {
+    const identity = Buffer.from(`endpoint-${name}`).toString('hex')
+    fabric.network.routes.set(identity, [`tcp://192.168.73.${++made}:47100`])
+    fabric.network.ports.set(identity, 47100)
+  }
   return fabric.computer(name)
 }
 
 const sent = (on: Computer, op: string) => (on.fake?.requests ?? []).filter((message) => message.op === op)
+/** What `on`'s app sent its helper, where the test can read it (the fake helper). */
+const sentCheck = (on: Computer, op: string, expected: unknown) => {
+  if (!REAL_HELPER) expect(sent(on, op)).toEqual(expected)
+}
 type Link = { invitation: string; uri: string }
 const link = (owner: Computer) => owner.dispatch('netEngine.invite', { way: 'lan' }, true) as Promise<Link>
 
@@ -51,8 +60,13 @@ describe('a pasted in-person link', { timeout: 120_000 }, () => {
     expect(preview.device).toBe(device)
     const check = await caller.dispatch('netEngine.join.check', { ticket: shown.uri, arrival: 'link' }, true)
     expect(check).toMatchObject({ kind: 1, device, needsConfirm: true })
+    // A real helper reads the same id off the ticket as the app derives from its host key.
+    if (REAL_HELPER) {
+      const read = await caller.engine.request('join.check', { ticket: shown.uri.slice(shown.uri.indexOf('#') + 1), arrival: 'link' })
+      expect(read).toMatchObject({ host_device: device, needs_confirm: true })
+    }
     // Nothing is dialled before the person confirms.
-    expect(sent(caller, 'join')).toEqual([])
+    sentCheck(caller, 'join', [])
 
     const joined = caller.dispatch(
       'netEngine.join',
@@ -63,9 +77,7 @@ describe('a pasted in-person link', { timeout: 120_000 }, () => {
     await joined
     await eventually(() => expect(rowFor(caller, owner)).toBeDefined())
     // Sent as what it is: a link with the id confirmed, never as a scan.
-    expect(sent(caller, 'join')).toEqual([
-      expect.objectContaining({ arrival: 'link', confirmed: groupedId(device).toUpperCase() })
-    ])
+    sentCheck(caller, 'join', [expect.objectContaining({ arrival: 'link', confirmed: groupedId(device).toUpperCase() })])
   })
 
   it('pairs nothing without the confirmation or with another device’s id', async () => {
@@ -92,7 +104,7 @@ describe('a pasted in-person link', { timeout: 120_000 }, () => {
     ).rejects.toThrow(/confirmed/)
   })
 
-  it('repeats a consented join at a start as a link with its host’s id, never as a scan', async () => {
+  it.skipIf(REAL_HELPER)('repeats a consented join at a start as a link with its host’s id, never as a scan', async () => {
     const owner = await computer(fabric, 'cl-again-owner'),
       caller = await computer(fabric, 'cl-again-caller')
     const shown = await link(owner)
@@ -115,7 +127,7 @@ describe('a pasted in-person link', { timeout: 120_000 }, () => {
   })
 })
 
-describe('a pasted in-person link on a helper without confirmed-link', { timeout: 120_000 }, () => {
+describe.skipIf(REAL_HELPER)('a pasted in-person link on a helper without confirmed-link', { timeout: 120_000 }, () => {
   const fabric = new Fabric()
   fabric.network.minor = 2
   fabric.network.features = ['invite-way', 'route-readiness', 'join-probe', 'grant-roles']
