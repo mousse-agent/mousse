@@ -1462,7 +1462,7 @@
    "run_report": "lacks unavailable: Only an automation's own run can report.",
    "skill_list": "held",
    "skill_load": "held",
-   "create_quick_action": "held",
+   "create_quick_action": "ask_first: mousse:quick_action -> not_approved",
    "monitor_start": "ask_first: mousse:monitor (Full access only) -> not_approved",
    "background_run": "ask_first: mousse:monitor (Full access only) -> not_approved",
    "background_stop": "held",
