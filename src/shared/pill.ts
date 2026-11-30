@@ -27,8 +27,9 @@ export type SystemAudioAvailability = { available: true; reason: null } | { avai
 /** The bead's position in screen coordinates. Negative coordinates can be on a display. */
 export type PillPosition = { x: number; y: number }
 
-// Measurements are in CSS pixels at the pill's default zoom. The bead's
-// offset tells the renderer where to draw it inside the returned window size.
+// Measurements are in the pill page's CSS pixels. Main sizes the window for the
+// page's zoom. The bead's offset tells the renderer where to draw it inside the
+// returned window size.
 export type PillSizeRequest = {
   layout: 'bead' | 'composer' | 'toast' | 'menu'
   width: number

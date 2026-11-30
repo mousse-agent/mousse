@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { DEFAULT_PILL_SETTINGS, PILL_BEAD_SIZE, STOP_MEETING_RECORDING_MESSAGE, type PillAction, type PillContentBounds, type PillPosition, type PillSettings, type PillSizeRequest } from '../../shared/pill'
 import { attachWindowWebContentsRecovery } from '../windowResume'
 import type { WindowRoles } from '../windows/windowRoles'
-import { defaultPillPosition, pillLayoutKey, placePill } from './pillPlacement'
+import { contentInPage, defaultPillPosition, pillLayoutKey, placePill, requestInWindow } from './pillPlacement'
 import { rememberWindowsForeground } from './windowsForeground'
 
 interface PillWindowOptions {
@@ -128,11 +128,13 @@ export class PillWindow {
     return !this.window.isDestroyed() && frame === this.window.webContents.mainFrame && frame.url === this.rendererUrl
   }
 
+  /** `size` is in the page's CSS pixels; the window and the saved position are in DIPs. */
   resize(size: PillSizeRequest): PillContentBounds {
     this.saveMove()
-    this.size = size
+    const zoom = this.window.webContents.getZoomFactor()
+    this.size = requestInWindow(size, zoom)
     this.reposition(this.placement.position)
-    return this.placement.content
+    return contentInPage(this.placement.content, zoom)
   }
 
   destroy(): void {
