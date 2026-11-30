@@ -656,7 +656,7 @@ const TOOL_WORDS: Record<NeutralTool, string> = {
   search: 'Search files',
   edit: 'Edit files',
   write: 'Create and overwrite files',
-  shell: 'Run commands (destructive ones ask first)',
+  shell: 'Run commands',
   shell_full: 'Run any command without asking',
   web_fetch: 'Fetch web pages',
   web_search: 'Search the web'

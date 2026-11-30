@@ -15,7 +15,11 @@ describe('askText', () => {
     expect(askText({ tool: 'read' }).title).toBe('read files')
     expect(askText({ tool: 'shell' }).title).toBe('run commands')
     // One permission for any command: the note says where they start and that they reach other files.
-    expect(askText({ tool: 'shell' }).note).toBe('Any command, started in its files folder. Commands can reach other files on this computer.')
+    expect(askText({ tool: 'shell' }).note).toMatch(/wait for your OK/)
+    expect(askText({ tool: 'shell_full' }).title).toBe('run full commands')
+    const command = askText({ tool: 'shell_full', command: { command: 'rm -rf /home/o/project', cwd: '/home/o', rule: 'delete_outside', reason: 'It deletes /home/o/project, outside the bot\'s folders.' } })
+    expect(command.title).toBe('run `rm -rf /home/o/project`')
+    expect(command.note).toMatch(/outside the bot's folders/)
     // A tool with no words of its own: the card never shows its name, the tooltip does.
     expect(askText({ tool: 'some_tool' })).toEqual({ title: "use another of Mousse's tools", note: '', tip: "Mousse's tool some_tool." })
     expect(askText({ skill: 'release-notes' })).toEqual({ title: 'use the release-notes skill', note: '' })
