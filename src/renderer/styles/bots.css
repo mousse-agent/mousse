@@ -25,13 +25,11 @@
 .bot-row[data-hidden] > * { opacity: 0.55; }
 /* Marked unread with no count: a dot where the count goes. */
 .bot-row-unread.bot-row-unread-dot { min-width: 8px; width: 8px; height: 8px; padding: 0; border-radius: 50%; }
-/* A row's pin, over its time while the pointer is on the row or the keyboard is in it, as thread rows have it. */
+/* The pin takes the place of the time and computer badge on hover and focus. */
 .bot-hover-anchor { position: relative; }
 .bot-row-actions { position: absolute; top: 4px; right: 5px; display: inline-flex; opacity: 0; pointer-events: none; transition: opacity 0.15s; }
-.bot-hover-anchor:hover .bot-row-actions,
-.bot-hover-anchor:has(:focus-visible) .bot-row-actions { opacity: 1; pointer-events: auto; }
-.bot-hover-anchor:hover .bot-row-time,
-.bot-hover-anchor:has(:focus-visible) .bot-row-time { visibility: hidden; }
+.bot-hover-anchor:is(:hover, :focus-within) .bot-row-actions { opacity: 1; pointer-events: auto; }
+.bot-hover-anchor:is(:hover, :focus-within) :is(.bot-row-time, .bot-row-computer) { visibility: hidden; }
 .bot-row-action { display: inline-flex; align-items: center; justify-content: center; width: 23px; height: 23px; border-radius: 4px; color: var(--text-secondary); transition: background 0.15s, color 0.15s; }
 .bot-row-action:hover, .bot-row-action:focus-visible { background: rgba(var(--accent-rgb), 0.18); color: var(--text-primary); }
 .bot-row-action.active { color: var(--text-primary); }
