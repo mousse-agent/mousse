@@ -33,7 +33,7 @@ function openProfile() {
   ownerAddress.migrate()
   service = { settings, ownerAddress }
   const listeners = new Set<(settings: MousseSettings) => void>()
-  const ctx = { mms: service, emitEvent: (type: string, data: { settings: MousseSettings }) => { if (type === 'settings.changed') for (const listener of listeners) listener(data.settings) } } as unknown as HandlerContext
+  const ctx = { mms: service, connection: { clientType: 'gui' }, emitEvent: (type: string, data: { settings: MousseSettings }) => { if (type === 'settings.changed') for (const listener of listeners) listener(data.settings) } } as unknown as HandlerContext
   ;(window as unknown as { mousse: unknown }).mousse = {
     settings: {
       get: async () => service.settings.get(),
@@ -126,7 +126,7 @@ describe('What bots call you', () => {
     await type('Mallory')
     await act(async () => { field()!.blur(); await new Promise((resolve) => setTimeout(resolve, 3000)) })
     await settle()
-    expect(row()?.querySelector('[role="alert"]')?.textContent).toMatch(/^Not saved: |^Couldn't save the name/)
+    expect(row()?.querySelector('[role="alert"]')?.textContent).toBe("Couldn't save the name. Try again.")
     expect(field()?.value).toBe('Sam')
     expect(service.ownerAddress.name()).toBe('Sam')
   }, 30_000)

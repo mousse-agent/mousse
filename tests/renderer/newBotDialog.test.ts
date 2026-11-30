@@ -33,6 +33,7 @@ const { ChatWorkspace } = await import('../../src/renderer/components/chats/Chat
 const { NewBotDialog, NewBotDialogHost } = await import('../../src/renderer/components/bots/NewBotDialog')
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
+const { forgetOwnerNameClaims } = await import('../../src/renderer/lib/ownerAddress')
 
 let root: Root
 let host: HTMLElement
@@ -633,17 +634,22 @@ describe('What should bots call you?', () => {
   const settle = async () => { for (let turn = 0; turn < 4; turn += 1) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) }) }
   let record: Record<string, unknown>
   let calls: Array<[string, unknown]>
-  let refuse: string | undefined
+  let refuse: { code: string; message: string } | undefined
+  /** Another window took the field first. */
+  let claimedElsewhere: boolean
   /** Bots made before the name was saved, when it was. */
   let madeBefore: number | undefined
-  /** The profile's record as the service keeps it, and what the dialog sends it. */
+  let changed: ((settings: unknown) => void) | undefined
+  /** The profile's record as the service keeps it, and what the dialog sends it (a new window: no claims yet). */
   function owner(initial: Record<string, unknown>) {
     record = initial
     calls = []
     refuse = undefined
+    claimedElsewhere = false
     madeBefore = undefined
+    forgetOwnerNameClaims()
     installPreload(fake, {
-      settings: { get: async () => ({ profile: { ownerAddress: record } }), onChanged: () => () => {} },
+      settings: { get: async () => ({ profile: { ownerAddress: record } }), onChanged: (listener: (settings: unknown) => void) => { changed = listener; return () => { changed = undefined } } },
       platformRequest: {
         request: async (method: string, params: Record<string, unknown>) => {
           // Anything else the chat asks for is offline here, as without this stub.
@@ -651,10 +657,15 @@ describe('What should bots call you?', () => {
           calls.push([method, params])
           if (method === 'ownerAddress.set') {
             madeBefore = creates().length
-            if (refuse) throw new Error(refuse)
+            if (refuse) throw refuse
+            // A setup save keeps a name set since.
+            if (params.setup && record.name !== null) return { saved: false, settings: { profile: { ownerAddress: record } } }
             record = { ...record, name: params.name }
-          } else if (method === 'ownerAddress.shown') record = { ...record, newBotShown: true }
-          return { settings: { profile: { ownerAddress: record } } }
+            return { saved: true, settings: { profile: { ownerAddress: record } } }
+          }
+          const claimed = !claimedElsewhere && !record.newBotShown
+          record = { ...record, newBotShown: true }
+          return { claimed, settings: { profile: { ownerAddress: record } } }
         }
       }
     })
@@ -677,9 +688,40 @@ describe('What should bots call you?', () => {
     await click(nextButton())
     await click(createButton())
     await settle()
-    expect(calls.at(-1)).toEqual(['ownerAddress.set', { name: 'Sam' }])
+    expect(calls.at(-1)).toEqual(['ownerAddress.set', { name: 'Sam', setup: true }])
     expect(madeBefore).toBe(0)
     expect(creates()).toHaveLength(1)
+  })
+
+  it('shows only in the window that got it', async () => {
+    owner(UNSET)
+    claimedElsewhere = true
+    await open([])
+    await toAbout()
+    await settle()
+    expect(calls).toEqual([['ownerAddress.shown', { surface: 'newBot' }]])
+    expect(ownerBox()).toBeNull()
+  })
+
+  it('a name saved since in Settings hides it, and the draft\'s old name is not sent', async () => {
+    owner(UNSET)
+    await open([])
+    await toAbout()
+    await settle()
+    await type(ownerBox()!, 'Sam')
+    await type(textBox(), 'Sort my inbox.')
+    await act(async () => useBotsStore.getState().closeNewBot())
+    // Settings, in this window or another, saves Alex.
+    record = { ...record, name: 'Alex' }
+    await act(async () => changed?.({ profile: { ownerAddress: record } }))
+    await act(async () => useBotsStore.setState({ newBotOpen: true }))
+    await settle()
+    expect(ownerBox()).toBeNull()
+    await click(nextButton())
+    await click(createButton())
+    await settle()
+    expect(creates()).toHaveLength(1)
+    expect(calls.map(([method]) => method)).toEqual(['ownerAddress.shown'])
   })
 
   it('an empty field saves nothing', async () => {
@@ -695,7 +737,7 @@ describe('What should bots call you?', () => {
   it.each([
     ['a name is set', { name: 'Sam', invitation: null }],
     ['New bot asked before', { name: null, newBotShown: true, invitation: null }],
-    ['a bot already asked in its chat', { name: null, invitation: { deliveryId: 'act-1', botId: 'ada', at: '2026-11-30T10:00:00.000Z' } }]
+    ['a bot already asked in its chat', { name: null, invitation: { deliveryId: 'act-1', botId: 'ada', at: '2026-11-30T10:00:00.000Z', spentAt: '2026-11-30T10:00:05.000Z' } }]
   ])('is not there when %s', async (_label, initial) => {
     owner(initial)
     await open([])
@@ -706,13 +748,13 @@ describe('What should bots call you?', () => {
     expect(calls).toEqual([])
   })
 
-  it('is not there for a bot that lives on another computer, and nothing is saved here', async () => {
+  it('is neither shown nor used up while the bot may live on another computer, all the way to a bot made there', async () => {
     owner(UNSET)
     fake.remoteComputers = [{ node: 'nod_laptop', name: 'Laptop' }]
     await open([])
     await toAbout()
     await settle()
-    await type(ownerBox()!, 'Sam')
+    expect(ownerBox()).toBeNull()
     await toRunsOn('Sort my inbox.')
     await click(dialog()!.querySelector<HTMLElement>('[aria-label="Computer the new bot lives on"]')!)
     await pickOption('Laptop')
@@ -723,22 +765,26 @@ describe('What should bots call you?', () => {
     await click(createButton())
     await settle()
     expect(creates()[0]![1]).toMatchObject({ node: 'nod_laptop' })
-    expect(calls.map(([method]) => method)).toEqual(['ownerAddress.shown'])
+    expect(calls).toEqual([])
+    expect(record.newBotShown).toBeUndefined()
   })
 
-  it('a name that is not saved still makes the bot, and its new chat says so', async () => {
+  it.each([
+    ['a name it can\'t take', { code: 'invalid_params', message: 'the name is longer than 64 characters' }, 'What bots call you wasn\'t saved: the name is longer than 64 characters. Set it in Settings → General.'],
+    ['a write that failed', { code: 'owner_name_not_saved', message: 'EIO: i/o error, rename' }, 'What bots call you wasn\'t saved. Set it in Settings → General.']
+  ])('%s still makes the bot, and its new chat says so', async (_label, failure, said) => {
     owner(UNSET)
     await open([])
     await toAbout()
     await settle()
     await type(ownerBox()!, 'Sam')
-    refuse = 'Not saved: the disk is full.'
+    refuse = failure
     await toRunsOn('Sort my inbox.')
     await click(createButton())
     await settle()
     expect(creates()).toHaveLength(1)
     const { error, errorBotId } = useBotsStore.getState()
-    expect(error).toBe('What bots call you wasn\'t saved: the disk is full. Set it in Settings → General.')
+    expect(error).toBe(said)
     expect(errorBotId).toBe(useChatsStore.getState().activeBotId)
   })
 })

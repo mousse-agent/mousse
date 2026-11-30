@@ -10,6 +10,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { OnboardingHost, useOnboarding } from '../../src/renderer/components/onboarding/Onboarding'
+import { forgetOwnerNameClaims } from '../../src/renderer/lib/ownerAddress'
 import { applySnapshot, useProviderSnapshotsStore } from '../../src/renderer/lib/providerSnapshots'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { useMousseIdStore } from '../../src/renderer/stores/mousseIdStore'
@@ -132,19 +133,24 @@ afterEach(() => {
 describe('What should bots call you?', () => {
   let record: Record<string, unknown>
   let saved: Array<[string, unknown]>
-  /** The profile's record as the service keeps it, and what the page sends it. */
-  function owner(initial: Record<string, unknown>) {
+  /** The profile's record as the service keeps it, and what the page sends it (a new window: no claims yet). */
+  function owner(initial: Record<string, unknown>, claimedElsewhere = false) {
     record = initial
     saved = []
+    forgetOwnerNameClaims()
     const mousse = window.mousse as unknown as { settings?: unknown; platformRequest: { request: (method: string, params?: unknown) => Promise<unknown> } }
     const base = mousse.platformRequest.request
     mousse.settings = { get: async () => ({ profile: { ownerAddress: record } }), onChanged: () => () => {} }
     mousse.platformRequest.request = async (method, params) => {
       if (!method.startsWith('ownerAddress.')) return base(method, params)
       saved.push([method, params])
-      if (method === 'ownerAddress.set') record = { ...record, name: (params as { name: string }).name }
-      else record = { ...record, setupShown: true }
-      return { settings: { profile: { ownerAddress: record } } }
+      if (method === 'ownerAddress.set') {
+        record = { ...record, name: (params as { name: string }).name }
+        return { saved: true, settings: { profile: { ownerAddress: record } } }
+      }
+      const claimed = !claimedElsewhere && !record.setupShown
+      record = { ...record, setupShown: true }
+      return { claimed, settings: { profile: { ownerAddress: record } } }
     }
   }
   const field = () => document.body.querySelector<HTMLInputElement>('input[aria-label="What should bots call you?"]')
@@ -162,7 +168,7 @@ describe('What should bots call you?', () => {
     await type('  Sam ')
     await click('Get started')
     expect(title()).toBe('Connect an AI')
-    expect(saved.at(-1)).toEqual(['ownerAddress.set', { name: 'Sam' }])
+    expect(saved.at(-1)).toEqual(['ownerAddress.set', { name: 'Sam', setup: true }])
     await click('Back')
     expect(field()?.value).toBe('  Sam ')
     // Going on again with the same name sends nothing more.
@@ -179,13 +185,20 @@ describe('What should bots call you?', () => {
     await type('Ana')
     await click('Skip setup')
     expect(page()).toBeNull()
-    expect(saved.at(-1)).toEqual(['ownerAddress.set', { name: 'Ana' }])
+    expect(saved.at(-1)).toEqual(['ownerAddress.set', { name: 'Ana', setup: true }])
+  })
+
+  it('shows only in the window that got it', async () => {
+    owner({ name: null, invitation: null }, true)
+    await mount()
+    expect(saved).toEqual([['ownerAddress.shown', { surface: 'setup' }]])
+    expect(field()).toBeNull()
   })
 
   it.each([
     ['a name is set', { name: 'Sam', invitation: null }],
     ['Welcome asked before', { name: null, setupShown: true, invitation: null }],
-    ['a bot already asked in its chat', { name: null, invitation: { deliveryId: 'act-1', botId: 'ada', at: '2026-11-30T10:00:00.000Z' } }]
+    ['a bot already asked in its chat', { name: null, invitation: { deliveryId: 'act-1', botId: 'ada', at: '2026-11-30T10:00:00.000Z', spentAt: '2026-11-30T10:00:05.000Z' } }]
   ])('is not there when %s', async (_label, initial) => {
     owner(initial)
     await mount()

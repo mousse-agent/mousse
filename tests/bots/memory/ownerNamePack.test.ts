@@ -35,6 +35,26 @@ describe('the owner line', () => {
   })
 })
 
+describe('a pack frozen before the upgrade', () => {
+  it('is built again, the chat turn of a running epoch\'s and a run\'s, and then stays frozen', async () => {
+    const fx = memoryFixture()
+    const provider = packs(fx, { situation: () => ({ ownerName: null }) })
+    const old = 'Situation:\nThe owner is Wobbly Pickle and writes in English.'
+    fx.store.write(() => {
+      fx.store.setState('ada', 'pack:run-1', { text: old, at: '2026-11-29T10:00:00.000Z' })
+      fx.store.setState('ada', 'pack:act-2', { text: old, epochId: 'e:act-1', fresh: false, at: '2026-11-29T10:00:00.000Z' })
+    })
+    const run = await provider.runPreamble({ botId: 'ada', activationId: 'run-1', input: 'Check the feed.' })
+    const chat = await provider.chatContext({ botId: 'ada', activationId: 'act-2', start: false, selection: { instanceId: 'pi:x', model: 'm' }, keep: () => undefined })
+    for (const text of [run, chat.text]) {
+      expect(text).toContain(OWNER_NAME_UNSET_LINE)
+      expect(text).not.toContain('Wobbly Pickle')
+    }
+    // Frozen again in this format: a continuation sends the same text.
+    expect(await provider.runPreamble({ botId: 'ada', activationId: 'run-1', input: 'Check the feed.' })).toBe(run)
+  })
+})
+
 describe('the ask', () => {
   it('is in the pack of the turn that holds it, and no other', async () => {
     const fx = memoryFixture()
