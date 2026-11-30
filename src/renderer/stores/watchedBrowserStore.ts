@@ -191,6 +191,11 @@ const refusesViewId = (cause: unknown) => String((cause as { code?: unknown } | 
 const samePage = (a: WatchedBrowserPageSize | undefined, b: WatchedBrowserPageSize | undefined) =>
   a === b || Boolean(a && b && a.width === b.width && a.height === b.height && a.scale === b.scale)
 
+/** Older daemons leave the key out. Keep the address and tab known when the picture arrived. */
+export function watchedPageKey(view: Pick<WatchedBrowserView, 'tab' | 'tabId'>): string {
+  return view.tab?.pageKey ?? JSON.stringify([view.tabId, view.tab?.url])
+}
+
 /** The same picture (whenever it was read). */
 const samePicture = (a: WatchedBrowserFrame, b: WatchedBrowserFrame) =>
   a.data === b.data && a.width === b.width && a.height === b.height && a.viewport.width === b.viewport.width && a.viewport.height === b.viewport.height
@@ -651,7 +656,12 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     if (view.windowed && view.hold) windowHolds.add(view.hold.id)
     useStore.setState((state) => {
       const previous = state.views[key]
-      const frame = view.frame && previous?.frame && samePicture(view.frame, previous.frame) ? previous.frame : view.frame ?? previous?.frame
+      const incoming = view.frame
+      const old = previous?.frame
+      const same = incoming && old && samePicture(incoming, old) && (incoming.pageKey === undefined || incoming.pageKey === old.pageKey)
+      const pageKey = watchedPageKey(view)
+      const obsolete = incoming?.pageKey !== undefined && incoming.pageKey !== pageKey && old?.pageKey === pageKey
+      const frame = same || obsolete || !incoming ? old : { ...incoming, pageKey: incoming.pageKey ?? pageKey }
       const next = { ...view, ...(frame ? { frame } : {}) }
       if (previous && sameView(previous, next)) return state
       return { views: { ...state.views, [key]: next } }
@@ -679,8 +689,6 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       if (!previous) return state
       const viewport = event.viewport ?? previous.frame?.viewport ?? { width: 1280, height: 720 }
       const next: V = { ...previous }
-      if (event.frame) next.frame = { data: event.frame.data, mimeType: event.frame.mimeType, width: event.frame.width, height: event.frame.height, viewport, at: event.frame.at, ...(event.frame.id !== undefined ? { id: event.frame.id } : {}) }
-      else if (event.viewport && previous.frame) next.frame = { ...previous.frame, viewport }
       // Who holds the browser, as the service tells every view at once.
       if (event.control) next.control = event.control
       if (event.holder) next.holder = event.holder
@@ -691,6 +699,14 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       else if (event.chooser) next.chooser = event.chooser
       if (event.tab) next.tab = event.tab
       if (event.tabId) next.tabId = event.tabId
+      if (event.frame) {
+        const { sharp: _sharp, ...frame } = event.frame
+        const pageKey = watchedPageKey(next)
+        // A delayed picture must never displace one we already have for this page.
+        if (frame.pageKey === undefined || frame.pageKey === pageKey || previous.frame?.pageKey !== pageKey) {
+          next.frame = { ...frame, viewport, pageKey: frame.pageKey ?? pageKey }
+        }
+      } else if (event.viewport && previous.frame) next.frame = { ...previous.frame, viewport }
       if (event.tabs) next.tabs = event.tabs
       if (event.cursor === null) delete next.cursor
       else if (event.cursor) next.cursor = event.cursor

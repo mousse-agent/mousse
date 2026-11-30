@@ -282,6 +282,37 @@ describe('the bot browser preview', () => {
 })
 
 describe('the pictures pushed to the view', () => {
+  it('keeps the preview in place while waiting for a picture of the new page', async () => {
+    browser = { ...browser, tab: { ...browser.tab!, pageKey: 'first' }, frame: { ...FRAME, pageKey: 'first' } }
+    await open()
+    const preview = host.querySelector('.bot-browser-preview')!
+    const picture = () => preview.querySelector('.watched-browser-frame img')
+    const shape = picture()?.parentElement?.getAttribute('style')
+    expect(picture()?.getAttribute('src')).toContain(FRAME.data)
+
+    // Navigation metadata may arrive by itself or coalesced with a queued picture from the former page.
+    await push({ tab: { url: 'https://bank.example.com/next', title: 'Next', pageKey: 'second' } })
+    expect(preview.querySelector('figcaption')?.textContent).toContain('Next')
+    expect(picture()).toBeNull()
+    expect(preview.querySelector('[role=status]')?.textContent).toBe('Loading preview…')
+    await push({ frame: { ...FRAME, pageKey: 'first' } })
+    expect(picture()).toBeNull()
+    expect(preview.querySelector('.watched-browser-frame')?.getAttribute('style')).toBe(shape)
+
+    await push({ frame: { ...FRAME, pageKey: 'second', data: '/9j/NEW' } })
+    expect(picture()?.getAttribute('src')).toContain('/9j/NEW')
+    expect(preview.querySelector('[role=status]')).toBeNull()
+    await push({ frame: { ...FRAME, pageKey: 'first' } })
+    expect(picture()?.getAttribute('src')).toContain('/9j/NEW')
+
+    // A reload also replaces the document, even when the address stays the same.
+    await push({ tab: { url: 'https://bank.example.com/next', title: 'Next', pageKey: 'reloaded' } })
+    expect(picture()).toBeNull()
+    expect(preview.querySelector('[role=status]')).not.toBeNull()
+    await push({ frame: { ...FRAME, pageKey: 'reloaded', data: '/9j/RELOADED' } })
+    expect(picture()?.getAttribute('src')).toContain('/9j/RELOADED')
+  })
+
   it('shows each pushed picture and hides the preview while the tab is behind', async () => {
     fake.chats.noobesh = [message(1, { text: 'Here it is.', activationId: 'act1' })]
     delete browser.frame
@@ -291,6 +322,8 @@ describe('the pictures pushed to the view', () => {
     expect(host.querySelector('.bot-browser-preview .watched-browser-frame img')!.getAttribute('src')).toBe('data:image/jpeg;base64,/9j/BBBB')
     await push({ tab: { url: 'https://bank.example.com/next', title: 'Next' } })
     expect(host.querySelector('.bot-browser-preview figcaption')!.textContent).toContain('Next')
+    expect(host.querySelector('.bot-browser-preview .watched-browser-frame img')).toBeNull()
+    await push({ frame: { ...FRAME, data: '/9j/NEXT' } })
     await push({ cursor: null })
     expect(host.querySelector('.bot-browser-preview .agent-cursor')).toBeNull()
     await push({ behind: true })

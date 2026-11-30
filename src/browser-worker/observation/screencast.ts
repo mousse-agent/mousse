@@ -80,6 +80,7 @@ export interface ViewerTabInfo {
 }
 
 export interface ViewerPicture {
+  navigation?: Pick<ViewerTabInfo, 'url' | 'page'>
   /** JPEG, base64. */
   data: string
   /** Its pixels. */
@@ -197,6 +198,8 @@ interface TabCapture {
   /** The screencast's width now, 0 while it is stopped. */
   width: number
   starting?: Promise<void>
+  /** A restart rejects events until the preceding screencast has stopped. */
+  castRun?: { ready: boolean }
   latest?: ViewerPicture
   /** The last screencast picture, to drop one that repeats it. */
   lastCast?: string
@@ -577,12 +580,14 @@ export class ViewerCaptures {
       return
     }
     capture.width = width
+    const castRun = { ready: false }
+    capture.castRun = castRun
     const starting = (async () => {
       if (!capture.viewportRead) {
         capture.viewportRead = true
         await this.readViewport(capture)
       }
-      await this.cast(capture)
+      if (capture.castRun === castRun) await this.cast(capture, castRun)
     })().catch(() => {
       // A tab that cannot screencast is still pictured once it is still (`settle`).
     })
@@ -599,12 +604,14 @@ export class ViewerCaptures {
    * and it refuses to start it again until it is stopped. Chromium sends the page as it is when a
    * screencast starts (a tab in front), without painting it again.
    */
-  private async cast(capture: TabCapture): Promise<void> {
+  private async cast(capture: TabCapture, castRun: { ready: boolean }): Promise<void> {
     const sessionId = capture.info.cdpSessionId
     await this.cdp.send('Page.stopScreencast', {}, { sessionId, timeoutMs: 5_000 }).catch(() => undefined)
+    if (capture.castRun !== castRun || this.captures.get(sessionId) !== capture) return
     // A new screencast counts its own pictures: the old one's are not acknowledged. At another width its pictures differ.
     capture.held = []
     this.forgetRecent(capture)
+    castRun.ready = true
     await this.cdp.send('Page.startScreencast', {
       format: 'jpeg', quality: CAST_QUALITY, maxWidth: capture.width, maxHeight: SCREENCAST_MAX_HEIGHT, everyNthFrame: 1
     }, { sessionId, timeoutMs: 5_000 })
@@ -637,7 +644,7 @@ export class ViewerCaptures {
     if (!sessionId || typeof event?.sessionId !== 'number') return
     const capture = this.captures.get(sessionId)
     const ack = () => void this.cdp.send('Page.screencastFrameAck', { sessionId: event.sessionId }, { sessionId, timeoutMs: 5_000 }).catch(() => undefined)
-    if (!capture || !capture.width || typeof event.data !== 'string') {
+    if (!capture || !capture.width || !capture.castRun?.ready || typeof event.data !== 'string') {
       ack()
       return
     }
@@ -752,7 +759,8 @@ export class ViewerCaptures {
     const { width, height } = capture.viewport
     const ratio = page?.scale ?? 1
     const scale = Math.min(1, capture.width / (width * ratio), SCREENCAST_MAX_HEIGHT / (height * ratio)) * ratio
-    capture.latest = { data, width: Math.round(width * scale), height: Math.round(height * scale), viewport: { width, height }, at: now, sharp: false, ...this.spot(capture) }
+    const { url, page: navigationPage } = capture.info
+    capture.latest = { data, navigation: { url, page: navigationPage }, width: Math.round(width * scale), height: Math.round(height * scale), viewport: { width, height }, at: now, sharp: false, ...this.spot(capture) }
     capture.shownCast = data
     capture.frameSeq = this.bump()
     capture.echoPending = undefined
@@ -874,6 +882,7 @@ export class ViewerCaptures {
     if (!capture.width) return
     const before = capture.frameSeq
     const over = capture.lastCast
+    const { url, page } = capture.info
     const sizedAt = this.options.page?.()
     try {
       const metrics = await this.cdp.send<LayoutMetrics>('Page.getLayoutMetrics', {}, { sessionId, timeoutMs: 5_000 })
@@ -921,7 +930,7 @@ export class ViewerCaptures {
         capture.resizedFrom = undefined
         capture.shapeUnsure = false
       }
-      capture.latest = { data: shot.data, width: Math.round(width * scale * ratio), height: Math.round(height * scale * ratio), viewport: { width, height }, at: this.now(), sharp: true, ...this.spot(capture) }
+      capture.latest = { data: shot.data, navigation: { url, page }, width: Math.round(width * scale * ratio), height: Math.round(height * scale * ratio), viewport: { width, height }, at: this.now(), sharp: true, ...this.spot(capture) }
       capture.lastStill = shot
       capture.shownCast = over
       capture.stillAt = capture.behind ? undefined : this.now()
@@ -956,6 +965,7 @@ export class ViewerCaptures {
     capture.echoPending = undefined
     if (!echo || !still || capture.latest?.data !== still.data || capture.echoChecks >= 3 || this.captures.get(capture.info.cdpSessionId) !== capture) return
     capture.echoChecks += 1
+    const { url, page } = capture.info
     const before = capture.frameSeq
     try {
       const data = await this.screenshot(capture, still.params)
@@ -965,7 +975,7 @@ export class ViewerCaptures {
       if (capture.frameSeq !== before || this.captures.get(capture.info.cdpSessionId) !== capture) return
       const { spot: _stillSpot, ...rest } = capture.latest
       if (capture.latestSize !== (this.options.page?.().seq ?? 0)) capture.latestSize = -1
-      capture.latest = { ...rest, data, at: this.now(), ...this.spot(capture) }
+      capture.latest = { ...rest, data, navigation: { url, page }, at: this.now(), ...this.spot(capture) }
       capture.lastStill = { data, params: still.params }
       capture.shownCast = capture.lastCast
       capture.stillAt = capture.behind ? undefined : this.now()

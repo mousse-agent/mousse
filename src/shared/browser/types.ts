@@ -267,6 +267,11 @@ export type BrowserHumanInputResult =
   | { applied: true; copied?: string; shifted?: { x: number; y: number }; navigation?: import('./navigation').BrowserNavigation }
   | { applied: false; code: 'page_changed' | 'dialog_open' | 'no_chooser' | 'too_large'; message: string }
 
+export interface BrowserViewerNavigation {
+  url: string
+  page?: string
+}
+
 /**
  * A live picture of a managed tab for a person watching (a bot's browser preview): not an
  * observation, never sent to a model, never stored. `data` is a JPEG in base64.
@@ -283,6 +288,10 @@ export interface BrowserViewerFrame {
   /** The page's viewport in CSS pixels, which the image shows whole. */
   viewport: { width: number; height: number }
   capturedAt: string
+  /** The navigation this picture was captured for. */
+  navigation?: BrowserViewerNavigation
+  /** The current navigation, which can advance while a capture is pending. */
+  page?: string
   /** Where the agent last acted in this tab, while it is recent. */
   cursor?: import('./agentCursor').BrowserAgentCursor
   /** The document and scroll it shows (for a person's input on it). */
@@ -318,7 +327,7 @@ export interface BrowserViewerUpdate {
    * document and scroll it shows, so a person's input on it lands on what they saw. `viewport`: the
    * page's size it shows (it may differ from the tab's now, just after a resize).
    */
-  picture?: { data: string; width: number; height: number; at: number; sharp: boolean; spot?: BrowserPictureSpot; viewport?: { width: number; height: number } }
+  picture?: { data: string; width: number; height: number; at: number; sharp: boolean; spot?: BrowserPictureSpot; navigation?: BrowserViewerNavigation; viewport?: { width: number; height: number } }
   /** Where the agent last acted in this tab, while it is recent. */
   cursor?: import('./agentCursor').BrowserAgentCursor
   /** Nothing changed within the wait. */

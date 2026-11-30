@@ -3,6 +3,7 @@ import { Globe, Maximize, X } from '../../lib/icons'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_BROWSER_PREVIEW_WATCH, type BotBrowserView } from '../../../shared/bots/personal/browser'
 import { botBrowserKit, useBotBrowserStore, useBotBrowserStream, useBotBrowserWatch, type BotBrowserStream } from '../../stores/botBrowserStore'
+import { watchedPageKey } from '../../stores/watchedBrowserStore'
 import { WatchedBrowserFrame } from '../browser/WatchedBrowserFrame'
 import { WatchedBrowserPane, sinceText, watchedBrowserStatus, type WatchedBrowserFullScreen, type WatchedBrowserStatus } from '../browser/WatchedBrowserPane'
 import { botSetupBlock } from './botSetup'
@@ -126,6 +127,12 @@ export function BotBrowserPreview({ bot, anchor }: {
   useBotBrowserWatch(bot.id, anchor, eligible && !dismissed ? BOT_BROWSER_PREVIEW_WATCH : undefined)
   const stream = useBotBrowserStream(bot.id)
   const status = eligible && view.frame?.data && stream?.live ? browserStatus(view, stream, bot.name, Date.now()) : undefined
+  const waiting = Boolean(view?.frame && view.frame.pageKey !== watchedPageKey(view))
+  const [lastViewport, setLastViewport] = useState<NonNullable<BotBrowserView['frame']>['viewport']>()
+  const { width, height } = view?.frame?.viewport ?? {}
+  useLayoutEffect(() => {
+    if (!waiting && width !== undefined && height !== undefined) setLastViewport({ width, height })
+  }, [height, waiting, width])
   const { preview, position, start, move, end } = usePreviewPosition(Boolean(status && status.live && !dismissed))
   if (!eligible) return null
   if (dismissed) return <button type="button" className="bot-browser-chip" aria-label="Show browser preview" onClick={() => {
@@ -141,8 +148,8 @@ export function BotBrowserPreview({ bot, anchor }: {
     <figcaption onPointerDown={start} onPointerMove={move} onPointerUp={end} onLostPointerCapture={end}>
       {bot.lives ? <Globe size={12} aria-hidden /> : <PageIcon key={page.origin} origin={page.origin} />}
       <span className="bot-browser-title" title={title}>{title}</span>
-      <span className={`bot-browser-dot${status.attention ? '' : ' is-live'}`} role="img"
-        aria-label={status.text} title={status.detail ?? status.text} />
+      <span className={`bot-browser-dot${waiting || status.attention ? '' : ' is-live'}`} role="img"
+        aria-label={waiting ? 'Loading preview' : status.text} title={waiting ? 'Loading preview' : status.detail ?? status.text} />
       <button type="button" className="browser-toolbar-btn" aria-label={`Expand ${label}`} title="Expand"
         onClick={() => useBotBrowserStore.getState().openPane(bot.id)}><Maximize size={13} /></button>
       <button type="button" className="browser-toolbar-btn" aria-label="Dismiss browser preview" title="Dismiss" onClick={() => {
@@ -150,7 +157,8 @@ export function BotBrowserPreview({ bot, anchor }: {
         setDismissed(true)
       }}><X size={14} /></button>
     </figcaption>
-    <WatchedBrowserFrame label={label} view={view} />
+    <WatchedBrowserFrame label={label} view={view}
+      {...(waiting ? { placeholder: <span className="bot-browser-preview-loading" role="status">Loading preview…</span>, viewport: lastViewport } : {})} />
   </figure>
 }
 
