@@ -9,7 +9,8 @@ import type { PillSigns } from './pillStore'
 const PHASE_TEXT: Record<Exclude<PillDictationPhase, 'recording'>, string> = {
   starting: 'Starting…',
   transcribing: 'Transcribing…',
-  typing: 'Typing…'
+  // The plan's one word for the wait between Done and the toast.
+  typing: 'Transcribing…'
 }
 
 /** The recording's length as the composer's recorder shows it: m:ss. */
