@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
+import { useVoiceChat } from '../voice/useVoiceChat'
+import type { VoiceSendOptions } from '../voice/voiceTarget'
 import { stopThreadNow } from '../lib/stopThread'
 import type { UIMessage } from 'ai'
 import { expiryPresetMs } from '../../shared/threadExpiry'
@@ -180,6 +182,9 @@ const NO_VOICE_MESSAGES: VoiceMessage[] = []
 /** Composer media (files/voice) cannot go in the persisted workspace store — File/Blob + object URLs. */
 type ComposerMediaDraft = { files: AttachedFile[]; voice: VoiceMessage[] }
 const EMPTY_COMPOSER_MEDIA: ComposerMediaDraft = { files: [], voice: [] }
+
+/** Counts visits to chats, to tell voice chat's conversations apart (`chatVisit`). */
+let chatVisits = 0
 
 /** A saved model pick reaches the thread's row as it is now: only the model and the settings revision change (`withSavedModel`). */
 function storeSavedModel(threadId: string, saved: Thread): void {
@@ -2355,27 +2360,53 @@ export function OrchestratorChat() {
 
   handleSendRef.current = handleSend
 
-  // Voice chat talks to the thread on screen through the same Send as the button (pill plan rule 6). A new chat has no
-  // thread to follow until its first message, so it offers none.
+  // Voice chat talks to the thread on screen through the same Send as the button (pill plan rule 6). A new chat offers it
+  // too: its first spoken message makes the thread, and voice chat goes on there. The session is held here, not in the
+  // composer, which is mounted again when the chat moves to the thread made.
+  const voiceFollowRef = useRef<{ key: string; startedOn: string | null; threadId: string | null } | null>(null)
+  // Each visit to a chat is its own conversation for voice chat, so going to another new chat ends one going on.
+  const chatVisit = useMemo(() => ++chatVisits, [profileId, activeThreadId])
+  const followed = voiceFollowRef.current
+  // Where a new chat's voice chat is: the chat it started on until its first message made a thread, then that thread.
+  const voiceFollows = followed !== null && activeThreadId === (followed.threadId ?? followed.startedOn)
   const voiceThreadId = !newChat && activeThreadId && !isWatchOnlyThread(activeThread) ? activeThreadId : null
-  const voiceChat = useMemo(() => voiceThreadId ? {
-    key: `thread:${voiceThreadId}`,
+  const voiceKey = voiceFollows ? followed.key : voiceThreadId ? `thread:${voiceThreadId}` : newChat ? `new:${chatVisit}` : null
+  const voiceChatSource = useMemo(() => {
+    if (!voiceKey) return undefined
     // The target's send options (`spoken`, which asks for a reply that reads well aloud) go into Send with the words.
     // It resolves once the thread has the message (saved or queued), not when the turn it starts ends: voice chat then
     // sends what is said next at once, queued as typed (voiceTarget.ts).
-    target: async () => (await import('../voice/threadVoiceTarget')).createThreadVoiceTarget(voiceThreadId, (text, options) => new Promise<void>((resolve, reject) => {
+    const send = (text: string, options?: VoiceSendOptions, onThread?: (threadId: string) => void) => new Promise<void>((resolve, reject) => {
       let admitted = false
       const admit = () => {
         admitted = true
         resolve()
       }
-      const send = handleSendRef.current?.(undefined, { ...(options?.spoken ? { spoken: true as const } : {}), text, onAdmitted: admit })
-      void Promise.resolve(send).then((taken) => {
+      const sent = handleSendRef.current?.(undefined, { ...(options?.spoken ? { spoken: true as const } : {}), text, onAdmitted: admit, ...(onThread ? { onThread } : {}) })
+      void Promise.resolve(sent).then((taken) => {
         if (taken) admit()
         else if (!admitted) reject(new Error('The spoken message was not sent.'))
       }, (error: unknown) => { if (!admitted) reject(error) })
-    }))
-  } : undefined, [voiceThreadId])
+    })
+    const threadId = voiceThreadId
+    if (threadId && voiceKey === `thread:${threadId}`) {
+      return { key: voiceKey, target: async () => (await import('../voice/threadVoiceTarget')).createThreadVoiceTarget(threadId, send) }
+    }
+    return {
+      key: voiceKey,
+      target: async () => {
+        const { createNewChatVoiceTarget } = await import('../voice/threadVoiceTarget')
+        // Started again on the thread a new chat's voice chat made: it follows that thread, under the same key.
+        const held = voiceFollowRef.current
+        const active = useAppStore.getState().activeThreadId
+        const follow = held?.key === voiceKey && active === (held.threadId ?? held.startedOn) ? held : { key: voiceKey, startedOn: active, threadId: null }
+        voiceFollowRef.current = follow
+        return createNewChatVoiceTarget(() => follow.threadId, (text, options) =>
+          send(text, options, follow.threadId === null ? (made) => { follow.threadId = made } : undefined))
+      }
+    }
+  }, [voiceKey, voiceThreadId])
+  const voiceChat = useVoiceChat(voiceChatSource)
 
   return (
     <div data-mousse="chat" className={`chat${emptyThread ? ' chat--empty' : ''}`} data-new-chat-motion={emptyThread && !newChatAnimations ? 'off' : undefined} style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
@@ -2563,7 +2594,7 @@ export function OrchestratorChat() {
               }}
               onStop={() => void handleStop()}
               lastPrompt={lastPrompt}
-              {...(voiceChat ? { voiceChat } : {})}
+              {...(voiceChatSource ? { voiceSession: voiceChat } : {})}
               banner={<>
                 <RemoteSubagentNotice runsOn={activeThread?.runsOn} />
                 <NativeHelperNotice thread={activeThread} />
