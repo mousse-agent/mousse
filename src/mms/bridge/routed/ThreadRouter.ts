@@ -191,8 +191,8 @@ export class ThreadRouter implements ThreadRouterPort {
    * The other computers of the user whose threads are listed (see `PeerDirectory.computers`). `undefined` when
    * v1 is the only source and its roster cannot be read.
    */
-  pairedComputers(): ComputerRef[] | undefined {
-    return this.options.peers.computers()
+  pairedComputers(options: { notUsed?: boolean } = {}): ComputerRef[] | undefined {
+    return this.options.peers.computers(options)
   }
 
   /** Whether calls to `node` can go now (its status, for a computer of the new networking). */

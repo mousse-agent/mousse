@@ -30,7 +30,10 @@ const STATES: Record<string, ComputerStatus> = {
   online: state({ type: 'out', link: 'ready' }, { type: 'in', up: true }),
   'update (cut off)': state({ type: 'out', link: 'ready' }, { type: 'version', cutOff: 'there' }),
   denied: state({ type: 'accepted', accepted: false }),
-  'let in only, its link in': state({ type: 'calls', calls: false }, { type: 'in', up: true })
+  // Paired one way the other way round (rule 6): never offline, whatever its links say.
+  'not used (its link in)': state({ type: 'calls', calls: false }, { type: 'in', up: true }),
+  'not used (not accepted)': state({ type: 'calls', calls: false }, { type: 'accepted', accepted: false }),
+  'update (not used)': state({ type: 'calls', calls: false }, { type: 'version', cutOff: 'there' })
 }
 
 const EVENTS: Record<string, ComputerStatusEvent> = {
@@ -51,13 +54,15 @@ const EVENTS: Record<string, ComputerStatusEvent> = {
 // Each row: the kind after each event, in the order of EVENTS. `=` is "no change" (the same status back).
 const TABLE: Record<string, string[]> = {
   //                            ready     opening       down          in up         in down       there           here            agreed        not acc.  accepted      in only       called
-  offline: ['online', 'connecting', '=', 'connecting', '=', 'update', 'update', '=', 'denied', '=', 'offline', '='],
-  'connecting (own hello)': ['online', '=', 'offline', 'connecting', '=', 'update', 'update', '=', 'denied', '=', 'offline', '='],
-  'connecting (its link in)': ['online', 'connecting', '=', '=', 'offline', 'update', 'update', '=', 'denied', '=', 'offline', '='],
-  online: ['=', 'connecting', 'connecting', '=', 'online', 'update', 'update', '=', 'online', '=', 'offline', '='],
+  offline: ['online', 'connecting', '=', 'connecting', '=', 'update', 'update', '=', 'denied', '=', 'not_used', '='],
+  'connecting (own hello)': ['online', '=', 'offline', 'connecting', '=', 'update', 'update', '=', 'denied', '=', 'not_used', '='],
+  'connecting (its link in)': ['online', 'connecting', '=', '=', 'offline', 'update', 'update', '=', 'denied', '=', 'not_used', '='],
+  online: ['=', 'connecting', 'connecting', '=', 'online', 'update', 'update', '=', 'online', '=', 'not_used', '='],
   'update (cut off)': ['=', 'update', 'update', 'update', '=', '=', 'update', 'online', 'update', '=', 'update', '='],
-  denied: ['online', 'denied', '=', 'denied', '=', 'update', 'update', '=', '=', 'offline', 'denied', '='],
-  'let in only, its link in': ['offline', 'offline', '=', '=', 'offline', 'update', 'update', '=', 'denied', '=', '=', 'connecting']
+  denied: ['online', 'denied', '=', 'denied', '=', 'update', 'update', '=', '=', 'offline', 'not_used', '='],
+  'not used (its link in)': ['not_used', 'not_used', '=', '=', 'not_used', 'update', 'update', '=', 'not_used', '=', '=', 'connecting'],
+  'not used (not accepted)': ['not_used', 'not_used', '=', 'not_used', '=', 'update', 'update', '=', '=', 'not_used', '=', 'denied'],
+  'update (not used)': ['update', 'update', '=', 'update', '=', '=', 'update', 'not_used', 'update', '=', '=', 'update']
 }
 
 describe('a computer status moves only by its transition', () => {

@@ -1024,6 +1024,14 @@ html[data-theme="high-contrast"] .permission-request-btn-primary {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Why it can't be shown, after its name and quieter. */
+.an-md-image-blocked > .an-md-image-why {
+  flex: none;
+  opacity: 0.75;
+}
+.an-md-image-blocked > .an-md-image-why::before {
+  content: "· ";
+}
 
 /* The space between stacked tool and thinking rows: an open group's rows (tool-calls-group.tsx) and the live row's
    two lines (turn-progress.tsx) share it, so a thought and the call under it sit apart the same way in both. */

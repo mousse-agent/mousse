@@ -703,6 +703,116 @@ describe('what it keeps on its own computer, done from here', () => {
   })
 })
 
+describe('a picture a bot of another computer names in its words by its full path there', () => {
+  const NODE = 'nod_0123456789abcdefghjkmnpqrs'
+  const BOT = `${NODE}:bot-8f8fe6503ab3`
+  const FOLDER = 'C:\\Users\\them\\.mousse\\profiles\\p1\\bots\\files\\bot-8f8fe6503ab3'
+  const maker = () => summary(BOT, { name: 'Mock maker', homeThreadId: `${NODE}:t_mock`, lives: { ...LAPTOP, node: NODE }, last: { text: 'Mocks.', at: AT, author: 'bot' } })
+  const reply = (path: string) => [message(1, { text: `The mock:\n\n![System instructions](${path})` })]
+  const blocked = (why: string) => host.querySelector(`[aria-label="System instructions (can't be shown: ${why})"]`)
+  const picture = () => host.querySelector<HTMLImageElement>('.bot-reply-media img')
+  let readAsset: ReturnType<typeof vi.fn>
+
+  beforeEach(async () => {
+    const { resetRemotePictures } = await import('../../src/renderer/lib/remotePictures')
+    resetRemotePictures()
+    readAsset = vi.fn(async () => ({ data: new Uint8Array([0x89, 0x50, 0x4e, 0x47]), mimeType: 'image/png', size: 4 }))
+    installPreload(fake, { fs: { readAsset, assetStamp: vi.fn(async () => ({ size: 4, mtimeMs: 1 })) } })
+  })
+
+  it('shows one in the bot’s files folder above its words, read from that computer by its place, never from that path here', async () => {
+    await open(maker(), reply(`${FOLDER}\\mocks\\system-instructions\\panel.png`))
+    await settle()
+    expect(fake.calls.filter(([name]) => name === 'remoteFile')).toEqual([['remoteFile', BOT, 'mocks/system-instructions/panel.png']])
+    // Read here only as its copy here.
+    expect(readAsset.mock.calls).toEqual([['panel.png', undefined, null, '/home/me/.mousse/bots/remote-files']])
+    expect(picture()?.getAttribute('src')).toBe('blob:preview')
+    expect(picture()?.getAttribute('alt')).toBe('System instructions')
+    expect(transcript().textContent).toContain('The mock:')
+    expect(transcript().textContent).not.toContain('panel.png')
+  })
+
+  it('shows one named by a file: URL, and one with spaces, as the same files there', async () => {
+    await open(maker(), [message(1, { text: `![a](file:///C:/Users/them/.mousse/profiles/p1/bots/files/bot-8f8fe6503ab3/mocks/a.png) ![b](<${FOLDER}\\my mocks\\b.png>)` })])
+    await settle()
+    expect(fake.calls.filter(([name]) => name === 'remoteFile').map(([, , ref]) => ref)).toEqual(['mocks/a.png', 'my mocks/b.png'])
+    expect(host.querySelectorAll('.bot-reply-media img')).toHaveLength(2)
+  })
+
+  it.each([
+    ['its computer is offline', { code: 'computer_offline', message: 'Laptop is offline.' }, 'Laptop is offline'],
+    ['this device may not use the bot there', { code: 'forbidden', message: 'Not allowed.' }, 'Access denied on Laptop'],
+    ['its computer needs an update', { code: 'computer_needs_update', message: 'Update Mousse on Laptop.' }, 'Update needed'],
+    ['the file is gone', { code: 'stream_unknown', message: 'This file is no longer on the computer.' }, 'File not found']
+  ])('says why it can’t be shown when %s, in its place, instead of a broken picture', async (_why, error, why) => {
+    vi.mocked(fake.client.remoteFile).mockImplementation(async () => { throw error })
+    await open(maker(), reply(`${FOLDER}\\mocks\\panel.png`))
+    await settle()
+    expect(blocked(why)).not.toBeNull()
+    expect(picture()).toBeNull()
+  })
+
+  it('reads it again when its chat is read again, once its computer is back', async () => {
+    vi.mocked(fake.client.remoteFile).mockImplementation(async () => { throw { code: 'computer_offline', message: 'Laptop is offline.' } })
+    await open(maker(), reply(`${FOLDER}\\mocks\\panel.png`))
+    await settle()
+    expect(blocked('Laptop is offline')).not.toBeNull()
+    vi.mocked(fake.client.remoteFile).mockImplementation(async (_botId, path) => ({ path: `/home/me/.mousse/bots/remote-files/${path.split('/').pop()}`, name: 'panel.png', size: 4 }))
+    await act(async () => useBotsStore.getState().loadChat(BOT))
+    await settle()
+    expect(picture()?.getAttribute('src')).toBe('blob:preview')
+  })
+
+  it('reads it again when its computer comes back online, without the chat being read again', async () => {
+    const { takeComputerStatus } = await import('../../src/renderer/lib/computers')
+    const status = (kind: 'online' | 'offline', revision: number) => ({
+      kind, since: revision, revision,
+      links: { out: kind === 'online' ? 'ready' : 'down', in: kind === 'online' },
+      facts: { calls: true, accepted: true }
+    }) as never
+    await act(async () => takeComputerStatus({ node: NODE, status: status('offline', 1) }))
+    vi.mocked(fake.client.remoteFile).mockImplementation(async () => { throw { code: 'computer_offline', message: 'Laptop is offline.' } })
+    await open(maker(), reply(`${FOLDER}\\mocks\\panel.png`))
+    await settle()
+    expect(blocked('Laptop is offline')).not.toBeNull()
+    vi.mocked(fake.client.remoteFile).mockImplementation(async (_botId, path) => ({ path: `/home/me/.mousse/bots/remote-files/${path.split('/').pop()}`, name: 'panel.png', size: 4 }))
+    const reads = vi.mocked(fake.client.messages).mock.calls.length
+    await act(async () => takeComputerStatus({ node: NODE, status: status('online', 2) }))
+    await settle()
+    expect(vi.mocked(fake.client.messages).mock.calls.length).toBe(reads)
+    expect(picture()?.getAttribute('src')).toBe('blob:preview')
+  })
+
+  it('reads it from there again when this computer let its copy go, rather than calling it missing', async () => {
+    // The bot sent the file first: its copy here is known.
+    await open(maker(), [message(1, { text: 'Sent.', attachments: [{ name: 'panel.png', path: 'mocks/panel.png' }] })])
+    await settle()
+    const asked = () => fake.calls.filter(([name, , ref]) => name === 'remoteFile' && ref === 'mocks/panel.png').length
+    const before = asked()
+    readAsset.mockImplementationOnce(async () => { throw { code: 'file_unavailable', message: 'gone' } })
+    await act(async () => fake.emit.message(BOT, message(2, { text: `Again:\n\n![System instructions](${FOLDER}\\mocks\\panel.png)` })))
+    await settle()
+    expect(asked()).toBe(before + 1)
+    expect(blocked('File not found')).toBeNull()
+    expect(host.querySelector('img[alt="System instructions"]')?.getAttribute('src')).toBe('blob:preview')
+  })
+
+  it('says one outside the bot’s files folder is not in it, and asks that computer for nothing', async () => {
+    await open(maker(), reply('C:\\Users\\them\\Desktop\\panel.png'))
+    await settle()
+    expect(blocked('Not in the bot’s folder')).not.toBeNull()
+    expect(fake.calls.some(([name]) => name === 'remoteFile')).toBe(false)
+    expect(readAsset).not.toHaveBeenCalled()
+  })
+
+  it('says one in another bot’s files folder is not in this bot’s, and asks for nothing', async () => {
+    await open(maker(), reply('C:\\Users\\them\\.mousse\\profiles\\p1\\bots\\files\\bot-other\\panel.png'))
+    await settle()
+    expect(blocked('Not in the bot’s folder')).not.toBeNull()
+    expect(fake.calls.some(([name]) => name === 'remoteFile')).toBe(false)
+  })
+})
+
 describe('a bot this computer can no longer reach', () => {
   it('leaves with its copy here, and its open chat closes', async () => {
     await open(remote(), [message(1, { text: 'Three new invoices.' })])

@@ -14,13 +14,17 @@ export interface RemoteComputer {
   name: string
   /**
    * Its one status kind (`docs/plans/online-status.md`): `online`, `connecting` (a call waits for it), `offline`,
-   * `update` or `denied`. A computer of the older networking is online or offline.
+   * `update`, `denied` or `not_used` (paired one way: it uses this computer, which never calls it). A computer of the
+   * older networking is online or offline.
    */
   status: ComputerStatusKind
 }
 
 export interface RemoteComputersPort {
-  /** The user's other computers that run threads; undefined while the device list cannot be read. */
+  /**
+   * The user's other computers that run threads, with the ones paired one way (`not_used`), so an agent that names
+   * one is told why it can't be used; undefined while the device list cannot be read.
+   */
   computers(): RemoteComputer[] | undefined
   /** This computer's own Net node id, when it has one: an id another computer qualifies with it is one of this computer's. */
   self?(): string | undefined

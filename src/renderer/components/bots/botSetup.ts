@@ -26,6 +26,7 @@ const LEVEL_PROBLEM_WORDS: Record<NonNullable<NonNullable<BotSummary['lives']>['
   no_answer: "it didn't answer",
   denied: 'access denied',
   update: 'update Mousse there',
+  not_used: "it's not used from here",
   uncertain: undefined,
   unknown: undefined
 }

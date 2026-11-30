@@ -24,9 +24,10 @@ export interface ComputerStatusFacts {
 
 /**
  * Named as the window's error kinds are (#2287 stage 1), so status and errors read as one vocabulary: `update` is the
- * kind an error with code `computer_needs_update` has. `online` is the status's alone.
+ * kind an error with code `computer_needs_update` has, `not_used` the kind of `computer_not_used`. `online` is the
+ * status's alone.
  */
-export type ComputerStatusKind = 'offline' | 'connecting' | 'online' | 'update' | 'denied'
+export type ComputerStatusKind = 'offline' | 'connecting' | 'online' | 'update' | 'denied' | 'not_used'
 
 interface StatusBase {
   /** When the kind last changed (ms). */
@@ -62,6 +63,11 @@ export type ComputerStatus =
   | (StatusBase & { kind: 'update'; side: 'there' | 'here' })
   /** It no longer accepts this computer. */
   | (StatusBase & { kind: 'denied' })
+  /**
+   * Paired one way: it uses this computer, and this computer never calls it (let in only, or the computer that added
+   * this one over SSH). Never offline: its connection here may be up. Using it needs the other direction turned on.
+   */
+  | (StatusBase & { kind: 'not_used' })
 
 /** The pushed change: `status` undefined when the pairing went away. */
 export interface ComputerStatusChange {

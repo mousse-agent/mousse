@@ -143,6 +143,7 @@ import { mousseCallAsksPerson } from '../run/mcp/attachment'
 import { APPLET_GENERATION_GUIDANCE } from '../../shared/appletGuidance'
 import { defaultIntegrationActor } from '../../shared/integrations/actor'
 import { DevGuiTools } from '../devgui/DevGuiTools'
+import { appletPreviewService } from '../applets/preview/AppletPreviewService'
 import { QuickActionTools } from './QuickActionTools'
 import { WebTools } from './WebTools'
 import { stableStringify } from '../run/json'
@@ -168,6 +169,7 @@ import { remoteSubagentPreamble, subagentPreamble, withoutSubagentPreamble } fro
 import { parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { RemoteThreadLaunches, type RemoteLaunchOutcome } from './RemoteThreadLaunches'
 import { COMPUTERS_UNREADABLE, RemoteLaunchedThreads, RemoteThreadRefusal } from './RemoteLaunchedThreads'
+import { notUsedMessage } from '../../shared/bridge/computerErrors'
 import { RemoteHeldSends } from './remoteHeldSends'
 import { ROUTED_AGENT_BOT_SINCE, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import { lookFields, normalizeBotLook, type BotLook } from '../../shared/bots/personal/look'
@@ -5013,7 +5015,7 @@ export class OrchestratorService extends EventEmitter {
    */
   private async completeAppTurn(
     registered: AppToolTurn,
-    input: { browser?: AppToolTurn['browser']; onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: true; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; grants?: EffectiveAgentGrants }
+    input: { browser?: AppToolTurn['browser']; onPublishApplet?: AppToolTurn['onPublishApplet']; onReadApplet?: AppToolTurn['onReadApplet']; onPrepareApplet?: AppToolTurn['onPrepareApplet']; userContent: string; instanceId: string; model: string; approvals: RunPolicy['approvals']; spoken?: true; botInstructions?: string; botPreamble?: string; botToolsHeld?: (names: readonly string[]) => boolean; grants?: EffectiveAgentGrants }
   ): Promise<TurnAppContext> {
     // The relay's listing and the running note read nothing the skills change: they are read side by side with them.
     // Only a profile with an MCP manager can relay; the others start the turn without waiting.
@@ -5050,11 +5052,14 @@ export class OrchestratorService extends EventEmitter {
       ...(browser ? { browser } : {}),
       ...(input.onPublishApplet ? { onPublishApplet: input.onPublishApplet } : {}),
       ...(input.onReadApplet ? { onReadApplet: input.onReadApplet } : {}),
+      ...(input.onPrepareApplet ? { onPrepareApplet: input.onPrepareApplet } : {}),
       // A run nobody answers: Mousse tools that wait for the user are refused, on every transport.
       ...(input.approvals === 'never' ? { approvals: 'never' as const } : {}),
-      // A bot lists and loads every skill unless its owner switched skills off (then none), else only those it was granted;
-      // an MCP result's images reach it only on a model that sees them.
-      ...(registered.bot ? { ...(registered.bot.allSkills ? turnSkills : grantedSkills(turnSkills, registered.bot.skills)), toolImages: this.harness.catalog.toolImages(input.instanceId, input.model) } : turnSkills)
+      // A bot lists and loads every skill unless its owner switched skills off (then none), else only those it was granted.
+      ...(registered.bot ? (registered.bot.allSkills ? turnSkills : grantedSkills(turnSkills, registered.bot.skills)) : turnSkills),
+      // Whether the model sees images in tool results: a bot's MCP results carry them only then, and `preview_applet`
+      // takes a screenshot for any turn only then.
+      toolImages: this.harness.catalog.toolImages(input.instanceId, input.model)
     }) ?? registered
     const descriptor = typeof turn.mode === 'string' ? this.modeRegistry.getModeSync(turn.mode, { projectPath: turn.projectPath }) : undefined
     // Agent and Build run natively in the runtime; another mode's own instructions go into the preamble.
@@ -5259,6 +5264,7 @@ export class OrchestratorService extends EventEmitter {
       threadWakes: () => this.threadWakes ?? undefined,
       web: new WebTools(this.providerAuth.credentials),
       devGui: new DevGuiTools(),
+      appletPreview: () => appletPreviewService(),
       // The git app tools read the project through their own scoped Git read (`git/scopedRead`).
       projectGit: true,
       gitFolderOf: (target) => {
@@ -9886,9 +9892,11 @@ export class OrchestratorService extends EventEmitter {
     const wanted = ref.trim().toLowerCase()
     const byNode = computers.find((computer) => computer.node === ref.trim())
     const byName = computers.filter((computer) => computer.name.trim().toLowerCase() === wanted)
-    if (byNode) return { ok: true, computer: byNode }
-    if (byName.length === 1) return { ok: true, computer: byName[0] }
-    const names = computers.map((computer) => computer.name)
+    const one = byNode ?? (byName.length === 1 ? byName[0] : undefined)
+    // Paired one way (it uses this computer, which never calls it): said, so the agent doesn't wait for it to come online.
+    if (one?.status === 'not_used') return { ok: false, code: 'computer_not_used', message: notUsedMessage(one.name), extra: { computer: one.name } }
+    if (one) return { ok: true, computer: one }
+    const names = computers.filter((computer) => computer.status !== 'not_used').map((computer) => computer.name)
     if (byName.length > 1)
       return { ok: false, code: 'ambiguous_computer', message: `Several of the user's computers are called "${ref}"; name one by its id from computer_list.`, extra: { computers: byName.map(({ node, name }) => ({ id: node, name })) } }
     return { ok: false, code: 'unknown_computer', message: names.length ? `No computer is called "${ref}". The user's other computers: ${names.join(', ')}.` : 'This computer is not connected to any other computer of the user.', extra: {} }
@@ -9908,7 +9916,8 @@ export class OrchestratorService extends EventEmitter {
     const projectId = this.threadStore?.getThread(parentThreadId)?.projectId
     const projectPath = projectId ? this.projectManager?.getProject(projectId)?.path : undefined
     const port = this.remoteComputers
-    const computers = await Promise.all(listed.map(async (computer) => {
+    // A computer paired one way is not one an agent here can use: it is left out (Settings → Devices still shows it).
+    const computers = await Promise.all(listed.filter((computer) => computer.status !== 'not_used').map(async (computer) => {
       let repository: 'same' | 'none' | 'unknown' | 'no_project' = projectPath ? 'unknown' : 'no_project'
       // Asked of every computer: the routed client refuses one it cannot reach at once (its status is only shown here).
       if (projectPath) {
@@ -17361,6 +17370,11 @@ export class OrchestratorService extends EventEmitter {
         stagedApplets.push(this.stageableApplet(session.threadId, session.messages, value, stagedApplets))
         return { queued: true, title: stagedApplets[stagedApplets.length - 1].title }
       } : undefined
+      // `preview_applet`: the same checks against what this response staged so far, staging nothing.
+      const onPrepareApplet = this.appletStore ? (value: unknown) => {
+        if (stagedApplets.length >= 3) throw new Error('Only three applets may be published per response.')
+        return this.stageableApplet(session.threadId, session.messages, value, stagedApplets)
+      } : undefined
       // The applets this thread shows, a bot's thread's included.
       const onReadApplet = this.appletStore
         ? (args: Record<string, unknown>) => this.readShownApplet(session.threadId, session.messages, args)
@@ -17376,7 +17390,7 @@ export class OrchestratorService extends EventEmitter {
       if (answeredAs && !botPack && !turnInput.continuation)
         this.harness.forgetConversation({ threadId: session.threadId, instanceId: instance.instanceId })
       const botPreamble = opts?.bot?.preamble ?? botPack
-      const app = appTurn ? await this.completeAppTurn(appTurn.turn, { browser: browserExecution, onPublishApplet, onReadApplet,
+      const app = appTurn ? await this.completeAppTurn(appTurn.turn, { browser: browserExecution, onPublishApplet, onReadApplet, onPrepareApplet,
         // What another thread's agent wrote is never read for `/skill` mentions: only a person invokes a skill.
         userContent: opts?.agent ? '' : userContent,
         instanceId: instance.instanceId, model: selectedModel.model, approvals: opts?.bot ? 'never' : binding.policy.approvals,
