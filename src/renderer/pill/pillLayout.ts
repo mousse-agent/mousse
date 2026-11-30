@@ -43,9 +43,9 @@ export function botMenuHeight(rows: number, separators: number): number {
   return MENU_FRAME + Math.max(rows, 1) * MENU_ROW + separators * MENU_SEPARATOR
 }
 
-/** More: the heading with the bot's face and name, Open Mousse, a separator, Hide the pill and Quit Mousse. */
+/** More: the heading with the bot's face and name, Meeting notes…, Open Mousse, a separator, Hide the pill and Quit Mousse. */
 export function moreMenuHeight(): number {
-  return MENU_FRAME + MENU_HEADING + 3 * MENU_ROW + MENU_SEPARATOR
+  return MENU_FRAME + MENU_HEADING + 4 * MENU_ROW + MENU_SEPARATOR
 }
 
 export interface PillLayoutInput {
