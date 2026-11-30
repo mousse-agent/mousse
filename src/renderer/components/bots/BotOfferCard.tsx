@@ -107,7 +107,7 @@ function BotOfferSend({ card, botId, messageId, seq, words }: { card: BotOfferCa
         {recipients?.length === 0
           ? <p className="bot-offer-state" role="status">No bot here takes these. Turn it on in a bot's About.</p>
           : <div className="bot-offer-send">
-            <Select<string> size="small" value={picked} onChange={setPicked} options={options} placeholder="Pick a bot" ariaLabel="Send to" disabled={busy} data-testid="bot-offer-to" />
+            <Select<string> value={picked} onChange={setPicked} options={options} placeholder="Pick a bot" ariaLabel="Send to" disabled={busy} data-testid="bot-offer-to" />
             <button type="button" className="settings-btn" disabled={busy || !picked} onClick={() => void send()}>{step.kind === 'sending' ? 'Sending…' : 'Send'}</button>
           </div>}
         {step.kind === 'checking' && <p className="bot-offer-state" role="status">Checking whether it was sent…</p>}
