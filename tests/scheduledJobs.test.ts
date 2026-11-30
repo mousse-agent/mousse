@@ -137,21 +137,6 @@ describe('ScheduledJobStore', () => {
     })
   })
 
-  it('has "Agents may create jobs" off until a person turns it on, and keeps the choice', () => {
-    const config = MousseConfigStore.load(tempHome)
-    expect(config.agentJobsEnabled()).toBe(false)
-    config.updateScheduledSection({ agentJobs: true })
-    expect(MousseConfigStore.load(tempHome).agentJobsEnabled()).toBe(true)
-    config.updateScheduledSection({ agentJobs: false })
-    expect(MousseConfigStore.load(tempHome).agentJobsEnabled()).toBe(false)
-    // Other changes to the section leave the choice alone, and a value that is not a boolean never turns it on.
-    config.updateScheduledSection({ agentJobs: true })
-    config.updateScheduledSection({ enabled: true })
-    expect(MousseConfigStore.load(tempHome).agentJobsEnabled()).toBe(true)
-    config.set('scheduled.agentJobs', 'true')
-    expect(config.agentJobsEnabled()).toBe(false)
-  })
-
   it('has the limits on jobs agents create at their defaults, keeps a person\'s choice, and reads it without a restart', () => {
     const config = MousseConfigStore.load(tempHome)
     expect(config.agentJobLimits()).toEqual({ maxActive: 10, minIntervalMinutes: 15, lifetimeDays: 7 })
@@ -160,7 +145,7 @@ describe('ScheduledJobStore', () => {
     expect(MousseConfigStore.load(tempHome).agentJobLimits()).toEqual({ maxActive: 3, minIntervalMinutes: 60, lifetimeDays: 7 })
     // The ends of each range are allowed; other changes to the section leave the values alone.
     config.updateScheduledSection({ agentJobMaxActive: 100, agentJobMinIntervalMinutes: 1440, agentJobLifetimeDays: 365 })
-    config.updateScheduledSection({ agentJobs: true })
+    config.updateScheduledSection({ enabled: true })
     expect(MousseConfigStore.load(tempHome).agentJobLimits()).toEqual({ maxActive: 100, minIntervalMinutes: 1440, lifetimeDays: 365 })
     config.updateScheduledSection({ agentJobMaxActive: 1, agentJobMinIntervalMinutes: 1, agentJobLifetimeDays: 1 })
     expect(config.agentJobLimits()).toEqual({ maxActive: 1, minIntervalMinutes: 1, lifetimeDays: 1 })
@@ -1113,8 +1098,6 @@ describe('ScheduledJobService concurrency and occurrences', () => {
     tempHome = mkdtempSync(join(tmpdir(), 'mousse-scheduled-service-'))
     process.env.MOUSSE_HOME = tempHome
     config = MousseConfigStore.load(tempHome)
-    // Jobs agents created run only while agents may create jobs; the tests that say otherwise turn it off.
-    config.updateScheduledSection({ agentJobs: true })
     store = new ScheduledJobStore(config)
   })
 

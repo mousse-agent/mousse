@@ -436,27 +436,32 @@ describe('thread_send, thread_wait, thread_interrupt and thread_steer end to end
   })
 
   describe('the state of the target thread', () => {
-    it('a thread waiting on a question is refused, and its question is left to the user; once answered the send goes through', async () => {
+    it('a message to a thread waiting on a question is queued behind it, not refused; the question is left to the user, and once answered the message runs', async () => {
       const seen: Record<string, Awaited<ReturnType<typeof rpc>>> = {}
-      const w = world(async (input, mcp) => {
+      type Questions = { requestAnswers(questions: unknown, threadId: string, options: unknown): Promise<Record<string, unknown>>; listPendingForThread(threadId: string): Array<{ requestId: string }>; submitAnswers(requestId: string, answers: unknown): boolean }
+      const questions = (d: Phase6Daemon) => (d.orch as unknown as { questions: Questions }).questions
+      const w = world(async (input, mcp, d) => {
         if (input.threadId === w.parent.id) seen[input.prompt] = await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'a note' })
+        // The target's turn asks the user and waits for the answer.
+        if (input.threadId === w.other.id && input.prompt === 'ask') return `picked ${String((await questions(d).requestAnswers([{ id: 'q', prompt: 'Which?', options: [{ id: 'a', label: 'A' }] }], w.other.id, {})).q)}`
         return 'ok'
       })
       await w.attach()
-      const question = (w.d.orch as unknown as { questions: { requestAnswers(questions: unknown, threadId: string, options: unknown): Promise<unknown>; listPendingForThread(threadId: string): Array<{ requestId: string }>; submitAnswers(requestId: string, answers: unknown): boolean } }).questions
-      const asked = question.requestAnswers([{ id: 'q', prompt: 'Which?', options: [{ id: 'a', label: 'A' }] }], w.other.id, {})
-      expect(question.listPendingForThread(w.other.id)).toHaveLength(1)
+      const asking = await w.d.orch.send('ask', false, { threadId: w.other.id, clientRequestId: 'ask', awaitMode: 'ack' })
+      await waitFor(() => questions(w.d).listPendingForThread(w.other.id).length === 1, 'the question')
       await w.d.orch.send('first', false, { threadId: w.parent.id, clientRequestId: 'go-1' })
-      expect(refusalOfResponse(seen.first)).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'questions_pending' } })
-      // Nothing was admitted, nothing was answered for the user, and the thread has no run.
-      expect(question.listPendingForThread(w.other.id)).toHaveLength(1)
-      expect(w.d.engine.listRuns(w.other.id)).toEqual([])
-      expect(w.events(w.other.id, 'agent.action')).toEqual([])
+      const sent = parse(seen.first) as { runId: string; queued: boolean }
+      expect(sent).toMatchObject({ threadId: w.other.id, queued: true, replayed: false })
+      // Nothing was answered for the user, and the message did not run beside the question.
+      await new Promise((resolve) => setTimeout(resolve, 200))
+      expect(questions(w.d).listPendingForThread(w.other.id)).toHaveLength(1)
+      expect(w.d.engine.getRun(asking.runId!)?.status).toBe('running')
+      expect(w.turnsOf(w.other.id).map((turn) => turn.prompt)).toEqual(['ask'])
 
-      question.submitAnswers(question.listPendingForThread(w.other.id)[0].requestId, { q: 'a' })
-      await asked
-      await w.d.orch.send('second', false, { threadId: w.parent.id, clientRequestId: 'go-2' })
-      expect(parse(seen.second)).toMatchObject({ threadId: w.other.id, replayed: false })
+      questions(w.d).submitAnswers(questions(w.d).listPendingForThread(w.other.id)[0].requestId, { q: 'a' })
+      await waitFor(() => w.d.engine.getRun(sent.runId)?.status === 'completed', 'the queued message')
+      expect(w.d.engine.getRun(asking.runId!)?.status).toBe('completed')
+      expect(w.turnsOf(w.other.id).map((turn) => turn.prompt)).toEqual(['ask', expect.stringContaining('a note')])
     })
 
     it('a question raised after the message was admitted is neither rejected nor steered: the message stays queued and the turn goes on', async () => {
@@ -494,11 +499,14 @@ describe('thread_send, thread_wait, thread_interrupt and thread_steer end to end
       expect(w.messages(w.other.id).find((message) => message.origin)?.origin).toMatchObject({ kind: 'agent', threadId: w.parent.id })
     })
 
-    it('a paused thread refuses the message and keeps its pause; thread_steer is told the run is paused; thread_interrupt ends it as the agent\'s Stop', async () => {
+    it('a paused thread queues the message and keeps its pause; thread_steer is told the run is paused; thread_interrupt ends it as the agent\'s Stop', async () => {
       const seen: Record<string, Awaited<ReturnType<typeof rpc>>> = {}
+      let statusAfterSend: string | undefined
       const w = world(async (input, mcp, d) => {
+        if (input.threadId !== w.parent.id) return 'ok'
         const run = d.engine.listRuns(w.other.id)[0]
         seen.send = await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'a note' })
+        statusAfterSend = d.engine.getRun(run.runId)?.status
         seen.steer = await call(mcp!, 'thread_steer', { threadId: w.other.id, runId: run.runId, text: 'x' })
         seen.wait = await call(mcp!, 'thread_wait', { threadId: w.other.id, runId: run.runId, timeoutMs: 100 })
         seen.stop = await call(mcp!, 'thread_interrupt', { threadId: w.other.id, runId: run.runId })
@@ -512,33 +520,36 @@ describe('thread_send, thread_wait, thread_interrupt and thread_steer end to end
       w.d.engine.pauseRun({ runId: sent.runId, pause: { reason: 'usage_limit', until: '2026-10-12T05:00:00.000Z', estimated: true, count: 1, autoResume: false } })
       await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
 
-      expect(refusalOfResponse(seen.send)).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'thread_paused' }, refused: { retry: 'later' } })
+      const queued = parse(seen.send) as { runId: string; queued: boolean }
+      expect(queued).toMatchObject({ threadId: w.other.id, queued: true })
+      expect(statusAfterSend).toBe('paused')
       expect(refusalOfResponse(seen.steer)).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'run_paused', expectedRunId: sent.runId } })
       expect(parse(seen.wait)).toMatchObject({ status: 'paused', run: { runId: sent.runId, status: 'paused' } })
       expect(parse(seen.stop)).toMatchObject({ runId: sent.runId, replayed: false })
       expect(w.d.engine.getRun(sent.runId)).toMatchObject({ status: 'cancelled', outcome: { interruptedBy: 'agent', pause: { endedBy: 'stop' } } })
-      expect(w.d.engine.listRuns(w.other.id)).toHaveLength(1)
-      expect(w.events(w.other.id, 'agent.action').map((event) => (event.payload as { action: string }).action)).toEqual(['stopped_run'])
     })
 
-    it('an archived thread takes no message or steer, but may be stopped', async () => {
+    it('an archived thread takes no steer and may be stopped; a message unarchives it and runs', async () => {
       const seen: Array<Awaited<ReturnType<typeof rpc>>> = []
       const w = world(async (input, mcp) => {
-        seen.push(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'x' }))
+        if (input.threadId !== w.parent.id) return 'ok'
         seen.push(await call(mcp!, 'thread_steer', { threadId: w.other.id, runId: 'run:any', text: 'x' }))
         seen.push(await call(mcp!, 'thread_interrupt', { threadId: w.other.id, runId: 'run:any' }))
+        seen.push(await call(mcp!, 'thread_send', { threadId: w.other.id, content: 'back to work' }))
         return input.prompt
       })
       await w.attach()
       w.d.store.setThreadArchived(w.other.id, true)
       await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
-      expect(seen.map((response) => refusalOfResponse(response)?.details)).toEqual([
-        expect.objectContaining({ conflict: 'thread_archived' }),
+      expect(seen.slice(0, 2).map((response) => refusalOfResponse(response)?.details)).toEqual([
         expect.objectContaining({ conflict: 'thread_archived' }),
         // The Stop is not refused for the thread's state; there is simply no such run.
         expect.objectContaining({ conflict: 'run_not_found' })
       ])
-      expect(w.d.engine.listRuns(w.other.id)).toEqual([])
+      const sent = parse(seen[2]) as { runId: string }
+      expect(w.d.store.getThread(w.other.id)?.archivedAt).toBeFalsy()
+      await waitFor(() => w.d.engine.getRun(sent.runId)?.status === 'completed', 'the message')
+      expect(w.turnsOf(w.other.id).map((turn) => turn.prompt)).toEqual([expect.stringContaining('back to work')])
     })
   })
 
@@ -818,7 +829,7 @@ describe('thread_send, thread_wait, thread_interrupt and thread_steer end to end
       })
     })
 
-    it('a thread holds only a few messages from each sending thread in its queue: the next is refused, another sender still gets in, and a person\'s Stop clears them, leaving what a person queued', async () => {
+    it('agents\' messages from every sender wait in the queue, and a person\'s Stop clears them, leaving what a person queued', async () => {
       const release = deferred()
       const results: Array<Awaited<ReturnType<typeof rpc>>> = []
       const fromThird: Array<Awaited<ReturnType<typeof rpc>>> = []
@@ -840,15 +851,13 @@ describe('thread_send, thread_wait, thread_interrupt and thread_steer end to end
       await w.d.orch.send('hold', false, { threadId: w.other.id, clientRequestId: 'hold', awaitMode: 'ack' })
       await waitFor(() => w.turnsOf(w.other.id).length === 1, 'the held turn')
       await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
-      expect(results.slice(0, 3).map((response) => parse(response).delivery)).toEqual(['queued', 'queued', 'queued'])
-      expect(refusalOfResponse(results[3])).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'agent_queue_full_per_sender' } })
-      // One chatty sender does not shut the others out: the third thread's message still joins the queue.
+      expect(results.map((response) => parse(response).delivery)).toEqual(['queued', 'queued', 'queued', 'queued'])
       await w.d.orch.send(GO, false, { threadId: third, clientRequestId: 'go-third' })
       expect(parse(fromThird[0])).toMatchObject({ queued: true, delivery: 'queued' })
-      const queuedRuns = [...results.slice(0, 3), fromThird[0]].map((response) => (parse(response) as { runId: string }).runId)
+      const queuedRuns = [...results, fromThird[0]].map((response) => (parse(response) as { runId: string }).runId)
       const person = w.d.orch.enqueueForThread(w.other.id, { content: 'a note I typed' }, { source: 'gui' })
       expect(readDurableQueue(w.d.store, w.other.id).map((item) => item.origin?.kind === 'agent' ? item.origin.threadId : 'person'))
-        .toEqual([w.parent.id, w.parent.id, w.parent.id, third, 'person'])
+        .toEqual([w.parent.id, w.parent.id, w.parent.id, w.parent.id, third, 'person'])
 
       // The person presses Stop: the running turn ends and the agents' queued messages go with it.
       await w.d.orch.stopThread(w.other.id, 'user')
@@ -1402,7 +1411,7 @@ describe('thread_send, thread_wait, thread_interrupt and thread_steer end to end
   describe('a parent and its own subagent', () => {
     const isChild = (w: { parent: { id: string }; other: { id: string } }, threadId: string) => threadId !== w.parent.id && threadId !== w.other.id
 
-    it('thread_send to your own subagent is a tracked follow-up that shares continue_subagent\'s retry key; search finds the subagent; another thread may not send to it', async () => {
+    it('thread_send to your own subagent is a tracked follow-up that shares continue_subagent\'s retry key; search finds the subagent; a thread of another tree may not send to it', async () => {
       const seen: Record<string, unknown> = {}
       const w = world(async (input, mcp, d) => {
         if (isChild(w, input.threadId)) return `helper did: ${input.prompt.includes('second job') ? 'second' : 'first'}`
@@ -1434,7 +1443,7 @@ describe('thread_send, thread_wait, thread_interrupt and thread_steer end to end
       expect(hits.find((hit) => hit.threadId === child.childThreadId)).toMatchObject({ subagent: true, parentThreadId: w.parent.id })
 
       await w.d.orch.send('poke', false, { threadId: w.other.id, clientRequestId: 'poke' })
-      expect(refusalOfResponse(seen.foreign as Awaited<ReturnType<typeof rpc>>)).toMatchObject({ code: 'mousse_scope_denied', message: expect.stringContaining('only its parent') })
+      expect(refusalOfResponse(seen.foreign as Awaited<ReturnType<typeof rpc>>)).toMatchObject({ code: 'mousse_scope_denied', message: expect.stringContaining('send it through its parent') })
       expect(w.turnsOf(child.childThreadId)).toHaveLength(2)
     })
 

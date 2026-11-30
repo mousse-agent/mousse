@@ -336,7 +336,6 @@ export class MousseConfigStore {
           return level ? { ...rest, tellMe: level } : rest
         }),
         ...(raw.scheduled?.webhooks ? { webhooks: raw.scheduled.webhooks } : {}),
-        ...(typeof raw.scheduled?.agentJobs === 'boolean' ? { agentJobs: raw.scheduled.agentJobs } : {}),
         ...savedAgentJobLimits(raw.scheduled)
       },
       mms: { ...base.mms, ...(raw.mms ?? {}) },
@@ -557,9 +556,6 @@ export class MousseConfigStore {
     if (partial.webhooks !== undefined) {
       this.conf.scheduled.webhooks = { ...partial.webhooks }
     }
-    if (partial.agentJobs !== undefined) {
-      this.conf.scheduled.agentJobs = partial.agentJobs === true
-    }
     // Checked before anything is written, so a refused value leaves every setting as it was.
     for (const key of Object.keys(AGENT_JOB_LIMIT_SETTINGS) as AgentJobLimitKey[]) {
       const value = partial[AGENT_JOB_LIMIT_SETTINGS[key]]
@@ -570,11 +566,6 @@ export class MousseConfigStore {
       if (value !== undefined) this.conf.scheduled[AGENT_JOB_LIMIT_SETTINGS[key]] = value
     }
     this.persist()
-  }
-
-  /** Whether agents may use the scheduled-job tools (`scheduled.agentJobs`, off by default). Cheap: read at every tool call. */
-  agentJobsEnabled(): boolean {
-    return this.conf.scheduled.agentJobs === true
   }
 
   /**

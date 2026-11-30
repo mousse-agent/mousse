@@ -325,8 +325,6 @@ export function settingCompactionPoint(
 export type AgentAccessLevel = 'lineage' | 'read' | 'manage'
 
 export interface AgentAccessSettings {
-  /** An agent may answer a pending approval on another thread. */
-  answerApprovals: boolean
   /**
    * Computer use (Settings → Computer use): threads' agents may see and operate apps on this computer through Cua
    * Driver. On unless turned off; a bot still needs "use the computer" (`src/shared/computerUse.ts`).
@@ -353,14 +351,13 @@ export function narrowAgentAccess(...levels: Array<AgentAccessLevel | null | und
 }
 
 /**
- * The setting as the daemon reads it. The removed `level`, `projectIds` and `projectsUnreadable` of older profiles
- * are dropped: they no longer limit anything. So are the removed switches for the user's other computers
+ * The setting as the daemon reads it. The removed `level`, `projectIds`, `projectsUnreadable` and `answerApprovals` of
+ * older profiles are dropped: they no longer limit anything. So are the removed switches for the user's other computers
  * (`remoteSubagents`, `computers`, `fromOtherDevices`): the receiving computer's access level for this one and its
  * agent reach decide what this computer's agents may do there.
  */
 export function normalizeAgentAccessSettings(raw?: Partial<AgentAccessSettings> | null): AgentAccessSettings {
   return {
-    answerApprovals: raw?.answerApprovals === true,
     computerUse: raw?.computerUse !== false,
     ...((driver) => (driver ? { computerDriver: driver } : {}))(normalizeDriverPath(raw?.computerDriver))
   }

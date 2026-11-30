@@ -217,14 +217,14 @@ export type AgentArchiveResult =
 
 /**
  * What asking to archive the caller's own thread did (`thread_archive` from a thread's agent): `scheduled` archives it
- * when the running turn ends well, `changed: false` when it already is archived. Refused for a subagent, a bot's thread,
- * a turn no person started, or a run that is not the thread's running turn; and (`busy`) while the archive would stop
- * something besides that turn, named by `blockers`.
+ * when the running turn ends well, `changed: false` when it already is archived. Refused for a bot's thread or a run
+ * that is not the thread's running turn; and (`busy`) while the archive would stop something besides that turn, named
+ * by `blockers`.
  */
 export type AgentArchiveOwnResult =
   | { status: 'scheduled' }
   | { status: 'accepted'; changed: false }
-  | { status: 'rejected'; reason: 'subagent' | 'not_started_by_person' | 'not_running' }
+  | { status: 'rejected'; reason: 'not_running' }
   | { status: 'rejected'; reason: 'busy'; blockers: ArchiveBlocker[] }
 
 /**
@@ -290,10 +290,8 @@ export interface ApprovalRequestInfo {
 export type AgentApprovalResult =
   /** Settled by this call (`replayed: false`), or by an earlier call with the same `clientRequestId` (`replayed: true`). */
   | { ok: true; decision: 'allow' | 'reject'; replayed: boolean }
-  /** A plain question, answered by the bot that started its thread (`supervisorOf`). */
+  /** A plain question, answered by the caller (an agent or a bot), labelled as its answer. */
   | { ok: true; answered: 'question'; replayed: boolean }
-  /** A plain question that is the user's: the caller is not the bot that started the thread, or the thread's turn is not one it supervises. */
-  | { ok: false; reason: 'question_for_user' }
   /** A plain question's answer named no question of the request: `questionIds` are its questions. */
   | { ok: false; reason: 'unknown_question'; questionIds: string[] }
   /** Someone else (a person at a client, or another agent) answered first; the request is theirs. */
@@ -312,16 +310,6 @@ export type AgentApprovalResult =
  */
 export interface AgentScheduleHost {
   /**
-   * Whether the person allowed this thread's agent to add automations: they answered Allow to its first ask. Read at
-   * every call. A thread not allowed yet asks first (`askFirst`).
-   */
-  threadAllowed(threadId: string): boolean
-  /**
-   * Records the first-creation ask instead of making the automation: the person sees "<thread> wants to …" in Needs you
-   * and answers Allow or Not now. A retried call (the same request key) returns the ask it already made.
-   */
-  askFirst(input: { threadId: string; requestKey: string; job: Omit<CreateScheduledJobInput, 'expiresAt'> }): { id: string }
-  /**
    * The limits on jobs agents create as they are now (`scheduled.agentJobMaxActive`, `agentJobMinIntervalMinutes`,
    * `agentJobLifetimeDays`), read at every call. Read only: a person sets them on the Scheduled page, and no tool does.
    */
@@ -334,14 +322,16 @@ export interface AgentScheduleHost {
    */
   validate(job: ScheduledJobOptionsInput): { selection?: ModelOverride; threadId?: string }
   /**
-   * What a job created or changed by this caller may run in: the permission mode its run is bound to, the narrowest
-   * when the run is not a person's turn, which the tools refuse before they ask. `heldTo`: a bot's turn held to another
+   * What a job created or changed by this caller may run in: the permission mode its run is bound to, whoever started
+   * it. `heldTo`: a bot's turn held to another
    * device's limit, saved on the job it creates so each run is held to that device then too.
    */
   limits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode; heldTo?: ScheduledJob['heldTo'] }
   create(input: CreateScheduledJobInput): ScheduledJob
   update(id: string, patch: Partial<ScheduledJob>): ScheduledJob | null
   pause(id: string, reason?: string): ScheduledJob | null
+  /** Resumes a paused job, as Resume on the Automations page does. */
+  resume(id: string): ScheduledJob | null
   /**
    * Deletes the job as Automations' Delete does (`MmsProfileServices.deleteScheduledJob`, the one deletion path): the job
    * and its run history go; a run already started or queued in its thread still runs there. False when it was gone.
@@ -433,8 +423,6 @@ export interface AppToolHost extends DelegationToolsHost {
   projectPathFor?(threadId: string): string | undefined
   /** The thread is a Mousse subagent, from its lineage. */
   subagentThread?(threadId: string): boolean
-  /** The run holds `person`: a person started it and its thread is not a subagent (§1.3 "Provenance"). */
-  personHeld?(caller: { threadId: string; runId: string }): boolean
   /** The parent a subagent's lineage names; undefined for a thread that is not a subagent. */
   parentThread?(threadId: string): string | undefined
   /** Tells a subagent's parent, or the root of its tree, what the subagent was refused for lacking (§2.4). */
@@ -592,10 +580,9 @@ export interface AppToolHost extends DelegationToolsHost {
    */
   answeredRequest?(callerThreadId: string, keys: readonly string[]): 'subagent' | 'approval' | undefined
   /**
-   * Answers an approval of another thread as `actor` (`approval_respond`) through the one settlement the app,
-   * the CLI and `answer_subagent` use: the rule `canAnswerApproval` decides, one answer wins and the loser learns
-   * who did. The host reads the profile's switch "Agents may answer approvals on other threads" as it is now.
-   * The call is recorded as a receipt under `clientRequestId` before it answers, so a retry is told from another
+   * Answers an approval or a question of another thread as `actor` (`approval_respond`) through the one settlement the
+   * app, the CLI and `answer_subagent` use: for an approval the rule `canAnswerApproval` decides, one answer wins and the
+   * loser learns who did; a question's text is labelled as the agent's. The call is recorded as a receipt under `clientRequestId` before it answers, so a retry is told from another
    * caller's answer. A winning answer is shown in the target thread's transcript ("Approved by an agent in thread …").
    */
   answerApproval?(

@@ -23,8 +23,8 @@ export const REQUEST_ANSWER_KINDS: Readonly<Record<RequestKind, { tool: string; 
   },
   approval: {
     tool: 'approval_respond',
-    is: "another thread's approval",
-    who: 'The profile\'s switch "Agents may answer approvals on other threads"; within the caller\'s own mode; never "always"; never its own thread nor its lineage (its direct subagents\' are `subagent`). The person\'s alone is refused: the provider\'s own checks, the user\'s ask rules, a turn a person started, a thread on another computer. A bot: what its grant and thread rules reach, and the plain questions of threads it started.'
+    is: "another thread's question or approval",
+    who: 'Any agent, within the caller\'s own mode; never "always"; never its own thread (its direct subagents\' are `subagent`). The person\'s alone is refused: the provider\'s own checks, the user\'s ask rules, a thread on another computer. A bot: what its grant and thread rules reach.'
   },
   relay: {
     tool: 'question_answer',
@@ -110,7 +110,7 @@ const ANSWERS_SCHEMA: JsonSchema = {
   additionalProperties: { oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] }
 }
 
-const DESCRIPTION = 'Answer a request another agent is waiting on, by its requestId. Its kind comes from the id. A question or approval of your own subagent (from its question notice, or continue_subagent\'s needs_answer): only you, its direct parent, answer it. A pending approval of another thread (thread_list lists them with their option ids): needs the profile\'s switch "Agents may answer approvals on other threads", which is off by default, and its transcript shows an agent approved it. You approve only what your own permission mode allows without asking, never "always for this thread", never your own thread\'s request, nor one of your lineage other than your direct subagents\'. A request the provider asks for itself (its own safety check, a path outside the allowed folders, one of the user\'s own ask rules), one on a turn the user started, one on another computer, and a plain question for the user (question_ask) of a thread that is not your subagent are the user\'s alone and are refused. If someone answered first you get already_answered with who decided what, and nothing changes.'
+const DESCRIPTION = 'Answer a request another agent is waiting on, by its requestId. Its kind comes from the id. A question or approval of your own subagent (from its question notice, or continue_subagent\'s needs_answer): only you, its direct parent, answer it. A pending question or approval of another thread (thread_list lists them with their option ids): its transcript shows an agent answered it, and text you write reaches it labelled as yours, not the user\'s. You approve only what your own permission mode allows without asking, never "always for this thread", never your own thread\'s request. A request the provider asks for itself (its own safety check, a path outside the allowed folders, one of the user\'s own ask rules) and one on another computer are the user\'s alone and are refused. If someone answered first you get already_answered with who decided what, and nothing changes.'
 
 /** A bot's own kind; the bot's text for the approvals of threads it reaches is that tool's (`approval_respond`). */
 const RELAY_DESCRIPTION = 'Answer a request someone is waiting on, by its requestId. When your owner answers in the chat a question your work waits on (your situation lists each one, with its id), pass their answer on as answer: only their answer, in their words, never your own guess; if their words could answer more than one question, ask them which first.'

@@ -52,9 +52,9 @@ export function bugReportTools(host: AppToolHost): MousseTool[] {
     // The person files it: an unattended run cannot ask, a bot's owner answers in the dialog.
     asksUser: 'approval',
     botAsksOwner: true,
-    listed: (listing) => !listing.subagent && Boolean(host.bugReports?.()),
+    listed: () => Boolean(host.bugReports?.()),
     available: () => (host.bugReports?.()?.settings().enabled ? true : 'Error reports are off in Settings → General.'),
-    offered: (turn) => !turn.subagent && Boolean(host.bugReports?.()?.settings().enabled),
+    offered: () => Boolean(host.bugReports?.()?.settings().enabled),
     describe: (args) => `Report a Mousse bug: ${text(args.title, 80)}`,
     handler: async (args, ctx): Promise<ToolOutcome> => {
       const service = host.bugReports?.()

@@ -82,9 +82,9 @@ describe('thread addresses', () => {
     expect(notes(writer)).toEqual([])
   })
 
-  it('an address grants nothing: work to a sibling by address is refused as it is by id', async () => {
-    const { send, reader } = await family()
-    expect(await denied(send(reader, { thread: 'sibling:Writer', content: 'do it' }))).toMatchObject({ code: 'mousse_scope_denied' })
+  it('an address names the thread its id does: work to a sibling by address reaches it', async () => {
+    const { send, result, reader, writer } = await family()
+    expect(await result(send(reader, { thread: 'sibling:Writer', content: 'do it' }))).toMatchObject({ threadId: writer })
   })
 
   it('a retry after a rename reaches the thread its first call recorded, not the new holder of the name', async () => {
