@@ -238,19 +238,6 @@
       "expiresAt": "2026-11-29T23:11:36.197Z"
     },
     {
-      "task": "profile-resolution-cache",
-      "session": "Animatrix-e5c691",
-      "machine": "Animatrix",
-      "branch": "profile-resolution-cache",
-      "paths": [
-        "src/mms/profiles",
-        "src/mms/queue/ThreadExecutionLease.ts",
-        "src/mms/lifecycle/ResourceLifecycleStore.ts"
-      ],
-      "claimedAt": "2026-11-29T23:43:33.809Z",
-      "expiresAt": "2026-11-30T01:43:33.809Z"
-    },
-    {
       "task": "provider-rollback",
       "session": "Animatrix-1dc891",
       "machine": "Animatrix",
