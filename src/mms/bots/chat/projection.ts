@@ -10,9 +10,10 @@ import { askText } from '../../../shared/bots/personal/askText'
 import { launchedActive, withAppletNames, type BotAskCard, type BotAskStatus, type BotChatApplet, type BotChatMessage, type BotChatQuote, type BotLaunchedThread, type BotTaskItem, type BotWatcherItem, type BotWorkItem, type BotChip, type BotDetail, type BotError, type BotMessageKind, type BotPermissionItem, type BotReminderItem, type BotRunItem, type BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_MODEL_SLOT_KEYS, type BotDefinition, type BotLane, type BotManifest } from '../../../shared/bots/personal/definition'
 import { isPinned, limitOnPick, slotsOf, stuckRowsOf } from '../../../shared/bots/personal/modelSlots'
-import { askFingerprint, BOT_BUDGET_WALL_KEYS, isSpecialAsk, mcpAskTools, type BotAskRequest, type BotEscalationStatus, type BotPermissionRequest } from '../../../shared/bots/personal/escalation'
+import { askFingerprint, BOT_BUDGET_WALL_KEYS, isCommandAsk, isSpecialAsk, mcpAskTools, type BotAskRequest, type BotEscalationStatus, type BotPermissionRequest } from '../../../shared/bots/personal/escalation'
 import { BOT_AUTOMATION_APP_TOOLS, BOT_RETIRED_APP_TOOLS, BOT_THREADS_PERMISSION, botStarterManifest, canonicalManifest, isOwnBotAppTool, withFullTrust } from '../../../shared/bots/personal/manifest'
 import type { BotJournalKind } from '../../../shared/bots/personal/memory'
+import { FULL_COMMANDS_TOOL } from '../../../shared/harness/tools'
 import { botState } from '../../../shared/bots/personal/state'
 import { normalizeBotLook } from '../../../shared/bots/personal/look'
 import { workModelDetail } from '../../../shared/bots/personal/chips'
@@ -532,6 +533,7 @@ export class BotChatProjection {
       kind: isSpecialAsk(escalation.permission) && escalation.permission.ask === 'export_memory' ? 'export_memory' : 'permission',
       ...(tools.length ? { details: { summary: `${tools.length} ${mcp?.added ? 'new ' : ''}tool${tools.length === 1 ? '' : 's'}`, items: tools, ...(more ? { more } : {}) } } : {}),
       ...(mcp && !tools.length && escalation.status === 'open' ? { loading: true as const } : {}),
+      ...(isCommandAsk(escalation.permission) ? { once: true as const, ...(escalation.status === 'allowed_once' ? { allowedOnce: true as const } : {}) } : {}),
       ...('ask' in escalation.permission && escalation.permission.ask === 'let_alone' ? this.options.aloneAsk?.(escalation.botId, escalation.activationId, escalation.permission) : {}),
       ...this.limitOutcome(escalation),
       ...this.permissionOutcome(escalation)
@@ -816,7 +818,8 @@ export function askFingerprintOf(request: BotAskRequest): string {
 export function grantedPermissions(manifest: BotManifest): BotPermissionRequest[] {
   const starter = starterManifest()
   const items: BotPermissionRequest[] = []
-  for (const tool of manifest.tools) if (!starter.tools.includes(tool)) items.push({ tool })
+  // "Run commands" is a starter permission with a row of its own: its switch stops commands (`cutForSwitch`).
+  for (const tool of manifest.tools) if (!starter.tools.includes(tool) || tool === 'shell') items.push({ tool })
   // The bot's own tools are never permissions, and a retired one gives nothing: About never lists them.
   for (const tool of manifest.appTools) if (!starter.appTools.includes(tool) && !isOwnBotAppTool(tool) && !BOT_RETIRED_APP_TOOLS.has(tool) && !BOT_AUTOMATION_APP_TOOLS.includes(tool)) items.push({ tool })
   // The owner's MCP tools: one permission per server, whose tools the grant keeps one by one.
@@ -840,7 +843,8 @@ export function withoutPermission(manifest: BotManifest, permission: BotPermissi
   const next: BotManifest = { ...manifest, tools: [...manifest.tools], appTools: [...manifest.appTools], mcp: manifest.mcp.map((pair) => ({ ...pair })), skills: [...manifest.skills], budget: { ...manifest.budget } }
   if ('path' in permission) return canonicalManifest(next)
   if ('tool' in permission) {
-    next.tools = next.tools.filter((tool) => tool !== permission.tool)
+    // "Full commands" is "Run commands" without asking: without commands it gives nothing, so it goes too.
+    next.tools = next.tools.filter((tool) => tool !== permission.tool && !(permission.tool === 'shell' && tool === FULL_COMMANDS_TOOL))
     next.appTools = next.appTools.filter((tool) => tool !== permission.tool)
   } else if ('skill' in permission) next.skills = next.skills.filter((skill) => skill !== permission.skill)
   // A server's tools go together: it is one permission.
@@ -858,7 +862,7 @@ export function restorePermission(manifest: BotManifest, remembered: BotManifest
   const next = withoutPermission(manifest, permission)
   if ('path' in permission) return next
   if ('tool' in permission) {
-    next.tools.push(...remembered.tools.filter((tool) => tool === permission.tool))
+    next.tools.push(...remembered.tools.filter((tool) => tool === permission.tool || (permission.tool === 'shell' && tool === FULL_COMMANDS_TOOL)))
     next.appTools.push(...remembered.appTools.filter((tool) => tool === permission.tool))
   } else if ('skill' in permission) next.skills.push(permission.skill)
   else if ('mcp' in permission) next.mcp.push(...remembered.mcp.filter((pair) => pair.serverId === permission.mcp.serverId))

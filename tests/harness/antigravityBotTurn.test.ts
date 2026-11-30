@@ -153,7 +153,8 @@ describe('a bot on Antigravity', () => {
     const driver = antigravityDriver({ builtIn: () => ({ supportsBotTurns: () => true }) as ReturnType<Parameters<typeof antigravityDriver>[0]['builtIn']> })
     expect(driver.botAuthority?.({})).toBe(true)
     expect(driver.botApprovals?.({})).toBe(true)
-    for (const tool of NEUTRAL_TOOLS) expect(driver.nativeToolNames?.(tool, {}).length, tool).toBeGreaterThan(0)
+    // Full commands is no runtime tool: it widens shell (FULL_COMMANDS_TOOL).
+    for (const tool of NEUTRAL_TOOLS.filter((name) => name !== 'shell_full')) expect(driver.nativeToolNames?.(tool, {}).length, tool).toBeGreaterThan(0)
     const policy = { authority: { kind: 'bot' }, approve: 'host', permissionMode: 'ask', origin: 'bot' } as unknown as RunPolicy
     const options = { hostApprovals: driver.botAuthority?.({}), botApprovals: driver.botApprovals?.({}), botRuntimeGaps: [] }
     expect(checkPolicy(driver.caps({}), policy, 'antigravity', undefined, options)).toEqual({ ok: true })

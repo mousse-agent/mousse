@@ -59,7 +59,7 @@ export const BOT_SUBAGENT_APP_TOOLS: readonly string[] = ['web_search', 'web_fet
  * collide with work that uses them, so the chat hands them to work and stays free to talk. Work runs with the whole grant.
  * The chat calls the web, a bound service and the owner's MCP tools itself, within its budgets (`BotQuickCalls`).
  */
-export const BOT_WORK_ONLY_TOOLS: readonly string[] = ['shell', 'computer']
+export const BOT_WORK_ONLY_TOOLS: readonly string[] = ['shell', 'shell_full', 'computer']
 
 /**
  * The runtime's own web (Claude Code's WebSearch and WebFetch): never in a chat turn, whose web is Mousse's `web_search`
@@ -463,12 +463,13 @@ export function isOwnBotAppTool(tool: string): boolean {
 }
 
 /**
- * A new bot's grant (Bot Phase 1 §5.3.1): the file tools, which reach only its files folder; the web and its own tools;
- * no limits. Pressing Create bot approves it.
+ * A new bot's grant (Bot Phase 1 §5.3.1): the file tools, which reach only its files folder; "Run commands" (`shell`:
+ * ordinary commands run, destructive ones wait for the owner, `commandRisk`); the web and its own tools; no limits.
+ * Pressing Create bot approves it.
  */
 export function botStarterManifest(): BotManifest {
   return {
-    tools: ['read', 'list', 'search', 'edit', 'write'],
+    tools: ['read', 'list', 'search', 'edit', 'write', 'shell'],
     appTools: [...BOT_DEFAULT_APP_TOOLS],
     mcp: [],
     skills: [],
@@ -538,6 +539,8 @@ export function manifestProblem(value: unknown): string | undefined {
   const manifest = value as Partial<BotManifest>
   const strings = (list: unknown) => Array.isArray(list) && list.every((item) => typeof item === 'string' && item.length > 0 && item.length <= 256)
   if (!Array.isArray(manifest.tools) || !manifest.tools.every((tool) => typeof tool === 'string' && isNeutralTool(tool))) return 'A built-in tool is not one Mousse knows.'
+  // "Full commands" is "Run commands" without asking: it never comes alone.
+  if (manifest.tools.includes('shell_full') && !manifest.tools.includes('shell')) return 'Full commands needs Run commands.'
   if (!strings(manifest.appTools)) return 'An app tool name is invalid.'
   // A grant an older build approved may name a tool by its old name (`canonicalGrantName`): it is that tool (or, for a variant, that variant).
   const refusedApp = (manifest.appTools as string[]).find((tool) => !BOT_APP_TOOLS.has(canonicalGrantName(tool)) && !BOT_RETIRED_APP_TOOLS.has(tool))
@@ -656,6 +659,7 @@ const TOOL_WORDS: Record<NeutralTool, string> = {
   edit: 'Edit files',
   write: 'Create and overwrite files',
   shell: 'Run commands',
+  shell_full: 'Run any command without asking',
   web_fetch: 'Fetch web pages',
   web_search: 'Search the web'
 }

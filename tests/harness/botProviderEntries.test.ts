@@ -142,7 +142,8 @@ describe('bots run on the owner\'s own provider entries', () => {
     const codex = codexDriver({ builtIn: () => { throw new Error('unused') } })
     expect(codex.botAuthority?.({})).toBe(true)
     expect(codex.botApprovals?.({})).toBe(true)
-    for (const tool of NEUTRAL_TOOLS) expect(codex.nativeToolNames?.(tool, {}).length, tool).toBeGreaterThan(0)
+    // Full commands is no runtime tool: it widens shell (FULL_COMMANDS_TOOL).
+    for (const tool of NEUTRAL_TOOLS.filter((name) => name !== 'shell_full')) expect(codex.nativeToolNames?.(tool, {}).length, tool).toBeGreaterThan(0)
   })
 })
 
