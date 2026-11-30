@@ -60,6 +60,7 @@ import {
 } from './limits'
 import { EngineSessions } from './sessions'
 import { ComputerStatusBook, type ComputerStatus } from './computerStatus'
+import { deviceStateOf } from '../../shared/netEngine/computerStatus'
 import type { BridgeClient, EngineClient } from './session/client'
 import { askUpdate, type UpdateThereParams } from '../updates/askUpdate'
 import type { EngineConnection, EngineStream } from './session/transport'
@@ -2550,8 +2551,9 @@ export class NetEngineService implements EngineDirectoryPort {
           connection: online ? 'connected' : 'disconnected',
           routeHeld: false,
           revoked: false,
-          state: online ? 'open' : 'closed',
+          state: deviceStateOf(status),
           source: 'engine',
+          ...(status ? { computerStatus: status } : {}),
           // What the computer said of itself when it last connected. One that said nothing (an older build, or
           // one this computer does not use) has no version and is never called behind.
           ...(seen?.version ? { version: seen.version } : {}),

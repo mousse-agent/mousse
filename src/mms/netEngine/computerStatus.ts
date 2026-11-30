@@ -30,7 +30,8 @@ export function unknownComputerStatus(now: number, lastSeenAt?: number): Compute
     since: now,
     ...(lastSeenAt !== undefined ? { lastSeenAt } : {}),
     links: { out: 'down', in: false },
-    facts: { calls: true, accepted: true }
+    facts: { calls: true, accepted: true },
+    revision: 0
   }
 }
 
@@ -40,7 +41,7 @@ export function unknownComputerStatus(now: number, lastSeenAt?: number): Compute
  * connecting here.
  */
 function kindOf(links: ComputerLinks, facts: ComputerStatusFacts): ComputerStatusKind {
-  if (facts.cutOff) return 'needs_update'
+  if (facts.cutOff) return 'update'
   if (facts.calls && links.out === 'ready') return 'online'
   if (!facts.accepted) return 'denied'
   if (facts.calls && (links.out === 'opening' || links.in)) return 'connecting'
@@ -86,12 +87,14 @@ export function nextComputerStatus(status: ComputerStatus, event: ComputerStatus
     since: kind === status.kind ? status.since : now,
     ...(seen ? { lastSeenAt: now } : status.lastSeenAt !== undefined ? { lastSeenAt: status.lastSeenAt } : {}),
     links,
-    facts
+    facts,
+    // The book numbers what it tells; the transition itself keeps the number it was given.
+    revision: status.revision
   }
-  if (kind === 'needs_update') {
+  if (kind === 'update') {
     const side = facts.cutOff ?? 'there'
     // Same kind, other side: a change all the same.
-    return { ...base, kind, side, since: status.kind === 'needs_update' && status.side === side ? status.since : now }
+    return { ...base, kind, side, since: status.kind === 'update' && status.side === side ? status.since : now }
   }
   return { ...base, kind }
 }
@@ -117,6 +120,7 @@ export type ComputerStatusListener = (node: NodeId, status: ComputerStatus | und
 export class ComputerStatusBook {
   private readonly statuses = new Map<NodeId, ComputerStatus>()
   private readonly listeners = new Set<ComputerStatusListener>()
+  private revision = 0
 
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -139,6 +143,9 @@ export class ComputerStatusBook {
     for (const event of eventsToward(status, observed)) status = nextComputerStatus(status, event, now)
     // Each event changes a link or a fact, so a status that moved is a real change.
     if (status === before) return status
+    // Grows with each change, and never below the time of it, so it keeps growing across a restart of the service.
+    this.revision = Math.max(this.revision + 1, now)
+    status = { ...status, revision: this.revision }
     this.statuses.set(node, status)
     this.tell(node, status, before)
     return status
