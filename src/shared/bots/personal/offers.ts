@@ -179,9 +179,12 @@ export function plainOfferName(name: string, fallback = 'a bot'): string {
   return name.replace(/["\[\]*_`\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || fallback
 }
 
-/** The words of the offering bot's row, for an app that doesn't draw the card: what it is and where it waits. */
+/**
+ * The words of the offering bot's row: what it is and for which computer. Where it stands (waiting there, sent, expired)
+ * is the card's to say, as it changes; an app that doesn't draw the card shows the words after it (`plainOffer`).
+ */
 export function offerRowText(computer: string): string {
-  return `I'd like to send a message to a bot on ${plainOfferName(computer, 'your other computer')}. It waits for you there.`
+  return `I'd like to send a message to a bot on ${plainOfferName(computer, 'your other computer')}.`
 }
 
 /** An offer as plain text (`plainCard`): where it goes and the words, quoted. */

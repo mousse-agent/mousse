@@ -3798,9 +3798,9 @@ html[data-theme='high-contrast'] {
 }
 
 /* Self-contained so it works outside Settings, where the settings tokens are unset. */
-:is(.modal, .integration-modal) .modal-close { display: grid; place-items: center; width: 28px; height: 28px; flex-shrink: 0; margin-left: auto; border-radius: var(--ui-control-radius); color: var(--text-secondary); transition: background-color 0.15s, color 0.15s; }
-:is(.modal, .integration-modal) .modal-close:hover:not(:disabled) { background: var(--ui-hover); color: var(--text-primary); }
-:is(.modal, .integration-modal) .modal-close:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
+:is(.modal, .integration-modal, .downloads-popover) .modal-close { display: grid; place-items: center; width: 28px; height: 28px; flex-shrink: 0; margin-left: auto; border-radius: var(--ui-control-radius); color: var(--text-secondary); transition: background-color 0.15s, color 0.15s; }
+:is(.modal, .integration-modal, .downloads-popover) .modal-close:hover:not(:disabled) { background: var(--ui-hover); color: var(--text-primary); }
+:is(.modal, .integration-modal, .downloads-popover) .modal-close:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
 .modal-body > p { margin: 0 0 12px; line-height: 1.6; }
 .modal-body > p:last-child { margin-bottom: 0; }
 /* The footer is its own row under the scrolling body: the dialog inset on the

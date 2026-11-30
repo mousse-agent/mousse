@@ -113,19 +113,28 @@ const click = async (name: string) => {
 }
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]:not(.downloads-popover)')
 
+/** The update list's computers as the person reads them: each version line, then the computers under it. */
+function versionGroups(): Array<{ version: string; computers: string[] }> {
+  const list = document.querySelector('.downloads-popover [aria-label="Computers"]')
+  return [...(list?.children ?? [])].map((group) => ({
+    version: group.firstElementChild?.textContent ?? '',
+    computers: [...group.querySelectorAll('li')].map((row) => row.textContent ?? '')
+  }))
+}
+
 describe('Update everywhere', () => {
   it('lists every computer, confirms what happens on each with the turns it showed, and keeps the results until dismissed', async () => {
     await act(async () => root.render(createElement(DownloadsIndicator, { variant: 'nav' })))
     await click('Restart to update · 1 computer behind')
     // The list asked which computers it would reach.
     expect(calls).toContainEqual(['updates.rollout.get', { version: '0.9.4' }])
-    const listed = [...document.querySelectorAll('.downloads-popover .downloads-row-text')].map((row) => row.textContent)
-    // The version they update to shows once, above them; each row says only its own version and status.
+    // The version they update to shows once, above them; the computers sit under the version each runs, newest first,
+    // with this computer's own status and a reason one can't update on lines of their own.
     expect(document.querySelector('.downloads-popover [aria-label="Update"]')?.textContent).toBe('Mousse v0.9.4')
-    expect(listed).toEqual([
-      'This computerv0.9.2Ready to install',
-      'Laptopv0.9.3Updates from here',
-      "Deskv0.9.1Mousse isn't open there"
+    expect(versionGroups()).toEqual([
+      { version: 'v0.9.3', computers: ['Laptop'] },
+      { version: 'v0.9.2', computers: ['This computerReady to installRestart to update'] },
+      { version: 'v0.9.1', computers: ["DeskMousse isn't open there"] }
     ])
     // One action for every computer; this computer keeps its own restart on its row.
     expect(button('Update everywhere…')).toBeDefined()

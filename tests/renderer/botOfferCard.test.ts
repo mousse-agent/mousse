@@ -9,7 +9,7 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
+import { AT, fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
 import { offerRowText, plainOffer, type BotOfferCard } from '../../src/shared/bots/personal/offers'
 
@@ -62,6 +62,9 @@ async function open(bot: typeof loki, rows: BotChatMessage[]) {
 }
 
 beforeEach(() => {
+  // An hour after the offers were made: none is past its time.
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(Date.parse(AT) + 60 * 60_000)
   fake = fakeBots()
   installPreload(fake)
   setBotsClient(fake.client)
@@ -76,6 +79,7 @@ afterEach(() => {
   setBotsClient(null)
   useChatsStore.setState(chatsInitial)
   useBotsStore.setState(botsInitial)
+  vi.useRealTimers()
 })
 
 describe('an offered message on the computer it is for', () => {
@@ -111,6 +115,33 @@ describe('an offered message on the computer it is for', () => {
     expect(sendButton()!.disabled).toBe(false)
   })
 
+  it('one that expired (its time, or the grant it was made under ended) says so, with no Send', async () => {
+    vi.mocked(fake.client.offerState).mockResolvedValueOnce({ recipients: [{ botId: 'alpha', name: 'Alpha' }], delivered: {}, expired: [OFFER] })
+    await open(loki, [offerRow({ forYou: true, state: 'queued' })])
+    expect(stateLine()).toBe('This offer expired.')
+    expect(sendButton()).toBeUndefined()
+  })
+
+  it('one sent here with no Send (under the chat\'s grant) turns into Sent once the offering computer says so', async () => {
+    await open(loki, [offerRow({ forYou: true, state: 'queued' })])
+    expect(sendButton()).toBeDefined()
+    vi.mocked(fake.client.offerState).mockResolvedValueOnce({ recipients: [{ botId: 'alpha', name: 'Alpha' }], delivered: { [OFFER]: { to: { botId: 'alpha', name: 'Alpha' }, at: '2026-12-01T10:00:00.000Z' } } })
+    await act(async () => fake.emit.message(loki.id, offerRow({ forYou: true, state: 'delivered', sentTo: 'Alpha' })))
+    await settle()
+    expect(stateLine()).toBe('Sent to Alpha')
+    expect(sendButton()).toBeUndefined()
+  })
+
+  it('one made under a grant that ends here says it expired, though the offering computer is away and says nothing', async () => {
+    await open(loki, [offerRow({ forYou: true, state: 'queued' })])
+    expect(sendButton()).toBeDefined()
+    vi.mocked(fake.client.offerState).mockResolvedValueOnce({ recipients: [{ botId: 'alpha', name: 'Alpha' }], delivered: {}, expired: [OFFER] })
+    await act(async () => fake.emit.grant(loki.id))
+    await settle()
+    expect(stateLine()).toBe('This offer expired.')
+    expect(sendButton()).toBeUndefined()
+  })
+
   it('with no bot here that takes offered messages, says where to turn one on', async () => {
     fake.devices.alpha = { access: { mode: 'chosen', nodes: [] }, devices: [], offers: false }
     fake.devices.beta = { access: { mode: 'this_computer' }, devices: [], offers: false }
@@ -130,6 +161,24 @@ describe('an offered message anywhere else', () => {
     expect(stateLine()).toBe(line)
     expect(sendButton()).toBeUndefined()
     expect(fake.client.offerState).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [{ state: 'queued' }, 'Waiting for you on ANIMATRIX'],
+    [{ state: 'delivered', sentTo: 'Alpha' }, 'Sent to Alpha on ANIMATRIX'],
+    [{ state: 'busy' }, 'Waiting on ANIMATRIX, which took its limit this hour'],
+    [{ state: 'expired' }, 'Expired before it was sent'],
+    [{ state: 'unsupported' }, 'Waiting on ANIMATRIX, which won\'t say when it\'s sent']
+  ] as const)('the offering bot\'s chat says what the computer it is for said: %o', async (offer, line) => {
+    await open(alpha, [offerRow({ node: 'nod_pc', ...offer })])
+    expect(stateLine()).toBe(line)
+    expect(sendButton()).toBeUndefined()
+  })
+
+  it('one still waiting a day later, with no word, says so', async () => {
+    vi.setSystemTime(Date.parse(AT) + 25 * 60 * 60_000)
+    await open(alpha, [offerRow({ node: 'nod_pc', state: 'queued' })])
+    expect(stateLine()).toBe('No word from ANIMATRIX')
   })
 })
 

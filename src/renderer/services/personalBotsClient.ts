@@ -1,4 +1,4 @@
-import type { BotOfferApi } from '../../shared/bots/personal/offers'
+import type { BotChatGrantView, BotGrantApi, BotOfferApi } from '../../shared/bots/personal/offers'
 import type { BotChatMessage, BotChip, BotDetail, BotSummary } from '../../shared/bots/personal/chat'
 import type { BotLook } from '../../shared/bots/personal/look'
 import type { BotMemoryEntry, BotMemoryListing } from '../../shared/bots/personal/memory'
@@ -124,6 +124,12 @@ export interface PersonalBotsClient {
   offerSend(input: BotOfferApi['bots.remote.offerSend']['params']): Promise<BotOfferApi['bots.remote.offerSend']['result']>
   /** The bots here an offered message may go to, and which offers of that bot's chat are kept here. */
   offerState(botId: string, offerIds: string[]): Promise<BotOfferApi['bots.remote.offerState']['result']>
+  /** Allow for this chat: what that bot of another computer offers `recipients` is sent here with no Send (issue #2490). */
+  grantOpen(botId: string, recipients: string[]): Promise<BotChatGrantView>
+  /** End access: the chat's grant, opened in this window, ends. */
+  grantEnd(botId: string): Promise<BotChatGrantView>
+  /** The chat's grant as this window sees it. */
+  grantState(botId: string): Promise<BotChatGrantView>
   /** The Mousse-written part of the bot's chat system text, and whether the owner's edit stands in for it. */
   systemInstructions(botId: string): Promise<BotsPersonalV2Result<'bots.systemInstructions.get'>>
   /** Keeps the owner's edit of it, or (null) goes back to Mousse's text. */
@@ -189,7 +195,10 @@ export function createPersonalBotsClient(transport: PlatformRequestApi): Persona
     setDevices: (botId, access, closeOffers) => transport.request<BotDevicesView>('bots.devices.set', { botId, access, ...(closeOffers ? { offers: false } : {}) }),
     setOffers: (botId, open) => transport.request<BotDevicesView>('bots.devices.offers', { botId, open }),
     offerSend: (input) => transport.request<BotOfferApi['bots.remote.offerSend']['result']>('bots.remote.offerSend', input),
-    offerState: (botId, offerIds) => transport.request<BotOfferApi['bots.remote.offerState']['result']>('bots.remote.offerState', { botId, offerIds })
+    offerState: (botId, offerIds) => transport.request<BotOfferApi['bots.remote.offerState']['result']>('bots.remote.offerState', { botId, offerIds }),
+    grantOpen: async (botId, recipients) => (await transport.request<BotGrantApi['bots.remote.grantOpen']['result']>('bots.remote.grantOpen', { botId, recipients })).grant,
+    grantEnd: async (botId) => (await transport.request<BotGrantApi['bots.remote.grantEnd']['result']>('bots.remote.grantEnd', { botId })).grant,
+    grantState: async (botId) => (await transport.request<BotGrantApi['bots.remote.grantState']['result']>('bots.remote.grantState', { botId })).grant
   }
 }
 
@@ -200,7 +209,8 @@ export interface PersonalBotsEvents {
    * that one bot's chat stream opened again (a bot of another computer). `remote`: the other computers' bots changed.
    */
   /** `marks`: only what this computer marks on bots changed (`bots.marks.set`, from any of its windows). */
-  onChanged?(cb: (event: { botId?: string; reread?: boolean; remote?: boolean; marks?: boolean }) => void): () => void
+  /** `grant`: only that chat's grant ("Allow for this chat") opened or ended; its bot's qualified id. */
+  onChanged?(cb: (event: { botId?: string; reread?: boolean; remote?: boolean; marks?: boolean; grant?: string }) => void): () => void
   /** A bot of another computer writing its reply, while this window shows its chat. */
   onReply?(cb: (event: BotReplyEvent) => void): () => void
   /** The usage of the provider a bot of another computer talks on, while this window shows its chat. */
