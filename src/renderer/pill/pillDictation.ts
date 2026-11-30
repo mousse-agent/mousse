@@ -24,8 +24,8 @@ export type PillDictationPhase = 'starting' | 'recording' | 'transcribing' | 'ty
 export type PillDictationToast =
   | { kind: 'typed'; text: string; undo: 'ready' | 'busy' | 'refused' }
   | { kind: 'copied'; text: string; reason: KeyFailure['reason']; openSettings: boolean }
-  /** Neither typed nor on the clipboard: the toast holds the text, with Copy (rule 9). */
-  | { kind: 'failed'; text: string }
+  /** Neither typed nor on the clipboard: the text is in `kept` (rule 9). */
+  | { kind: 'failed' }
   | { kind: 'nothing' }
   /** Dictation could not start or could not turn the recording into text. */
   | { kind: 'error'; text: string; openMousse?: boolean }
@@ -36,9 +36,20 @@ export interface PillDictationState {
   startedAt: number
   levels: AudioLevels | null
   toast: PillDictationToast | null
+  /**
+   * Dictated text that was neither typed nor copied. The toast shows it with Copy until × (rule 9): a later dictation
+   * or another toast adds to it, never replaces it.
+   */
+  kept: string | null
 }
 
-export const usePillDictationStore = create<PillDictationState>()(() => ({ phase: null, startedAt: 0, levels: null, toast: null }))
+export const usePillDictationStore = create<PillDictationState>()(() => ({ phase: null, startedAt: 0, levels: null, toast: null, kept: null }))
+
+/** Holds `text` with any text already kept. */
+function keep(text: string): void {
+  const { kept } = usePillDictationStore.getState()
+  set({ kept: kept ? `${kept}\n\n${text}` : text })
+}
 
 export const NO_MODEL_TEXT = 'Dictation needs a dictation model. Choose one in Mousse under Settings › Speech.'
 
@@ -142,12 +153,13 @@ export function finishPillDictation(): void {
       console.error('The pill could not type the dictated text:', error)
       result = { status: 'failed', reason: 'clipboard-write-failed', text }
     }
-    endWith(toastOf(result, text))
+    if (result.status === 'failed') keep(result.text || text)
+    endWith(toastOf(result))
   })()
 }
 
-/** What the toast says for a delivery. The text is in every one but "Nothing heard" (rule 9). */
-export function toastOf(result: PasteResult, text: string): PillDictationToast {
+/** What the toast says for a delivery. Text that was neither typed nor copied is kept beside it (rule 9). */
+export function toastOf(result: PasteResult): PillDictationToast {
   switch (result.status) {
     case 'empty':
       return { kind: 'nothing' }
@@ -156,7 +168,7 @@ export function toastOf(result: PasteResult, text: string): PillDictationToast {
     case 'copied':
       return { kind: 'copied', text: result.text, reason: result.reason, openSettings: result.reason === 'accessibility' && Boolean(result.openSettings) }
     case 'failed':
-      return { kind: 'failed', text: result.text || text }
+      return { kind: 'failed' }
   }
 }
 
@@ -191,7 +203,13 @@ export async function undoPillDictation(): Promise<void> {
   set({ toast: undone ? null : { ...toast, undo: 'refused' } })
 }
 
+/** × on the toast: it goes, with any text it kept. */
 export function dismissPillDictationToast(): void {
+  set({ toast: null, kept: null })
+}
+
+/** The toast's own line goes (it timed out, or another mode took the pill); kept text stays until ×. */
+export function clearPillDictationToast(): void {
   set({ toast: null })
 }
 
@@ -200,7 +218,7 @@ export function resetPillDictation(): void {
   generation += 1
   capture?.cancel()
   capture = null
-  usePillDictationStore.setState({ phase: null, startedAt: 0, levels: null, toast: null })
+  usePillDictationStore.setState({ phase: null, startedAt: 0, levels: null, toast: null, kept: null })
 }
 
 /**

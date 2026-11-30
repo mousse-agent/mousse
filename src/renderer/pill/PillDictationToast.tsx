@@ -2,7 +2,7 @@ import { useEffect, useState, type CSSProperties } from 'react'
 import type { KeyFailure } from '../../shared/pillTextDelivery'
 import { Copy, X } from '../lib/icons'
 import { copyText, useToastHeight } from './PillToast'
-import { dismissPillDictationToast, undoPillDictation, type PillDictationToast as Toast } from './pillDictation'
+import { clearPillDictationToast, dismissPillDictationToast, undoPillDictation, type PillDictationToast as Toast } from './pillDictation'
 
 /** How long "Copied" shows, as in the app's toast. */
 const COPIED_MS = 1_400
@@ -40,14 +40,16 @@ function CopyButton({ text }: { text: string }) {
  * - Typed, with Undo and Copy (the app may not have read the clipboard, so the text is kept).
  * - Copied: the text is on the clipboard, with the key to paste it, why it was not typed, and the system setting where
  *   one exists (rules 9 and 14).
- * - Could not type or copy: the text itself, with Copy (rule 9).
+ * - Could not type or copy.
  * - Nothing heard.
  * - Why dictation could not start or could not transcribe; a missing model offers Open Mousse.
- * Typed and Nothing heard leave after `seconds` while nobody is on them; the others stay until ×. Nothing here takes
- * focus (rule 10).
+ * Under any of them, or alone, the text that was neither typed nor copied, with Copy (rule 9).
+ * Typed and Nothing heard leave after `seconds` while nobody is on them, and kept text stays; the rest stay until ×,
+ * which also lets kept text go. Nothing here takes focus (rule 10).
  */
-export function PillDictationToast({ toast, style, placed, seconds, onHeight }: {
-  toast: Toast
+export function PillDictationToast({ toast, kept, style, placed, seconds, onHeight }: {
+  toast: Toast | null
+  kept: string | null
   style: CSSProperties
   /** Main has made the window room for it: until then it is laid out, to be measured, but not shown. */
   placed: boolean
@@ -57,14 +59,14 @@ export function PillDictationToast({ toast, style, placed, seconds, onHeight }: 
 }) {
   const element = useToastHeight(onHeight)
   const [held, setHeld] = useState(false)
-  const timed = toast.kind === 'nothing' || (toast.kind === 'typed' && toast.undo !== 'busy')
+  const timed = toast?.kind === 'nothing' || (toast?.kind === 'typed' && toast.undo !== 'busy')
   useEffect(() => {
     if (!timed || held || !placed) return
-    const timer = setTimeout(dismissPillDictationToast, seconds * 1000)
+    const timer = setTimeout(clearPillDictationToast, seconds * 1000)
     return () => clearTimeout(timer)
   }, [timed, held, placed, seconds, toast])
 
-  const tone = toast.kind === 'error' || toast.kind === 'failed' ? 'error' : toast.kind === 'copied' ? 'attention' : 'neutral'
+  const tone = toast?.kind === 'error' || toast?.kind === 'failed' ? 'error' : toast?.kind === 'copied' ? 'attention' : 'neutral'
   const paste = window.mousse.platform === 'darwin' ? 'Cmd+V' : 'Ctrl+V'
   const openMousse = () => {
     dismissPillDictationToast()
@@ -88,7 +90,7 @@ export function PillDictationToast({ toast, style, placed, seconds, onHeight }: 
     >
       <div className={`ui-toast-card ui-toast ui-toast-${tone} pill-toast pill-dictation-toast`} role={tone === 'error' ? 'alert' : 'status'}>
         <div className="pill-toast-body">
-          {toast.kind === 'typed' && (
+          {toast?.kind === 'typed' && (
             <div className="pill-dictation-result">
               <span className="ui-toast-title">{toast.undo === 'refused' ? 'Typed. Mousse could not undo it.' : 'Typed'}</span>
               <span className="ui-toast-tools pill-dictation-tools">
@@ -99,12 +101,12 @@ export function PillDictationToast({ toast, style, placed, seconds, onHeight }: 
               </span>
             </div>
           )}
-          {toast.kind === 'nothing' && (
+          {toast?.kind === 'nothing' && (
             <div className="pill-dictation-result">
               <span className="ui-toast-title">Nothing heard</span>
             </div>
           )}
-          {toast.kind === 'copied' && (
+          {toast?.kind === 'copied' && (
             <>
               <div className="pill-toast-error">
                 <span className="ui-toast-title">{`Copied. Press ${paste}`}</span>
@@ -117,18 +119,12 @@ export function PillDictationToast({ toast, style, placed, seconds, onHeight }: 
               )}
             </>
           )}
-          {toast.kind === 'failed' && (
-            <>
-              <div className="pill-toast-error">
-                <span className="ui-toast-title">Could not type or copy the text</span>
-              </div>
-              <div className="pill-toast-reply">{toast.text}</div>
-              <div className="ui-toast-tools pill-toast-tools">
-                <CopyButton text={toast.text} />
-              </div>
-            </>
+          {toast?.kind === 'failed' && (
+            <div className="pill-toast-error">
+              <span className="ui-toast-title">Could not type or copy the text</span>
+            </div>
           )}
-          {toast.kind === 'error' && (
+          {toast?.kind === 'error' && (
             <>
               <div className="pill-toast-error">
                 <span className="ui-toast-title">{toast.text}</span>
@@ -138,6 +134,15 @@ export function PillDictationToast({ toast, style, placed, seconds, onHeight }: 
                   <button type="button" className="ui-toast-action pill-toast-open" onClick={openMousse}>Open Mousse</button>
                 </div>
               )}
+            </>
+          )}
+          {kept && (
+            <>
+              {toast?.kind !== 'failed' && <div className="pill-toast-question">Not typed</div>}
+              <div className="pill-toast-reply pill-dictation-kept">{kept}</div>
+              <div className="ui-toast-tools pill-toast-tools">
+                <CopyButton text={kept} />
+              </div>
             </>
           )}
         </div>
