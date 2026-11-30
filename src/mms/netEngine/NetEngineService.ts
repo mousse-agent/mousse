@@ -1447,6 +1447,20 @@ export class NetEngineService implements EngineDirectoryPort {
     this.changed()
   }
 
+  /**
+   * The devices asking in on an open invitation and not answered yet, by name and ids only: the desktop decides from
+   * these, once per request across its windows, which ones get a notification (none for one a dialog shows).
+   */
+  inviteAsks(): Array<{ invitation: string; request: string; name: string }> {
+    const pairing = this.started?.pairing
+    if (!pairing) return []
+    const open = new Set(pairing.invites().map((item) => item.invitation))
+    return pairing
+      .pendingApprovals()
+      .filter((item) => open.has(item.invitation) && item.decision !== 'allowed')
+      .map((item) => ({ invitation: item.invitation, request: item.request, name: item.name }))
+  }
+
   /** Pairing and removal for this run of the engine (§5). */
   pairing(): EnginePairing {
     return this.require().pairing

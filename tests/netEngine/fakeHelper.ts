@@ -760,6 +760,11 @@ export class FakeHelper {
   held(op: string): number {
     return this.gates.get(op)?.length ?? 0
   }
+  /** Ops whose next request is answered with this error and not taken up (a request that never went through). */
+  private readonly refusals = new Map<string, string>()
+  refuse(op: string, error: string): void {
+    this.refusals.set(op, error)
+  }
   /** Its relays; a helper without them answers `unknown_op` to every relay request, as a 1b helper does. */
   get relays(): FakeRelays | undefined {
     return this.network.relays.get(this.identity)
@@ -1445,6 +1450,11 @@ export class FakeHelper {
     this.requests.push(message)
     try {
       const op = String(message.op)
+      const refusal = this.refusals.get(op)
+      if (refusal) {
+        this.refusals.delete(op)
+        return reply({ error: refusal, reason: 'refused by the test' })
+      }
       if (this.helloed && (op.startsWith('relay.') || op.startsWith('peer.relay.'))) {
         if (!this.relays) return reply({ error: 'unknown_op', reason: op })
         const answer = relayAnswer(message, this.relays)
@@ -1743,6 +1753,17 @@ export class FakeHelper {
           const routes = this.network.routes.get(this.identity) ?? []
           const uri = ticketOf(this.identity, invitation, routes)
           this.network.invitations.set(uri, { host: this.identity, invitation, routes, ...(role ? { role } : {}) })
+          // As `host.tick`: an open kind-1 invitation ends at its expiry, with any request on it.
+          setTimeout(() => {
+            if (!this.alive || !this.network.invitations.has(uri)) return
+            this.network.invitations.delete(uri)
+            for (const [id, waiting] of this.approvals)
+              if (waiting.invitation === invitation) {
+                this.approvals.delete(id)
+                waiting.answer({ error: 'invitation_invalid', reason: 'the invitation ended' })
+              }
+            this.event({ ev: 'invite.ended', invitation, reason: 'invitation_invalid' })
+          }, this.network.inviteLifetimeSecs * 1000).unref?.()
           return reply({
             invitation,
             uri,
@@ -1908,7 +1929,16 @@ export class FakeHelper {
             return reply({ error: 'bad_request', reason: 'role' })
           this.approvals.delete(String(message.request))
           if (message.yes !== true) {
+            // As `host.decline`: the invitation ends with the refusal, and its other requests with it.
+            for (const [uri, open] of this.network.invitations)
+              if (open.invitation === waiting.invitation) this.network.invitations.delete(uri)
+            for (const [id, other] of this.approvals)
+              if (other.invitation === waiting.invitation) {
+                this.approvals.delete(id)
+                other.answer({ error: 'invitation_invalid', reason: 'the invitation ended' })
+              }
             reply()
+            this.event({ ev: 'invite.ended', invitation: waiting.invitation, reason: 'pairing_declined' })
             return waiting.answer({ error: 'declined', reason: 'the host declined' })
           }
           let role = typeof message.role === 'string' ? message.role : undefined

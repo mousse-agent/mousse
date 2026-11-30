@@ -46,8 +46,7 @@ describe('net-engine command lines', () => {
   it.each([
     [['status'], { kind: 'status' }],
     [['devices'], { kind: 'devices' }],
-    [['invite'], { kind: 'invite', link: false }],
-    [['invite', '--link'], { kind: 'invite', link: true }],
+    [['invite'], { kind: 'invite' }],
     [['join', LINK, '--yes'], { kind: 'join', ticket: LINK, yes: true, both: false }],
     [['join', '--both', LINK], { kind: 'join', ticket: LINK, yes: false, both: true }],
     [['remove', 'Studio'], { kind: 'remove', device: 'Studio' }],
@@ -205,31 +204,47 @@ describe('net-engine routes through a profile with a 1.1 helper', () => {
   }, 120_000)
 })
 
-describe('net-engine invite --link and join, through two profiles', () => {
+describe('net-engine invite and join, through two profiles', () => {
   const fabric = new Fabric()
   afterAll(() => fabric.close(), 120_000)
 
-  it('pairs with the code typed at the joining terminal, after a wrong one and the new code the host shows', async () => {
+  it('makes no link with a code: invite --link is refused, and invite asks for a QR code with no kind', async () => {
+    expect(() => prepare('invite', '--link')).toThrow(/no longer makes a link with a code/)
+    const calls: Array<[string, unknown]> = []
+    const client: NetEngineCliClient = {
+      async request(method: string, params?: unknown) {
+        calls.push([method, params])
+        if (method === 'netEngine.status') return { devices: [], approvals: [], invites: [] } as never
+        if (method === 'netEngine.invite') return { invitation: 'i1', uri: 'mousse://pair?n=Box#abc', expiresAt: 1 } as never
+        return {} as never
+      }
+    }
+    const term = terminal()
+    // Gone from the open invitations with nobody allowed: it ended.
+    expect(await executeNetEngineCommand(prepare('invite'), client, term.io)).toBe(1)
+    expect(calls.find(([method]) => method === 'netEngine.invite')![1]).toEqual({})
+    expect(term.emitted[0]!.value).toEqual({ invitation: 'i1', uri: 'mousse://pair?n=Box#abc', expiresAt: 1 })
+    expect(term.said).toContain('The invitation ended.')
+  })
+
+  it('joins a link with a code made before, with the code typed at the joining terminal after a wrong one', async () => {
     const host = await fabric.computer('cli-host')
     const joiner = await fabric.computer('cli-joiner')
     const cli = (on: Computer): NetEngineCliClient => ({ request: (method, params, ms) => on.dispatch(method, params ?? {}, true) })
-    const hosting = terminal()
-    const inviting = executeNetEngineCommand(prepare('invite', '--link'), cli(host), hosting.io)
-    await eventually(() => expect(hosting.emitted).toHaveLength(1))
-    const { uri, code } = hosting.emitted[0]!.value
-    expect(code).toMatch(/^[0-9]{6}$/)
-    // The code is shown beside the link, never in it.
-    expect(uri).not.toContain(code)
-    const wrongCode = String((Number(code) + 1) % 1_000_000).padStart(6, '0')
-    // After a wrong code the host shows a new one: the person reads that one out.
-    const shownNow = () => host.mms.netEngine.status().links?.find((open) => open.code)?.code
+    // Made as an older version made it: the service still answers it, the CLI no longer asks for one.
+    const made = (await host.dispatch('netEngine.invite', { kind: 'link' }, true)) as { invitation: string; uri: string; code: string }
+    expect(made.code).toMatch(/^[0-9]{6}$/)
+    expect(made.uri).not.toContain(made.code)
+    // The code is never in the status: only the helper and the person who reads it out have it.
+    expect(JSON.stringify(host.mms.netEngine.status())).not.toContain(made.code)
+    const wrongCode = String((Number(made.code) + 1) % 1_000_000).padStart(6, '0')
+    // After a wrong code the helper makes a new one: the person reads that one out.
+    const shownNow = () => fabric.network.links.get(made.invitation)?.code
     const joining = terminal(['y', wrongCode, shownNow])
-    expect(await executeNetEngineCommand(prepare('join', uri), cli(joiner), joining.io)).toBe(0)
+    expect(await executeNetEngineCommand(prepare('join', made.uri), cli(joiner), joining.io)).toBe(0)
     expect(joining.said.some((line) => /didn't work/.test(line))).toBe(true)
     expect(joining.emitted[0]!.text).toMatch(/^Paired with/)
-    expect(await inviting).toBe(0)
-    // The host heard the wrong code too, and showed the new code.
-    expect(hosting.said.some((line) => /didn't work there\. Code: [0-9]{3} [0-9]{3} \(2 tries left\)/.test(line))).toBe(true)
+    expect(JSON.stringify(host.mms.netEngine.status())).not.toMatch(/"code":"[0-9]{6}"/)
   }, 120_000)
 })
 

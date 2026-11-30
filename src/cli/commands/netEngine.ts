@@ -10,7 +10,6 @@ import { engineLimits } from '../../mms/netEngine/limits'
 import { readTicket } from '../../mms/netEngine/ticket'
 import type {
   NetEngineDevice,
-  NetEngineLinkInvite,
   NetEngineJoinPreview,
   NetEngineReach,
   NetEngineStatus
@@ -21,7 +20,7 @@ import { NET_ENGINE_HELP } from '../help'
 export type NetEngineCliRequest =
   | { kind: 'status' }
   | { kind: 'devices' }
-  | { kind: 'invite'; link: boolean }
+  | { kind: 'invite' }
   /** `both`: the other computer may use this one too (Connect's "Also let"); unset pairs one way. */
   | { kind: 'join'; ticket: string; yes: boolean; both: boolean }
   | { kind: 'remove'; device: string }
@@ -98,9 +97,9 @@ export function prepareNetEngineCommand(args: ParsedArgs): NetEngineCliRequest {
       return { kind: sub }
     case 'invite': {
       none()
-      const link = args.flags.get('link')
-      if (link !== undefined && link !== true) invalid('--link takes no value.')
-      return { kind: 'invite', link: link === true }
+      // A link with a six-digit code is no longer made: the code belongs only to Pair with IP.
+      if (args.flags.has('link')) invalid('net-engine invite no longer makes a link with a code. Run it without --link.')
+      return { kind: 'invite' }
     }
     case 'join': {
       if (!first || rest.length) invalid('net-engine join takes one link.')
@@ -307,9 +306,6 @@ export function terminalQr(text: string): string {
   return lines.join('\n')
 }
 
-/** A six-digit code as the dialog shows it, `123 456`. */
-const spaced = (code: string): string => (/^[0-9]{6}$/.test(code) ? `${code.slice(0, 3)} ${code.slice(3)}` : code)
-
 async function status(client: NetEngineCliClient): Promise<NetEngineStatus> {
   return client.request<NetEngineStatus>(NET_ENGINE_CLI_METHODS.status)
 }
@@ -342,7 +338,7 @@ export async function executeNetEngineCommand(
     case 'routes':
       return routes(request, client, io)
     case 'invite':
-      return invite(request, client, io)
+      return invite(client, io)
     case 'join':
       return join(request, client, io)
     case 'ssh-add':
@@ -446,42 +442,27 @@ async function routes(
   return 0
 }
 
-/** The invitation as the service reports it now, or undefined once it ended. */
-const inviteOf = (value: NetEngineStatus, invitation: string): NetEngineLinkInvite | undefined =>
-  value.links?.find((open) => open.invitation === invitation)
-
-async function invite(
-  request: Extract<NetEngineCliRequest, { kind: 'invite' }>,
-  client: NetEngineCliClient,
-  io: NetEngineCliIO
-): Promise<number> {
+/**
+ * A QR code to scan (kind 1), under the service's cap on open invitations like any other. It asks here before letting
+ * a device in, and ends when one joins, it is refused, it expires or Ctrl+C. Links with a six-digit code (kind 2) are
+ * no longer made; `join` still opens one made before.
+ */
+async function invite(client: NetEngineCliClient, io: NetEngineCliIO): Promise<number> {
   const before = new Set((await status(client)).devices.map((device) => device.node))
-  const created = await client.request<{
-    invitation: string
-    uri: string
-    code?: string
-    attemptsLeft?: number
-    expiresAt?: number
-  }>(NET_ENGINE_CLI_METHODS.invite, request.link ? { kind: 'link' } : {})
-  const shown = (code?: string, left?: number): string =>
-    code ? `Code: ${spaced(code)}${left !== undefined ? ` (${left} ${left === 1 ? 'try' : 'tries'} left)` : ''}` : ''
+  const created = await client.request<{ invitation: string; uri: string; expiresAt?: number }>(
+    NET_ENGINE_CLI_METHODS.invite,
+    {}
+  )
   io.emit(
     {
       invitation: created.invitation,
       uri: created.uri,
-      ...(created.code ? { code: created.code } : {}),
-      ...(created.attemptsLeft !== undefined ? { attemptsLeft: created.attemptsLeft } : {}),
       ...(created.expiresAt !== undefined ? { expiresAt: created.expiresAt } : {})
     },
-    request.link
-      ? [created.uri, shown(created.code, created.attemptsLeft), 'Send the link in a chat. Read the code to them another way.']
-          .filter(Boolean)
-          .join('\n')
-      : [terminalQr(created.uri), 'Scan this with Use another computer on the other computer.'].join('\n')
+    [terminalQr(created.uri), 'Scan this with Use another computer on the other computer.'].join('\n')
   )
-  let code = created.code
-  let left = created.attemptsLeft
   const answered = new Set<string>()
+  let allowed = false
   for (;;) {
     if (io.interrupted.aborted) {
       await client.request(NET_ENGINE_CLI_METHODS.inviteCancel, { invitation: created.invitation }).catch(() => undefined)
@@ -501,16 +482,13 @@ async function invite(
       const answer = io.tty ? await io.ask(`Is ${approval.name} (${approval.device}) next to you? [y/N] `) : undefined
       const yes = /^y(es)?$/i.test(answer?.trim() ?? '')
       await client.request(NET_ENGINE_CLI_METHODS.approve, { request: approval.request, yes })
-      if (!yes) io.say(`${approval.name} was not let in.`)
+      if (yes) allowed = true
+      else io.say(`${approval.name} was not let in.`)
     }
-    const open = inviteOf(now, created.invitation)
-    if (request.link && open?.code && (open.code !== code || open.attemptsLeft !== left)) {
-      code = open.code
-      left = open.attemptsLeft
-      io.say(`That code didn't work there. ${shown(code, left)}`)
-    }
-    if (open?.ended && open.ended !== 'used') {
-      io.say(open?.ended === 'attempts_exhausted' ? 'Three wrong codes. This link no longer works.' : 'The invitation ended.')
+    // Gone from the open invitations with nobody allowed: it expired, was refused or revoked. Once one was allowed,
+    // its row comes next.
+    if (!allowed && !now.invites?.some((open) => open.invitation === created.invitation)) {
+      io.say('The invitation ended.')
       return 1
     }
     await io.changed(io.interrupted)

@@ -198,6 +198,13 @@ export class EnginePairing {
    * expired, revoked or the helper goes, whether or not a dialog shows them. The status lists them without the link.
    */
   private readonly openLinks = new Map<string, { uri: string; way?: NetEngineWay; expiresAt?: number }>()
+  /** Invitations being made: each holds its place under the cap until its reply lands (or fails). */
+  private reserving = 0
+  /**
+   * Invitations (not Pair with IP) whose request an answer is on its way for: another answer on the same invitation
+   * is refused before it writes anything, so it never replaces the access the first one saved.
+   */
+  private readonly answering = new Set<string>()
   /** Wakes at the next expiry of an open invitation, so Active invites drops it then. */
   private expiryTimer: ReturnType<typeof setTimeout> | undefined
   /**
@@ -238,6 +245,7 @@ export class EnginePairing {
     this.approvals.clear()
     this.approvedNames.clear()
     this.openLinks.clear()
+    this.answering.clear()
     try {
       this.port.peers.dropUnenrolledDirectChoices()
     } catch {
@@ -258,9 +266,9 @@ export class EnginePairing {
   pendingApprovals(): NetEngineApproval[] {
     return [...this.approvals.values()]
   }
-  /** Send links this computer shows. */
+  /** Send links this computer shows, without their codes: a code is never in the status. */
   links(): NetEngineLinkInvite[] {
-    return [...this.linkInvites.values()].map((shown) => ({ ...shown }))
+    return [...this.linkInvites.values()].map((shown) => ({ ...shown, code: '' }))
   }
   /** Send link joins running here. */
   joins(): NetEngineLinkJoin[] {
@@ -276,8 +284,9 @@ export class EnginePairing {
   }
   /**
    * Active invites: every invitation this computer made that is still open (a code-free link, or a Pair with IP code
-   * not ended, not used and not expired), newest first, without its link or code. One past its expiry stays while a
-   * device's request on it waits for Allow.
+   * not ended, not used and not expired), newest first, without its link or code. A Pair with IP code past its expiry
+   * stays while a device's request on it waits for Allow (the helper keeps that request); a link ends at its expiry
+   * with any request on it, as the helper ends it.
    */
   invites(now = Date.now()): NetEngineInvite[] {
     const asked = new Set([...this.approvals.values()].map((approval) => approval.invitation))
@@ -285,7 +294,7 @@ export class EnginePairing {
       expiresAt === undefined || expiresAt * 1000 > now || asked.has(invitation)
     const list: NetEngineInvite[] = []
     for (const [invitation, link] of this.openLinks)
-      if (open(link.expiresAt, invitation))
+      if (link.expiresAt === undefined || link.expiresAt * 1000 > now)
         list.push({
           invitation,
           kind: 'link',
@@ -312,12 +321,26 @@ export class EnginePairing {
     return code ? { code } : {}
   }
 
-  /** At most `maxOpenInvites` open at once, links and codes together: one more asks to revoke one first. */
-  private roomForInvite(): void {
-    if (this.invites().length < engineLimits().maxOpenInvites) return
-    throw new NetError('bad_request', 'Too many open invites. Revoke one first.', {
-      details: { reason: 'too_many' }
-    })
+  /**
+   * At most `maxOpenInvites` open at once, links and codes together, counting a Send link a caller still makes and
+   * each invitation being made: one more asks to revoke one first. The place is held before the helper is asked and
+   * given back once its reply landed (counted then as open) or failed, so two made at once never pass the cap.
+   */
+  private async inSlot<T>(make: () => Promise<T>): Promise<T> {
+    const now = Date.now()
+    const sendLinks = [...this.linkInvites.values()].filter(
+      (shown) => !shown.ended && (shown.expiresAt === undefined || shown.expiresAt * 1000 > now)
+    ).length
+    if (this.invites(now).length + sendLinks + this.reserving >= engineLimits().maxOpenInvites)
+      throw new NetError('bad_request', 'Too many open invites. Revoke one first.', {
+        details: { reason: 'too_many' }
+      })
+    this.reserving += 1
+    try {
+      return await make()
+    } finally {
+      this.reserving -= 1
+    }
   }
 
   /**
@@ -329,10 +352,9 @@ export class EnginePairing {
     this.expiryTimer = undefined
     if (this.stopped) return
     const now = Date.now()
-    const asked = new Set([...this.approvals.values()].map((approval) => approval.invitation))
     let dropped = false
     for (const [invitation, link] of this.openLinks)
-      if (link.expiresAt !== undefined && link.expiresAt * 1000 <= now && !asked.has(invitation)) {
+      if (link.expiresAt !== undefined && link.expiresAt * 1000 <= now) {
         this.openLinks.delete(invitation)
         dropped = true
       }
@@ -420,6 +442,25 @@ export class EnginePairing {
       const listed = Array.isArray(answer.ways) ? answer.ways.filter(isNetEngineWay) : []
       return listed.length ? { ways: listed } : way ? { ways: [way] } : {}
     }
+    return this.inSlot(() => this.make(name, kind, way, access, role, wayFields, ways))
+  }
+
+  private async make(
+    name: string | undefined,
+    kind: 'link' | undefined,
+    way: NetEngineWay | undefined,
+    access: AccessPresetFields | undefined,
+    role: string | undefined,
+    wayFields: Record<string, unknown>,
+    ways: (answer: Record<string, unknown>) => { ways?: NetEngineWay[] }
+  ): Promise<{
+    invitation: string
+    uri: string
+    expiresAt?: number
+    code?: string
+    attemptsLeft?: number
+    ways?: NetEngineWay[]
+  }> {
     if (kind === 'link') {
       const answer = await this.helper().request('invite.create', { kind: 'link', ...wayFields })
       const ticket = String(answer.uri)
@@ -444,7 +485,6 @@ export class EnginePairing {
       this.port.changed()
       return { ...shown, uri: sendLink(ticket.slice(ticket.lastIndexOf('#') + 1)), ...ways(answer) }
     }
-    this.roomForInvite()
     const answer =
       way || role
         ? await this.helper().request('invite.create', wayFields)
@@ -479,23 +519,26 @@ export class EnginePairing {
       throw new NetError('bad_request', 'Update networking to pair with an IP address.', {
         details: { reason: 'not_supported' }
       })
-    this.roomForInvite()
     const role = helper.has('grant-roles') ? this.roleOf(undefined) : undefined
-    const answer = await helper.request('invite.create', { kind: 'direct', way, ...(role ? { role } : {}) })
-    const shown: NetEngineDirectInvite = {
-      invitation: String(answer.invitation),
-      way,
-      address: String(answer.address ?? ''),
-      addresses: Array.isArray(answer.addresses) ? answer.addresses.filter((item): item is string => typeof item === 'string') : [],
-      attemptsLeft: typeof answer.attempts_left === 'number' ? answer.attempts_left : 0,
-      ...(typeof answer.expires_at === 'number' ? { expiresAt: answer.expires_at } : {})
-    }
-    const code = String(answer.code ?? '')
-    this.directInvites.set(shown.invitation, shown)
-    this.directCodes.set(shown.invitation, code)
-    this.expireInvites()
-    this.port.changed()
-    return { ...shown, addresses: [...shown.addresses], code }
+    return this.inSlot(async () => {
+      const answer = await helper.request('invite.create', { kind: 'direct', way, ...(role ? { role } : {}) })
+      const shown: NetEngineDirectInvite = {
+        invitation: String(answer.invitation),
+        way,
+        address: String(answer.address ?? ''),
+        addresses: Array.isArray(answer.addresses)
+          ? answer.addresses.filter((item): item is string => typeof item === 'string')
+          : [],
+        attemptsLeft: typeof answer.attempts_left === 'number' ? answer.attempts_left : 0,
+        ...(typeof answer.expires_at === 'number' ? { expiresAt: answer.expires_at } : {})
+      }
+      const code = String(answer.code ?? '')
+      this.directInvites.set(shown.invitation, shown)
+      this.directCodes.set(shown.invitation, code)
+      this.expireInvites()
+      this.port.changed()
+      return { ...shown, addresses: [...shown.addresses], code }
+    })
   }
 
   /**
@@ -507,17 +550,19 @@ export class EnginePairing {
   }
 
   /**
-   * Revoke (Cancel in a dialog, Revoke in Active invites): the invitation ends at once, with any request on it. A
-   * window closing ends nothing: an invitation stays open until it is used, expires or is revoked.
+   * Revoke (Cancel in a dialog, Revoke in Active invites): the invitation ends with any request on it. A window
+   * closing ends nothing: an invitation stays open until it is used, expires or is revoked. It is forgotten here only
+   * once the helper took the cancel: one the helper never got (its queue full, for one) stays listed, with its link
+   * or code, so Revoke can be tried again.
    */
   async cancelInvite(invitation: string): Promise<void> {
+    await this.helper().request('invite.cancel', { invitation })
     this.linkInvites.delete(invitation)
     this.triesBefore.delete(invitation)
     this.directInvites.delete(invitation)
     this.directCodes.delete(invitation)
     this.openLinks.delete(invitation)
     this.dropChoices(invitation)
-    await this.helper().request('invite.cancel', { invitation })
     for (const [request, approval] of this.approvals)
       if (approval.invitation === invitation) this.approvals.delete(request)
     this.port.changed()
@@ -534,11 +579,42 @@ export class EnginePairing {
   /**
    * The host's window answers "Let <name> use this computer?". Yes saves the grant (the helper does). The access the
    * owner picked is saved first, under the id its row will take, so nothing is ever served to it under a wider one.
-   * A Pair with IP request is answered as its own: see `approveDirect`.
+   * A Pair with IP request is answered as its own: see `approveDirect`. The first answer claims the request before
+   * anything is written: another for it (from a second window) is refused and changes nothing. Not now ends the
+   * invitation at the helper, which says so (`invite.ended`).
    */
   async approve(request: string, yes: boolean, access?: AccessPresetFields): Promise<void> {
     const approval = this.approvals.get(request)
     if (approval?.kind === 'direct') return this.approveDirect(approval, yes, access)
+    // By invitation: the level picked is saved under the id its invitation's device takes, one per invitation.
+    const claim = approval?.invitation || request
+    if (this.answering.has(claim))
+      throw new NetError('bad_request', 'Answered already.', { details: { reason: 'answered' } })
+    this.answering.add(claim)
+    let allowed = false
+    try {
+      await this.answer(request, approval, yes, access)
+      allowed = yes && !!approval
+    } finally {
+      // An Allow the helper took keeps the claim until the invitation ends (`invite.ended`): its device enrolls with
+      // the level saved, and no later answer on that invitation saves another over it.
+      if (!allowed) this.answering.delete(claim)
+    }
+    if (allowed && approval) {
+      // It ended already (`invite.ended` came before this reply): nothing more to hold.
+      if (!this.openLinks.has(approval.invitation)) this.answering.delete(claim)
+      for (const [other, item] of this.approvals)
+        if (item.invitation === approval.invitation) this.approvals.delete(other)
+      this.port.changed()
+    }
+  }
+
+  private async answer(
+    request: string,
+    approval: NetEngineApproval | undefined,
+    yes: boolean,
+    access: AccessPresetFields | undefined
+  ): Promise<void> {
     if (approval && yes) this.approvedNames.set(approval.invitation, approval.name)
     const known =
       approval?.identity && yes ? this.port.peers.byEndpoint(approval.identity) : undefined
@@ -562,13 +638,8 @@ export class EnginePairing {
       await this.helper().request('approval.answer', { request, yes, ...(role ? { role } : {}) })
     } finally {
       this.approvals.delete(request)
-      // A link kept past its expiry only for this request leaves Active invites now.
-      this.expireInvites()
       this.port.changed()
     }
-    // Not now on a code-free link: whoever has it was refused, so it is revoked rather than left open to try again.
-    if (!yes && approval && this.openLinks.has(approval.invitation))
-      await this.cancelInvite(approval.invitation).catch(() => undefined)
   }
 
   /**
@@ -1844,6 +1915,7 @@ export class EnginePairing {
           this.directFlowEnded(event)
           return
         case 'invite.ended': {
+          this.answering.delete(String(event.invitation))
           for (const [request, approval] of this.approvals)
             if (approval.invitation === event.invitation) this.approvals.delete(request)
           // Used: its enrollment may still be on its way and takes the Allow's pick with it.

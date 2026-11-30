@@ -410,7 +410,9 @@ const TIGHTEN_ONLY: ReadonlySet<keyof EngineLimits> = new Set([
   'sshRemoteRequestMaxBytes',
   'sshRemoteReadMs',
   'tunnelCloseLingerMs',
-  'pairLinkMaxChars'
+  'pairLinkMaxChars',
+  // Each open invitation is a secret someone could still use.
+  'maxOpenInvites'
 ])
 
 /** Reads the limits from `env`; each problem names the variable, the value and the default kept. */
@@ -482,9 +484,6 @@ export function readEngineLimits(env: NodeJS.ProcessEnv): {
     keep('sshRequestMaxAgeSecs', 'is outside 60 to 86400 (it may only be lowered)')
   if (limits.sshRequestKeepSecs < 2 * limits.sshRequestMaxAgeSecs)
     keep('sshRequestKeepSecs', 'is less than twice the maximum request age')
-  // Each open invitation is a secret someone could still use: the cap may only be lowered.
-  if (limits.maxOpenInvites > ENGINE_LIMIT_DEFAULTS.maxOpenInvites)
-    keep('maxOpenInvites', 'is above 8 (it may only be lowered)')
   return { limits, problems }
 }
 

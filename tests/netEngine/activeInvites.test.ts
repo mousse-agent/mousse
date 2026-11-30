@@ -4,14 +4,17 @@
  * gets the link from a scoped call; at most `maxOpenInvites` are open at once.
  *
  * Inputs covered, by row: the window closing while the link is made and after; the link used by a device the owner
- * allowed; revoked; expired with nobody asking, and expired while a device's request on it waits; one more than the
- * cap, links and Pair with IP codes together.
+ * allowed; revoked, and a Revoke the helper did not take; refused (the helper ends it); expired with nobody asking,
+ * and expired while a device's request on it waits; a second answer while the first is on its way; one more than the
+ * cap, links and Pair with IP codes together, made one after another and while one is being made; a link with a code
+ * (kind 2) under the cap and out of the status.
  */
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { dispatchMethod } from '../../src/mms/protocol/handlers'
 import { NET_LOCAL_CAPABILITY } from '../../src/shared/net/local'
 import { accessPreset } from '../../src/shared/net/accessPresets'
-import { Fabric, eventually, type Computer } from './checks/harness'
+import type { NodeId } from '../../src/shared/net'
+import { Fabric, eventually, rowFor, type Computer } from './checks/harness'
 
 let made = 0
 
@@ -44,6 +47,13 @@ const inviteFrom = (owner: Computer, lifetime: AbortSignal, params: Record<strin
     'netEngine.invite',
     params
   ) as Promise<Link>
+
+/** The access `on` saved for `node`, if any. */
+function policyOf(on: Computer, node: NodeId): Record<string, unknown> | undefined {
+  return (on.mms.netEngine as unknown as { started: { rt: { policy: { list(): Array<Record<string, unknown>> } } } })
+    .started.rt.policy.list()
+    .find((policy) => policy.node === node)
+}
 
 const link = (owner: Computer) => owner.dispatch('netEngine.invite', { way: 'lan' }, true) as Promise<Link>
 
@@ -115,18 +125,18 @@ describe('Active invites', { timeout: 120_000 }, () => {
     expect(status(owner).invites ?? []).toEqual([])
   })
 
-  it('revokes a link whose device the owner refused, so it cannot be tried again', async () => {
+  it('ends a link whose device the owner refused, as the helper ends it, with no second cancel', async () => {
     const owner = await computer(fabric, 'ai-refuse-owner'),
       caller = await computer(fabric, 'ai-refuse-caller')
     const shown = await link(owner)
     caller.dispatch('netEngine.join', { ticket: shown.uri }, true).catch(() => undefined)
     const request = await askOn(owner, shown.invitation)
     await owner.dispatch('netEngine.approve', { request, yes: false }, true)
-    expect(sent(owner, 'invite.cancel')).toEqual([expect.objectContaining({ invitation: shown.invitation })])
-    expect(status(owner).invites ?? []).toEqual([])
+    await eventually(() => expect(status(owner).invites ?? []).toEqual([]))
+    expect(sent(owner, 'invite.cancel')).toEqual([])
   })
 
-  it('drops a link at its expiry, but not while a device asking on it waits for Allow', async () => {
+  it('drops a link at its expiry with the request waiting on it, as the helper ends both', async () => {
     // Long enough for the request to show first, short enough to wait for.
     fabric.network.inviteLifetimeSecs = 5
     const owner = await computer(fabric, 'ai-expire-owner'),
@@ -134,14 +144,76 @@ describe('Active invites', { timeout: 120_000 }, () => {
     const quiet = await link(owner)
     const asked = await link(owner)
     caller.dispatch('netEngine.join', { ticket: asked.uri }, true).catch(() => undefined)
-    const request = await askOn(owner, asked.invitation)
-    // Past both expiries: the one nobody used goes; the one with a request stays until it is answered.
-    await eventually(() =>
-      expect(status(owner).invites?.map((item) => item.invitation)).toEqual([asked.invitation])
-    , 20_000)
+    await askOn(owner, asked.invitation)
+    await eventually(() => {
+      expect(status(owner).invites ?? []).toEqual([])
+      expect(status(owner).approvals).toEqual([])
+    }, 20_000)
     expect(quiet.expiresAt).toBeDefined()
-    await owner.dispatch('netEngine.approve', { request, yes: false }, true)
+  })
+
+  it('keeps the level of the first Allow when a second window answers the same request while it is on its way', async () => {
+    const owner = await computer(fabric, 'ai-claim-owner'),
+      caller = await computer(fabric, 'ai-claim-caller')
+    const shown = await link(owner)
+    const joined = caller.dispatch('netEngine.join', { ticket: shown.uri }, true)
+    const request = await askOn(owner, shown.invitation)
+    // What the desktop is told, to notify from: names and ids, never the link.
+    expect(owner.mms.netEngine.inviteAsks()).toEqual([
+      { invitation: shown.invitation, request, name: expect.any(String) }
+    ])
+    expect(JSON.stringify(owner.mms.netEngine.inviteAsks())).not.toContain(shown.uri.slice(shown.uri.indexOf('#') + 1))
+    const release = owner.fake!.hold('approval.answer')
+    const first = owner.dispatch('netEngine.approve', { request, yes: true, access: accessPreset('view').fields }, true)
+    await eventually(() => expect(owner.fake!.held('approval.answer')).toBe(1))
+    await expect(
+      owner.dispatch('netEngine.approve', { request, yes: true, access: accessPreset('full').fields }, true)
+    ).rejects.toThrow(/Answered already/)
+    release()
+    await first
+    await joined
+    await eventually(() => expect(rowFor(owner, caller)).toBeDefined())
+    expect(policyOf(owner, rowFor(owner, caller)!.localId)).toMatchObject(accessPreset('view').fields)
+    expect(sent(owner, 'approval.answer')).toHaveLength(1)
+  })
+
+  it('keeps a link listed, with its link, when the helper did not take its Revoke, so Revoke can be tried again', async () => {
+    const owner = await computer(fabric, 'ai-cancel-owner')
+    const shown = await link(owner)
+    owner.fake!.refuse('invite.cancel', 'queue_full')
+    await expect(owner.dispatch('netEngine.invite.cancel', { invitation: shown.invitation }, true)).rejects.toThrow()
+    expect(status(owner).invites?.map((item) => item.invitation)).toEqual([shown.invitation])
+    expect(await owner.dispatch('netEngine.invite.code', { invitation: shown.invitation }, true)).toEqual({
+      code: null,
+      uri: shown.uri
+    })
+    await owner.dispatch('netEngine.invite.cancel', { invitation: shown.invitation }, true)
     expect(status(owner).invites ?? []).toEqual([])
+  })
+
+  it('holds a place under the cap while an invitation is being made, so two made at once never pass it', async () => {
+    const owner = await computer(fabric, 'ai-race-owner')
+    for (let index = 0; index < 7; index++) await link(owner)
+    const release = owner.fake!.hold('invite.create')
+    const eighth = link(owner)
+    await eventually(() => expect(owner.fake!.held('invite.create')).toBe(1))
+    // Made while the eighth waits for its reply: refused before the helper is asked.
+    await expect(owner.dispatch('netEngine.invite', { kind: 'direct', way: 'lan' }, true)).rejects.toThrow(
+      /Revoke one first/
+    )
+    expect(owner.fake!.held('invite.create')).toBe(1)
+    release()
+    await eighth
+    expect(status(owner).invites).toHaveLength(8)
+  })
+
+  it('counts a link with a code under the cap, and keeps its code out of the status', async () => {
+    const owner = await computer(fabric, 'ai-code-owner')
+    const sentLink = (await owner.dispatch('netEngine.invite', { kind: 'link' }, true)) as { code: string }
+    expect(JSON.stringify(status(owner))).not.toContain(sentLink.code)
+    for (let index = 0; index < 7; index++) await link(owner)
+    await expect(owner.dispatch('netEngine.invite', { kind: 'link' }, true)).rejects.toThrow(/Revoke one first/)
+    await expect(link(owner)).rejects.toThrow(/Revoke one first/)
   })
 
   it('refuses one more invitation than the cap, links and Pair with IP codes together', async () => {

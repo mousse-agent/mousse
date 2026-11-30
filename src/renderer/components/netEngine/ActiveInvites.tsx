@@ -7,29 +7,36 @@ import { openSettingsSection } from '../../lib/settingsNavigation'
 import { CopyButton, RemoveButton } from '../settings/IconButtons'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { errorText } from '../devices/useDaemonCall'
-import { AllowPrompt } from './AllowPrompt'
+import { useAppStore } from '../../stores/appStore'
+import { bindProfile } from './PairLinkHost'
+import { RequestAllow } from './RequestAllow'
 import { clock, toMs, useNow } from './pairingParts'
 import { hasFeatures, WAY_LABEL } from './ways'
-import { useEngineStatus } from './useEngineStatus'
 
 /** Where Active invites lands, from a notification or settings search. */
 export const ACTIVE_INVITES_ANCHOR = 'active-invites'
 
 /**
- * Invitations a Let a device in dialog shows right now: their requests are answered there, so they raise no
- * notification. Each dialog panel adds its own while it shows it.
+ * An invitation a Let a device in dialog shows right now: its requests are answered there, so main raises no
+ * notification for them, in any window. Main hears when it stops showing, and notifies then for a request still
+ * waiting.
  */
-const shownInDialog = new Map<string, number>()
 export function useShownInDialog(invitation: string | undefined): void {
+  const profileId = useAppStore((state) => state.profileId)
   useEffect(() => {
-    if (!invitation) return
-    shownInDialog.set(invitation, (shownInDialog.get(invitation) ?? 0) + 1)
-    return () => {
-      const left = (shownInDialog.get(invitation) ?? 1) - 1
-      if (left > 0) shownInDialog.set(invitation, left)
-      else shownInDialog.delete(invitation)
-    }
-  }, [invitation])
+    const bridge = window.mousse?.netEngine
+    if (!invitation || !profileId || !bridge?.inviteShown) return
+    bridge.inviteShown(profileId, invitation, true)
+    return () => bridge.inviteShown(profileId, invitation, false)
+  }, [invitation, profileId])
+}
+
+/** The request a clicked notification named, for its row to answer first; taken once by Active invites. */
+let pendingAsk: { invitation: string; request: string } | undefined
+const pendingListeners = new Set<() => void>()
+function offerAsk(ask: { invitation: string; request: string }): void {
+  pendingAsk = ask
+  pendingListeners.forEach((listener) => listener())
 }
 
 const tries = (left: number): string => (left === 1 ? '1 try left' : `${left} tries left`)
@@ -61,6 +68,23 @@ export function ActiveInvites({ status, onChanged }: { status: NetEngineStatus; 
   const now = useNow(soonest === undefined ? undefined : toMs(soonest))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  // By invitation, the request its Allow answers (the first, unless picked or named by a notification); by request,
+  // the level picked for it.
+  const [picked, setPicked] = useState<Record<string, string>>({})
+  const [levels, setLevels] = useState<Record<string, AccessPresetFields>>({})
+  useEffect(() => {
+    const take = () => {
+      const ask = pendingAsk
+      if (!ask) return
+      pendingAsk = undefined
+      setPicked((all) => ({ ...all, [ask.invitation]: ask.request }))
+    }
+    take()
+    pendingListeners.add(take)
+    return () => {
+      pendingListeners.delete(take)
+    }
+  }, [])
   if (!status.on || invites.length === 0) return null
 
   const call = async (method: PlatformRequestMethod, params: Record<string, unknown>) => {
@@ -82,15 +106,21 @@ export function ActiveInvites({ status, onChanged }: { status: NetEngineStatus; 
     <SettingsGroup title="Active invites" icon={Link2} anchor={ACTIVE_INVITES_ANCHOR} className="devices-group">
       {invites.map((invite) => {
         const asking = status.approvals.filter((item) => item.invitation === invite.invitation)
-        const pending = asking.find((item) => item.decision !== 'allowed')
+        const pending = asking.filter((item) => item.decision !== 'allowed')
         const allowed = asking.find((item) => item.decision === 'allowed')
         const left =
           invite.expiresAt === undefined
             ? undefined
             : `Expires in ${clock(toMs(invite.expiresAt) - now)}`
+        const askingLine =
+          pending.length > 1
+            ? `${pending.length} devices are asking to join`
+            : pending[0]
+              ? `${pending[0].name || 'A device'} is asking to join`
+              : undefined
         const line = [
-          pending ? `${pending.name || 'A device'} is asking to join` : allowed ? `Waiting for ${allowed.name || 'the device'}` : left,
-          invite.kind === 'ip' && invite.attemptsLeft !== undefined && !pending ? tries(invite.attemptsLeft) : undefined
+          askingLine ?? (allowed ? `Waiting for ${allowed.name || 'the device'}` : left),
+          invite.kind === 'ip' && invite.attemptsLeft !== undefined && !pending.length ? tries(invite.attemptsLeft) : undefined
         ]
           .filter(Boolean)
           .join(' · ')
@@ -118,13 +148,16 @@ export function ActiveInvites({ status, onChanged }: { status: NetEngineStatus; 
               </span>
             }
           >
-            {pending && (
-              <AllowPrompt
-                key={pending.request}
-                approval={pending}
+            {pending.length > 0 && (
+              <RequestAllow
+                pending={pending}
+                picked={picked[invite.invitation]}
+                onPick={(request) => setPicked((all) => ({ ...all, [invite.invitation]: request }))}
+                levels={levels}
+                onLevel={(request, fields) => setLevels((all) => ({ ...all, [request]: fields }))}
                 busy={busy}
                 showDevice={hasFeatures(status, 'pair-with-ip')}
-                onAnswer={(yes, access) => answer(pending, yes, access)}
+                onAnswer={answer}
               />
             )}
           </SettingsRow>
@@ -140,40 +173,20 @@ export function ActiveInvites({ status, onChanged }: { status: NetEngineStatus; 
 }
 
 /**
- * A device asks in on an open invitation no dialog shows (its dialog was closed): a notification, once per request,
- * that opens Settings → Devices at Active invites, where its Allow prompt waits.
+ * A notification about a device asking in was clicked (main shows them, once per request across windows): this
+ * window switches to its profile, then opens Settings → Devices at Active invites with that request picked.
  */
-export function InviteAskNotifier() {
-  const { status } = useEngineStatus()
-  const told = useRef(new Set<string>())
-  const open = new Set((status?.invites ?? []).map((item) => item.invitation))
-  const asks = (status?.on ? status.approvals : []).filter(
-    (item) => open.has(item.invitation) && item.decision !== 'allowed' && !shownInDialog.has(item.invitation)
-  )
-  const key = asks.map((item) => item.request).join(',')
+export function InviteAskOpener() {
   useEffect(() => {
-    for (const ask of asks) {
-      if (told.current.has(ask.request)) continue
-      told.current.add(ask.request)
-      notifyAsk(ask)
-    }
-    // Each request once, by its id.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key])
-  return null
-}
-
-function notifyAsk(ask: NetEngineApproval): void {
-  if (typeof Notification !== 'function') return
-  try {
-    const notification = new Notification(`${ask.name || 'A device'} wants to join`, {
-      body: 'Allow it in Settings → Devices.'
+    const bridge = window.mousse?.netEngine
+    if (!bridge?.onOpenInviteAsk) return
+    return bridge.onOpenInviteAsk((target) => {
+      void bindProfile(target.profileId).then((bound) => {
+        if (!bound) return
+        offerAsk({ invitation: target.invitation, request: target.request })
+        openSettingsSection('connections', ACTIVE_INVITES_ANCHOR)
+      })
     })
-    notification.onclick = () => {
-      void window.mousse.window.focusMain().catch(() => undefined)
-      openSettingsSection('connections', ACTIVE_INVITES_ANCHOR)
-    }
-  } catch {
-    // A notification is a convenience: Active invites still shows the request.
-  }
+  }, [])
+  return null
 }

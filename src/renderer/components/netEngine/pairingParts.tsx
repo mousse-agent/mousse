@@ -27,11 +27,14 @@ export function useNow(until: number | undefined): number {
 }
 
 /** Gets or makes the invitation for one key (`link:lan`, `ip:tailnet`); `fresh` always makes a new one. */
-export type TakeInvite = <T extends { invitation: string }>(
+export type TakeInvite = (<T extends { invitation: string }>(
   key: string,
   make: () => Promise<T>,
   fresh?: boolean
-) => Promise<T>
+) => Promise<T>) & {
+  /** The invitation last made for `key` ended (listed once, no longer): the panel offers a new one. */
+  ended?: (key: string) => boolean
+}
 
 /**
  * The invitations a dialog shows, kept above its tabs: a panel that goes away and comes back (another tab, another
@@ -49,11 +52,15 @@ export function useInviteKeeper(open: readonly { invitation: string }[] | undefi
   const listed = new Set((open ?? []).map((item) => item.invitation))
   for (const invitation of listed) kept.current.seen.add(invitation)
   kept.current.listed = listed
-  return useCallback(<T extends { invitation: string }>(key: string, make: () => Promise<T>, fresh = false) => {
+  const endedFor = useCallback((key: string) => {
+    const state = kept.current
+    const invitation = state.made.get(key)
+    return !!invitation && state.seen.has(invitation) && !state.listed.has(invitation)
+  }, [])
+  const take = useCallback(<T extends { invitation: string }>(key: string, make: () => Promise<T>, fresh = false) => {
     const state = kept.current
     const held = state.runs.get(key) as Promise<T> | undefined
-    const invitation = state.made.get(key)
-    const ended = !!invitation && state.seen.has(invitation) && !state.listed.has(invitation)
+    const ended = endedFor(key)
     if (held && !fresh && !ended) return held
     const run = make()
     state.runs.set(key, run)
@@ -67,7 +74,9 @@ export function useInviteKeeper(open: readonly { invitation: string }[] | undefi
       }
     )
     return run
-  }, [])
+  }, [endedFor])
+  // A panel that comes back to one that ended says so, rather than making another unasked.
+  return useMemo(() => Object.assign(take, { ended: endedFor }), [take, endedFor])
 }
 
 /** "Also let <name> use this computer": off, this computer only uses the other one. */

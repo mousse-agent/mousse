@@ -312,6 +312,19 @@ describe('Let a device in → Pair with IP', () => {
     expect(d.called('netEngine.invite').filter((params) => params?.kind === 'direct')).toEqual([])
   })
 
+  it('says a code revoked from another window was revoked, with New code, instead of showing it live', async () => {
+    const d = daemon({
+      directs: [{ invitation: 'inv-open', way: 'lan', address: ADDRESS, addresses: [], attemptsLeft: 5 }]
+    })
+    const update = await dialog(d, 'in')
+    expect(text()).toContain('AAAA-BBBB-CCCC')
+    // Revoked in Active invites elsewhere: the status lists it no more.
+    await update({ directs: [] })
+    expect(text()).toContain('This code was revoked.')
+    expect(text()).not.toContain('AAAA-BBBB-CCCC')
+    expect(button('New code')).toBeTruthy()
+  })
+
   it('Cancel ends the invitation and offers a new code', async () => {
     const d = daemon()
     await dialog(d, 'in')

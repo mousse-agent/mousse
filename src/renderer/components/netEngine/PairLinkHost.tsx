@@ -36,7 +36,7 @@ export function useOfferedPairLink(): string | undefined {
 }
 
 /** Binds this window to `profileId`, as the profile menu does; true once bound. */
-async function bindProfile(profileId: string): Promise<boolean> {
+export async function bindProfile(profileId: string): Promise<boolean> {
   if (useAppStore.getState().profileId === profileId) return true
   if (!(await confirmNavigation('profile'))) return false
   const end = beginProfileSwitch()

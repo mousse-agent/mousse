@@ -11,7 +11,7 @@ import {
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { errorText, useDaemonCall } from '../devices/useDaemonCall'
 import { useShownInDialog } from './ActiveInvites'
-import { AllowPrompt, defaultLevel } from './AllowPrompt'
+import { RequestAllow } from './RequestAllow'
 import { NEEDS_UPDATE_LINE, needsUpdateHint } from './engineRows'
 import { CheckIcon, ChoiceRow, clock, toMs, useNow, type TakeInvite } from './pairingParts'
 import { JoinedLine } from './SendLinkParts'
@@ -121,10 +121,13 @@ export function DirectInvitePanel({
   // The level picked for each request, kept here so switching between devices keeps each one's pick.
   const [levels, setLevels] = useState<Record<string, AccessPresetFields>>({})
   const [codeLost, setCodeLost] = useState(false)
+  // Back on a code that ended while this tab was away: it says so, and makes another only on New code.
+  const [endedBefore] = useState(() => !!take?.ended?.(`ip:${way}`))
   const statusRef = useRef(status)
   statusRef.current = status
 
   useEffect(() => {
+    if (endedBefore && round === 0) return
     let live = true
     setMade(undefined)
     setCode('')
@@ -168,9 +171,16 @@ export function DirectInvitePanel({
     return () => {
       live = false
     }
-  }, [way, round, take, setError])
+  }, [way, round, take, setError, endedBefore])
 
-  const shown = made && (status?.directs?.find((item) => item.invitation === made.invitation) ?? made)
+  const listedNow = made && status?.directs?.find((item) => item.invitation === made.invitation)
+  // Once the status listed it, its going away is final (revoked); before that, the reply stands in for it.
+  const [listedOnce, setListedOnce] = useState<string>()
+  useEffect(() => {
+    if (listedNow) setListedOnce(listedNow.invitation)
+  }, [listedNow])
+  const revoked = !!made && !listedNow && listedOnce === made.invitation
+  const shown = made && (listedNow ?? made)
   // Its requests are answered here: no notification for them.
   useShownInDialog(shown?.invitation)
   const { allowed, pending } = shown ? requestsOf(status, shown.invitation) : { allowed: undefined, pending: [] }
@@ -209,6 +219,7 @@ export function DirectInvitePanel({
     </p>
   )
 
+  if (endedBefore && round === 0) return newCode('This code no longer works.')
   if (error && !shown) return errorLine
   if (!shown)
     return (
@@ -257,47 +268,23 @@ export function DirectInvitePanel({
   if (approval)
     return (
       <>
-        {pending.length > 1 && (
-          <p id="engine-direct-devices" className="engine-choices-title">
-            Which device?
-          </p>
-        )}
-        {pending.length > 1 && (
-          <div className="engine-choice-list" role="radiogroup" aria-labelledby="engine-direct-devices">
-            {pending.map((item) => (
-              <ChoiceRow
-                key={item.request}
-                selected={item.request === approval.request}
-                disabled={busy}
-                label={item.name || 'A device'}
-                detail={
-                  <>
-                    <span className="engine-device-id">{groupedId(item.device)}</span>
-                    {item.state === 'away' ? ' · reconnecting' : ''}
-                  </>
-                }
-                onPick={() => setPicked(item.request)}
-              />
-            ))}
-          </div>
-        )}
-        {/* One prompt per request: what is picked for one device never carries over to another. */}
-        <AllowPrompt
-          key={approval.request}
-          approval={approval}
-          // With the list above, its row shows the id and whether it is reconnecting already.
-          showDevice={pending.length < 2}
+        <RequestAllow
+          pending={pending}
+          picked={picked}
+          onPick={setPicked}
+          levels={levels}
+          onLevel={(request, fields) => setLevels((all) => ({ ...all, [request]: fields }))}
           busy={busy}
-          fields={levels[approval.request] ?? defaultLevel()}
-          onFields={(fields) => setLevels((all) => ({ ...all, [approval.request]: fields }))}
-          line={pending.length < 2 && approval.state === 'away' ? `${approval.name || 'It'} is reconnecting.` : undefined}
-          onAnswer={(yes, access) => void answer(yes, access)}
+          showDevice
+          onAnswer={(_item, yes, access) => void answer(yes, access)}
         />
         {errorLine}
       </>
     )
   if (shown.ended === 'attempts_exhausted') return newCode('No tries left. This code no longer works.')
   if (shown.ended || expired) return newCode('This code no longer works.')
+  // Revoked from Active invites (here or in another window): the status listed it and no longer does.
+  if (revoked) return newCode('This code was revoked.')
   // A code never shows empty beside a live countdown: one that cannot be had offers a new one.
   if (!code)
     return codeLost ? (

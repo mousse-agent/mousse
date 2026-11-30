@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { AccessPresetFields } from '../../../shared/net/accessPresets'
 import type {
+  NetEngineApproval,
   NetEngineInvite,
   NetEngineStatus,
   NetEngineWay,
@@ -12,7 +13,7 @@ import { Segmented } from '../settings/SettingsRow'
 import { CopyButton } from '../settings/IconButtons'
 import { useDaemonCall } from '../devices/useDaemonCall'
 import { useShownInDialog } from './ActiveInvites'
-import { AllowPrompt } from './AllowPrompt'
+import { RequestAllow } from './RequestAllow'
 import { CloudflareSetup } from './CloudflareSetup'
 import {
   BackButton,
@@ -411,9 +412,13 @@ function LinkStep({
   const [allowed, setAllowed] = useState<{ name: string }>()
   // A new link, not the one shown before (that one expired, or was refused).
   const [fresh, setFresh] = useState(false)
+  // The link shown ended by itself (expired) or from elsewhere (revoked): no new one until New link.
+  const [ended, setEnded] = useState<'expired' | 'revoked' | 'ended' | undefined>(() =>
+    take.ended?.(`link:${way ?? 'any'}`) ? 'ended' : undefined
+  )
 
   useEffect(() => {
-    if (!ready || invite || allowed) return
+    if (!ready || invite || allowed || ended) return
     let live = true
     const key = `link:${way ?? 'any'}`
     const make = async (): Promise<Invite> => {
@@ -441,13 +446,17 @@ function LinkStep({
     }
     // The open invitations are read when a link is needed, not each time they change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, invite, allowed, way, call, take, fresh])
+  }, [ready, invite, allowed, ended, way, call, take, fresh])
 
   // Its request is answered here: no notification for it.
   useShownInDialog(invite?.invitation)
   const expiresAt = invite?.expiresAt === undefined ? undefined : toMs(invite.expiresAt)
   const now = useNow(expiresAt)
-  const approval = invite && status.approvals.find((item) => item.invitation === invite.invitation)
+  // Every device asking on this link; the owner picks which one the Allow answers.
+  const pending = invite ? status.approvals.filter((item) => item.invitation === invite.invitation) : []
+  const [picked, setPicked] = useState<string>()
+  const [levels, setLevels] = useState<Record<string, AccessPresetFields>>({})
+  const approval = pending.find((item) => item.request === picked) ?? pending[0]
   const answering = !!approval || !!allowed
   useEffect(() => onAnswering(answering), [answering, onAnswering])
   useEffect(() => () => onAnswering(false), [onAnswering])
@@ -464,18 +473,22 @@ function LinkStep({
     !allowed &&
     ((expiresAt !== undefined && now >= expiresAt) || (seen === invite.invitation && !listed))
   useEffect(() => {
-    if (!gone) return
-    setFresh(true)
+    if (!gone || !invite) return
+    // Ended without anyone choosing it: say so, and make another only on New link.
+    setEnded(expiresAt !== undefined && Date.now() >= expiresAt ? 'expired' : 'revoked')
     setInvite(undefined)
-  }, [gone])
+  }, [gone, invite, expiresAt])
+  const newLink = () => {
+    setEnded(undefined)
+    setFresh(true)
+  }
 
-  const answer = async (yes: boolean, access?: AccessPresetFields) => {
-    if (!approval) return
+  const answer = async (item: NetEngineApproval, yes: boolean, access?: AccessPresetFields) => {
     setError('')
-    if (await call('netEngine.approve', { request: approval.request, yes, ...(yes && access ? { access } : {}) })) {
-      if (yes) setAllowed({ name: approval.name })
+    if (await call('netEngine.approve', { request: item.request, yes, ...(yes && access ? { access } : {}) })) {
+      if (yes) setAllowed({ name: item.name })
       else {
-        // Refused: the daemon revoked that link; the next device gets a new one.
+        // Refused: the helper ended that link; the next device gets a new one.
         setFresh(true)
         setInvite(undefined)
       }
@@ -496,12 +509,31 @@ function LinkStep({
     )
   if (approval)
     return (
-      <AllowPrompt
-        approval={approval}
+      <RequestAllow
+        pending={pending}
+        picked={picked}
+        onPick={setPicked}
+        levels={levels}
+        onLevel={(request, fields) => setLevels((all) => ({ ...all, [request]: fields }))}
         busy={busy}
         showDevice={hasFeatures(status, 'pair-with-ip')}
-        onAnswer={(yes, access) => void answer(yes, access)}
+        onAnswer={(item, yes, access) => void answer(item, yes, access)}
       />
+    )
+  if (ended)
+    return (
+      <div className="engine-link-ended" role="group" aria-label="Link ended">
+        <p role="status">
+          {ended === 'expired'
+            ? 'This link expired.'
+            : ended === 'revoked'
+              ? 'This link was revoked.'
+              : 'This link no longer works.'}
+        </p>
+        <button type="button" className="settings-btn" disabled={busy} onClick={newLink}>
+          New link
+        </button>
+      </div>
     )
   return (
     <div className="engine-code">

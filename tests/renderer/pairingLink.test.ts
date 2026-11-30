@@ -2,10 +2,12 @@
 /**
  * The code-free pairing link and Active invites. Let a device in shows a link to copy, with no code, and Show QR
  * for the same invitation; the link survives a tab switch, a way picked and back, and the dialog closing (a reopened
- * dialog shows the same one). Use another computer takes a pasted link with no code field; a sent link (kind 2) still
- * asks for six digits. Settings → Devices lists each open invitation with Copy and Revoke and its Allow, and drops it
- * when it is used or expires. The daemon is stubbed at `platformRequest`; the status it gives holds the open
- * invitations, as the main process keeps them.
+ * dialog shows the same one); one revoked elsewhere says so and waits for New link. Use another computer takes a
+ * pasted link with no code field and joins with it (a sent link, kind 2, asking for six digits is covered in
+ * `sendLinkDialog.test.ts`). Settings → Devices lists each open invitation with Copy and Revoke and its Allow, lets the
+ * owner pick which asking device to answer, opens at the request a notification named, and drops an invitation when
+ * it is used or expires. The daemon is stubbed at `platformRequest`; the status it gives holds the open invitations,
+ * as the main process keeps them.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -18,11 +20,12 @@ import type { NetEngineInvite, NetEngineStatus } from '../../src/shared/netEngin
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
 const { LetDeviceInDialog } = await import('../../src/renderer/components/netEngine/LetDeviceInDialog')
 const { UseComputerDialog } = await import('../../src/renderer/components/netEngine/UseComputerDialog')
-const { InviteAskNotifier } = await import('../../src/renderer/components/netEngine/ActiveInvites')
+const { InviteAskOpener } = await import('../../src/renderer/components/netEngine/ActiveInvites')
+const { qrSvgPath } = await import('../../src/renderer/lib/plusQr')
+const { useAppStore } = await import('../../src/renderer/stores/appStore')
 
 const ADDRESS = '192.168.1.20:47100'
 const uriOf = (invitation: string) => `mousse://pair?n=Office#${invitation.toUpperCase()}AAAAAAAAAAAA`
-const KIND2 = 'mousse://pair#BBBBBBBBBBBBBBBBBBBBBBBBBBBB'
 
 /**
  * The daemon: the status the test reads (its open invitations kept as the main process keeps them), each link's
@@ -83,9 +86,9 @@ function daemon(initial: Partial<NetEngineStatus> = {}) {
         for (const listener of listeners) listener({})
         return state.status
       case 'netEngine.join.preview':
-        return params.ticket === KIND2
-          ? { invitation: 'inv-k2', kind: 2, destinations: [], shareable: [] }
-          : { invitation: 'inv-k1', kind: 1, name: 'Office', destinations: [], shareable: [] }
+        return { invitation: 'inv-k1', kind: 1, name: 'Office', destinations: [], shareable: [] }
+      case 'netEngine.join':
+        return { node: 'n-office', status: state.status }
       case 'netEngine.join.check':
         return { kind: 1, name: 'Office', hints: [{ route: `tcp://${ADDRESS}`, way: 'lan', eligibility: 'automatic', local: 'interface_present' }] }
       case 'netEngine.join.probe':
@@ -106,7 +109,9 @@ function daemon(initial: Partial<NetEngineStatus> = {}) {
         return () => listeners.delete(cb)
       },
       takePairLink: async () => null,
-      onPairLink: () => () => undefined
+      onPairLink: () => () => undefined,
+      inviteShown: vi.fn(),
+      onOpenInviteAsk: () => () => undefined
     },
     window: { focusMain: vi.fn(async () => undefined) },
     profiles: { list: async () => ({ defaultProfileId: 'p1', profiles: [] }), bind: vi.fn() }
@@ -128,6 +133,7 @@ function daemon(initial: Partial<NetEngineStatus> = {}) {
 let root: Root
 let host: HTMLElement
 beforeEach(() => {
+  useAppStore.setState({ profileId: 'p1' })
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -191,8 +197,8 @@ describe('Let a device in → Link', () => {
 
     expect(qr()).toBeNull()
     await click(button('Show QR'))
-    expect(qr()).toBeTruthy()
-    // The QR code holds the same invitation: no second one was made, and the link stays.
+    // The QR code holds the same link, character for character: no second one was made, and the link stays.
+    expect(qr()!.querySelector('path')!.getAttribute('d')).toBe(qrSvgPath(uriOf('link1')).path)
     expect(linkCalls(d)).toHaveLength(1)
     expect(field('Link')?.value).toBe(uriOf('link1'))
     await click(button('Hide QR'))
@@ -240,15 +246,57 @@ describe('Let a device in → Link', () => {
     expect(field('Link')?.value).toBe(uriOf('link1'))
   })
 
-  it('makes a new link once the one shown is revoked elsewhere', async () => {
+  it('says a link revoked elsewhere was revoked, and makes another only on New link, even after a tab switch', async () => {
     const d = daemon()
     const again = await letIn(d)
     // The status lists it, then no longer does.
     await again()
     await d.changed({ invites: [] })
     await again()
+    expect(text()).toContain('This link was revoked.')
+    expect(field('Link')).toBeNull()
+    expect(linkCalls(d)).toHaveLength(1)
+    // Away and back: still ended, still nothing made unasked.
+    await click(radio('Pair with IP'))
+    await again()
+    await click(radio('Link'))
+    await again()
+    expect(text()).toContain('This link no longer works.')
+    expect(linkCalls(d)).toHaveLength(1)
+    await click(button('New link'))
+    await again()
     expect(linkCalls(d)).toHaveLength(2)
-    expect(field('Link')?.value).toBe(uriOf('link2'))
+    // The stub counts the Pair with IP code made on the way (ip2): the new link is link3.
+    expect(field('Link')?.value).toBe(uriOf('link3'))
+  })
+
+  it('answers the device picked when two ask on the same link, each with its own level', async () => {
+    const d = daemon()
+    const again = await letIn(d)
+    await d.changed({
+      approvals: [
+        { request: 'r1', invitation: 'link1', name: 'Laptop', device: '0a1b2c3d4e5f6071' },
+        { request: 'r2', invitation: 'link1', name: 'Tablet', device: '9f8e7d6c5b4a3921' }
+      ]
+    })
+    await again()
+    expect(text()).toContain('Which device?')
+    await click(radio('Tablet'))
+    expect(text()).toContain('Let Tablet use this computer?')
+    await click(radio('View and chat'))
+    await click(button('Allow'))
+    expect(d.called('netEngine.approve')).toEqual([{ request: 'r2', yes: true, access: accessPreset('view').fields }])
+  })
+
+  it('tells main which invitation the dialog shows, and that it stopped showing it', async () => {
+    const d = daemon()
+    const inviteShown = (window as unknown as { mousse: { netEngine: { inviteShown: ReturnType<typeof vi.fn> } } }).mousse
+      .netEngine.inviteShown
+    await letIn(d)
+    expect(inviteShown).toHaveBeenCalledWith('p1', 'link1', true)
+    act(() => root.unmount())
+    root = createRoot(host)
+    expect(inviteShown).toHaveBeenLastCalledWith('p1', 'link1', false)
   })
 })
 
@@ -262,24 +310,17 @@ describe('Use another computer → Link', () => {
     await act(async () => input.form!.requestSubmit())
     await flush()
   }
-  const join = async () => {
-    root.render(createElement(UseComputerDialog, { status: daemon().state.status, onClose: () => undefined }))
+  it('opens on the link, and a pasted code-free link goes to Connect with no code field, which joins with it', async () => {
+    const d = daemon()
+    await act(async () => {
+      root.render(createElement(UseComputerDialog, { status: d.state.status, onClose: () => undefined }))
+    })
     await flush()
-  }
-
-  it('opens on the link, and a pasted code-free link goes to Connect with no code field', async () => {
-    await act(async () => join())
     await paste(uriOf('link1'))
-    expect(button('Connect')).toBeTruthy()
     expect(document.querySelector('[aria-label^="Digit "]')).toBeNull()
     expect(document.querySelector('[aria-label="Code"]')).toBeNull()
-  })
-
-  it('still takes a sent link (kind 2) to its own step, which asks for the six digits', async () => {
-    await act(async () => join())
-    await paste(KIND2)
-    expect(text()).toContain('Use the computer in this link from here?')
-    expect(button('Connect')).toBeTruthy()
+    await click(button('Connect'))
+    expect(d.called('netEngine.join')).toEqual([expect.objectContaining({ ticket: uriOf('link1') })])
   })
 })
 
@@ -328,52 +369,49 @@ describe('Settings → Devices → Active invites', () => {
     expect(d.called('netEngine.approve')).toEqual([{ request: 'r1', yes: true, access: accessPreset('view').fields }])
   })
 
-  it('notifies once of a device asking in on an invite no dialog shows, and opens Active invites from it', async () => {
-    const shown: Array<{ title: string; onclick?: () => void }> = []
-    class FakeNotification {
-      onclick?: () => void
-      constructor(title: string) {
-        shown.push(this as unknown as { title: string })
-        ;(this as unknown as { title: string }).title = title
-      }
-    }
-    vi.stubGlobal('Notification', FakeNotification)
-    const d = daemon({ invites: [{ invitation: 'link9', kind: 'link', way: 'lan', expiresAt: expiresAt() }] })
-    await act(async () => root.render(createElement(InviteAskNotifier)))
+  it('lets the owner pick which of two devices asking on one code the Allow answers', async () => {
+    const d = daemon({
+      invites: [{ invitation: 'ip9', kind: 'ip', way: 'lan', expiresAt: expiresAt(), attemptsLeft: 5 }]
+    })
+    await act(async () => root.render(createElement(EngineDevicesSection)))
     await flush()
-    await d.changed({ approvals: [{ request: 'r1', invitation: 'link9', name: 'Laptop', device: '0a1b' }] })
-    await d.changed({ approvals: [{ request: 'r1', invitation: 'link9', name: 'Laptop', device: '0a1b' }] })
-    expect(shown.map((item) => item.title)).toEqual(['Laptop wants to join'])
-    shown[0]!.onclick?.()
-    expect((window as unknown as { mousse: { window: { focusMain: ReturnType<typeof vi.fn> } } }).mousse.window.focusMain).toHaveBeenCalled()
+    await d.changed({
+      approvals: [
+        { request: 'r1', invitation: 'ip9', name: 'Laptop', device: '0a1b2c3d4e5f6071', kind: 'direct', state: 'connected', decision: 'pending' },
+        { request: 'r2', invitation: 'ip9', name: 'Tablet', device: '9f8e7d6c5b4a3921', kind: 'direct', state: 'connected', decision: 'pending' }
+      ]
+    })
+    expect(row('Pair with IP · Same Wi-Fi')?.textContent).toContain('2 devices are asking to join')
+    await click(radio('Tablet'))
+    expect(text()).toContain('Let Tablet use this computer?')
+    await click(radio('View and chat'))
+    await click(button('Allow'))
+    expect(d.called('netEngine.approve')).toEqual([{ request: 'r2', yes: true, access: accessPreset('view').fields }])
   })
 
-  it('raises no notification for a request the open dialog shows', async () => {
-    const shown: string[] = []
-    vi.stubGlobal(
-      'Notification',
-      class {
-        constructor(title: string) {
-          shown.push(title)
-        }
-      }
+  it('opens Active invites at the request a clicked notification named, in its profile', async () => {
+    const d = daemon({
+      invites: [{ invitation: 'link9', kind: 'link', way: 'lan', expiresAt: expiresAt() }],
+      approvals: [
+        { request: 'r1', invitation: 'link9', name: 'Laptop', device: '0a1b2c3d4e5f6071' },
+        { request: 'r2', invitation: 'link9', name: 'Tablet', device: '9f8e7d6c5b4a3921' }
+      ]
+    })
+    let open: ((target: { profileId: string; invitation: string; request: string }) => void) | undefined
+    ;(window as unknown as { mousse: { netEngine: Record<string, unknown> } }).mousse.netEngine.onOpenInviteAsk = (
+      cb: typeof open
+    ) => {
+      open = cb
+      return () => undefined
+    }
+    await act(async () =>
+      root.render(createElement('div', null, createElement(InviteAskOpener), createElement(EngineDevicesSection)))
     )
-    const d = daemon()
-    const render = () =>
-      root.render(
-        createElement(
-          'div',
-          null,
-          createElement(InviteAskNotifier),
-          createElement(LetDeviceInDialog, { status: d.state.status, onClose: () => undefined, onSetUp: () => undefined })
-        )
-      )
-    await act(async () => render())
-    await flush()
-    await d.changed({ approvals: [{ request: 'r1', invitation: 'link1', name: 'Laptop', device: '0a1b' }] })
-    await act(async () => render())
     await flush()
     expect(text()).toContain('Let Laptop use this computer?')
-    expect(shown).toEqual([])
+    await act(async () => open!({ profileId: 'p1', invitation: 'link9', request: 'r2' }))
+    await flush()
+    expect(useAppStore.getState().settingsOpen).toBe(true)
+    expect(text()).toContain('Let Tablet use this computer?')
   })
 })
