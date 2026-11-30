@@ -59,6 +59,23 @@
       "expiresAt": "2026-11-30T08:21:03.901Z"
     },
     {
+      "task": "fix-remote-provider-signin",
+      "session": "Animatrix-27cedb",
+      "machine": "Animatrix",
+      "branch": "fix-remote-provider-signin",
+      "paths": [
+        "src/mms/harness",
+        "src/mms/providers/LoginSession.ts",
+        "src/mms/bridge/routed/providerEvents.ts",
+        "src/mms/protocol/handlers.ts",
+        "src/renderer/components/providers",
+        "src/renderer/lib/providerSnapshots.ts",
+        "src/shared/harness/types.ts"
+      ],
+      "claimedAt": "2026-11-30T18:41:42.166Z",
+      "expiresAt": "2026-11-30T20:41:42.166Z"
+    },
+    {
       "task": "issue-2282-git-section-quick-fixes",
       "session": "Animatrix-0c1ce5",
       "machine": "Animatrix",
