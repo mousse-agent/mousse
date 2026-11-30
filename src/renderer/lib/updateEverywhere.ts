@@ -84,6 +84,10 @@ export function computerUpdateRows(input: ComputerUpdateInput): ComputerUpdateRo
       rows.push({ ...base, updates: true, ...WAYS[row.via] })
       continue
     }
+    if (row?.phase === 'offline') {
+      rows.push({ ...base, updates: false, how: 'Offline', plan: skippedText('Offline') })
+      continue
+    }
     if (row) {
       const reason = way?.kind === 'there' ? way.reason : (row.error ?? 'Update it there')
       rows.push({ ...base, updates: false, how: reason, plan: skippedText(reason), detail: way?.kind === 'there' ? way.hint : row.error })

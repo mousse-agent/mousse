@@ -80,9 +80,15 @@ export interface SelfUpdateReport {
    * `net.info` says so, from the app's live registration with its service; the file the app keeps never does.
    */
   requests?: true
+  /**
+   * The version it kept from before and can be rolled back to (a computer that installs its own updates without its
+   * desktop app). A Roll back request from another computer names exactly this version; nothing else older is taken.
+   */
+  rollback?: string
 }
 
 const REASON_MAX_CHARS = 200
+const ROLLBACK_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/
 
 /** Reads a report from another computer or a file; anything off reads as no report. */
 export function parseSelfUpdateReport(value: unknown): SelfUpdateReport | undefined {
@@ -95,6 +101,7 @@ export function parseSelfUpdateReport(value: unknown): SelfUpdateReport | undefi
     channel: row.channel,
     self: row.self,
     ...(reason ? { reason } : {}),
-    ...(row.self && row.requests === true ? { requests: true as const } : {})
+    ...(row.self && row.requests === true ? { requests: true as const } : {}),
+    ...(row.self && typeof row.rollback === 'string' && ROLLBACK_VERSION.test(row.rollback) ? { rollback: row.rollback } : {})
   }
 }

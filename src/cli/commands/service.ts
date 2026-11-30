@@ -41,6 +41,7 @@ import { MmsProtocolServer } from '../../mms/protocol'
 import { prepareMemoryMonitor } from '../../mms/diagnostics/startMemoryMonitor'
 import { remoteUpdatesFor } from '../../mms/updates/remoteUpdates'
 import { registerRemoteUpdateMethods } from '../../mms/updates/registerRemoteUpdateMethods'
+import { registerSelfUpdateMethods } from '../../mms/updates/selfInstall/rpc'
 import { formatStartupTiming, startupPhase, startupTimingBegin, startupTimingEnd } from '../../mms/startup/startupTiming'
 import { logInfo } from '../../mms/log/diag'
 import { startDaemonExitWatchdog } from '../daemonExitWatchdog'
@@ -282,6 +283,8 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
             0
           )
       })
+      // `mousse-cli update` on this computer; the service installs itself when it can (`startSelfInstall`, below).
+      registerSelfUpdateMethods(domains, remoteUpdatesFor(homeDir))
     }
     const endpoint = await startupPhase('protocolServer', () => protocolServer.start())
     if (await stoppedDuringStartup()) return state
@@ -330,6 +333,11 @@ export async function runDaemonForeground(opts: DaemonForegroundOptions): Promis
     if (!opts.skipSignals && !state.shuttingDown) stallWatch = startDaemonStallWatch({ logPath: join(homeDir, DAEMON_LOG_RELATIVE_PATH) })
     // Work that must not delay readiness starts now, in the background.
     opened.mms.afterReady()
+    // With no desktop app here, the service installs updates itself (a versioned Linux install).
+    if (!opts.skipSignals)
+      void import('../../mms/updates/selfInstall')
+        .then(({ startSelfInstall }) => startSelfInstall({ home: homeDir, hub: remoteUpdatesFor(homeDir), log }))
+        .catch((error) => log(`self-update: ${error instanceof Error ? error.message : String(error)}`))
 
     await lifetime
     return state

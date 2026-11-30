@@ -13,6 +13,7 @@ Usage:
   mousse-cli engine fsck                     Check Run Engine state for inconsistencies
   mousse-cli config <subcommand>             Read/write ~/.mousse/mousse.conf
   mousse-cli service <subcommand>            MMS daemon control and startup install
+  mousse-cli update <subcommand>             Update this Mousse without its desktop app (Linux)
   mousse-cli storage export-json             Write threads back as JSON before a downgrade
   mousse-cli diagnostics memory [report]     The service's memory log, and a prefilled issue
   mousse-cli relay serve                    Run a self-hosted relay in the foreground
@@ -229,6 +230,22 @@ export const SERVICE_HELP = `Usage:
   mousse-cli service uninstall        Remove launch-on-startup entry
 `
 
+export const UPDATE_HELP = `Usage:
+  mousse-cli update status             This install, the version kept for Roll back, the last update
+  mousse-cli update check              Is a newer release out on this channel?
+  mousse-cli update install [version]  Download, verify and install the newest (or that) release
+                                       and restart the service on it; --yes restarts with turns running
+  mousse-cli update rollback           Switch back to the version kept from before and restart
+                                       the service; --yes restarts with turns running
+
+Updates itself on Linux (a versioned install with a Mousse launcher), on macOS (a signed
+Mousse.app this user can write) and on Windows (the portable CLI, or the app installed for this
+user); see "Updating Mousse without its desktop app" in docs/releases.md. Releases come from the
+project's GitHub releases over HTTPS and are installed only when their SHA-256 matches the
+release's SHA256SUMS. On Windows the command ends once the switch is handed off; update status
+shows how it ended. Other computers update this one through Update everywhere the same way.
+`
+
 export const CONTROL_HELP = `Retired Control Protocol 2.0 command. Use net init and bridge invite/join. Legacy credentials and pairings are preserved migration data, not Net enrollment.
 `
 
@@ -265,6 +282,8 @@ export function commandHelp(command: string): string | null {
       return DIAGNOSTICS_HELP
     case 'service':
       return SERVICE_HELP
+    case 'update':
+      return UPDATE_HELP
     case 'relay':
       return RELAY_HELP
     case 'net':

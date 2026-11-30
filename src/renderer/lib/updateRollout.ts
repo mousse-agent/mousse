@@ -11,6 +11,7 @@ import {
   type Rollout,
   type RolloutRow
 } from '../../shared/updateRollout'
+import type { RemoteUpdateStep } from '../../shared/remoteUpdates'
 import { useAppStore } from '../stores/appStore'
 import { profileBound, readWhenIdleAfterBinding } from './readAfterBinding'
 import { ipcErrorLine } from './errorText'
@@ -100,14 +101,34 @@ export function consentedTurns(rollout: Pick<Rollout, 'rows'>): Record<string, n
 /** The row's name: this computer is called so. */
 export const rowName = (row: Pick<RolloutRow, 'node' | 'name'>): string => (row.node === SELF_NODE ? 'This computer' : row.name)
 
-/** A computer's state in a word or two; the reason goes in its tooltip. */
+const STEP_TEXT: Record<RemoteUpdateStep, string> = {
+  checking: 'Checking',
+  downloading: 'Downloading',
+  verifying: 'Verifying',
+  unpacking: 'Unpacking',
+  testing: 'Testing',
+  installing: 'Installing',
+  restarting: 'Restarting'
+}
+
+/** Why a computer failed, shown under it: the reason without the status word it repeats. */
+export function rowReason(row: RolloutRow): string | undefined {
+  if (row.phase !== 'failed' || !row.error || row.error === 'Cancelled') return undefined
+  return row.error
+}
+
+/** A computer's state in a word or two; the version change goes in its tooltip. */
 export function rowStatus(row: RolloutRow): string {
   switch (row.phase) {
     case 'downloading':
+      // A computer that installs itself says what it does; one that does not, or before its download, downloads.
+      if (row.step && row.step !== 'downloading') return STEP_TEXT[row.step]
       return row.percent !== undefined ? `Downloading ${row.percent}%` : 'Downloading'
     case 'ready':
       return 'Ready'
     case 'installing':
+      if (row.step === 'restarting') return 'Restarting'
+      if (row.step === 'installing') return 'Installing'
       return row.node === SELF_NODE ? 'Restarting' : 'Installing'
     case 'updated':
       return 'Updated'

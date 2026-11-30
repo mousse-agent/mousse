@@ -97,6 +97,9 @@ export async function runCliMain(argv: string[] = process.argv.slice(2)): Promis
       case 'relay':
         await (await import('./commands/relay')).runRelay(args)
         break
+      case 'update':
+        await (await import('./commands/update')).runUpdate(args)
+        break
       case 'net':
         await (await import('./commands/net')).runNet(args)
         break

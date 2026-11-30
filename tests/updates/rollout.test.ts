@@ -254,6 +254,28 @@ describe('who a rollout targets', () => {
 })
 
 describe('a rollout', () => {
+  it.each([true, false])('updates this computer when the laptop is offline and the Mac is already current (laptop can update: %s)', async (canUpdate) => {
+    const w = world({ boxes: [{ node: 'laptop', online: false, self: canUpdate }, { node: 'mac', version: TARGET }] })
+    const rollout = await w.rollouts.start(TARGET)
+    expect(rollout.rows.map(({ node, phase }) => [node, phase])).toEqual([
+      [SELF_NODE, 'downloading'],
+      ['laptop', 'offline']
+    ])
+    w.rollouts.confirm({ [SELF_NODE]: 0 })
+    await w.until(() => w.me.installed, 'this computer installs')
+    await w.restart(TARGET).view()
+    await w.until(() => w.saved()?.step === 'done', 'this computer is verified')
+    expect(w.row(SELF_NODE)?.phase).toBe('updated')
+    expect(w.row('laptop')).toMatchObject({ phase: 'offline', error: 'Offline' })
+    expect(w.asked.filter(({ step }) => step === 'prepare' || step === 'install')).toEqual([])
+  })
+
+  it('refuses a rollout when none of the computers can update', async () => {
+    const w = world({ self: TARGET, boxes: [{ node: 'laptop', online: false }, { node: 'mac', version: TARGET }] })
+    await expect(w.rollouts.start(TARGET)).rejects.toMatchObject({ code: 'bad_request' })
+    expect(w.saved()).toBeNull()
+  })
+
   it('prepares everywhere at once, installs the others first and this computer last, then checks each version there', async () => {
     const w = world({ boxes: [{ node: 'laptop' }, { node: 'desk' }], ssh: [{ node: 'server', version: '1.1.0' }] })
     w.boxes.set('server', { node: 'server', name: 'server', version: '1.1.0', online: true, app: false, self: false, full: true, hub: new RemoteUpdates(), installs: 0 })
