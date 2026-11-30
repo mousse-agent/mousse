@@ -42,6 +42,9 @@ const MISSING_MODEL_TEXT = {
  */
 export function startPillVoice(): void {
   if (usePillVoiceStore.getState().snapshot) return
+  // A hidden pill could not show the microphone it opens (rule 8). Main shows the pill only for its own shortcut, so the
+  // voice chat shortcut does nothing while the pill is hidden.
+  if (document.visibilityState !== 'visible') return
   const mine = ++generation
   usePillVoiceStore.setState({ snapshot: { state: 'starting', partial: '', levels: null }, notice: null })
   startQuickChatVoice()
