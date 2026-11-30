@@ -506,6 +506,39 @@ describe('errors', () => {
     expect(host.querySelector('[role="alert"]')!.textContent).toContain('The daemon is not running.')
   })
 
+  it('never traps the pill on a reply that never ends: Open in Mousse shows, and Stop ends it', async () => {
+    await mount()
+    await openQuickChat()
+    // The send's answer is lost and the message never arrives: no turn event ever comes.
+    bridge.orchestrator.sendToThread.mockImplementationOnce(() => new Promise(() => undefined))
+    await send('Hi')
+    expect(toast()!.textContent).toContain('Working…')
+    expect(button('Open in Mousse')).toBeTruthy()
+    await click(button('Stop'))
+    expect(bridge.orchestrator.abort).toHaveBeenCalledWith('t1')
+    expect(button('Stop')).toBeUndefined()
+    expect(toast()!.textContent).not.toContain('Working…')
+    expect(bead().getAttribute('aria-label')).toBe('Mousse')
+
+    // Closed now, the pill lets the thread go, and the next Quick chat is new.
+    await press('Escape')
+    expect(bridge.pill.setCurrentThread).toHaveBeenLastCalledWith(null)
+    await openQuickChat()
+    await send('Again')
+    expect(bridge.threads.create).toHaveBeenCalledTimes(2)
+  })
+
+  it('takes an idle turn state after the Send as the end of its reply', async () => {
+    await mount()
+    await openQuickChat()
+    await send('Hi')
+    await bridge.message('t1', bridge.reply('t1', 'Hello.'))
+    await bridge.turn('t1', 'idle')
+    expect(toast()!.textContent).not.toContain('Working…')
+    expect(button('Copy')).toBeTruthy()
+    expect(button('Send')).toBeTruthy()
+  })
+
   it('keeps working on a send that may have gone through, and the turn says how it went', async () => {
     await mount()
     await openQuickChat()
