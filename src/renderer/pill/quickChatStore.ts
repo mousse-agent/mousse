@@ -48,6 +48,8 @@ export interface QuickChatState {
   before: ReadonlySet<string>
   /** The turn of the latest Send has been seen running, or its send was taken, so its end is that turn's end. */
   turnSeen: boolean
+  /** The thread's latest turn state as main forwards it. Voice chat follows the reply's turn by it. */
+  turn: TurnState | null
   toast: QuickChatToast | null
   setDraft(draft: string): void
 }
@@ -61,6 +63,7 @@ const initial = (): Omit<QuickChatState, 'setDraft'> => ({
   messages: [],
   before: new Set(),
   turnSeen: false,
+  turn: null,
   toast: null
 })
 
@@ -312,6 +315,7 @@ function afterToastChange(): void {
 
 /** The thread's turn changed. Its end before the latest Send was seen running is an older turn's, and is ignored. */
 function onTurnState(turn: TurnState): void {
+  if (turn.threadId && turn.threadId === quick().threadId) useQuickChatStore.setState({ turn })
   const { threadId, toast, turnSeen, open } = quick()
   if (!threadId || turn.threadId !== threadId || !toast || (toast.status !== 'working' && toast.status !== 'paused')) return
   if (turnGoing(turn.phase)) {
