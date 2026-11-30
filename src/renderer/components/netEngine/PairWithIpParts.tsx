@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import type { AccessPresetFields } from '../../../shared/net/accessPresets'
 import {
   DIRECT_NAMES_FEATURE,
@@ -325,7 +325,7 @@ export function DirectInvitePanel({
         {hostName && (
           <div className="engine-direct-fact">
             <dt title={NAME_TIP}>Computer name</dt>
-            <dd aria-label="Computer name" title={NAME_TIP}>
+            <dd aria-label="Computer name" title={`${hostName}\n${NAME_TIP}`}>
               {hostName}
             </dd>
           </div>
@@ -430,20 +430,30 @@ export function DirectJoinPanel({
     onJoinedRef.current()
   }, [running?.done, running?.join])
 
+  // How the last join ended shows until anything is edited or tried again: then only what is wrong now shows.
+  const [cleared, setCleared] = useState<string>()
+  const edited = (set: (value: string) => void) => (event: ChangeEvent<HTMLInputElement>) => {
+    set(event.target.value)
+    setError('')
+    if (running?.error) setCleared(running.join)
+  }
+
   const connect = async (event: FormEvent) => {
     event.preventDefault()
     if (!canonical || !address.trim()) return
+    setError('')
+    // The last outcome was shown: it goes before the next try.
+    if (running && (running.error || running.done)) {
+      setCleared(running.join)
+      void window.mousse.platformRequest
+        .request('netEngine.join.direct.dismiss', { join: running.join })
+        .catch(() => undefined)
+    }
     const typed = directAddress(address, port, names)
     if ('error' in typed) {
       setError(typed.error)
       return
     }
-    setError('')
-    // The last outcome was shown: it goes before the next try.
-    if (running && (running.error || running.done))
-      void window.mousse.platformRequest
-        .request('netEngine.join.direct.dismiss', { join: running.join })
-        .catch(() => undefined)
     const answer = await call<{ join: string }>('netEngine.join.direct', { address: typed.address, code: canonical })
     if (answer) setJoin(answer.value.join)
   }
@@ -483,8 +493,9 @@ export function DirectJoinPanel({
 
   // A name typed for the join that ended: one that can't be found or reached says to try its IP.
   const triedHost = running?.address ? splitDirectAddress(running.address).host : ''
-  const ended = running?.error
-    ? directJoinText(running.error, running.attemptsLeft, isDirectName(triedHost) ? triedHost : undefined)
+  const endedError = running?.join !== cleared ? running?.error : undefined
+  const ended = endedError
+    ? directJoinText(endedError, running?.attemptsLeft, isDirectName(triedHost) ? triedHost : undefined)
     : ''
   return (
     <form className="engine-pair-form" onSubmit={(event) => void connect(event)}>
@@ -501,10 +512,10 @@ export function DirectJoinPanel({
             title={names ? NAME_TIP : undefined}
             autoComplete="off"
             spellCheck={false}
-            onChange={(event) => setAddress(event.target.value)}
+            onChange={edited(setAddress)}
           />
         </div>
-        <div className="engine-direct-field engine-direct-port">
+        <div className="engine-direct-field">
           <label className="engine-field-label" htmlFor={portId}>
             Port
           </label>
@@ -516,7 +527,7 @@ export function DirectJoinPanel({
             inputMode="numeric"
             autoComplete="off"
             spellCheck={false}
-            onChange={(event) => setPort(event.target.value)}
+            onChange={edited(setPort)}
           />
         </div>
       </div>
@@ -531,9 +542,9 @@ export function DirectJoinPanel({
         autoComplete="off"
         autoCapitalize="characters"
         spellCheck={false}
-        onChange={(event) => setCode(event.target.value)}
+        onChange={edited(setCode)}
       />
-      {running?.error === 'needs_update' ? (
+      {endedError === 'needs_update' ? (
         <div className="engine-check-blocked" role="group" aria-label={NEEDS_UPDATE_LINE}>
           <p role="alert" className="engine-check-line">
             <CheckIcon ok={false} />

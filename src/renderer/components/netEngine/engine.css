@@ -774,7 +774,7 @@
 /* What the host reads out, label and value per row: Computer name, IP, Port and Code. */
 .engine-direct-facts {
   display: grid;
-  grid-template-columns: max-content max-content;
+  grid-template-columns: max-content minmax(0, max-content);
   align-items: baseline;
   justify-content: center;
   column-gap: var(--space-16);
@@ -797,6 +797,8 @@
   font-family: var(--font-mono);
   font-size: 15px;
   user-select: all;
+  /* A long computer name wraps inside the dialog; every character stays in view. */
+  overflow-wrap: anywhere;
 }
 
 .engine-direct-fact dd.engine-direct-code {

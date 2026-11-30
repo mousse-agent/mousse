@@ -1,4 +1,4 @@
-import type { RouteClass, TicketDestination } from './routes'
+import { parseIpv4, parseIpv6, parseRoute, type RouteClass, type TicketDestination } from './routes'
 
 /**
  * The daemon methods a Mousse window calls for the new networking (Phase 1a): the switch, the devices and their
@@ -191,7 +191,7 @@ export function directCode(typed: string): string | undefined {
 export const DIRECT_NAMES_FEATURE = 'pair-with-ip-names' satisfies EngineFeature
 
 /** A typed or shown Pair with IP host that is a computer name, not an IPv4 or IPv6 address. */
-export const isDirectName = (host: string): boolean => !!host && !IPV4.test(host) && !host.includes(':')
+export const isDirectName = (host: string): boolean => !!host && !parseIpv4(host) && !host.includes(':')
 
 /** `host:port` (an IPv6 address in brackets) split for showing: the host without brackets, and the port. */
 export function splitDirectAddress(address: string): { host: string; port: string } {
@@ -201,42 +201,54 @@ export function splitDirectAddress(address: string): { host: string; port: strin
   return at > 0 ? { host: address.slice(0, at), port: address.slice(at + 1) } : { host: address, port: '' }
 }
 
-const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/
+/** The longest Pair with IP address: a 253-byte name, `:` and a five-digit port. */
+export const DIRECT_ADDRESS_MAX = 253 + 1 + 5
 
 /**
- * What Pair with IP's joiner typed, as `join.direct` takes it: `host:port` with an IPv6 address in brackets. The
- * computer field takes a name (when `names`), an IPv4 address, or an IPv6 address with or without brackets; a port
- * typed after it (`192.168.1.20:47100`) is used when the Port field is empty. Names are read by the helper, which
- * refuses one it never dials (`bad_address`); this only shapes the text and says what is missing.
+ * A typed Pair with IP address as the helper reads it before dialling (wire 10.9, "Before dialing"), or undefined for
+ * one it refuses as `bad_address`: the route grammar's `<name>:<port>`, `<IPv4>:<port>` or `[<IPv6>]:<port>` (10.2.1)
+ * with spaces around it dropped, and neither an IPv4-mapped IPv6 address nor a name whose every label is a number
+ * (decimal, or `0x` and hex digits or nothing), which a resolver may read as an IPv4 address. Checked against the
+ * helper's own cases (tests/netEngine/fixtures/direct-address.json).
  */
-export function directAddress(
-  computer: string,
-  portText: string,
-  names: boolean
-): { address: string; host: string; name: boolean } | { error: string } {
+export function parseDirectAddress(text: string): { host: string; port: number; name: boolean } | undefined {
+  const inner = text.replace(/^ +| +$/g, '')
+  // Only spaces are dropped; the route reader would drop any white space.
+  if (inner !== inner.trim()) return undefined
+  const route = parseRoute(`tcp://${inner}`)
+  if (!route) return undefined
+  if (route.literal) {
+    const v6 = route.host.includes(':') ? parseIpv6(route.host) : undefined
+    if (v6 && v6.subarray(0, 10).every((byte) => byte === 0) && v6[10] === 0xff && v6[11] === 0xff) return undefined
+    return { host: route.host, port: route.port, name: false }
+  }
+  if (route.host.split('.').every((label) => /^(?:0x[0-9a-f]*|[0-9]+)$/.test(label))) return undefined
+  return { host: route.host, port: route.port, name: true }
+}
+
+/**
+ * What Pair with IP's joiner typed, as `join.direct` takes it (`host:port`, an IPv6 address in brackets), or the first
+ * thing to fix. The computer field takes a name (when `names`), an IPv4 address, or an IPv6 address with or without
+ * brackets; a port typed after it (`192.168.1.20:47100`) is used when the Port field is empty. An address the helper
+ * would refuse as `bad_address` is never returned.
+ */
+export function directAddress(computer: string, portText: string, names: boolean): { address: string } | { error: string } {
   let host = computer.trim()
   let port = portText.trim()
-  const bracketed = /^\[([^\]]+)\](?::(\d*))?$/.exec(host)
-  let v6 = false
-  if (bracketed) {
-    host = bracketed[1]!
-    v6 = true
-    if (!port && bracketed[2]) port = bracketed[2]
-  } else if ((host.match(/:/g) ?? []).length > 1) v6 = true
-  else if (host.includes(':')) {
-    const [before, after] = host.split(':') as [string, string]
-    host = before
-    if (!port) port = after
+  const inline = /^(\[[^\]]*\]|[^:]*):(\d*)$/.exec(host)
+  if (inline) {
+    host = inline[1]!
+    if (!port) port = inline[2]!
   }
   if (!host) return { error: names ? 'Type its computer name or IP address.' : 'Type its IP address.' }
-  if (v6 ? !/^[0-9A-Fa-f:.]+(%[\w.-]+)?$/.test(host) : /[\s/@\\[\]]/.test(host))
+  if (host.includes(':') && !host.startsWith('[')) host = `[${host}]`
+  // The computer is read first, with a stand-in port, so its fix is asked for before the port's.
+  const read = parseDirectAddress(`${host}:1`)
+  if (!read || (read.name && !names))
     return { error: names ? 'That isn’t a computer name or IP address.' : 'That isn’t an IP address.' }
-  const name = !v6 && isDirectName(host)
-  if (name && !names) return { error: 'That isn’t an IP address.' }
   if (!port) return { error: 'Type its port.' }
-  const value = Number(port)
-  if (!/^\d{1,5}$/.test(port) || value < 1 || value > 65535) return { error: 'The port is a number from 1 to 65535.' }
-  return { address: v6 ? `[${host}]:${value}` : `${host}:${value}`, host, name }
+  if (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535) return { error: 'The port is a number from 1 to 65535.' }
+  return { address: `${host}:${port}` }
 }
 
 /** A short device id (16 hex digits) in groups of four, as both computers show it. */

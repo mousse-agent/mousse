@@ -625,13 +625,16 @@ describe('Pair with IP by computer name', { timeout: 120_000 }, () => {
     })
   })
 
-  it('ends a join to a name nobody has as not found, with no try spent', async () => {
-    const owner = await computer(fabric, 'ip-unnamed-owner'),
-      caller = await computer(fabric, 'ip-unnamed-caller')
-    const shown = await invite(owner)
-    const answer = await caller.dispatch('netEngine.join.direct', { address: 'nobody-here:47100', code: shown.code }, true)
-    await eventually(() => expect(joinOf(caller, answer.join as string)).toMatchObject({ error: 'not_found' }))
-    expect(status(owner).directs?.find((item) => item.invitation === shown.invitation)?.attemptsLeft).toBe(shown.attemptsLeft)
-    expect(status(owner).approvals).toEqual([])
+  it('passes the longest name the helper takes to the helper, and refuses anything longer', async () => {
+    const caller = await computer(fabric, 'ip-long-name-caller')
+    const longest = [63, 63, 63, 61].map((length, i) => 'abcd'[i]!.repeat(length)).join('.')
+    const address = `${longest}:47100`
+    expect(address).toHaveLength(259)
+    await caller.dispatch('netEngine.join.direct', { address, code: 'K7QM-2XPA-9RTE' }, true)
+    await eventually(() => expect(sent(caller, 'join.direct')).toEqual([expect.objectContaining({ address })]))
+    await expect(
+      caller.dispatch('netEngine.join.direct', { address: `${longest}:471000`, code: 'K7QM-2XPA-9RTE' }, true)
+    ).rejects.toThrow(/too long/)
+    expect(sent(caller, 'join.direct')).toHaveLength(1)
   })
 })

@@ -185,25 +185,39 @@ describe('the code as typed', () => {
 
 describe('the computer and port as typed', () => {
   // Inputs: a name (with and without names), IPv4, a port typed after the address, bracketed and bare IPv6, a missing,
-  // out-of-range or non-numeric port, an empty or spaced computer.
+  // out-of-range, zero-led or non-numeric port, an empty or spaced computer, and names and addresses the helper
+  // refuses (tests/netEngine/directAddress.test.ts has its full list).
+  const notOne = { error: 'That isn’t a computer name or IP address.' }
   it.each([
-    ['office-pc', '47100', true, { address: 'office-pc:47100', host: 'office-pc', name: true }],
-    ['Office-PC.local', '47100', true, { address: 'Office-PC.local:47100', host: 'Office-PC.local', name: true }],
+    ['office-pc', '47100', true, { address: 'office-pc:47100' }],
+    ['Office-PC.local', '47100', true, { address: 'Office-PC.local:47100' }],
     ['office-pc', '47100', false, { error: 'That isn’t an IP address.' }],
-    ['192.168.1.20', '47100', false, { address: '192.168.1.20:47100', host: '192.168.1.20', name: false }],
-    [' 192.168.1.20 ', ' 47100 ', true, { address: '192.168.1.20:47100', host: '192.168.1.20', name: false }],
-    ['192.168.1.20:47100', '', false, { address: '192.168.1.20:47100', host: '192.168.1.20', name: false }],
-    ['office-pc:47100', '', true, { address: 'office-pc:47100', host: 'office-pc', name: true }],
-    ['[fd00::5]', '47100', false, { address: '[fd00::5]:47100', host: 'fd00::5', name: false }],
-    ['[fd00::5]:47100', '', false, { address: '[fd00::5]:47100', host: 'fd00::5', name: false }],
-    ['fd00::5', '47100', false, { address: '[fd00::5]:47100', host: 'fd00::5', name: false }],
+    ['192.168.1.20', '47100', false, { address: '192.168.1.20:47100' }],
+    [' 192.168.1.20 ', ' 47100 ', true, { address: '192.168.1.20:47100' }],
+    ['192.168.1.20:47100', '', false, { address: '192.168.1.20:47100' }],
+    ['office-pc:47100', '', true, { address: 'office-pc:47100' }],
+    ['[fd00::5]', '47100', false, { address: '[fd00::5]:47100' }],
+    ['[fd00::5]:47100', '', false, { address: '[fd00::5]:47100' }],
+    ['fd00::5', '47100', false, { address: '[fd00::5]:47100' }],
     ['192.168.1.20', '', true, { error: 'Type its port.' }],
     ['192.168.1.20', '0', true, { error: 'The port is a number from 1 to 65535.' }],
+    ['192.168.1.20', '07443', true, { error: 'The port is a number from 1 to 65535.' }],
     ['192.168.1.20', '70000', true, { error: 'The port is a number from 1 to 65535.' }],
     ['192.168.1.20', 'http', true, { error: 'The port is a number from 1 to 65535.' }],
     ['', '47100', true, { error: 'Type its computer name or IP address.' }],
     ['', '47100', false, { error: 'Type its IP address.' }],
-    ['office pc', '47100', true, { error: 'That isn’t a computer name or IP address.' }]
+    ['office pc', '47100', true, notOne],
+    ['office_pc', '47100', true, notOne],
+    ['office.123', '47100', true, notOne],
+    ['0x.0x1', '47100', true, notOne],
+    ['a'.repeat(64), '47100', true, notOne],
+    ['192.168.01.20', '47100', true, notOne],
+    ['fd00:::5', '47100', true, notOne],
+    ['fe80::1%eth0', '47100', true, notOne],
+    ['::ffff:192.168.1.20', '47100', true, notOne],
+    ['192.168.01.20', '47100', false, { error: 'That isn’t an IP address.' }],
+    // The computer is fixed first, then the port.
+    ['office_pc', '', true, notOne]
   ])('%j port %j (names %s) reads as %j', (computer, port, names, read) => {
     expect(directAddress(computer, port, names)).toEqual(read)
   })
@@ -394,7 +408,7 @@ describe('Let a device in → Pair with IP, with computer names', () => {
     await dialog(d, 'in')
     await click(tab('Pair with IP'))
     expect(fact('Computer name')).toBe('office-pc')
-    expect(document.querySelector('dd[aria-label="Computer name"]')?.getAttribute('title')).toMatch(/use the IP/)
+    expect(document.querySelector('dd[aria-label="Computer name"]')?.getAttribute('title')).toMatch(/^office-pc\n.*use the IP/)
     expect(fact('IP')).toBe('192.168.1.20')
     expect(fact('Port')).toBe('47100')
     expect(fact('Code')).toBe(CODE)
@@ -441,6 +455,13 @@ describe('Use another computer → Pair with IP, with computer names', () => {
     expect(document.querySelector('[role="alert"]')?.textContent).toBe('Can’t find office-pc. Try its IP.')
     // What was typed stays, to switch to the IP.
     expect(input('Computer name or IP').value).toBe('office-pc')
+    // Switching to the IP drops that outcome; a try without the port says what is wrong now, and sends nothing.
+    await type(input('Computer name or IP'), '192.168.1.20')
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+    await type(input('Port'), '')
+    await click(button('Connect'))
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe('Type its port.')
+    expect(d.called('netEngine.join.direct')).toHaveLength(1)
   })
 
   it('sends an IPv6 address in brackets, typed with or without them', async () => {
@@ -658,5 +679,10 @@ describe('review fixes', () => {
     })
     expect(button('Show in Devices')).toBeUndefined()
     expect(text()).toContain('Update Mousse on that computer to use it from here.')
+    // A try at another computer with a mistyped port says so in its place.
+    await type(input('IP address'), '192.168.1.21:0')
+    await click(button('Connect'))
+    expect(text()).not.toContain('Needs update')
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe('The port is a number from 1 to 65535.')
   })
 })
