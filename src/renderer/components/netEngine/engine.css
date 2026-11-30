@@ -173,6 +173,57 @@
   font-size: var(--settings-fs-small, 12.5px);
 }
 
+/* Pick another way: the same quiet action as Show QR above it, its text lined up with the right edge. */
+.engine-pair-row > .engine-quiet-btn {
+  margin-right: calc(-1 * var(--space-8));
+}
+
+/* Use another computer: More options (a chevron that turns when open), then the other ways on their own row. */
+.engine-more {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-8);
+}
+
+.engine-disclosure {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  height: var(--settings-control-h, 28px);
+  margin-left: calc(-1 * var(--space-4));
+  padding: 0 var(--space-8) 0 var(--space-4);
+  border: 0;
+  border-radius: var(--ui-control-radius);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--settings-fs-small, 12.5px);
+  cursor: pointer;
+}
+
+.engine-disclosure:hover {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+
+.engine-disclosure:focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.engine-disclosure[aria-expanded='true'] .settings-advanced-chevron {
+  transform: rotate(90deg);
+  transition-duration: 160ms;
+  transition-timing-function: var(--ui-collapse-ease);
+}
+
+.engine-more-ways {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+}
+
 /* The last line: a muted note on the left, the one action on the right. */
 .engine-pair-foot {
   display: flex;
@@ -249,7 +300,7 @@
 }
 
 /* Buttons in the Devices dialogs share the row control size, as they do in Settings rows. */
-:is(.devices-dialog-actions, .engine-paste, .engine-pair-foot, .engine-link-ended, .engine-check-blocked) > .settings-btn {
+:is(.devices-dialog-actions, .engine-paste, .engine-pair-foot, .engine-link-ended, .engine-check-blocked, .engine-more-ways) > .settings-btn {
   height: var(--settings-control-h, 28px);
   border-radius: var(--ui-control-radius);
   font-size: var(--settings-fs-small, 12.5px);
@@ -326,6 +377,8 @@
 .engine-paste .settings-input {
   flex: 1;
   min-width: 0;
+  /* A link longer than the field ends in an ellipsis, never mid-character; Copy gives all of it. */
+  text-overflow: ellipsis;
 }
 
 /* Mousse Plus (Phase 4): the sign-in code, typed on the Plus website. */
@@ -345,11 +398,24 @@
   list-style: none;
 }
 
-/* Send link (design 1b §5.1): the link with Copy, then the code to read out. */
+/* Let a device in → Link: the link with Copy, its time left, then Show QR for the same invitation. */
 .engine-link {
   display: flex;
   flex-direction: column;
   gap: var(--space-8);
+}
+
+/* Under the link: its time left on the left, Show QR on the right, lined up with the field and Copy. */
+.engine-link-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.engine-link-meta > .engine-quiet-btn {
+  margin-right: calc(-1 * var(--space-8));
 }
 
 .engine-link p,

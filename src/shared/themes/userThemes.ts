@@ -18,7 +18,7 @@ export interface UserTheme {
   colors: Record<string, string>
   /** Extra CSS, at most `THEME_CSS_MAX_LENGTH` characters. Rules that could load anything are dropped when it is applied (`sanitizeThemeCss`). */
   css: string
-  /** An image behind the chat, kept by the daemon in the profile's wallpaper store; absent: none. */
+  /** An image behind the chat (and the rail pages, when its placement says so), kept by the daemon in the profile's wallpaper store; absent: none. */
   wallpaper?: ThemeWallpaper
 }
 
@@ -31,6 +31,12 @@ export const WALLPAPER_POSITIONS: readonly WallpaperPosition[] = ['center', 'top
 /** The most a person can dim the wallpaper by, in percent; the window may dim it more to keep text readable. */
 export const WALLPAPER_MAX_DIM = 90
 export const WALLPAPER_DEFAULT_DIM = 40
+/**
+ * Where the wallpaper shows: chat behind threads and chats (a bot's included); chat-and-pages also behind Settings,
+ * Usage and Automations. A wallpaper saved before this existed is chat.
+ */
+export type WallpaperPlacement = 'chat' | 'chat-and-pages'
+export const WALLPAPER_PLACEMENTS: readonly WallpaperPlacement[] = ['chat', 'chat-and-pages']
 
 /**
  * A theme's wallpaper: which stored image (the sha-256 of its bytes, never a path) and how it shows. Its type and size
@@ -45,6 +51,7 @@ export interface ThemeWallpaper {
   position: WallpaperPosition
   /** 0 to `WALLPAPER_MAX_DIM`. */
   dim: number
+  placement: WallpaperPlacement
 }
 
 /** A stored or written wallpaper, or undefined when it does not name a stored image. Bad display fields get defaults. */
@@ -62,7 +69,8 @@ export function normalizeThemeWallpaper(raw: unknown): ThemeWallpaper | undefine
     height: side(value.height),
     fit: (WALLPAPER_FITS as readonly unknown[]).includes(value.fit) ? value.fit as WallpaperFit : 'cover',
     position: (WALLPAPER_POSITIONS as readonly unknown[]).includes(value.position) ? value.position as WallpaperPosition : 'center',
-    dim
+    dim,
+    placement: (WALLPAPER_PLACEMENTS as readonly unknown[]).includes(value.placement) ? value.placement as WallpaperPlacement : 'chat'
   }
 }
 
@@ -102,6 +110,8 @@ export interface UserThemeFileWallpaper {
   fit: WallpaperFit
   position: WallpaperPosition
   dim: number
+  /** Absent in files from before placement: chat. */
+  placement?: WallpaperPlacement
 }
 
 const TOKEN_NAME = /^--[a-z][a-z0-9-]{0,62}$/
@@ -215,7 +225,7 @@ export function userThemeFile(theme: UserTheme, image?: string): UserThemeFile {
     ...(theme.accent ? { accent: theme.accent } : {}),
     ...(Object.keys(theme.colors).length ? { colors: theme.colors } : {}),
     ...(theme.css ? { css: theme.css } : {}),
-    ...(wallpaper && image ? { wallpaper: { type: 'image/webp' as const, data: image, fit: wallpaper.fit, position: wallpaper.position, dim: wallpaper.dim } } : {})
+    ...(wallpaper && image ? { wallpaper: { type: 'image/webp' as const, data: image, fit: wallpaper.fit, position: wallpaper.position, dim: wallpaper.dim, placement: wallpaper.placement } } : {})
   }
 }
 
@@ -249,7 +259,7 @@ function fileWallpaper(raw: unknown): UserThemeFileWallpaper | undefined {
   if (typeof value.data !== 'string' || !value.data || value.data.length > WALLPAPER_UPLOAD_MAX_BASE64 || !/^[A-Za-z0-9+/]+={0,2}$/.test(value.data)) return undefined
   // The id is a stand-in: only the display fields are kept from it.
   const shown = normalizeThemeWallpaper({ ...value, id: '0'.repeat(64) })
-  return shown ? { type: 'image/webp', data: value.data, fit: shown.fit, position: shown.position, dim: shown.dim } : undefined
+  return shown ? { type: 'image/webp', data: value.data, fit: shown.fit, position: shown.position, dim: shown.dim, placement: shown.placement } : undefined
 }
 
 /** The color tokens a theme usually sets, with what each one paints. Listed in the guide and offered in the editor. */
@@ -288,7 +298,7 @@ export const THEME_SELECTORS: ReadonlyArray<{ selector: string; part: string }> 
   { selector: '[data-mousse="side-card"]', part: 'the thread details card' },
   { selector: '[data-mousse="panel"]', part: 'the panel area on the right (browser, terminal, files, changes)' },
   { selector: '[data-mousse="settings"]', part: 'the Settings page (themed on Appearance only)' },
-  { selector: '[data-mousse="wallpaper"]', part: 'the theme\'s wallpaper layer behind the chat (present only while a wallpaper shows)' }
+  { selector: '[data-mousse="wallpaper"]', part: 'the theme\'s wallpaper layer behind a chat, and behind Settings, Usage and Automations when its placement is chat-and-pages (present only while a wallpaper shows there)' }
 ]
 
 /** The short styling guide the theme tools give an agent. */
@@ -301,9 +311,9 @@ export function themeStylingGuide(): string {
     'The background: when a person asks to color the background, the sidebar, the title bar or "behind the pane", set --surface-base. It colors the whole window around the chat pane as one, on every page. Leave the frame\'s parts out of css; give one part its own color (css on its selector) only when the person asks for parts in different colors.',
     'Stable selectors (other class names change without notice):',
     ...THEME_SELECTORS.map((entry) => `  ${entry.selector}: ${entry.part}`),
-    'Wallpaper: set userTheme.wallpaper = { path: "<absolute path of a PNG, JPEG or WebP on this computer>", fit, position, dim }. Mousse checks the image, keeps its own copy and shows a screen-sized copy behind the chat, dimmed by the theme\'s background color (more than dim when text needs it to stay readable). With acrylic on, the wallpaper is see-through so the window\'s glass shows; css does not need to change its opacity. Leave path out to change only fit, position or dim; null removes it. Never put an image in css as a data: address.',
+    'Wallpaper: set userTheme.wallpaper = { path: "<absolute path of a PNG, JPEG or WebP on this computer>", fit, position, dim, placement }. Mousse checks the image, keeps its own copy and shows a screen-sized copy behind threads and chats (a bot\'s chat included), dimmed by the theme\'s background color (more than dim when text needs it to stay readable). With acrylic on, the wallpaper is see-through so the window\'s glass shows; css does not need to change its opacity. placement chat (the default) keeps Settings, Usage and Automations plain; chat-and-pages shows it behind them too. Leave path out to change only fit, position, dim or placement; null removes it. Never put an image in css as a data: address.',
     'While a wallpaper shows, html has data-wallpaper and var(--mousse-wallpaper) holds it, so css can reuse it elsewhere: [data-mousse="sidebar"] { background: var(--mousse-wallpaper) center / cover; }. Text on it must stay readable.',
-    'The theme never goes off as a whole: its colors and wallpaper show everywhere. Only its css is off where a person decides something (an approval, a permission, a host key) or where access is set up (Settings pages other than Appearance, the Automations page, a bot\'s About panel, the permission menu, the agent editor, an automation draft), so color the window with tokens, not css.',
+    'The theme never goes off as a whole: its colors show everywhere, and its wallpaper wherever its placement says. Only its css is off where a person decides something (an approval, a permission, a host key) or where access is set up (Settings pages other than Appearance, the Automations page, a bot\'s About panel, the permission menu, the agent editor, an automation draft), so color the window with tokens, not css.',
     `Rules: nothing may load from outside. The only url() allowed is a quoted data: address, url("data:..."); @import, image-set(), src(), attr() and every other url() are dropped, declaration by declaration; invalid CSS is dropped by the browser rule by rule. CSS over ${THEME_CSS_MAX_LENGTH.toLocaleString('en-US')} characters is refused. Keep text readable (4.5:1 contrast) and do not hide controls.`
   ].join('\n')
 }

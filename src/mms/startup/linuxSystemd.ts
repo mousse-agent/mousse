@@ -10,6 +10,50 @@ export function getSystemdUnitPath(homeDir: string): string {
   return path.posix.join(homeDir, '.config', 'systemd', 'user', SYSTEMD_UNIT_FILENAME)
 }
 
+const PLAIN_WORD = /^[A-Za-z0-9._/@+=:,-]+$/u
+
+/**
+ * One word of a unit's command line or `Environment=` setting, as systemd reads it back: as it is when it is plain,
+ * else in double quotes with `\` and `"` escaped and `%` doubled (a specifier otherwise). A `$`, a control character
+ * or a newline is refused: systemd would expand or split it.
+ */
+export function systemdWord(value: string): string {
+  if (PLAIN_WORD.test(value)) return value
+  if (/[$\u0000-\u001f\u007f]/u.test(value)) throw new Error(`A systemd unit can't hold ${JSON.stringify(value)}.`)
+  return `"${value.replace(/[\\"]/gu, '\\$&').replace(/%/gu, '%%')}"`
+}
+
+/**
+ * The first word of `ExecStart=`'s value and what surrounds it: its prefixes (`-`, `@`, `:`, `+`, `!`, `|`), the
+ * program (unquoted, unescaped and with `%%` read as `%`, as systemd does) and the rest of the line as written.
+ */
+export function parseExecStart(value: string): { prefix: string; program: string; rest: string } | undefined {
+  const prefix = /^[-@:+!|]*/u.exec(value)![0]
+  let i = prefix.length
+  let program = ''
+  const quote = value[i] === '"' || value[i] === "'" ? value[i] : undefined
+  if (quote) i++
+  for (; i < value.length; i++) {
+    const c = value[i]!
+    if (quote ? c === quote : /\s/u.test(c)) {
+      if (quote) i++
+      break
+    }
+    if (c === '\\' && i + 1 < value.length) {
+      const next = value[++i]!
+      if (next === 'x' && /^[0-9A-Fa-f]{2}$/u.test(value.slice(i + 1, i + 3))) {
+        program += String.fromCharCode(parseInt(value.slice(i + 1, i + 3), 16))
+        i += 2
+      } else program += next === 's' ? ' ' : next === 't' ? '\t' : next
+      continue
+    }
+    if (c === '%' && value[i + 1] === '%') i++
+    program += c
+  }
+  if (quote && value[i - 1] !== quote) return undefined
+  return program ? { prefix, program, rest: value.slice(i) } : undefined
+}
+
 /** `environment` adds `Environment=` lines, e.g. the sandbox opt-out a headless Electron CLI needs. */
 export function buildSystemdUnitContent(
   cliPath: string,
@@ -18,7 +62,7 @@ export function buildSystemdUnitContent(
   execArguments: readonly string[] = []
 ): string {
   const extra = Object.entries(environment)
-    .map(([key, value]) => `Environment=${key}=${value}
+    .map(([key, value]) => `Environment=${systemdWord(`${key}=${value}`)}
 `)
     .join('')
   return `[Unit]
@@ -26,9 +70,9 @@ Description=Mousse Main Service
 After=network.target
 
 [Service]
-ExecStart=${cliPath} service run${execArguments.map((arg) => ` ${arg}`).join('')}
+ExecStart=${systemdWord(cliPath)} service run${execArguments.map((arg) => ` ${systemdWord(arg)}`).join('')}
 Restart=on-failure
-Environment=MOUSSE_HOME=${homeDir}
+Environment=${systemdWord(`MOUSSE_HOME=${homeDir}`)}
 ${extra}
 [Install]
 WantedBy=default.target

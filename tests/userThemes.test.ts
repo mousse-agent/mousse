@@ -98,6 +98,17 @@ describe('normalizeAppearance with user themes', () => {
     expect(y.colors).toEqual({ '--b': '#fff' })
   })
 
+  it.each([
+    ['saved before placement existed', undefined, 'chat'],
+    ['an unknown placement', 'everywhere', 'chat'],
+    ['chats only', 'chat', 'chat'],
+    ['chats and pages', 'chat-and-pages', 'chat-and-pages']
+  ])('reads a wallpaper %s as placed on %s', (_name, placement, expected) => {
+    const wallpaper = { id: 'a'.repeat(64), type: 'image/webp', width: 10, height: 10, fit: 'cover', position: 'center', dim: 30, ...(placement ? { placement } : {}) }
+    const normalized = normalizeAppearance({ theme: 'dark', userThemes: [{ ...OCEAN, wallpaper }], userTheme: 'user-ocean' } as never)
+    expect(normalized.userThemes[0]!.wallpaper).toMatchObject({ dim: 30, placement: expected })
+  })
+
   it('gives the native window the user theme\'s own background', () => {
     const normalized = normalizeAppearance({ theme: 'dark', userThemes: [OCEAN], userTheme: 'user-ocean' })
     expect(appearanceSurfaceBase(normalized)).toBe('#e8f4fb')
@@ -111,6 +122,19 @@ describe('theme files', () => {
     if ('error' in read) throw new Error(read.error)
     expect(read.theme.id).toBe('user-ocean-2')
     expect({ ...read.theme, id: OCEAN.id }).toEqual(OCEAN)
+  })
+
+  it('carries the wallpaper\'s placement in the file; a file from before placement imports as chats only', () => {
+    const wallpaper = { id: 'a'.repeat(64), type: 'image/webp' as const, width: 10, height: 10, fit: 'contain' as const, position: 'top' as const, dim: 30, placement: 'chat-and-pages' as const }
+    const file = userThemeFile({ ...OCEAN, wallpaper }, 'AAAA')
+    const read = parseUserThemeFile(JSON.stringify(file), [])
+    if ('error' in read) throw new Error(read.error)
+    expect(read.wallpaper).toMatchObject({ data: 'AAAA', fit: 'contain', position: 'top', dim: 30, placement: 'chat-and-pages' })
+
+    const older = { ...file, wallpaper: { ...file.wallpaper!, placement: undefined } }
+    const readOlder = parseUserThemeFile(JSON.stringify(older), [])
+    if ('error' in readOlder) throw new Error(readOlder.error)
+    expect(readOlder.wallpaper?.placement).toBe('chat')
   })
 
   it.each([

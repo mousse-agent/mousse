@@ -39,8 +39,10 @@ Zombies and `ESRCH` are treated as exited.
 
 The fixed host resource is
 `out/net-native/darwin-<arch>/owned-process.node`, accompanied by a bounded
-manifest with platform, architecture, NAPI and SHA-256 checks. There is no
-received module path or runtime compiler. Missing or substituted resources fail
+manifest with platform, architecture, NAPI and SHA-256 checks. The SHA-256
+leaves out the Mach-O code signature, because packaging signs the addon again
+after the build recorded the hash; every other byte up to the signature is
+covered. There is no received module path or runtime compiler. Missing or substituted resources fail
 closed. `buildPackagedNativeReader()` also builds this independent addon, so the
 existing desktop, CLI, development and packaging entry points include it. The
 existing `out/net-native/**` ASAR unpack rules apply. Linux and Windows signaling

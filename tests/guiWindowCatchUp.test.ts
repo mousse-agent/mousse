@@ -13,7 +13,7 @@ const appEvents = vi.hoisted(() => new Map<string, Array<(...args: unknown[]) =>
 const windows = vi.hoisted(() => [] as unknown[])
 
 vi.mock('electron', () => ({
-  ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, on: () => undefined },
+  ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, removeAllListeners: () => undefined, on: () => undefined },
   BrowserWindow: { getAllWindows: () => windows },
   Notification: Object.assign(class { on() { return this } show() { return undefined } }, { isSupported: () => false }),
   app: {

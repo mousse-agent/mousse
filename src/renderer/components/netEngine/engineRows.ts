@@ -131,6 +131,14 @@ export function engineRow(device: NetEngineDevice): EngineRowView {
       warn: true,
       actions: cutOffActions(device)
     }
+  // A pasted link's pairing cut short, held: networking here can't send the id that was confirmed.
+  if (device.waitsForConfirmedLink)
+    return {
+      line: "Pairing didn't finish",
+      detail: 'Update networking here to finish pairing from its link. Or remove this, then scan its QR code.',
+      warn: true,
+      actions: ['remove']
+    }
   // A Send link it consented to that did not finish (design 1b §5.4).
   if (device.unfinished)
     return device.linkValid

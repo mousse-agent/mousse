@@ -2,7 +2,7 @@ import { createElement } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { ChatWallpaper } from '../../../src/renderer/components/ChatWallpaper'
-import { resetWallpapersForTests, showWallpaper, wallpaperLayerNow, type WallpaperBridge } from '../../../src/renderer/lib/wallpaper'
+import { resetWallpapersForTests, setWallpaperPreview, showWallpaper, wallpaperLayerNow, type WallpaperBridge } from '../../../src/renderer/lib/wallpaper'
 import { isWallpaperCopy, readWallpaperHeader, type WallpaperPieceResult } from '../../../src/shared/themes/wallpaperImage'
 import type { ThemeWallpaper } from '../../../src/shared/themes/userThemes'
 
@@ -80,7 +80,7 @@ const until = async (check: () => boolean, ms = 8000): Promise<boolean> => {
       },
       displayLongEdge: async () => 1600
     }
-    const wallpaper: ThemeWallpaper = { id: ID, type: 'image/jpeg', width: 64, height: 32, fit: 'cover', position: 'center', dim: 10 }
+    const wallpaper: ThemeWallpaper = { id: ID, type: 'image/jpeg', width: 64, height: 32, fit: 'cover', position: 'center', dim: 10, placement: 'chat' }
 
     // First window: the copy is made from the original, once, and kept.
     resetWallpapersForTests(bridge)
@@ -90,8 +90,9 @@ const until = async (check: () => boolean, ms = 8000): Promise<boolean> => {
     const copy = copies.get(1920)
     const copyHeader = copy ? readWallpaperHeader(copy) : null
     // Shown again (an appearance change): nothing is read again.
-    showWallpaper('p1', { ...wallpaper, dim: 20 })
+    showWallpaper('p1', { ...wallpaper, dim: 20, placement: 'chat-and-pages' })
     await until(() => wallpaperLayerNow()?.dim === 0.2)
+    const placedOnPages = wallpaperLayerNow()?.placement
     const readsAfterFirstWindow = log.originalReads
 
     // A second window: it reads the kept copy, never the original.
@@ -118,8 +119,13 @@ const until = async (check: () => boolean, ms = 8000): Promise<boolean> => {
     host.style.cssText = 'position: relative; width: 400px; height: 300px'
     document.body.appendChild(host)
     flushSync(() => createRoot(host).render(createElement(ChatWallpaper)))
-    const drawn = () => {
-      const element = host.querySelector<HTMLElement>('[data-mousse="wallpaper"]')
+    // The dim slider's preview in Settings, mounted as Settings mounts it.
+    const previewHost = document.createElement('div')
+    previewHost.style.cssText = 'position: relative; width: 400px; height: 300px'
+    document.body.appendChild(previewHost)
+    flushSync(() => createRoot(previewHost).render(createElement(ChatWallpaper, { on: 'preview' })))
+    const drawn = (root: HTMLElement = host, selector = '[data-mousse="wallpaper"]') => {
+      const element = root.querySelector<HTMLElement>(selector)
       if (!element) return null
       const style = getComputedStyle(element)
       return { opacity: style.opacity, backgroundColor: style.backgroundColor, image: style.backgroundImage.includes('blob:') }
@@ -133,6 +139,14 @@ const until = async (check: () => boolean, ms = 8000): Promise<boolean> => {
     await new Promise((resolve) => requestAnimationFrame(resolve))
     const acrylicDrawn = drawn()
     const acrylicLayer = wallpaperLayerNow()
+    // The slider moves: the preview draws the same image and scrim on a solid base, while the chat stays see-through.
+    const previewBefore = drawn(previewHost, '.wallpaper-preview')
+    flushSync(() => setWallpaperPreview(true))
+    const preview = drawn(previewHost, '.wallpaper-preview')
+    const previewScrim = previewHost.querySelector<HTMLElement>('.wallpaper-preview')?.style.backgroundImage === host.querySelector<HTMLElement>('[data-mousse="wallpaper"]')?.style.backgroundImage
+    const chatWhilePreviewing = drawn()
+    flushSync(() => setWallpaperPreview(false))
+    const previewAfter = drawn(previewHost, '.wallpaper-preview')
     document.documentElement.setAttribute('data-acrylic', 'false')
     showWallpaper('p1', wallpaper)
     await until(() => wallpaperLayerNow()?.opacity === 1)
@@ -145,10 +159,12 @@ const until = async (check: () => boolean, ms = 8000): Promise<boolean> => {
         solidFloor: solidLayer?.floor ?? null,
         acrylic: acrylicDrawn,
         acrylicLayer: acrylicLayer && { opacity: acrylicLayer.opacity, floor: acrylicLayer.floor, scrim: acrylicLayer.scrim },
-        offAgain: offAgainDrawn
+        offAgain: offAgainDrawn,
+        preview: { before: previewBefore, during: preview, sameImageAndScrim: previewScrim, chat: chatWhilePreviewing, after: previewAfter }
       },
       shown,
-      first: first && { dim: first.dim, floor: first.floor, scrim: first.scrim, base: first.base, fit: first.fit, url: first.url.startsWith('blob:') },
+      first: first && { dim: first.dim, floor: first.floor, scrim: first.scrim, base: first.base, fit: first.fit, placement: first.placement, url: first.url.startsWith('blob:') },
+      placedOnPages,
       copy: copyHeader,
       copyAccepted: log.saves[0],
       readsAfterFirstWindow,

@@ -5,10 +5,10 @@
  * Inputs covered, by row: the helper without the feature; a code typed loosely; a typo in the secret part (a try
  * spent) and in the lookup part (no invitation, no try); a first-time device and a device paired before; its grant
  * committing or undone; two devices on one invitation, allowed at once; an answer refused for now (paused); a
- * device away when allowed; the window closing; the joiner cancelling; the helper restarting; a completion seen by
- * both the join's own answer and the next start; a host first added over SSH; a daemon restart between enrollment
- * and commit; a level that cannot be saved, at Allow and at commit; a second Allow on one request; a close waiting
- * on an Allow the helper refused; the joiner's helper exiting; a window closed while its invitation was made.
+ * device away when allowed; the joiner cancelling; the helper restarting; a completion seen by both the join's own
+ * answer and the next start; a host first added over SSH; a daemon restart between enrollment and commit; a level
+ * that cannot be saved, at Allow and at commit; a second Allow on one request; the joiner's helper exiting; the
+ * window that made a code closing while it was made, or later (the code stays open).
  */
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
 import { fingerprintOf } from '../../src/mms/netEngine/pairing'
@@ -303,11 +303,7 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
 
     await owner.dispatch('netEngine.approve', { request, yes: true, access: VIEW }, true)
     await eventually(() => expect(status(owner).approvals).toEqual([expect.objectContaining({ request, state: 'away', decision: 'allowed' })]))
-    // The dialog closes (or its window does): the invitation stays open for the device.
-    await owner.dispatch('netEngine.invite.cancel', { invitation: shown.invitation, keepAllowed: true }, true)
-    await owner.mms.netEngine.cancelInvite(shown.invitation)
     expect(sent(owner, 'invite.cancel')).toEqual([])
-    expect(status(owner).approvals).toEqual([expect.objectContaining({ request, decision: 'allowed' })])
 
     owner.fake!.directBack(caller.fake!)
     await eventually(() => {
@@ -536,35 +532,6 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
     await eventually(() => expect(policyOf(owner, rowFor(owner, caller)!.localId)).toMatchObject(VIEW))
   })
 
-  it('finishes a close that waited on an Allow the helper then refused, and keeps the invitation when it took it', async () => {
-    const owner = await computer(fabric, 'ip-close-owner'),
-      caller = await computer(fabric, 'ip-close-caller')
-    const shown = await invite(owner)
-    await typeIn(caller, shown, shown.code)
-    const request = await requestOf(owner, caller)
-    const release = owner.fake!.hold('approval.answer')
-    owner.fake!.pause('removal')
-    const answered = owner.dispatch('netEngine.approve', { request, yes: true, access: VIEW }, true)
-    answered.catch(() => undefined)
-    await eventually(() => expect(owner.fake!.held('approval.answer')).toBe(1))
-    // The dialog closes while the Allow is on its way: the close waits for its answer.
-    await owner.dispatch('netEngine.invite.cancel', { invitation: shown.invitation, keepAllowed: true }, true)
-    expect(sent(owner, 'invite.cancel')).toEqual([])
-    release()
-    await expect(answered).rejects.toThrow()
-    await eventually(() => expect(sent(owner, 'invite.cancel')).toEqual([expect.objectContaining({ invitation: shown.invitation })]))
-    owner.fake!.resume()
-
-    // An Allow the helper takes keeps it open, through enrollment until commit.
-    fabric.network.holdCommits = true
-    const again = await invite(owner)
-    await typeIn(caller, again, again.code)
-    await owner.dispatch('netEngine.approve', { request: await requestOf(owner, caller), yes: true, access: VIEW }, true)
-    await eventually(() => expect(status(owner).directs?.find((item) => item.invitation === again.invitation)?.enrolled).toBeDefined())
-    await owner.dispatch('netEngine.invite.cancel', { invitation: again.invitation, keepAllowed: true }, true)
-    expect(sent(owner, 'invite.cancel')).toHaveLength(1)
-  })
-
   it('shows a join the helper dropped by exiting as connection lost', async () => {
     const owner = await computer(fabric, 'ip-exit-owner'),
       caller = await computer(fabric, 'ip-exit-caller')
@@ -576,7 +543,7 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
     await settled(caller)
     expect(joinOf(caller, join)).toMatchObject({ error: 'connection_lost' })
   })
-  it('ends a Pair with IP invitation whose window closed while it was being made, or later', async () => {
+  it('keeps a Pair with IP code open after the window that made it closes, during or after it is made', async () => {
     const owner = await computer(fabric, 'ip-window-owner')
     const make = (lifetime: AbortSignal) =>
       dispatchMethod(
@@ -593,25 +560,21 @@ describe('Pair with IP', { timeout: 120_000 }, () => {
         },
         'netEngine.invite',
         { kind: 'direct', way: 'lan' }
-      )
-    // Closed while the helper makes it: no window is left to listen, so it ends at once.
+      ) as Promise<Invite>
+    // Closed while the helper makes it, and closed after: both stay open, in Active invites, until used or revoked.
     const release = owner.fake!.hold('invite.create')
     const during = new AbortController()
-    const made = make(during.signal).catch(() => undefined)
+    const first = make(during.signal)
     await eventually(() => expect(owner.fake!.held('invite.create')).toBe(1))
     during.abort()
     release()
-    await made
-    await eventually(() => expect(sent(owner, 'invite.cancel')).toHaveLength(1))
-    expect(status(owner).directs ?? []).toEqual([])
-
-    // Closed later: it ends then.
+    const made = await first
     const after = new AbortController()
-    const shown = (await make(after.signal)) as Invite
-    expect(sent(owner, 'invite.cancel')).toHaveLength(1)
+    const second = await make(after.signal)
     after.abort()
-    await eventually(() =>
-      expect(sent(owner, 'invite.cancel')[1]).toMatchObject({ invitation: shown.invitation })
-    )
+    await settled(owner)
+    expect(sent(owner, 'invite.cancel')).toEqual([])
+    expect(status(owner).invites?.map((item) => item.invitation).sort()).toEqual([made.invitation, second.invitation].sort())
+    expect(await owner.dispatch('netEngine.invite.code', { invitation: made.invitation }, true)).toEqual({ code: made.code })
   })
 })

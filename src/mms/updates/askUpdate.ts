@@ -18,6 +18,8 @@ export interface UpdateThereParams {
   rollout?: string
   job?: string
   runningTurns?: number
+  /** Roll back to `version`, the version that computer kept from before. */
+  rollback?: true
 }
 
 const JOB = /^[0-9A-Za-z-]{1,64}$/
@@ -31,6 +33,7 @@ export function validateUpdateThere(params: Record<string, unknown>): UpdateTher
   const step = params.step as UpdateThereStep
   if (step === 'prepare' && !isReleaseVersion(params.version)) bad()
   if (step === 'prepare' && params.rollout !== undefined && (typeof params.rollout !== 'string' || !JOB.test(params.rollout))) bad()
+  if (step === 'prepare' && params.rollback !== undefined && params.rollback !== true) bad()
   if ((step === 'status' || step === 'install' || step === 'cancel') && (typeof params.job !== 'string' || !JOB.test(params.job))) bad()
   if (step === 'install' && (!Number.isSafeInteger(params.runningTurns) || (params.runningTurns as number) < 0)) bad()
   return {
@@ -38,6 +41,7 @@ export function validateUpdateThere(params: Record<string, unknown>): UpdateTher
     step,
     ...(step === 'prepare' ? { version: params.version as string } : {}),
     ...(step === 'prepare' && params.rollout !== undefined ? { rollout: params.rollout as string } : {}),
+    ...(step === 'prepare' && params.rollback === true ? { rollback: true as const } : {}),
     ...(step === 'status' || step === 'install' || step === 'cancel' ? { job: params.job as string } : {}),
     ...(step === 'install' ? { runningTurns: params.runningTurns as number } : {})
   }
@@ -54,7 +58,7 @@ export async function askUpdate(rpc: Rpc, params: UpdateThereParams): Promise<Re
   if (step === 'refresh' || step === 'version') throw new NetError('bad_request')
   const body =
     step === 'prepare'
-      ? { version: params.version, ...(params.rollout ? { rollout: params.rollout } : {}) }
+      ? { version: params.version, ...(params.rollout ? { rollout: params.rollout } : {}), ...(params.rollback ? { rollback: true } : {}) }
       : step === 'install'
         ? { job: params.job, runningTurns: params.runningTurns }
         : { job: params.job }

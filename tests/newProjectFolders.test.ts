@@ -9,7 +9,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 const h = vi.hoisted(() => ({ handlers: new Map<string, Function>(), requests: [] as Array<{ method: string; params: unknown }> }))
 vi.mock('electron', () => ({
-  ipcMain: { handle: (c: string, f: Function) => h.handlers.set(c, f), removeHandler() {}, on() {} },
+  ipcMain: { handle: (c: string, f: Function) => h.handlers.set(c, f), removeHandler() {}, removeAllListeners() {}, on() {} },
   BrowserWindow: { getAllWindows: () => [] },
   Notification: class { static isSupported() { return false } },
   powerMonitor: {}, app: { getPath: () => '', getVersion: () => 'test', on() {} }, shell: {}, dialog: {}, clipboard: {}, nativeTheme: { on() {} }, screen: { on() {}, getAllDisplays: () => [] }, session: {}, webContents: {}

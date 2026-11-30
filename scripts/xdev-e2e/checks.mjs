@@ -342,13 +342,14 @@ export const CHECKS = [
         return answer.ok && JSON.stringify(answer.result).includes(`${marker}-42`)
       }, 15_000, 200)
       if (echoed.timedOut) fail('the terminal never printed the command\'s output')
-      await sessions.laptop.call('pty.kill', { threadId: world.thread, ptyId })
+      const killed = await sessions.laptop.call('pty.kill', { threadId: world.thread, ptyId })
+      expectOk('pty.kill', killed)
       const list = await sessions.laptop.call('files.list', { threadId: world.thread })
       const entries = expectOk('files.list', list).entries ?? []
       if (!entries.some((entry) => (entry.name ?? entry.path) === 'README.md')) fail(`files.list has no README.md: ${JSON.stringify(entries).slice(0, 200)}`)
       const read = await sessions.laptop.call('files.read', { threadId: world.thread, path: 'README.md' })
       if (!JSON.stringify(expectOk('files.read', read)).includes('hello')) fail(`files.read did not return the file: ${JSON.stringify(read.result).slice(0, 200)}`)
-      return { result: 'PASS', detail: `off: ${said(denied)}; open ${opened.ms} ms, output ${echoed.ms} ms; files.list ${list.ms} ms, files.read ${read.ms} ms` }
+      return { result: 'PASS', detail: `off: ${said(denied)}; open ${opened.ms} ms, output ${echoed.ms} ms, close ${killed.ms} ms; files.list ${list.ms} ms, files.read ${read.ms} ms` }
     }
   },
   {

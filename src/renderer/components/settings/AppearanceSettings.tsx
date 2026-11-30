@@ -136,7 +136,7 @@ export function AppearanceSettings({
       try {
         const info = profileId ? await window.mousse.wallpapers.importBytes(profileId, read.wallpaper.data) : null
         if (!info) throw new Error('unsupported')
-        theme = { ...theme, wallpaper: { id: info.id, type: info.type, width: info.width, height: info.height, fit: read.wallpaper.fit, position: read.wallpaper.position, dim: read.wallpaper.dim } }
+        theme = { ...theme, wallpaper: { id: info.id, type: info.type, width: info.width, height: info.height, fit: read.wallpaper.fit, position: read.wallpaper.position, dim: read.wallpaper.dim, placement: read.wallpaper.placement ?? 'chat' } }
       } catch {
         note = 'Imported without its wallpaper: the image could not be used.'
       }

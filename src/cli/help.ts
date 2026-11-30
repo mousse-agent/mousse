@@ -13,6 +13,7 @@ Usage:
   mousse-cli engine fsck                     Check Run Engine state for inconsistencies
   mousse-cli config <subcommand>             Read/write ~/.mousse/mousse.conf
   mousse-cli service <subcommand>            MMS daemon control and startup install
+  mousse-cli update <subcommand>             Update this Mousse without its desktop app (Linux)
   mousse-cli storage export-json             Write threads back as JSON before a downgrade
   mousse-cli diagnostics memory [report]     The service's memory log, and a prefilled issue
   mousse-cli relay serve                    Run a self-hosted relay in the foreground
@@ -229,6 +230,22 @@ export const SERVICE_HELP = `Usage:
   mousse-cli service uninstall        Remove launch-on-startup entry
 `
 
+export const UPDATE_HELP = `Usage:
+  mousse-cli update status             This install, the version kept for Roll back, the last update
+  mousse-cli update check              Is a newer release out on this channel?
+  mousse-cli update install [version]  Download, verify and install the newest (or that) release
+                                       and restart the service on it; --yes restarts with turns running
+  mousse-cli update rollback           Switch back to the version kept from before and restart
+                                       the service; --yes restarts with turns running
+
+Updates itself on Linux (a versioned install with a Mousse launcher), on macOS (a signed
+Mousse.app this user can write) and on Windows (the portable CLI, or the app installed for this
+user); see "Updating Mousse without its desktop app" in docs/releases.md. Releases come from the
+project's GitHub releases over HTTPS and are installed only when their SHA-256 matches the
+release's SHA256SUMS. On Windows the command ends once the switch is handed off; update status
+shows how it ended. Other computers update this one through Update everywhere the same way.
+`
+
 export const CONTROL_HELP = `Retired Control Protocol 2.0 command. Use net init and bridge invite/join. Legacy credentials and pairings are preserved migration data, not Net enrollment.
 `
 
@@ -265,6 +282,8 @@ export function commandHelp(command: string): string | null {
       return DIAGNOSTICS_HELP
     case 'service':
       return SERVICE_HELP
+    case 'update':
+      return UPDATE_HELP
     case 'relay':
       return RELAY_HELP
     case 'net':
@@ -377,7 +396,7 @@ arguments are rejected.
 export const NET_ENGINE_HELP = `Usage:
   mousse-cli net-engine status
   mousse-cli net-engine devices
-  mousse-cli net-engine invite [--link]
+  mousse-cli net-engine invite
   mousse-cli net-engine join <link> [--both] [--yes]
   mousse-cli net-engine remove <device>
   mousse-cli net-engine addresses <device> <route>...
@@ -392,11 +411,12 @@ computer's profile instead, and --local-profile picks this computer's.
 status shows whether networking is on, this computer's identity and where it listens. devices lists the paired
 computers. A <device> is a device's id, its name or the start of its identity.
 invite shows a pairing code for a computer next to this one, and waits: when that computer asks to join, it asks
-you to confirm. invite --link makes a link to send in a chat, and shows a six-digit code to read to the other
-person another way; after a wrong code it shows a new one. Both wait until the pairing finishes or you press Ctrl+C, which ends the invitation.
-join opens a link made with invite --link. It lists the addresses it will contact and asks before dialling, then
-asks for the code shown on the other computer. The code is read from the terminal only, never from an argument or
-a pipe; without a terminal join refuses. --yes skips the address question and also needs a terminal. join pairs one
+you to confirm. It waits until the pairing finishes, the code expires or you press Ctrl+C, which ends the invitation.
+join opens a link from Let a device in: it shows the other computer's name (as the link gives it) and id, and asks
+whether that id is the one on the other computer's screen. A link with a six-digit code, made by an older version,
+asks for that code instead. It lists the addresses it will contact and asks before dialling. The id and the code are
+checked at the terminal only, never from an argument or a pipe; without a terminal join refuses. --yes skips only
+the address question and also needs a terminal. join pairs one
 way, as Mousse does by default: this computer uses the other one, and the other one can't use this one. --both also
 lets the other computer use this one.
 remove ends a pairing on both computers.

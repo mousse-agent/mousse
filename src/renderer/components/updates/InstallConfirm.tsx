@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { isTurnActivePhase } from '../../../shared/types'
 import { computersCount, rolloutTargets, type RolloutRow } from '../../../shared/updateRollout'
-import { rolloutActions, rowStatus, useRolloutStore } from '../../lib/updateRollout'
+import { rolloutActions, rowReason, rowStatus, useRolloutStore } from '../../lib/updateRollout'
 import { computerUpdateRows, computersUsingThis, oneWayNodes, type ComputerUpdateRow } from '../../lib/updateEverywhere'
 import { useComputersStore } from '../../lib/computers'
 import type { Device } from '../../lib/netDevices'
@@ -194,6 +194,7 @@ function RolloutComputerRows({ version, service }: { version: string; service?: 
             <span className="rollout-row-name">{row.name}</span>
             <span className="rollout-row-version">{row.updates ? `${formatVersion(row.from) ?? 'Older version'} → ${to}` : (formatVersion(row.from) ?? '')}</span>
             <span className="rollout-row-status">{failed && live ? rowStatus(live) : row.plan}</span>
+            {failed && live && rowReason(live) && <span className="rollout-row-reason">{rowReason(live)}</span>}
           </li>
         )
       })}

@@ -49,6 +49,8 @@
 .rollout-row[data-tone='bad'] .rollout-row-status { color: var(--danger); }
 .rollout-row[data-tone='warn'] .rollout-row-status { color: var(--warning); }
 .rollout-row[data-tone='muted'] { opacity: 0.6; }
+/* Why a computer failed, under it. */
+.rollout-row-reason { grid-column: 1 / -1; margin-top: -6px; overflow: hidden; color: var(--text-secondary); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .rollout-error { color: var(--danger); }
 
 /* The restart prompt and Update everywhere's confirmation: one line or a few rows, buttons at the control height. */

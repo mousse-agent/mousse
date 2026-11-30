@@ -22,7 +22,7 @@ const mockWin = vi.hoisted(() => ({
 }))
 
 vi.mock('electron', () => ({
-  ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, on: () => undefined },
+  ipcMain: { handle: (channel: string, handler: Handler) => { handlers.set(channel, handler) }, removeHandler: () => undefined, removeAllListeners: () => undefined, on: () => undefined },
   BrowserWindow: { getAllWindows: () => [mockWin] },
   Notification: class { static isSupported() { return false } },
   app: { getPath: () => '', getVersion: () => '0.0.0', on: () => undefined },

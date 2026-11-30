@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { closeSync, openSync, readFileSync, unlinkSync, writeSync } from 'node:fs'
+import { closeSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { join } from 'node:path'
 
 export interface InstallFolderLockOptions {
@@ -88,6 +88,42 @@ export function takeInstallFolderLock(
     }
   }
   return null
+}
+
+/**
+ * Hands the lock from `from` (the service that started an update and is about to stop) to this process (the handoff
+ * that finishes it), in one rename, so no other update can start in between. Taken only while `from` holds it, or
+ * nobody does; returns the release, or null while another process holds it.
+ */
+export function takeOverInstallFolderLock(
+  options: Omit<InstallFolderLockOptions, 'staleMs'>,
+  from: number
+): (() => void) | null {
+  const path = installFolderLockPath(options.directory, options.folder)
+  const pid = options.pid ?? process.pid
+  const alive = options.alive ?? processAlive
+  let holder: number | undefined
+  try {
+    const held = JSON.parse(readFileSync(path, 'utf8')) as { pid?: unknown }
+    holder = typeof held.pid === 'number' ? held.pid : undefined
+  } catch {
+    holder = undefined
+  }
+  if (holder !== undefined && holder !== from && holder !== pid && alive(holder)) return null
+  const temporary = `${path}.${pid}`
+  writeFileSync(temporary, JSON.stringify({ pid, at: (options.now ?? Date.now)(), purpose: 'install' }))
+  renameSync(temporary, path)
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    try {
+      const held = JSON.parse(readFileSync(path, 'utf8')) as { pid?: unknown }
+      if (held.pid === pid) unlinkSync(path)
+    } catch {
+      // Already gone.
+    }
+  }
 }
 
 /**

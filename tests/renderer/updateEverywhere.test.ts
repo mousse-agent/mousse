@@ -27,12 +27,13 @@ const laptop: Device = {
   node: 'laptop' as Device['node'], name: 'Laptop', caps: [], keyEpoch: 1, expiresAt: 0, kind: 'computer', self: false, revoked: false,
   state: 'open', version: '0.9.3', update: { channel: 'stable', self: true, requests: true }
 }
-const planRows: RolloutRow[] = [
+const normalPlan: RolloutRow[] = [
   { node: 'self', name: 'Studio', via: 'self', from: '0.9.2', phase: 'ready' },
   { node: 'laptop', name: 'Laptop', via: 'request', from: '0.9.3', phase: 'ready' },
   { node: 'desk', name: 'Desk', via: 'manual', from: '0.9.1', phase: 'manual', error: "Mousse isn't open there" }
 ]
 
+let planRows: RolloutRow[] = normalPlan
 let current: Rollout | null = null
 let changed: ((change: { profileId?: string }) => void) | undefined
 const calls: Array<[string, any]> = []
@@ -44,11 +45,11 @@ const request = vi.fn(async (method: string, params: any) => {
     case 'updates.rollout.start':
       current = {
         id: 'r1', version: params.version, startedAt: 1, step: 'preparing',
-        rows: [
-          { ...planRows[0], runningTurns: 1 },
-          { ...planRows[1], phase: 'downloading', percent: 40, runningTurns: 2 },
-          planRows[2]
-        ]
+        rows: planRows.map((row) => {
+          if (row.node === 'self') return { ...row, runningTurns: 1 }
+          if (row.via === 'request' && row.phase === 'ready') return { ...row, phase: 'downloading', percent: 40, runningTurns: 2 }
+          return row
+        })
       }
       return { rollout: current }
     case 'updates.rollout.confirm':
@@ -71,6 +72,7 @@ let root: Root
 let host: HTMLElement
 beforeEach(() => {
   current = null
+  planRows = normalPlan
   calls.length = 0
   window.localStorage.clear()
   ;(window as unknown as { mousse: unknown }).mousse = {
@@ -163,7 +165,8 @@ describe('Update everywhere', () => {
     expect(document.body.textContent).toContain("1 computer didn't update")
     await click('Restart to update · 1 computer didn\'t update')
     const results = [...document.querySelectorAll('.downloads-rollout li')].map((row) => row.textContent)
-    expect(results).toEqual(['This computerUpdated', 'LaptopFailed', 'DeskUpdate by hand'])
+    // A failed computer shows why under its name, not only in a tooltip.
+    expect(results).toEqual(['This computerUpdated', 'LaptopFailedNeeds Full control there', 'DeskUpdate by hand'])
     await click('Try Laptop again')
     expect(calls).toContainEqual(['updates.rollout.retry', { node: 'laptop' }])
     await click('Dismiss')
@@ -191,6 +194,27 @@ describe('Update everywhere', () => {
     expect([...notes().querySelectorAll('h4')].map((heading) => heading.textContent)).toEqual(['v0.9.3'])
     await click('Show fewer')
     expect(items()).toHaveLength(4)
+  })
+
+  it('offers Update everywhere when only this computer needs an update and the laptop is offline', async () => {
+    planRows = [
+      normalPlan[0],
+      { ...normalPlan[1], from: '0.9.1', phase: 'offline', error: 'Offline' }
+    ]
+    useComputersStore.setState({
+      devices: [
+        { ...laptop, version: '0.9.1', state: 'closed', update: { channel: 'stable', self: false, reason: "Can't update itself" } },
+        { ...laptop, node: 'mac' as Device['node'], name: 'Mac', version: '0.9.4' }
+      ]
+    })
+    await act(async () => root.render(createElement(DownloadsIndicator, { variant: 'nav' })))
+    await click('Restart to update')
+    await click('Update everywhere…')
+    expect(dialog()?.textContent).toContain('Update 1 computer to v0.9.4?')
+    expect(dialog()?.textContent).toContain('Skipped · offline')
+    expect(button('Update 1 computer')?.disabled).toBe(false)
+    await click('Update 1 computer')
+    expect(calls.find(([method]) => method === 'updates.rollout.confirm')?.[1]).toMatchObject({ turns: { self: 1 } })
   })
 
   it('cancelling the confirmation drops the downloads it started', async () => {

@@ -17,7 +17,7 @@ import {
 } from '../../stores/downloadsStore'
 import { updateActions, useUpdateStore } from '../../stores/updateStore'
 import { offersEverywhere, SELF_NODE, type RolloutRow } from '../../../shared/updateRollout'
-import { canRetryRow, readRollout, rolloutActions, rowName, rowStatus, rowTone, useRolloutStore } from '../../lib/updateRollout'
+import { canRetryRow, readRollout, rolloutActions, rowName, rowReason, rowStatus, rowTone, useRolloutStore } from '../../lib/updateRollout'
 import type { ComputerUpdateRow } from '../../lib/updateEverywhere'
 import { InstallConfirm, ReleaseNotes, RolloutConfirm, restartToUpdate, useComputerUpdateRows } from '../updates/InstallConfirm'
 import { formatVersion, iconIdOf } from '../providers/providerView'
@@ -241,7 +241,7 @@ export function DownloadsList({ entries, target, plan, computers, notesOpen, onT
   if (entries.length === 0 && !section) return <p className="downloads-empty">No downloads</p>
   // "Update all": the app's download (its restart stays separate) and every agent Mousse can update.
   const updates = updatableAgents(entries).length + (entries.some((entry) => entry.kind === 'update' && entry.phase === 'available') ? 1 : 0)
-  // Update everywhere, offered while no rollout shows and another computer can be updated from here.
+  // There is something to update and no rollout already showing.
   const everywhere = Boolean(onEverywhere) && !rollout && offersEverywhere(plan)
   const behind = entries.find((entry) => entry.kind === 'computers')
   const own = entries.find((entry) => entry.kind === 'update')
@@ -538,6 +538,7 @@ function RolloutRows({ entry }: { entry: DownloadEntry }) {
       <ul className="downloads-rollout" aria-label="Computers">
         {rollout.rows.map((row) => {
           const tone = rowTone(row)
+          const reason = rowReason(row)
           const detail = [row.from ? `${formatVersion(row.from)} → ${formatVersion(rollout.version)}` : undefined, row.error].filter(Boolean).join(' · ')
           return (
             <li key={row.node} className="downloads-rollout-row" data-tone={tone} title={detail || undefined}>
@@ -546,6 +547,7 @@ function RolloutRows({ entry }: { entry: DownloadEntry }) {
               {canRetryRow(row) && rollout.confirmedAt
                 ? <IconAction label={`Try ${rowName(row)} again`} onClick={() => void rolloutActions.retry(row.node)}><RotateCcw size={13} /></IconAction>
                 : <span className="downloads-rollout-spacer" aria-hidden="true" />}
+              {reason && <span className="downloads-rollout-reason">{reason}</span>}
             </li>
           )
         })}

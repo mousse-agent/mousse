@@ -15,6 +15,7 @@ import { PhoneSpeechHost } from './speechRelay/PhoneSpeechHost'
 import { EnrollmentRequestHost } from './components/EnrollmentRequestPrompt'
 import { EditorAskHost } from './components/EditorAskPrompt'
 import { AccessAskHost } from './components/netEngine/AccessAskHost'
+import { InviteAskOpener } from './components/netEngine/ActiveInvites'
 import { OnboardingHost } from './components/onboarding/Onboarding'
 import { startFaceFrameStore, warmFaceRendererAfterPaint } from './components/bots/face/faceRenderer'
 import { startFacePictures } from './components/bots/face/startFacePictures'
@@ -78,6 +79,8 @@ function Root() {
       {profileReady && <EditorAskHost />}
       {/* A computer this one uses asks to use this one too: the Allow prompt, wherever the window is (Settings too). */}
       {profileReady && <AccessAskHost />}
+      {/* A clicked notification about a device asking in (main shows them): Active invites at that request. */}
+      {profileReady && <InviteAskOpener />}
       {profileReady && <OnboardingHost />}
       <AppTooltip />
     </>
