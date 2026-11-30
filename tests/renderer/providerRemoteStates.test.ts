@@ -6,11 +6,23 @@ import { describe, expect, it } from 'vitest'
 import { routeRowsTransition, type RouteRowsState } from '../../src/renderer/components/providers/modelRouteState'
 import { setupFilesFrom } from '../../src/renderer/components/providers/AddProviderDialog'
 import type { ModelRouteView } from '../../src/shared/harness/modelRoute'
+import { computerNeedsUpdate, computerOutdated } from '../../src/mms/bridge/routed/computerErrors'
+import { serializeAppError } from '../../src/shared/errors'
+import { ipcFailure, ipcResult } from '../../src/shared/ipcFailure'
 
 const OFFER: ModelRouteView = { kind: 'chatgpt', offer: { table: 'mine', name: 'Mine', baseUrl: 'https://llm.example.com/v1', host: 'llm.example.com' } }
 const RUNNING: ModelRouteView = { kind: 'custom', table: 'mine', name: 'Mine', host: 'llm.example.com' }
-// The router's `computer_outdated`, as the window gets it: the preload throws it again with its code and details (`ipcResult`).
-const OUTDATED = { name: 'AppError', code: 'computer_outdated', message: 'Update Mousse on Laptop to do this.', details: { node: 'node-laptop', name: 'Laptop' } }
+const LAPTOP = { node: 'node-laptop' as never, name: 'Laptop' }
+/** A refusal of the router as the window gets it: main answers it as a failure, and the preload throws it again (`ipcResult`). */
+function asWindowGetsIt(error: { code: string; message: string; details?: unknown }): unknown {
+  try {
+    ipcResult(ipcFailure(serializeAppError({ code: error.code, message: error.message, details: error.details as never })))
+  } catch (thrown) {
+    return thrown
+  }
+  throw new Error('ipcResult did not throw')
+}
+const OUTDATED = asWindowGetsIt(computerOutdated(LAPTOP, 'providers.instances.modelRoute'))
 const shown = (view: ModelRouteView = OFFER): RouteRowsState => ({ kind: 'shown', view, agreement: { kind: 'none' } })
 
 describe("a Codex entry's model provider rows", () => {
@@ -22,6 +34,9 @@ describe("a Codex entry's model provider rows", () => {
   it('name a computer too old to answer, apart from any other failed read', () => {
     expect(routeRowsTransition({ kind: 'reading' }, { kind: 'readFailed', error: OUTDATED })).toEqual({ kind: 'outdated', computer: 'Laptop' })
     expect(routeRowsTransition(shown(), { kind: 'readFailed', error: new Error('Laptop is offline.') })).toEqual({ kind: 'unreadable', message: 'Laptop is offline.' })
+    // Cut off because this computer is the older one: it says to update here, not on Laptop.
+    expect(routeRowsTransition({ kind: 'reading' }, { kind: 'readFailed', error: asWindowGetsIt(computerNeedsUpdate(LAPTOP, 'here')) })).toEqual({ kind: 'unreadable', message: 'Update Mousse here to use Laptop.' })
+    expect(routeRowsTransition({ kind: 'reading' }, { kind: 'readFailed', error: asWindowGetsIt(computerNeedsUpdate(LAPTOP, 'there')) })).toEqual({ kind: 'outdated', computer: 'Laptop' })
   })
 
   it('agree to one choice at a time, and only from a shown row', () => {
