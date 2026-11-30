@@ -87,6 +87,8 @@ export function PhoneBotSetup({ node }: { node: string }) {
 /** What Enter link says of a link it cannot read. */
 const DAMAGED = 'This link is damaged. Ask for a new one.'
 
+const triesLeft = (left: number): string => (left === 1 ? '1 try left' : `${left} tries left`)
+
 /**
  * Enter link (§5.3): the link, read here before anything is dialled (a decode error says the link is damaged);
  * the consent with the destinations it will contact and "Also let it use this computer", unticked (how it

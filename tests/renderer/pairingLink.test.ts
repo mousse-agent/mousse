@@ -86,6 +86,10 @@ function daemon(initial: Partial<NetEngineStatus> = {}) {
         return params.ticket === KIND2
           ? { invitation: 'inv-k2', kind: 2, destinations: [], shareable: [] }
           : { invitation: 'inv-k1', kind: 1, name: 'Office', destinations: [], shareable: [] }
+      case 'netEngine.join.check':
+        return { kind: 1, name: 'Office', hints: [{ route: `tcp://${ADDRESS}`, way: 'lan', eligibility: 'automatic', local: 'interface_present' }] }
+      case 'netEngine.join.probe':
+        return { reachable: true, route: `tcp://${ADDRESS}` }
       case 'net.status':
         return { enabled: false }
       case 'bridge.nodes':
@@ -239,6 +243,8 @@ describe('Let a device in → Link', () => {
   it('makes a new link once the one shown is revoked elsewhere', async () => {
     const d = daemon()
     const again = await letIn(d)
+    // The status lists it, then no longer does.
+    await again()
     await d.changed({ invites: [] })
     await again()
     expect(linkCalls(d)).toHaveLength(2)

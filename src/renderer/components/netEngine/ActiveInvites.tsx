@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { AccessPresetFields } from '../../../shared/net/accessPresets'
 import type { NetEngineApproval, NetEngineInvite, NetEngineStatus } from '../../../shared/netEngine/local'
+import type { PlatformRequestMethod } from '../../../shared/platform'
 import { openSettingsSection } from '../../lib/settingsNavigation'
 import { CopyButton, RemoveButton } from '../settings/IconButtons'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
@@ -61,7 +62,7 @@ export function ActiveInvites({ status, onChanged }: { status: NetEngineStatus; 
   const [error, setError] = useState('')
   if (!status.on || invites.length === 0) return null
 
-  const call = async (method: string, params: Record<string, unknown>) => {
+  const call = async (method: PlatformRequestMethod, params: Record<string, unknown>) => {
     setBusy(true)
     setError('')
     try {
