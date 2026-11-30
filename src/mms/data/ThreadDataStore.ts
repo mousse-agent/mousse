@@ -2455,20 +2455,31 @@ export class ThreadDataStore extends EventEmitter {
         release()
         return settle(error)
       }
-      // Takes the worker's answer (waiting for it when it has not come), gives the lock back, then does what the
-      // synchronous save does after writing, before anything that waited on this save runs.
+      // Takes the worker's answer (waiting for it when it has not come), does what the synchronous save does after
+      // writing, then gives the lock back, all before anything that waited on this save runs.
       finishSent = () => {
         if (stage === 'done') return
+        // Its own steps below take the gate and find the save here; they go on.
+        stage = 'own'
         let saved: SaveStats | Error | undefined
         try {
           saved = this.threadDb().settleBackgroundSave(threadDir)
+          if (!(saved instanceof Error)) {
+            if (messagesSaved) this.noteIndexChange(id, threadDir)
+            // `meta.json` is read and written again: under the thread's lifecycle gate and still under its data lock,
+            // as in the synchronous save, so a rename by another process never lands between the read and the write.
+            // A thread fenced meanwhile (going to the trash) keeps its metadata as it is; the save is on disk.
+            try {
+              withThreadLifecyclePath(threadDir, 'write', () => {
+                this.touchAfterSave(threadDir, messagesSaved ? hasMessages : this.threadDb().messageCount(threadDir) > 0, { throttle: true })
+              })
+            } catch { /* see above */ }
+          }
         } finally {
           release()
         }
         if (saved instanceof Error) return settle(saved)
         settle()
-        if (messagesSaved) this.noteIndexChange(id, threadDir)
-        this.touchAfterSave(threadDir, messagesSaved ? hasMessages : this.threadDb().messageCount(threadDir) > 0, { throttle: true })
       }
       stage = 'sent'
       await sent!.catch(() => undefined)

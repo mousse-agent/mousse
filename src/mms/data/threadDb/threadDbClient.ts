@@ -158,6 +158,11 @@ interface QueuedWrite {
 
 type WriterReply = { id: number; ok: boolean; value?: unknown; error?: WireError }
 
+/** `Atomics.waitAsync`, typed by hand: the project's TypeScript library predates it; Node has had it since 16. */
+const waitAsync = (Atomics as unknown as {
+  waitAsync: (array: Int32Array, index: number, value: number, timeout: number) => { async: false; value: string } | { async: true; value: Promise<string> }
+}).waitAsync
+
 interface AsyncWorkerOptions {
   /** The worker reports when it has had no request for `ms`; `stop` is then called once. */
   idle?: { ms: number; stop: () => void }
@@ -275,10 +280,13 @@ export class ThreadDbClient {
   private importer?: AsyncWorker
   private script?: string
   private syncPort?: MessagePort
-  /** How many answers the write worker sent on `syncPort`, counted by the worker after each one is posted. */
+  /**
+   * The write worker's doorbell: it adds one after posting each answer on `syncPort`, and wakes whoever waits. Answers
+   * are matched to requests by their id, never by this count: an answer can be taken off the port before the worker
+   * counted it. A wait reads the doorbell first, then looks at the port, then waits only while the doorbell is unchanged,
+   * so an answer posted in between is never slept through.
+   */
   private syncFlag?: Int32Array
-  /** How many answers were taken off `syncPort`. The worker has an answer waiting while its count is higher. */
-  private received = 0
   /** Background writes sent and not yet answered, in the order they were sent (the worker's order). */
   private readonly backgroundWrites: QueuedWrite[] = []
   /** The flag an asynchronous wait for the write worker's answers is under way on; a replaced worker's does not count. */
@@ -335,7 +343,6 @@ export class ThreadDbClient {
     port1.unref()
     this.syncPort = port1
     this.syncFlag = flag
-    this.received = 0
   }
 
   /**
@@ -420,13 +427,11 @@ export class ThreadDbClient {
    */
   private nextReply(deadline: number): WriterReply | undefined {
     for (;;) {
+      const rung = Atomics.load(this.syncFlag!, 0)
       const message = receiveMessageOnPort(this.syncPort!)
-      if (message) {
-        this.received += 1
-        return message.message as WriterReply
-      }
+      if (message) return message.message as WriterReply
       const remaining = deadline - Date.now()
-      if (remaining <= 0 || Atomics.wait(this.syncFlag!, 0, this.received, remaining) === 'timed-out') {
+      if (remaining <= 0 || Atomics.wait(this.syncFlag!, 0, rung, remaining) === 'timed-out') {
         this.replaceStuckWriter()
         return undefined
       }
@@ -441,27 +446,38 @@ export class ThreadDbClient {
     for (const write of lost) this.answer(write, { ok: false, error: new Error(`Thread database ${write.op} did not finish in ${this.syncTimeoutMs / 1000} s`) })
   }
 
-  /** Waits for the write worker's answers without blocking the loop while background writes are on their way. */
+  /**
+   * Waits for the write worker's answers without blocking the loop while background writes are on their way: one loop,
+   * never a call of itself, that takes every answer on the port and waits on the doorbell only when there was none.
+   */
   private pump(): void {
     if (this.inlineWrite || this.pumpingOn === this.syncFlag) return
     const flag = this.syncFlag!
+    const port = this.syncPort!
     this.pumpingOn = flag
-    // Typed by hand: the project's TypeScript library predates `Atomics.waitAsync`, which Node has had since 16.
-    const waiting = (Atomics as unknown as { waitAsync: (array: Int32Array, index: number, value: number, timeout: number) => { async: false; value: string } | { async: true; value: Promise<string> } }).waitAsync(flag, 0, this.received, this.syncTimeoutMs)
-    const next = (result: string): void => {
-      if (this.pumpingOn === flag) this.pumpingOn = undefined
-      // A replaced worker's flag: its writes were already failed.
-      if (this.closed || flag !== this.syncFlag) return
-      let message
-      while ((message = receiveMessageOnPort(this.syncPort!))) {
-        this.received += 1
-        this.deliver(message.message as WriterReply)
+    void (async () => {
+      try {
+        // A replaced worker's flag ends the loop: its writes were already failed.
+        while (!this.closed && flag === this.syncFlag && this.backgroundWrites.length) {
+          const rung = Atomics.load(flag, 0)
+          let answered = false
+          let message
+          while ((message = receiveMessageOnPort(port))) {
+            answered = true
+            this.deliver(message.message as WriterReply)
+          }
+          if (answered) continue
+          const waiting = waitAsync(flag, 0, rung, this.syncTimeoutMs)
+          const result = waiting.async ? await waiting.value : waiting.value
+          if (result === 'timed-out' && !this.closed && flag === this.syncFlag && this.backgroundWrites.length) {
+            this.replaceStuckWriter()
+            return
+          }
+        }
+      } finally {
+        if (this.pumpingOn === flag) this.pumpingOn = undefined
       }
-      if (result === 'timed-out' && this.backgroundWrites.length && Atomics.load(flag, 0) === this.received) this.replaceStuckWriter()
-      if (this.backgroundWrites.length) this.pump()
-    }
-    if (waiting.async) void waiting.value.then(next)
-    else next(waiting.value)
+    })()
   }
 
   /** A save or a small read, finished when this returns. */
