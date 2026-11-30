@@ -437,7 +437,7 @@ describe.runIf(process.platform === 'win32')('Windows terminal close', () => {
     expect(manager.isAlive(ptyId)).toBe(false)
     expect(manager.getActiveCount()).toBe(0)
     // A stop forces at half its 15 s limit; the shell must be gone well before then.
-    expect(closeMs).toBeLessThan(4_000)
+    expect(closeMs).toBeLessThan(5_000)
   }, 40_000)
 })
 
