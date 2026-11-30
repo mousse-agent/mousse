@@ -138,6 +138,22 @@
       "expiresAt": "2026-11-29T22:29:47.309Z"
     },
     {
+      "task": "model-list-revision",
+      "session": "Animatrix-e0182f",
+      "machine": "Animatrix",
+      "branch": "model-list-revision",
+      "paths": [
+        "src/renderer/lib/computerModels.ts",
+        "src/renderer/hooks/useRunOnDevices.ts",
+        "src/renderer/lib/remoteComputers.ts",
+        "src/mms/bridge/remote/MmsListsSource.ts",
+        "src/mms/bridge/routed/mergedLists.ts",
+        "src/shared/bridge/computerProjects.ts"
+      ],
+      "claimedAt": "2026-11-30T04:21:18.297Z",
+      "expiresAt": "2026-11-30T06:21:18.297Z"
+    },
+    {
       "task": "one-click-actions",
       "session": "Animatrix-3a2aed",
       "machine": "Animatrix",
