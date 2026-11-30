@@ -60,6 +60,8 @@ export interface PillState {
   bots: PillBot[]
   /** The window main last returned: its size and where the bead sits in it. */
   content: PillContentBounds
+  /** The mode `content` was sized for. Until main returns the window for a new mode, the pill still draws the old one. */
+  sizedMode: PillMode
   panel: PillPanel
   setMode(mode: PillMode): void
   setPanel(panel: Partial<PillPanel>): void
@@ -83,7 +85,7 @@ export function pillLookOf(settings: MousseSettings | undefined): PillLook {
   }
 }
 
-function initialState(): Pick<PillState, 'mode' | 'signs' | 'hovered' | 'menu' | 'look' | 'bots' | 'content' | 'panel'> {
+function initialState(): Pick<PillState, 'mode' | 'signs' | 'hovered' | 'menu' | 'look' | 'bots' | 'content' | 'sizedMode' | 'panel'> {
   const look = pillLookOf(undefined)
   const box = beadBox(look.size)
   return {
@@ -94,6 +96,7 @@ function initialState(): Pick<PillState, 'mode' | 'signs' | 'hovered' | 'menu' |
     look,
     bots: [],
     content: { width: box, height: box, beadX: 0, beadY: 0 },
+    sizedMode: 'rest',
     panel: { composerHeight: composerMinHeight(look.size), toastHeight: 0, cardHeight: 0 }
   }
 }
@@ -173,8 +176,9 @@ export function startPillSizing(resize: (size: PillSizeRequest) => Promise<PillC
     if (key === sentKey) return
     sentKey = key
     const mine = ++sequence
+    const sizedMode = state.mode
     void resize(request).then((content) => {
-      if (mine === sequence) usePillStore.setState({ content })
+      if (mine === sequence) usePillStore.setState({ content, sizedMode })
     }).catch((error: unknown) => {
       if (mine === sequence) sentKey = null
       console.error('Pill size could not be applied:', error)
