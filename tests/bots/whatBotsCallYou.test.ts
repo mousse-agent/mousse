@@ -102,6 +102,11 @@ describe('the one ask', () => {
     const quill = await createBot(f, { name: 'Quill', reply: `Hello.\n${OWNER_NAME_QUESTION_MARKER} And what should I call you?` })
     expect(botText(quill.botId)).toEqual(['Hello.'])
     expect(nameQuestions(ada.botId, quill.botId)).toEqual(['What would you like me to call you?'])
+    // A reply that is only a marked line, on a turn without the ask, is its words without the marker, never nothing.
+    const turn = await ownerSays(quill.botId, 'Anything else?')
+    await finish(f, turn.payload, 'completed', { text: '**[[ask-name]] Shall I check your calendar too?**' })
+    expect(botText(quill.botId).at(-1)).toBe('Shall I check your calendar too?')
+    expect(nameQuestions(ada.botId, quill.botId)).toEqual(['What would you like me to call you?'])
   })
 
   it('clearing the chat, resetting or deleting the bot that asked never opens it again; clearing the name does, once', async () => {

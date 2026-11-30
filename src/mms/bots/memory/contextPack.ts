@@ -820,7 +820,7 @@ export function createBotContextProvider(options: BotContextPackOptions): BotCon
     // A continuation never starts an epoch (its thread is not cleared): it reads what is new on the running one, or,
     // when that one ended meanwhile, the whole pack, as before epochs.
     if (!input.start) return current && !current.ended ? delta(current) : freeze({ text: chatPack(botId, activationId), fresh: false, epochId: current?.id ?? activationId })
-    const verdict = input.keep(current, digestState(botId))
+    const verdict = older?.fresh ? 'reload' : input.keep(current, digestState(botId))
     if (current && (!verdict || verdict === 'prepare')) {
       // Near the fold point the digest of the coming fold is written in the background, so it is ready when the epoch folds.
       if (verdict === 'prepare') requestDigest(botId, input.selection)

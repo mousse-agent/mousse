@@ -1554,8 +1554,8 @@ export class OrchestratorService extends EventEmitter {
 
   /**
    * A bot's home-thread message as every reader gets it, live or not: without the name question it marks for the chat
-   * (docs/plans/what-bots-call-you.md, `withoutNameQuestion`), which the chat posts as a message of its own. A copy: the
-   * thread keeps what the bot wrote, which its turn's reply is read from.
+   * (docs/plans/what-bots-call-you.md, `withoutNameQuestion`), which the chat posts as a message of its own. A copy:
+   * while the turn runs the thread keeps what the bot wrote, which its reply is read from; the turn's end drops it.
    */
   private shownMessage(threadId: string, message: ChatMessage): ChatMessage {
     if (message.role !== 'assistant' || typeof message.content !== 'string' || !message.content.includes('[')) return message

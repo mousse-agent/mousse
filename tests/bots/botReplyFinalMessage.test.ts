@@ -46,8 +46,11 @@ type Chat = ClaudeSubscriptionProviderService['chat']
  * Runs one bot dispatch whose runtime does `script`, through the profile's effect worker as any bot dispatch runs.
  * Returns what the dispatch settled with (the bot's reply) and the thread's reply rows.
  */
-async function botTurn(script: (input: Parameters<Chat>[0], time: AbortController) => Promise<string>): Promise<{ settled: { text?: string; messageId?: string }; rows: string[]; ids: string[] }> {
-  const thread = main.threads.createThread('Bot run')
+async function botTurn(script: (input: Parameters<Chat>[0], time: AbortController) => Promise<string>, options: { home?: true; events?: string[] } = {}): Promise<{ settled: { text?: string; messageId?: string }; rows: string[]; ids: string[] }> {
+  // `home`: a bot's home thread, as the engine makes it; `events`: every message event of it, as windows and phones get them.
+  const thread = options.home ? main.threads.ensureExecutionThread(`bot-home:${Math.random()}`, 'Bot home', undefined, undefined, { botOwned: true }) : main.threads.createThread('Bot run')
+  const heard = (payload: { threadId?: string }) => { if (payload?.threadId === thread.id) options.events?.push(JSON.stringify(payload)) }
+  for (const name of ['thread-message', 'thread-message-updated', 'thread-messages'] as const) main.orchestrator.on(name, heard)
   const scratch = mkdtempSync(join(home, 'scratch-'))
   const time = new AbortController()
   const settled: Array<{ text?: string; messageId?: string }> = []
@@ -81,6 +84,7 @@ async function botTurn(script: (input: Parameters<Chat>[0], time: AbortControlle
   } finally {
     settleRun.mockRestore()
     chat.mockRestore()
+    for (const name of ['thread-message', 'thread-message-updated', 'thread-messages'] as const) main.orchestrator.off(name, heard)
   }
   const replies = (main.threads.loadThreadData(thread.id).messages ?? []).filter((message) => message.role === 'assistant' && !message.kind)
   return { settled: settled[0]!, rows: replies.map((message) => message.content), ids: replies.map((message) => message.id) }
@@ -113,6 +117,25 @@ it('a bot turn with notes between its tool calls replies with its final message 
   expect(settled).toEqual({ text: REPORT, messageId: ids[2] })
   // The notes stay in the bot's thread, each in a row of its own above its call.
   expect(rows).toEqual(['Checking the system.', NOTE, REPORT])
+}, 60_000)
+
+it('a name question the bot marks for its chat never leaves its home thread, as it is written or after; the reply it hands back keeps it', async () => {
+  const whole = 'Hi, I\'m Ada.\n\n**[[ask-name]] What would you like me to call you?**'
+  const events: string[] = []
+  const { settled, rows } = await botTurn(async (input) => {
+    // Streamed a few characters at a time, as a runtime writes it.
+    for (let at = 3; at < whole.length; at += 3) input.onText(whole.slice(0, at))
+    input.onText(whole)
+    return whole
+  }, { home: true, events })
+  // The chat reads the question from the reply, and posts it as a message of its own.
+  expect(settled.text).toBe(whole)
+  expect(rows).toEqual(['Hi, I\'m Ada.'])
+  expect(events.length).toBeGreaterThan(0)
+  // Every text of the reply's row as it was sent: not the marker, nor the start of one, nor the question.
+  const texts = events.flatMap((event) => [...event.matchAll(/"role":"assistant","content":("(?:[^"\\]|\\.)*")/g)].map((match) => JSON.parse(match[1]!) as string))
+  expect(texts.length).toBeGreaterThan(3)
+  for (const text of texts) expect(text).not.toMatch(/\[|call you/i)
 }, 60_000)
 
 it('work cut because it ran out of room hands back the reply it was writing, not its earlier notes', async () => {

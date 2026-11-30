@@ -55,6 +55,42 @@ describe('a pack frozen before the upgrade', () => {
   })
 })
 
+describe('a chat epoch\'s pack an older build froze and never sent', () => {
+  const SEL = { instanceId: 'claude', model: 'claude-opus' }
+  /** The pack frozen for `activationId` as an older build kept it: without this build's format version. */
+  const asOlderBuildFroze = (fx: MemoryFixture, activationId: string) => {
+    const { v: _version, ...older } = fx.store.getState<{ text: string; v?: number }>('ada', `pack:${activationId}`)!
+    fx.store.write(() => fx.store.setState('ada', `pack:${activationId}`, older))
+  }
+
+  it('an update is built again from where it started: the work report it held still reaches the conversation', async () => {
+    const fx = memoryFixture()
+    const provider = packs(fx, { situation: () => ({ ownerName: null }) })
+    const turn = (activationId: string) => provider.chatContext({ botId: 'ada', activationId, start: true, selection: SEL, keep: () => undefined })
+    fx.message({ botId: 'ada', id: 'o1', author: 'owner', text: 'Owner message 1.', activationId: 'a1' })
+    expect(await turn('a1')).toMatchObject({ fresh: true })
+    fx.message({ botId: 'ada', id: 'b1', author: 'bot', text: 'Bot reply 1.', activationId: 'a1' })
+    await provider.afterDispatch({ botId: 'ada', activationId: 'a1', dispatchId: 'a1:1', lane: 'chat', memoryLane: 'chat', threadId: 'home', endedBy: 'settled' })
+    fx.message({ botId: 'ada', id: 'r1', author: 'bot', kind: 'run_report', text: 'Work report: the archive export has finished.', activationId: 'w1' })
+    fx.message({ botId: 'ada', id: 'o2', author: 'owner', text: 'Owner message 2.', activationId: 'a2' })
+    // Built and frozen, the epoch's cursor moved past the report; then the service stopped before the turn was sent.
+    expect((await turn('a2')).text).toContain('the archive export has finished')
+    asOlderBuildFroze(fx, 'a2')
+    const again = await turn('a2')
+    expect(again).toMatchObject({ fresh: false })
+    expect(again.text).toContain('the archive export has finished')
+  })
+
+  it('an epoch\'s start is built again as a start', async () => {
+    const fx = memoryFixture()
+    const provider = packs(fx, { situation: () => ({ ownerName: null }) })
+    const turn = (activationId: string) => provider.chatContext({ botId: 'ada', activationId, start: true, selection: SEL, keep: () => undefined })
+    expect(await turn('a1')).toMatchObject({ fresh: true })
+    asOlderBuildFroze(fx, 'a1')
+    expect(await turn('a1')).toMatchObject({ fresh: true })
+  })
+})
+
 describe('the ask', () => {
   it('is in the pack of the turn that holds it, and no other', async () => {
     const fx = memoryFixture()

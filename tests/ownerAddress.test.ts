@@ -18,7 +18,7 @@ import { dispatchMethod, type HandlerContext } from '../src/mms/protocol/handler
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { OwnerAddress, type OwnerInvitationLedger } from '../src/mms/settings/OwnerAddress'
 import { SettingsStore } from '../src/mms/settings/SettingsStore'
-import { nameSaidIn, OWNER_NAME_QUESTION_MARKER, takeNameQuestion } from '../src/shared/ownerAddress'
+import { nameSaidIn, OWNER_NAME_QUESTION_MARKER, takeNameQuestion, withoutNameQuestion } from '../src/shared/ownerAddress'
 
 const cleanup: Array<() => unknown> = []
 afterEach(async () => {
@@ -174,6 +174,20 @@ describe('no way in but the owner\'s own', () => {
     expect(owner.name()).toBe('Alex')
   })
 
+  it('a setup field may replace the name it saved itself (a correction after Back), never one saved elsewhere since', async () => {
+    const home = profileWith({})
+    const { settings, owner } = open(home)
+    const ctx = { mms: { settings, ownerAddress: owner }, connection: WINDOW } as unknown as HandlerContext
+    await expect(dispatchMethod(ctx, 'ownerAddress.set', { name: 'Sam', setup: true })).resolves.toMatchObject({ saved: true })
+    await expect(dispatchMethod(ctx, 'ownerAddress.set', { name: 'Samuel', setup: true, replaces: 'Sam' })).resolves.toMatchObject({ saved: true })
+    expect(owner.name()).toBe('Samuel')
+    await dispatchMethod(ctx, 'ownerAddress.set', { name: 'Alex' })
+    await expect(dispatchMethod(ctx, 'ownerAddress.set', { name: 'Sam', setup: true, replaces: 'Samuel' })).resolves.toMatchObject({ saved: false })
+    expect(owner.name()).toBe('Alex')
+    // `replaces` belongs to a setup save only.
+    await expect(dispatchMethod(ctx, 'ownerAddress.set', { name: 'Sam', replaces: 'Alex' })).rejects.toMatchObject({ code: 'invalid_params' })
+  })
+
   it('a write that fails throws and leaves the old name in effect', async () => {
     const home = profileWith({})
     const { settings, owner } = open(home)
@@ -301,13 +315,41 @@ describe('a name in the owner\'s own words', () => {
 })
 
 describe('the name question in a reply', () => {
+  const ASKED = { text: 'Hi, I\'m Ada.', question: 'What should I call you?' }
   it.each([
     ['no marker', 'Hi, I\'m Ada. Which inbox should I check?', { text: 'Hi, I\'m Ada. Which inbox should I check?' }],
-    ['its own last line', `Hi, I'm Ada.\n${OWNER_NAME_QUESTION_MARKER} What would you like me to call you?`, { text: 'Hi, I\'m Ada.', question: 'What would you like me to call you?' }],
-    ['after words on the same line', `Hi, I'm Ada. ${OWNER_NAME_QUESTION_MARKER} What should I call you?`, { text: 'Hi, I\'m Ada.', question: 'What should I call you?' }],
-    ['a marker with no question', `Hi.\n\n${OWNER_NAME_QUESTION_MARKER}`, { text: 'Hi.' }]
+    ['its own last line', `Hi, I'm Ada.\n${OWNER_NAME_QUESTION_MARKER} What should I call you?`, ASKED],
+    ['in bold', 'Hi, I\'m Ada.\n\n**[[ask-name]] What should I call you?**', ASKED],
+    ['in a list item', 'Hi, I\'m Ada.\n- [[ask-name]] What should I call you?', ASKED],
+    ['in a code span', 'Hi, I\'m Ada.\n`[[ask-name]]` What should I call you?', ASKED],
+    ['in capitals', 'Hi, I\'m Ada.\n[[ASK-NAME]] What should I call you?', ASKED],
+    ['with spaces inside', 'Hi, I\'m Ada.\n[[ ask - name ]] What should I call you?', ASKED],
+    ['alone, its question on the next line', 'Hi, I\'m Ada.\n\n[[ask-name]]\nWhat should I call you?', ASKED],
+    ['a marker with no question', `Hi.\n\n${OWNER_NAME_QUESTION_MARKER}`, { text: 'Hi.' }],
+    // Inside a line it is only words, as in a quotation.
+    ['inside a line', `Hi, I'm Ada. ${OWNER_NAME_QUESTION_MARKER} What should I call you?`, { text: `Hi, I'm Ada. ${OWNER_NAME_QUESTION_MARKER} What should I call you?` }],
+    ['quoted in a sentence', 'Use the literal `[[ask-name]]` in the example.', { text: 'Use the literal `[[ask-name]]` in the example.' }]
   ])('%s', (_label, reply, taken) => {
     expect(takeNameQuestion(reply)).toEqual(taken)
+  })
+
+  it.each([
+    ['its own last line', 'Hi, I\'m Ada.\n\n[[ask-name]] What would you like me to call you?'],
+    ['in bold', 'Hi, I\'m Ada.\n\n**[[ask-name]] What would you like me to call you?**'],
+    ['in a list item', 'Hi, I\'m Ada.\n\n- [[ASK-NAME]] What would you like me to call you?'],
+    ['alone, its question on the next line', 'Hi, I\'m Ada.\n\n[[ask-name]]\nWhat would you like me to call you?']
+  ])('while it is written (%s), every prefix shows the reply only: never the marker, its first characters or its question', (_label, reply) => {
+    for (let at = 1; at <= reply.length; at++) {
+      const live = withoutNameQuestion(reply.slice(0, at))
+      expect(live, reply.slice(0, at)).not.toMatch(/\[|ask|call you/i)
+      expect('Hi, I\'m Ada.\n\n'.startsWith(live) || live.startsWith('Hi, I\'m Ada.'), reply.slice(0, at)).toBe(true)
+    }
+  })
+
+  it('a reply with no marker streams as written, brackets and all', () => {
+    const reply = 'See [the docs](https://example.com) and note [1].'
+    for (let at = reply.length - 3; at <= reply.length; at++) expect(withoutNameQuestion(reply.slice(0, at))).toBe(reply.slice(0, at))
+    expect(withoutNameQuestion(`${reply}\n[`)).toBe(reply)
   })
 })
 
