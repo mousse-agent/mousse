@@ -29,7 +29,6 @@ const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useComputersStore, NO_COMPUTERS } = await import('../../src/renderer/lib/computers')
 const { parseThreadLink } = await import('../../src/shared/threadLink')
-const { forgetUnlistedThreads } = await import('../../src/renderer/lib/unlistedThreads')
 
 const NOW = '2026-11-15T10:00:00.000Z'
 const thread = (id: string, name: string): Thread => ({ id, name, createdAt: NOW, updatedAt: NOW, startedAt: NOW, projectId: 'p1' }) as Thread
@@ -67,7 +66,6 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  forgetUnlistedThreads()
   vi.useRealTimers()
   act(() => root.unmount())
   host.remove()
@@ -218,6 +216,73 @@ describe('a thread link to a thread the window does not list', () => {
     await click(link!)
     expect(select).not.toHaveBeenCalled()
     expect(document.body.textContent).toContain('This thread can’t be reached now. Try again in a moment.')
+  })
+
+  /** Each `threads.get` waits until the test answers it. */
+  function heldReads() {
+    const reads: Array<{ id: string; answer: (thread: Thread | null) => void }> = []
+    const get = vi.fn((id: string) => new Promise<Thread | null>((resolve) => { reads.push({ id, answer: resolve }) }))
+    return { reads, get }
+  }
+
+  it('a read that answers after the profile changed opens nothing, adds nothing, and names nothing there', async () => {
+    const { reads, get } = heldReads()
+    installPreload(fake, { threads: { select, get } })
+    useAppStore.setState({ profileId: 'home' })
+    render('Started [the check](mousse://thread/t-late).')
+    await act(async () => {})
+    await click(links()[0]!)
+    // The chip's read and the click's share one read in this profile.
+    expect(reads).toHaveLength(1)
+    act(() => useAppStore.setState({ profileId: 'work', threads: [] }))
+    await act(async () => {})
+    // The other profile asks for itself.
+    expect(reads).toHaveLength(2)
+    await act(async () => { reads[0]!.answer(thread('t-late', 'Home profile thread')) })
+    await act(async () => {})
+    expect(select).not.toHaveBeenCalled()
+    expect(useAppStore.getState().threads).toEqual([])
+    expect(links()[0]!.textContent).toBe('the check')
+    expect(links()[0]!.getAttribute('aria-label')).toBe('Open thread the check')
+    await act(async () => { reads[1]!.answer(null) })
+  })
+
+  it('a read that answers after a newer link was clicked, or the window moved on, opens nothing', async () => {
+    const { reads, get } = heldReads()
+    installPreload(fake, { threads: { select, get } })
+    render('[late](mousse://thread/t-late) and [docs](mousse://thread/t-docs)')
+    await act(async () => {})
+    await click(links()[0]!)
+    await click(links()[1]!)
+    expect(select).toHaveBeenCalledWith('t-docs')
+    await act(async () => { reads[0]!.answer(thread('t-late', 'Late thread')) })
+    await act(async () => {})
+    expect(select.mock.calls).toEqual([['t-docs']])
+    // The same click, then another thread shown before the answer.
+    await click(links()[0]!)
+    act(() => useAppStore.setState({ activeThreadId: 't-fix' }))
+    await act(async () => { reads[1]!.answer(thread('t-late', 'Late thread')) })
+    await act(async () => {})
+    expect(select).not.toHaveBeenCalledWith('t-late')
+  })
+})
+
+describe('a live thread link whose thread then fails to open', () => {
+  const render = (content: string) => act(() => root.render(createElement('div', null, createElement(Markdown, { content }), createElement(ToastHost))))
+  const refused = vi.fn(async () => { throw new Error('Desk did not answer') })
+
+  it.each([
+    ['its service could not be asked', async () => { throw new Error('offline') }, 'This thread can’t be reached now. Try again in a moment.'],
+    ['its service says it no longer has it', async () => null, 'That thread is no longer here.']
+  ])('says gone only when its service says so: %s', async (_case, get, said) => {
+    installPreload(fake, { threads: { select: refused, get: vi.fn(get) } })
+    useAppStore.setState({ threads: [{ ...thread(`${DESK}:t-plan`, 'Plan the trip'), node: DESK }] })
+    render(`mousse://thread/${DESK}:t-plan`)
+    await click(links()[0]!)
+    await act(async () => {})
+    expect(refused).toHaveBeenCalledWith(`${DESK}:t-plan`)
+    expect(document.body.textContent).toContain(said)
+    if (said !== 'That thread is no longer here.') expect(document.body.textContent).not.toContain('That thread is no longer here.')
   })
 })
 
