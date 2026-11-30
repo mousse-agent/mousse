@@ -260,6 +260,7 @@ export interface BotTransferOwnerAskRow {
   ordinal: number
   activationId: string
   item: string
+  limit: string | null
   createdAt: string
 }
 

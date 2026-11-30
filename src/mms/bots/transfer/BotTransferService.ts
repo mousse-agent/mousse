@@ -859,7 +859,8 @@ export class BotTransferService {
 
     const ownerAsks = store.all('SELECT * FROM bot_owner_asks WHERE bot_id = ?', botId).map((row) => ({
       ask: String(row.ask_id), messageId: String(row.message_id), ordinal: Number(row.ordinal),
-      activationId: String(row.activation_id), item: String(row.item_id), createdAt: String(row.created_at)
+      activationId: String(row.activation_id), item: String(row.item_id), createdAt: String(row.created_at),
+      limit: typeof row.permission_limit === 'string' ? row.permission_limit : null
     }))
     const ownerLaunches: NonNullable<BotTransferBundle['ownerLaunches']> = store.all(
       "SELECT l.*, a.status AS work_status FROM bot_owner_ask_launches l LEFT JOIN bot_activations a ON a.id = l.work_id WHERE l.bot_id = ?", botId
@@ -1416,8 +1417,8 @@ export class BotTransferService {
         }
 
         for (const row of bundle.ownerAsks ?? []) {
-          store.run('INSERT INTO bot_owner_asks(ask_id, bot_id, message_id, ordinal, activation_id, item_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-            row.ask, botId, row.messageId, row.ordinal, row.activationId, row.item, row.createdAt)
+          store.run('INSERT INTO bot_owner_asks(ask_id, bot_id, message_id, ordinal, activation_id, item_id, permission_limit, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            row.ask, botId, row.messageId, row.ordinal, row.activationId, row.item, row.limit ?? null, row.createdAt)
         }
         for (const row of bundle.ownerLaunches ?? []) {
           // The original computer owns the create/send receipts. No request payload moves with the bot.

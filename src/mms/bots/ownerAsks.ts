@@ -5,7 +5,7 @@ import type { BotStore } from './store/BotStore'
 import { BOT_JOB_ENDED } from '../../shared/bots/personal/jobs'
 import { MAX_BOT_ITEM_TEXT_CHARS } from '../../shared/bots/personal/items'
 import { threadLink } from '../../shared/threadLink'
-import type { PermissionMode } from '../../shared/permissionMode'
+import { isPermissionMode, narrowPermissionMode, type PermissionMode } from '../../shared/permissionMode'
 
 export const OWNER_ASK_REQUEST_PREFIX = 'bot-owner-ask:'
 
@@ -33,7 +33,7 @@ export interface OwnerAskLaunch<T = unknown> {
 export class OwnerAsks {
   constructor(private readonly store: BotStore) {}
 
-  save(botId: string, messageId: string, activationId: string, texts: readonly string[], memory: BotMemoryStore) {
+  save(botId: string, messageId: string, activationId: string, texts: readonly string[], memory: BotMemoryStore, limit?: PermissionMode) {
     const source = this.store.get(
       "SELECT seq FROM bot_journal WHERE bot_id = ? AND source_key = ? AND kind = 'owner_msg' AND redacted_at IS NULL",
       botId, `bm:${messageId}`
@@ -54,8 +54,8 @@ export class OwnerAsks {
         const result = saveBotItem(memory, botId, { text: label, source, lane: 'chat', activationId, inConversation: true, ownerAsk: ask })
         if ('error' in result) throw new Error(result.reason)
         this.store.run(
-          'INSERT INTO bot_owner_asks(ask_id, bot_id, message_id, ordinal, activation_id, item_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-          ask, botId, messageId, ordinal, activationId, result.item.id, this.store.now()
+          'INSERT INTO bot_owner_asks(ask_id, bot_id, message_id, ordinal, activation_id, item_id, permission_limit, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          ask, botId, messageId, ordinal, activationId, result.item.id, limit ?? null, this.store.now()
         )
         return { ask, item: result.item.id, text: result.item.text }
       })
@@ -162,9 +162,11 @@ export class OwnerAsks {
       const attempt = Number(previous?.attempt ?? 0) + 1
       const key = `${OWNER_ASK_REQUEST_PREFIX}${ask}:${attempt}`
       const now = this.store.now()
+      const askLimit = this.store.get('SELECT permission_limit FROM bot_owner_asks WHERE bot_id = ? AND ask_id = ?', botId, ask)?.permission_limit
+      const ceiling = askLimit == null ? input.limit : narrowPermissionMode(input.limit ?? 'full', isPermissionMode(askLimit) ? askLimit : 'ask')
       this.store.run(
         `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, device_json, state, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?)`, ask, attempt, botId, from, caller, kind, key, destination, JSON.stringify(payload), input.limit ?? null, now, now
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?)`, ask, attempt, botId, from, caller, kind, key, destination, JSON.stringify(payload), ceiling ?? null, now, now
       )
       return { ask, key, payload }
     })
@@ -177,7 +179,7 @@ export class OwnerAsks {
 
   limit(botId: string, key: string): PermissionMode | undefined {
     const value = this.store.get('SELECT device_json FROM bot_owner_ask_launches WHERE bot_id = ? AND request_key = ?', botId, key)?.device_json
-    return typeof value === 'string' ? value as PermissionMode : undefined
+    return value == null ? undefined : isPermissionMode(value) ? value : 'ask'
   }
 
   settle(botId: string, key: string, result: OwnerAskLaunchResult) {

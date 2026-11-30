@@ -9791,6 +9791,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (key.startsWith('job:')) {
         const job = this.store.job(key.slice(4).split(':')[0]!)
         if (job?.botId !== botId) continue
+        if (job.ownerAsk && !this.ownerAsks.isCurrentThread(botId, job.ownerAsk, job.threadId)) continue
         threads.add(job.threadId)
         if (job.ownerAsk) asks.add(job.ownerAsk)
       } else if (key.startsWith(THREAD_MESSAGE_KEY_PREFIX)) {
@@ -9842,7 +9843,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const row = this.store.activation(from)
       const messageId = row?.botId === botId && ownerChatTurn(row) ? this.answeredOwnerMessageOf(from) : undefined
       if (!messageId) throw new Error("Only a turn your owner's message started can save its asks.")
-      return this.ownerAsks.save(botId, messageId, from, texts, memory)
+      return this.ownerAsks.save(botId, messageId, from, texts, memory, this.deviceOfId(botId, from)?.limit)
     },
     reserve: (botId, from, caller, input) => {
       const row = this.store.activation(from)
@@ -10143,10 +10144,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const from = this.store.activation(trigger.from)
     if (from) {
       if (from.botId !== row.botId) return undefined
-      const launch = row.idempotencyKey.startsWith('work:') ? this.ownerAsks.launchActivation(row.botId, row.idempotencyKey.slice(5)) : undefined
+      const key = row.idempotencyKey.startsWith('work:') ? row.idempotencyKey.slice(5) : undefined
       const current = this.deviceOf(from, depth + 1)
-      if (!launch || launch === from.id || current === null) return current
-      return held(narrowerDevice(current, this.deviceOfId(row.botId, launch)))
+      if (!key || current === null) return current
+      const launch = this.ownerAsks.launchActivation(row.botId, key)
+      const savedLimit = this.ownerAsks.limit(row.botId, key)
+      const inherited = launch && launch !== from.id ? narrowerDevice(current, this.deviceOfId(row.botId, launch)) : current
+      return held(narrowerDevice(inherited, savedLimit ? { limit: savedLimit } : undefined))
     }
     const reminder = this.store.reminder(trigger.from)
     return reminder?.botId === row.botId ? held(reminder.device) : undefined

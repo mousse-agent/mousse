@@ -577,6 +577,7 @@ CREATE TABLE bot_owner_asks(
   ordinal INTEGER NOT NULL,
   activation_id TEXT NOT NULL,
   item_id TEXT NOT NULL,
+  permission_limit TEXT,
   created_at TEXT NOT NULL,
   UNIQUE(bot_id, message_id, ordinal),
   UNIQUE(bot_id, item_id)
