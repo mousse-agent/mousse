@@ -138,7 +138,7 @@ describe('a picture from the web a reply shows, read from another computer', () 
     return { ...routed, t, asked }
   }
 
-  it('is fetched and kept by the thread's computer, only for an address the named reply shows as a picture', async () => {
+  it('is fetched and kept by the thread’s computer, only for an address the named reply shows as a picture', async () => {
     const { ok, call, t, asked } = await webOwner((url) => {
       if (url.includes('inside.example')) throw new WebPictureError('blocked_address', 'private')
       return PNG

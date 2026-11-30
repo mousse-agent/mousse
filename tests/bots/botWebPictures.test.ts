@@ -42,6 +42,14 @@ describe("a bot's pictures from the web", () => {
     expect(asked).toEqual([TOWER])
   })
 
+  it('hands over a picture the message shows as HTML, as the chat draws it', async () => {
+    const { f, asked } = await setUp()
+    const { botId } = await createBot(f, { reply: 'Here: <img src="https://upload.example/a.png?w=1&amp;h=2" alt="a">' })
+    const message = chatOf(f, botId).find((row) => row.author === 'bot' && row.text.includes('<img'))!
+    await f.bots.service.webPicture(botId, message.id, 'https://upload.example/a.png?w=1&h=2', 0, 1024)
+    expect(asked).toEqual(['https://upload.example/a.png?w=1&h=2'])
+  })
+
   it.each([
     ['an address the message does not show', (id: string) => ({ text: `![x](${TOWER})`, src: 'https://evil.example/leak?key=1', id })],
     ['an address the message shows only as a link', (id: string) => ({ text: `[the tower](${TOWER})`, src: TOWER, id })],
@@ -59,7 +67,7 @@ describe("a bot's pictures from the web", () => {
     const { botId } = await createBot(f, { reply: `![x](${TOWER})` })
     const other = await createBot(f, { name: 'Other', reply: 'hi' })
     const mine = chatOf(f, botId).find((row) => row.author === 'bot' && row.text.includes(TOWER))!
-    f.store.insertMessage({ id: 'owner-1', botId, at: new Date().toISOString(), author: 'owner', kind: 'message', text: `![x](${TOWER})`, chips: [], askId: null, error: null, activationId: null, clientRequestId: 'owner-1' } as never)
+    f.store.insertMessage({ id: 'owner-1', botId, at: new Date().toISOString(), author: 'owner', kind: 'text', text: `![x](${TOWER})`, chips: [], askId: null, error: null, activationId: null, clientRequestId: 'owner-1' } as never)
     expect(await failure(f.bots.service.webPicture(botId, 'owner-1', TOWER, 0, 1024))).toBe('image_not_found')
     expect(await failure(f.bots.service.webPicture(other.botId, mine.id, TOWER, 0, 1024))).toBe('image_not_found')
     expect(asked).toEqual([])

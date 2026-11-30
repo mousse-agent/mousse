@@ -31,6 +31,8 @@ export function WebPictureNotShown({ label, href, why }: { label?: string; href:
   return (
     <a
       className="an-md-image-blocked an-md-image-web"
+      // A picture's alt text, as the thread's search index reads it: not part of the words.
+      data-find-ignore
       href={href}
       title={href}
       aria-label={why ? `${text} (${why}, open link)` : `${text} (open link)`}

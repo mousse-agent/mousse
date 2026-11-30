@@ -102,7 +102,15 @@ export function webImageAddress(src: string): string | null {
 export function replyWebImage(text: string, src: string): string | null {
   const address = webImageAddress(src)
   if (!address) return null
-  return markdownImages(text).some((image) => webImageAddress(image.src) === address) ? address : null
+  const shown = [...markdownImages(text).map((image) => image.src), ...htmlImages(text)]
+  return shown.some((image) => webImageAddress(image) === address) ? address : null
+}
+
+const HTML_IMAGE = /<img\b[^>]*?\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)')/gi
+/** The addresses of the HTML pictures (`<img src="…">`) a text shows, outside code: a chat draws those too. */
+function htmlImages(text: string): string[] {
+  if (!/<img/i.test(text)) return []
+  return [...text.replace(CODE, '').matchAll(HTML_IMAGE)].map((match) => (match[1] ?? match[2] ?? '').replace(/&amp;/g, '&').trim()).filter(Boolean)
 }
 
 /** The picture type the first bytes of a file say it is, or undefined when they are no picture a chat shows. */
