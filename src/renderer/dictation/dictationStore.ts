@@ -52,11 +52,13 @@ export const useDictationStore = create<DictationState>((set, get) => ({
 
   deleteLocalModel: async (modelId) => {
     const { selection } = get()
+    const profileId = useAppStore.getState().profileId
     const usesModel = selection?.source === 'local' && selection.modelId === modelId
     // A transcription may be reading from the files that are about to disappear.
     disposeLocalEngine()
     const status = await window.mousse.dictation.deleteLocalModel(modelId)
-    if (usesModel) get().setSelection(null)
+    // Another profile's choice is its own: clear only the profile the deletion started in.
+    if (usesModel && useAppStore.getState().profileId === profileId) get().setSelection(null)
     return status
   }
 }))

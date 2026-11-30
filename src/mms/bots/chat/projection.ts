@@ -5,6 +5,7 @@ import type { BotActionCard } from '../../../shared/bots/personal/chat'
 import { workWaitLine, parkedNeedsOwner } from '../activation/workWaiting'
 import { unattendedChatTurn } from '../activation/unattended'
 import { replyPreviewText } from '../../../shared/threadPreview'
+import { botMousseTextHash } from '../instructions'
 import { randomUUID } from 'node:crypto'
 import { askText } from '../../../shared/bots/personal/askText'
 import { launchedActive, withAppletNames, type BotAskCard, type BotAskStatus, type BotChatApplet, type BotChatMessage, type BotChatQuote, type BotLaunchedThread, type BotTaskItem, type BotWatcherItem, type BotWorkItem, type BotChip, type BotDetail, type BotError, type BotMessageKind, type BotPermissionItem, type BotReminderItem, type BotRunItem, type BotSummary } from '../../../shared/bots/personal/chat'
@@ -694,6 +695,8 @@ export class BotChatProjection {
       ...(definition.builtIn ? { builtIn: definition.builtIn } : {}),
       description: definition.description,
       ...(definition.promptDefault ? { promptEdited: true as const } : {}),
+      // The owner's edit of Mousse's text: behind once this build's text differs from the one it was made from.
+      ...(definition.systemText?.chat ? { systemEdited: definition.systemText.chat.from === botMousseTextHash() ? true as const : 'behind' as const } : {}),
       look: normalizeBotLook(definition.look),
       state,
       ...(needsOwner ? { needsOwner: true as const } : {}),

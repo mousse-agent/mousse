@@ -92,6 +92,9 @@ describe('the bot method table', () => {
       'bots.chat.clear': 'full',
       'bots.memory.wipe': 'full',
       'bots.reset': 'full',
+      // About → System instructions: setting the bot up, from a person's window only.
+      'bots.systemInstructions.get': 'full',
+      'bots.systemInstructions.set': 'full',
       'bots.model.setCustom': 'full',
       'bots.schedules.add': 'full',
       'bots.reminders.cancel': 'full',

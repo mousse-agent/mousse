@@ -148,6 +148,8 @@ export class FakeNetwork {
   private readonly helpers = new Map<string, FakeHelper>()
   /** The addresses each identity's helper says it listens on (`hello`'s `routes`); none unless a test sets them. */
   readonly routes = new Map<string, string[]>()
+  /** Each identity's `hello.front` (`serve --front`), sent when its helpers list `front`; none unless a test sets it. */
+  readonly fronts = new Map<string, Record<string, unknown>>()
   /** For each host identity, the grant each caller identity holds there (the helper's numbers; tests may name one). */
   private readonly grants = new Map<string, Map<string, number | string>>()
   /**
@@ -1502,9 +1504,21 @@ export class FakeHelper {
               ? { features: [...this.network.features] }
               : this.lists('grant-roles')
                 ? { features: ['grant-roles'] }
-                : {})
+                : {}),
+            ...(this.lists('front') && this.network.fronts.has(this.identity)
+              ? { front: this.network.fronts.get(this.identity) }
+              : {})
           })
         }
+        case 'front.bound': {
+          if (!this.lists('front')) return reply({ error: 'unknown_op', reason: 'front.bound' })
+          return reply({
+            routes: this.network.routes.get(this.identity) ?? [],
+            unbound: Array.isArray(message.unbound) ? message.unbound : []
+          })
+        }
+        case 'front.found':
+          return reply({})
         case 'routes.available': {
           if (!this.lists('route-readiness')) return reply({ error: 'unknown_op', reason: 'routes.available' })
           const routes = this.network.routes.get(this.identity) ?? []

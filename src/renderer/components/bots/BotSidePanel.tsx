@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
-import { Bot, FolderOpen, Globe, Plus, Settings, X } from '../../lib/icons'
+import { Bot, FolderOpen, Globe, Plus, Settings, Terminal, X } from '../../lib/icons'
+import { BotTerminalView, botTerminalTabLabel, useBotTerminalComputers } from './BotTerminal'
+import { botTerminalsOf, useBotTerminals } from '../../stores/botTerminalsStore'
+import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
 import { browserTabLabel } from '../../lib/surfaces'
 import type { BotChatMessage, BotLaunchedThread, BotSummary } from '../../../shared/bots/personal/chat'
 import type { BotBrowserView } from '../../../shared/bots/personal/browser'
@@ -32,16 +35,20 @@ import './botSidePanel.css'
  * opens. The browser can go full screen: the panel then takes the chat pane's place, the browser alone, until it leaves.
  */
 
-export type BotSideView = 'browser' | 'files' | 'settings'
+export type BotSideView = 'browser' | 'terminal' | 'files' | 'settings'
 
 const VIEWS: ReadonlyArray<{ view: BotSideView; label: string; icon: typeof Globe }> = [
   { view: 'browser', label: 'Browser', icon: Globe },
+  { view: 'terminal', label: 'Terminal', icon: Terminal },
   { view: 'files', label: 'Files', icon: FolderOpen },
   { view: 'settings', label: 'Agent settings', icon: Settings }
 ]
 
-/** A tab of the panel: one of its views, or the picker (`view` null) until one is picked in it. */
-export interface BotSideTab { id: number; view: BotSideView | null }
+/**
+ * A tab of the panel: one of its views, or the picker (`view` null) until one is picked in it. A Terminal tab names the
+ * terminal it shows (`botTerminalsStore`), which outlives the tab's view: only closing the tab ends it.
+ */
+export interface BotSideTab { id: number; view: BotSideView | null; terminal?: string }
 
 /** One tab of the strip: a panel tab, or one browser the Browser tab shows (a page of the bot's, a started thread's). */
 interface StripItem {
@@ -75,6 +82,8 @@ export interface BotSidePanelState {
   closeTab(tabId: number): void
   /** The + of the tab strip: the picker as a new tab (the one already open, when there is one). */
   addPicker(): void
+  /** A new Terminal tab in front, on `node` (null: this computer). */
+  openTerminal(node: string | null): void
   close(): void
   toggle(): void
 }
@@ -82,6 +91,14 @@ export interface BotSidePanelState {
 interface SideState { open: boolean; tabs: BotSideTab[]; active: number }
 
 const pickerOnly = (id: number): SideState => ({ open: false, tabs: [{ id, view: null }], active: id })
+/** The bot's terminals still open, each a tab again (another bot's chat, or this chat opened anew, closed the tabs). */
+const terminalTabs = (botId: string, nextId: { current: number }): BotSideTab[] =>
+  botTerminalsOf(botId).map((terminal) => ({ id: nextId.current++, view: 'terminal', terminal: terminal.id }))
+/** A chat opens its panel closed, on its terminals when it has any, else on the picker. */
+const opening = (botId: string, nextId: { current: number }): SideState => {
+  const tabs = terminalTabs(botId, nextId)
+  return tabs.length ? { open: false, tabs, active: tabs[0]!.id } : pickerOnly(nextId.current++)
+}
 const activeView = (state: SideState) => state.tabs.find((tab) => tab.id === state.active)?.view ?? null
 
 export function useBotSidePanel(botId: string): BotSidePanelState {
@@ -90,7 +107,8 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
   const nextId = useRef(1)
   const [side, setSide] = useState<SideState>(() => {
     const view: BotSideView | null = aboutOpen ? 'settings' : paneOpen ? 'browser' : null
-    return { open: view !== null, tabs: [{ id: 0, view }], active: 0 }
+    if (view === null) return opening(botId, nextId)
+    return { open: true, tabs: [...terminalTabs(botId, nextId), { id: 0, view }], active: 0 }
   })
   const current = useRef(side)
   current.current = side
@@ -118,6 +136,14 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
 
   const pick = useCallback((view: BotSideView) => {
     const state = current.current
+    // Each Terminal picked is a terminal of its own on this computer, as in a thread's panel.
+    if (view === 'terminal') {
+      const terminal = useBotTerminals.getState().open(botId, null)
+      if (activeView(state) === null && state.tabs.some((tab) => tab.id === state.active))
+        return apply({ ...state, open: true, tabs: state.tabs.map((tab) => (tab.id === state.active ? { ...tab, view, terminal } : tab)) })
+      const id = nextId.current++
+      return apply({ open: true, tabs: [...state.tabs, { id, view, terminal }], active: id })
+    }
     const found = state.tabs.find((tab) => tab.view === view)
     if (!found || activeView(state) !== null) return show(view)
     apply({ open: true, tabs: state.tabs.filter((tab) => tab.id !== state.active), active: found.id })
@@ -129,6 +155,9 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
     const state = current.current
     const index = state.tabs.findIndex((tab) => tab.id === tabId)
     if (index < 0) return
+    // A Terminal tab closing ends its shell; nothing else does.
+    const terminal = state.tabs[index]!.terminal
+    if (terminal) useBotTerminals.getState().close(terminal)
     const tabs = state.tabs.filter((tab) => tab.id !== tabId)
     // The last tab closed closes the panel, which opens on the picker next time.
     if (tabs.length === 0) return apply(pickerOnly(nextId.current++))
@@ -144,6 +173,13 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
     apply({ open: true, tabs: [...state.tabs, { id, view: null }], active: id })
   }, [apply])
 
+  const openTerminal = useCallback((node: string | null) => {
+    const terminal = useBotTerminals.getState().open(botId, node)
+    const state = current.current
+    const id = nextId.current++
+    apply({ open: true, tabs: [...state.tabs, { id, view: 'terminal', terminal }], active: id })
+  }, [apply, botId])
+
   const close = useCallback(() => {
     if (current.current.open) apply({ ...current.current, open: false })
   }, [apply])
@@ -155,7 +191,7 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
   useEffect(() => {
     if (shownBot.current === botId) return
     shownBot.current = botId
-    const reset = pickerOnly(nextId.current++)
+    const reset = opening(botId, nextId)
     current.current = reset
     setSide(reset)
   }, [botId])
@@ -178,7 +214,7 @@ export function useBotSidePanel(botId: string): BotSidePanelState {
     else if (!paneOpen && was && state.open && activeView(state) === 'browser') closeTab(state.active)
   }, [paneOpen, show, closeTab])
 
-  return { open: side.open, tabs: side.tabs, active: side.active, view: activeView(side), show, pick, select, closeTab, addPicker, close, toggle }
+  return { open: side.open, tabs: side.tabs, active: side.active, view: activeView(side), show, pick, select, closeTab, addPicker, openTerminal, close, toggle }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -375,6 +411,14 @@ export function BotSidePanel({ bot, state, browser, folder, file, onFile, views 
   const shownPage = pages.find((page) => page.id === browser?.tabId)?.id ?? pages[0]?.id
   const threadView = useThreadBrowserStore((s) => (shownThread ? s.views[shownThread] : undefined))
 
+  // A Terminal tab is named by the computer its terminal runs on.
+  const terminals = useBotTerminals((s) => s.terminals)
+  const terminalComputers = useBotTerminalComputers()
+  const computerName = (terminal: string | undefined): string | null => {
+    const node = terminal ? terminals[terminal]?.node : null
+    return node ? terminalComputers.find((entry) => entry.node === node)?.name ?? UNKNOWN_COMPUTER_NAME : null
+  }
+
   // Full screen holds while a browser is the view in front of an open panel; anything else leaves it.
   const [full, setFull] = useState(false)
   const fullScreen = full && browserFront && (shownThread ? Boolean(threadView) : Boolean(browser))
@@ -433,7 +477,7 @@ export function BotSidePanel({ bot, state, browser, folder, file, onFile, views 
     const front = tab.id === state.active
     if (tab.view !== 'browser') {
       const entry = VIEWS.find((item) => item.view === tab.view)
-      const label = entry?.label ?? 'New tab'
+      const label = tab.view === 'terminal' ? botTerminalTabLabel(computerName(tab.terminal)) : entry?.label ?? 'New tab'
       return [{ key: `panel:${tab.id}`, label, icon: entry?.icon ?? Plus, selected: front, select: () => state.select(tab.id), close: () => state.closeTab(tab.id) }]
     }
     const own: StripItem[] = pages.length
@@ -473,6 +517,10 @@ export function BotSidePanel({ bot, state, browser, folder, file, onFile, views 
   // The browser is watched only while the panel is open: sliding out, it asks for no more pictures.
   else if (view === 'browser') body = open ? <BrowserView bot={bot} view={browser} fullScreen={{ on: fullScreen, toggle: () => setFull(!fullScreen) }}
     tabs={tabs} shown={shownThread} threadView={threadView} /> : null
+  else if (view === 'terminal') {
+    const terminal = state.tabs.find((tab) => tab.id === state.active)?.terminal
+    body = terminal ? <BotTerminalView terminalId={terminal} onOpenElsewhere={state.openTerminal} /> : null
+  }
   else if (view === 'files') body = <FilesView bot={bot} folder={folder} file={file} onFile={onFile} />
   else body = <PanelPicker>
     {VIEWS.filter((entry) => !views || views.includes(entry.view)).map(({ view: entry, label, icon }) => <li key={entry}><PanelPickerRow icon={icon} label={label} onPick={() => pickView(entry)} /></li>)}

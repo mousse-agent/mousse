@@ -17,6 +17,7 @@ import { BotComputerSelect, BotModelRows, BotModelSelect } from './BotRunsOn'
 import { BotFace } from './face/BotFace'
 import { BotDevicesRow } from './BotDevices'
 import { memorySplitText } from './BotMemoryDialog'
+import { BotSystemInstructions } from './BotSystemInstructions'
 import { BotPrompt } from './BotPrompt'
 import { promptCacheState, shortDuration, useMinuteClock } from '../../lib/promptCache'
 import { profilePreferenceKey } from '../../lib/profilePreferences'
@@ -518,8 +519,9 @@ export function BotAboutPanel({ bot, inPanel = false }: { bot: BotSummary; inPan
         <ContextSection view={view} usage={detail?.usage} cache={cache} />
       </Fold>
 
-      <Fold id="prompt" icon={BookOpen} title="Instructions" open={open.includes('prompt')} onToggle={toggle} summary={bot.promptEdited ? 'Edited' : undefined}>
+      <Fold id="prompt" icon={BookOpen} title="Instructions" open={open.includes('prompt')} onToggle={toggle} summary={bot.promptEdited || bot.systemEdited ? 'Edited' : undefined}>
         <BotPrompt bot={bot} />
+        <BotSystemInstructions bot={bot} />
       </Fold>
 
       <Fold id="permissions" icon={ShieldCheck} title="Can use" open={open.includes('permissions')} onToggle={toggle} summary={detail?.fullTrust ? 'Everything' : permissionsSummary(detail)}>

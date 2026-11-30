@@ -1,6 +1,7 @@
 import { spawn } from 'child_process'
 import { join } from 'path'
-import { cliEntryScript } from '../cliLaunch'
+import { cliEntryScript, resolveCliPathForInstall } from '../cliLaunch'
+import { MACOS_LABEL, reloadLaunchAgent, tieLaunchAgentToBundle } from '../../mms/startup/macos'
 import type { ParsedArgs } from '../parseArgs'
 import { exitWithError, writeOutput } from '../output'
 import { createDaemonOwner } from '../daemonOwner'
@@ -370,11 +371,26 @@ async function runForeground(homeFlag?: string): Promise<void> {
   // Dropped here so nothing the daemon starts inherits it.
   const chosen = process.env[DAEMON_OWNER_TOKEN_ENV]
   delete process.env[DAEMON_OWNER_TOKEN_ENV]
+  if (process.platform === 'darwin') await tieLaunchAgentFirst()
   await runDaemonForeground({
     homeDir: resolveMousseHome(homeFlag),
     ...(chosen && /^[0-9a-f]{64}$/.test(chosen) ? { ownerToken: chosen } : {})
   })
 }
+
+/**
+ * A macOS login agent from before agents named their app bundle names it from now on, before this service opens any
+ * socket. When this service is that agent's (launchd started it from the old plist), the agent loads again from the
+ * new one, which ends this process while it waits here and starts the service anew, credited to Mousse. A reload that
+ * has not ended it within `RELOAD_WAIT_MS` lets it start as before (credited from the next login on).
+ */
+async function tieLaunchAgentFirst(): Promise<void> {
+  const tied = await tieLaunchAgentToBundle(resolveCliPathForInstall(process.argv[1])).catch(() => false)
+  if (!tied || process.env.XPC_SERVICE_NAME !== MACOS_LABEL || !reloadLaunchAgent()) return
+  await new Promise((resolve) => setTimeout(resolve, RELOAD_WAIT_MS))
+}
+
+const RELOAD_WAIT_MS = 10_000
 
 async function startDaemon(
   homeFlag: string | undefined,

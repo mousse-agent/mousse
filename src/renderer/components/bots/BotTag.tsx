@@ -2,6 +2,8 @@ import { Children, isValidElement, type CSSProperties, type ReactNode } from 're
 import { BOT_COLOUR_HEX, normalizeBotLook } from '../../../shared/bots/personal/look'
 import { useBotsStore } from '../../stores/botsStore'
 import { useChatsStore } from '../../stores/chatsStore'
+import { parseQualifiedId } from '../../../shared/threadRef'
+import { botIdHere, useSelfNode } from '../../lib/computers'
 import { BotFace } from './face/BotFace'
 import '../../styles/botTag.css'
 
@@ -19,10 +21,13 @@ function tagText(children: ReactNode): string {
  * name the tag was written with, as quiet text.
  */
 export function BotTag({ botId, children }: { botId: string; children?: ReactNode }) {
-  const bot = useBotsStore((s) => s.bots.find((entry) => entry.id === botId))
+  const ref = parseQualifiedId(botId)
+  const self = useSelfNode(Boolean(ref))
+  const id = ref ? botIdHere(ref.node, ref.id, self) : botId
+  const bot = useBotsStore((s) => s.bots.find((entry) => entry.id === id))
   const name = bot?.name ?? (tagText(children) || 'bot')
   if (!bot) return <span className="bot-tag is-gone">@{name}</span>
-  return <button type="button" className="bot-tag" title={`Open ${name}'s chat`} onClick={() => void useChatsStore.getState().openBot(botId)}
+  return <button type="button" className="bot-tag" title={`Open ${name}'s chat`} onClick={() => void useChatsStore.getState().openBot(id)}
     style={{ '--tag-colour': BOT_COLOUR_HEX[normalizeBotLook(bot.look).colour] } as CSSProperties}>
     <span className="bot-tag-face" aria-hidden><BotFace look={bot.look} state="idle" size={16} view="head" still /></span>
     <span className="bot-tag-name">{name}</span>

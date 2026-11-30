@@ -60,9 +60,9 @@
 
 /* ---------- Dialogs ---------- */
 .integration-modal-backdrop { --int-fg: var(--text-primary, #eff0f6); --int-muted: var(--text-secondary, #9298a5); --int-border: var(--border, #ffffff16); --int-bg: var(--bg-primary, #12141a); --int-panel: var(--bg-secondary, #1a1d24); --int-accent: var(--accent, #b5c9fa); --int-ok: var(--success, #7dcea0); --int-danger: var(--danger, #e07a8a); }
-.integration-modal-backdrop { position: fixed; inset: 0; z-index: 100; background: var(--ui-dialog-dim); backdrop-filter: var(--ui-dialog-blur); -webkit-backdrop-filter: var(--ui-dialog-blur); display: grid; place-items: center; padding: 16px; }
-/* Same surface and header as ui/Modal (styles/app.css). */
-.integration-modal { width: min(620px, 100%); max-height: min(90vh, 820px); overflow: auto; background: var(--ui-raised); color: var(--int-fg); font-size: 13px; border-radius: var(--ui-card-radius); box-shadow: var(--ui-dialog-edge), var(--ui-dialog-drop); }
+.integration-modal-backdrop { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 16px; }
+/* On the modal surface (modal-surface.css), with ui/Modal's header (styles/app.css). */
+.integration-modal { width: min(620px, 100%); max-height: min(90vh, 820px); overflow: auto; color: var(--int-fg); font-size: 13px; }
 .integration-modal.wide { width: min(1100px, 100%); }
 /* Content shares the header's 16px inset; fields sit 12px apart, a label 4px above its control. */
 .integration-form { padding: var(--space-12, 12px) var(--space-16, 16px) var(--space-16, 16px); display: grid; gap: var(--space-12, 12px); }

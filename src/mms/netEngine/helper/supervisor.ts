@@ -1,6 +1,6 @@
 import { engineLimits } from '../limits'
 import { helperCode } from './appChannel'
-import { helperBuildMatches } from './process'
+import { glibcNeeded, HELPER_EXIT, HelperExited, HelperNeedsGlibc, helperBuildMatches } from './process'
 import type { EngineHelper } from './connections'
 import type { LaunchedHelper } from './process'
 
@@ -13,13 +13,21 @@ export type HelperStatus =
   | { state: 'running'; generation: number; paused?: string; text?: string }
   | { state: 'restarting'; inMs: number; text?: string; reason?: string }
   | { state: 'mismatch'; text: string }
+  /** The loader refused the helper: this computer's glibc is older than `glibc`. No restart follows. */
+  | { state: 'needs_glibc'; glibc: string; text: string }
 
 export const HELPER_TEXT = {
   notInBuild: 'Not in this build',
   anotherRunning: 'Another helper is still running',
   keepsStopping: 'Networking helper keeps stopping (retrying)',
   mismatch: "Networking helper doesn't match this app",
-  paused: 'Paused until a removal is saved'
+  paused: 'Paused until a removal is saved',
+  keystoreLocked: 'Waiting for the Keychain to unlock',
+  otherBuild: "This build can't read this computer's network key",
+  storeFailed: "Couldn't save the network key in the Keychain",
+  newKeyLost: "Couldn't read this computer's new network key",
+  keyLost: "This computer's network key is gone",
+  needsGlibc: (version: string) => `Networking needs glibc ${version} or newer`
 } as const
 
 /** A launch that found no helper binary. */
@@ -64,6 +72,17 @@ export class HelperSupervisor {
       expectedBuild?(): string | undefined
       /** The endpoint belongs to another profile (`wrong_profile`): it is set aside, and the next start makes one. */
       wrongProfile(): void
+      /**
+       * The helper exited saying this computer's key is gone for good (`identity_lost`). `again`: the endpoint went
+       * aside and the next start makes a new one at once; `backoff`: it could not go aside; `stop`: no new one may
+       * be made (the one made last was lost too).
+       */
+      identityLost?(): 'again' | 'backoff' | 'stop'
+      /**
+       * A failure no restart fixes stopped the restarts: `text` is what the switch shows until networking is started
+       * again (the switch, or the app's next start).
+       */
+      stopped?(text: string): void
       now?(): number
       log?(message: string): void
     }
@@ -133,7 +152,13 @@ export class HelperSupervisor {
         this.set({ state: 'not_in_build', text: HELPER_TEXT.notInBuild })
         return
       }
-      this.exited(generation, this.now(), error instanceof Error ? error.message : String(error))
+      if (error instanceof HelperNeedsGlibc) return this.needsGlibc(error.version)
+      this.exited(
+        generation,
+        this.now(),
+        error instanceof Error ? error.message : String(error),
+        error instanceof HelperExited ? error.code : null
+      )
       return
     }
     if (generation !== this.generation || !this.running) {
@@ -144,9 +169,11 @@ export class HelperSupervisor {
     const current = { generation, launched } as NonNullable<typeof this.current>
     this.current = current
     this.set({ state: 'starting', step: 'hello' })
-    void launched.exited.then(({ code, signal, stderr }) =>
-      this.exited(generation, startedAt, lastWords(stderr) || `exited ${code ?? signal}`)
-    )
+    void launched.exited.then(({ code, signal, stderr }) => {
+      const glibc = glibcNeeded(stderr)
+      if (glibc && generation === this.generation && this.running) return this.needsGlibc(glibc)
+      this.exited(generation, startedAt, lastWords(stderr) || `exited ${code ?? signal}`, code)
+    })
     let helper: EngineHelper
     try {
       helper = await this.deps.use(launched.pipe)
@@ -190,13 +217,50 @@ export class HelperSupervisor {
     this.deps.mismatch()
   }
 
-  /** A start failed or the helper exited: unless it was asked to stop, it starts again after the backoff. */
-  private exited(generation: number, startedAt: number, reason: string): void {
+  /** The loader refused the helper for an old glibc: no restart can fix that, so none follows until a start. */
+  private needsGlibc(version: string): void {
+    this.running = false
+    this.generation += 1
+    this.current = undefined
+    this.deps.log?.(`network helper cannot start: this computer's glibc is older than ${version}`)
+    this.set({ state: 'needs_glibc', glibc: version, text: HELPER_TEXT.needsGlibc(version) })
+  }
+
+  /** No restart can fix what stopped it: the restarts stop and the switch says why until it is started again. */
+  private halt(text: string): void {
+    this.running = false
+    this.generation += 1
+    this.current = undefined
+    this.deps.stopped?.(text)
+    this.set({ state: 'off' })
+  }
+
+  /**
+   * A start failed or the helper exited: unless it was asked to stop, it starts again after the backoff. Its exit
+   * status decides the rest (`HELPER_EXIT`): a lost key is replaced, a locked keystore is waited for without counting
+   * as a quick exit, and another build's key or one that could not be stored stops the restarts.
+   */
+  private exited(generation: number, startedAt: number, reason: string, code: number | null): void {
     if (generation !== this.generation || !this.running) return
     this.current = undefined
     const limits = engineLimits()
     const now = this.now()
-    this.deps.log?.(`network helper stopped: ${reason}`)
+    this.deps.log?.(`network helper stopped: ${reason}${code === null ? '' : ` (status ${code})`}`)
+    if (code === HELPER_EXIT.keystoreOtherBuild) return this.halt(HELPER_TEXT.otherBuild)
+    if (code === HELPER_EXIT.keystoreStoreFailed) return this.halt(HELPER_TEXT.storeFailed)
+    if (code === HELPER_EXIT.identityLost) {
+      // Without a way to replace the key here, a restart cannot help: the restarts stop and the switch says why.
+      if (!this.deps.identityLost) return this.halt(HELPER_TEXT.keyLost)
+      const next = this.deps.identityLost()
+      if (next === 'stop') return this.halt(HELPER_TEXT.newKeyLost)
+      if (next === 'again') {
+        this.set({ state: 'restarting', inMs: 0, reason })
+        this.timer = setTimeout(() => void this.cycle(), 0)
+        this.timer.unref?.()
+        return
+      }
+    }
+    const locked = code === HELPER_EXIT.keystoreLocked
     let text: string | undefined
     if (LOCK_HELD.test(reason)) {
       // The last helper may still be letting go of the endpoint: try again soon, for a while.
@@ -213,9 +277,10 @@ export class HelperSupervisor {
     if (now - startedAt >= limits.helperUpResetMs) {
       this.failures = 0
       this.fastExits = 0
-    } else this.fastExits += 1
+    } else if (!locked) this.fastExits += 1
     const inMs = Math.min(limits.helperRestartFirstMs * 2 ** Math.min(this.failures, 30), limits.helperRestartMaxMs)
     this.failures += 1
+    if (!text && locked) text = HELPER_TEXT.keystoreLocked
     if (!text && this.fastExits >= limits.helperFastExits) text = HELPER_TEXT.keepsStopping
     this.set({ state: 'restarting', inMs, reason, ...(text ? { text } : {}) })
     this.timer = setTimeout(() => void this.cycle(), inMs)

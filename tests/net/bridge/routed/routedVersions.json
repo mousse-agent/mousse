@@ -134,15 +134,15 @@
     "digest": "654615c0ceab0f4f",
     "security": "23c8269058d1b9db"
   },
-  "files.search": {
-    "version": 1,
-    "digest": "1b098c3cb6018928",
-    "security": "23c8269058d1b9db"
-  },
   "files.save": {
     "version": 2,
     "digest": "deeb1b534049ea69",
     "security": "4ad9001de2441ed0"
+  },
+  "files.search": {
+    "version": 1,
+    "digest": "1b098c3cb6018928",
+    "security": "23c8269058d1b9db"
   },
   "files.stat": {
     "version": 1,
@@ -574,6 +574,36 @@
     "digest": "232e8492957800bd",
     "security": "2455464eaace895f"
   },
+  "pty.bot.create": {
+    "version": 1,
+    "digest": "4a26906803c54cef",
+    "security": "143fc049335346bd"
+  },
+  "pty.bot.isAlive": {
+    "version": 1,
+    "digest": "6dfbdcbe438e89a9",
+    "security": "fcd749226b70cb0e"
+  },
+  "pty.bot.kill": {
+    "version": 1,
+    "digest": "6dfbdcbe438e89a9",
+    "security": "033affbc45b2f8b1"
+  },
+  "pty.bot.outputSince": {
+    "version": 1,
+    "digest": "2010a452e84ec30c",
+    "security": "fcd749226b70cb0e"
+  },
+  "pty.bot.resize": {
+    "version": 1,
+    "digest": "b38a82e1cb20b6da",
+    "security": "dc475c20d8902270"
+  },
+  "pty.bot.write": {
+    "version": 1,
+    "digest": "ea4b9c91e3f14bc4",
+    "security": "dc475c20d8902270"
+  },
   "pty.create": {
     "version": 3,
     "digest": "9f94ef2e8884c0a8",
@@ -780,13 +810,13 @@
     "security": "72e89bafebed915a"
   },
   "routed.stream.close": {
-    "version": 1,
-    "digest": "be8d58f94ee217ef",
+    "version": 2,
+    "digest": "f1e5dce141a8cf04",
     "security": "2455464eaace895f"
   },
   "routed.stream.open": {
-    "version": 1,
-    "digest": "be8d58f94ee217ef",
+    "version": 2,
+    "digest": "f1e5dce141a8cf04",
     "security": "2455464eaace895f"
   },
   "runs.cancelPause": {
