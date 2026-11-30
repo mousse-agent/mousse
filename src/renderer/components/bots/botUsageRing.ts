@@ -85,8 +85,9 @@ export const READING_USAGE = 'Reading usage…'
 
 /**
  * The ring and tooltip for a bot of another computer, from what its computer told (`BotTalkUsage`, `bots.usage`):
- * undefined, nothing heard yet; null, that computer is too old to tell. A limit whose reset has passed since counts as
- * started over, and old numbers say when they are from, as a reading here does. `home` names that computer.
+ * undefined, nothing heard yet; null, that computer is too old to tell. A pooled limit takes the newest step of its
+ * sign-ins' resets that has passed; any other limit whose reset has passed since counts as started over. Old numbers say
+ * when they are from, as a reading here does. `home` names that computer.
  */
 export function remoteUsageReading(usage: BotTalkUsage | null | undefined, now: number, home: string): BotUsageReading {
   if (usage === undefined) return { tooltip: READING_USAGE }
@@ -96,7 +97,16 @@ export function remoteUsageReading(usage: BotTalkUsage | null | undefined, now: 
   if (usage.state !== 'shown') return { tooltip: NO_USAGE_INFO }
   const note = staleNote(usage.readAt, now)
   const dated = (reading: BotUsageReading): BotUsageReading => (note ? { ...reading, tooltip: `${reading.tooltip}\n${note}` } : reading)
-  const limits = (usage.limits ?? []).map((limit) => ({ ...limit, left: remainingNow({ remainingPercent: limit.left, ...(limit.resetsAt ? { resetsAt: limit.resetsAt } : {}) }, now) ?? limit.left }))
+  const limits = (usage.limits ?? []).map((limit): BotUsageLimit => {
+    // A pooled limit follows its sign-ins' resets one by one, as that computer worked them out.
+    if (limit.steps) {
+      const step = limit.steps.filter((each) => Date.parse(each.at) <= now).at(-1)
+      const current = step ?? limit
+      return { label: limit.label, left: current.left, ...(current.resetsAt ? { resetsAt: current.resetsAt } : {}) }
+    }
+    // A limit's own window starts over when it resets.
+    return { label: limit.label, left: remainingNow({ remainingPercent: limit.left, ...(limit.resetsAt ? { resetsAt: limit.resetsAt } : {}) }, now) ?? limit.left, ...(limit.resetsAt ? { resetsAt: limit.resetsAt } : {}) }
+  })
   if (limits.length) {
     const pooled = usage.accounts ? `\n${usage.accounts.active} of ${usage.accounts.total} accounts active` : ''
     return dated({ left: Math.min(...limits.map((limit) => limit.left)), tooltip: usageTooltip(limits, now) + pooled })

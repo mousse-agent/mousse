@@ -190,6 +190,11 @@ interface BotsState {
    * its chat (`bots.usage`); null when that computer is too old to tell. This computer's bots read their own.
    */
   talkUsage: Record<string, BotTalkUsage | null>
+  /**
+   * The revision of each such bot's model rows there, as its computer told it with the usage to a window at Full
+   * (`BotTalkRow.rows`): a change there (Talk, a work row, Images, a custom slot) reads `modelInfo` again.
+   */
+  modelRows: Record<string, string>
   /** Adds a line to the bot's chat for the owner alone. */
   addNote(botId: string, text: string, error?: boolean): void
   /** Reads the bot's slots and models again (`modelInfo`); the error's words when they could not be read, else null. */
@@ -361,6 +366,8 @@ const created = new Set<string>()
 const readSeq = new Map<string, number>()
 /** The bots of other computers whose chats this window shows, by how many views show each (`focusRemote`). */
 const focusedRemote = new Map<string, number>()
+/** How many `bots.model.get` reads each bot's `modelInfo` has asked: only the newest one's answer is kept. */
+const modelReads = new Map<string, number>()
 /** Bots deleted in this profile: a list that was on its way when one was deleted never brings it back. */
 const removed = new Set<string>()
 /**
@@ -576,7 +583,12 @@ export const useBotsStore = create<BotsState>((set, get) => {
       }),
       events.onReply?.((event) => noteBotReply(event)),
       events.onUsage?.((event) => {
-        if (typeof event?.botId === 'string') set((state) => ({ talkUsage: { ...state.talkUsage, [event.botId]: event.usage ?? null } }))
+        if (typeof event?.botId !== 'string') return
+        const rows = typeof event.rows === 'string' ? event.rows : undefined
+        set((state) => ({
+          talkUsage: { ...state.talkUsage, [event.botId]: event.usage ?? null },
+          ...(rows !== state.modelRows[event.botId] ? { modelRows: rows ? { ...state.modelRows, [event.botId]: rows } : withoutKey(state.modelRows, event.botId) } : {})
+        }))
       }),
       events.onMessage?.((event) => { if (event?.botId && event.message) putMessages(event.botId, [event.message]) }),
       events.onActivity?.((event) => {
@@ -594,7 +606,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
   return {
     profileId: null, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
     reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, aboutOpen: false, aboutFocus: null, dialog: null,
-    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, talkUsage: {}, marks: {}, filter: DEFAULT_BOT_FILTER,
+    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER,
 
     activate(profileId) {
       if (get().profileId === profileId) return
@@ -615,7 +627,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       clearBotLiveReplies()
       set({ profileId, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
         reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, aboutOpen: false, aboutFocus: null, dialog: null,
-    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, talkUsage: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
+    memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, talkUsage: {}, modelRows: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
       marksInFlight = 0
       listShown = false
       subscribe()
@@ -843,9 +855,12 @@ export const useBotsStore = create<BotsState>((set, get) => {
 
     async loadModelInfo(botId) {
       const owner = epoch
+      // A read asked for later wins: one that started before a change and answers after it is older than what is shown.
+      const asked = (modelReads.get(botId) ?? 0) + 1
+      modelReads.set(botId, asked)
       try {
         const info = await bots().model(botId)
-        if (owner === epoch) set((state) => ({ modelInfo: { ...state.modelInfo, [botId]: info } }))
+        if (owner === epoch && modelReads.get(botId) === asked) set((state) => ({ modelInfo: { ...state.modelInfo, [botId]: info } }))
         return null
       } catch (cause) {
         return errorText(cause)
@@ -1302,6 +1317,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
             details: withoutKey(state.details, botId),
             modelInfo: withoutKey(state.modelInfo, botId),
             talkUsage: withoutKey(state.talkUsage, botId),
+            modelRows: withoutKey(state.modelRows, botId),
             live: withoutKey(state.live, botId),
             pending: withoutKey(state.pending, botId),
             marks,

@@ -2,7 +2,7 @@ import type { NodeId } from '../../../shared/net'
 import { qualifyId } from '../../../shared/threadRef'
 import type { RemoteBotChatListener, RemoteBotChats } from './RemoteBotChats'
 import { qualifyBotResult } from './botIds'
-import { readBotTalkUsage, type BotTalkUsage, type BotTalkUsageEvent } from '../../../shared/bots/personal/talkUsage'
+import { readBotTalkRow, type BotTalkUsage, type BotTalkUsageEvent } from '../../../shared/bots/personal/talkUsage'
 
 /** The events a window hears of a bot of another computer while it shows its chat, named as this computer names it. */
 export type AttachedBotEvent = 'bots.message' | 'bots.changed' | 'bots.activity' | 'bots.reply' | 'bots.usage'
@@ -29,6 +29,8 @@ interface Held {
   opening?: Promise<void>
   /** The usage its computer told last (`bots.usage`): undefined before any, null when that computer is too old to tell. */
   usage?: BotTalkUsage | null
+  /** The revision of the bot's model rows it told with it, at Full (`BotTalkRow.rows`). */
+  rows?: string
 }
 
 const keyOf = (node: NodeId, botId: string): string => `${node}\u0000${botId}`
@@ -142,7 +144,7 @@ export class AttachedBots {
   }
 
   private emitUsage(held: Held): void {
-    this.options.emit('bots.usage', { botId: held.qualified, usage: held.usage ?? null } satisfies BotTalkUsageEvent)
+    this.options.emit('bots.usage', { botId: held.qualified, usage: held.usage ?? null, ...(held.rows ? { rows: held.rows } : {}) } satisfies BotTalkUsageEvent)
   }
 
   private listener(held: Held): RemoteBotChatListener {
@@ -150,9 +152,13 @@ export class AttachedBots {
     return {
       // Only what the header shows, checked; a computer from before it tells nothing, and the window says to update it.
       usage: (value) => {
-        const usage = value === undefined ? null : readBotTalkUsage(value)
-        if (usage === undefined) return
+        const told = value === undefined ? null : readBotTalkRow(value)
+        if (told === undefined) return
+        // The row goes again for anything about the bot: the windows hear the usage only when it changed.
+        const usage = told?.usage ?? null
+        if (held.usage !== undefined && JSON.stringify([held.usage, held.rows]) === JSON.stringify([usage, told?.rows])) return
         held.usage = usage
+        held.rows = told?.rows
         this.emitUsage(held)
       },
       message: (message) => this.options.emit('bots.message', { botId: qualified, message: qualifyBotResult(node, message) as Record<string, unknown> }),

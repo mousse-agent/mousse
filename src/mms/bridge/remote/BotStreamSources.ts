@@ -1,5 +1,5 @@
 import type { BotChatMessage, BotChip, BotSummary } from '../../../shared/bots/personal/chat'
-import type { BotTalkUsage } from '../../../shared/bots/personal/talkUsage'
+import type { BotTalkRow } from '../../../shared/bots/personal/talkUsage'
 import type { BotTalkUsages } from './botTalkUsage'
 import type { ModelListRevisionPort } from './modelListRevision'
 import type { BotAttention } from '../../../shared/bots/personal/telling'
@@ -67,27 +67,22 @@ export interface BotsFeedSnapshot {
 export interface BotStreamSnapshot {
   kind: 'mousse.bot'
   version: 1
-  bot: BotFeedRow
+  bot: BotStreamRow
   page: RemoteBotPage
-  /**
-   * The usage of the provider the bot talks on, as its header rings it (`BotTalkUsage`); each change comes as
-   * `bots.usage`. Absent from an older computer, which the reader's window then names.
-   */
-  usage?: BotTalkUsage
 }
 
 /**
- * A bot's stream records: a chat row added or changed, the bot's row, the usage of the provider it talks on, its live
- * chip and its reply as it is written.
+ * The bot's row on its own chat stream: as the feed has it, with `talk`, the usage of the provider it talks on as its
+ * header rings it (and `rows` for a reader at Full, `BotTalkRow`). It goes with the row, in the snapshot and in each
+ * `bots.changed`, records a reader from before it already takes, so a reader that was not listening yet catches up from
+ * the stream like any other row. Absent from an older computer, which the reader's window then names.
  */
+export type BotStreamRow = BotFeedRow & { talk?: BotTalkRow }
+
+/** A bot's stream records: a chat row added or changed, the bot's row, its live chip and its reply as it is written. */
 export interface BotStreamEvents {
   'bots.message': { botId: string; message: RemoteBotMessage }
-  'bots.changed': { botId: string; bot: BotFeedRow }
-  /**
-   * The usage of the provider the bot talks on, each time it changes (`BotTalkUsage`). Display only, never stored; a
-   * reader that opens the stream later gets it in the snapshot.
-   */
-  'bots.usage': { botId: string; usage: BotTalkUsage }
+  'bots.changed': { botId: string; bot: BotStreamRow }
   'bots.activity': { botId: string; activationId: string; chip: BotChip | null; status?: string }
   /**
    * The bot's chat turn writing its reply, from the bot's home thread: the reply's text so far (`text`, assistant rows
@@ -246,10 +241,10 @@ export function botsFeedSource(services: BotStreamsServices, reader: string, mod
 }
 
 /**
- * One bot's chat for `reader`, which must reach it: its row, its newest messages and, with `talkUsage`, the usage of the
- * provider it talks on, then each change as it comes.
+ * One bot's chat for `reader`, which must reach it: its row (with `talkUsage`, the usage of the provider it talks on
+ * as its `talk`) and its newest messages, then each change as it comes.
  */
-export function botStreamSource(services: BotStreamsServices, reader: string, botId: string, talkUsage?: Pick<BotTalkUsages, 'usage' | 'watch'>): Source {
+export function botStreamSource(services: BotStreamsServices, reader: string, botId: string, talkUsage?: Pick<BotTalkUsages, 'usage' | 'watch' | 'rows'>): Source {
   const port = (): BotStreamsBotsPort => {
     const bots = services.personalBots
     if (!bots) throw new NetError('stream_unknown', 'This bot is gone.')
@@ -258,7 +253,20 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
   const reached = (): void => {
     if (services.botReach && !services.botReach.canReach(botId, reader)) throw new NetError('stream_unknown', 'This bot is gone.')
   }
-  const row = (): BotFeedRow => {
+  /** Whether the gate here lets the reader through at Full now: only then does `talk` carry the rows' revision. */
+  const full = (): boolean => {
+    try {
+      return services.botReach?.grant?.(reader) === 'full'
+    } catch {
+      return false
+    }
+  }
+  const talk = (): BotTalkRow | undefined => {
+    if (!talkUsage) return undefined
+    const rows = full() ? talkUsage.rows(botId) : undefined
+    return { usage: talkUsage.usage(botId), ...(rows ? { rows } : {}) }
+  }
+  const row = (): BotStreamRow => {
     const bots = port()
     let summary: BotSummary
     try {
@@ -266,7 +274,8 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
     } catch {
       throw new NetError('stream_unknown', 'This bot is gone.')
     }
-    return rowOf(bots, summary)
+    const told = talk()
+    return { ...rowOf(bots, summary), ...(told ? { talk: told } : {}) }
   }
   return {
     snapshot: () => {
@@ -276,8 +285,7 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         kind: 'mousse.bot',
         version: 1,
         bot,
-        page: fittedBotPage(port().service.chatList(botId), botId),
-        ...(talkUsage ? { usage: talkUsage.usage(botId) } : {})
+        page: fittedBotPage(port().service.chatList(botId), botId)
       }
       return mmsJson(snapshot)
     },
@@ -308,7 +316,7 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         pending = setTimeout(() => {
           pending = undefined
           if (stopped) return
-          let next: BotFeedRow
+          let next: BotStreamRow
           try {
             next = row()
           } catch {
@@ -367,18 +375,16 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
       bots.events.on('activity', activity)
       services.orchestrator.on('thread-message', added)
       services.orchestrator.on('thread-message-updated', updated)
-      // Display-only, so a reader from before it ignores it; a reader that opens the stream later has it in its snapshot.
-      // What reading the offered entries changes, right after the stream opens, is a fresh snapshot instead:
-      // the reader may not hear notes yet, and a snapshot is kept for it.
-      const offUsage = talkUsage?.watch(
-        botId,
-        (usage) => send({ type: 'bots.usage', ephemeral: true, data: { botId, usage } satisfies BotStreamEvents['bots.usage'] }),
-        () => send({ snapshot: true })
-      )
+      // The usage changed (a reading kept, the entries read, the model it talks on): the row goes again with it, kept
+      // like any row, so a reader that was not listening yet still gets it. The rows' revision moves with `changed`.
+      const offUsage = talkUsage?.watch(botId, () => refreshRow())
+      // The reader's level here changed: below Full, its row no longer carries the rows' revision.
+      const offReach = talkUsage ? services.botReach?.onChange(refreshRow) : undefined
       return () => {
         stopped = true
         if (pending !== undefined) clearTimeout(pending)
         offUsage?.()
+        offReach?.()
         bots.events.off('changed', changed)
         bots.events.off('message', message)
         bots.events.off('activity', activity)

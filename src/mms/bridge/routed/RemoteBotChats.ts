@@ -64,8 +64,8 @@ export interface RemoteBotChatListener {
   /** The bot's row, from its chat stream. */
   row?(bot: BotFeedRow): void
   /**
-   * The usage of the provider the bot talks on, as its computer told it, unchecked: from the snapshot (undefined when
-   * that computer is too old to tell) and from each display-only `bots.usage` after it.
+   * The usage of the provider the bot talks on, as its computer told it with the bot's row (`talk`, `BotTalkRow`),
+   * unchecked: from the snapshot and each `bots.changed` after it; undefined from a computer too old to tell.
    */
   usage?(usage: unknown): void
   /** A display-only note (`bots.activity`, `bots.reply`): shown, never kept. */
@@ -171,10 +171,7 @@ export class RemoteBotChats {
       (code) => this.ended(chat, code),
       this.streamOptions(node, botId),
       // Display only: passed on as it comes, never written.
-      (type, data) => {
-        if (type !== 'bots.usage') this.each(chat, (listener) => listener.delta?.(type, data))
-        else if (isRecord(data) && data.botId === botId && isRecord(data.usage)) this.each(chat, (listener) => listener.usage?.(data.usage))
-      }
+      (type, data) => this.each(chat, (listener) => listener.delta?.(type, data))
     )
     if (this.closed || this.chats.get(keyOf(node, botId)) !== chat || !chat.listeners.size) {
       handle.close()
@@ -199,8 +196,7 @@ export class RemoteBotChats {
     if (!isRecord(value) || value.kind !== 'mousse.bot' || !isRecord(value.page) || !Array.isArray(value.page.messages)) return
     const messages = value.page.messages.filter(isMessage)
     this.trimmed(this.options.safely('copy a bot chat',() => this.options.store.replaceChat(chat.node, chat.botId, messages, this.kept())))
-    if (isRecord(value.bot)) this.each(chat, (listener) => listener.row?.(value.bot as unknown as BotFeedRow))
-    this.each(chat, (listener) => listener.usage?.(value.usage))
+    if (isRecord(value.bot)) this.row(chat, value.bot)
     this.each(chat, (listener) => listener.changed?.())
     this.each(chat, (listener) => listener.snapshot?.())
   }
@@ -214,8 +210,15 @@ export class RemoteBotChats {
       this.each(chat, (listener) => listener.changed?.())
       this.each(chat, (listener) => listener.message?.(message))
     } else if (type === 'bots.changed' && isRecord(data.bot)) {
-      this.each(chat, (listener) => listener.row?.(data.bot as unknown as BotFeedRow))
+      this.row(chat, data.bot)
     }
+  }
+
+  /** The bot's row from its chat stream: the usage it carries (`talk`) is told apart, and the row goes on without it. */
+  private row(chat: OpenChat, bot: Record<string, unknown>): void {
+    const { talk, ...row } = bot
+    this.each(chat, (listener) => listener.row?.(row as unknown as BotFeedRow))
+    this.each(chat, (listener) => listener.usage?.(talk))
   }
 
   /** The chats open here, which the total cap never takes. */

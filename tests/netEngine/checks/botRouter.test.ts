@@ -562,7 +562,6 @@ describe('a window’s calls about a bot of another computer', () => {
     expect(ownerChat()).not.toContain('hi')
   }, 60_000)
 
-  // Last: reading the laptop's entries again makes its chat's snapshot again, which takes the place of the copy here.
   it('tells a window that shows the chat what is left of the provider the bot talks on there, never this computer’s own reading, and each change', async () => {
     const bots = owner.mms.personalBots!
     // The owner's entries and their kept readings, set by hand: no provider is read on either computer.
@@ -586,9 +585,9 @@ describe('a window’s calls about a bot of another computer', () => {
     bots.events.emit('changed', { botId: keeper })
     await viewer.dispatch('bots.focus', { botId: q, focused: true })
     try {
-      await vi.waitFor(() => expect(told().at(-1)).toEqual({
+      await vi.waitFor(() => expect(told().at(-1)).toMatchObject({
         botId: q,
-        usage: { state: 'shown', provider: 'openrouter', limits: [{ label: '5-hour', left: 64 }], accounts: { active: 1, total: 1 }, readAt: expect.any(String) }
+        usage: { state: 'shown', provider: 'openrouter', limits: [{ label: '5-hour', left: 64, steps: [] }], accounts: { active: 1, total: 1 }, readAt: expect.any(String) }
       }), { timeout: 20_000 })
       // Only what the header shows: no account, proxy, plan, nor this computer's own reading (99% left).
       expect(JSON.stringify(told().map((event) => event.usage))).not.toMatch(/owner@example\.com|acct-1|127\.0\.0\.1|Max|"left":99/)

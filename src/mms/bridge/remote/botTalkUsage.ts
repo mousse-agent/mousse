@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from 'node:crypto'
 import type { ProviderUsage } from '../../../shared/providerAuth'
 import type { LlmProviderOption } from '../../../shared/settings'
 import type { BotModelPick, BotModelSlots } from '../../../shared/bots/personal/definition'
@@ -6,10 +7,11 @@ import { botTalkUsageOf, nextReading, talkPickOf, type BotTalkUsage } from '../.
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { cachedUsage, onUsageKept, usageSlotList } from '../../protocol/usageReads'
 import { usageWatch } from '../../protocol/usageWatch'
+import type { ModelListRevisionPort } from './modelListRevision'
 
 /**
- * The usage a bot's chat stream tells another device (`bots.usage`): of the provider entry the bot talks on, from the
- * readings this computer keeps for its own windows. While a device shows the chat it is read every 5 minutes through
+ * The usage a bot's chat stream tells another device (its row's `talk`): of the provider entry the bot talks on, from
+ * the readings this computer keeps for its own windows. While a device shows the chat it is read every 5 minutes through
  * the same watch a window's ring uses (`usageWatch.ts`), so the provider's cadence, cache and backoff hold and a device
  * adds no reads of its own. Only `BotTalkUsage` leaves: never the reading.
  */
@@ -17,6 +19,8 @@ import { usageWatch } from '../../protocol/usageWatch'
 export interface BotTalkUsageDeps {
   /** The bot's rows; throws for a bot that is gone. */
   slots(botId: string): BotModelSlots
+  /** Everything of the bot's models a window sets up (its rows, Images, custom slots), for `rows`; throws for a bot that is gone. */
+  setup?(botId: string): unknown
   /** The entries and models this computer offers, for the logo of the one the bot talks on. */
   listing(): Promise<LlmProviderOption[]>
   /** The providers the usage page lists (`usageSlotList`). */
@@ -29,6 +33,11 @@ export interface BotTalkUsageDeps {
   onKept(listener: (id: string) => void): () => void
   /** Hears a bot's change (its rows may have changed): `changed` and `message` of the bots' events. */
   onBotChanged(listener: (botId: string) => void): () => void
+  /**
+   * Hears this computer's model list change (`ModelListRevision`): an entry added, turned on, signed in or out, its models
+   * changed. The offered entries and the usage page's providers are read again then.
+   */
+  onModelsChanged?(listener: () => void): () => void
   clock?: () => number
 }
 
@@ -45,6 +54,8 @@ export class BotTalkUsages {
   private listingRead: Promise<void> | undefined
   /** The reading shown of each provider: a failed read keeps the numbers before it (`nextReading`). */
   private readonly shown = new Map<string, ProviderUsage>()
+  /** Makes `rows` opaque: the same rows give the same revision in this run, and it can't be matched to any rows. */
+  private readonly salt = randomBytes(16)
 
   constructor(private readonly deps: BotTalkUsageDeps) {}
 
@@ -86,6 +97,19 @@ export class BotTalkUsages {
     return botTalkUsageOf(this.reading(slot), pick.model, this.now(), listing.id)
   }
 
+  /**
+   * An opaque revision of the bot's model setup here (`BotTalkRow.rows`): a salted digest that moves whenever a row,
+   * Images or a custom slot changes, whether Talk's entry did or not. Undefined when it can't be read.
+   */
+  rows(botId: string): string | undefined {
+    if (!this.deps.setup) return undefined
+    try {
+      return createHash('sha256').update(this.salt).update(JSON.stringify(this.deps.setup(botId))).digest('base64url').slice(0, 16)
+    } catch {
+      return undefined
+    }
+  }
+
   /** Reads the offered entries when they are older than a minute, or when `pick` is not among them. */
   private freshListing(pick: BotModelPick | null): Promise<void> {
     const known = !pick || !isPinned(pick) || this.listing?.some((entry) => entry.instanceId === pick.instanceId && entry.models.some((model) => model.id === pick.model))
@@ -98,12 +122,11 @@ export class BotTalkUsages {
 
   /**
    * Tells `push` each change of the bot's usage while a device shows its chat: a new reading of its provider, a change
-   * of the row it talks on, the offered entries read. Keeps its provider read while it rings (or has no reading yet).
-   * The offered entries are read (when not fresh, or the pick is not among them) right after the stream opens and when
-   * the bot moves to another entry, maybe before the device listens to its display-only notes: a change that read makes
-   * goes to `refresh` instead (the stream's snapshot is made again, and kept).
+   * of the row it talks on, the offered entries read again (also when this computer's model list changed, so an entry
+   * that becomes available is found with the bot's pick unchanged). Keeps its provider read while it rings (or has no
+   * reading yet).
    */
-  watch(botId: string, push: (usage: BotTalkUsage) => void, refresh: (usage: BotTalkUsage) => void = push): () => void {
+  watch(botId: string, push: (usage: BotTalkUsage) => void): () => void {
     let stopped = false
     let last = JSON.stringify(this.usage(botId))
     let pick = this.talk(botId)
@@ -116,16 +139,16 @@ export class BotTalkUsages {
       leased = slot
       this.deps.watch(slot)
     }
-    const update = (tell = push): void => {
+    const update = (): void => {
       if (stopped) return
       const next = JSON.stringify(this.usage(botId))
       if (next !== last) {
         last = next
-        tell(JSON.parse(next) as BotTalkUsage)
+        push(JSON.parse(next) as BotTalkUsage)
       }
       lease(false)
     }
-    void this.freshListing(pick).then(() => update(refresh))
+    void this.freshListing(pick).then(update)
     const offKept = this.deps.onKept((id) => {
       if (id === this.slotOf(pick)) update()
     })
@@ -136,9 +159,14 @@ export class BotTalkUsages {
       pick = now
       leased = undefined
       update()
-      // What reading the entries again changes is kept as a fresh snapshot: a device that opens the stream meanwhile may
-      // not hear a note yet.
-      void this.freshListing(pick).then(() => update(refresh))
+      void this.freshListing(pick).then(update)
+    })
+    const offModels = this.deps.onModelsChanged?.(() => {
+      if (stopped) return
+      // Read the entries again even with the pick unchanged: its entry may have become available, or gone.
+      this.listingAt = 0
+      update()
+      void this.freshListing(pick).then(update)
     })
     const timer = setInterval(() => lease(true), TALK_WATCH_ASK_MS)
     timer.unref?.()
@@ -147,20 +175,25 @@ export class BotTalkUsages {
       clearInterval(timer)
       offKept()
       offChanged()
+      offModels?.()
     }
   }
 }
 
 const sources = new WeakMap<object, BotTalkUsages>()
 
-/** The profile's bot usage for its bots' chat streams, made on first use; none without bots. */
-export function botTalkUsages(mms: MmsProfileServices): BotTalkUsages | undefined {
+/**
+ * The profile's bot usage for its bots' chat streams, made on first use; none without bots. `models` is this computer's
+ * model-list revision, the one its lists and bots feed carry.
+ */
+export function botTalkUsages(mms: MmsProfileServices, models?: ModelListRevisionPort): BotTalkUsages | undefined {
   const bots = mms.personalBots
   if (!bots) return undefined
   let source = sources.get(mms)
   if (!source) {
     source = new BotTalkUsages({
       slots: (botId) => bots.ownerSlots(botId),
+      setup: (botId) => ({ slots: bots.ownerSlots(botId), image: bots.imagePick(botId), custom: bots.customSlots(botId) }),
       listing: async () => (await mms.harness?.llmProviders({ kind: 'device' })) ?? [],
       usageSlots: () => usageSlotList(mms),
       cached: (id) => cachedUsage(mms, id),
@@ -176,7 +209,8 @@ export function botTalkUsages(mms: MmsProfileServices): BotTalkUsages | undefine
           bots.events.off('changed', heard)
           bots.events.off('message', heard)
         }
-      }
+      },
+      ...(models ? { onModelsChanged: (listener: () => void) => models.onChange(listener) } : {})
     })
     sources.set(mms, source)
   }

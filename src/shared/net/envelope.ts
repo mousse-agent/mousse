@@ -265,11 +265,10 @@ export const BRIDGE_THREAD_EVENT_TYPES = [
 export const BRIDGE_ROUTED_EVENT_TYPES = ['git.operation', 'pty.data', 'pty.exit'] as const
 /**
  * Records only a bot stream carries (the bots feed, one bot's chat): a chat row added or changed, and the bot's row.
- * Its live chip, its reply as it is written and the usage of the provider it talks on go as display-only deltas
- * (`BOT_STREAM_DELTA_TYPES`): a reader from before one ignores it, where it would refuse a record it does not know.
+ * Its live chip and its reply as it is written go as display-only deltas (`BOT_STREAM_DELTA_TYPES`).
  */
 export const BOT_STREAM_EVENT_TYPES = ['bots.message', 'bots.changed'] as const
-export const BOT_STREAM_DELTA_TYPES = ['bots.activity', 'bots.reply', 'bots.usage'] as const
+export const BOT_STREAM_DELTA_TYPES = ['bots.activity', 'bots.reply'] as const
 export type ContentEventType = (typeof CONTENT_EVENT_TYPES)[number]
 
 export type KnownEventType = MetaEventType | ContentEventType

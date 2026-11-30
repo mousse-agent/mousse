@@ -30,22 +30,27 @@ const window = (id: string, label: string, left: number, resetsAt?: string) => (
 /** A computer's bot usage with its rows, entries and kept readings set by the test. */
 function fixture(options: { slots?: BotModelSlots; listing?: LlmProviderOption[] | Error } = {}) {
   let slots: BotModelSlots | Error = options.slots ?? rows({ instanceId: 'claude', model: 'claude-fable-5-2' })
+  let offered: LlmProviderOption[] | Error = options.listing ?? LISTING
+  let image: unknown = null
   const kept = new Map<string, ProviderUsage>()
   const keptListeners = new Set<(id: string) => void>()
   const changedListeners = new Set<(botId: string) => void>()
+  const modelListeners = new Set<() => void>()
   const watched: string[] = []
   const listing = vi.fn(async () => {
-    if (options.listing instanceof Error) throw options.listing
-    return options.listing ?? LISTING
+    if (offered instanceof Error) throw offered
+    return offered
   })
   const deps: BotTalkUsageDeps = {
     slots: () => { if (slots instanceof Error) throw slots; return slots },
+    setup: () => { if (slots instanceof Error) throw slots; return { slots, image } },
     listing,
     usageSlots: () => USAGE_SLOTS,
     cached: (id) => kept.get(id),
     watch: (id) => { watched.push(id); return true },
     onKept: (listener) => { keptListeners.add(listener); return () => keptListeners.delete(listener) },
     onBotChanged: (listener) => { changedListeners.add(listener); return () => changedListeners.delete(listener) },
+    onModelsChanged: (listener) => { modelListeners.add(listener); return () => modelListeners.delete(listener) },
     clock: () => NOW
   }
   const usages = new BotTalkUsages(deps)
@@ -55,8 +60,11 @@ function fixture(options: { slots?: BotModelSlots; listing?: LlmProviderOption[]
     listing,
     keep(usage: ProviderUsage) { kept.set(usage.id, usage); for (const listener of keptListeners) listener(usage.id) },
     setSlots(next: BotModelSlots | Error) { slots = next },
+    setImage(next: unknown) { image = next },
+    setListing(next: LlmProviderOption[] | Error) { offered = next },
     changed(botId: string) { for (const listener of changedListeners) listener(botId) },
-    listeners: () => keptListeners.size + changedListeners.size
+    modelsChanged() { for (const listener of modelListeners) listener() },
+    listeners: () => keptListeners.size + changedListeners.size + modelListeners.size
   }
 }
 
@@ -101,7 +109,29 @@ describe('what the bot\'s computer tells of the provider its bot talks on', () =
       ]),
       expected: {
         state: 'shown', provider: 'claude', readAt: '2026-11-30T11:58:00.000Z', accounts: { active: 2, total: 3 },
-        limits: [{ label: '5-hour', left: 50, resetsAt: '2026-11-30T13:00:00.000Z' }, { label: 'Weekly', left: 60 }, { label: 'Weekly · Fable', left: 30 }]
+        limits: [
+          // After each sign-in's own reset: the second account's at 13:00, then the first's at 14:00.
+          {
+            label: '5-hour', left: 50, resetsAt: '2026-11-30T13:00:00.000Z',
+            steps: [{ at: '2026-11-30T13:00:00.000Z', left: 70, resetsAt: '2026-11-30T14:00:00.000Z' }, { at: '2026-11-30T14:00:00.000Z', left: 100 }]
+          },
+          { label: 'Weekly', left: 60, steps: [] },
+          { label: 'Weekly · Fable', left: 30, steps: [] }
+        ]
+      }
+    },
+    {
+      name: 'pooled sign-ins resetting at different times: each reset counts only for its own account',
+      reading: proxied([
+        { id: 'acct-1', label: 'owner@example.com', windows: [window('five_hour', '5-hour', 20, '2026-11-30T13:00:00.000Z')] },
+        { id: 'acct-2', label: 'second@example.com', windows: [window('five_hour', '5-hour', 40, '2026-11-30T14:00:00.000Z')] }
+      ]),
+      expected: {
+        state: 'shown', provider: 'claude', readAt: '2026-11-30T11:58:00.000Z', accounts: { active: 2, total: 2 },
+        limits: [{
+          label: '5-hour', left: 30, resetsAt: '2026-11-30T13:00:00.000Z',
+          steps: [{ at: '2026-11-30T13:00:00.000Z', left: 70, resetsAt: '2026-11-30T14:00:00.000Z' }, { at: '2026-11-30T14:00:00.000Z', left: 100 }]
+        }]
       }
     },
     {
@@ -192,25 +222,45 @@ describe('while a device shows the bot\'s chat', () => {
     expect(f.watched.at(-1)).toBe('openai-work')
   })
 
-  it('tells what the first read of the entries changes as a fresh snapshot, which a device that is not listening yet still gets', async () => {
-    const f = fixture()
-    f.keep({ id: 'claude-subscription', label: 'Claude subscription', status: 'available', windows: [], accounts: [{ id: 'a', label: 'a', windows: [window('five_hour', '5-hour', 72)] }] })
+  it('reads the entries again when this computer\'s model list changes, so an entry that comes back is found with the pick unchanged', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const f = fixture({ slots: rows({ instanceId: 'openai-work', model: 'gpt-6' }), listing: LISTING.filter((entry) => entry.instanceId !== 'openai-work') })
+    f.keep({ id: 'openai-work', label: 'OpenAI (work)', status: 'available', windows: [window('five_hour', '5-hour', 64)] })
     const pushed: BotTalkUsage[] = []
-    const refreshed: BotTalkUsage[] = []
-    const first = f.usages.watch('b_pip', (usage) => pushed.push(usage), (usage) => refreshed.push(usage))
+    const stop = f.usages.watch('b_pip', (usage) => pushed.push(usage))
     await settle()
-    expect(refreshed).toEqual([expect.objectContaining({ state: 'shown', provider: 'claude' })])
-    expect(pushed).toEqual([])
-    // Each change after it is a note.
-    f.keep({ id: 'claude-subscription', label: 'Claude subscription', status: 'available', windows: [], accounts: [{ id: 'a', label: 'a', windows: [window('five_hour', '5-hour', 50)] }] })
-    expect(pushed).toEqual([expect.objectContaining({ limits: [{ label: '5-hour', left: 50 }] })])
-    first()
-    // Once the entries are read, a stream that opens has it all in its first snapshot: nothing to make again.
-    const again: BotTalkUsage[] = []
-    const second = f.usages.watch('b_pip', () => undefined, (usage) => again.push(usage))
+    // Signed out there: no model it talks on is offered, and nothing is leased.
+    expect(f.usages.usage('b_pip')).toEqual({ state: 'no_model' })
+    expect(f.watched).toEqual([])
+    // Signed in again, the bot's rows untouched: its lease renewals alone never read the entries.
+    f.setListing(LISTING)
+    vi.advanceTimersByTime(TALK_WATCH_ASK_MS)
     await settle()
-    second()
-    expect(again).toEqual([])
+    expect(f.usages.usage('b_pip')).toEqual({ state: 'no_model' })
+    f.modelsChanged()
+    await settle()
+    expect(pushed.at(-1)).toEqual({ state: 'shown', provider: 'openai', limits: [{ label: '5-hour', left: 64 }] })
+    expect(f.watched).toEqual(['openai-work'])
+    stop()
+    expect(f.listeners()).toBe(0)
+  })
+
+  it('tells an opaque revision of the bot\'s model setup, which moves with any row, Images included', () => {
+    const f = fixture()
+    const first = f.usages.rows('b_pip')
+    expect(first).toMatch(/^[\w-]{16}$/)
+    expect(f.usages.rows('b_pip')).toBe(first)
+    // Another model on the same entry.
+    f.setSlots(rows({ instanceId: 'claude', model: 'claude-opus-5-5' }))
+    const sameEntry = f.usages.rows('b_pip')
+    expect(sameEntry).not.toBe(first)
+    f.setImage({ instanceId: 'images', model: 'paint-1' })
+    expect(f.usages.rows('b_pip')).not.toBe(sameEntry)
+    // The same setup on another computer (another salt) gives another revision; a bot that is gone has none.
+    const other = fixture()
+    expect(other.usages.rows('b_pip')).not.toBe(first)
+    f.setSlots(new Error('gone'))
+    expect(f.usages.rows('b_pip')).toBeUndefined()
   })
 
   it('asks for no reads of a provider that has nothing to ring', async () => {
@@ -258,35 +308,46 @@ describe('what a device\'s computer passes on to its windows', () => {
       attached,
       emitted,
       usages,
-      snapshot: (extra: Record<string, unknown>) => update!({ kind: 'snapshot', value: { kind: 'mousse.bot', version: 1, bot: { id: BOT, name: 'Pip' }, page: { messages: [] }, ...extra } }),
+      snapshot: (talk?: unknown) => update!({ kind: 'snapshot', value: { kind: 'mousse.bot', version: 1, bot: { id: BOT, name: 'Pip', ...(talk ? { talk } : {}) }, page: { messages: [] } } }),
+      /** The bot's row again, as a kept record of its stream. */
+      row: (talk: unknown, botId = BOT) => update!({ kind: 'event', type: 'bots.changed', data: { botId, bot: { id: botId, name: 'Pip', ...(talk ? { talk } : {}) } } }),
+      rows: () => emitted.filter(([type]) => type === 'bots.changed').map(([, data]) => data),
       note: (type: string, data: unknown) => delta!(type, data)
     }
   }
 
   const shown: BotTalkUsage = { state: 'shown', provider: 'claude', limits: [{ label: '5-hour', left: 31 }] }
 
-  it('tells its windows the usage from the snapshot and each note after it, under the bot\'s id here', async () => {
+  it('tells its windows the usage from the snapshot\'s row and each row after it, under the bot\'s id here, apart from the row', async () => {
     const v = viewer()
     await v.attached.focus('window-1', LAPTOP, BOT)
-    v.snapshot({ usage: shown })
-    expect(v.usages()).toEqual([{ botId: Q, usage: shown }])
-    v.note('bots.usage', { botId: BOT, usage: { ...shown, limits: [{ label: '5-hour', left: 6 }] } })
-    expect(v.usages().at(-1)).toEqual({ botId: Q, usage: { ...shown, limits: [{ label: '5-hour', left: 6 }] } })
-    // A note for another bot, one that is not a usage, and anything beyond the fields shown are left out.
+    v.snapshot({ usage: shown, rows: 'r1' })
+    expect(v.usages()).toEqual([{ botId: Q, usage: shown, rows: 'r1' }])
+    v.row({ usage: { ...shown, limits: [{ label: '5-hour', left: 6 }] }, rows: 'r1' })
+    expect(v.usages().at(-1)).toEqual({ botId: Q, usage: { ...shown, limits: [{ label: '5-hour', left: 6 }] }, rows: 'r1' })
+    // The rows changed there, the usage not: told again, for the window to read the bot's models again.
+    v.row({ usage: { ...shown, limits: [{ label: '5-hour', left: 6 }] }, rows: 'r2' })
+    expect(v.usages().at(-1)).toMatchObject({ rows: 'r2' })
+    // The windows' row never carries it.
+    const told = v.rows().flatMap((row) => (row.bot ? [row.bot as Record<string, unknown>] : []))
+    expect(told).toHaveLength(3)
+    expect(told.every((row) => !('talk' in row))).toBe(true)
+    // The same again, a row of another bot, a usage that is not one: nothing told. Anything beyond the fields shown is left out.
     const count = v.usages().length
-    v.note('bots.usage', { botId: 'b_other', usage: shown })
-    v.note('bots.usage', { botId: BOT, usage: { state: 'exploded' } })
+    v.row({ usage: { ...shown, limits: [{ label: '5-hour', left: 6 }] }, rows: 'r2' })
+    v.row({ usage: shown }, 'b_other')
+    v.row({ usage: { state: 'exploded' } })
     expect(v.usages()).toHaveLength(count)
-    v.note('bots.usage', { botId: BOT, usage: { ...shown, account: 'owner@example.com', proxy: { url: 'http://127.0.0.1:8317' } } })
+    v.row({ usage: { ...shown, account: 'owner@example.com', proxy: { url: 'http://127.0.0.1:8317' } }, rows: { setup: 'claude' } })
     expect(v.usages().at(-1)).toEqual({ botId: Q, usage: shown })
   })
 
   it('tells its windows that a computer from before it can\'t tell, and a second window what the first heard', async () => {
     const v = viewer()
     await v.attached.focus('window-1', LAPTOP, BOT)
-    v.snapshot({})
+    v.snapshot()
     expect(v.usages()).toEqual([{ botId: Q, usage: null }])
-    v.note('bots.usage', { botId: BOT, usage: shown })
+    v.row({ usage: shown })
     await v.attached.focus('window-2', LAPTOP, BOT)
     expect(v.usages()).toEqual([{ botId: Q, usage: null }, { botId: Q, usage: shown }, { botId: Q, usage: shown }])
   })

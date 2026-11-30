@@ -210,11 +210,6 @@ const IDLE_MS = 10 * 60 * 1000,
   TXN_BYTES = STORE_TXN_MAX_BYTES / 2
 const PRIVATE_DELTA_SET: readonly string[] = PRIVATE_DELTA_TYPES
 /**
- * Private notes whose state a snapshot has too: the usage of the provider a bot talks on, in its chat's snapshot. A
- * reader that opens the stream after one is given a fresh snapshot, never the published one from before it.
- */
-const SNAPSHOT_NOTES: readonly string[] = ['bots.usage']
-/**
  * The bytes a record body takes on the wire, or undefined when it has more nodes than one record may carry
  * (`MAX_JSON_NODES`). Callers treat that like a body that is too large, never as a failed stream.
  */
@@ -678,9 +673,8 @@ export class ThreadStreamAdapter {
             // private note (`PRIVATE_DELTA_TYPES`) carries nothing a snapshot has: the reader fetches what it says
             // changed when it opens the thread, so the published snapshot still serves. A streaming message or the
             // pending questions are in a fresh snapshot, and a reader that missed the delta might not get another
-            // for minutes (a tool call that runs long, a question that waits), so those still need one, as does a
-            // bot's usage (`SNAPSHOT_NOTES`), told again only at the provider's next reading.
-            if (!PRIVATE_DELTA_SET.includes(event.type) || SNAPSHOT_NOTES.includes(event.type)) thread.published = undefined
+            // for minutes (a tool call that runs long, a question that waits), so those still need one.
+            if (!PRIVATE_DELTA_SET.includes(event.type)) thread.published = undefined
             const key = deltaKey(event)
             if (!key) return
             const size = wireSize(body)

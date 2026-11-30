@@ -16,7 +16,7 @@ import { SettingsModelPicker } from '../settings/SettingsModelPicker'
 import { botSetupBlock } from './botSetup'
 import { borrowedRow, borrowedRowTitle, botRowTitle, offeredListing, PICK_A_MODEL, sameAsLabel, severalEntries } from './BotRunsOn'
 import { useOwnerModels } from './botOwnerModels'
-import { nextReading, NO_USAGE_INFO, remoteUsageReading, usageReading, type BotUsageReading } from './botUsageRing'
+import { nextReading, remoteUsageReading, usageReading, type BotUsageReading } from './botUsageRing'
 import type { BotTalkUsage } from '../../../shared/bots/personal/talkUsage'
 import '../../styles/usage.css'
 
@@ -206,7 +206,10 @@ function BotModelMenu({ bot }: { bot: BotSummary }) {
   const here = useTalkUsage(listing && !remote ? talk?.instanceId : undefined, talk?.model ?? '')
   const there = useRemoteTalkUsage(bot)
   // A bot of another computer: what that computer tells, never this one's readings of its own sign-ins.
-  const { left, tooltip } = remote ? (listing ? there.reading : { tooltip: NO_USAGE_INFO }) : here
+  const { left, tooltip } = remote ? there.reading : here
+  // The logo of the provider the bot talks on: for a bot of another computer, as that computer tells it with the usage,
+  // so a Talk change there shows at once with its ring, before its rows are read again here.
+  const logo = remote && there.told ? there.told.provider : listing?.id
   // An older service without rows has nothing to show here.
   if (!info || !slots || !info.providers) return null
 
@@ -237,7 +240,7 @@ function BotModelMenu({ bot }: { bot: BotSummary }) {
     <button ref={button} type="button" className={`bot-header-model${open ? ' is-open' : ''}`} aria-haspopup="dialog" aria-expanded={open}
       aria-label={`${bot.name}'s models: talks on ${modelName}. ${tooltip}`} title={tooltip} onClick={() => setOpen(!open)}>
       {left !== undefined && <UsageRing left={left} />}
-      {listing ? <ProviderIcon providerId={listing.id} size={15} /> : <Brain size={15} aria-hidden="true" />}
+      {logo ? <ProviderIcon providerId={logo} size={15} /> : <Brain size={15} aria-hidden="true" />}
     </button>
     {mounted && <div className="bot-model-pop" role="dialog" aria-label={`${bot.name}'s models`} data-shown={shown} inert={!open || undefined}>
       {/* About's own rows, so the menu looks and reads as Runs on does. */}

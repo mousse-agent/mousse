@@ -17,6 +17,7 @@ import { useComputerProjectsStore } from '../../src/renderer/lib/computerProject
 import { useComputersStore } from '../../src/renderer/lib/computers'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { model, snapshot } from '../providerSnapshotFixture'
+import { remoteUsageReading } from '../../src/renderer/components/bots/botUsageRing'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -191,6 +192,65 @@ it('with Use bot access there, its button rings what its computer tells and says
   expect(fake.client.model).not.toHaveBeenCalled()
   expect(watchUsage).not.toHaveBeenCalled()
   expect(fake.calls.some(([name]) => name === 'setSlots')).toBe(false)
+})
+
+it('a bot of another computer shows the logo of the provider its computer tells, and reads its rows again when their revision there moves', async () => {
+  await open(pooled(72), remotePip('full'))
+  const logo = () => button()?.querySelector('[data-provider-icon]')?.getAttribute('data-provider-icon')
+  const reads = () => (fake.client.model as ReturnType<typeof vi.fn>).mock.calls.filter(([botId]) => botId === 'n_laptop:b_pip').length
+  await act(async () => fake.emit.usage({ ...told(44), rows: 'rows-1' }))
+  await settle()
+  const claude = logo()
+  expect(claude).toEqual(expect.any(String))
+  const before = reads()
+  // Talk saved on another provider there: the rows read here still say Claude, the logo follows what that computer told.
+  await act(async () => fake.emit.usage({ botId: 'n_laptop:b_pip', usage: { state: 'shown', provider: 'openai', limits: [{ label: '5-hour', left: 90 }] }, rows: 'rows-2' }))
+  await settle()
+  expect(logo()).not.toBe(claude)
+  expect(button()?.title).toBe('5-hour: 90% left')
+  // and the rows are read again.
+  expect(reads()).toBe(before + 1)
+  // Another model of the same entry there: the same usage, a new revision, read again; the same revision again reads nothing.
+  await act(async () => fake.emit.usage({ botId: 'n_laptop:b_pip', usage: { state: 'shown', provider: 'openai', limits: [{ label: '5-hour', left: 90 }] }, rows: 'rows-3' }))
+  await settle()
+  expect(reads()).toBe(before + 2)
+  await act(async () => fake.emit.usage({ botId: 'n_laptop:b_pip', usage: { state: 'shown', provider: 'openai', limits: [{ label: '5-hour', left: 80 }] }, rows: 'rows-3' }))
+  await settle()
+  expect(reads()).toBe(before + 2)
+})
+
+it('keeps the rows of the newest read of a bot\'s models when an older one answers after it', async () => {
+  await open(pooled(72), remotePip('full'))
+  const answers: Array<(info: unknown) => void> = []
+  fake.client.model = vi.fn(() => new Promise((resolve) => answers.push(resolve))) as never
+  const older = useBotsStore.getState().loadModelInfo('n_laptop:b_pip')
+  const newer = useBotsStore.getState().loadModelInfo('n_laptop:b_pip')
+  const info = (talk: string) => ({ model: talk, models: [], computer: 'this_computer', computers: [], providers: laptopOffer, slots: { ...rows, talk: { instanceId: 'claude', model: talk } } })
+  await act(async () => { answers[1]!(info(OPUS)); await newer })
+  await act(async () => { answers[0]!(info(SONNET)); await older })
+  expect((useBotsStore.getState().modelInfo['n_laptop:b_pip'] as { slots: typeof rows }).slots.talk.model).toBe(OPUS)
+})
+
+it('a pooled limit there follows each sign-in\'s own reset as its computer worked them out, with no new reading', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(Date.parse('2026-11-30T12:00:00.000Z'))
+  try {
+    await open(pooled(72), remotePip('full'))
+    // Two sign-ins, 20% and 40% left, resetting at 13:00 and 14:00: 30% now, 70% after the first reset, 100% after both.
+    await act(async () => fake.emit.usage({
+      botId: 'n_laptop:b_pip',
+      usage: {
+        state: 'shown', provider: 'claude', readAt: new Date().toISOString(), accounts: { active: 2, total: 2 },
+        limits: [{ label: '5-hour', left: 30, resetsAt: '2026-11-30T13:00:00.000Z', steps: [{ at: '2026-11-30T13:00:00.000Z', left: 70, resetsAt: '2026-11-30T14:00:00.000Z' }, { at: '2026-11-30T14:00:00.000Z', left: 100 }] }]
+      }
+    }))
+    expect(button()?.title).toMatch(/^5-hour: 30% left/)
+    const usage = useBotsStore.getState().talkUsage['n_laptop:b_pip']!
+    expect(remoteUsageReading(usage, Date.parse('2026-11-30T13:00:01.000Z'), 'Laptop').tooltip).toMatch(/^5-hour: 70% left/)
+    expect(remoteUsageReading(usage, Date.parse('2026-11-30T14:00:01.000Z'), 'Laptop').tooltip).toMatch(/^5-hour: 100% left/)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('a bot of another computer that is offline shows the greyed button saying so, whatever it told before', async () => {
