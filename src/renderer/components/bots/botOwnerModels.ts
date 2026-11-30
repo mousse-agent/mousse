@@ -30,8 +30,7 @@ export function useOwnerModels(bot: Pick<BotSummary, 'id' | 'lives'>): void {
   useEffect(() => {
     const before = seen.current
     seen.current = { was: now }
-    // The view read them as it opened; only a change after that reads them again. A revision heard for the first time is
-    // the one the view read under, not a change.
+    // A revision that first arrives after opening may describe a change since the view's initial read.
     if (before && now && (!before.was || moved(before.was, now))) refreshOwnerModels(bot.id)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, bot.id])
@@ -44,9 +43,9 @@ interface Seen {
   online: boolean
 }
 
-/** A revision that was known and is now another, or the computer coming online. */
+/** A new revision or the computer coming online. */
 function moved(before: Seen, now: Seen): boolean {
-  const changed = (a: string | undefined, b: string | undefined) => a !== undefined && b !== undefined && a !== b
+  const changed = (a: string | undefined, b: string | undefined) => b !== undefined && a !== b
   return changed(before.rows, now.rows) || changed(before.fed, now.fed) || changed(before.revision, now.revision) || (!before.online && now.online)
 }
 

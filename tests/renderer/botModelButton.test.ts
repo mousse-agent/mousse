@@ -198,8 +198,14 @@ it('a bot of another computer shows the logo of the provider its computer tells,
   await open(pooled(72), remotePip('full'))
   const logo = () => button()?.querySelector('[data-provider-icon]')?.getAttribute('data-provider-icon')
   const reads = () => (fake.client.model as ReturnType<typeof vi.fn>).mock.calls.filter(([botId]) => botId === 'n_laptop:b_pip').length
+  expect(button()?.getAttribute('aria-label')).toContain(SONNET)
+  const openingReads = reads()
+  // The owner saved a new Talk model after the first model read and before the chat sent its first revision.
+  shownRows = { ...rows, talk: { ...rows.talk, model: OPUS } }
   await act(async () => fake.emit.usage({ ...told(44), rows: 'rows-1' }))
   await settle()
+  expect(button()?.getAttribute('aria-label')).toContain(OPUS)
+  expect(reads()).toBe(openingReads + 1)
   const claude = logo()
   expect(claude).toEqual(expect.any(String))
   const before = reads()
