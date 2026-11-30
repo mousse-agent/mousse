@@ -1182,6 +1182,28 @@ describe('the user\'s own Codex signs in from the app', () => {
     expect(w.terminals).toHaveLength(0)
   })
 
+  it('takes answers and Cancel for a sign-in only from where it was started: another computer, or this one', async () => {
+    rmSync(join(userHome, 'auth.json'))
+    const w = world()
+    const there = await startSignIn(w, 'codex', { remote: true })
+    await vi.waitFor(() => expect(there.prompts().some((prompt) => prompt.type === 'device_code')).toBe(true), { timeout: 5_000 })
+    // A window of this computer that learns the id answers nothing and cancels nothing of it.
+    expect(await w.harness.instances.respondSignIn(there.started.operationId, { kind: 'cancel' })).toBe(false)
+    expect(await w.harness.instances.cancelInstall(there.started.operationId)).toBe(false)
+    expect(there.events.some((event) => ['completed', 'failed', 'cancelled'].includes(event.phase))).toBe(false)
+    // The computer that started it can.
+    expect(await w.harness.instances.respondSignIn(there.started.operationId, { kind: 'cancel' }, { remote: true })).toBe(true)
+    expect((await there.settled()).phase).toBe('cancelled')
+
+    // One started here takes no answer from another computer, and its own as before.
+    const here = await startSignIn(w, 'codex')
+    await vi.waitFor(() => expect(here.prompts().some((prompt) => prompt.type === 'auth_url')).toBe(true), { timeout: 5_000 })
+    expect(await w.harness.instances.respondSignIn(here.started.operationId, { kind: 'cancel' }, { remote: true })).toBe(false)
+    expect(await w.harness.instances.cancelInstall(here.started.operationId, { remote: true })).toBe(false)
+    expect(await w.harness.instances.respondSignIn(here.started.operationId, { kind: 'cancel' })).toBe(true)
+    expect((await here.settled()).phase).toBe('cancelled')
+  })
+
   it('started from another computer on a Codex without the device code sign-in, it says to run it on that computer, never a link back here', async () => {
     rmSync(join(userHome, 'auth.json'))
     const w = world({ oldCodex: true })
@@ -1189,7 +1211,7 @@ describe('the user\'s own Codex signs in from the app', () => {
     await vi.waitFor(() => expect(signIn.prompts().some((prompt) => prompt.type === 'select')).toBe(true), { timeout: 5_000 })
     expect(signIn.prompts().find((prompt) => prompt.type === 'select')).toMatchObject({ message: expect.stringContaining('codex login --device-auth') })
     expect(signIn.prompts().some((prompt) => prompt.type === 'auth_url' || prompt.type === 'device_code')).toBe(false)
-    await w.harness.instances.respondSignIn(signIn.started.operationId, { kind: 'cancel' })
+    await w.harness.instances.respondSignIn(signIn.started.operationId, { kind: 'cancel' }, { remote: true })
     expect((await signIn.settled()).phase).toBe('cancelled')
   })
 

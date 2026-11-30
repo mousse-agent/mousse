@@ -85,6 +85,25 @@ export type ProviderLoginEvent =
       message: string
     }
 
+/**
+ * Whether a sign-in page ends on the loopback of the computer whose browser opens it: it is a loopback address itself,
+ * or it names one as the address to return to (`redirect_uri`, the OAuth parameter). A browser on another computer
+ * cannot finish it, and would hand the provider's code to whatever listens on that port there.
+ */
+export function endsOnLoopback(url: string): boolean {
+  const loopback = (value: string | null): boolean => {
+    if (!value) return false
+    try {
+      const host = new URL(value).hostname.toLowerCase()
+      return host === 'localhost' || host === '[::1]' || host === '::1' || /^127(?:\.\d{1,3}){3}$/.test(host)
+    } catch { return false }
+  }
+  try {
+    const link = new URL(url)
+    return loopback(url) || link.searchParams.getAll('redirect_uri').some(loopback)
+  } catch { return false }
+}
+
 export interface ProviderLoginResponse {
   sessionId: string
   kind: 'prompt' | 'select' | 'manual_code' | 'cancel'

@@ -92,6 +92,17 @@ export interface AntigravityEntry {
   home: string
 }
 const NOT_INSTALLED_MESSAGE = 'Install Antigravity first, then sign in'
+/**
+ * What a failed `agy acp --login` says, in Mousse's words: agy's own line may hold the code it was given (decoded, or as
+ * the address it came in), so none of it leaves this computer. The reasons Mousse knows are named.
+ */
+export function terminalLoginFailure(reason: string): string {
+  if (/invalid_grant|malformed auth code|invalid authorization code|authorization code/i.test(reason)) return 'Google did not accept that code. Start the sign-in again and paste the new code.'
+  if (/invalid state|state parameter/i.test(reason)) return 'That address belongs to another sign-in. Start the sign-in again.'
+  if (/cancel|denied/i.test(reason)) return 'Google sign-in was cancelled or access was denied. Try again.'
+  return 'Antigravity could not finish the sign-in. Try again.'
+}
+
 /** How long `agy acp --login` waits for its code before Mousse ends it. */
 const ANTIGRAVITY_TERMINAL_LOGIN_TIMEOUT_MS = 10 * 60_000
 const SIGN_IN_REQUIRED_MESSAGE = 'Sign in to Antigravity in Settings before chatting'
@@ -547,8 +558,6 @@ export class AntigravityProviderService {
     signal.throwIfAborted()
     if (!supported) throw new Error('This version of Antigravity can sign in only in a browser on the computer it runs on. Update Antigravity there, or sign in on that computer.')
     session.emitEvent({ sessionId: session.sessionId, type: 'progress', message: 'Starting Google sign-in…' })
-    const pasted: string[] = []
-    const redact = (text: string) => pasted.reduce((out, value) => out.split(value).join('…'), text)
     await new Promise<void>((resolve, reject) => {
       // Withdraws the paste field once the sign-in ends, however it ends.
       const answering = new AbortController()
@@ -587,7 +596,6 @@ export class AntigravityProviderService {
           } catch { return }
           try {
             const answer = terminalLoginAnswer(value, expected)
-            pasted.push(value.trim())
             run?.answer(answer)
             session.emitEvent({ sessionId: session.sessionId, type: 'progress', message: 'Checking the code…' })
             return
@@ -610,7 +618,7 @@ export class AntigravityProviderService {
           exit: (code) => {
             if (signal.aborted) return settle(new Error('Login cancelled'))
             if (code === 0) return settle()
-            if (reason) return settle(new Error(`Antigravity did not sign in: ${redact(reason.replace(/^couldn't log in:\s*/i, ''))}`))
+            if (reason) return settle(new Error(terminalLoginFailure(reason)))
             settle(new Error(state ? `Antigravity did not sign in (exit code ${code ?? 'unknown'}). Try again.` : 'Antigravity stopped before it showed a Google sign-in link. Try again.'))
           }
         })

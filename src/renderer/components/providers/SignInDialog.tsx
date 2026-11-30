@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { SignInPrompt, SignInResponse } from '../../../shared/harness/types'
+import { endsOnLoopback } from '../../../shared/providerAuth'
 import { Check, Copy, ExternalLink, Loader2 } from '../../lib/icons'
 import { useProviderSnapshotsStore } from '../../lib/providerSnapshots'
 import { useProvidersComputer } from '../../lib/providersComputer'
@@ -33,11 +34,15 @@ export function pastesBackFromHere(prompt: SignInPrompt, remote: boolean): boole
 }
 
 /**
- * A browser sign-in of another computer whose page returns to a server on that computer, with no address or code to
- * paste back: it finishes only there.
+ * A sign-in page of another computer that ends on a loopback address, with no address or code to paste back: a
+ * browser link whose page returns to a server on that computer, or any page that names a loopback address (a device
+ * page included). It finishes only there, and opened here it would hand the provider's code to whatever listens on
+ * that port here.
  */
 export function returnsToOtherComputer(prompt: SignInPrompt, remote: boolean): boolean {
-  return remote && prompt.type === 'auth_url' && prompt.usesCallbackServer && !offersRedirectPaste(prompt)
+  if (!remote) return false
+  if (prompt.type === 'device_code') return endsOnLoopback(prompt.verificationUri)
+  return prompt.type === 'auth_url' && !offersRedirectPaste(prompt) && (prompt.usesCallbackServer || endsOnLoopback(prompt.url))
 }
 
 /** A browser sign-in that nothing listens for: it finishes only with the code or address pasted here, so the field shows at once. */
@@ -258,7 +263,15 @@ export function SignInDialog({
         {prompt?.type === 'device_code' && (
           <div className="provider-login-device-code">
             <p className="provider-login-message">
-              We opened <strong>{prompt.verificationUri}</strong>. Enter this code there to connect:
+              {returnsThere ? (
+                <>
+                  <strong>{prompt.verificationUri}</strong> is on {computerName ?? 'the other computer'}. Open it there and enter this code:
+                </>
+              ) : (
+                <>
+                  We opened <strong>{prompt.verificationUri}</strong>. Enter this code there to connect:
+                </>
+              )}
             </p>
             <code className="provider-login-code">{prompt.userCode}</code>
             <div className="provider-login-actions">
@@ -266,10 +279,12 @@ export function SignInDialog({
                 {copied === 'code' ? <Check size={14} /> : <Copy size={14} />}
                 {copied === 'code' ? 'Copied' : 'Copy code'}
               </button>
-              <button type="button" className="settings-btn" onClick={() => void window.mousse.providers.openLoginUrl(prompt.verificationUri)}>
-                <ExternalLink size={14} />
-                Open page again
-              </button>
+              {!returnsThere && (
+                <button type="button" className="settings-btn" onClick={() => void window.mousse.providers.openLoginUrl(prompt.verificationUri)}>
+                  <ExternalLink size={14} />
+                  Open page again
+                </button>
+              )}
             </div>
           </div>
         )}

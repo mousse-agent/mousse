@@ -248,34 +248,41 @@ describe('ACP agent sign-in', () => {
       expect(events.some((event) => event.type === 'auth_url')).toBe(false)
     })
 
-    it("types a code pasted there into the agent's terminal sign-in, offered first, and refuses its link back to this computer", async () => {
+    it("offers the agent's terminal sign-in first, shows its link, and types nothing into it, whatever is answered", async () => {
       const methods = [{ id: 'browser', name: 'Browser' }, { id: 'login', name: 'Terminal sign-in', type: 'terminal' }]
-      const first = terminal()
-      const { runtime } = setup({ authMethods: methods, signedIn: () => true }, { available: () => true, spawn: first.spawn })
+      const run = terminal()
+      const { runtime } = setup({ authMethods: methods, signedIn: () => true }, { available: () => true, spawn: run.spawn })
       const { session, events } = remoteSession()
       session.on('event', (event: ProviderLoginEvent) => {
         if (event.type === 'select') queueMicrotask(() => session.respond({ sessionId: 'op', kind: 'select', value: 'login' }))
       })
       const result = runtime.signIn!(session, process.cwd())
-      await vi.waitFor(() => expect(first.state.output).toBeDefined())
+      await vi.waitFor(() => expect(run.state.output).toBeDefined())
       expect((events.find((event) => event.type === 'select') as Extract<ProviderLoginEvent, { type: 'select' }>).options.map((option) => option.id)).toEqual(['login', 'browser'])
-      first.state.output!('Open this link in a browser: https://agent.example/oauth?redirect_uri=https%3A%2F%2Fagent.example%2Fcode\r\nThen paste the code:\r\n')
-      await vi.waitFor(() => expect(events.some((event) => event.type === 'manual_code')).toBe(true))
+      run.state.output!('Open this link in a browser: https://agent.example/oauth?redirect_uri=https%3A%2F%2Fagent.example%2Fcode\r\nThen paste the code:\r\n')
+      await vi.waitFor(() => expect(events.some((event) => event.type === 'auth_url')).toBe(true))
       expect(events.find((event) => event.type === 'auth_url')).toMatchObject({ usesCallbackServer: false })
-      session.respond({ sessionId: 'op', kind: 'manual_code', value: 'code-123' })
-      await vi.waitFor(() => expect(first.state.written).toEqual(['code-123\r']))
-      first.state.exit!(0)
+      // No paste field is offered, and an answer sent anyway (control characters included) reaches no terminal.
+      expect(events.some((event) => event.type === 'manual_code' || event.type === 'prompt')).toBe(false)
+      for (const kind of ['manual_code', 'prompt'] as const) session.respond({ sessionId: 'op', kind, value: 'code\r\u0003rm -rf ~\n' })
+      run.state.exit!(0)
       expect(await result).toEqual({ success: true, sessionId: 'op' })
+      expect(run.state.written).toEqual([])
+    })
 
-      const second = terminal()
-      const back = setup({ authMethods: [{ id: 'login', name: 'Terminal sign-in', type: 'terminal' }], signedIn: () => true }, { available: () => true, spawn: second.spawn })
-      const again = remoteSession()
-      const refused = back.runtime.signIn!(again.session, process.cwd())
-      await vi.waitFor(() => expect(second.state.output).toBeDefined())
-      second.state.output!('Open https://accounts.example/auth?redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fcallback&state=s\r\n')
+    it.each([
+      ['a sign-in link', 'Open https://accounts.example/auth?redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fcallback&state=s\r\n'],
+      ['a device page', 'Open https://accounts.example/device?redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2F and enter code ABCD-EFGH\r\n']
+    ])("refuses the terminal sign-in's %s when it returns to this computer, before it is shown", async (_name, printed) => {
+      const run = terminal()
+      const { runtime } = setup({ authMethods: [{ id: 'login', name: 'Terminal sign-in', type: 'terminal' }], signedIn: () => true }, { available: () => true, spawn: run.spawn })
+      const { session, events } = remoteSession()
+      const refused = runtime.signIn!(session, process.cwd())
+      await vi.waitFor(() => expect(run.state.output).toBeDefined())
+      run.state.output!(printed)
       expect(await refused).toMatchObject({ success: false, error: expect.stringMatching(/returns to the computer it runs on.*Sign in on that computer/) })
-      expect(second.state.kills).toBeGreaterThan(0)
-      expect(again.events.some((event) => event.type === 'auth_url')).toBe(false)
+      expect(run.state.kills).toBeGreaterThan(0)
+      expect(events.some((event) => event.type === 'auth_url' || event.type === 'device_code')).toBe(false)
     })
   })
 })

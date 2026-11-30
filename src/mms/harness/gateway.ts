@@ -478,8 +478,11 @@ export interface HarnessInstances {
    * another profile) block it with the list of who uses them, unless `force`.
    */
   removeInstall(instanceId: string, options: { force: boolean }): Promise<RemoveInstallResult>
-  /** Cancels a running install or update; false when it is not running. */
-  cancelInstall(operationId: string): Promise<boolean>
+  /**
+   * Cancels a running install or update; false when it is not running. A sign-in is cancelled only from where it was
+   * started (`options.remote`, as for `respondSignIn`).
+   */
+  cancelInstall(operationId: string, options?: { remote?: boolean }): Promise<boolean>
   /**
    * Updates the CLI; with `version`, rolls back to that earlier version instead (the snapshot's `rollback`): Mousse's
    * own install restores the files it kept; a copy the user installed runs its owner's command for that version and
@@ -491,8 +494,12 @@ export interface HarnessInstances {
    * the user's computers (`LoginSessionOptions.remote`), as the protocol handler reads it from the connection.
    */
   signIn(instanceId: string, method?: string, options?: { remote?: boolean }): Promise<ProviderOperationStarted>
-  /** False when the operation or prompt is no longer waiting. */
-  respondSignIn(operationId: string, response: SignInResponse): Promise<boolean>
+  /**
+   * False when the operation or prompt is no longer waiting, and when it was not started from where the answer comes:
+   * a sign-in started from another computer (`options.remote`, read from the connection) takes answers only from such
+   * a call, whose computer `OwnerRoutes` holds to the one that started it; one started here only from here.
+   */
+  respondSignIn(operationId: string, response: SignInResponse, options?: { remote?: boolean }): Promise<boolean>
   signOut(instanceId: string): Promise<InstanceSnapshot>
   /** Bypasses the probe cache. */
   recheck(instanceId: string): Promise<InstanceSnapshot>
@@ -1082,10 +1089,14 @@ export class Harness implements HarnessGateway {
       setEnabled: (instanceId, enabled) => this.setEnabled(instanceId, enabled),
       install: (instanceId) => this.install(instanceId, 'install'),
       removeInstall: (instanceId, options) => this.removeInstall(instanceId, options),
-      cancelInstall: async (operationId) => this.operations.get(operationId)?.cancel() ?? false,
+      cancelInstall: async (operationId, options) => {
+        const operation = this.operations.get(operationId)
+        if (!operation || !this.answersFrom(operation, options)) return false
+        return operation.cancel()
+      },
       update: (instanceId, version) => (version === undefined ? this.update(instanceId) : this.rollback(instanceId, version)),
       signIn: (instanceId, method, options) => this.signIn(instanceId, method, options),
-      respondSignIn: async (operationId, response) => this.respondSignIn(operationId, response),
+      respondSignIn: async (operationId, response, options) => this.respondSignIn(operationId, response, options),
       signOut: (instanceId) => this.signOut(instanceId),
       recheck: async (instanceId) => {
         this.refreshLatest([instanceId])
@@ -4714,10 +4725,15 @@ export class Harness implements HarnessGateway {
     this.emit({ type: 'operation', data: { ...started, phase: 'prompt', prompt } })
   }
 
-  private respondSignIn(operationId: string, response: SignInResponse): boolean {
+  /** Whether a call from here (or, with `remote`, from another computer) may answer or cancel `operation`. */
+  private answersFrom(operation: Operation, options: { remote?: boolean } = {}): boolean {
+    return operation.started.kind !== 'sign_in' || (operation.started.remoteSignIn === true) === (options.remote === true)
+  }
+
+  private respondSignIn(operationId: string, response: SignInResponse, options: { remote?: boolean } = {}): boolean {
     const operation = this.operations.get(operationId)
     const session = operation?.session
-    if (!operation || !session) return false
+    if (!operation || !session || !this.answersFrom(operation, options)) return false
     if (response.kind === 'cancel') {
       session.respond({ sessionId: operationId, kind: 'cancel' })
       return true

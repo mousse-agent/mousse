@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path'
 import { Readable } from 'node:stream'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
-import { AntigravityProviderService } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
+import { AntigravityProviderService, terminalLoginFailure } from '../src/mms/harness/acp/presets/antigravity/AntigravityProviderService'
 import { antigravityStdout, forwardAntigravityCallback, terminalLoginAnswer, terminalLoginState } from '../src/mms/harness/acp/presets/antigravity'
 import { UserQuestionService } from '../src/mms/orchestrator/UserQuestionService'
 
@@ -48,6 +48,18 @@ describe('Antigravity ACP auth transport', () => {
   ])('types in %s, and nothing else', (_name, pasted, typed) => {
     if (typed) expect(terminalLoginAnswer(pasted, 's1')).toBe(typed)
     else expect(() => terminalLoginAnswer(pasted, 's1')).toThrow()
+  })
+
+  // What a failed `agy acp --login` printed, as agy words it, with a code or address in it: Mousse's own words come back.
+  it.each([
+    ['couldn\'t log in: token exchange failed: oauth2: "invalid_grant" "Malformed auth code." code=4/0Asecret', 'Google did not accept that code'],
+    ['Error: Invalid state parameter in https://antigravity.google/oauth-callback?state=s&code=4%2F0Asecret', 'belongs to another sign-in'],
+    ['couldn\'t log in: Google sign-in was canceled or access was denied', 'cancelled or access was denied'],
+    ['couldn\'t log in: something new 4/0Asecret', 'could not finish the sign-in']
+  ])('names why agy did not sign in, without its text: %s', (line, says) => {
+    const failure = terminalLoginFailure(line)
+    expect(failure).toContain(says)
+    expect(failure).not.toMatch(/0Asecret|antigravity\.google|state=/)
   })
 
   it('rejects a callback for a different sign-in state before making a request', async () => {

@@ -639,12 +639,12 @@ describe('a sign-in started on another computer', () => {
     expect(typed(call.stdin)).toBe('')
     session.respond({ sessionId: 'remote-2', kind: 'manual_code', value: 'https://antigravity.google/oauth-callback?state=st-2&code=4%2F0Acode' })
     await vi.waitFor(() => expect(typed(call.stdin)).toBe('https://antigravity.google/oauth-callback?state=st-2&code=4%2F0Acode\n'))
-    // agy refuses the code: its own reason, without the code.
-    call.stdout.write('\ncouldn\'t log in: token exchange failed: oauth2: "invalid_grant" "Malformed auth code."\n')
+    // agy refuses the code, naming it (decoded) in its own line: Mousse says why in its own words, with no part of it.
+    call.stdout.write('\ncouldn\'t log in: token exchange failed for code "4/0Acode": oauth2: "invalid_grant" "Malformed auth code."\n')
     call.child.emit('exit', 1, null)
     const result = await signingIn
-    expect(result).toMatchObject({ success: false, error: expect.stringContaining('Malformed auth code') })
-    expect(result.error).not.toContain('4%2F0Acode')
+    expect(result).toMatchObject({ success: false, error: 'Google did not accept that code. Start the sign-in again and paste the new code.' })
+    for (const form of ['4/0Acode', '4%2F0Acode', 'state=st-2']) expect(result.error).not.toContain(form)
     expect(requests).not.toContain(methods.agent.authenticate)
   })
 

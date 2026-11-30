@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { methods } from '@agentclientprotocol/sdk'
 import { harnessAppError, RESERVED_AGENT_IDS, type HarnessCaps, type HarnessDriverKind, type RuntimeFacts } from '../../../shared/harness/types'
-import type { ProviderLoginResult } from '../../../shared/providerAuth'
+import { endsOnLoopback, type ProviderLoginResult } from '../../../shared/providerAuth'
 import type { LlmModelOption } from '../../../shared/settings'
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
 import type { LoginSession } from '../../providers/LoginSession'
@@ -185,23 +185,8 @@ function decodeAcpConfig(raw: Record<string, unknown> | undefined): InstanceConf
   return config
 }
 
-/**
- * Whether a sign-in link an agent shows ends on this computer: it is a loopback address itself, or it names one as the
- * address to return to (`redirect_uri`, the OAuth parameter). A browser on another computer cannot finish it.
- */
-export function returnsToThisComputer(url: string): boolean {
-  const loopback = (value: string | null): boolean => {
-    if (!value) return false
-    try {
-      const host = new URL(value).hostname.toLowerCase()
-      return host === 'localhost' || host === '[::1]' || host === '::1' || /^127(?:\.\d{1,3}){3}$/.test(host)
-    } catch { return false }
-  }
-  try {
-    const link = new URL(url)
-    return loopback(url) || link.searchParams.getAll('redirect_uri').some(loopback)
-  } catch { return false }
-}
+/** Whether a sign-in link an agent shows ends on this computer (`endsOnLoopback`): a browser elsewhere cannot finish it. */
+export const returnsToThisComputer = endsOnLoopback
 
 /** The methods Mousse can offer here: terminal methods only where a sign-in terminal runs. */
 export function offeredAuthMethods(methods: AcpAuthMethod[], ptyRuns: boolean): AcpAuthMethod[] {
@@ -591,40 +576,27 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
         await checkInstall(session.abort.signal)
         const { resolved, launch } = launchOf('sign_in')
         const shown = new Set<string>()
-        const withdrawn = new AbortController()
+        // Mousse types nothing into an agent's terminal sign-in: it shows the link or device code the agent prints.
         let run: ReturnType<typeof runInPty> | undefined
-        // A terminal sign-in may ask for a code its page shows: what is pasted here is typed in, with Enter.
-        const offerPaste = (): void => {
-          void session.createAuthCallbacks().prompt({ type: 'manual_code', message: 'If the sign-in page shows a code, paste it here', signal: withdrawn.signal })
-            .then((code) => {
-              run?.write(`${code}\r`)
-              offerPaste()
-            }, () => undefined)
-        }
         run = runInPty(resolved.command, [...resolved.args, ...launch.args, ...method.args], {
           env: launchEnv('sign_in', launch.env, method.env),
           ...(options.pty?.spawn ? { spawn: options.pty.spawn } : {}),
           onOutput: (transcript) => {
             const found = signInPrompts(transcript)
-            if (found.url && found.userCode && !shown.has(`code:${found.userCode}`)) {
+            if (!found.url || refused) return
+            // Checked before the link is shown either way, as a device page or as a sign-in link.
+            if (refuses(found.url)) return void run?.cancel()
+            if (found.userCode && !shown.has(`code:${found.userCode}`)) {
               shown.add(`code:${found.userCode}`)
               session.emitEvent({ sessionId: session.sessionId, type: 'device_code', userCode: found.userCode, verificationUri: found.url })
-            } else if (found.url && !found.userCode && !shown.has(found.url)) {
+            } else if (!found.userCode && !shown.has(found.url)) {
               shown.add(found.url)
-              if (refuses(found.url)) return void run?.cancel()
-              // The paste field goes first, so the link's prompt carries it.
-              if (shown.size === 1) offerPaste()
               session.emitEvent({ sessionId: session.sessionId, type: 'auth_url', url: found.url, usesCallbackServer: returnsToThisComputer(found.url) })
             }
           }
         })
         session.abort.signal.addEventListener('abort', () => run?.cancel(), { once: true })
-        let exitCode: number
-        try {
-          ;({ exitCode } = await run.done)
-        } finally {
-          withdrawn.abort()
-        }
+        const { exitCode } = await run.done
         session.abort.signal.throwIfAborted()
         if (refused) throw refused
         if (exitCode !== 0) throw new Error(`The sign-in command exited with code ${exitCode}.`)
