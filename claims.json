@@ -181,6 +181,23 @@
       "expiresAt": "2026-11-30T06:41:17.237Z"
     },
     {
+      "task": "net-helper-lost-key-recovery",
+      "session": "Avarnics-Mac-mini.local-619ce2",
+      "machine": "Avarnics-Mac-mini.local",
+      "branch": "net-helper-lost-key-recovery",
+      "paths": [
+        "src/mms/netEngine/helper/supervisor.ts",
+        "src/mms/netEngine/helper/process.ts",
+        "src/mms/netEngine/NetEngineService.ts",
+        "src/mms/netEngine/store.ts",
+        "src/mms/netEngine/pairing.ts",
+        "src/mms/netEngine/ssh",
+        "src/renderer/components/netEngine"
+      ],
+      "claimedAt": "2026-11-30T05:15:00.865Z",
+      "expiresAt": "2026-11-30T07:15:00.865Z"
+    },
+    {
       "task": "one-click-actions",
       "session": "Animatrix-3a2aed",
       "machine": "Animatrix",
