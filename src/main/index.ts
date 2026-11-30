@@ -38,7 +38,7 @@ import { homeFolderArgument } from '../shared/homeFolderArgument'
 import { REMOTE_UPDATE_APP_METHODS } from '../shared/remoteUpdates'
 import { readStartupAppearance } from './startupAppearance'
 import { refreshWindowChrome } from './windowsChrome'
-import { MAC_VIBRANCY } from './windowMaterial'
+import { MAC_VIBRANCY, windowsBackgroundMaterial } from './windowMaterial'
 import { BrowserViewManager } from './browser/BrowserViewManager'
 import { AttachedBrowserHost } from './browser/AttachedBrowserHost'
 import {
@@ -437,7 +437,7 @@ function startGuiApp(): void {
         useAcrylic || process.platform === 'linux' ? 0 : 1
       ),
       ...(isWindows
-        ? { backgroundMaterial: useAcrylic ? ('acrylic' as const) : ('none' as const) }
+        ? { backgroundMaterial: windowsBackgroundMaterial(useAcrylic) }
         : {}),
       ...(isMac
         ? {
