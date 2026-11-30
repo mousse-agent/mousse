@@ -161,9 +161,9 @@ describe('a bot of the Mac offers a message for a bot of the PC', () => {
     // The PC's router said with the owner's message that the PC takes offers; the Mac kept it on that turn alone.
     expect(turn.activation.trigger).toMatchObject({ kind: 'manual', owner: { node: pc.node, offers: 1 } })
     const answer = await tool(turn.prepared, turn.payload.threadId, 'bot_offer', { message: 'The Mac build fails on the login page.', to: '  Ops   boss ' }, 'call-1')
-    expect(JSON.parse(answer.text)).toMatchObject({ status: 'queued', computer: 'ANIMATRIX' })
+    expect(JSON.parse(answer.text)).toMatchObject({ status: 'offered', computer: 'ANIMATRIX' })
     const again = await tool(turn.prepared, turn.payload.threadId, 'bot_offer', { message: 'The Mac build fails on the login page.', to: '  Ops   boss ' }, 'call-1')
-    expect(JSON.parse(again.text)).toMatchObject({ status: 'queued', replayed: true })
+    expect(JSON.parse(again.text)).toMatchObject({ status: 'offered', replayed: true })
     const rows = offerRows()
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({ author: 'bot', kind: 'notice', activationId: turn.activation.id })

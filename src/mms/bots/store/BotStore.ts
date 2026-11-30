@@ -1833,14 +1833,14 @@ export class BotStore {
    * An owner's message joined or continued chat activation `id` (issue #2490 stage 2). The turn keeps its own run token,
    * never another: a message with one (its window's grant, or a newer grant's) changes nothing, so a grant opened later
    * never takes over a turn an ended one started. A message with none (another window, another device) takes it off,
-   * so nothing the turn offers from then on is sent on its own. Inside the caller's transaction.
+   * so nothing the turn offers from then on is sent on its own. Inside the caller's transaction. True when it took one off.
    */
-  narrowOwnerRun(id: string, run: string | undefined): void {
-    if (run !== undefined) return
+  narrowOwnerRun(id: string, run: string | undefined): boolean {
+    if (run !== undefined) return false
     const row = this.activation(id)
-    if (!row || row.trigger.kind !== 'manual' || row.trigger.owner?.run === undefined) return
+    if (!row || row.trigger.kind !== 'manual' || row.trigger.owner?.run === undefined) return false
     const { run: _dropped, ...owner } = (row.trigger as { owner: BotOwnerTurn }).owner
-    this.run('UPDATE bot_activations SET trigger_json = ? WHERE id = ?', JSON.stringify({ ...row.trigger, owner }), id)
+    return this.run('UPDATE bot_activations SET trigger_json = ? WHERE id = ?', JSON.stringify({ ...row.trigger, owner }), id) > 0
   }
 
   /** A running activation waits for the internet, or no longer does. False when it is not running (or did not wait). */
@@ -3146,6 +3146,16 @@ export class BotStore {
    */
   countReceiptsSince(owner: string, since: string): number {
     return num(this.get("SELECT COUNT(*) AS n FROM bot_memory_state WHERE bot_id = ? AND json_extract(value, '$.at') >= ?", owner, since)?.n) ?? 0
+  }
+
+  /**
+   * Bot `botId`'s newest chat rows whose id starts with `prefix`, written at or after `since` (ISO), at most `limit`.
+   * Read by the id's own index (`+bot_id` keeps the planner off the bot's): only rows with that prefix are looked at,
+   * so a long chat with none costs nothing.
+   */
+  recentRowsWithPrefix(botId: string, prefix: string, since: string, limit: number): BotMessageRow[] {
+    const end = prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1)
+    return this.all('SELECT * FROM bot_messages WHERE id >= ? AND id < ? AND +bot_id = ? AND at >= ? ORDER BY seq DESC LIMIT ?', prefix, end, botId, since, limit).map(messageOf)
   }
 
   /** How many of bot `botId`'s chat rows whose id starts with `prefix` came after row `afterSeq`. */
