@@ -262,19 +262,6 @@
       "expiresAt": "2026-11-30T00:17:18.908Z"
     },
     {
-      "task": "remote-bot-thread-links",
-      "session": "Animatrix-ecb829",
-      "machine": "Animatrix",
-      "branch": "remote-bot-thread-links",
-      "paths": [
-        "src/renderer/components/ThreadChip.tsx",
-        "src/renderer/utils/chatLinks.ts",
-        "src/renderer/components/bots/BotFiles.tsx"
-      ],
-      "claimedAt": "2026-11-30T11:57:59.924Z",
-      "expiresAt": "2026-11-30T13:57:59.924Z"
-    },
-    {
       "task": "remote-view-bots-terminals",
       "session": "Animatrix-74af12",
       "machine": "Animatrix",
