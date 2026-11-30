@@ -115,7 +115,7 @@ export function BotDevicesRow({ botId, name, reach, home }: { botId: string; nam
       {!others.length && !home && <small className="bot-about-next" title={tip}>Only this computer</small>}
     </div>
     {showSwitches && <BotDeviceSwitches name={name} devices={view.devices} chosen={chosen} onTick={tick} {...(home ? { home } : {})} />}
-    {view.offers !== undefined && !home && <div className="bot-about-row bot-device-pick" data-testid="bot-about-offers">
+    {view.offers !== undefined && !home && <div className="bot-about-row bot-offers-pick" data-testid="bot-about-offers">
       <span title={OFFERS_TIP}>Messages from other computers' bots</span>
       <Switch label={`${name} takes messages your bots on other computers offer`} checked={view.offers} onChange={(on) => void saveOffers(on)} />
     </div>}

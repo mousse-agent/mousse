@@ -1,3 +1,5 @@
 /* Devices (About and New bot): one row per device, this computer first, each with its switch on the right. */
 .bot-device-pick { padding-left: 2px; }
 .bot-device-pick .toggle-switch { flex-shrink: 0; }
+/* Offered messages: a setting of the bot's own beside Devices, so it lines up with Devices, not with the devices under it. */
+.bot-offers-pick .toggle-switch { flex-shrink: 0; }

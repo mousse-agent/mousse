@@ -223,6 +223,25 @@ describe('a bot of the Mac offers a message for a bot of the PC', () => {
     expect(await tool(turn.prepared, turn.payload.threadId, 'bot_offer', { message: 'One more.' })).toMatchObject({ isError: true, text: expect.stringContaining(`${MAX_OFFERS_PER_TURN} messages in this turn`) })
     expect(offerRows()).toHaveLength(MAX_OFFERS_PER_TURN)
   })
+
+  it('a bot moved to another computer takes its offers with no device: there they wait for no Send', async () => {
+    const { turn, card } = await offered()
+    await finish(mac.f, turn.payload, 'completed', { text: 'Offered.' })
+    const transferId = 'trf_offercards1'
+    await mac.f.bots.service.transferPrepare(loki, transferId)
+    const parts: Buffer[] = []
+    for (let offset = 0; ;) {
+      const chunk = mac.f.bots.service.transferRead(loki, transferId, 'bundle', undefined, offset)
+      parts.push(Buffer.from(chunk.dataB64, 'base64'))
+      if (chunk.done) break
+      offset = chunk.offset + Buffer.from(chunk.dataB64, 'base64').length
+    }
+    const bundle = JSON.parse(Buffer.concat(parts).toString('utf8')) as { messages: Array<{ id: string; cards: BotOfferCard[] | null }> }
+    const moved = bundle.messages.find((message) => message.id === `bm_offer_${card.offerId}`)!.cards![0]!
+    expect(moved).toMatchObject({ type: 'offer', offerId: card.offerId, message: card.message, computer: 'ANIMATRIX' })
+    expect(moved).not.toHaveProperty('node')
+    await mac.f.bots.service.transferFinalize(loki, transferId, 'abort')
+  })
 })
 
 describe('the owner sends an offered message from the PC', () => {
@@ -243,6 +262,13 @@ describe('the owner sends an offered message from the PC', () => {
     expect(await send(window, row, card, alpha)).toMatchObject({ state: 'delivered', replayed: true })
     await expect(send(window, row, card, beta)).rejects.toMatchObject({ code: 'offer_sent', details: { to: { botId: alpha, name: 'Alpha' } } })
     expect(keptOnPc(alpha)).toHaveLength(1)
+    expect(keptOnPc(beta)).toEqual([])
+    // Alpha's chat cleared, and even Alpha deleted: still sent once, never again to Alpha or to another bot.
+    await pc.f.bots.service.chatClear(alpha)
+    expect(keptOnPc(alpha)).toEqual([])
+    expect(await send(window, row, card, alpha)).toMatchObject({ state: 'delivered', replayed: true })
+    await pc.f.bots.service.delete(alpha)
+    await expect(send(window, row, card, beta)).rejects.toMatchObject({ code: 'offer_sent' })
     expect(keptOnPc(beta)).toEqual([])
     // Where it stands, read here alone.
     macCalls.length = 0

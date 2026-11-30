@@ -66,6 +66,13 @@ export interface BotAutomationFacts {
   ask?: { text: string; activationId: string; askId?: string }
 }
 
+/**
+ * The receipts of offered messages sent here (`keepOffered`), one per offer, keyed by its row id: kept beside the bots'
+ * own state under a name no bot has, so clearing a chat and resetting or deleting a bot never remove one, and no bot's
+ * move takes one along. As creations' are (`BotStore.recordCreation`).
+ */
+const OFFER_RECEIPTS = 'mousse:offered'
+
 /** A custom slot or a schedule refused before anything is saved: its code, and its reason with the words for it. */
 const setupRefused = (code: string, reason: BotSetupRefusal, asked: Record<string, unknown>): BotEngineError =>
   new BotEngineError(code, BOT_SETUP_REFUSALS[reason](asked), { reason })
@@ -341,15 +348,21 @@ export class BotChatService {
         quiet: true,
         lane: 'chat'
       })
+      this.store.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', OFFER_RECEIPTS, input.rowId, JSON.stringify({ to: input.to, at: posted.at }))
       return { delivered: { to: { botId: input.to, name: nameOf(input.to) }, at: posted.at } }
     })
   }
 
-  /** Where the offered message kept under `rowId` is (`keepOffered`): in whose chat, and when; undefined when it is not kept here. */
+  /**
+   * Where the offered message kept under `rowId` went (`keepOffered`): to which bot, and when; undefined when it was never
+   * sent here. Read from its receipt, not the chat row, so it stays sent when that chat is cleared or that bot deleted.
+   */
   offerKept(rowId: string): BotOfferDelivered | undefined {
     if (!rowId.startsWith(OFFERED_ROW_PREFIX)) return undefined
-    const kept = this.store.message(rowId)
-    return kept ? { to: { botId: kept.botId, name: this.botName(kept.botId) }, at: kept.at } : undefined
+    const row = this.store.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', OFFER_RECEIPTS, rowId)
+    if (!row) return undefined
+    const kept = JSON.parse(row.value as string) as { to: string; at: string }
+    return { to: { botId: kept.to, name: this.botName(kept.to) }, at: kept.at }
   }
 
   /** The bots here an offered message may be sent to now: each that takes them (`offerAccess`), by name. */
