@@ -115,8 +115,10 @@ describe('where a routed terminal starts', () => {
     const { t, path } = folderThread(o)
     mkdirSync(join(path, 'sub'))
     const home = threadFolder(o, t.id, path)
-    // Outside: refused, or started in the thread's own folder instead.
-    for (const cwd of ['..', '../..', 'C:\\Windows', '\\\\host\\share']) {
+    // Outside: refused, or started in the thread's own folder instead. A drive or share path is outside only on Windows;
+    // elsewhere `C:\Windows` is a name inside the folder, so there it is a root path.
+    const outside = process.platform === 'win32' ? ['C:\\Windows', '\\\\host\\share'] : ['/', '/etc']
+    for (const cwd of ['..', '../..', ...outside]) {
       let reply: Awaited<ReturnType<typeof create>> | undefined
       try {
         reply = await create(o, t.id, { cwd })
