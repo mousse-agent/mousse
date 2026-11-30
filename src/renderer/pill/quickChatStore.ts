@@ -407,15 +407,20 @@ function onTurnState(turn: TurnState): void {
     patchToast({ status: 'paused', pause: turn.pause, ...(toast.shown !== 'dismissed' ? { shown: 'shown' as const } : {}) })
     return
   }
-  // A message sent while this turn ran is answered next: the toast moves on to it, and keeps working.
+  // A message sent while this turn ran is answered next: the toast moves on to it, and keeps working. This turn has
+  // ended, so every message the thread has now is this turn's or older: none is the next one's reply. (The ids taken at
+  // its send miss this turn's rows when it was sent before they came.)
   const [, next, ...later] = quick().unanswered
   if (next) {
-    useQuickChatStore.setState((current) => ({
-      unanswered: [next, ...later],
-      before: next.before,
-      endCounted: true,
-      toast: current.toast && { ...current.toast, question: next.question, reply: replyOf(current.messages, next.before), status: 'working', pause: undefined }
-    }))
+    useQuickChatStore.setState((current) => {
+      const before = new Set(current.messages.map((message) => message.id))
+      return {
+        unanswered: [next, ...later],
+        before,
+        endCounted: true,
+        toast: current.toast && { ...current.toast, question: next.question, reply: replyOf(current.messages, before), status: 'working', pause: undefined }
+      }
+    })
     return
   }
   useQuickChatStore.setState({ unanswered: [], endCounted: true })
