@@ -1,4 +1,4 @@
-import type { BotOfferMethod } from './bots/personal/offers'
+import type { BotGrantMethod, BotOfferMethod } from './bots/personal/offers'
 import type { ChatMethod } from './chats'
 import type { ChatResourceMethod } from './chatResources'
 import type { WorkflowRunMethod } from './workflowRunPlatform'
@@ -30,7 +30,7 @@ import type { RemoteDevicesMethod } from './bridge/remoteDevices'
 
 export type PlatformRequestMethod = ChatMethod | ChatResourceMethod | WorkflowRunMethod | BrowserGuiMethod | BrowserSetupMethod | BrowserTabRequestMethod
   | ChatNetworkMethod | NetLocalMethod | NetEngineLocalMethod | BridgeHubLocalMethod | BridgeActivityMethod | BridgeListsMethod | SpacesLocalMethod | BotsLocalMethod | SpaceArchiveMethod | SpeechHostMethod | SpeechRemoteMethod
-  | BotsPersonalV2Method | BotsElsewhereMethod | BotMarkMethod | BotDeviceLocalMethod | BotOfferMethod | BotsBrowserMethod | BrowserViewMethod
+  | BotsPersonalV2Method | BotsElsewhereMethod | BotMarkMethod | BotDeviceLocalMethod | BotOfferMethod | BotGrantMethod | BotsBrowserMethod | BrowserViewMethod
   | AutomationsMethod
   | RolloutMethod
   | RemoteDevicesMethod

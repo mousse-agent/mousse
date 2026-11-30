@@ -1278,8 +1278,10 @@ export const useBotsStore = create<BotsState>((set, get) => {
       try {
         // A bot of this computer takes no offered messages either (issue #2490), closed first: it never shows as private
         // while it still takes them, and when that fails it is not made private. An older service has no such switch.
-        if (!get().bots.find((bot) => bot.id === botId)?.lives) await bots().setOffers(botId, false).catch((cause: unknown) => { if (!missingMethod(cause)) throw cause })
-        await bots().setDevices(botId, { mode: 'this_computer' })
+        // A bot of another computer is closed by its computer with the same call, first there too.
+        const remote = !!get().bots.find((bot) => bot.id === botId)?.lives
+        if (!remote) await bots().setOffers(botId, false).catch((cause: unknown) => { if (!missingMethod(cause)) throw cause })
+        await bots().setDevices(botId, { mode: 'this_computer' }, remote || undefined)
         if (owner !== epoch) return
         // The list's lock shows at once; the service's `bots.changed` reads it again too. A bot of another computer now
         // reaches its own computer and this one, which its list does not show.

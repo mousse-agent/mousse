@@ -5,7 +5,7 @@
  * (`plainCard`) for older apps, notifications, other devices, the journal and Forget. Browser-safe.
  */
 
-import { isOfferId, offerMessageProblem, plainOffer, MAX_OFFER_TO_CHARS, type BotOfferCard } from './offers'
+import { isBotOfferOutcome, isOfferId, isRunToken, offerMessageProblem, plainOffer, MAX_OFFER_TO_CHARS, type BotOfferCard, type BotOfferStored } from './offers'
 
 export type { BotOfferCard } from './offers'
 
@@ -228,12 +228,16 @@ export function keptCardOf(value: unknown): BotCard | undefined {
  * told it; the bot's computer never keeps one.
  */
 export function keptOfferOf(given: Record<string, unknown>): BotOfferCard | undefined {
-  const { offerId, message, to, computer, node, forYou } = given
-  if (Object.keys(given).some((key) => !['type', 'offerId', 'message', 'to', 'computer', 'node', 'forYou'].includes(key))) return undefined
+  const { offerId, message, to, computer, node, forYou, run, state, sentTo, stateAt } = given
+  if (Object.keys(given).some((key) => !OFFER_KEYS.includes(key))) return undefined
   if (!isOfferId(offerId) || typeof message !== 'string' || offerMessageProblem(message) || typeof computer !== 'string' || !computer.trim()) return undefined
   if (to !== undefined && (typeof to !== 'string' || !to.trim() || to.length > MAX_OFFER_TO_CHARS)) return undefined
   if (node !== undefined && (typeof node !== 'string' || !node)) return undefined
   if (forYou !== undefined && forYou !== true) return undefined
+  if (run !== undefined && !isRunToken(run)) return undefined
+  if (state !== undefined && state !== 'queued' && state !== 'unsupported' && !isBotOfferOutcome(state)) return undefined
+  if (sentTo !== undefined && (state !== 'delivered' || typeof sentTo !== 'string' || !sentTo.trim() || sentTo.length > MAX_OFFER_TO_CHARS)) return undefined
+  if (stateAt !== undefined && (typeof stateAt !== 'string' || !Number.isFinite(Date.parse(stateAt)))) return undefined
   return {
     type: 'offer',
     offerId,
@@ -241,9 +245,15 @@ export function keptOfferOf(given: Record<string, unknown>): BotOfferCard | unde
     ...(typeof to === 'string' ? { to: oneLine(to) } : {}),
     computer: oneLine(computer).slice(0, 120),
     ...(typeof node === 'string' ? { node } : {}),
-    ...(forYou === true ? { forYou: true as const } : {})
+    ...(forYou === true ? { forYou: true as const } : {}),
+    ...(typeof run === 'string' ? { run } : {}),
+    ...(state !== undefined ? { state: state as BotOfferStored } : {}),
+    ...(typeof sentTo === 'string' ? { sentTo: oneLine(sentTo) } : {}),
+    ...(typeof stateAt === 'string' ? { stateAt } : {})
   }
 }
+
+const OFFER_KEYS = ['type', 'offerId', 'message', 'to', 'computer', 'node', 'forYou', 'run', 'state', 'sentTo', 'stateAt']
 
 /** Why `cards` can't go on one message (too large), or undefined when they can. */
 export function cardsProblem(cards: readonly BotCard[]): string | undefined {

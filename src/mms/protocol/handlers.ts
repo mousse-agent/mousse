@@ -2657,6 +2657,30 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       if (!router?.offerState) return { recipients: [], delivered: {} }
       return router.offerState(ctx, { botId, offerIds: p.offerIds as string[] })
     }
+    case 'bots.remote.grantOpen': {
+      // "Allow for this chat" (issue #2490 stage 2): a person at a window showing a bot of another computer's chat lets
+      // its offers to the bots named here be sent without a Send, while that window shows the chat (`BotRouter.grantOpen`).
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['profileId', 'botId', 'recipients'])
+      const botId = asString(p.botId, 'botId', 256)
+      const router = ctx.mms.botRouter
+      if (!router?.grantOpen) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
+      return router.grantOpen(ctx, { botId, recipients: p.recipients as string[] })
+    }
+    case 'bots.remote.grantEnd':
+    case 'bots.remote.grantState': {
+      // End access (the window that allowed it), or how the chat's grant stands (any window here).
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['profileId', 'botId'])
+      const botId = asString(p.botId, 'botId', 256)
+      const router = ctx.mms.botRouter
+      if (method === 'bots.remote.grantEnd') {
+        if (!router?.grantEnd) return { grant: { active: false, recipients: [] } }
+        return router.grantEnd(ctx, { botId })
+      }
+      if (!router?.grantState) return { grant: { active: false, recipients: [] } }
+      return router.grantState(ctx, { botId })
+    }
     case 'threads.markSeen': {
       // A window opened the thread or showed it in focus: it is no longer Done (finished and unseen).
       const p = isObject(params) ? params : {}

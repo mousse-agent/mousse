@@ -1,4 +1,4 @@
-import { BOT_OFFER_REFUSALS, MAX_OFFERS_KEPT_PER_HOUR, OFFERED_ROW_PREFIX, offeredRowText, type BotOfferDelivered, type BotOfferRecipient, type BotOfferRefusal } from '../../../shared/bots/personal/offers'
+import { BOT_OFFER_REFUSALS, BOT_OFFERS_REPORTED, MAX_OFFERS_KEPT_PER_HOUR, OFFERED_ROW_PREFIX, isOffersTaken, isRunToken, offeredRowText, type BotOfferDelivered, type BotOfferOutcome, type BotOfferRecipient, type BotOfferRefusal } from '../../../shared/bots/personal/offers'
 import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
 import { PageChecks } from '../pageChecks'
 import { botScheduleProblem } from '../../scheduled/botJobs'
@@ -259,7 +259,7 @@ interface BotChatSendInput {
   clientRequestId: string
   replyTo?: string
   spoken?: true
-  from?: { limit: PermissionMode; node?: string; offers?: 1 }
+  from?: { limit: PermissionMode; node?: string; offers?: 1 | 2; run?: string }
 }
 
 export class BotChatService {
@@ -336,7 +336,8 @@ export class BotChatService {
       if (!this.engine.botIds().includes(input.to)) refuse('recipient_gone')
       if (!this.options.offerAccess?.open(input.to)) refuse('recipient_closed')
       const since = new Date(Date.parse(this.store.now()) - 60 * 60_000).toISOString()
-      if (this.store.countRowsSince(OFFERED_ROW_PREFIX, since) >= MAX_OFFERS_KEPT_PER_HOUR) refuse('too_many')
+      // Counted from the receipts, so clearing the chat a message went to doesn't make room for more.
+      if (this.store.countReceiptsSince(OFFER_RECEIPTS, since) >= MAX_OFFERS_KEPT_PER_HOUR) refuse('too_many')
       const posted = this.engine.chat.post({
         id: input.rowId,
         botId: input.to,
@@ -375,7 +376,23 @@ export class BotChatService {
       .sort((a, b) => a.name.localeCompare(b.name))
   }
 
-  private botName(botId: string): string {
+  /**
+   * `bots.offers.outcome`: what became of offer `offerId` of bot `botId`, as device `from` reports it, the device it was
+   * made for alone (`BotEngine.recordOfferOutcome`). Kept on the offer's card and shown in the chat; nothing starts.
+   */
+  offerOutcome(input: { botId: string; offerId: string; from: string; state: BotOfferOutcome; to?: string }): { state: string } {
+    this.engine.definitionOf(input.botId)
+    return this.engine.recordOfferOutcome(input)
+  }
+
+  /** Whether bot `botId` here takes offered messages now (`open`), is here but does not (`closed`), or is not here. */
+  offerRecipientState(botId: string): 'open' | 'closed' | 'gone' {
+    if (!this.engine.botIds().includes(botId)) return 'gone'
+    return this.options.offerAccess?.open(botId) ? 'open' : 'closed'
+  }
+
+  /** A bot's name here, for words about it; `a bot` for one that is gone. */
+  botName(botId: string): string {
     try {
       return this.engine.definitionOf(botId).name
     } catch {
@@ -837,8 +854,11 @@ export class BotChatService {
     const key = `${tap ? 'answer' : 'chat'}:${input.clientRequestId}`
     // The owner wrote this: the turn it starts or continues may start, message and stop their threads, held to the
     // limit of the device it came from (`BotOwnerTurn`; absent: this computer's own window).
-    // A device that takes offered messages says so; a turn it starts may offer it one (`bot_offer`).
-    const owner: BotOwnerTurn = input.from ? { limit: input.from.limit, ...(input.from.node ? { node: input.from.node, ...(input.from.offers === 1 ? { offers: 1 as const } : {}) } : {}) } : {}
+    // A device that takes offered messages says so; a turn it starts may offer it one (`bot_offer`), carrying back the
+    // run token of a message from the window that holds that chat's grant.
+    const from = input.from
+    const offers = from?.node && isOffersTaken(from.offers) ? { offers: from.offers, ...(from.offers === BOT_OFFERS_REPORTED && isRunToken(from.run) ? { run: from.run } : {}) } : {}
+    const owner: BotOwnerTurn = from ? { limit: from.limit, ...(from.node ? { node: from.node, ...offers } : {}) } : {}
     let messageId: string
     let prompt = ''
     let refused: BotEngineError | undefined
@@ -886,6 +906,8 @@ export class BotChatService {
         // A message that joins a turn is read by it as it answers, or with its request: it starts no turn of its own.
         // Whatever it does, the chat turn running now stops its calls known to only read (`ChatQuickCalls.steered`).
         this.engine.ownerWroteInTx(input.botId, joined)
+        // A turn under a chat's grant keeps its run token only while every message in it carries one.
+        if (joined || target.continues) this.store.narrowOwnerRun(joined ?? target.activationId, owner.run)
         if (joined) this.engine.joinChatTurnInTx(input.botId, joined, posted.id, prompt)
         else if (!target.continues) refused = this.engine.queueChatInTx(input.botId, key, prompt, target.activationId, owner, { spoken: input.spoken })
         // A message from another device that continues a turn waiting at a wall holds the rest of that turn to the

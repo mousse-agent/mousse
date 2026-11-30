@@ -93,6 +93,12 @@ export class AttachedBots {
     }
   }
 
+  /** Whether window `lease` shows the chat of `botId` on `node` now, with its stream open. */
+  shows(lease: string, node: NodeId, botId: string): boolean {
+    const key = keyOf(node, botId)
+    return !!this.byLease.get(lease)?.has(key) && !!this.held.get(key)?.handle
+  }
+
   /** The chats in view, for the tests and the device screens. */
   state(): Array<{ node: NodeId; botId: string; windows: number; open: boolean }> {
     return [...this.held.values()].map((held) => ({ node: held.node, botId: held.botId, windows: held.leases.size, open: !!held.handle }))

@@ -131,7 +131,7 @@ import { botTaskItems } from './botTasks'
 import type { BackgroundJobService } from '../../background/BackgroundJobService'
 import { BotWatchers, DEFAULT_WATCHER_MINUTES, MAX_WATCHER_COMMAND_CHARS, MAX_WATCHER_MINUTES, watcherMatchProblem, type WatcherEnd, type WatcherSpec, type WatcherView } from '../watchers'
 import { lockedEnv } from '../../harness/env'
-import { BOT_OFFERS_VERSION, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, offerMessageProblem, offerRowText, plainOfferName, type BotOfferCard } from '../../../shared/bots/personal/offers'
+import { BOT_OFFERS_REPORTED, MAX_OFFERS_PER_TURN, MAX_OFFER_TO_CHARS, OFFER_ROW_PREFIX, isOffersTaken, isRunToken, offerMessageProblem, offerRowText, plainOfferName, type BotOfferCard, type BotOfferOutcome } from '../../../shared/bots/personal/offers'
 import { MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddressName, botMessageInput, botMessageKey, botMessageRowId, botMessageRowText, botNamed, otherComputerNote, type BotMessageSender, type OtherComputerBotsStatus } from '../../../shared/bots/personal/botMessages'
 import { qualifyId } from '../../../shared/threadRef'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
@@ -237,12 +237,14 @@ function requestedMessageId(sender: string, requestKey: string): string {
 /**
  * The device to keep on a chat turn the owner's message starts (`deviceToSave`), with `offers` when that device takes
  * offered messages: kept on that turn's own trigger alone, never with what the turn sets up (a reminder, a schedule,
- * work), so only a chat turn the owner started from that device offers it a message (`offerBotMessage`).
+ * work), so only a chat turn the owner started from that device offers it a message (`offerBotMessage`). The run token of
+ * a message sent under that device's chat grant goes with `offers: 2` alone; the turn's offers carry it back.
  */
 function turnOwnerToSave(owner: BotOwnerTurn | undefined): BotOwnerTurn | undefined {
   const saved = deviceToSave(owner)
   if (!saved) return undefined
-  return saved.node && !saved.readOnly && owner?.offers === BOT_OFFERS_VERSION ? { ...saved, offers: BOT_OFFERS_VERSION } : saved
+  if (!saved.node || saved.readOnly || !isOffersTaken(owner?.offers)) return saved
+  return { ...saved, offers: owner.offers, ...(owner.offers === BOT_OFFERS_REPORTED && isRunToken(owner.run) ? { run: owner.run } : {}) }
 }
 
 /** The hold of a message held under its id: one per message, so a retry never holds it twice. */
@@ -11941,7 +11943,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!device?.node || device.readOnly)
       throw new BotEngineError('offer_not_here', "Your owner didn't write this from another of their computers, so there is nowhere to offer it. Nothing was offered: use bot_send for your owner's bots you can reach, or tell your owner.")
     const computer = this.deviceName(device.node)
-    if (owner?.offers !== BOT_OFFERS_VERSION)
+    if (!isOffersTaken(owner?.offers))
       throw new BotEngineError('offer_unsupported', `${computer} can't take offered messages: it needs a newer Mousse, or it is a phone. Nothing was offered: tell your owner instead.`)
     // The device must still reach this bot: one taken off it, or blocked here, is offered nothing.
     if (this.deviceLimitNow(row) === null)
@@ -11961,9 +11963,41 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
       if (this.store.countMessagesWithPrefix(row.id, OFFER_ROW_PREFIX) >= MAX_OFFERS_PER_TURN)
         throw new BotEngineError('invalid_params', `You offered ${MAX_OFFERS_PER_TURN} messages in this turn already. Nothing more was offered: put what is left in one of them next time.`)
-      const card: BotOfferCard = { type: 'offer', offerId, message, ...(to ? { to } : {}), computer, node: device.node! }
+      // Stamped from the turn, never from the bot: the run token of the message that started it (a grant's, on the device
+      // it is for), and whether that device will say what becomes of it.
+      const reports = owner!.offers === BOT_OFFERS_REPORTED
+      const card: BotOfferCard = {
+        type: 'offer', offerId, message, ...(to ? { to } : {}), computer, node: device.node!,
+        ...(reports && isRunToken(owner!.run) ? { run: owner!.run } : {}),
+        state: reports ? 'queued' : 'unsupported'
+      }
       this.chat.post({ id, botId, author: 'bot', kind: 'notice', text: offerRowText(computer), cards: [card], activationId: row.id, lane: 'chat' })
       return { offerId, computer }
+    })
+  }
+
+  /**
+   * `bots.offers.outcome` (issue #2490): what became of offer `offerId` of bot `botId`, as device `from` reports it. Only
+   * the device the offer was made for is heard; any other is told there is no such offer, as for a guess. Kept on the
+   * offer's card (`state`, and for `delivered` the bot's name there) and published again, so the chat shows it; it
+   * starts nothing. Sent and expired are final: a later report (a late retry of `busy`) never takes them back. The same
+   * report again changes nothing.
+   */
+  recordOfferOutcome(input: { botId: string; offerId: string; from: string; state: BotOfferOutcome; to?: string }): { state: string } {
+    const id = `${OFFER_ROW_PREFIX}${input.offerId}`
+    return this.store.db.transaction(() => {
+      const row = this.store.message(id)
+      const cards = row?.botId === input.botId ? row.cards ?? [] : []
+      const index = cards.findIndex((card) => card.type === 'offer' && card.offerId === input.offerId && card.node === input.from)
+      if (index < 0) throw new BotEngineError('offer_not_found', 'This bot has no such offer.')
+      const card = cards[index] as BotOfferCard
+      if (card.state === 'delivered' || card.state === 'expired' || card.state === input.state) return { state: card.state }
+      const sentTo = input.state === 'delivered' && input.to ? plainOfferName(input.to) : undefined
+      const { sentTo: _was, ...rest } = card
+      const next: BotOfferCard = { ...rest, state: input.state, ...(sentTo ? { sentTo } : {}), stateAt: this.store.now() }
+      this.store.setMessageCards(id, cards.map((each, n) => (n === index ? next : each)))
+      this.chat.republish(id)
+      return { state: input.state }
     })
   }
 

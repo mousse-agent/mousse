@@ -1,6 +1,6 @@
 import { botActionRefusalText, isBotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
 import { MAX_BOT_MESSAGE_CHARS } from '../../../shared/bots/personal/botMessages'
-import { BOT_OFFERS_VERSION, offerCardFor } from '../../../shared/bots/personal/offers'
+import { BOT_OFFERS_REPORTED, MAX_OFFER_TO_CHARS, isBotOfferOutcome, isOfferId, isOffersTaken, isRunToken, offerCardFor, type BotOfferOutcome } from '../../../shared/bots/personal/offers'
 import { NetError, isBlobId, type BlobId, type NodeCapability, type NodeId } from '../../../shared/net'
 import { isSendId, isStageId, type RoutedReply } from '../../../shared/bridge/routed'
 import type { RoutedStaging } from '../routed/staging'
@@ -309,10 +309,17 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       // Files alone are a message too.
       ok(typeof p.text === 'string' && p.text.length <= REMOTE_BOT_MESSAGE_BYTES && Buffer.byteLength(p.text) <= REMOTE_BOT_MESSAGE_BYTES && (staged !== undefined || sent !== undefined || text(p.text, REMOTE_BOT_MESSAGE_BYTES)))
       if (p.replyTo !== undefined) ok(text(p.replyTo, 200))
-      // The sending computer takes offered messages (its router's mark, version 3).
-      if (p.offers !== undefined) ok(p.offers === BOT_OFFERS_VERSION)
+      // The sending computer takes offered messages (its router's mark, version 3), and reports what becomes of them
+      // (version 4); a message from the window that holds its chat grant carries its run token, with that mark only.
+      if (p.offers !== undefined) ok(isOffersTaken(p.offers))
+      if (p.run !== undefined) ok(p.offers === BOT_OFFERS_REPORTED && isRunToken(p.run))
       break
     }
+    // What became of an offer, from the computer it is for (its router, never a window).
+    case 'bots.offers.outcome':
+      ok(isOfferId(p.offerId) && isBotOfferOutcome(p.state))
+      if (p.to !== undefined) ok(p.state === 'delivered' && text(p.to, MAX_OFFER_TO_CHARS))
+      break
     // A piece of work, or a background command (a watcher, `rem_…`): `/stop` and its line's Stop name either. The bot's
     // computer stops only one of the bot the call names (`BotEngine.stopWork`).
     case 'bots.work.stop':
@@ -372,6 +379,8 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       break
     case 'bots.devices.set':
       ok(botDeviceAccessProblem(p.access) === undefined)
+      // Make private from that device (version 2): offered messages close too. A device never opens them here.
+      if (p.offers !== undefined) ok(p.offers === false)
       break
     case 'bots.reminders.snooze':
       ok(text(p.messageId, 200) && ['10m', '1h', 'tomorrow'].includes(p.choice as string))
@@ -808,7 +817,7 @@ export function remoteBotMethods(options: {
    * Absent: both refuse, as on a computer that keeps no such choice. `known`: the account's devices now, connected or
    * not, which a choice sent by another device may name (undefined while they can't be read: not checked then).
    */
-  devices?: Pick<BotDevicesSource, 'store' | 'devices' | 'changed'> & { known?(): readonly string[] | undefined }
+  devices?: Pick<BotDevicesSource, 'store' | 'devices' | 'changed' | 'offers'> & { known?(): readonly string[] | undefined }
   /**
    * The profile's applets, where each bot's thread publishes them (`AppletStore`): what `bots.applets.*` read and save,
    * only for an applet a message of the named bot shows. Absent: those rows answer as for an applet that is not there.
@@ -1258,8 +1267,14 @@ export function remoteBotMethods(options: {
           clientRequestId: p.clientRequestId as string,
           ...(typeof p.replyTo === 'string' ? { replyTo: p.replyTo } : {}),
           // The device it came from: a message still queued when the device loses the bot is not delivered. One whose
-          // router said it takes offered messages: a turn it starts may offer it one (`bot_offer`).
-          from: { limit: limitOf(context), node: context.caller.node, ...(p.offers === BOT_OFFERS_VERSION ? { offers: BOT_OFFERS_VERSION } : {}) }
+          // router said it takes offered messages: a turn it starts may offer it one (`bot_offer`), carrying back the
+          // run token of a message from the window that holds that chat's grant.
+          from: {
+            limit: limitOf(context),
+            node: context.caller.node,
+            ...(isOffersTaken(p.offers) ? { offers: p.offers } : {}),
+            ...(p.offers === BOT_OFFERS_REPORTED && isRunToken(p.run) ? { run: p.run } : {})
+          }
         }))
         kept = true
       } finally {
@@ -1295,6 +1310,15 @@ export function remoteBotMethods(options: {
         })
       } catch (error) {
         // Refused before anything was kept: said plainly, never an outcome to wonder about.
+        refusal(error)
+      }
+    }),
+    // What became of an offer of this bot's, from the device it was made for (that device's router, never a window): kept
+    // on the offer's card and shown in the chat. Any other device is told the offer is not there.
+    method('bots.offers.outcome', async (p, port, context) => {
+      try {
+        return port.offerOutcome({ botId: botId(p), offerId: p.offerId as string, from: context.caller.node, state: p.state as BotOfferOutcome, ...(typeof p.to === 'string' ? { to: p.to } : {}) })
+      } catch (error) {
         refusal(error)
       }
     }),
@@ -1449,8 +1473,10 @@ export function remoteBotMethods(options: {
     method(
       'bots.devices.set',
       async (p, _port, context) => {
-        // Checked before the call was taken (`checkChosen`): saved as it is.
+        // Checked before the call was taken (`checkChosen`): saved as it is. Make private from that device closes the
+        // bot to offered messages first (`offers: false`), so it never shows private here while it still takes them.
         const source = devicesOf()
+        if (p.offers === false) source.offers?.set(botId(p), false)
         source.store.set(botId(p), keepingCaller(p.access as BotDeviceAccess, context.caller.node))
         source.changed?.(botId(p))
         return devicesView(botId(p), context.caller.node)
