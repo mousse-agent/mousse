@@ -1,8 +1,11 @@
 import type { WindowRoles } from '../windows/windowRoles'
 import type { PillWindow } from '../pill/PillWindow'
+import { pasteText, undoPaste } from '../pill/textDelivery'
+import { ACCESSIBILITY_SETTINGS_URL } from '../pill/textDelivery/keys'
 import type { SystemAudioHost } from '../pill/systemAudio'
 import { forwardPillEvent } from '../pill/pillEvents'
 import type { PillShortcutStatus, PillSizeRequest } from '../../shared/pill'
+import type { PasteResult, UndoHandle, UndoResult } from '../../shared/pillTextDelivery'
 import { ROLLOUT_METHOD_LIST } from '../../shared/updateRollout'
 import type { BotTelling } from '../../shared/bots/personal/telling'
 import { registerAppletIpc } from '../applets/registerAppletIpc'
@@ -702,7 +705,8 @@ export function registerGuiIpc(
   }
   const requirePill = (senderId: number) => {
     const pill = services.pill?.getWindow()
-    if (!pill || pill.window.isDestroyed() || pill.window.webContents.id !== senderId) {
+    if (!pill || pill.window.isDestroyed() || pill.window.webContents.id !== senderId ||
+        windows.roleOf(pill.window) !== 'pill') {
       throw new Error('This action is only available in the pill.')
     }
     return pill
@@ -722,7 +726,43 @@ export function registerGuiIpc(
     }
     return pill.resize(size)
   })
-  registerHandler('pill:focusForTyping', (event, typing: boolean) => requirePill(event.sender.id).focusForTyping(typing === true))
+  let pillDeliveriesInFlight = 0
+  const deliverWithoutFocusing = async <T>(pill: ReturnType<typeof requirePill>, deliver: () => Promise<T>): Promise<T> => {
+    pillDeliveriesInFlight += 1
+    try {
+      if (pill.window.isFocused()) pill.focusForTyping(false)
+      return await deliver()
+    } finally {
+      pillDeliveriesInFlight -= 1
+    }
+  }
+  registerHandler('pill:focusForTyping', (event, typing: boolean) => {
+    const pill = requirePill(event.sender.id)
+    if (typing === true && pillDeliveriesInFlight > 0) return false
+    return pill.focusForTyping(typing === true)
+  })
+  const pillUndo = new WeakMap<BrowserWindow, UndoHandle>()
+  registerHandler('pill:deliverText', async (event, text: unknown): Promise<PasteResult> => {
+    const pill = requirePill(event.sender.id)
+    if (typeof text !== 'string') throw new Error('Dictation text must be a string.')
+    if (!text) return pasteText(text)
+    const result = await deliverWithoutFocusing(pill, () => pasteText(text))
+    if (result.status === 'sent') pillUndo.set(pill.window, result.undo)
+    else if (result.status !== 'empty') pillUndo.delete(pill.window)
+    return result
+  })
+  registerHandler('pill:undoDelivery', (event): Promise<UndoResult> | UndoResult => {
+    const pill = requirePill(event.sender.id)
+    const undo = pillUndo.get(pill.window)
+    if (!undo) return { status: 'refused', reason: 'expired-undo' }
+    return deliverWithoutFocusing(pill, () => undoPaste(undo))
+  })
+  registerHandler('pill:openInputPermissionSettings', async (event): Promise<boolean> => {
+    requirePill(event.sender.id)
+    if (process.platform !== 'darwin') return false
+    await shell.openExternal(ACCESSIBILITY_SETTINGS_URL)
+    return true
+  })
   registerHandler('pill:setCurrentThread', (event, threadId: unknown) => {
     const pill = requirePill(event.sender.id)
     pillPresentation(pill.window).setActiveThreadId(threadId === null ? null : threadIdFromPill(threadId))

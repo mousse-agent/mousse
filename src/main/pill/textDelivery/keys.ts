@@ -1,29 +1,15 @@
 import { app, systemPreferences } from 'electron'
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
-
-const nativeReasons = [
-  'accessibility',
-  'wayland',
-  'no-target',
-  'target-changed',
-  'modifiers-held',
-  'elevated-window',
-  'input-unavailable',
-] as const
-
-type KeyReason = typeof nativeReasons[number] | 'helper-missing' | 'unsupported-platform'
-export type KeyFailure =
-  | { reason: 'accessibility'; openSettings: string }
-  | { reason: Exclude<KeyReason, 'accessibility'>; openSettings?: never }
+import { INPUT_HELPER_REFUSAL_REASONS, type KeyFailure } from '../../../shared/pillTextDelivery'
 
 type KeyResult = { status: 'sent'; target: string } | ({ status: 'refused' } & KeyFailure)
 
-const accessibilitySettings = 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+export const ACCESSIBILITY_SETTINGS_URL = 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
 
-function refused(reason: KeyReason): KeyResult {
+function refused(reason: KeyFailure['reason']): KeyResult {
   return reason === 'accessibility'
-    ? { status: 'refused', reason, openSettings: accessibilitySettings }
+    ? { status: 'refused', reason, openSettings: ACCESSIBILITY_SETTINGS_URL }
     : { status: 'refused', reason }
 }
 
@@ -65,7 +51,7 @@ export async function pressKeys(action: { paste: true } | { undo: string }): Pro
         resolve({ status: 'sent', target: response[2] })
         return
       }
-      const reason = nativeReasons.find((reason) => reason === response?.[2])
+      const reason = INPUT_HELPER_REFUSAL_REASONS.find((reason) => reason === response?.[2])
       resolve(refused(reason ?? 'input-unavailable'))
     })
   }).catch(() => refused('input-unavailable'))

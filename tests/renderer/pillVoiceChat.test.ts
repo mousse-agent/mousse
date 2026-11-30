@@ -314,6 +314,30 @@ describe('starting voice chat', () => {
     await startVoice()
   })
 
+  it('starts from an open Quick chat and keeps listening through the blink of giving focus back', async () => {
+    await mount()
+    // Main gives focus back as on Electron 43: a focused pill is hidden and shown again without activating it.
+    let focused = false
+    bridge.pill.focusForTyping.mockImplementation(async (typing: boolean) => {
+      if (typing) focused = true
+      else if (focused) {
+        focused = false
+        setVisibility('hidden')
+        document.dispatchEvent(new Event('visibilitychange'))
+        setVisibility('visible')
+        document.dispatchEvent(new Event('visibilitychange'))
+      }
+      return true
+    })
+    await bridge.action('quick-chat')
+    expect(usePillStore.getState().mode).toBe('quickChat')
+    await startVoice()
+    expect(bridge.pill.focusForTyping).toHaveBeenLastCalledWith(false)
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 400)) })
+    expect(bar()?.dataset.voiceState).toBe('listening')
+    expect(mic.stop).not.toHaveBeenCalled()
+    expect(bridge.speech.releaseMicrophone).not.toHaveBeenCalled()
+  })
 })
 
 describe('a spoken turn', () => {

@@ -9,9 +9,9 @@ import { beadBox, botMenuHeight, composerMinHeight, moreMenuHeight, quickChatSiz
  * - `rest`: the bead; hovered, the capsule with its buttons; the bot list and More above or below it.
  * - `quickChat`: the composer and the reply toast (B3).
  * - `voice`: the voice capsule (C5).
- * - `dictation`: the dictation capsule (D2).
+ * - `dictation`: the recorder, in the composer's shape (D2).
  * - `meeting`: the meeting card and the recording capsule (E5).
- * `rest`, `quickChat` and `voice` are built; the others draw as `rest` until their slice adds them.
+ * `rest`, `quickChat`, `voice` and `dictation` are built; `meeting` draws as `rest` until its slice adds it.
  */
 export type PillMode = 'rest' | 'quickChat' | 'voice' | 'dictation' | 'meeting'
 
@@ -46,8 +46,8 @@ export interface PillPanel {
   toastHeight: number
 }
 
-/** The hover buttons before More: Quick chat and Voice chat. */
-export const MODE_BUTTONS = 2
+/** The hover buttons before More: Quick chat, Voice chat and Dictate. */
+export const MODE_BUTTONS = 3
 
 export interface PillState {
   mode: PillMode
@@ -139,7 +139,9 @@ export function pillSizeRequest(state: Pick<PillState, 'mode' | 'hovered' | 'men
   if (state.mode === 'quickChat') return quickChatSizeRequest({ size, composerHeight, toastHeight })
   // Voice chat's bar is the composer's shape, one line high, with Quick chat's toast.
   if (state.mode === 'voice') return quickChatSizeRequest({ size, composerHeight: 0, toastHeight })
-  // Dictation (D2) and meeting notes (E5) add their own sizes and their hover buttons.
+  // The dictation recorder is the composer's shape, one line high. Its toast shows once it ends, at rest.
+  if (state.mode === 'dictation') return quickChatSizeRequest({ size, composerHeight: 0, toastHeight: 0 })
+  // Meeting notes (E5) adds its own sizes and its hover button.
   const expanded = state.hovered || state.menu !== null
   // A reply toast at rest gives way to an open menu.
   if (toastHeight > 0 && !state.menu) return restToastSizeRequest({ size, expanded, modeButtons: MODE_BUTTONS, toastHeight })
