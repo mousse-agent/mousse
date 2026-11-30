@@ -1,5 +1,6 @@
 import { BLOB_CHUNK_BYTES, DEFAULT_MAX_BLOB_BYTES, MAX_FRAME_BYTES } from '../../shared/net/limits'
 import { DEFAULT_SCAN_INTERVAL_MS } from '../../shared/netEngine/local'
+import { ROUTED_STAGE_PART_BYTES as UPLOAD_PART_BYTES } from '../../shared/bridge/routed'
 
 /**
  * Every limit of the network engine: a named default here, each overridable by one environment variable. The
@@ -34,6 +35,16 @@ export interface EngineLimits {
   blobDeadlineMs: number
   /** How long an append waits. */
   appendDeadlineMs: number
+  /**
+   * How long the bytes of a value sent with a message (`stage.put` on the bulk lane) may go without the other computer
+   * saying it holds more. There is no total time: a slow link that keeps moving gets there.
+   */
+  uploadIdleMs: number
+  /**
+   * How often, in bytes, the computer taking such a value saves how much it holds and says so: what a restart on either
+   * side goes on from. A whole number of 32 KiB parts (`ROUTED_STAGE_PART_BYTES`).
+   */
+  uploadSaveBytes: number
   /** The least time a result lookup is given, however little of the call's own deadline is left. */
   resultWaitFloorMs: number
   /**
@@ -238,6 +249,8 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   cancelDeadlineMs: 15_000,
   blobDeadlineMs: 120_000,
   appendDeadlineMs: 60_000,
+  uploadIdleMs: 60_000,
+  uploadSaveBytes: 256 * 1024,
   resultWaitFloorMs: 15_000,
   hubRoutedDeadlineMs: 30_000,
   renewIntervalMs: 60 * 60_000,
@@ -316,6 +329,8 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   cancelDeadlineMs: 'MOUSSE_NET_ENGINE_CANCEL_DEADLINE_MS',
   blobDeadlineMs: 'MOUSSE_NET_ENGINE_BLOB_DEADLINE_MS',
   appendDeadlineMs: 'MOUSSE_NET_ENGINE_APPEND_DEADLINE_MS',
+  uploadIdleMs: 'MOUSSE_NET_ENGINE_UPLOAD_IDLE_MS',
+  uploadSaveBytes: 'MOUSSE_NET_ENGINE_UPLOAD_SAVE_BYTES',
   resultWaitFloorMs: 'MOUSSE_NET_ENGINE_RESULT_WAIT_FLOOR_MS',
   hubRoutedDeadlineMs: 'MOUSSE_NET_ENGINE_HUB_ROUTED_DEADLINE_MS',
   renewIntervalMs: 'MOUSSE_NET_ENGINE_RENEW_INTERVAL_MS',
@@ -415,6 +430,8 @@ export function readEngineLimits(env: NodeJS.ProcessEnv): {
       keep(key, 'can only be lowered')
     else limits[key] = value
   }
+  // Saved progress is a whole number of parts, so a file cut back after a restart lands where the state says.
+  if (limits.uploadSaveBytes % UPLOAD_PART_BYTES !== 0) keep('uploadSaveBytes', `is not a whole number of ${UPLOAD_PART_BYTES}-byte parts`)
   // A message must hold its header and a whole blob chunk; when it cannot, the three sizes keep their defaults,
   // which fit together.
   if (limits.headerReserveBytes + limits.blobChunkBytes > limits.maxMessageBytes)

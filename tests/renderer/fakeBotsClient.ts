@@ -6,7 +6,8 @@ import { vi } from 'vitest'
 import type { BotChatMessage, BotChip, BotDetail, BotSummary } from '../../src/shared/bots/personal/chat'
 import type { BotMemoryEntry } from '../../src/shared/bots/personal/memory'
 import type { BotDevicesView } from '../../src/shared/bots/personal/deviceAccess'
-import type { BotElsewhereComputer, BotReplyEvent } from '../../src/shared/bots/personal/methods'
+import type { BotComputerChoice, BotElsewhereComputer, BotReplyEvent } from '../../src/shared/bots/personal/methods'
+import type { BotTransferResult } from '../../src/shared/bots/personal/transfer'
 import { noMarks, withMark, type BotMarksByRef } from '../../src/shared/bots/personal/marks'
 import type { PersonalBotsClient, PersonalBotsEvents } from '../../src/renderer/services/personalBotsClient'
 
@@ -38,6 +39,8 @@ export interface FakeBots {
   marks: BotMarksByRef
   /** The other computers where this one has Full bot access (`bots.remote.list`'s `computers`): New bot's Lives on. */
   remoteComputers: BotElsewhereComputer[]
+  /** Every paired other computer with online and Full-bot-access state (`bots.remote.list`'s `allComputers`). */
+  allComputers?: BotComputerChoice[]
   calls: Array<[string, ...unknown[]]>
   emit: {
     changed(botId: string): void
@@ -98,7 +101,24 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
   fake.client = {
     // A bot with `lives` is one of another computer's: listed by `bots.remote.list`, never by this computer's own list.
     list: vi.fn(() => record('list', [], () => fake.bots.filter((bot) => !bot.lives).map((bot) => ({ ...bot })))),
-    remoteList: vi.fn(() => record('remoteList', [], () => ({ bots: fake.bots.filter((bot) => bot.lives).map((bot) => ({ ...bot })), computers: fake.remoteComputers.map((computer) => ({ ...computer })) }))),
+    remoteList: vi.fn(() => record('remoteList', [], () => ({
+      bots: fake.bots.filter((bot) => bot.lives).map((bot) => ({ ...bot })),
+      computers: fake.remoteComputers.map((computer) => ({ ...computer })),
+      ...(fake.allComputers ? { allComputers: fake.allComputers.map((computer) => ({ ...computer })) } : {})
+    }))),
+    transfer: vi.fn((botId: string, targetNode: string) => record('transfer', [botId, targetNode], (): BotTransferResult => {
+      const existing = find(botId)
+      const rawId = botId.includes(':') ? botId.slice(botId.indexOf(':') + 1) : botId
+      const targetChoice = (fake.allComputers ?? []).find((c) => c.id === targetNode)
+        ?? fake.remoteComputers.find((c) => c.node === targetNode)
+      const moved: BotSummary = targetNode === 'this_computer'
+        ? { ...existing, id: rawId, lives: undefined }
+        : { ...existing, id: `${targetNode}:${rawId}`, lives: { node: targetNode, name: targetChoice?.name ?? targetNode, level: 'full' } }
+      fake.bots = [...fake.bots.filter((entry) => entry.id !== botId && entry.id !== moved.id), moved]
+      if (fake.chats[botId]) { fake.chats[moved.id] = fake.chats[botId]!; delete fake.chats[botId] }
+      if (fake.details[botId]) { fake.details[moved.id] = { ...fake.details[botId]!, summary: moved }; delete fake.details[botId] }
+      return { bot: moved, previousBotId: botId, targetNode }
+    })),
     focus: vi.fn((botId, focused) => record('focus', [botId, focused], () => undefined)),
     create: vi.fn((input) => record('create', [input], () => {
       const bot = summary(`new${fake.bots.length + 1}`, { name: input.name ?? 'Inbox helper', description: input.description, look: input.look, state: 'working', stateText: 'Working…' })

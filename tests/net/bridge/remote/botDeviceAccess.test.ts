@@ -40,7 +40,7 @@ const WORK = 'act_00000000-0000-0000-0000-000000000000'
 const as = (node: string) => ({ caller: { node, user: 'usr_x' }, signal: new AbortController().signal }) as unknown as RpcContext
 
 /** The params a device sends for each method that names a bot, for `botId`. */
-type Named = Exclude<RemoteBotMethod, 'bots.create' | 'bots.model.choices'>
+type Named = Exclude<RemoteBotMethod, 'bots.create' | 'bots.model.choices' | 'bots.transfer.import'>
 function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
   return {
     'bots.get': { botId },
@@ -88,10 +88,13 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.browser.open': { botId },
     'bots.browser.hold': { botId, viewId: 'v1', request: { op: 'take' } },
     'bots.browser.send': { botId, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'back' } }] },
+    'bots.transfer.prepare': { botId, transferId: 'trf_12345678' },
+    'bots.transfer.read': { botId, transferId: 'trf_12345678', kind: 'bundle', offset: 0 },
+    'bots.transfer.finalize': { botId, transferId: 'trf_12345678', action: 'abort' },
     'bots.browser.tab': { botId, viewId: 'v1', request: { op: 'new' } }
   }
 }
-const NAMED = Object.keys(REMOTE_BOT_METHODS).filter((name) => name !== 'bots.create' && name !== 'bots.model.choices') as Named[]
+const NAMED = Object.keys(REMOTE_BOT_METHODS).filter((name) => name !== 'bots.create' && name !== 'bots.model.choices' && name !== 'bots.transfer.import') as Named[]
 
 /** What a call answers, as the dispatcher runs it for a new execution: validate, authorize, authorizeNew, handle. */
 async function outcome(methods: RpcMethod[], name: RemoteBotMethod, params: unknown, context: RpcContext): Promise<{ ok: true } | { code: string; message?: string; details?: unknown }> {

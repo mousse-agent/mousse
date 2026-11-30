@@ -9,7 +9,8 @@ import type { NewBotAccess } from '../../shared/bots/personal/deviceAccess'
 import { withMark, noMarks, type BotMark, type BotMarksByRef } from '../../shared/bots/personal/marks'
 import { DEFAULT_BOT_FILTER, type BotListFilter, type BotStateFilter } from '../lib/botList'
 import { attachmentTooLargeText } from '../../shared/bots/personal/attachments'
-import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_ATTACHMENTS, type BotAskAnswer, type BotChatAttachment, type BotElsewhereComputer, type BotShownRows, type BotsPersonalV2Result } from '../../shared/bots/personal/methods'
+import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_ATTACHMENTS, type BotAskAnswer, type BotChatAttachment, type BotComputerChoice, type BotElsewhereComputer, type BotShownRows, type BotsPersonalV2Result } from '../../shared/bots/personal/methods'
+import type { BotTransferResult } from '../../shared/bots/personal/transfer'
 import type { BotFaceState } from '../components/bots/face/BotFace'
 import type { AttachedFile } from '../components/ChatComposer'
 import { attachmentPath, createPersonalBotsClient, errorText, personalBotsEvents, type PersonalBotsClient } from '../services/personalBotsClient'
@@ -65,7 +66,10 @@ export interface BotChatCache {
 
 /** A `/` command that asks first (`/forget`, `/forget history`, `/reset`). */
 export type BotConfirmCommand = 'forget' | 'forget-history' | 'reset'
-export type BotDialog = { kind: 'rename' | 'look' | 'delete' | 'fullTrust'; botId: string } | { kind: 'confirm'; botId: string; command: BotConfirmCommand }
+export type BotDialog =
+  | { kind: 'rename' | 'look' | 'delete' | 'fullTrust'; botId: string }
+  | { kind: 'confirm'; botId: string; command: BotConfirmCommand }
+  | { kind: 'transfer'; botId: string; targetNode?: string }
 
 /** A line Mousse shows in a bot's chat for the owner alone (a `/` command's result): never sent, never the bot's. */
 export interface BotLocalNote { id: string; at: string; text: string; error?: true }
@@ -110,6 +114,8 @@ interface BotsState {
   bots: BotSummary[]
   /** The other computers where this one has Full bot access: New bot's "Lives on" offers those online. */
   remoteComputers: BotElsewhereComputer[]
+  /** Every paired other computer with online and Full-bot-access state (for moving bots between computers). */
+  allComputers: BotComputerChoice[]
   loaded: boolean
   chats: Record<string, BotChatCache>
   /** A chat's first load while it runs, or after it failed (until Retry). Absent once the chat is held. */
@@ -257,6 +263,8 @@ interface BotsState {
   /** Make private: only this computer reaches the bot from now on (About's Devices, in one click). */
   makePrivate(botId: string): Promise<void>
   remove(botId: string): Promise<boolean>
+  /** Moves a bot from its current computer to `targetNode` (`'this_computer'` or a node id). */
+  transfer(botId: string, targetNode: string): Promise<BotTransferResult | null>
   loadDetail(botId: string): Promise<void>
   setPermission(botId: string, permissionId: string, enabled: boolean): Promise<void>
   revokePermission(botId: string, permissionId: string): Promise<void>
@@ -341,12 +349,18 @@ const missingMethod = (cause: unknown) => ['method_not_available', 'method_not_f
  * The bots of the owner's other computers (`bots.remote.list`). None from a service without them (no Bridge, or older);
  * undefined when they could not be read now, so the ones listed before stay.
  */
-async function remoteList(): Promise<{ bots: BotSummary[]; computers: BotElsewhereComputer[] } | undefined> {
+async function remoteList(): Promise<{ bots: BotSummary[]; computers: BotElsewhereComputer[]; allComputers: BotComputerChoice[] } | undefined> {
   try {
     const listed = await bots().remoteList()
-    return { bots: listed.bots.filter((bot) => bot.lives), computers: listed.computers ?? [] }
+    const computers = listed.computers ?? []
+    const allComputers: BotComputerChoice[] = listed.allComputers ?? computers.map((computer) => ({
+      id: computer.node,
+      name: computer.name,
+      ...(computer.offline ? { offline: true as const, unavailable: `${computer.name} is offline.` } : {})
+    }))
+    return { bots: listed.bots.filter((bot) => bot.lives), computers, allComputers }
   } catch (cause) {
-    return missingMethod(cause) ? { bots: [], computers: [] } : undefined
+    return missingMethod(cause) ? { bots: [], computers: [], allComputers: [] } : undefined
   }
 }
 
@@ -410,6 +424,8 @@ const replaceBot = (list: BotSummary[], bot: BotSummary) =>
 
 /** The computers as listed before when nothing about them changed, so New bot does not render again. */
 const keepEqualByNode = (before: BotElsewhereComputer[], next: BotElsewhereComputer[]): BotElsewhereComputer[] =>
+  JSON.stringify(before) === JSON.stringify(next) ? before : next
+const keepEqualComputers = (before: BotComputerChoice[], next: BotComputerChoice[]): BotComputerChoice[] =>
   JSON.stringify(before) === JSON.stringify(next) ? before : next
 
 /** A composer file as `bots.chat.send` names it: its name and its path on this computer. */
@@ -528,7 +544,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
   }
 
   return {
-    profileId: null, bots: [], remoteComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
+    profileId: null, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
     reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, aboutOpen: false, aboutFocus: null, dialog: null,
     memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, marks: {}, filter: DEFAULT_BOT_FILTER,
 
@@ -548,7 +564,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       reactions.clear()
       resetRemoteBotFiles()
       clearBotLiveReplies()
-      set({ profileId, bots: [], remoteComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
+      set({ profileId, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
         reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, aboutOpen: false, aboutFocus: null, dialog: null,
     memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
       marksInFlight = 0
@@ -642,6 +658,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
             // The other computers' bots join the list; when they can't be read now, the ones listed before stay.
             const elsewhere = remote ?? get().bots.filter((bot) => bot.lives)
             const remoteComputers = listed ? keepEqualByNode(get().remoteComputers, listed.computers) : get().remoteComputers
+            const allComputers = listed ? keepEqualComputers(get().allComputers, listed.allComputers) : get().allComputers
             const list = withCreated([...local, ...elsewhere].filter((bot) => !removed.has(bot.id)))
             // A chat held from a computer that was offline reads its newest rows once that computer is back.
             const back = elsewhere.filter((bot) => !bot.lives?.offline && get().bots.some((before) => before.id === bot.id && before.lives?.offline) && get().chats[bot.id])
@@ -666,7 +683,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
               const activity = kept.length === Object.keys(state.activity).length ? state.activity : Object.fromEntries(kept)
               const said = Object.entries(state.statuses).filter(([id]) => running.has(id))
               const statuses = said.length === Object.keys(state.statuses).length ? state.statuses : Object.fromEntries(said)
-              return { bots, remoteComputers, loaded: true, live, activity, statuses, ...dropped, ...celebrate(state.bots, bots) }
+              return { bots, remoteComputers, allComputers, loaded: true, live, activity, statuses, ...dropped, ...celebrate(state.bots, bots) }
             })
             for (const bot of back) void get().loadChat(bot.id)
           } catch {
@@ -1206,6 +1223,42 @@ export const useBotsStore = create<BotsState>((set, get) => {
         })
         return true
       } catch (cause) { fail(owner, cause, botId); return false }
+    },
+
+    async transfer(botId, targetNode) {
+      const owner = epoch
+      set({ busy: true, error: null, errorBotId: null })
+      try {
+        const result = await bots().transfer(botId, targetNode)
+        if (owner !== epoch) return null
+        created.add(result.bot.id)
+        readSeq.delete(botId)
+        set((state) => {
+          const movedMarks = state.marks[botId]
+          const marksWithoutOld = withoutKey(state.marks, botId)
+          const marks = movedMarks ? { ...marksWithoutOld, [result.bot.id]: movedMarks } : marksWithoutOld
+          const remaining = state.bots.filter((bot) => bot.id !== botId && bot.id !== result.bot.id)
+          return {
+            bots: [...remaining, result.bot],
+            chats: withoutKey(state.chats, botId),
+            chatLoad: withoutKey(state.chatLoad, botId),
+            details: withoutKey(state.details, botId),
+            modelInfo: withoutKey(state.modelInfo, botId),
+            live: withoutKey(state.live, botId),
+            pending: withoutKey(state.pending, botId),
+            marks,
+            busy: false,
+            dialog: null,
+            error: null,
+            errorBotId: null
+          }
+        })
+        void get().refresh()
+        return result
+      } catch (cause) {
+        fail(owner, cause, botId)
+        return null
+      }
     },
 
     async loadDetail(botId) {

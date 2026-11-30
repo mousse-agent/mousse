@@ -376,6 +376,41 @@ describe('Bridge over an engine session, v1 off', () => {
       }
     }, 60_000)
 
+    it('takes a message and its values as one send (routed.send.open, the bytes on mousse.put, then the call naming them)', async () => {
+      const thread = owner.threads.createThread('One send')
+      const send = vi.spyOn(owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)
+      try {
+        const session = await caller.bridge.router.client.reach(ownerOnCaller)
+        const bytes = Buffer.from(JSON.stringify('u'.repeat(300 * 1024)))
+        const blob = `blb_${createHash('sha256').update(bytes).digest('hex')}`
+        const manifest = { send: `snd_${'5'.repeat(32)}`, method: 'orchestrator.send', items: [{ size: bytes.length, blob }] }
+        const open = async () =>
+          (await session.rpc(routedNetMethod('send.open'), manifest, { id: newId('rpc'), idem: `open-${newId('rpc')}`, deadlineMs: 20_000 })) as {
+            ok: boolean
+            result: { state: string; items: Array<{ stage: string; received: number }> }
+          }
+        const opened = await open()
+        expect(opened).toMatchObject({ ok: true, result: { state: 'receiving', items: [{ received: 0 }] } })
+        const { stage } = opened.result.items[0]!
+        const from = crossed.length
+        const held: number[] = []
+        await expect(session.putStaged!(stage, 0, bytes, { onHeld: (received) => held.push(received) })).resolves.toBe(bytes.length)
+        expect(held.at(-1)).toBe(bytes.length)
+        expect(kinds(from).filter((line) => line.includes('mousse.rpc'))).toEqual([])
+        expect((await open()).result.state).toBe('complete')
+        const reply = await session.rpc(
+          routedNetMethod('orchestrator.send'),
+          { threadId: thread.id, stagedValues: { content: stage } },
+          { id: newId('rpc'), idem: 'one-send-1', deadlineMs: 20_000 }
+        )
+        expect(reply).toMatchObject({ ok: true })
+        expect(send).toHaveBeenCalledTimes(1)
+        expect((await open()).result.state).toBe('accepted')
+      } finally {
+        send.mockRestore()
+      }
+    }, 60_000)
+
     it('stages a large write whole to an owner from before parts (bridge.artifacts.open, blob.put and append, then routed.stage)', async () => {
       const thread = owner.threads.createThread('Staged whole')
       const send = vi.spyOn(owner.orchestrator, 'send').mockResolvedValue({ accepted: true } as never)

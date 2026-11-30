@@ -44,6 +44,16 @@ export interface EngineHostPort {
   }
   name(): string
   /**
+   * The bytes of a value the caller sends with a message (`stage.put` on `mousse.put`), written from `offset` through
+   * the value's end. Throws when the caller may not write it (not its own, not open, another offset); without this port
+   * `stage.put` is refused. `events` hears each save (`held`) and why the write ended early (`failed`).
+   */
+  stagedWrite?(
+    caller: EngineCaller,
+    request: { stage: string; offset: number; bytes: number },
+    events: { held(received: number): void; failed(error: unknown): void }
+  ): StagedWrite
+  /**
    * The joiner asks for the other direction (§5.1 step 5): this computer records its addresses and connects back.
    * Resolves once its own `hello` there was answered; the reply is `pairback.done`.
    */
@@ -71,6 +81,19 @@ export interface EngineHostPort {
     open(caller: EngineCaller, connection: EngineConnection, channel: Channel): void
     message(caller: EngineCaller, channel: Channel, header: EngineMessage['header']): void
   }
+}
+
+/**
+ * One `stage.put` under way on the computer taking it (`EngineHostPort.stagedWrite`). Its disk work runs in order off the
+ * service's own turn; what it saves is told through the events it was opened with.
+ */
+export interface StagedWrite {
+  /** Takes the next bytes, in order. Throws at once when they are refused (access, size, an earlier failure). */
+  write(bytes: Uint8Array): void
+  /** Every byte was sent: resolves with what is held, the whole value, once it is all written and checked. */
+  commit(): Promise<number>
+  /** The write ended before its last byte (the stream went): what was saved stays. */
+  abort(): void
 }
 
 /**
@@ -329,6 +352,7 @@ export class EngineHost {
     channel.end()
   }
 
+  private readonly stagedWrites = new WeakMap<Channel, StagedWrite>()
   private readonly uploads = new WeakMap<
     Channel,
     { stream: StreamId; blob: BlobId; bytes: number; upload: ReturnType<BlobStore['begin']>; at: number }
@@ -341,6 +365,60 @@ export class EngineHost {
       const outcome = this.port.artifacts.append(h.stream as StreamId, h.id as EventId, envelope, sig, caller)
       channel.send({ t: 'appended', epoch: outcome.epoch, seq: outcome.seq, recvTs: outcome.recvTs })
       channel.end()
+      return
+    }
+    if (first && h.t === 'stage.put') {
+      const offset = Number(h.offset),
+        bytes = Number(h.bytes)
+      if (!this.port.stagedWrite || typeof h.stage !== 'string' || !Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(bytes) || bytes < 0)
+        throw new NetError('bad_request')
+      // Ends the exchange with `error`, once, while this write is still the channel's.
+      const refuse = (error: unknown): void => {
+        if (this.stagedWrites.get(channel) !== write) return
+        this.stagedWrites.delete(channel)
+        write.abort()
+        if (!channel.isOpen()) return
+        channel.send({ t: 'error', error: toWireError(error) })
+        channel.end()
+      }
+      const write: StagedWrite = this.port.stagedWrite(caller, { stage: h.stage, offset, bytes }, {
+        held: (received) => {
+          if (channel.isOpen()) channel.send({ t: 'held', received })
+        },
+        failed: (error) => refuse(error)
+      })
+      this.stagedWrites.set(channel, write)
+      // Ended before its commit, either way (a reset, or a FIN with bytes missing): what was saved stays.
+      channel.onEnd(() => {
+        if (this.stagedWrites.get(channel) === write) {
+          this.stagedWrites.delete(channel)
+          write.abort()
+        }
+      })
+      return
+    }
+    const staged = this.stagedWrites.get(channel)
+    if (staged) {
+      try {
+        if (h.t === 'bytes') {
+          const part = message.parts[0]
+          if (!part) throw new NetError('bad_request')
+          // The write checks the caller again each time, as a blob upload is checked for every message.
+          staged.write(part)
+          return
+        }
+        if (h.t !== 'commit') throw new NetError('bad_request')
+        const received = await staged.commit()
+        if (this.stagedWrites.get(channel) !== staged) return
+        this.stagedWrites.delete(channel)
+        if (!channel.isOpen()) return
+        channel.send({ t: 'stored', received })
+        channel.end()
+      } catch (error) {
+        this.stagedWrites.delete(channel)
+        staged.abort()
+        throw error
+      }
       return
     }
     if (first && h.t === 'blob.put') {

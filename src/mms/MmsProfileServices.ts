@@ -56,7 +56,7 @@ import type { CliProviderConfigPatch } from '../shared/providerAuth'
 import type { ChatMessage, ScheduledJob, Thread } from '../shared/types'
 import { ProjectManager } from './data/ProjectManager'
 import { migrateWorktreeDefaultSetting, settleNewThreadPickerDefault } from './data/newThreadChoice'
-import { ThreadDataStore, type ThreadDataPatch } from './data/ThreadDataStore'
+import { ThreadDataStore, executionThreadId, type ThreadDataPatch } from './data/ThreadDataStore'
 import type { ThreadData } from '../shared/types'
 import { backfillSubagentLineage } from './data/subagentLineage'
 import { OrchestratorService } from './orchestrator/OrchestratorService'
@@ -884,6 +884,13 @@ export class MmsProfileServices {
         ensureExecutionThread: (key, name, projectId, ownership) => this.threads.ensureExecutionThread(key, name, projectId, ownership, { botOwned: true }),
         // A subagent's thread whose delegation was refused: removed while nothing has used it.
         discardUnusedThread: (threadId, ownedBy) => this.threads.discardUnusedThread(threadId, ownedBy ? { ownedBy } : undefined),
+        // A bot moved back here: a thread of its own, archived when it moved away, comes back from Archived.
+        restoreArchived: (key) => {
+          const id = executionThreadId(key)
+          if (!this.threads.getThread(id)?.archivedAt) return false
+          this.threads.setThreadArchived(id, false)
+          return true
+        },
         threadState: (threadId) => {
           const record = this.threads.lifecycleStore.get(threadId)
           if (record && record.state !== 'active') return 'trashed'
@@ -958,6 +965,8 @@ export class MmsProfileServices {
         add: (botId, input, createdBy, options) => this.botSchedules.add(botId, input, createdBy, options),
         remove: (botId, scheduleId) => this.botSchedules?.remove(botId, scheduleId) ?? false,
         removeAll: (botId) => this.botSchedules?.removeAll(botId) ?? 0,
+        exportBot: (botId) => this.botSchedules?.exportBot(botId) ?? [],
+        importBot: (botId, rows) => { this.botSchedules?.importBot(botId, rows) },
         labelOf: (when) => botScheduleLabel(when)
       },
       // A scheduled run's reported level: a quiet one posts nothing in the bot chat (made below, like the book).
@@ -1008,7 +1017,21 @@ export class MmsProfileServices {
       // The name the side card and Devices show (macOS's Computer Name, Linux's pretty hostname), else the hostname.
       // The lookup starts with the bots below and answers in milliseconds; until then the hostname stands in.
       computerName: () => computerNameIfKnown() || hostname(),
-      otherComputers: () => this.remoteAutomations?.computers() ?? [],
+      otherComputers: () => {
+        const byNode = new Map<string, { node: string; name: string; online: boolean; fullBotAccess?: boolean }>()
+        for (const computer of this.remoteAutomations?.computers() ?? []) {
+          byNode.set(computer.node, {
+            ...computer,
+            fullBotAccess: this.botRouter?.hasFullBotAccess?.(computer.node) ?? false
+          })
+        }
+        for (const computer of this.botRouter?.otherComputers?.() ?? []) {
+          const existing = byNode.get(computer.node)
+          if (!existing) byNode.set(computer.node, computer)
+          else byNode.set(computer.node, { ...existing, online: existing.online || computer.online, fullBotAccess: computer.fullBotAccess })
+        }
+        return [...byNode.values()]
+      },
       // Which devices reach each bot: a new bot's choice is saved before the bot is published.
       deviceAccess: this.botDeviceAccess,
       // New bot's Devices step lists the owner's other devices, as About's Devices does.

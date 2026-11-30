@@ -125,11 +125,11 @@ describe('routed.stage', () => {
 
     // Held for an hour from when it was staged, and not a moment longer.
     clock.advance(ROUTED_STAGE_TTL_MS - 1000)
-    expect(staging!.resolve(f.callerNode, [first]).size).toBe(1)
+    expect((await staging!.resolve(f.callerNode, [first])).size).toBe(1)
     clock.advance(2000)
     expect(staging!.sweep()).toBe(1)
     expect(staging!.count()).toBe(0)
-    expect(() => staging!.resolve(f.callerNode, [first])).toThrow(
+    await expect(staging!.resolve(f.callerNode, [first])).rejects.toThrow(
       expect.objectContaining({ code: 'stage_not_found' })
     )
     // Room again.
@@ -211,13 +211,13 @@ describe('routed.stage', () => {
   it('refuses a claim on a value that is in use, without reading it again', async () => {
     const { f, stage, staging } = await routedOwner({ staging: {} })
     const id = stageId(await stage('big'))
-    const held = staging!.resolve(f.callerNode, [id])
+    const held = await staging!.resolve(f.callerNode, [id])
     expect(held.get(id)!.toString()).toBe('"big"')
-    expect(() => staging!.resolve(f.callerNode, [id])).toThrow(
+    await expect(staging!.resolve(f.callerNode, [id])).rejects.toThrow(
       expect.objectContaining({ code: 'stage_in_use' })
     )
     staging!.release([id])
-    expect(staging!.resolve(f.callerNode, [id]).size).toBe(1)
+    expect((await staging!.resolve(f.callerNode, [id])).size).toBe(1)
   }, 120_000)
 
   it('looks for expired values when it starts and on a timer, not only when someone stages again', async () => {
@@ -320,7 +320,7 @@ describe('routed.stage', () => {
       ok: false,
       error: { code: 'stage_not_found' }
     })
-    expect(() => staging!.resolve(other, [mine])).toThrow(
+    await expect(staging!.resolve(other, [mine])).rejects.toThrow(
       expect.objectContaining({ code: 'stage_not_found' })
     )
     staging!.dropCaller(f.callerNode)
@@ -362,7 +362,7 @@ describe('routed.stage.part', () => {
       offset += data.length
       // A value still arriving can't be used yet.
       if (offset < bytes.length)
-        expect(() => staging!.resolve(f.callerNode, [stage!])).toThrow(expect.objectContaining({ code: 'stage_not_found' }))
+        await expect(staging!.resolve(f.callerNode, [stage!])).rejects.toThrow(expect.objectContaining({ code: 'stage_not_found' }))
     }
     expect(stage).toMatch(/^stg_[0-9a-f]{32}$/)
 
@@ -412,8 +412,8 @@ describe('routed.stage.part', () => {
     const opened = staging!.openParts(value, f.callerNode) as { ok: true; result: { stage: string; received: number } }
     const { stage } = opened.result
     // Parts 0, 2 and 1 arrive (out of order), then 4 ahead of the gap at 3.
-    for (const offset of [0, 2 * P, P, 4 * P]) expect(staging!.stagePart(at(stage, offset), f.callerNode).ok).toBe(true)
-    expect(staging!.stagePart(at(stage, 4 * P), f.callerNode)).toMatchObject({ ok: true, result: { received: 3 * P } })
+    for (const offset of [0, 2 * P, P, 4 * P]) expect((await staging!.stagePart(at(stage, offset), f.callerNode)).ok).toBe(true)
+    expect(await staging!.stagePart(at(stage, 4 * P), f.callerNode)).toMatchObject({ ok: true, result: { received: 3 * P } })
     expect(statSync(join(stagingFolder!, stage)).size).toBe(5 * P)
 
     // The owner restarts: what it held in order is kept, the part that came ahead is not.
@@ -429,14 +429,16 @@ describe('routed.stage.part', () => {
     expect(restarted.openParts(value, f.callerNode)).toMatchObject({ ok: true, result: { stage, received: 3 * P } })
     expect(statSync(join(stagingFolder!, stage)).size).toBe(3 * P)
     for (const offset of [3 * P, 4 * P, 5 * P, 6 * P])
-      expect(restarted.stagePart(at(stage, offset), f.callerNode).ok).toBe(true)
-    expect(restarted.stagePart(at(stage, 6 * P), f.callerNode)).toMatchObject({ ok: true, result: { received: bytes.length, bytes: bytes.length } })
-    expect(restarted.resolve(f.callerNode, [stage]).get(stage)!.equals(bytes)).toBe(true)
+      expect((await restarted.stagePart(at(stage, offset), f.callerNode)).ok).toBe(true)
+    expect(await restarted.stagePart(at(stage, 6 * P), f.callerNode)).toMatchObject({ ok: true, result: { received: bytes.length, bytes: bytes.length } })
+    // The digest of what was held was built from the file once after the restart, and the last part needed no re-read.
+    expect(restarted.prefixReads).toBe(1)
+    expect((await restarted.resolve(f.callerNode, [stage])).get(stage)!.equals(bytes)).toBe(true)
 
     // A file gone with its record still there is not held, and the same value starts again from nothing.
     const other = Buffer.alloc(P + 10, 7)
     const lost = (restarted.openParts({ size: other.length, blob: digest(other) as never }, f.callerNode) as { result: { stage: string } }).result.stage
-    restarted.stagePart({ stage: lost, offset: 0, data: other.subarray(0, P) }, f.callerNode)
+    await restarted.stagePart({ stage: lost, offset: 0, data: other.subarray(0, P) }, f.callerNode)
     rmSync(join(stagingFolder!, lost))
     const again = new RoutedStaging({ ...{ db: f.targetDb, blobs: f.targetBlobs, store: f.targetStore }, clock: { now: () => Date.now() }, readInput: () => new Uint8Array(), folder: stagingFolder! })
     expect(again.openParts({ size: other.length, blob: digest(other) as never }, f.callerNode)).toMatchObject({ ok: true, result: { received: 0 } })
@@ -447,13 +449,13 @@ describe('routed.stage.part', () => {
     const bytes = Buffer.from('"the same picture, sent to two threads"')
     const value = { size: bytes.length, blob: digest(bytes) as never }
     const first = (staging!.openParts(value, f.callerNode) as { result: { stage: string } }).result.stage
-    expect(staging!.stagePart({ stage: first, offset: 0, data: bytes }, f.callerNode)).toMatchObject({ result: { received: bytes.length } })
+    expect(await staging!.stagePart({ stage: first, offset: 0, data: bytes }, f.callerNode)).toMatchObject({ result: { received: bytes.length } })
     // The second send finds it complete.
     expect(staging!.openParts(value, f.callerNode)).toMatchObject({ result: { stage: first, received: bytes.length } })
     expect(staging!.used(f.callerNode)).toBe(bytes.length)
     staging!.resolve(f.callerNode, [first])
     staging!.resolve(f.callerNode, [first])
-    expect(() => staging!.resolve(f.callerNode, [first])).toThrow(expect.objectContaining({ code: 'stage_in_use' }))
+    await expect(staging!.resolve(f.callerNode, [first])).rejects.toThrow(expect.objectContaining({ code: 'stage_in_use' }))
     staging!.consume([first])
     expect(staging!.count(f.callerNode)).toBe(1)
     staging!.consume([first])
@@ -467,6 +469,8 @@ describe('a value sent a part at a time by the caller', () => {
   const P = ROUTED_STAGE_PART_BYTES
   const sleep = (ms: number, signal: AbortSignal) =>
     new Promise<void>((resolve, reject) => {
+      // As the real call does: one made after the caller gave up is refused at once.
+      if (signal.aborted) return reject(signal.reason)
       const timer = setTimeout(resolve, ms)
       signal.addEventListener('abort', () => (clearTimeout(timer), reject(signal.reason)), { once: true })
     })
@@ -507,7 +511,7 @@ describe('a value sent a part at a time by the caller', () => {
       return call(method, params, options)
     }
     const stage = await uploadInParts(crowded, value, { signal: new AbortController().signal, stallMs: 5_000, stalled })
-    expect(staging!.resolve(f.callerNode, [stage]).get(stage)!.toString()).toBe(JSON.stringify(value))
+    expect((await staging!.resolve(f.callerNode, [stage])).get(stage)!.toString()).toBe(JSON.stringify(value))
     const parts = [...keys.entries()].filter(([offset]) => offset >= 0)
     expect(parts.length).toBe(Math.ceil(JSON.stringify(value).length / P))
     for (const [, idems] of parts) expect(idems.length === 3 && new Set(idems).size === 1).toBe(true)
@@ -549,7 +553,7 @@ describe('a value sent a part at a time by the caller', () => {
     // Ten rounds of four parts, each answered after 60 ms: longer in all than the upload may go without progress.
     expect(Date.now() - started).toBeGreaterThan(250)
     expect(seen.most).toBe(ROUTED_STAGE_PARTS_IN_FLIGHT)
-    expect(staging!.resolve(f.callerNode, [stage]).get(stage)!.toString()).toBe(JSON.stringify(value))
+    expect((await staging!.resolve(f.callerNode, [stage])).get(stage)!.toString()).toBe(JSON.stringify(value))
   }, 120_000)
 
   it('ends when the owner stops taking parts for the stall time, not before', async () => {
@@ -579,7 +583,7 @@ describe('a value sent a part at a time by the caller', () => {
     const second = link(staging!, f.callerNode)
     const stage = await uploadInParts(second.call, value, { signal: new AbortController().signal, stallMs: 5_000, stalled })
     expect(Math.min(...second.seen.offsets)).toBeGreaterThanOrEqual(held)
-    expect(staging!.resolve(f.callerNode, [stage]).get(stage)!.toString()).toBe(JSON.stringify(value))
+    expect((await staging!.resolve(f.callerNode, [stage])).get(stage)!.toString()).toBe(JSON.stringify(value))
   }, 120_000)
 })
 
@@ -613,8 +617,8 @@ describe('the state of a value sent a part at a time', () => {
     const bytes = Buffer.alloc(P + 5, 3)
     const blob = `blb_${createHash('sha256').update(bytes).digest('hex')}` as never
     const stage = (staging!.openParts({ size: bytes.length, blob }, f.callerNode) as { result: { stage: string } }).result.stage
-    staging!.stagePart({ stage, offset: P, data: bytes.subarray(P) }, f.callerNode)
-    staging!.stagePart({ stage, offset: 0, data: bytes.subarray(0, P) }, f.callerNode)
+    await staging!.stagePart({ stage, offset: P, data: bytes.subarray(P) }, f.callerNode)
+    await staging!.stagePart({ stage, offset: 0, data: bytes.subarray(0, P) }, f.callerNode)
     const restarted = new RoutedStaging({
       db: f.targetDb,
       blobs: f.targetBlobs,

@@ -2566,7 +2566,21 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       // The other computers' bots a window lists beside this computer's own; none without Bridge.
       rejectUnknownKeys(isObject(params) ? params : {}, ['profileId'])
       const router = ctx.mms.botRouter
-      return { bots: router?.list(ctx) ?? [], computers: router?.computers?.(ctx) ?? [] }
+      return {
+        bots: router?.list(ctx) ?? [],
+        computers: router?.computers?.(ctx) ?? [],
+        allComputers: router?.allComputers?.(ctx) ?? []
+      }
+    }
+    case 'bots.transfer': {
+      // Moves a personal bot from its current computer (this computer or another paired computer) to targetNode.
+      const p = isObject(params) ? params : {}
+      rejectUnknownKeys(p, ['profileId', 'botId', 'targetNode'])
+      const botId = asString(p.botId, 'botId', 256)
+      const targetNode = asString(p.targetNode, 'targetNode', 128)
+      const router = ctx.mms.botRouter
+      if (!router?.transfer) throw new DomainRpcError('computer_offline', 'Your other computers are not connected. Turn on networking in Settings, Devices.')
+      return router.transfer(ctx, botId, targetNode)
     }
     case 'bots.remote.file': {
       // A picture or file another computer's bot has in its chat, copied here for the window to show.

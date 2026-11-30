@@ -210,7 +210,7 @@ describe('bot method params', () => {
     const methods = remoteBotMethods({ bots: () => undefined })
     expect(methods.map((entry) => entry.method).sort()).toEqual(Object.keys(REMOTE_BOT_METHODS).sort())
     // A read's result (the chat, the model rows, the devices) is never kept in the request ledger.
-    expect(methods.filter((entry) => entry.ephemeral).map((entry) => entry.method).sort()).toEqual(['bots.applets.get', 'bots.applets.state.get', 'bots.browser.get', 'bots.browser.hold', 'bots.browser.open', 'bots.browser.send', 'bots.browser.tab', 'bots.chat.attachment', 'bots.chat.file', 'bots.chat.list', 'bots.devices.get', 'bots.get', 'bots.memory.list', 'bots.model.choices', 'bots.model.get'])
+    expect(methods.filter((entry) => entry.ephemeral).map((entry) => entry.method).sort()).toEqual(['bots.applets.get', 'bots.applets.state.get', 'bots.browser.get', 'bots.browser.hold', 'bots.browser.open', 'bots.browser.send', 'bots.browser.tab', 'bots.chat.attachment', 'bots.chat.file', 'bots.chat.list', 'bots.devices.get', 'bots.get', 'bots.memory.list', 'bots.model.choices', 'bots.model.get', 'bots.transfer.read'])
     expect(REMOTE_BOT_METHODS).toMatchObject({
       'bots.chat.attachment': { capability: 'read', mutating: false },
       'bots.chat.file': { capability: 'read', mutating: false },
@@ -662,6 +662,10 @@ describe('the bot level of the calling device', () => {
     'bots.browser.open': { botId: BOT },
     'bots.browser.hold': { botId: BOT, viewId: 'v1', request: { op: 'take' } },
     'bots.browser.send': { botId: BOT, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'back' } }] },
+    'bots.transfer.prepare': { botId: BOT, transferId: 'trf_12345678' },
+    'bots.transfer.read': { botId: BOT, transferId: 'trf_12345678', kind: 'bundle', offset: 0 },
+    'bots.transfer.finalize': { botId: BOT, transferId: 'trf_12345678', action: 'abort' },
+    'bots.transfer.import': { transferId: 'trf_12345678', op: 'abort' },
     'bots.browser.tab': { botId: BOT, viewId: 'v1', request: { op: 'new' } }
   }
   const names = Object.keys(REMOTE_BOT_METHODS) as RemoteBotMethod[]

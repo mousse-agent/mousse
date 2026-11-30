@@ -230,7 +230,8 @@ async function main(argv) {
       '.bin',
       process.platform === 'win32' ? 'electron-builder.cmd' : 'electron-builder'
     )
-    const builderArgs = ['--mac', 'dmg', '--publish', 'never', ...plan.builderArgs, ...argv]
+    // The zip is what in-app updates download; the disk image is for first installs.
+    const builderArgs = ['--mac', 'dmg', 'zip', '--publish', 'never', ...plan.builderArgs, ...argv]
     runChecked(builderBin, builderArgs, { cwd: project, env })
 
     if (plan.mode === 'developer-id' && plan.notarize.mode !== 'none') {

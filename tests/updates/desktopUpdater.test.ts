@@ -349,6 +349,40 @@ describe('DesktopUpdater', () => {
     }
   })
 
+  it('on macOS, tells main the installer is starting only once macOS has the update, and recovers once when it refuses', async () => {
+    for (const refused of [false, true]) {
+      const started = vi.fn()
+      let recovered = 0
+      const backend = new FakeBackend()
+      let finish!: (launched: boolean) => void
+      // As waitForSquirrelOnInstall makes electron-updater's MacUpdater: a refusal is an 'error' event, then false.
+      backend.quitAndInstall = () => new Promise<boolean>((resolve) => (finish = resolve))
+      const updater = new DesktopUpdater({
+        currentVersion: '0.1.2-nightly.20261021.2',
+        repositoryUrl: 'https://github.com/mousse-agent/mousse',
+        store: memoryStore(),
+        loadBackend: async () => backend,
+        prepareInstall: async () => undefined,
+        recoverInstall: async () => void recovered++,
+        onInstallStarted: started,
+        onState: () => undefined
+      })
+      backend.offer('0.1.2-nightly.20261022.3')
+      await updater.check()
+      await updater.download()
+      const install = updater.install()
+      await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+      expect(started).not.toHaveBeenCalled()
+      if (refused) backend.emit('error', new Error('Code signature did not match'))
+      finish(!refused)
+      await install
+      expect(started).toHaveBeenCalledTimes(refused ? 0 : 1)
+      expect(recovered).toBe(refused ? 1 : 0)
+      if (refused) expect(updater.getState()).toMatchObject({ phase: 'downloaded', error: { during: 'install', message: 'Code signature did not match' } })
+      updater.dispose()
+    }
+  })
+
   it('switching channel saves the choice and checks the new channel without downgrading', async () => {
     const { backend, store, updater } = setup()
     await updater.check()
