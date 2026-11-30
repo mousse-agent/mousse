@@ -5,7 +5,7 @@
  * The key goes to a file and the helper listens on loopback.
  */
 import { spawn } from 'node:child_process'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
@@ -13,6 +13,8 @@ import { AppChannel, helperCode } from '../../src/mms/netEngine/helper/appChanne
 import { EngineHelper } from '../../src/mms/netEngine/helper/connections'
 import {
   findNetHelper,
+  HELPER_EXIT,
+  HelperExited,
   helperArgs,
   helperProfileId,
   INIT_STDIO,
@@ -48,6 +50,38 @@ describe('the identity key file', () => {
     expect(readInsecureFileKey({ MOUSSE_NET_ENGINE_INSECURE_FILE_KEY: 'yes' }, false).on).toBe(
       false
     )
+  })
+})
+
+// A stand-in helper (a shell script) that records its arguments and fails `init` with the status it is given: the
+// status reaches the app as a number, whatever stderr says.
+describe.skipIf(process.platform === 'win32')("init's exit status", () => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), 'helper-status-')))
+  afterAll(() => rmSync(folder, { recursive: true, force: true }))
+  const standIn = join(folder, 'mousse-helper')
+  writeFileSync(
+    standIn,
+    `#!/bin/sh\nprintf '%s\\n' "$@" > "${join(folder, 'args')}"\necho "error: the keychain refused the new key" >&2\nexit "$(cat "${join(folder, 'status')}")"\n`
+  )
+  chmodSync(standIn, 0o755)
+
+  it('rejects with the status and the last words, and passes the folder to keep settings from', async () => {
+    writeFileSync(join(folder, 'status'), String(HELPER_EXIT.keystoreStoreFailed))
+    const refused = await initEndpoint(standIn, join(folder, 'endpoint'), 'p', false, join(folder, 'endpoint.lost-1')).catch(
+      (error: unknown) => error
+    )
+    expect(refused).toBeInstanceOf(HelperExited)
+    expect((refused as HelperExited).code).toBe(23)
+    expect((refused as HelperExited).message).toBe('the keychain refused the new key')
+    const args = readFileSync(join(folder, 'args'), 'utf8').trim().split('\n')
+    expect(args.slice(-2)).toEqual(['--settings-from', join(folder, 'endpoint.lost-1')])
+  })
+
+  it('passes no settings folder for an ordinary first start', async () => {
+    writeFileSync(join(folder, 'status'), '1')
+    const refused = await initEndpoint(standIn, join(folder, 'endpoint'), 'p', false).catch((error: unknown) => error)
+    expect((refused as HelperExited).code).toBe(1)
+    expect(readFileSync(join(folder, 'args'), 'utf8')).not.toContain('--settings-from')
   })
 })
 
