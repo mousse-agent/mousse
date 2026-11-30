@@ -19,6 +19,8 @@ import { botRetryOf } from '../components/bots/botRetry'
 import { expandComposerQuotes, insertQuoteToken, registerQuote } from '../lib/composerQuotes'
 import { expandComposerThreadChips } from '../lib/composerThreadChips'
 import { expandComposerBotChips } from '../lib/composerBotChips'
+import { expandComposerAttachmentChips } from '../lib/composerAttachmentChips'
+import { formatSentChip } from '../../shared/inlineAttachments'
 import { clearBotLiveReplies, noteBotReply, noteBots, noteBotStopAsked, noteThreadMessage, setBotLiveReplySources } from './botLiveReplies'
 import { adoptFilePreview } from '../components/bots/fileImageCache'
 import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
@@ -824,7 +826,12 @@ export const useBotsStore = create<BotsState>((set, get) => {
     },
 
     async send(botId, spokenText, onSaved, options) {
-      const typed = spokenText?.trim() ?? expandComposerBotChips(expandComposerThreadChips(expandComposerQuotes(get().drafts[botId] ?? ''))).trim()
+      // A file's chip goes as its bracket (`[image: shot.png]`), as a thread's prompt sends it: the bot reads which file
+      // is meant where (it gets every file by its path), and the bubble draws the bracket as the file's chip again.
+      const typed = spokenText?.trim() ?? expandComposerAttachmentChips(
+        expandComposerBotChips(expandComposerThreadChips(expandComposerQuotes(get().drafts[botId] ?? ''))),
+        (entry) => formatSentChip({ kind: entry.kind, name: entry.name }) || entry.name
+      ).trim()
       // A bot of another computer takes words and files; this computer's threads are not sent there.
       const remote = isRemoteBot(botId)
       const attachments = get().attachments[botId] ?? []

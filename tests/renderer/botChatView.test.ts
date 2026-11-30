@@ -1360,6 +1360,11 @@ describe('a reply as it is written', () => {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1000)) })
     expect(live()).toBeNull()
     expect(transcript().textContent).not.toContain('SIL')
+    // Beside a few words, wherever it stands, it is silent too.
+    await write('Killed. [SILENT]')
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 1000)) })
+    expect(live()).toBeNull()
+    expect(transcript().textContent).not.toContain('Killed')
     // Words it showed, then a turn that ends with nothing posted and no Stop or failure: no "Stopped" reply.
     await write('Checked the build.\n\n')
     expect(live()?.textContent).toBe('Checked the build.')
@@ -1740,6 +1745,34 @@ describe('the composer', () => {
     ])
     // The pasted screenshot shows as a picture, named on hover.
     expect([...sent.querySelectorAll('.bot-images .bot-image')].map((tile) => tile.getAttribute('title'))).toEqual(['image-1.png'])
+  })
+
+  it('a picture pasted among words is sent as its bracket and shows as its chip in the sent bubble, never as the composer token', async () => {
+    await open()
+    await type(box(), 'bug  lol why')
+    box().setSelectionRange(4, 4)
+    const pasted = new File([new Uint8Array([137, 80, 78, 71])], 'image.png', { type: 'image/png' })
+    await fire(box(), 'paste', 'clipboardData', { items: [{ kind: 'file', type: 'image/png', getAsFile: () => pasted }], files: [] })
+    expect(box().value).toContain('⁨')
+    await click(button('Send message'))
+    await settle()
+    const send = fake.calls.find(([name]) => name === 'send')!
+    expect(send[2]).toBe('bug [image: image-1.png] lol why')
+    const bubble = transcript().querySelector('.bot-you-bubble')!
+    expect(button('Open image-1.png', bubble)).toBeTruthy()
+    expect(bubble.textContent).not.toMatch(/[⁨⁩⁠]|\[image/)
+  })
+
+  it('a message saved with the composer token shows the token as its file’s chip; a bracket naming no file of it stays text', async () => {
+    fake.chats[inbox.id] = [
+      message(1, { id: 'o1', author: 'owner', text: 'bug ⁨ ⁠ image-1.png⁩ lol', attachments: [{ name: 'image-1.png', path: '/home/me/.mousse/bots/files/inbox/attachments/image-1.png' }] }),
+      message(2, { id: 'o2', author: 'owner', text: 'see [file: other.txt]' })
+    ]
+    await open()
+    const old = transcript().querySelector('article[data-message-id="o1"] .bot-you-bubble')!
+    expect(button('Open image-1.png', old)).toBeTruthy()
+    expect(old.textContent).not.toMatch(/[⁨⁩⁠]/)
+    expect(transcript().querySelector('article[data-message-id="o2"] .bot-you-bubble')!.textContent).toContain('[file: other.txt]')
   })
 
   it('sends a long text paste as a text file, which the composer names by its lines', async () => {
@@ -3223,6 +3256,18 @@ it('a chat digest line separates expired-card folds and leaves the waiting row v
   expect(transcript().textContent).toContain('2 expired · not sent')
   expect(transcript().textContent).not.toContain('3 expired · not sent')
   expect(transcript().textContent).toContain('Waiting for your answer')
+})
+
+it('two "older messages summarised" lines with nothing between them show as one', async () => {
+  fake.chats[inbox.id] = [
+    message(1, { text: 'First reply' }),
+    message(2, { id: 'bm_fold_a', kind: 'notice', text: 'Older messages summarised', systemLine: true, systemTitle: 'Summarised to keep the chat fast' }),
+    message(3, { id: 'bm_fold_b', kind: 'notice', text: 'Older messages summarised', systemLine: true, systemTitle: 'Summarised to keep the chat fast' }),
+    message(4, { text: 'Second reply' }),
+    message(5, { id: 'bm_fold_c', kind: 'notice', text: 'Older messages summarised', systemLine: true, systemTitle: 'Summarised to keep the chat fast' })
+  ]
+  await open()
+  expect(transcript().textContent!.split('Older messages summarised')).toHaveLength(3)
 })
 
 it('keeps only the newest review after two nudges, with earlier copies reduced to named asked-time lines', async () => {

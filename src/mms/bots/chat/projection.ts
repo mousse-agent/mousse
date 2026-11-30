@@ -26,7 +26,7 @@ import { MAX_BOT_CHAT_ATTACHMENTS } from '../../../shared/bots/personal/methods'
 import { replyApplets } from './replyApplets'
 import { takeToolImages } from './toolImages'
 import { takeReplyCards } from './replyCards'
-import { WAKE_LINE_PREFIX, wakeEventLabel } from '../../../shared/bots/personal/wakes'
+import { readSilentReply, WAKE_LINE_PREFIX, wakeEventLabel } from '../../../shared/bots/personal/wakes'
 import { BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TITLE } from '../../../shared/bots/personal/memory'
 
 function isServiceLine(id: string): boolean {
@@ -414,6 +414,8 @@ export class BotChatProjection {
     // Its cards as plain text first, then the question's answers: an app that draws them stops at `plainFrom`.
     const cards = row.author === 'bot' ? chatCards(row.cards) : []
     const plain = [plainCards(cards), asks && asks.spec.choices.length ? plainChoices(asks.spec) : ''].filter(Boolean).join('\n\n')
+    // A bot's words never show the silent marker, in a message saved before it was taken out too (`readSilentReply`).
+    const said = row.author === 'bot' ? readSilentReply(row.text).text : row.text
     return {
       ...(reminder && expiresAt && expiresAt > this.store.now() && !reminder.work && !reminder.wake && !this.store.messageForgotten(row.botId, row.id) ? { reminder: { expiresAt, ...(snoozed ? { snoozedUntil: snoozed.dueAt } : {}) } } : {}),
       ...(typeof sentAction?.ran_at === 'string' ? { actionSentAt: sentAction.ran_at } : {}),
@@ -429,8 +431,8 @@ export class BotChatProjection {
       ...(row.kind === 'notice' && isServiceLine(row.id) ? { systemLine: true as const } : {}),
       // A fold's line says what happened on hover (docs/plans/bot-context.md §14).
       ...(row.kind === 'notice' && row.id.startsWith(BOT_FOLD_LINE_PREFIX) ? { systemTitle: BOT_FOLD_LINE_TITLE } : {}),
-      text: plain ? (row.text ? `${row.text}\n\n${plain}` : plain) : row.text,
-      ...(plain ? { plainFrom: row.text.length } : {}),
+      text: plain ? (said ? `${said}\n\n${plain}` : plain) : said,
+      ...(plain ? { plainFrom: said.length } : {}),
       ...(cards.length ? { cards } : {}),
       ...(asks ? { question: questionView(asks, asks.lane === 'run' && asks.status === 'open' && this.store.activation(asks.activationId)?.endReason === 'question', row.id) } : {}),
       ...(question && row.author === 'owner' && question.answerMessage === row.id && question.status === 'answered'

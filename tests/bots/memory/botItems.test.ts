@@ -318,6 +318,8 @@ describe('asks the bot did not list itself', () => {
     await settle('a3')
     // The digest is adopted as it was written, and a second look at the same threads adds nothing.
     size.now = 'hard'
+    // More chat since the epoch began: the fold moves some of it into the summary, so history is cut.
+    for (let n = 41; n < 41 + 20; n++) exchange(fx, n)
     expect(await turn('a4')).toMatchObject({ fresh: true, folded: { digest: true } })
     expect(fx.store.getState<ChatSummaryState>('ada', 'chat_summary')!.text).toContain('Redesign the usage page')
     expect(botItems(fx.store, 'ada')).toHaveLength(4)

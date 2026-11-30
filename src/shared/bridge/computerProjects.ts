@@ -16,12 +16,20 @@ export type ProjectListFailure = 'denied' | 'update' | 'error'
  * `revision` grows with each change of the state or of the computer's rows, across restarts of the service too, so a
  * window keeps the newest of a pushed state and a read one.
  */
-export type ComputerProjectList =
+export type ComputerProjectList = (
   | { node: string; kind: 'loading'; revision: number }
   | { node: string; kind: 'ready'; revision: number; live: boolean }
   | { node: string; kind: 'failed'; revision: number; failure: ProjectListFailure; code?: string }
+) & {
+  /**
+   * The computer's model-list revision, as its lists last carried it (stage 8 of #2287): it moves when that computer's
+   * providers or their models change, and `revision` moves with it, so a window reads that computer's models again.
+   * Absent for a computer that does not send one (an older Mousse): its models are read when a composer shows them.
+   */
+  models?: string
+}
 
-export type ProjectListState = DistributiveOmit<ComputerProjectList, 'node' | 'revision'>
+export type ProjectListState = DistributiveOmit<ComputerProjectList, 'node' | 'revision' | 'models'>
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
 
 /** What the service knows of one computer's lists, from which its state follows (`projectListOf`). */

@@ -8,7 +8,8 @@ import type { SendExpectation, Thread } from '../../shared/types'
 import { composerCreatesThread } from './createComposerThread'
 import { composerWorkspaceFor, isNewEmptyThread, isWorkspacePending, localWorkspaceFor, rememberedChoiceOf, type ComposerWorkspace } from './newThread'
 import { boundSendRefusal, needsSetup, sameModel, sendIsFirst, setupRefusalLine, type ThreadSetup } from './threadSetup'
-import { cachedRemoteComposerOptions, readRemoteComposerOptions, remotePermissionView } from './remoteComputers'
+import { computerComposerOptions, readComputerModels } from './computerModels'
+import { remotePermissionView } from './remoteComputers'
 import { UNKNOWN_COMPUTER_NAME, useComputersStore } from './computers'
 import type { NodeId } from '../../shared/net'
 
@@ -99,7 +100,7 @@ async function remoteExpectation(basis: Thread, workspace: ComposerWorkspace, st
     if (!result.ok || typeof result.thread?.settingsRevision !== 'number') throw new SetupRefusedError(setupRefusalLine(result.ok ? 'computer_outdated' : result.code, computer))
     thread = result.thread
   }
-  const permission = (cachedRemoteComposerOptions(node) ?? await readRemoteComposerOptions(node).catch(() => undefined))?.permission
+  const permission = (computerComposerOptions(node) ?? await readComputerModels(node).catch(() => undefined))?.permission
   if (!stillVisible()) return null
   return {
     permissionMode: remotePermissionView({ threadMode: thread.permissionMode, permission }).mode,

@@ -79,6 +79,8 @@ describe('the digest of a fold', () => {
     expect(calls[0]!.prompt).toContain('Owner message 1.')
     await calls[0]!.answer(answer('Planning the move to Leeds', { constraint: 'Replies stay under 50 words (j2).', fact: 'The flat is on Park Row (j5).' }))
     await settle('a2')
+    // More chat since the epoch began: the fold moves some of it into the summary, so history is cut.
+    for (let n = 41; n < 41 + 20; n++) exchange(fx, n)
     const next = await turn('a3')
     expect(next).toMatchObject({ fresh: true, reason: 'full', folded: { digest: true } })
     expect(next.text).toContain('Planning the move to Leeds')
@@ -132,6 +134,8 @@ describe('the digest of a fold', () => {
     await settle('a3')
     expect(calls).toHaveLength(1)
     size.now = 'high'
+    // More chat since the epoch began: the fold moves some of it into the summary, so history is cut.
+    for (let n = 41; n < 41 + 20; n++) exchange(fx, n)
     const fold = await turn('a4')
     expect(fold).toMatchObject({ fresh: true, reason: 'full', folded: { digest: true } })
     expect(fold.text).toContain('Early digest of the move')
@@ -150,6 +154,8 @@ describe('the digest of a fold', () => {
     await settle('a3')
     expect(calls).toHaveLength(1)
     size.now = 'hard'
+    // More chat since the epoch began: the fold moves some of it into the summary, so history is cut.
+    for (let n = 41; n < 41 + 20; n++) exchange(fx, n)
     const hard = await turn('a4')
     expect(hard).toMatchObject({ fresh: true, reason: 'full', folded: { digest: false } })
     expect(hard.text).toContain('Chat summary (older chat, newest first')
@@ -158,6 +164,8 @@ describe('the digest of a fold', () => {
     // The digest arrives after all: what it summarised is unchanged, so the next fold starts from it.
     await calls[0]!.answer(answer('The first weeks of chat'))
     size.now = 'high'
+    // More chat since the epoch began: the fold moves some of it into the summary, so history is cut.
+    for (let n = 61; n < 61 + 20; n++) exchange(fx, n)
     const after = await turn('a5')
     expect(after).toMatchObject({ fresh: true, folded: { digest: true } })
     expect(after.text).toContain('The first weeks of chat')
@@ -268,6 +276,8 @@ describe('the digest of a fold', () => {
     await calls[0]!.answer('Sorry, I cannot help with that.')
     await settle('a2')
     // The call failed: no digest is coming for a while, so the fold point folds now, deterministically.
+    // More chat since the epoch began: the fold moves some of it into the summary, so history is cut.
+    for (let n = 41; n < 41 + 20; n++) exchange(fx, n)
     const next = await turn('a3')
     expect(next).toMatchObject({ fresh: true, folded: { digest: false } })
     expect(next.text).not.toContain('Digest of')

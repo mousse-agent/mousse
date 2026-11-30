@@ -10,7 +10,6 @@ import { MAX_BOT_CHAT_TEXT } from '../../../shared/bots/personal/methods'
 import { useAppStore } from '../../stores/appStore'
 import { botFaceState, useBotsStore } from '../../stores/botsStore'
 import { openProvider, openSettingsSection } from '../../lib/settingsNavigation'
-import { Markdown } from '../../chat/components/agent-elements/markdown'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import { useMotionScale } from '../../lib/motion'
@@ -18,7 +17,7 @@ import { watchOffscreen } from '../../lib/offscreenMotion'
 import { BotFace, type BotFaceState } from './face/BotFace'
 import type { VoiceSessionState } from '../../voice/VoiceSession'
 import { BotSteps } from './BotSteps'
-import { BOT_IMAGES, BotFilesProvider, BotMarkdown, BotPathChip, fileActions } from './BotFiles'
+import { BotFilesProvider, BotMarkdown, BotPathChip, OwnerMarkdown, fileActions } from './BotFiles'
 import { BotAppletPane, BotMessageApplets, type BotOpenApplet } from './BotApplets'
 import { shownApplets } from '../../../shared/bots/personal/remoteApplets'
 import { BotPictureActions, BotReplyMedia } from './BotReplyMedia'
@@ -73,6 +72,7 @@ import { ComputerBadgeView } from '../ComputerBadge'
 
 const EMPTY: BotChatMessage[] = []
 const NO_FILES: AttachedFile[] = []
+const NO_OWNER_FILES: readonly { name: string; path: string }[] = []
 /** A bot of another computer: its browser, watched from here, and Agent settings with Full bot access there. */
 const REMOTE_SIDE_VIEWS: readonly BotSideView[] = ['browser', 'settings']
 const REMOTE_WATCH_VIEWS: readonly BotSideView[] = ['browser']
@@ -298,7 +298,7 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, botNa
         {!!message.attachments?.length && <BotImageFiles files={message.attachments} />}
         {message.text && <div data-mousse="user-message" className="bot-you-bubble">
           <div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0">
-            <WithSentQuotes text={message.text} render={(part) => <Markdown content={part} className="bot-markdown" images={BOT_IMAGES} />} />
+            <WithSentQuotes text={message.text} render={(part) => <OwnerMarkdown text={part} files={message.attachments ?? NO_OWNER_FILES} className="bot-markdown" />} />
           </div>
           {(time || pending) && <BubbleTime message={message} pending={pending} />}
           {marks?.reaction && <span className="bot-reaction" role="img" aria-label={`${botName} reacted ${marks.reaction}`} title={`${botName} reacted`}>{marks.reaction}</span>}
