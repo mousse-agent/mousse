@@ -472,8 +472,7 @@ export class BridgeProfileService {
             data: {
               kind: 'remote-terminal',
               device: name,
-              threadId,
-              threadName: services.threads.getThread(threadId)?.name ?? ''
+              ...(threadId ? { threadId, threadName: services.threads.getThread(threadId)?.name ?? '' } : {})
             }
           }
         }),
@@ -766,7 +765,8 @@ export class BridgeProfileService {
     const computersPort = remoteComputersPort({
       services,
       client: this.router.client,
-      computers: () => (this.router.enabled() ? this.router.pairedComputers() : undefined),
+      // One-way computers too (status `not_used`): `computer_list` leaves them out, and an agent that names one is told why.
+      computers: () => (this.router.enabled() ? this.router.pairedComputers({ notUsed: true }) : undefined),
       status: (node) => this.router.statusOf(node),
       self: () => rt.identity.self()?.node
     })

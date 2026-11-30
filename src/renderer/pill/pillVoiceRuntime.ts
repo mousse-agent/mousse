@@ -5,13 +5,13 @@ import { useReadAloudStore } from '../readAloud/readAloudStore'
 import { useSpeechPreferences } from '../speech/speechPreferences'
 import { useAppStore } from '../stores/appStore'
 import { VoiceSession, type VoiceSessionSnapshot } from '../voice/VoiceSession'
-import { createQuickChatVoiceTarget } from '../voice/threadVoiceTarget'
 import type { VoiceTarget } from '../voice/voiceTarget'
-import { sendQuickChatText, useQuickChatStore } from './quickChatStore'
+import { openPillBotVoice, type PillBotVoice } from './pillBotVoice'
+import { voiceToast } from './quickChatStore'
 
 /**
  * What voice chat in the pill loads when it starts, and only then (rule 11): the voice session, the speech stores and
- * the Quick chat target.
+ * the bot chat target with the bots store.
  */
 
 export { readBoundProfile } from './pillSpeechProfile'
@@ -34,23 +34,11 @@ export function missingSpeechModel(): 'dictation' | 'read aloud' | null {
 }
 
 /**
- * Voice chat's target: the pill's Quick chat. A spoken turn goes through Quick chat's own send (rule 6), so the first
- * one makes the thread and later ones go to it. The reply is read from the thread's messages and turn as main forwards
- * them to the pill.
+ * Voice chat's target: the pill's bot's own chat (`pillBotVoice.ts`). A spoken turn goes through the bot chat's Send
+ * (rule 6), and the reply is read from that chat, so the main window's bot chat shows the whole conversation.
  */
-export function quickChatVoiceTarget(): VoiceTarget {
-  return createQuickChatVoiceTarget(async (text, options) => {
-    if (!useQuickChatStore.getState().voice) throw new Error('Voice chat ended.')
-    await sendQuickChatText(text, options)
-  }, {
-    getSnapshot: () => {
-      const { threadId, messages, turn } = useQuickChatStore.getState()
-      return { threadId, messages, ...(turn ? { turn } : {}) }
-    },
-    subscribe: (refresh) => useQuickChatStore.subscribe((state, previous) => {
-      if (state.threadId !== previous.threadId || state.messages !== previous.messages || state.turn !== previous.turn) refresh()
-    })
-  })
+export function openPillVoiceTarget(botId: string): Promise<PillBotVoice> {
+  return openPillBotVoice(botId, voiceToast)
 }
 
 /** Why voice chat could not start, in the app's words: without the prefix Electron adds to a main-process error. */
@@ -64,6 +52,6 @@ export function watchSpeakerLevels(onLevels: (levels: AudioLevels | null) => voi
   })
 }
 
-export function createPillVoiceSession(settings: PillSettings['voice'] | undefined, onChange: (snapshot: VoiceSessionSnapshot) => void): VoiceSession {
-  return new VoiceSession({ target: quickChatVoiceTarget(), ...(settings ? { settings } : {}), onChange })
+export function createPillVoiceSession(target: VoiceTarget, settings: PillSettings['voice'] | undefined, onChange: (snapshot: VoiceSessionSnapshot) => void): VoiceSession {
+  return new VoiceSession({ target, ...(settings ? { settings } : {}), onChange })
 }

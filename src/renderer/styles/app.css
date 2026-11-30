@@ -3688,6 +3688,10 @@ html .composer-input.composer-input-mirrored[data-voice-words]::placeholder {
   background-color: var(--terminal-bg) !important;
 }
 
+/* Geist Mono's ligatures shrink a run of '-' or '.', and xterm measures each character's cell from such a run: every
+   terminal draws characters as typed, so no gap opens after them. */
+.xterm { font-variant-ligatures: none; font-feature-settings: 'liga' 0, 'calt' 0; }
+
 .terminal-container-empty {
   background: rgba(var(--surface-base-rgb), 0.7);
 }

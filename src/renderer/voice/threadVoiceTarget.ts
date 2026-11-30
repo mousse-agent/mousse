@@ -64,6 +64,10 @@ function shownThreadVoiceTarget(followed: () => string | null, send: VoiceTarget
 /** C5 passes B3's Send and the transcript of the Quick chat it creates on the first message. */
 export function createQuickChatVoiceTarget(send: VoiceTarget['send'], source: VoiceThreadSource): VoiceTarget {
   return observeVoiceTarget(send, {
+    conversation: () => {
+      const { threadId } = source.getSnapshot()
+      return threadId ? { threadId } : null
+    },
     subscribe: (refresh) => {
       const unsubscribe = source.subscribe(refresh)
       const unsubscribeLive = subscribeLiveText(refresh)

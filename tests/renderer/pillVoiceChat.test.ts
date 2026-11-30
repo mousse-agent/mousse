@@ -3,13 +3,15 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PillApp } from '../../src/renderer/pill/PillApp'
-import { resetPillStore, usePillStore } from '../../src/renderer/pill/pillStore'
+import { HOVER_OPEN_DELAY, resetPillStore, usePillStore } from '../../src/renderer/pill/pillStore'
 import { resetPillVoice } from '../../src/renderer/pill/pillVoice'
 import { resetQuickChat } from '../../src/renderer/pill/quickChatStore'
 import { startPill } from '../../src/renderer/pill/startPill'
 import type { StreamingReadOptions } from '../../src/renderer/readAloud/readAloudStore'
 import { profilePreferenceKey } from '../../src/renderer/lib/profilePreferences'
 import { useAppStore } from '../../src/renderer/stores/appStore'
+import { clearBotLiveReplies } from '../../src/renderer/stores/botLiveReplies'
+import { setBotsClient, useBotsStore } from '../../src/renderer/stores/botsStore'
 import { VAD_FRAME_SAMPLES } from '../../src/renderer/voice/vad'
 import type { BotSummary } from '../../src/shared/bots/personal/chat'
 import type { DictationSelection } from '../../src/shared/dictation'
@@ -17,14 +19,16 @@ import type { MicrophoneClaim } from '../../src/shared/microphone'
 import type { PillAction, PillContentBounds, PillSizeRequest } from '../../src/shared/pill'
 import type { ReadAloudSelection } from '../../src/shared/readAloud'
 import { getDefaultSettings, type MousseSettings } from '../../src/shared/settings'
-import type { ChatMessage, TurnPhase, TurnState } from '../../src/shared/types'
+import type { ChatMessage, TurnState } from '../../src/shared/types'
+import { fakeBots, message as botRow } from './fakeBotsClient'
+import { mainFrame, pillFrameApi, stageBox } from './pillFrameMock'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 /**
- * Voice chat in the pill, mounted with its daemon wiring (`startPill`) and the real voice session. Only what touches
- * devices is faked: the microphone, its PCM, the voice-activity Worker, the local speech model and the voice that
- * speaks the reply. The bridge is main as the pill sees it.
+ * Voice chat in the pill, mounted with its daemon wiring (`startPill`), the real voice session and the real bots store.
+ * Only what touches devices is faked: the microphone, its PCM, the voice-activity Worker, the local speech model and
+ * the voice that speaks the reply. The bridge is main as the pill sees it, and the bots service is `fakeBots`.
  */
 const mocks = vi.hoisted(() => ({
   openMicrophone: vi.fn(),
@@ -84,8 +88,9 @@ const choose = (stt: DictationSelection | null, tts: ReadAloudSelection | null) 
 }
 const MOUSSE = {
   id: 'b-mousse', name: 'Mousse', builtIn: 'mousse', look: { colour: 'coral', accessory: 'none', kind: 'mousse' },
-  state: 'idle', stateText: '', description: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z'
+  state: 'idle', stateText: '', description: '', unread: 0, createdAt: '2026-11-01T00:00:00.000Z', homeThreadId: 'home'
 } as unknown as BotSummary
+const HOME = 'home'
 
 type Listener<T> = (payload: T) => void
 function channel<T>() {
@@ -106,13 +111,16 @@ function mockBridge() {
   const updated = channel<{ threadId: string; message: ChatMessage }>()
   const turn = channel<TurnState>()
   let threadCount = 0
+  const bots = fakeBots({ bots: [MOUSSE] })
+  setBotsClient(bots.client)
   const pill = {
-    resize: vi.fn(async (size: PillSizeRequest): Promise<PillContentBounds> => {
-      if (size.height === size.beadSize) return { width: size.width, height: size.height, beadX: 0, beadY: 0 }
-      return { width: size.width, height: size.height, beadX: 0, beadY: size.height - size.beadSize, menuSide: 'above' }
-    }),
+    // Main's fixed frame, with the bead at a screen's bottom edge: Quick chat and menus open above it.
+    resize: vi.fn(async (size: PillSizeRequest): Promise<PillContentBounds> => mainFrame(size)),
+    ...pillFrameApi(),
     focusForTyping: vi.fn(async (typing: boolean) => typing),
     setCurrentThread: vi.fn(async () => undefined),
+    followBot: vi.fn(async () => undefined),
+    openBot: vi.fn(async () => undefined),
     openThread: vi.fn(async () => undefined),
     openMousse: vi.fn(async () => undefined),
     hide: vi.fn(async () => undefined),
@@ -137,7 +145,8 @@ function mockBridge() {
   }
   const speech = {
     claimMicrophone: vi.fn(async (): Promise<MicrophoneClaim> => ({ token: 7 })),
-    releaseMicrophone: vi.fn(async () => undefined)
+    releaseMicrophone: vi.fn(async () => undefined),
+    voiceConversation: vi.fn(async () => undefined)
   }
   ;(window as { mousse?: unknown }).mousse = {
     platform: 'win32',
@@ -147,23 +156,39 @@ function mockBridge() {
     speech,
     profiles: { status: vi.fn(async () => ({ defaultProfileId: PROFILE, activeCount: 1, binding: { profileId: PROFILE, epoch: 1 } })) },
     settings: { get: vi.fn(async () => settings), set: vi.fn(async () => settings), onChanged: () => () => undefined },
-    personalBots: { onChanged: () => () => undefined }
+    personalBots: bots.events
   }
   let sequence = 0
+  /** The bot's chat turn starts (its activation) or ends (null), as the service lists the bot. */
+  const botTurn = async (activationId: string | null) => {
+    bots.bots = bots.bots.map((bot) => bot.id === MOUSSE.id
+      ? { ...bot, state: activationId ? 'working' : 'idle', chat: activationId ? { activationId } : undefined }
+      : bot)
+    await act(async () => { bots.emit.changed(MOUSSE.id) })
+    await settle()
+  }
   return {
     pill,
     threads,
     orchestrator,
     speech,
+    bots,
+    botTurn,
+    /** The bot's reply as its home thread writes it, in two steps, then the chat message the service posts. */
+    botReply: async (words: string, activationId: string) => {
+      const item = { id: `a${++sequence}`, role: 'assistant', content: words.split(' ')[0]!, turnId: activationId, timestamp: '2026-11-30T10:00:00.000Z' } as ChatMessage
+      await message.emit({ threadId: HOME, message: item })
+      await updated.emit({ threadId: HOME, message: { ...item, content: words } })
+      await settle()
+    },
+    botPost: async (words: string, activationId: string) => {
+      const seq = Math.max(0, ...(bots.chats[MOUSSE.id] ?? []).map((row) => row.seq)) + 1
+      const row = botRow(seq, { id: `posted${seq}`, activationId, text: words })
+      bots.chats[MOUSSE.id] = [...(bots.chats[MOUSSE.id] ?? []), row]
+      await act(async () => { bots.emit.message(MOUSSE.id, row) })
+      await settle()
+    },
     action: (name: PillAction) => action.emit(name),
-    turn: (threadId: string, phase: TurnPhase, turnId = 'turn') =>
-      turn.emit({ threadId, turnId, phase, updatedAt: '2026-11-30T10:00:00.000Z' }),
-    /** The bot's reply, streamed in two steps as main forwards them. */
-    reply: async (threadId: string, words: string, turnId = 'turn') => {
-      const item = { id: `a${++sequence}`, role: 'assistant', content: words.split(' ')[0]!, turnId, timestamp: '2026-11-30T10:00:00.000Z' } as ChatMessage
-      await message.emit({ threadId, message: item })
-      await updated.emit({ threadId, message: { ...item, content: words } })
-    }
   }
 }
 
@@ -206,6 +231,9 @@ afterEach(() => {
   resetPillVoice()
   document.body.replaceChildren()
   useAppStore.setState({ profileId: 'default' })
+  setBotsClient(null)
+  clearBotLiveReplies()
+  useBotsStore.setState(useBotsStore.getInitialState(), true)
   localStorage.clear()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -290,12 +318,16 @@ describe('starting voice chat', () => {
     expect(words()).toBe('Listening')
     expect(button('Mute')).toBeTruthy()
     expect(button('Send now')!.disabled).toBe(true)
-    expect(bridge.pill.resize).toHaveBeenLastCalledWith({ layout: 'composer', width: 372, height: 56, beadSize: 56 })
+    // The composer's room beside the bead, laid out in the fixed frame: main is asked only for the bead's size.
+    expect(stageBox()).toMatchObject({ width: 372, height: 56 })
+    expect(bridge.pill.resize).toHaveBeenCalledTimes(1)
   })
 
   it('starts from the Voice chat hover button', async () => {
     await mount()
     await act(async () => { host.querySelector('.pill-capsule')!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, relatedTarget: document.body })) })
+    // The buttons open once the pointer rests on the bead.
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, HOVER_OPEN_DELAY + 10)))
     await settle()
     await click(button('Voice chat'))
     await listening()
@@ -341,123 +373,101 @@ describe('starting voice chat', () => {
 })
 
 describe('a spoken turn', () => {
-  it('makes the Quick chat thread through Quick chat, then later turns go to the same thread', async () => {
+  const spokenSends = () => vi.mocked(bridge.bots.client.send).mock.calls
+  const question = () => toast()?.querySelector('.pill-toast-question')?.textContent
+  const reply = () => toast()?.querySelector('.pill-toast-reply')?.textContent
+
+  it("goes to the pill bot's own chat, never a Quick chat thread, and its reply is spoken and shown", async () => {
     await mount()
     await startVoice()
+    expect(bridge.pill.followBot).toHaveBeenCalledWith({ botId: 'b-mousse', homeThreadId: HOME })
+    // Main keeps the bot's turn-finished alerts quiet while its replies are spoken.
+    expect(bridge.speech.voiceConversation).toHaveBeenCalledWith(7, { botId: 'b-mousse' })
     await say()
-    await vi.waitFor(() => expect(bridge.orchestrator.sendToThread).toHaveBeenCalledOnce())
-    expect(bridge.threads.create).toHaveBeenCalledOnce()
-    expect(bridge.threads.create).toHaveBeenCalledWith(undefined, undefined, { answeredAs: { botId: 'b-mousse', kind: 'quick_chat' } })
-    expect(bridge.pill.setCurrentThread).toHaveBeenCalledWith('t1')
-    expect(bridge.orchestrator.sendToThread).toHaveBeenCalledWith('t1', { content: 'What is on tomorrow?', await: 'ack', spoken: true })
-    expect(toast()?.querySelector('.pill-toast-question')?.textContent).toBe('What is on tomorrow?')
+    await vi.waitFor(() => expect(spokenSends()).toHaveLength(1))
+    expect(spokenSends()[0]!.slice(0, 2)).toEqual(['b-mousse', 'What is on tomorrow?'])
+    expect(spokenSends()[0]![5]).toEqual({ spoken: true })
+    // The bot chat holds the spoken message, as the main window's bot chat shows it.
+    expect(bridge.bots.chats['b-mousse']!.map((row) => [row.author, row.text])).toEqual([['owner', 'What is on tomorrow?']])
+    expect(bridge.threads.create).not.toHaveBeenCalled()
+    expect(bridge.orchestrator.sendToThread).not.toHaveBeenCalled()
+    expect(bridge.pill.setCurrentThread).not.toHaveBeenCalled()
+    expect(question()).toBe('What is on tomorrow?')
 
-    await bridge.turn('t1', 'streaming')
-    await bridge.reply('t1', 'Two things: the dentist at nine.')
-    expect(toast()?.querySelector('.pill-toast-reply')?.textContent).toBe('Two things: the dentist at nine.')
+    await bridge.botTurn('run-1')
+    await bridge.botReply('Two things: the dentist at nine.', 'run-1')
+    await vi.waitFor(() => expect(reply()).toBe('Two things: the dentist at nine.'))
     expect(spoken.join('')).toBe('Two things: the dentist at nine.')
     await act(async () => { speaker?.onPlaying?.() })
     expect(bar()!.dataset.voiceState).toBe('speaking')
-    expect(button('Stop the voice')).toBeTruthy()
-    await bridge.turn('t1', 'completed')
+    await bridge.botPost('Two things: the dentist at nine.', 'run-1')
+    await bridge.botTurn(null)
+    // The posted message takes the live reply's place: it is not spoken twice.
+    expect(spoken.join('')).toBe('Two things: the dentist at nine.')
+    expect(host.querySelector('.pill-bead')?.getAttribute('aria-label')).not.toContain('working')
 
     mocks.transcribeLocalSamples.mockResolvedValue('And the day after?')
     await say()
-    await vi.waitFor(() => expect(bridge.orchestrator.sendToThread).toHaveBeenCalledTimes(2))
-    expect(bridge.orchestrator.sendToThread).toHaveBeenLastCalledWith('t1', { content: 'And the day after?', await: 'ack', spoken: true })
-    expect(bridge.threads.create).toHaveBeenCalledOnce()
+    await vi.waitFor(() => expect(spokenSends()).toHaveLength(2))
+    expect(spokenSends()[1]!.slice(0, 2)).toEqual(['b-mousse', 'And the day after?'])
+    expect(question()).toBe('And the day after?')
+    expect(bridge.threads.create).not.toHaveBeenCalled()
   })
 
-  it('keeps the reply on screen while voice chat runs, and lets it go when voice chat ends', async () => {
+  it('keeps the reply on screen while voice chat runs, and lets it and the bot go when voice chat ends', async () => {
     await mount()
     await startVoice()
     await say()
-    await vi.waitFor(() => expect(bridge.orchestrator.sendToThread).toHaveBeenCalledOnce())
-    await bridge.turn('t1', 'streaming')
-    await bridge.reply('t1', 'Two things: the dentist at nine.')
+    await vi.waitFor(() => expect(spokenSends()).toHaveLength(1))
+    await bridge.botTurn('run-1')
+    await bridge.botReply('Two things: the dentist at nine.', 'run-1')
+    await bridge.botPost('Two things: the dentist at nine.', 'run-1')
     vi.useFakeTimers()
-    await bridge.turn('t1', 'completed')
+    await bridge.botTurn(null)
     await act(async () => { vi.advanceTimersByTime(30_000) })
-    expect(toast()?.querySelector('.pill-toast-reply')?.textContent).toBe('Two things: the dentist at nine.')
+    expect(reply()).toBe('Two things: the dentist at nine.')
     vi.useRealTimers()
     await click(button('End voice chat'))
     expect(toast()).toBeNull()
+    expect(bridge.pill.followBot).toHaveBeenLastCalledWith(null)
   })
 
-  it('follows a turn spoken while the last reply still runs, and keeps it after End', async () => {
+  it('answers a turn spoken while the last reply still runs once that reply ends', async () => {
     await mount()
     await startVoice()
     await say()
-    await vi.waitFor(() => expect(bridge.orchestrator.sendToThread).toHaveBeenCalledOnce())
-    await bridge.turn('t1', 'streaming', 'turn-1')
-    await bridge.reply('t1', 'The dentist at nine.', 'turn-1')
-    expect(toast()?.querySelector('.pill-toast-question')?.textContent).toBe('What is on tomorrow?')
+    await vi.waitFor(() => expect(spokenSends()).toHaveLength(1))
+    await bridge.botTurn('run-1')
+    await bridge.botReply('The dentist at nine.', 'run-1')
+    await vi.waitFor(() => expect(reply()).toBe('The dentist at nine.'))
 
-    // Spoken while the first reply still runs: the thread queues it as a turn of its own.
     mocks.transcribeLocalSamples.mockResolvedValue('And the day after?')
     await say()
-    await vi.waitFor(() => expect(bridge.orchestrator.sendToThread).toHaveBeenCalledTimes(2))
-    expect(toast()?.querySelector('.pill-toast-reply')?.textContent).toBe('The dentist at nine.')
+    await vi.waitFor(() => expect(spokenSends()).toHaveLength(2))
+    expect(question()).toBe('What is on tomorrow?')
+    expect(reply()).toBe('The dentist at nine.')
 
-    // The first turn ends: the toast moves on to the queued one, which is still to be answered.
-    await bridge.turn('t1', 'completed', 'turn-1')
-    await bridge.turn('t1', 'idle', 'turn-1')
-    expect(toast()?.querySelector('.pill-toast-question')?.textContent).toBe('And the day after?')
-    expect(toast()?.querySelector('.pill-toast-reply')).toBeNull()
-    expect(toast()?.querySelector('.bot-typing-row')).not.toBeNull()
-    expect(host.querySelector('.pill-bead')?.getAttribute('aria-label')).toContain('working')
-
-    // End keeps following the thread: its queued reply is still on its way.
-    await click(button('End voice chat'))
-    expect(bridge.pill.setCurrentThread).not.toHaveBeenCalledWith(null)
-    await bridge.turn('t1', 'streaming', 'turn-2')
-    await bridge.reply('t1', 'Rain all day.', 'turn-2')
-    await bridge.turn('t1', 'completed', 'turn-2')
-    expect(toast()?.querySelector('.pill-toast-question')?.textContent).toBe('And the day after?')
-    expect(toast()?.querySelector('.pill-toast-reply')?.textContent).toBe('Rain all day.')
-    expect(host.querySelector('.pill-bead')?.getAttribute('aria-label')).toContain('reply ready')
+    await bridge.botPost('The dentist at nine.', 'run-1')
+    await bridge.botTurn('run-2')
+    expect(question()).toBe('And the day after?')
+    expect(reply()).toBeUndefined()
+    await bridge.botReply('Rain all day.', 'run-2')
+    await vi.waitFor(() => expect(reply()).toBe('Rain all day.'))
   })
 
-  it('answers a turn spoken while the last reply is still thinking with its own reply only', async () => {
+  it("opens the bot's chat in Mousse from the toast", async () => {
     await mount()
     await startVoice()
     await say()
-    await vi.waitFor(() => expect(bridge.orchestrator.sendToThread).toHaveBeenCalledOnce())
-    await bridge.turn('t1', 'thinking', 'turn-1')
-
-    // Spoken before the first reply has a word: none of that reply is in the thread yet.
-    mocks.transcribeLocalSamples.mockResolvedValue('And the day after?')
-    await say()
-    await vi.waitFor(() => expect(bridge.orchestrator.sendToThread).toHaveBeenCalledTimes(2))
-    await bridge.reply('t1', 'The dentist at nine.', 'turn-1')
-    expect(toast()?.querySelector('.pill-toast-reply')?.textContent).toBe('The dentist at nine.')
-    await bridge.turn('t1', 'completed', 'turn-1')
-
-    expect(toast()?.querySelector('.pill-toast-question')?.textContent).toBe('And the day after?')
-    expect(toast()?.querySelector('.pill-toast-reply')).toBeNull()
-    await bridge.turn('t1', 'streaming', 'turn-2')
-    await bridge.reply('t1', 'Rain all day.', 'turn-2')
-    await bridge.turn('t1', 'completed', 'turn-2')
-    expect(toast()?.querySelector('.pill-toast-reply')?.textContent).toBe('Rain all day.')
-  })
-
-  it('ends a queued turn on a lone idle, but not on the earlier turn told ending twice', async () => {
-    await mount()
-    await startVoice()
-    await say()
-    await vi.waitFor(() => expect(bridge.orchestrator.sendToThread).toHaveBeenCalledOnce())
-    await bridge.turn('t1', 'thinking', 'turn-1')
-    mocks.transcribeLocalSamples.mockResolvedValue('And the day after?')
-    await say()
-    await vi.waitFor(() => expect(bridge.orchestrator.sendToThread).toHaveBeenCalledTimes(2))
-    await bridge.turn('t1', 'completed', 'turn-1')
-    await bridge.turn('t1', 'idle', 'turn-1')
-    expect(toast()?.querySelector('.bot-typing-row')).not.toBeNull()
-
-    // The queued message's turn shows no running phase (taken out of the queue in Mousse, say): its idle ends the reply.
-    await bridge.turn('t1', 'idle', null as never)
-    expect(toast()?.querySelector('.bot-typing-row')).toBeNull()
-    expect(host.querySelector('.pill-bead')?.getAttribute('aria-label')).not.toContain('working')
+    await vi.waitFor(() => expect(spokenSends()).toHaveLength(1))
+    await bridge.botTurn('run-1')
+    await bridge.botReply('The dentist at nine.', 'run-1')
+    await bridge.botPost('The dentist at nine.', 'run-1')
+    await bridge.botTurn(null)
+    await click(button('Open in Mousse'))
+    expect(bridge.pill.openBot).toHaveBeenCalledWith('b-mousse')
+    expect(bridge.pill.openThread).not.toHaveBeenCalled()
+    expect(bar()).toBeNull()
   })
 
   it('shows the words as they are heard', async () => {
@@ -475,8 +485,8 @@ describe('a spoken turn', () => {
     await say()
     await frames(60, 0)
     await listening()
+    expect(spokenSends()).toHaveLength(0)
     expect(bridge.threads.create).not.toHaveBeenCalled()
-    expect(bridge.orchestrator.sendToThread).not.toHaveBeenCalled()
   })
 })
 
@@ -498,7 +508,7 @@ describe('ending voice chat', () => {
     await mount()
     await startVoice()
     await say()
-    await vi.waitFor(() => expect(bridge.orchestrator.sendToThread).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(bridge.bots.client.send).toHaveBeenCalledOnce())
     await end()
     expect(bar()).toBeNull()
     expect(usePillStore.getState().mode).toBe('rest')

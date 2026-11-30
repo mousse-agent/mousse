@@ -4,6 +4,7 @@ import { useAppStore } from '../stores/appStore'
 import { ipcErrorMessage } from '../utils/voiceErrors'
 import type { AudioLevels } from '../speech/audioLevels'
 import { currentSpeechPreferences, voiceFor } from '../speech/speechPreferences'
+import { speakOnRemoteComputer } from '../speech/remoteSpeechClient'
 import { disposeLocalEngine, speakWithLocalModel } from './localEngine'
 import { PauseGate, type SpeakOptions } from './playback'
 import { speakWithProvider } from './providerEngine'
@@ -22,6 +23,11 @@ interface PendingRead {
 export interface ReadAloudOptions {
   /** False for audio that belongs to no thread, like the sample in Settings. Defaults to true. */
   inThread?: boolean
+  /**
+   * Explicit computer to synthesize on (`null` forces this computer; a node id routes to that
+   * computer). When omitted, uses the saved `readAloudNode` preference.
+   */
+  node?: string | null
   /**
    * The bot whose chat the text is in. Its reading shows beside that bot in the Chats sidebar, and beside no thread:
    * a bot's chat leaves the thread chosen last selected.
@@ -97,7 +103,7 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
     set({ activeKey: null, threadId: null, botId: null, status: 'idle', levels: null })
   }
 
-  const start = ({ key, text, threadId, botId }: PendingRead, selection: ReadAloudSelection): void => {
+  const start = ({ key, text, threadId, botId }: PendingRead, selection: ReadAloudSelection | null, remoteNode?: string | null): void => {
     endSession()
     const mine = { id: ++lastSessionId, controller: new AbortController(), pause: new PauseGate() }
     session = mine
@@ -107,17 +113,18 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       onPlaying: () => {
         if (session === mine) set({ status: mine.pause.paused ? 'paused' : 'playing' })
       },
-      voice: voiceFor(currentSpeechPreferences(), selection),
+      voice: selection ? voiceFor(currentSpeechPreferences(), selection) : undefined,
       speed: () => currentSpeechPreferences().speed,
       pause: mine.pause,
       onLevels: (levels) => {
         if (session === mine) set({ levels })
       }
     }
-    const run =
-      selection.source === 'local'
-        ? speakWithLocalModel(selection.modelId, text, options)
-        : speakWithProvider(selection.providerId, selection.modelId, text, options)
+    const run = remoteNode
+      ? speakOnRemoteComputer(remoteNode, text, options)
+      : selection!.source === 'local'
+        ? speakWithLocalModel(selection!.modelId, text, options)
+        : speakWithProvider(selection!.providerId, selection!.modelId, text, options)
     run
       .catch((error: unknown) => {
         if (session === mine) showError(key, ipcErrorMessage(error) || 'Read aloud failed')
@@ -162,6 +169,11 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
       }
       const botId = options?.botId ?? null
       const read: PendingRead = { key, text, threadId: botId || options?.inThread === false ? null : useAppStore.getState().activeThreadId, botId }
+      const targetNode = options?.node !== undefined ? options.node : currentSpeechPreferences().readAloudNode
+      if (targetNode) {
+        start({ ...read, text: markdown }, null, targetNode)
+        return
+      }
       const { selection } = get()
       if (!selection) {
         endSession()
@@ -249,12 +261,14 @@ export const useReadAloudStore = create<ReadAloudState>((set, get) => {
 
     deleteLocalModel: async (modelId) => {
       const { selection } = get()
+      const profileId = useAppStore.getState().profileId
       const usesModel = selection?.source === 'local' && selection.modelId === modelId
       // Playback may be reading from the files that are about to disappear.
       if (usesModel || get().status !== 'idle') endSession()
       disposeLocalEngine()
       const status = await window.mousse.readAloud.deleteLocalModel(modelId)
-      if (usesModel) get().setSelection(null)
+      // Another profile's choice is its own: clear only the profile the deletion started in.
+      if (usesModel && useAppStore.getState().profileId === profileId) get().setSelection(null)
       return status
     }
   }

@@ -70,11 +70,18 @@ export function routedThreadsOn(status: Pick<NetStatus, 'features'> | undefined)
 
 /**
  * Whether a device is one of the user's other computers, the one rule every picker of computers uses (Run on, the side
- * card's menu, Add to machine): not this one, not revoked, not a phone, and not a device whose kind was never recorded.
- * A device from a daemon that predates `kind` counts as a computer.
+ * card's menu, Add to machine and its Clone into): not this one, not revoked, not a phone, not a device whose kind was
+ * never recorded, and not a computer paired one way that this one never uses (status `not_used`; Settings → Devices
+ * still shows it). A device from a daemon that predates `kind` counts as a computer.
  */
-export function isOtherComputer(device: Pick<Device, 'self' | 'revoked' | 'kind'>): boolean {
-  return !device.self && !device.revoked && device.kind !== 'phone' && device.kind !== 'unknown'
+export function isOtherComputer(device: Pick<Device, 'self' | 'revoked' | 'kind' | 'computerStatus'>): boolean {
+  return (
+    !device.self &&
+    !device.revoked &&
+    device.kind !== 'phone' &&
+    device.kind !== 'unknown' &&
+    device.computerStatus?.kind !== 'not_used'
+  )
 }
 
 /**

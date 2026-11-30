@@ -149,7 +149,7 @@ describe('skills in a read-only turn (§1.5)', () => {
 
 describe('applets in a subagent (§1.5)', () => {
   it('are offered and usable, as in the thread that delegated it', () => {
-    const subagent = appTurn({ threadId: 'child', runId: 'r', subagent: true, onPublishApplet: () => ({ queued: true }), onReadApplet: () => ({}) }) as AppToolTurn
+    const subagent = appTurn({ threadId: 'child', runId: 'r', subagent: true, onPublishApplet: () => ({ queued: true }), onReadApplet: () => ({}), onPrepareApplet: () => ({}) as never }) as AppToolTurn
     for (const applet of appletTools()) {
       expect(applet.offered?.(subagent) ?? true).toBe(true)
       expect(applet.available?.(subagent) ?? true).toBe(true)

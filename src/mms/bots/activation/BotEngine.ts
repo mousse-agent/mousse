@@ -6671,6 +6671,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!next) return
       if (next.status === 'blocked' && workWaits(next)) {
         if (workWaitRule(next) === WORK_WAIT_RULES.approval) { this.askedIn.delete(row.id); this.releaseParked(next, 'approval'); return }
+        // Work the owner asked for that waits for a time or an event posts what its turn found first, as an update: its
+        // last words are its report so far, and the turn after the wait may say only [SILENT]. Quiet work, and work
+        // that waits on a question (its bubble is what the owner sees), post nothing now.
+        if (workWaitRule(next) === WORK_WAIT_RULES.waiting && this.ownerAskedWork(next) && text !== undefined && readSilentReply(withoutRuntimePlaceholder(text).text).text.trim()) {
+          this.postReply(next, main, text, false)
+        }
         return this.parkForQuestion(next, main)
       }
       // Ended because its question was forgotten: its line says so, and the turn's last words are not posted.
@@ -6819,7 +6825,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const quietTurn = unattendedChatTurn(row) || (report && row.trigger.kind === 'work' && unattendedChatTurn(this.store.activation(row.trigger.from) ?? { lane: 'run', idempotencyKey: '' }))
     // A scheduled run may end quiet the same way, and also with the marker as its first or last line (`isSilentOutput`).
     const scheduled = report && row.trigger.kind === 'schedule'
-    const read = readSilentReply(said)
+    let read = readSilentReply(said)
+    // A turn its owner started (their message, or the report of work they asked for) always answers them, so one that
+    // said only the marker is never posted as it is: it posts what an earlier turn of it said and held back; one that
+    // already posted to the owner adds nothing new (work still says it is done); otherwise a line that says no answer was
+    // written. A turn that handed work off, raised a card or asked a question already shows the owner something.
+    const ownerStarted = !quietTurn && !scheduled && (row.lane === 'chat' ? ownerChatTurn(row) : report && this.ownerAskedWork(row))
+    if (ownerStarted && read.marked && !read.text && !handedOff && !asks.length && !cards && !questions.length && !waiting) {
+      const held = [carried?.text, row.lane === 'chat' ? this.chatDraft(row)?.text : undefined].map((words) => readSilentReply(words ?? '')).find((words) => words.text.trim())
+      const posted = this.store.get("SELECT 1 FROM bot_messages WHERE activation_id = ? AND author = 'bot'", row.id)
+      read = held ?? (posted ? read : readSilentReply(NO_ANSWER_REPLY))
+    }
     const marked = quietTurn || scheduled ? { text: read.silent || (scheduled && isSilentOutput(said)) ? '' : read.text, marked: read.marked } : undefined
     const skippedCall = report && this.scheduledCallNotSent(row)
     const uncertainCall = report && !!this.store.get("SELECT id FROM bot_actions WHERE activation_id = ? AND kind = 'mcp' AND status = 'uncertain' LIMIT 1", row.id)
@@ -6903,6 +6919,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const words = answer?.redacted ? '(the owner has since removed their answer)' : answer?.choice ?? (from ? chatInput(from.text, from.attachments ?? undefined) : answer?.text) ?? ''
     const line = workAnswerLine(question.spec.question, words, answer?.by ?? 'owner')
     return /[.!?…)"”]$/.test(line) ? line : `${line}.`
+  }
+
+  /** Work a chat turn of the owner's own message started: the owner asked for it and waits for its report. */
+  private ownerAskedWork(row: BotActivationRow): boolean {
+    if (row.lane !== 'run' || row.trigger.kind !== 'work') return false
+    const from = this.store.activation(row.trigger.from)
+    return from !== undefined && ownerChatTurn(from)
   }
 
   /**
@@ -13583,6 +13606,9 @@ function chatTurnEndRow(row: Pick<BotActivationRow, 'id' | 'botId' | 'threadId'>
 
 /** What a chat turn says when its reply was cut off twice and the owner's message is still unanswered. */
 export const UNANSWERED_REPLY = 'My reply got cut off before it reached you. Could you send that again?'
+
+/** What a turn its owner started posts when it said only the silent marker and nothing reached them (`postReply`). */
+export const NO_ANSWER_REPLY = "I finished without writing you an answer. Ask me again if you still need one."
 
 /** The line for work refused because the bot already has `MAX_QUEUED_ACTIVATIONS` waiting. */
 function queueFullWorkText(title: string): string {

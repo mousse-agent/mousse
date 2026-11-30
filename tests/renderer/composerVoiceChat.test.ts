@@ -48,7 +48,7 @@ vi.mock('../../src/renderer/voice/VoiceSession', () => ({
 
 let root: Root
 let host: HTMLElement
-const target: VoiceTarget = { send: async () => {}, onReply: () => () => {}, onTurnEnd: () => () => {} }
+const target: VoiceTarget = { send: async () => {}, onReply: () => () => {}, onTurnEnd: () => () => {}, conversation: () => null }
 
 beforeEach(() => {
   fake.sessions.length = 0

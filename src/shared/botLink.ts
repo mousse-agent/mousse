@@ -6,8 +6,9 @@
  */
 export const BOT_LINK_PREFIX = 'mousse://bot/'
 
-/** What a bot id may hold: letters, digits, `-` and `_`. */
-const BOT_ID = /^[A-Za-z0-9_-]{1,200}$/
+/** A plain bot id, optionally qualified with the node of the computer it lives on. */
+const BOT_ID_PATTERN = '(?:nod_[0-9a-hjkmnp-tv-z]{26}:)?[A-Za-z0-9_-]{1,200}'
+const BOT_ID = new RegExp(`^${BOT_ID_PATTERN}$`)
 
 /** The link to bot `botId`. */
 export function botLink(botId: string): string {
@@ -36,4 +37,4 @@ export function botTag(botId: string, name: string): string {
 }
 
 /** Every bot tag in `text`, in order: where it is, the bot, and the name it was written with. */
-export const BOT_TAG = /\[@([^\]\n]{1,60})\]\(mousse:\/\/bot\/([A-Za-z0-9_-]{1,200})\/?\)/g
+export const BOT_TAG = new RegExp(String.raw`\[@([^\]\n]{1,60})\]\(mousse://bot/(${BOT_ID_PATTERN})/?\)`, 'g')

@@ -14,7 +14,7 @@ const HERE = newId('node') as NodeId
 const PAIRED = newId('node') as NodeId
 const REFUSING = newId('node') as NodeId
 
-function directory(options: { roster?: 'ok' | 'unreadable'; engine?: { settled?: boolean; refusing?: boolean } } = {}) {
+function directory(options: { roster?: 'ok' | 'unreadable'; engine?: { settled?: boolean; refusing?: boolean; notUsed?: boolean } } = {}) {
   const delegation = (subject: NodeId, name: string) => ({ payload: { subject, keyEpoch: 1, issuedAt: 1, name, caps: ['read', 'settings'] } })
   const identity = {
     self: () => ({ user: 'user', node: SELF }),
@@ -33,7 +33,9 @@ function directory(options: { roster?: 'ok' | 'unreadable'; engine?: { settled?:
     on: () => true,
     settled: () => options.engine!.settled !== false,
     rows: () => [row(PAIRED, 'Paired'), row(REFUSING, 'Refusing')],
-    accepted: (node: NodeId) => !(options.engine!.refusing && node === REFUSING)
+    accepted: (node: NodeId) => !(options.engine!.refusing && node === REFUSING),
+    // REFUSING's pairing made one way the other way round: it uses this computer, which never calls it.
+    computerStatus: (node: NodeId) => (options.engine!.notUsed && node === REFUSING ? { kind: 'not_used' } : { kind: 'online' })
   }
   return new PeerDirectory({
     net: { featureEnabled: () => true, runtime: () => runtime } as never,
@@ -51,6 +53,14 @@ describe('the computers whose bots are listed', () => {
   it('leave out a pairing that no longer accepts this one, so its bots go', () => {
     const peers = directory({ engine: { refusing: true } })
     expect(peers.botComputers()?.computers.map((ref) => ref.node)).toEqual([AWAY, HERE, PAIRED])
+  })
+
+  it('leave out a computer paired one way that this one never uses, from the threads\' list too, unless asked for', () => {
+    const peers = directory({ engine: { notUsed: true } })
+    expect(peers.computers()?.map((ref) => ref.node)).toEqual([HERE, PAIRED])
+    expect(peers.botComputers()?.computers.map((ref) => ref.node)).toEqual([AWAY, HERE, PAIRED])
+    // An agent that names it is told why, so the agents' list keeps it.
+    expect(peers.computers({ notUsed: true })?.map((ref) => ref.node)).toEqual([HERE, PAIRED, REFUSING])
   })
 
   it('say the v1 devices are not known, rather than none, while the roster can’t be read and the engine is on', () => {

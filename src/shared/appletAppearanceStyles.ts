@@ -1,5 +1,21 @@
 import type { AppletAppearance } from './appletAppearance'
 
+/** The surfaces and text a light appearance falls back to where it gives none of its own. */
+export const LIGHT_APPLET_SURFACES: AppletAppearance['tokens'] = {
+  '--surface-base': '#ffffff',
+  '--surface-strong': '#f4f4f7',
+  '--surface-soft': '#ececf2',
+  '--surface-muted': '#e8e8ee',
+  '--surface-elevated': '#ffffff',
+  '--bg-primary': '#ffffff',
+  '--bg-secondary': '#f4f4f7',
+  '--bg-tertiary': '#ececf2',
+  '--text-primary': '#20212a',
+  '--text-secondary': '#515360',
+  '--text-muted': '#777987',
+  '--border': '#d7d8e0'
+}
+
 export const DEFAULT_APPLET_APPEARANCE: AppletAppearance = {
   theme: 'dark',
   colorScheme: 'dark',

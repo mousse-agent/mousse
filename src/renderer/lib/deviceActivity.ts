@@ -3,7 +3,7 @@ import { describePermissionMode } from '../../shared/permissionMode'
 import type { Device } from './netDevices'
 import { isComputer, worksOnThreads } from './netDevices'
 
-/** The one line under "Activity": what the device did in the last 7 days, in plain words. */
+/** Totals shown when the device's activity details are expanded. */
 export function activityHeadline(activity: Pick<DeviceActivity, 'counts' | 'uncertain' | 'refused'>): string {
   const did = describeDeviceActivity(activity.counts)
   const parts = [did ? `${did} in the last 7 days` : 'Has changed nothing here in the last 7 days']

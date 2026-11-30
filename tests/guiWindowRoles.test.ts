@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { EventEmitter } from 'node:events'
 import type { BrowserWindow, Session, Streams, WebFrameMain } from 'electron'
-import { beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import { PillGlobalShortcuts } from '../src/main/pill/globalShortcuts'
@@ -20,10 +20,12 @@ const electron = vi.hoisted(() => ({
   openExternal: vi.fn(async (_url: string) => {}),
   preloadInvoke: vi.fn(),
   expose: vi.fn(),
-  banners: [] as Array<() => void>
+  banners: [] as Array<() => void>,
+  sound: vi.fn()
 }))
 
 vi.mock('../src/main/pill/textDelivery', () => ({ pasteText: vi.fn(), undoPaste: vi.fn() }))
+vi.mock('../src/main/notifications/completionSound', () => ({ playThreadCompletionSound: electron.sound }))
 vi.mock('electron', () => ({
   ipcMain: { handle: (channel: string, handler: Handler) => electron.handlers.set(channel, handler), removeHandler() {}, on() {} },
   ipcRenderer: { invoke: electron.preloadInvoke, on() {} },
@@ -77,9 +79,12 @@ let preloadSender: ReturnType<typeof testWindow>
 let roles: WindowRoles
 let pillApi: MousseAPI['pill']
 let sequence: number
+let completedChannels: { system: boolean; toast: boolean; sound: boolean }
 let displayHandler: Parameters<Session['setDisplayMediaRequestHandler']>[0]
 const openMousse = vi.fn(async (): Promise<BrowserWindow> => main as unknown as BrowserWindow)
 const resizePill = vi.fn(() => ({ width: 236, height: 141, beadX: 180, beadY: 0, menuSide: 'below' }))
+const dragPill = { dragStart: vi.fn(), dragMove: vi.fn(), dragEnd: vi.fn(() => ({ width: 68, height: 68, beadX: 0, beadY: 0 })) }
+const shapePill = { setShape: vi.fn(), setPointerThrough: vi.fn() }
 const hidePill = vi.fn(async () => {})
 const notifyHideRefused = vi.fn()
 const recordingStarted = vi.fn()
@@ -101,6 +106,7 @@ beforeEach(() => {
   bus.removeAllListeners()
   electron.banners.length = 0
   sequence = 0
+  completedChannels = { system: true, toast: true, sound: false }
   main = testWindow(1)
   pill = testWindow(2)
   preloadSender = pill
@@ -127,12 +133,12 @@ beforeEach(() => {
       getCurrentSenderId: () => senderContext.getStore() ?? null,
       getWindowBindingForSender: () => ({ profileId: 'profile' })
     },
-    settings: { get: () => ({ notifications: { events: { completed: { system: true, toast: true, sound: false } } } }) },
+    settings: { get: () => ({ notifications: { events: { completed: completedChannels, question: { system: true, toast: true, sound: false } } } }) },
     presentation: new PresentationState(),
     browserView: { init() {} },
     warmStart: { observe },
     pill: {
-      getWindow: () => ({ window: pillWindow, resize: resizePill, focusForTyping, notifyHideRefused, recordingStarted }),
+      getWindow: () => ({ window: pillWindow, resize: resizePill, focusForTyping, notifyHideRefused, recordingStarted, ...dragPill, ...shapePill }),
       hide: hidePill,
       openMousse,
       shortcutStatus: () => shortcuts.getStatus()
@@ -371,6 +377,40 @@ it('resizes the pill for a menu and returns the menu side', async () => {
   expect(resizePill).toHaveBeenCalledWith(size)
 })
 
+it('lets only the pill page drag the pill, by a real screen point', async () => {
+  const point = { x: 900.5, y: 312 }
+  for (const channel of ['pill:dragStart', 'pill:dragMove', 'pill:dragEnd']) {
+    await expect(invoke(channel, main, point)).rejects.toThrow('only available in the pill')
+  }
+  for (const bad of [undefined, { x: 1 }, { x: Number.NaN, y: 1 }, { x: '1', y: 2 }]) {
+    await expect(invoke('pill:dragMove', pill, bad)).rejects.toThrow('screen point')
+  }
+  expect(dragPill.dragStart).not.toHaveBeenCalled()
+  expect(dragPill.dragMove).not.toHaveBeenCalled()
+  await invoke('pill:dragStart', pill, point)
+  await invoke('pill:dragMove', pill, point)
+  expect(dragPill.dragMove).toHaveBeenCalledWith(point)
+  await expect(invoke('pill:dragEnd', pill)).resolves.toEqual({ width: 68, height: 68, beadX: 0, beadY: 0 })
+  expect(dragPill.dragStart).toHaveBeenCalledOnce()
+  expect(dragPill.dragMove).toHaveBeenCalledOnce()
+})
+
+it('lets only the pill page set the rectangles that take its clicks', async () => {
+  const rects = [{ x: 336, y: 440, width: 56, height: 56 }, { x: 300, y: 500, width: 236, height: 141.5 }]
+  await expect(invoke('pill:setShape', main, rects)).rejects.toThrow('only available in the pill')
+  await expect(invoke('pill:setPointerThrough', main, true)).rejects.toThrow('only available in the pill')
+  const tooMany = Array.from({ length: 33 }, () => rects[0])
+  for (const bad of [undefined, {}, tooMany, [{ x: 1, y: 1, width: -1, height: 1 }], [{ x: Number.NaN, y: 1, width: 1, height: 1 }], [null]]) {
+    await expect(invoke('pill:setShape', pill, bad)).rejects.toThrow('32 rectangles')
+  }
+  await expect(invoke('pill:setPointerThrough', pill, 'yes')).rejects.toThrow('clicks go through')
+  expect(shapePill.setShape).not.toHaveBeenCalled()
+  await invoke('pill:setShape', pill, [{ ...rects[0], extra: 'dropped' }, rects[1]])
+  expect(shapePill.setShape).toHaveBeenCalledWith(rects)
+  await invoke('pill:setPointerThrough', pill, true)
+  expect(shapePill.setPointerThrough).toHaveBeenCalledWith(true)
+})
+
 it.each(['pill first', 'main first'])('only the main window announces a completion and receives focus (%s)', (order) => {
   const recipients = order === 'pill first' ? [pill, main] : [main, pill]
 
@@ -443,6 +483,32 @@ it('forwards settings and bots, plus messages, turns and requests of the pill’
   ])
 })
 
+it('forwards the followed bot’s chat rows and home-thread reply to the pill, and stops when it is let go', async () => {
+  deliver([pill], 'bots.message', { botId: 'bot1', message: { id: 'before-follow' } })
+  await invoke('pill:followBot', pill, { botId: 'bot1', homeThreadId: 'home1' })
+  deliver([pill], 'bots.message', { botId: 'bot1', message: { id: 'row' } })
+  deliver([pill], 'bots.message', { botId: 'bot2', message: { id: 'other-bot' } })
+  deliver([pill], 'thread.message', { message: { id: 'reply' } }, 'home1')
+  deliver([pill], 'thread.message-updated', { message: { id: 'reply' } }, 'home1')
+  deliver([pill], 'thread.message', { message: { id: 'elsewhere' } }, 't9')
+  await invoke('pill:followBot', pill, null)
+  deliver([pill], 'bots.message', { botId: 'bot1', message: { id: 'after-follow' } })
+  deliver([pill], 'thread.message', { message: { id: 'after-follow' } }, 'home1')
+
+  expect(pill.webContents.send.mock.calls).toEqual([
+    ['bots:message', { botId: 'bot1', message: { id: 'row' } }],
+    ['orchestrator:thread-message', { threadId: 'home1', message: { id: 'reply' } }],
+    ['orchestrator:thread-message-updated', { threadId: 'home1', message: { id: 'reply' } }]
+  ])
+  await expect(invoke('pill:followBot', main, { botId: 'bot1' })).rejects.toThrow('only available in the pill')
+})
+
+it('opens the pill’s bot in the main window', async () => {
+  await invoke('pill:openBot', pill, 'bot1')
+  expect(openMousse).toHaveBeenCalledOnce()
+  expect(main.webContents.send).toHaveBeenCalledWith('notifications:openBot', 'bot1')
+})
+
 it('sends the pill’s thread to the main window returned by Open Mousse', async () => {
   main.destroyed = true
   electron.windows.splice(0, electron.windows.length, pill as unknown as BrowserWindow)
@@ -464,4 +530,87 @@ it('refuses pill calls from main and refuses selection calls from the pill', asy
   expect(openMousse).not.toHaveBeenCalled()
   expect(request.mock.calls.some(([method]) => method.startsWith('thread'))).toBe(false)
   expect(main.webContents.send).not.toHaveBeenCalledWith('thread:selected', expect.anything())
+})
+
+describe('a voice chat speaks its replies instead of alerting', () => {
+  const toasts = () => main.webContents.send.mock.calls.filter(([channel]) => channel === 'notifications:threadToast')
+  const alerts = () => electron.banners.length + toasts().length + electron.sound.mock.calls.length
+  const voiceChat = async (win: ReturnType<typeof testWindow>, conversation: unknown) => {
+    const { token } = await invoke('speech:claimMicrophone', win, 'voice chat') as { token: number }
+    await invoke('speech:voiceConversation', win, token, conversation)
+    return token
+  }
+  const finish = (threadId = 't1', state = 'completed') => {
+    deliver([main, pill], 'activity', { state: 'processing' }, threadId)
+    deliver([main, pill], 'activity', { state }, threadId)
+  }
+
+  // Each way a finished turn reaches the person: a banner carrying the sound, toast and banner, or the sound alone.
+  it.each([
+    ['pill', { system: true, toast: true, sound: true }],
+    ['pill', { system: false, toast: false, sound: true }],
+    ['main', { system: true, toast: true, sound: true }],
+    ['main', { system: false, toast: false, sound: true }]
+  ] as const)('a %s voice chat’s finished reply alerts nothing and is seen (%o)', async (where, channels) => {
+    completedChannels = { ...channels }
+    finish()
+    expect(alerts()).toBeGreaterThan(0)
+    electron.banners.length = 0
+    vi.clearAllMocks()
+
+    await voiceChat(where === 'pill' ? pill : main, { threadId: 't1' })
+    finish()
+    expect(alerts()).toBe(0)
+    await vi.waitFor(() => expect(request).toHaveBeenCalledWith('threads.markSeen', { threadId: 't1' }))
+  })
+
+  it('still alerts for another thread', async () => {
+    await voiceChat(pill, { threadId: 't1' })
+    finish('t2')
+    expect(electron.banners).toHaveLength(1)
+    expect(toasts()).toEqual([['notifications:threadToast', expect.objectContaining({ threadId: 't2' })]])
+  })
+
+  it.each([
+    ['End releases its claim', (token: number) => invoke('speech:releaseMicrophone', pill, token)],
+    ['its window closes', () => { pill.webContents.emit('destroyed') }],
+    ['it has no thread yet', () => invoke('speech:voiceConversation', pill, -1, { threadId: 't1' })]
+  ])('alerts as usual once %s', async (_case, change) => {
+    const token = _case === 'it has no thread yet'
+      ? (await invoke('speech:claimMicrophone', pill, 'voice chat') as { token: number }).token
+      : await voiceChat(pill, { threadId: 't1' })
+    await change(token)
+    finish()
+    expect(electron.banners).toHaveLength(1)
+  })
+
+  it('lets only the window holding the voice chat claim name its conversation', async () => {
+    const { token } = await invoke('speech:claimMicrophone', pill, 'voice chat') as { token: number }
+    await invoke('speech:voiceConversation', main, token, { threadId: 't1' })
+    finish()
+    expect(electron.banners).toHaveLength(1)
+  })
+
+  it('announces a question once per voice chat, then again in the next one', async () => {
+    const token = await voiceChat(pill, { threadId: 't1' })
+    finish('t1', 'awaiting_input')
+    finish('t1', 'awaiting_input')
+    expect(electron.banners).toHaveLength(1)
+
+    await invoke('speech:releaseMicrophone', pill, token)
+    await voiceChat(pill, { threadId: 't1' })
+    finish('t1', 'awaiting_input')
+    expect(electron.banners).toHaveLength(2)
+  })
+
+  it('keeps a bot chat’s spoken replies quiet, and other bots’ replies not', async () => {
+    const reply = (botId: string, id: string) => deliver([main], 'bots.message', {
+      botId, botName: 'Helper', message: { seq: 1, id, at: new Date().toISOString(), author: 'bot', kind: 'text', text: 'Done.', chips: [] }
+    })
+    await voiceChat(main, { botId: 'b1' })
+    reply('b1', 'm1')
+    expect(electron.banners).toHaveLength(0)
+    reply('b2', 'm2')
+    expect(electron.banners).toHaveLength(1)
+  })
 })

@@ -171,7 +171,7 @@ export const BOT_CATALOGUE: readonly BotCatalogueGroup[] = [
   },
   { id: 'you', line: 'your profile (get_profile), how much time you take, your model, your name, description and look', tools: ['get_profile', 'set_depth', 'use_model', 'set_profile'], guidance: YOU_GUIDANCE },
   { id: 'memory', line: 'list or forget memory entries', tools: ['memory_list', 'memory_forget'], guidance: MEMORY_GUIDANCE },
-  { id: 'showing', line: 'applets and pictures under your message', tools: ['publish_applet', 'read_applet', 'make_image'], guidance: SHOWING_GUIDANCE },
+  { id: 'showing', line: 'applets and pictures under your message', tools: ['publish_applet', 'read_applet', 'preview_applet', 'make_image'], guidance: SHOWING_GUIDANCE },
   // A message to one is thread_send to `bot:<name>` (S7d4b2), a core tool: the group holds the list.
   { id: 'bots', line: "your owner's other bots", tools: [BOT_LIST_TOOL], guidance: BOTS_GUIDANCE },
   {

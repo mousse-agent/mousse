@@ -15,7 +15,7 @@ After the laptop wakes it connects to the PC at once (the helper sees the wake),
 3. `online` means this computer can call it now: its own connection to it said hello and is open.
 4. A connection that works is never hidden by an older fact: `online` wins over `denied`; only `update` (a version refusal) wins over `online`, because nothing of a cut-off computer is used.
 5. `connecting` means a connection is coming: this computer's own is saying hello, or the other computer's connection here is up while this one's is not.
-6. A computer this computer never calls (let in only, or the computer that added this one over SSH) is never `online` or `connecting` here; its links still show the incoming one.
+6. A computer this computer never calls (let in only, or the computer that added this one over SSH) is `not_used` here, whatever its links, and never `offline`, `online` or `connecting`; its links still show the incoming one. A call to it is refused at once with `computer_not_used`, whose words name "Use <computer> from here…" in Settings → Devices. The lists that show only what this computer can use (its threads and projects, Run on, Add to machine and Clone into, automations, bots, `computer_list`) leave it out; Settings → Devices still shows it, with its direction.
 7. When the other computer's connection here comes up while this computer cannot call it, this computer calls it back at once (over that same connection when it carries calls both ways), instead of waiting out the helper's backoff. Only for a finished pairing: one still being made is moved by its own steps.
 8. Every change of a status is pushed to windows and to listeners in the service; nobody polls for it.
 9. A removed pairing has no status.
@@ -24,7 +24,7 @@ After the laptop wakes it connects to the PC at once (the helper sees the wake),
 
 ```
 ComputerStatus = { kind, since, lastSeenAt?, links: { out: 'down' | 'opening' | 'ready', in: boolean }, facts }
-kind: 'offline' | 'connecting' | 'online' | 'update' (side: 'there' | 'here') | 'denied'
+kind: 'offline' | 'connecting' | 'online' | 'update' (side: 'there' | 'here') | 'denied' | 'not_used'
 ```
 
 `links` are the two directions; `facts` are what else decides the kind (whether this computer calls it, whether it still accepts this one, a version refusal). The kind follows from the links and facts by rules 3–6, inside the transition function, so the combinations are all defined in one place and tested as a table.
@@ -55,7 +55,7 @@ kind: 'offline' | 'connecting' | 'online' | 'update' (side: 'there' | 'here') | 
 | Agent tools, `RemoteLaunchedThreads`, `RemoteSubagents`, `routed/remoteComputers.ts` and its probe | an `online` flag, an offline set built from failed calls, a probe that called silence "offline" | the status kind: a connecting computer is called (the call waits), the others are refused with their own reason, an online one that is silent "did not answer" (2c) |
 | A thread of another computer with nothing to show (#1969) | "Couldn't reach" only after its read failed | its computer's status: unreachable says so with Retry at once, connecting shows it loading (2c) |
 
-The kinds use the names of stage 1's error kinds, so a window has one vocabulary: `connecting`, `offline`, `denied` and `update` (an error says the last as code `computer_needs_update`). `online` is the status alone.
+The kinds use the names of stage 1's error kinds, so a window has one vocabulary: `connecting`, `offline`, `denied`, `update` (an error says it as code `computer_needs_update`) and `not_used` ("Not used from here", code `computer_not_used`). `online` is the status alone.
 
 ## Options considered
 
