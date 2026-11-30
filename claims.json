@@ -34,17 +34,6 @@
       "expiresAt": "2026-11-30T07:24:42.597Z"
     },
     {
-      "task": "cache-roster-verification",
-      "session": "LAPTOP-HIEROJK7-27e633",
-      "machine": "LAPTOP-HIEROJK7",
-      "branch": "cache-roster-verification",
-      "paths": [
-        "src/mms/net/identity"
-      ],
-      "claimedAt": "2026-11-29T17:52:27.401Z",
-      "expiresAt": "2026-11-29T19:52:27.401Z"
-    },
-    {
       "task": "codex-plan-usage-via-cliproxy",
       "session": "Animatrix-bf16b5",
       "machine": "Animatrix",
@@ -90,22 +79,6 @@
       ],
       "claimedAt": "2026-11-29T20:14:51.347Z",
       "expiresAt": "2026-11-29T23:51:49.985Z"
-    },
-    {
-      "task": "issue-2490-offered-bot-messages",
-      "session": "Animatrix-2ee035",
-      "machine": "Animatrix",
-      "branch": "issue-2490-offered-bot-messages",
-      "paths": [
-        "src/shared/bots/personal/offers.ts",
-        "src/mms/bridge/remote/RemoteBots.ts",
-        "src/mms/bridge/routed/BotRouter.ts",
-        "src/mms/bots/activation/BotEngine.ts",
-        "src/renderer/components/bots/BotCards.tsx",
-        "src/renderer/components/bots/BotDevices.tsx"
-      ],
-      "claimedAt": "2026-11-30T18:47:35.990Z",
-      "expiresAt": "2026-11-30T20:47:35.990Z"
     },
     {
       "task": "issue-565-pill-menu-placement",
@@ -275,22 +248,6 @@
       ],
       "claimedAt": "2026-11-30T03:19:50.640Z",
       "expiresAt": "2026-11-30T06:06:16.264Z"
-    },
-    {
-      "task": "t3/remote-chain-hold-2045",
-      "session": "LAPTOP-HIEROJK7-5b5be2",
-      "machine": "LAPTOP-HIEROJK7",
-      "branch": "t3/remote-chain-hold-2045",
-      "paths": [
-        "src/mms/bridge/routed/remoteAgent.ts",
-        "src/mms/bridge/remote/RemoteBots.ts",
-        "src/mms/bridge/routed/BotRouter.ts",
-        "src/shared/bots/personal/methodTable.ts",
-        "src/mms/run/AgentChains.ts",
-        "src/mms/orchestrator/RemoteLaunchedThreads.ts"
-      ],
-      "claimedAt": "2026-11-29T17:58:43.719Z",
-      "expiresAt": "2026-11-29T19:58:43.719Z"
     },
     {
       "task": "what-bots-call-you",
