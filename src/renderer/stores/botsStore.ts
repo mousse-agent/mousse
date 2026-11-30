@@ -577,6 +577,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
           if (listShown) void get().loadMarks()
           return
         }
+        // Only a chat's grant ("Allow for this chat") opened or ended: that chat reads it again (`useChatGrant`).
+        if (event?.grant) return
         void get().refresh()
         // About, and a chat card that shows one of the bot's automations (`watchBotDetail`), read its runs again.
         if (event?.botId && (get().aboutOpen || detailWatchers.has(event.botId)) && get().details[event.botId]) void get().loadDetail(event.botId)

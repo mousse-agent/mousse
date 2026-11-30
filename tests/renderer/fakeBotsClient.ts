@@ -6,6 +6,7 @@ import { vi } from 'vitest'
 import type { BotChatMessage, BotChip, BotDetail, BotSummary } from '../../src/shared/bots/personal/chat'
 import type { BotMemoryEntry } from '../../src/shared/bots/personal/memory'
 import type { BotDevicesView } from '../../src/shared/bots/personal/deviceAccess'
+import type { BotChatGrantView } from '../../src/shared/bots/personal/offers'
 import type { BotComputerChoice, BotElsewhereComputer, BotReplyEvent } from '../../src/shared/bots/personal/methods'
 import type { BotTransferResult } from '../../src/shared/bots/personal/transfer'
 import type { BotTalkUsageEvent } from '../../src/shared/bots/personal/talkUsage'
@@ -44,6 +45,8 @@ export interface FakeBots {
   allComputers?: BotComputerChoice[]
   /** Each bot's edit of Mousse's text (About → System instructions); absent: Mousse's text, `FAKE_MOUSSE_TEXT`. */
   systemText: Record<string, string>
+  /** Each bot of another computer's chat grant ("Allow for this chat") as this window sees it; absent: none, never one. */
+  grants: Record<string, BotChatGrantView>
   calls: Array<[string, ...unknown[]]>
   emit: {
     changed(botId: string): void
@@ -53,6 +56,8 @@ export interface FakeBots {
     reread(botId?: string): void
     /** The other computers' bots changed (`bots:changed` with `remote`). */
     remote(): void
+    /** A chat's grant opened or ended (`bots:changed` with `remote` and `grant`, the bot's qualified id). */
+    grant(botId: string): void
     /** A bot of another computer writing its reply (`bots:reply`). */
     reply(event: BotReplyEvent): void
     /** What a bot of another computer's computer told of the provider it talks on (`bots:usage`). */
@@ -64,7 +69,7 @@ export interface FakeBots {
 }
 
 export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, BotChatMessage[]>; details?: Record<string, BotDetail>; memory?: Record<string, BotMemoryEntry[]>; marks?: BotMarksByRef } = {}): FakeBots {
-  const listeners = { changed: new Set<(e: { botId?: string; reread?: boolean; remote?: boolean; marks?: boolean }) => void>(), message: new Set<(e: { botId: string; message: BotChatMessage }) => void>(), activity: new Set<(e: { botId: string; activationId: string; chip: BotChip | null; status?: string }) => void>(), reply: new Set<(e: BotReplyEvent) => void>(), usage: new Set<(e: BotTalkUsageEvent) => void>() }
+  const listeners = { changed: new Set<(e: { botId?: string; reread?: boolean; remote?: boolean; marks?: boolean; grant?: string }) => void>(), message: new Set<(e: { botId: string; message: BotChatMessage }) => void>(), activity: new Set<(e: { botId: string; activationId: string; chip: BotChip | null; status?: string }) => void>(), reply: new Set<(e: BotReplyEvent) => void>(), usage: new Set<(e: BotTalkUsageEvent) => void>() }
   const fake: FakeBots = {
     bots: [...(initial.bots ?? [])],
     chats: { ...(initial.chats ?? {}) },
@@ -75,6 +80,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
     marks: { ...(initial.marks ?? {}) },
     remoteComputers: [],
     systemText: {},
+    grants: {},
     calls: [],
     client: undefined as unknown as PersonalBotsClient,
     events: {
@@ -91,6 +97,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       marks: () => { for (const cb of listeners.changed) cb({ marks: true }) },
       reread: (botId) => { for (const cb of listeners.changed) cb({ reread: true, ...(botId ? { botId } : {}) }) },
       remote: () => { for (const cb of listeners.changed) cb({ remote: true }) },
+      grant: (botId) => { for (const cb of listeners.changed) cb({ remote: true, grant: botId }) },
       reply: (event) => { for (const cb of listeners.reply) cb(event) },
       usage: (event) => { for (const cb of listeners.usage) cb(event) },
       message: (botId, row) => { for (const cb of listeners.message) cb({ botId, message: row }) },
@@ -270,6 +277,25 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       recipients: fake.bots.filter((bot) => !bot.lives && fake.devices[bot.id]?.offers !== false).map((bot) => ({ botId: bot.id, name: bot.name })),
       delivered: {}
     }))),
+    // A chat's grant, as this computer's daemon keeps it for this window: open for this window, ended by it, or read.
+    grantState: vi.fn((botId) => record('grantState', [botId], () => fake.grants[botId] ?? { active: false, recipients: [] })),
+    grantOpen: vi.fn((botId, recipients) => record('grantOpen', [botId, recipients], () => {
+      const at = Date.parse('2026-12-01T10:00:00.000Z')
+      const grant = {
+        active: true,
+        mine: true as const,
+        recipients: recipients.map((id) => ({ botId: id, name: fake.bots.find((bot) => bot.id === id)?.name ?? id })),
+        openedAt: new Date(at).toISOString(),
+        endsAt: new Date(at + 10 * 60_000).toISOString()
+      }
+      fake.grants[botId] = grant
+      return grant
+    })),
+    grantEnd: vi.fn((botId) => record('grantEnd', [botId], () => {
+      const grant = { active: false, recipients: [], ended: 'ended' as const }
+      fake.grants[botId] = grant
+      return grant
+    })),
     systemInstructions: vi.fn((botId) => record('systemInstructions', [botId], () => systemOf(botId))),
     setSystemInstructions: vi.fn((botId, text) => record('setSystemInstructions', [botId, text], () => {
       if (text === null || text === FAKE_MOUSSE_TEXT) delete fake.systemText[botId]

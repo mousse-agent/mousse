@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { BOT_OFFER_REFUSALS, isBotOfferRefusal, plainOfferName, type BotOfferCard, type BotOfferDelivered, type BotOfferRecipient } from '../../../shared/bots/personal/offers'
+import { BOT_OFFER_REFUSALS, isBotOfferRefusal, offerShownState, plainOfferName, type BotOfferCard, type BotOfferDelivered, type BotOfferRecipient } from '../../../shared/bots/personal/offers'
 import { botsClient } from '../../stores/botsStore'
 import { errorText } from '../../services/personalBotsClient'
 import { Select } from '../ui/Select'
@@ -8,8 +8,9 @@ import { Select } from '../ui/Select'
  * An offered message (`bot_offer`, issue #2490) on the offering bot's message: its exact words, always as plain text.
  * On the computer it is for (a bot of another computer's chat, `forYou`), a pick of this computer's bots that take
  * offered messages and Send, which this computer checks and keeps (`bots.remote.offerSend`); anywhere else it only says
- * where it waits. One state line each: sending, sent (to whom), or why not. A Send whose answer was lost is looked up
- * here by the offer's id (`bots.remote.offerState`) before Send is offered again.
+ * where it waits, or what the computer it is for said became of it (`waitingLine`). One state line each: sending, sent
+ * (to whom, by Send or with no Send under the chat's grant), expired, or why not. A Send whose answer was lost is looked
+ * up here by the offer's id (`bots.remote.offerState`) before Send is offered again.
  */
 
 type Step =
@@ -18,6 +19,7 @@ type Step =
   | { kind: 'sending' }
   | { kind: 'checking' }
   | { kind: 'sent'; delivered: BotOfferDelivered }
+  | { kind: 'expired' }
   | { kind: 'refused'; text: string }
 
 /** A bot the offering bot named, matched to one here by its name (any case); undefined when none matches. */
@@ -39,16 +41,35 @@ function outcomeUnknown(cause: unknown): boolean {
   return !isBotOfferRefusal(code) && code !== 'forbidden' && code !== 'invalid_params'
 }
 
-export function BotOfferRow({ card, botId, messageId, seq, remote }: { card: BotOfferCard; botId: string; messageId?: string; seq?: number; remote: boolean }) {
+/**
+ * Where an offer stands, in the chat of the bot that offered it (and on any device it is not for): what the device it
+ * is for said (`card.state`), or `unknown` once it is past its time with nothing said.
+ */
+function waitingLine(card: BotOfferCard, at: string | undefined, remote: boolean, computer: string): { text: string; sent?: true } {
+  const state = at ? offerShownState(card, at, Date.now()) : card.state ?? 'queued'
+  const sentTo = card.sentTo ? plainOfferName(card.sentTo, '') : ''
+  switch (state) {
+    case 'delivered': return { text: sentTo ? `Sent to ${sentTo} on ${computer}` : `Sent on ${computer}`, sent: true }
+    case 'busy': return { text: `Waiting on ${computer}, which took its limit this hour` }
+    case 'expired': return { text: 'Expired before it was sent' }
+    case 'unknown': return { text: `No word from ${computer}` }
+    case 'unsupported': return { text: remote ? `Send it from ${computer}` : `Waiting on ${computer}, which won't say when it's sent` }
+    default: return { text: remote ? `Send it from ${computer}` : `Waiting for you on ${computer}` }
+  }
+}
+
+export function BotOfferRow({ card, botId, messageId, seq, at, remote }: { card: BotOfferCard; botId: string; messageId?: string; seq?: number; at?: string; remote: boolean }) {
   const computer = plainOfferName(card.computer, 'your other computer')
   const sendable = remote && card.forYou === true && messageId !== undefined && seq !== undefined
   const words = <p className="bot-offer-text" data-testid="bot-offer-text">{card.message}</p>
-  if (!sendable)
+  if (!sendable) {
+    const line = waitingLine(card, at, remote, computer)
     return <section className="bot-card bot-offer" aria-label="Offered message">
       <p className="bot-card-title">For a bot on {computer}</p>
       {words}
-      <p className="bot-offer-state">{remote ? `Send it from ${computer}` : `Waiting for you on ${computer}`}</p>
+      <p className={line.sent ? 'bot-offer-state is-sent' : 'bot-offer-state'}>{line.text}</p>
     </section>
+  }
   return <BotOfferSend card={card} botId={botId} messageId={messageId} seq={seq} words={words} />
 }
 
@@ -65,11 +86,12 @@ function BotOfferSend({ card, botId, messageId, seq, words }: { card: BotOfferCa
       setRecipients(state.recipients)
       setPicked((current) => current ?? named(state.recipients, card.to) ?? (state.recipients.length === 1 ? state.recipients[0]!.botId : undefined))
       const delivered = state.delivered[card.offerId]
-      return delivered ? { kind: 'sent', delivered } : { kind: 'ready' }
+      return delivered ? { kind: 'sent', delivered } : state.expired?.includes(card.offerId) ? { kind: 'expired' } : { kind: 'ready' }
     } catch (cause) {
       return { kind: 'refused', text: errorText(cause) }
     }
-  }, [botId, card.offerId, card.to])
+    // Read again when the offering computer says what became of it (sent here with no Send, under the chat's grant).
+  }, [botId, card.offerId, card.to, card.state])
 
   useEffect(() => {
     let live = true
@@ -85,7 +107,7 @@ function BotOfferSend({ card, botId, messageId, seq, words }: { card: BotOfferCa
       setStep({ kind: 'sent', delivered: done.delivered })
     } catch (cause) {
       if (!outcomeUnknown(cause)) {
-        setStep({ kind: 'refused', text: refusalText(cause) })
+        setStep((cause as { code?: unknown } | null)?.code === 'offer_expired' ? { kind: 'expired' } : { kind: 'refused', text: refusalText(cause) })
         return
       }
       // The answer was lost: what this computer kept says whether it went, before Send is offered again.
@@ -103,6 +125,8 @@ function BotOfferSend({ card, botId, messageId, seq, words }: { card: BotOfferCa
     {words}
     {sent
       ? <p className="bot-offer-state is-sent" role="status" title={new Date(sent.at).toLocaleString()}>Sent to {sent.to.name}</p>
+      : step.kind === 'expired'
+      ? <p className="bot-offer-state" role="status">{BOT_OFFER_REFUSALS.offer_expired}</p>
       : <>
         {recipients?.length === 0
           ? <p className="bot-offer-state" role="status">No bot here takes these. Turn it on in a bot's About.</p>
