@@ -97,6 +97,21 @@
       "expiresAt": "2026-11-29T12:23:32.600Z"
     },
     {
+      "task": "desktop-phone-portal-pairing",
+      "session": "Animatrix-6f4f12",
+      "machine": "Animatrix",
+      "branch": "mousse/desktop-phone-portal-pairing",
+      "paths": [
+        "src/mms/netEngine",
+        "src/shared/netEngine",
+        "src/mms/MmsProfileServices.ts",
+        "src/renderer/components/netEngine",
+        "src/renderer/lib/settingsSearch.ts"
+      ],
+      "claimedAt": "2026-11-30T07:15:03.500Z",
+      "expiresAt": "2026-11-30T09:15:03.500Z"
+    },
+    {
       "task": "fix/bot-preview-navigation",
       "session": "Animatrix-9853ac",
       "machine": "Animatrix",
