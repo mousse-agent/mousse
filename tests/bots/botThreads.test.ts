@@ -175,7 +175,7 @@ describe('"use your threads" in the bot engine', () => {
     const desk = await chat('From the computer.', 'd1')
     expect(f.bots.ownerTurn(desk.activation.id)).toEqual({})
     // A computer's turn its owner then continues from a phone is held to the phone from there on.
-    desk.prepared.authority.escalate!({ permission: { tool: 'shell' }, reason: 'You asked.' })
+    desk.prepared.authority.escalate!({ permission: { tool: 'shell_full' }, reason: 'You asked.' })
     await finish(f, desk.payload, 'completed', { text: 'Asked.' })
     await f.bots.service.chatSend({ botId, text: 'Go on without it.', clientRequestId: 'd2', from: { limit: 'accept_edits' } })
     expect(f.bots.ownerTurn(desk.activation.id)).toEqual({ limit: 'accept_edits' })
@@ -189,7 +189,7 @@ describe('"use your threads" in the bot engine', () => {
 
   it('a phone\'s message that continues a turn at its wall keeps the phone\'s limit when Mousse stops before the turn goes on', async () => {
     const desk = await chat('From the computer.', 'd1')
-    desk.prepared.authority.escalate!({ permission: { tool: 'shell' }, reason: 'You asked.' })
+    desk.prepared.authority.escalate!({ permission: { tool: 'shell_full' }, reason: 'You asked.' })
     await finish(f, desk.payload, 'completed', { text: 'Asked.' })
     // The phone's message is saved, then Mousse stops before the turn continues with it.
     const stopped = vi.spyOn(f.bots, 'continueChatWith').mockRejectedValueOnce(new Error('Mousse stopped'))
