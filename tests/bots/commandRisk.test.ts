@@ -155,10 +155,15 @@ const TABLE: Record<CommandRuleId, { destructive: Row[]; ordinary: Row[] }> = {
       ['"x" | Out-File C:\\Users\\o\\a.txt', WIN],
       ['cp out.txt /home/o/project/out.txt', POSIX],
       ['Copy-Item .\\a.txt C:\\Users\\o\\a.txt', WIN],
-      ['echo hi > $OUT', POSIX]
+      ['echo hi > $OUT', POSIX],
+      // No command word: the redirect alone still writes.
+      ['> /home/o/.bashrc', POSIX],
+      ['>/etc/hosts', POSIX],
+      ['FOO=1 > /home/o/out.txt', POSIX]
     ],
     ordinary: [
       ['echo hi > notes.txt', POSIX],
+      ['> notes.txt', POSIX],
       ['echo hi >> /home/o/log.txt', POSIX],
       ['make 2>&1 > build.log', POSIX],
       ['npm test > /dev/null 2>&1', POSIX],
@@ -186,7 +191,16 @@ const TABLE: Record<CommandRuleId, { destructive: Row[]; ordinary: Row[] }> = {
       ['git checkout -- .', { ...POSIX, cwd: '/home/o/project' }],
       ['git restore .', { ...POSIX, cwd: '/home/o/project' }],
       ['git stash clear', { ...POSIX, cwd: '/home/o/project' }],
-      ['cd /home/o/project && git reset --hard', POSIX]
+      ['cd /home/o/project && git reset --hard', POSIX],
+      // A push destroys on the remote, wherever the clone is: from the bot's own folder too.
+      ['git push --force', POSIX],
+      ['git push -f origin main', POSIX],
+      ['git push origin +main', POSIX],
+      ['git push origin :feature', POSIX],
+      ['git push --delete origin feature', POSIX],
+      ['git push --mirror', POSIX],
+      ['env --chdir=/home/o/project git reset --hard', POSIX],
+      ['find . -exec git push --force \\;', POSIX]
     ],
     ordinary: [
       ['git push origin main', { ...POSIX, cwd: '/home/o/project' }],
@@ -195,7 +209,8 @@ const TABLE: Record<CommandRuleId, { destructive: Row[]; ordinary: Row[] }> = {
       ['git restore --staged a.txt', { ...POSIX, cwd: '/home/o/project' }],
       ['git checkout -b new', { ...POSIX, cwd: '/home/o/project' }],
       ['git reset --hard', POSIX],
-      ['git push --force', POSIX],
+      ['git push origin main', POSIX],
+      ['git -C /home/o/project push origin main', POSIX],
       ['git log --oneline', { ...POSIX, cwd: '/home/o/project' }]
     ]
   },
@@ -275,7 +290,20 @@ describe('classifyCommand: reading through shells, chains and substitutions', ()
     ['cd .. && rm -rf b2', POSIX],
     ['cd /home/o && rm -rf project', POSIX],
     ['wsl rm -rf /mnt/c/Users/o', WIN],
-    ['C:\\Windows\\System32\\taskkill.exe /F /IM x.exe', WIN]
+    ['C:\\Windows\\System32\\taskkill.exe /F /IM x.exe', WIN],
+    // Wrappers: the command they run is read, in the folder they give it.
+    ['env -C /home/o/project rm -rf build', POSIX],
+    ['env -C "$DIR" rm -rf build', POSIX],
+    ['busybox rm -rf /home/o/project', POSIX],
+    ['busybox sh -c "rm -rf /home/o/project"', POSIX],
+    ['. Remove-Item C:\\work', WIN],
+    ['& rm C:\\work', WIN],
+    ['& $cmd C:\\work', WIN],
+    ['command rm -rf /home/o/project', POSIX],
+    ['builtin exec rm -rf /home/o/project', POSIX],
+    ['nohup nice -n 5 time rm -rf /home/o/project', POSIX],
+    ['find /home/o -name x -exec chmod -R 777 {} +', POSIX],
+    ['find /home/o -exec rm {} \\;', POSIX]
   ]
   for (const [command, ctx] of held) {
     it(`holds: ${JSON.stringify(command)}`, () => {
@@ -295,7 +323,13 @@ describe('classifyCommand: reading through shells, chains and substitutions', ()
     ['cd sub && rm -rf build', POSIX],
     ['python script.py --out result.json', POSIX],
     ['grep -r "TODO" .', POSIX],
-    ['echo hi # rm -rf /', POSIX]
+    ['echo hi # rm -rf /', POSIX],
+    ['env -C sub rm -rf build', POSIX],
+    ['busybox ls /', POSIX],
+    ['. ./build.ps1', WIN],
+    ['source ./env.sh && make', POSIX],
+    ['find . -name "*.js" -exec grep -l TODO {} \\;', POSIX],
+    ['find . -name "*.tmp" -exec rm {} \\;', POSIX]
   ]
   for (const [command, ctx] of run) {
     it(`runs: ${JSON.stringify(command)}`, () => {

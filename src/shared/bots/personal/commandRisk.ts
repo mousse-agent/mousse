@@ -195,8 +195,9 @@ function classifySegment(segment: Segment, ctx: CommandContext, state: CwdState,
     if (found.risk === 'destructive') return found
   }
   if (DOTNET_CHANGE.test(segment.raw)) return destructive('hidden', 'It calls .NET to change files, the registry or processes directly.', segment.raw)
-  const unwrapped = unwrap(segment.words)
-  if (!unwrapped) return { risk: 'ordinary' }
+  const unwrapped = unwrap(segment.words, ctx, state.cwd)
+  // No command word (`> file`, or only assignments): its redirects still write.
+  if (!unwrapped) return checkCall({ name: '', args: [], redirects: segment.redirects, piped: segment.piped, cwd: state.cwd }, ctx, segment.raw)
   const { words, stdinArgs } = unwrapped
   const first = words[0]
   if (first.dynamic) return destructive('hidden', 'It runs a command named by a variable.', segment.raw)
@@ -208,23 +209,65 @@ function classifySegment(segment: Segment, ctx: CommandContext, state: CwdState,
   if (nested) {
     if ('hidden' in nested) return destructive('hidden', nested.hidden, segment.raw)
     const inner = classifyScript(nested.script, nested.platform ? { ...ctx, platform: nested.platform, botFolders: [], cwd: undefined } : ctx,
-      nested.platform ? { cwd: undefined } : { cwd: state.cwd }, depth + 1)
+      nested.platform ? { cwd: undefined } : { cwd: unwrapped.cwd }, depth + 1)
     if (inner.risk === 'destructive') return inner
   }
   if (EVALS.has(name)) {
     if (!args.length && segment.piped) return destructive('hidden', 'It runs text piped into it.', segment.raw)
     if (args.some((arg) => arg.dynamic)) return destructive('hidden', `It runs text from a variable (${first.text}).`, segment.raw)
-    const inner = classifyScript(args.map((arg) => arg.text).join(' '), ctx, { cwd: state.cwd }, depth + 1)
+    const inner = classifyScript(args.map((arg) => arg.text).join(' '), ctx, { cwd: unwrapped.cwd }, depth + 1)
     if (inner.risk === 'destructive') return inner
   }
 
-  const call: CommandCall = { name, args, redirects: segment.redirects, piped: segment.piped, cwd: state.cwd }
-  for (const rule of COMMAND_RULES) {
-    const reason = rule.match(call, ctx)
-    if (reason) return destructive(rule.id, reason, segment.raw)
+  // A wrapper's folder (`env -C`) holds for the command it runs, not for the commands after it.
+  const call: CommandCall = { name, args, redirects: segment.redirects, piped: segment.piped, cwd: unwrapped.cwd }
+  const found = checkCall(call, ctx, segment.raw)
+  if (found.risk === 'destructive') return found
+  // `find … -exec <command> {} ;`: the command it runs, on what it finds.
+  if (name === 'find') {
+    const inner = findExec(args, ctx, call.cwd)
+    if (inner) {
+      const risk = classifySegment({ words: inner, redirects: [], piped: false, raw: segment.raw, subs: [] }, ctx, { cwd: call.cwd }, depth + 1)
+      if (risk.risk === 'destructive') return risk
+    }
   }
   if (CD.has(name)) state.cwd = cdTarget(args, ctx, state.cwd)
   return { risk: 'ordinary' }
+}
+
+/** `call` against the rules, in order. */
+function checkCall(call: CommandCall, ctx: CommandContext, raw: string): CommandRisk {
+  for (const rule of COMMAND_RULES) {
+    const reason = rule.match(call, ctx)
+    if (reason) return destructive(rule.id, reason, raw)
+  }
+  return { risk: 'ordinary' }
+}
+
+/**
+ * The command `find -exec`/`-execdir`/`-ok`/`-okdir` runs, with `{}` standing for what it finds: a path inside its
+ * start folder when every start folder is inside the bot's folders, else a path that can't be placed.
+ */
+function findExec(args: readonly Word[], ctx: CommandContext, cwd: string | undefined): Word[] | undefined {
+  const at = args.findIndex((arg) => /^-(exec|execdir|ok|okdir)$/.test(arg.text))
+  if (at < 0) return undefined
+  const roots: Word[] = []
+  for (const arg of args) {
+    if (/^[-(!]/.test(arg.text) && arg.text !== '-') break
+    roots.push(arg)
+  }
+  const starts = roots.length ? roots : [{ text: '.', dynamic: false, glob: false, tilde: false }]
+  const inside = starts.every((root) => {
+    const place = placeOf(root, ctx, cwd)
+    return place.kind === 'path' && insideFolders(place.path, ctx)
+  })
+  const found: Word = inside ? { ...starts[0], text: `${starts[0].text.replace(/[\\/]+$/, '')}/found` } : { text: '{}', dynamic: true, glob: false, tilde: false }
+  const words: Word[] = []
+  for (const arg of args.slice(at + 1)) {
+    if (arg.text === ';' || arg.text === '\\;' || arg.text === '\\' || arg.text === '+') break
+    words.push(arg.text === '{}' ? found : arg)
+  }
+  return words.length ? words : undefined
 }
 
 /** The folder a `cd` leads to, or undefined when it can't be known. */
@@ -249,11 +292,19 @@ const WRAPPERS: Record<string, { flagsWithValue?: readonly string[]; positional?
   timeout: { flagsWithValue: ['-s', '--signal', '-k', '--kill-after'], positional: 1 },
   caffeinate: { flagsWithValue: ['-t', '-w'] },
   xargs: { flagsWithValue: ['-I', '-i', '-n', '-L', '-l', '-P', '-d', '-s', '-a', '-E', '-e'] },
-  'start-job': {}
+  'start-job': {},
+  // BusyBox runs the applet it names (`busybox rm …`); `.` and `source` run what they name (PowerShell dot-sources a
+  // command too: `. Remove-Item …`). A script file it names stays a script, which is not read.
+  busybox: {},
+  '.': {},
+  source: {}
 }
 
-/** The words with leading assignments and wrappers (`env`, `nohup`, `xargs`, …) taken off; undefined when empty. */
-function unwrap(input: readonly Word[]): { words: Word[]; stdinArgs: boolean } | undefined {
+/**
+ * The words with leading assignments and wrappers (`env`, `nohup`, `xargs`, `busybox`, …) taken off, and the folder the
+ * wrapped command runs in (`env -C`; undefined when it can't be known); undefined when no command is left.
+ */
+function unwrap(input: readonly Word[], ctx: CommandContext, cwd: string | undefined): { words: Word[]; stdinArgs: boolean; cwd: string | undefined } | undefined {
   let words = [...input]
   let stdinArgs = false
   for (let guard = 0; guard < 16; guard++) {
@@ -261,11 +312,18 @@ function unwrap(input: readonly Word[]): { words: Word[]; stdinArgs: boolean } |
     if (!words.length) return undefined
     const name = commandName(words[0].text)
     const wrapper = WRAPPERS[name]
-    if (!wrapper || words[0].dynamic) return { words, stdinArgs }
+    if (!wrapper || words[0].dynamic) return { words, stdinArgs, cwd }
     if (name === 'xargs') stdinArgs = true
     let i = 1
     while (i < words.length && words[i].text.startsWith('-') && words[i].text.length > 1) {
-      if (wrapper.flagsWithValue?.includes(words[i].text)) i++
+      const flag = words[i].text
+      // `env -C dir`, `--chdir dir`, `--chdir=dir`: the command runs there.
+      if (name === 'env' && (flag === '-C' || flag === '--chdir' || flag.startsWith('--chdir=') || /^-C./.test(flag))) {
+        const target = flag.startsWith('--chdir=') ? { ...words[i], text: flag.slice('--chdir='.length) } : /^-C./.test(flag) ? { ...words[i], text: flag.slice(2) } : words[i + 1]
+        const place = target ? placeOf(target, ctx, cwd) : undefined
+        cwd = place?.kind === 'path' ? place.path : undefined
+      }
+      if (wrapper.flagsWithValue?.includes(flag)) i++
       i++
     }
     if (name === 'env') while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i].text)) i++
@@ -273,7 +331,8 @@ function unwrap(input: readonly Word[]): { words: Word[]; stdinArgs: boolean } |
     words = words.slice(i)
     if (!words.length) return undefined
   }
-  return { words, stdinArgs }
+  // Wrapped deeper than it reads: it can't tell what runs.
+  return { words: [{ text: '', dynamic: true, glob: false, tilde: false }], stdinArgs, cwd }
 }
 
 /**
@@ -283,9 +342,8 @@ function unwrap(input: readonly Word[]): { words: Word[]; stdinArgs: boolean } |
  */
 function nestedScript(name: string, args: readonly Word[], piped: boolean): { script: string; platform?: CommandPlatform } | { hidden: string } | undefined {
   const texts = args.map((arg) => arg.text)
-  if (SHELLS.has(name) || name === 'busybox') {
-    const rest = name === 'busybox' ? args.slice(1) : args
-    if (name === 'busybox' && !SHELLS.has(commandName(args[0]?.text ?? ''))) return undefined
+  if (SHELLS.has(name)) {
+    const rest = args
     const c = rest.findIndex((arg) => /^-[A-Za-z]*c[A-Za-z]*$/.test(arg.text) || arg.text === '--command')
     if (c >= 0) {
       const script = rest[c + 1]
@@ -504,12 +562,12 @@ function matchGit(call: CommandCall, ctx: CommandContext): string | undefined {
   if (!git) return undefined
   const texts = git.args.map((arg) => arg.text)
   const has = (pattern: RegExp) => texts.some((text) => pattern.test(text))
+  // What a push destroys is on the remote, wherever the local clone is: never ordinary, even from the bot's own folders.
+  if (git.sub === 'push' && (has(/^(-f|--force|--force-with-lease.*|--force-if-includes|--mirror|--delete|-d|--prune)$/) || has(/^-[A-Za-z]*f[A-Za-z]*$/)
+    || positional(git.args).slice(1).some((arg) => /^[+:]/.test(arg.text) || arg.dynamic)))
+    return 'It force-pushes, or deletes or overwrites branches on the remote.'
   let what: string | undefined
   switch (git.sub) {
-    case 'push':
-      if (has(/^(-f|--force|--force-with-lease.*|--force-if-includes|--mirror|--delete|-d|--prune)$/) || has(/^-[A-Za-z]*f[A-Za-z]*$/)) what = 'force-pushes or deletes remote branches'
-      else if (positional(git.args).slice(1).some((arg) => /^[+:]/.test(arg.text))) what = 'force-pushes or deletes remote branches'
-      break
     case 'reset': if (has(/^--(hard|merge|keep)$/)) what = 'resets with --hard'; break
     case 'branch': if (has(/^-[A-Za-z]*D[A-Za-z]*$/) || (has(/^(--delete|-d)$/) && has(/^(--force|-f)$/))) what = 'force-deletes a branch'; break
     case 'tag': if (has(/^(-d|--delete)$/)) what = 'deletes a tag'; break
