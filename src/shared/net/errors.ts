@@ -163,6 +163,10 @@ export function isNetErrorCode(value: unknown): value is NetErrorCode {
  * `bots_off`: the other computer's bot level for this device is Off, so it refuses every bot call.
  * `bots_full_needed`: the other computer's bot level for this device is Use, so it refuses every call that sets a bot
  * up or makes one (the bot method's level is Full).
+ * `full_access_needed`: a bot call that would let the bot use threads with full access (Allow on "use your threads",
+ * Allow everything) needs Full access there, which this device does not have: the owner allows it on that computer.
+ * `answer_on_computer`: a bot's ask that only that computer can answer (an automation let alone with a tool; a computer
+ * from before a memory export could be saved from another device refuses that ask so too).
  */
 export const FORBIDDEN_REASONS = [
   'capability',
@@ -173,7 +177,9 @@ export const FORBIDDEN_REASONS = [
   'work_off',
   'full_control_needed',
   'bots_off',
-  'bots_full_needed'
+  'bots_full_needed',
+  'full_access_needed',
+  'answer_on_computer'
 ] as const
 export type ForbiddenReason = (typeof FORBIDDEN_REASONS)[number]
 export const isForbiddenReason = (value: unknown): value is ForbiddenReason =>

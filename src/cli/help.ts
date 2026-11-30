@@ -1,12 +1,3 @@
-import { RELAY_HELP } from './commands/relay'
-import { NET_HELP, BRIDGE_HELP } from './commands/net'
-import { NET_ENGINE_HELP } from './commands/netEngine'
-import { BRIDGE_HUB_HELP } from './commands/bridge'
-import { SPACES_HELP } from './commands/spaces'
-import { BOTS_HELP } from './commands/bots'
-import { BROWSER_HELP } from './commands/browser'
-import { APPROVALS_HELP } from './commands/approvals'
-
 export const CLI_NAME = 'mousse-cli'
 
 export const ROOT_HELP = `${CLI_NAME} — headless Mousse orchestrator CLI
@@ -306,3 +297,317 @@ export function commandHelp(command: string): string | null {
       return null
   }
 }
+
+export const APPROVALS_HELP = `Usage:
+  mousse-cli approvals [--thread <id>]
+  mousse-cli approvals answer <requestId> <optionId> [--feedback <text>]
+  mousse-cli approvals rules <threadId>
+  mousse-cli approvals reset <threadId> [ruleId]
+
+Lists the approval requests that wait for an answer, with their option ids and why they ask, or
+answers one. A request saved before a daemon restart is answered the same way: answering continues the
+thread. Another client may answer first; the command then says who did.
+
+A request may offer the option allow_always ("Always for this thread"): answer it with that id to allow
+this exact request again, in this thread only, without asking. Other commands, folders and tools still
+ask, and the rule is ignored while the thread's permission mode is stricter than when it was made.
+"rules" lists a thread's rules; "reset" revokes one (by the start of its id) or all of them.
+`
+
+export const BOTS_HELP = `Usage:
+  mousse-cli bots add <space-id> <name> --id <rpc-id> [--profile-kind chat|reader]
+      [--visibility public|private] [--steer owner|everyone|roles] [--roles owner,admin,member]
+  mousse-cli bots list [--limit <count>] [--after-space <space-id> --after-bot <bot-id>]
+  mousse-cli bots configure <space-id> <bot-id> --adapter <id> --profile-kind chat|reader|operator
+      --definition-revision <revision> --profile-digest <digest> --daily-budget <units>
+      --run-ceiling <units> --max-concurrent <count> --runs-per-member-hour <count> [--project-id <id>]
+  mousse-cli bots qualify <space-id> <bot-id> --definition-revision <revision> --profile-digest <digest>
+  mousse-cli bots stop <space-id> <bot-id>
+  mousse-cli bots resume <space-id> <bot-id>
+  mousse-cli bots grant <stream-id> <request-id> --approve|--deny
+  mousse-cli bots presence <space-id> <bot-id> <channel-stream-id>
+
+Use --profile <profile> to bind the local daemon profile. Configure requires an
+existing owner-signed bot placement and local keys. Reader project IDs identify
+projects already registered in this profile. Qualification requires independently
+installed adapter evidence; the default production native adapter is inactive.
+Grant signs the exact private owner decision and returns its actual delivery state.
+Resume does not qualify a runtime. Add requires an unlocked protected root-authority
+profile; retain --id to recover the original registration after an unknown response.
+`
+
+export const BROWSER_HELP = `Usage:
+  mousse-cli browser status
+  mousse-cli browser install [--wait | --no-wait]
+  mousse-cli browser cancel <operation-id>
+
+Installs official Stable Chrome for Testing into the daemon-owned managed
+browser root. The command is an explicit user action; tool execution never
+auto-installs. In-app browser tabs do not need this download.
+
+status reports availability and any shared install operation. install starts
+the daemon-owned download and returns an operation id immediately; --wait
+(the default) polls that same operation. cancel requires the exact operation
+id. Disconnecting or Ctrl+C during --wait stops monitoring only — it does not
+cancel the install.
+
+No --channel, --version, --url, --path, or --hash flags are accepted.
+`
+
+export const BRIDGE_HUB_HELP = `  mousse-cli bridge projects <node-id>
+  mousse-cli bridge threads <node-id> [--project <project-id>]
+  mousse-cli bridge get <node-id> <thread-id>
+  mousse-cli bridge search <node-id> <query> [--limit <count>]
+  mousse-cli bridge create <node-id> <name> [--project <project-id>] [--id <rpc-id>] [--idem <key>]
+  mousse-cli bridge send <node-id> <thread-id> <content> [--id <rpc-id>] [--idem <key>]
+  mousse-cli bridge attach <node-id> <thread-id>
+  mousse-cli bridge steer <node-id> <thread-id> <run-rpc-id> <text>
+  mousse-cli bridge abort <node-id> <thread-id> <run-rpc-id>
+  mousse-cli bridge dispatch <node-id> --repo <repo-id> --base <commit> --agent <id> --prompt <text> --turns <count> --tools <count> --elapsed <ms>
+  mousse-cli bridge result <rpc-id>
+  mousse-cli bridge cancel <rpc-id>
+  mousse-cli bridge requests [node-id]
+
+Mutations print their chosen rpc_ identifier so a lost reply can be recovered
+with bridge result. Result lookup never re-executes an operation. Attach shows
+verified display updates until interrupted. Provider, login and arbitrary path
+arguments are rejected.
+`
+
+export const NET_ENGINE_HELP = `Usage:
+  mousse-cli net-engine status
+  mousse-cli net-engine devices
+  mousse-cli net-engine invite [--link]
+  mousse-cli net-engine join <link> [--both] [--yes]
+  mousse-cli net-engine remove <device>
+  mousse-cli net-engine addresses <device> <route>...
+  mousse-cli net-engine routes [--lan on|off] [--tailnet on|off] [--public <host:port>] [--tunnel <url>] [--port <N>] [--test]
+  mousse-cli net-engine ssh add <target> [--profile <selector> | --new <label>] [--local-profile <profile>]
+  mousse-cli net-engine ssh
+
+These drive the networking of a profile this Mousse runs, through the Mousse service on this computer, with the same
+steps as Settings > Devices. --profile picks the profile, as for every command; in ssh add it names the other
+computer's profile instead, and --local-profile picks this computer's.
+
+status shows whether networking is on, this computer's identity and where it listens. devices lists the paired
+computers. A <device> is a device's id, its name or the start of its identity.
+invite shows a pairing code for a computer next to this one, and waits: when that computer asks to join, it asks
+you to confirm. invite --link makes a link to send in a chat, and shows a six-digit code to read to the other
+person another way; after a wrong code it shows a new one. Both wait until the pairing finishes or you press Ctrl+C, which ends the invitation.
+join opens a link made with invite --link. It lists the addresses it will contact and asks before dialling, then
+asks for the code shown on the other computer. The code is read from the terminal only, never from an argument or
+a pipe; without a terminal join refuses. --yes skips the address question and also needs a terminal. join pairs one
+way, as Mousse does by default: this computer uses the other one, and the other one can't use this one. --both also
+lets the other computer use this one.
+remove ends a pairing on both computers.
+addresses sets the addresses this computer dials a device at, replacing the ones set before: tcp://host:port,
+wss://host/.../mousse-net/1, ws://127.0.0.1:port/.../mousse-net/1 for a tunnel client on this computer, or ssh://.
+Without a route it clears them.
+routes shows or changes where this computer can be reached: the local network, a tailnet, a port forward from the
+internet (--public, the address the router forwards to) and tunnels (--tunnel, the tunnel's public URL). --port
+keeps the listening port. --test checks each route from this computer. Some changes restart networking for about
+a second.
+ssh add adds the computer at <target> (user@host, or a name from ~/.ssh/config) over SSH, with your SSH keys or
+agent. It shows the server's key fingerprint and asks you to trust it the first time. Without --profile or --new
+it lists the profiles there and asks which one.
+ssh (no arguments) is what ssh add runs on the other computer. It is not meant to be run by hand.
+`
+
+export const NET_HELP = `Usage:
+  mousse-cli net init [--unlock] [--name <name>] [--listen [--host <IP>] [--port <port>]]
+  mousse-cli net plus login --configuration-file <path> [--bind-root] [--name <name>]
+  mousse-cli net plus login finish <transaction-id>
+  mousse-cli net plus configure --configuration-file <path>
+  mousse-cli net plus bind --configuration-file <path> --account-token-file <private-path>
+  mousse-cli net plus connect --account-token-file <private-path>
+  mousse-cli net plus allow <source-node> [--ttl 1h] [--revoke]
+  mousse-cli net plus status
+  mousse-cli net plus disconnect
+  mousse-cli net status
+  mousse-cli net disable
+  mousse-cli net doctor
+  mousse-cli net protect
+  mousse-cli net unlock
+  mousse-cli net authority status
+  mousse-cli net authority transfer <node-id>
+  mousse-cli net recovery export --output <new-private-file>
+  mousse-cli net recovery import --file <private-file> --become-authority
+  mousse-cli net transports
+  mousse-cli net transport configure <id> --settings-file <path> [--disable]
+  mousse-cli net routes
+  mousse-cli net ssh-proxy <node-id> --profile <profile>
+
+ssh-proxy is the program an editor's ssh starts for a name in ~/.mousse/ssh/config. It carries the
+ssh connection to the other computer through Mousse, on stdin and stdout, and prints a plain line on
+stderr when it cannot. It is not meant to be run by hand.
+
+Mousse ID (net plus) bind explicitly signs an account/service-bound challenge with this
+profile's protected unlocked root. Connect uses a recent one-shot account
+credential, then stores only its connector in the encrypted profile keystore.
+The account-token file must be private (0600), regular and owned by this user.
+Tokens never enter arguments, command output, or renderer APIs. Browser sign-in uses PKCE and explicit approval. Login prints only the
+approval URL, code and transaction id; after approval, use login finish.
+--bind-root explicitly authorizes binding this profile’s existing root to
+the approved Mousse ID account; member profiles omit it and connect only
+to an existing matching account binding.
+
+Commands use the selected profile's daemon-owned network identity.
+init explicitly opts in, creating an authority identity only on a fresh profile.
+After disabling and restarting, init --unlock reads the existing passphrase
+through hidden or piped input. Status stays available while Net is disabled.
+The direct listener stays off unless --listen is given. --host defaults to
+127.0.0.1; --port defaults to 0 (an automatically selected port).
+status reports public identity, sessions, routes, queues and last errors.
+disable persists both Net domains off, cancels owned work and retains Net data.
+Restart MMS before explicit init/join re-enables this profile. A failed drain
+reports uncertainty and retains ownership until the actual work settles.
+doctor checks reachability and clock health and names the failing layer.
+protect encrypts an existing plain identity store. unlock opens an encrypted
+store after restart. Both read a nonempty passphrase at a no-echo prompt or
+from piped stdin; passphrase arguments and flags are rejected. Piped input
+uses its exact UTF-8 contents (at most 4096 bytes), including whitespace;
+use printf to avoid adding an unintended newline.
+transports lists the available in-tree add-ons and selected listener status.
+transport configure validates and persists a JSON settings file; --disable
+stops the selected listener. Settings must satisfy the listed add-on schema.
+Direct listeners remain opt-in. Configuration never accepts secret tokens.
+routes prints this node's signed routes, which a computer that set this one up over
+SSH adopts so it can dial here.
+authority transfer hands the protected root to an enrolled protected node;
+repeating it reads the durable receipt. recovery export writes encrypted
+backup bytes to a new private file. recovery import is an explicit authority
+recovery on an enrolled protected survivor; stop the previous authority first.
+Recovery passphrases use hidden/piped stdin and never argv or flags.
+`
+
+export const BRIDGE_HELP = `Usage:
+  mousse-cli bridge link [--name <name>] [--protect]
+  mousse-cli bridge paste [ml1_<payload>] [--name <name>] [--start-over] [--protect] [--link-file <path>]
+  mousse-cli bridge allow <node-id>
+  mousse-cli bridge invite [--ttl 10m] [--name <name>] [--caps read,chat,write]
+  mousse-cli bridge join [mj1_<payload>] [--name <name>] [--protect] [--invite-file <path>]
+    [--via ws://127.0.0.1:<port>/mousse-net]
+  mousse-cli bridge nodes
+  mousse-cli bridge revoke <node-id>
+  mousse-cli bridge rename <node-id> <name>
+  mousse-cli bridge block <node-id>
+  mousse-cli bridge unblock <node-id>
+  mousse-cli bridge connect <node-id>
+  mousse-cli bridge disconnect <node-id>
+  mousse-cli bridge limits <node-id> [--max-mode ask|accept_edits|auto|full] [--terminal on|off]
+    [--editor on|off] [--bots off|use|full] [--agent-reach none|launched|all] [--work on|off]
+  mousse-cli bridge caps <node-id> --caps read,chat,write,settings
+  mousse-cli bridge kind <node-id> computer|phone
+  mousse-cli bridge threads [on|off]
+  mousse-cli bridge editor-server [system|mousse]
+
+link makes a connect link: one line of text to paste on the other computer. On the computer
+that keeps the list it adds a computer; on any other it only connects a device already in the
+list. On a computer with no network identity it creates one, named after this computer, and this
+computer then keeps the others connected: pick the one that is usually on. --name sets that name.
+--protect reads a passphrase (hidden or piped) for when the system keychain refuses. A new link
+stops any earlier one that was not used; a link lasts 30 minutes. The link is a secret.
+paste uses a link made on another computer. Without an argument it reads the link at a no-echo
+prompt, or from --link-file (a private regular file). Joining through a link holds the computer
+that made it until allow; a computer that is set up alone must start over first, which
+--start-over does only after the other computer answers. A device that came in by a link made
+here waits for allow; allow connects it with the "Work on threads" access. Other computers
+signed in to Mousse ID connect the new device on their own.
+
+editor-server chooses which SSH server answers editor connections from your other computers:
+mousse (the default) is Mousse's own, which needs no SSH server on this computer; system is this
+computer's own SSH server (it needs one running, and a key it accepts). Without an argument it
+shows the setting. A Windows computer always uses its own SSH server for now, and a device that had its editor switch on before the endpoint existed keeps using it until that switch is turned off.
+threads turns on (or off) whether your other computers may work on this computer's threads;
+without an argument it shows the setting. It is on by default and only changes this computer.
+Only the current authority can invite, revoke or rename nodes, change capabilities or set a
+device's kind. block, unblock and limits act on this computer only, on any computer: a blocked
+device is refused every Bridge call and stream here until unblocked. limits --bots sets one
+device's reach to the personal bots on this computer: off reaches none, use chats with them,
+answers their questions, stops them and reads their chat, memory, browser and applets, and full
+also renames, sets up, pauses, deletes and makes them. limits --work off lets one device view
+threads only: it can't start, send to, change or stop threads here.
+connect and disconnect also act on this computer only: a device of your list that is not
+connected here gets nothing from it, and two computers open no session until each connected the
+other. Disconnect ends the device's streams and editor connections here; what it started runs on.
+caps settings is "works on threads"; it is refused for a device not known to be a computer.
+revoke and rename require the nod_ identifier shown by bridge nodes.
+An invite without --caps is for another computer: read, chat, write and settings
+("works on threads"). Name --caps read,chat,write for a device that should not.
+bridge nodes also reports each device's version, the route in use, every known
+route with its last result, and when it was last seen. A device that predates
+these fields shows none of them.
+Invite output is a secret. join without an argument reads it at a no-echo
+prompt, or from piped stdin, to keep it out of shell history. A lost response
+can be retried with the same invite; the daemon retains the same node keys.
+Relay invitations require a protected profile. --protect prepares a blank
+join profile and reads its passphrase with hidden or piped input. With piped
+--protect input, supply --invite-file (a private regular file) or an invite
+argument; stdin is reserved for the passphrase. --via names where to reach the
+inviting computer first, and accepts only a loopback ws://127.0.0.1 address (a
+reverse SSH tunnel); the inviter's pinned key is still checked. An unfinished protected join
+profile cannot be initialized as a fresh authority.
+Use --profile <profile> to choose the daemon profile.
+`
+
+export const SPACE_ARCHIVE_HELP = `
+  mousse-cli spaces freeze <space-id> <reason>
+  mousse-cli spaces export <space-id> <archive-directory>
+  mousse-cli spaces retire <space-id>
+  mousse-cli spaces import <archive-directory> [--archive-mode restore|move]
+  mousse-cli spaces activate <space-id>
+  mousse-cli spaces archive-status [space-id] [--after <space-id>] [--limit <count>]
+
+Archive operations are owner-local and require the protected root-authority
+profile. Freeze stops new work; export requires actual jobs and streams drained.
+Import keeps history hidden until explicit higher-epoch activation. Move requires
+retirement.json beside the archive. Retire removes the selected local authority.
+Private activation creates fresh keys and controls; a foreign controller or
+missing current recipient evidence is unsupported. Provider receipt histories
+remain unsupported by this archive front door.
+`
+
+export const SPACES_HELP = `Usage:
+  mousse-cli spaces create <name> [--channel <name>]
+  mousse-cli spaces invite <space-id> [--role member|admin] [--uses <count>] [--ttl 1d] [--joiner <user-id>]
+  mousse-cli spaces join [sj1_<payload>] [--name <name>]
+  mousse-cli spaces list
+  mousse-cli spaces channels <space-id> [--name <new-channel-name>]
+  mousse-cli spaces post <stream-id> <text> [--mentions <bot-id,bot-id>]
+  mousse-cli spaces tail <stream-id> [--after <epoch:seq>] [--limit <count>] [--follow]
+  mousse-cli spaces members <space-id>
+  mousse-cli spaces leave <space-id>
+  mousse-cli spaces outbox <stream-id> [--id <event-id> | --after <local-cursor>] [--limit <count>]
+
+Use --profile <profile> for the local daemon profile. Initialize and protect each
+profile before joining. Invite output is a secret; join without an argument reads
+hidden or piped stdin. Posts retain their original event IDs and delivery states.
+Offline posts stay queued. Leave fences new writes and retains local history;
+its receipt shows whether the signed leave was delivered. Tail --follow polls
+bounded verified public history until interrupted.
+${SPACE_ARCHIVE_HELP}`
+
+export const RELAY_HELP = `Usage:
+  mousse-cli relay serve --database <path> [options]
+
+Run an independent relay in the foreground; no profile daemon is needed.
+SIGINT or SIGTERM flushes accounting, closes connections and exits.
+
+Options:
+  --host <IP>                         Bind address (default: 127.0.0.1)
+  --port <0-65535>                     Bind port (default: 8787; 0 selects a free port)
+  --database <path>                    Durable SQLite accounting/rendezvous database
+  --public-address <ws/wss URL>        Advertised URL ending in /mousse-relay
+  --allow-users <JSON file>            Array of { "user": "usr_...", "rootKey": "..." }
+  --allow-nodes <JSON file>            Array of { "node": "nod_...", "signKey": "..." }
+  --bytes-per-hour <integer>           Per-principal byte quota (default: 1073741824)
+  --connections-per-hour <integer>     Per-principal admissions (default: 120)
+  --max-connections <integer>          Concurrent connections (default: 32)
+  --max-connections-per-principal <n>   Per-principal connections (default: 8)
+  --maximum-queued-bytes <integer>      Per-endpoint queue limit (default: 262144)
+
+Allow lists contain public keys only. Unlisted nodes need an enrollment rendezvous.
+Non-loopback binding requires an explicit --host and a wss --public-address.
+Terminate outer TLS at a reverse proxy; the relay itself serves plain WebSocket.
+See docs/net/relay.md for an operator example and visibility limits.
+`

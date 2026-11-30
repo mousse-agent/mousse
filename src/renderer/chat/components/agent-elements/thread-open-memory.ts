@@ -1,5 +1,6 @@
 import { deletedThreadIds, useAppStore } from "../../../stores/appStore";
 import { createToolOpenStore, type ToolOpenStore } from "./tools/tool-open-state";
+import type { LeadTurnMemory } from "./virtual/turn-window";
 
 /**
  * What the person opened in a thread's transcript: finished turns' folds (by turn key and part) and tool rows and
@@ -11,18 +12,21 @@ import { createToolOpenStore, type ToolOpenStore } from "./tools/tool-open-state
  * a temporary id, and its turn keeps that id as its key once the saved prompt takes its place. The aliases live here,
  * not in the list, so a turn has the same key after the list remounts, and the folds opened under it are found.
  * `sentAt` holds when each such prompt was sent (ms), by that temporary id: the turn's Working time counts from the
- * click, not from the later moment the service saved the prompt.
+ * click, not from the later moment the service saved the prompt. `lead` keeps the key of a first turn that showed
+ * without its prompt (a long thread opens with its newest messages) while earlier messages fill it in
+ * (`holdLeadTurnKey`). Its aliases are kept apart from `turnKeys`, which also says which prompts were sent here.
  */
 export type ThreadOpenMemory = {
   folds: Set<string>;
   tools: ToolOpenStore;
   turnKeys: Map<string, string>;
   sentAt: Map<string, number>;
+  lead: LeadTurnMemory;
 };
 
 const memory = new Map<string, ThreadOpenMemory>();
 
-const fresh = (): ThreadOpenMemory => ({ folds: new Set(), tools: createToolOpenStore(), turnKeys: new Map(), sentAt: new Map() });
+const fresh = (): ThreadOpenMemory => ({ folds: new Set(), tools: createToolOpenStore(), turnKeys: new Map(), sentAt: new Map(), lead: { held: null, aliases: new Map() } });
 
 /** The thread's memory, made on first use. Without a thread id, a fresh one that nothing else shares. */
 export function threadOpenMemory(threadId: string | null | undefined): ThreadOpenMemory {

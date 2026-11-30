@@ -16,7 +16,9 @@ import { systemClock } from '../../../../src/mms/net/clock'
 import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import { CommandRejection } from '../../../../src/mms/run/db/RunStoreError'
 import {
+  ROUTED_AGENT_KEY,
   ROUTED_METHODS,
+  ROUTED_TERMINAL_LAUNCH_KEYS,
   isRoutedReply,
   routedNetMethod,
   type RoutedReply,
@@ -45,7 +47,9 @@ function baseParams(row: RoutedRow): Record<string, unknown> {
           ? 1
           : key === 'agentId'
             ? '__project-shell__:tab'
-            : 'x'
+            : key === ROUTED_AGENT_KEY
+              ? { thread: 'sender-thread', run: 'sender-run', title: 'Planner', hops: 1, mode: 'accept_edits' }
+              : 'x'
   // A resize names its size; the terminal rows that are numbered carry numbers.
   if (row.keys.includes('cols')) Object.assign(params, { cols: 80, rows: 24 })
   return params
@@ -146,8 +150,9 @@ describe('the routed methods the owner registers', () => {
       expect(f.targetRpc.methodInfo(routedNetMethod(method)), method).toBeUndefined()
   }, 60_000)
 
-  it('refuses every row with one extra key, and the keys no routed call may carry', async () => {
+  it('refuses every row with one extra key, and the keys no routed call may carry but a terminal it starts', async () => {
     await owner()
+    const launches = new Set<string>()
     for (const [method, row] of Object.entries(ROUTED_METHODS)) {
       expect(
         () => validateRoutedParams(method, row, baseParams(row)),
@@ -165,10 +170,12 @@ describe('the routed methods the owner registers', () => {
         'expectedProfileId'
       ])
       {
-        expect(
-          () => validateRoutedParams(method, row, { ...baseParams(row), [extra]: 'x' }),
-          `${method} + ${extra}`
-        ).toThrow(expect.objectContaining({ code: 'bad_request' }))
+        const call = () => validateRoutedParams(method, row, { ...baseParams(row), [extra]: 'x' })
+        // A terminal row takes the launch keys it lists (what a shell starts with); no other row takes them.
+        if (row.terminal && row.keys.includes(extra) && ROUTED_TERMINAL_LAUNCH_KEYS.includes(extra)) {
+          expect(call, `${method} + ${extra}`).not.toThrow()
+          launches.add(`${method} ${extra}`)
+        } else expect(call, `${method} + ${extra}`).toThrow(expect.objectContaining({ code: 'bad_request' }))
       }
       expect(() => validateRoutedParams(method, row, [])).toThrow(
         expect.objectContaining({ code: 'bad_request' })
@@ -181,6 +188,7 @@ describe('the routed methods the owner registers', () => {
         ).toThrow(expect.objectContaining({ code: 'bad_request' }))
       }
     }
+    expect([...launches].sort()).toEqual(['pty.create command', 'pty.create cwd', 'pty.create env', 'pty.create shellArgs'])
   }, 60_000)
 
   it('refuses the extra key over the wire before anything is admitted', async () => {

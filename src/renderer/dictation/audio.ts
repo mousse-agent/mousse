@@ -11,6 +11,14 @@ export const CUT_WINDOW_SECONDS = 0.1
 /** Segments shorter than this carry no speech worth transcribing. */
 export const MIN_SEGMENT_SECONDS = 0.1
 
+/** A piece whose loudest sample is below this holds no speech to send to a model. */
+export function isSilent(samples: Float32Array): boolean {
+  for (let index = 0; index < samples.length; index += 1) {
+    if (Math.abs(samples[index]) >= 0.002) return false
+  }
+  return true
+}
+
 /** Averages all channels into one. A single channel is returned as is. */
 export function downmixToMono(channels: readonly Float32Array[]): Float32Array {
   if (channels.length === 0) return new Float32Array(0)

@@ -54,6 +54,37 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     delete process.env.MOUSSE_HOME
   })
 
+  it.each([
+    ['pill recorder', { recorder: true }],
+    ['local client without a recorder flag', {}]
+  ])('publishes meeting state when a %s starts and disconnects', async (_name, options) => {
+    const client = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' })
+    const recorder = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' })
+    try {
+      await client.connect()
+      await recorder.connect()
+      const changes: unknown[] = []
+      client.onEvent(event => {
+        if (event.type === 'meetings.activeChanged' && event.profileId === mms.profileId) changes.push(event.data)
+      })
+      await client.subscribe(0)
+      await client.request('settings.set', { partial: { pill: { enabled: true } } })
+      const { id } = await recorder.request<{ id: string }>('meetings.start', { sources: ['microphone'], ...options })
+      await vi.waitFor(() => expect(changes).toEqual([{ active: true }]))
+      await expect(client.request('meetings.active')).resolves.toEqual({ active: true })
+
+      await recorder.close()
+      await vi.waitFor(() => expect(changes).toEqual([{ active: true }, { active: false }]))
+      await expect(client.request('meetings.active')).resolves.toEqual({ active: false })
+      await expect(client.request('meetings.get', { id })).resolves.toMatchObject({ state: 'interrupted' })
+      await expect(client.request('settings.set', { partial: { pill: { enabled: false } } }))
+        .resolves.toMatchObject({ settings: { pill: { enabled: false } } })
+    } finally {
+      await recorder.close()
+      await client.close()
+    }
+  })
+
   it('a stop that arrives while start is still running leaves nothing listening', async () => {
     await server.stop()
     const late = new MmsProtocolServer({ mms, ownerToken, version: 'test' })
@@ -433,6 +464,34 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     } finally {
       await back.close()
     }
+  })
+
+  it("sends a long thread's whole transcript as its newest page, and a turn's changed rows whole, each kept for replay", async () => {
+    const internal = server as unknown as { ringFor(profileId: string): EventSequenceRing }
+    const ring = internal.ringFor(mms.profileId)
+    const from = ring.currentSequence
+    const listsOf = (threadId: string) =>
+      ring.replayAfter(from).events.filter((event) => event.type === 'thread.messages' && event.threadId === threadId)
+    const all = Array.from({ length: 937 }, (_, index) => ({ id: `m${index}`, role: 'assistant', content: `${index}` }))
+    const ids = (event: { data: unknown } | undefined) => ((event?.data as { messages: Array<{ id: string }> }).messages).map((row) => row.id)
+
+    // An undo: the whole transcript, replacing. Windows are sent the newest 200, told where the older ones begin.
+    mms.orchestrator.emit('thread-messages', { threadId: 'long', messages: all, replace: true })
+    const [replaced] = listsOf('long')
+    expect(ids(replaced)).toEqual(all.slice(737).map((row) => row.id))
+    expect(replaced!.data).toMatchObject({ replace: true, earlier: { before: 'm737', count: 737 } })
+
+    // A turn ends: its two rows, whole, merged. They replace nothing, so the replacement before them stays for replay.
+    mms.orchestrator.emit('thread-messages', { threadId: 'long', messages: all.slice(-2), partial: true })
+    mms.orchestrator.emit('thread-messages', { threadId: 'long', messages: all.slice(-1), partial: true })
+    const lists = listsOf('long')
+    expect(lists).toHaveLength(3)
+    expect(ids(lists[1])).toEqual(['m935', 'm936'])
+    expect(lists[1]!.data).toEqual({ messages: all.slice(-2), partial: true })
+
+    // A short thread's whole transcript is all of it.
+    mms.orchestrator.emit('thread-messages', { threadId: 'short', messages: all.slice(0, 3) })
+    expect(listsOf('short')[0]!.data).toEqual({ messages: all.slice(0, 3) })
   })
 
   it('oversized subscribe replay requests a snapshot without closing the connection', async () => {

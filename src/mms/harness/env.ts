@@ -134,6 +134,53 @@ export function codexStandalonePaths(base: NodeJS.ProcessEnv = process.env): str
 }
 
 /**
+ * Variables that say where a Windows Node version manager or package manager keeps its programs. The
+ * registry copy is read again with the PATH (`shellPath.ts`), so one set after Mousse started counts.
+ */
+export const WINDOWS_CLI_FOLDER_VARIABLES = ['FNM_DIR', 'NVM_SYMLINK', 'VOLTA_HOME', 'PNPM_HOME', 'BUN_INSTALL', 'SCOOP'] as const
+
+/**
+ * Folders on Windows where a CLI installed with npm, pnpm, Yarn, Bun, Volta or Scoop sits, searched
+ * after PATH. A Node from a version manager puts npm's global folder on PATH only in shells that ran
+ * its setup (`fnm env`), so an app started from the Start menu never sees it: npm's own global folder
+ * (`%APPDATA%\npm`), fnm's default Node (`<FNM_DIR>\aliases\default`, under `%APPDATA%\fnm`, the older
+ * `%LOCALAPPDATA%\fnm` or Scoop's), nvm-windows' current Node (`NVM_SYMLINK`), Volta's, pnpm's, Yarn's
+ * and Bun's bin folders and Scoop's shims. Only absolute folders, each once; empty elsewhere.
+ */
+export function windowsCliFolders(base: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string[] {
+  if (platform !== 'win32') return []
+  const variable = (name: string) => Object.entries(base).find(([key]) => key.toUpperCase() === name)?.[1]?.trim() || undefined
+  const appData = variable('APPDATA')
+  const localAppData = variable('LOCALAPPDATA')
+  const home = variable('USERPROFILE') || homedir()
+  const scoop = variable('SCOOP') || win32.join(home, 'scoop')
+  const at = (root: string | undefined, ...parts: string[]) => (root ? win32.join(root, ...parts) : undefined)
+  const candidates = [
+    at(appData, 'npm'),
+    at(variable('FNM_DIR'), 'aliases', 'default'),
+    at(appData, 'fnm', 'aliases', 'default'),
+    at(localAppData, 'fnm', 'aliases', 'default'),
+    at(scoop, 'persist', 'fnm', 'aliases', 'default'),
+    variable('NVM_SYMLINK'),
+    at(variable('VOLTA_HOME') || at(localAppData, 'Volta'), 'bin'),
+    variable('PNPM_HOME') || at(localAppData, 'pnpm'),
+    at(localAppData, 'Yarn', 'bin'),
+    at(variable('BUN_INSTALL') || win32.join(home, '.bun'), 'bin'),
+    at(scoop, 'shims')
+  ]
+  const folders: string[] = []
+  const seen = new Set<string>()
+  for (const candidate of candidates) {
+    if (!candidate || !win32.isAbsolute(candidate)) continue
+    const folder = win32.resolve(candidate)
+    if (seen.has(folder.toLowerCase())) continue
+    seen.add(folder.toLowerCase())
+    folders.push(folder)
+  }
+  return folders
+}
+
+/**
  * Where Google's installer puts the user's own `agy` on Windows, even before PATH is updated here.
  * On macOS and Linux it goes to `~/.local/bin`, which every search covers already.
  */
@@ -188,6 +235,11 @@ interface OwnedEnvRules {
    * A key matches itself and every key under it (`model_providers` covers `model_providers.x.env_key`).
    */
   reservedConfig?: readonly string[]
+  /**
+   * Words that make a `closed` name reserved too (`CODEX_AUTH_TOKEN`), so a name a later release adds
+   * for a token, a key or an address is refused without being listed first.
+   */
+  reservedWords?: readonly string[]
 }
 
 const CLAUDE_OWNED_ENV: OwnedEnvRules = {
@@ -219,11 +271,27 @@ const CODEX_OWNED_ENV: OwnedEnvRules = {
   // Codex's own variables (the home and the state database, access tokens, keys, login servers and
   // identity services) and the other routes it can take instead of a ChatGPT sign-in: OpenAI and
   // Azure OpenAI keys and addresses, ChatGPT, and Amazon Bedrock. Names checked against the text of
-  // Codex 0.162's program file, which was not run.
+  // Codex 0.162.1's program file, which was not run.
   closed: ['CODEX_*', 'OPENAI_*', 'CHATGPT_*', 'AZURE_*', 'AWS_*', ...(INHERITED_CREDENTIALS.codex ?? [])],
   // A certificate bundle for the network is not a credential, and a company network needs it.
   inherit: ['CODEX_CA_CERTIFICATE'],
-  reserved: ['CODEX_*', 'OPENAI_*', 'CHATGPT_*', 'AZURE_*', 'AWS_*', ...(INHERITED_CREDENTIALS.codex ?? [])],
+  // What the person cannot set, as for Claude: only the names that hold or move the sign-in. The rest
+  // of Codex's own variables (logging, MCP, sandbox and patch behaviour) are theirs to set, debug
+  // paths included (CODEX_ROLLOUT_TRACE_ROOT, CODEX_TUI_SESSION_LOG_PATH): the person picks where
+  // their own traces go, and no sign-in or token moves. Names read from Codex 0.162.1's program file.
+  reserved: [
+    // The sign-in, its tokens and keys, and the credentials Codex hands to tools or its proxy.
+    ...(INHERITED_CREDENTIALS.codex ?? []),
+    'CODEX_AUTH', 'CODEX_CONNECTORS_TOKEN', 'CODEX_GUARDIAN_DECISIONS_API_KEY', 'CODEX_GITHUB_PERSONAL_ACCESS_TOKEN',
+    'CODEX_NETWORK_PROXY_BROKERED_CREDENTIALS', 'CODEX_NETWORK_PROXY_CREDENTIAL_BROKER_ACTIVE',
+    // Where a sign-in or a token is sent, and who Codex says it is.
+    'CODEX_APP_SERVER_LOGIN_ISSUER', 'CODEX_AGENT_IDENTITY_*', 'CODEX_INTERNAL_ORIGINATOR_OVERRIDE', 'CODEX_REFRESH_TOKEN_URL_OVERRIDE',
+    'CODEX_CLOUD_TASKS_*', 'CODEX_EXEC_SERVER_*', 'CODEX_URL',
+    // OpenAI's, ChatGPT's and the cloud providers' own names: keys, addresses, organizations and
+    // workload identities, any of which picks another account or route.
+    'OPENAI_*', 'CHATGPT_*', 'AZURE_*', 'AWS_*', 'GOOGLE_APPLICATION_CREDENTIALS'
+  ],
+  reservedWords: ['TOKEN', 'KEY', 'SECRET', 'PASSWORD', 'AUTH', 'CREDENTIAL', 'LOGIN', 'IDENTITY', 'ISSUER', 'ACCOUNT', '_URL'],
   // The sign-in file and the OS credential item are named after this folder, and the state database
   // stays in it, so one instance never reads or writes another account's files.
   fixed: (home) => ({ CODEX_HOME: home, CODEX_SQLITE_HOME: home }),
@@ -247,7 +315,10 @@ export function reservedEnvName(driver: HarnessDriverKind, name: string): { kind
   const fixed = Object.keys(rules.fixed('')).find((variable) => variable.toUpperCase() === name.toUpperCase())
   if (fixed) return { kind: 'home', variable: fixed }
   if (matchesVariable(rules.inherit, name)) return undefined
-  return matchesVariable(rules.reserved, name) ? { kind: 'credential', variable: name } : undefined
+  if (matchesVariable(rules.reserved, name)) return { kind: 'credential', variable: name }
+  const upper = name.toUpperCase()
+  const worded = rules.reservedWords?.some((word) => upper.includes(word)) === true && matchesVariable(rules.closed, name)
+  return worded ? { kind: 'credential', variable: name } : undefined
 }
 
 /**
@@ -456,16 +527,20 @@ function executable(path: string): boolean {
 
 /**
  * Finds `names` on the inherited PATH and `~/.local/bin` first (where the services always looked),
- * then on the login-shell PATH. A Windows npm `.cmd` shim counts only once it resolves to the
- * program it runs.
+ * then on the login-shell PATH (on Windows the PATH stored in the registry), then, on Windows, in the
+ * folders npm and the Node version managers install into (`windowsCliFolders`). A Windows npm `.cmd`
+ * shim counts only once it resolves to the program it runs.
  */
 export function findOnPath(names: readonly string[], env: Pick<InstanceEnv, 'env' | 'searchPath'>, platform: NodeJS.Platform = process.platform): string | undefined {
-  const inherited = (env.env.PATH ?? env.env.Path ?? '').split(platform === 'win32' ? ';' : ':')
-  const directories = [...inherited, join(homedir(), '.local', 'bin'), ...env.searchPath]
+  const pathKey = Object.keys(env.env).find((key) => key.toUpperCase() === 'PATH')
+  const inherited = ((pathKey ? env.env[pathKey] : undefined) ?? '').split(platform === 'win32' ? ';' : ':')
+  const directories = [...inherited, join(homedir(), '.local', 'bin'), ...env.searchPath, ...windowsCliFolders(env.env, platform)]
   const seen = new Set<string>()
   for (const directory of directories) {
-    if (!directory || seen.has(directory)) continue
-    seen.add(directory)
+    // Windows folder names ignore case: one folder is looked in once however PATH spells it.
+    const key = platform === 'win32' ? directory.toLowerCase() : directory
+    if (!directory || seen.has(key)) continue
+    seen.add(key)
     for (const name of names) {
       const candidate = resolve(directory, name)
       if (!executable(candidate)) continue

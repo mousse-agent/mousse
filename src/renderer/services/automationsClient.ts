@@ -6,8 +6,6 @@ import type { ScheduledJob, QuestionAnswerOutcome } from '../../shared/types'
 export interface AutomationsClient {
   /** Every automation of the bound profile in one read-only list (`automations.list`). */
   list(): Promise<AutomationIndex>
-  /** Allow or Not now on an agent's first-creation ask (`automations.asks.answer`). */
-  answerAsk(askId: string, answer: 'allow' | 'not_now'): Promise<void>
   /** Keep: an agent-added automation loses only its end (`automations.keep`). */
   keep(jobId: string): Promise<ScheduledJob>
   /** Resend: runs a request automation again with a delivery's stored payload (`automations.request.resend`). */
@@ -54,7 +52,6 @@ export type AutomationWhoPick = { kind: 'default' } | { kind: 'bot'; botId: stri
 export function createAutomationsClient(transport: PlatformRequestApi): AutomationsClient {
   return {
     list: () => transport.request<AutomationIndex>('automations.list', {}),
-    answerAsk: async (askId, answer) => { await transport.request('automations.asks.answer', { askId, answer }) },
     keep: async (jobId) => (await transport.request<{ job: ScheduledJob }>('automations.keep', { jobId })).job,
     resend: async (jobId, occurrenceId) => { await transport.request('automations.request.resend', { jobId, occurrenceId }) },
     listKeys: async () => (await transport.request<{ keys: Array<{ name: string }> }>('automations.keys.list', {})).keys.map((key) => key.name),
@@ -84,7 +81,7 @@ export interface AnswerPorts {
 
 /**
  * Answers an open ask from Needs you with the same daemon method its own surface uses: the thread's permission request,
- * the workflow step's approval, the agent's first-creation ask or the bot's ask. Throws what the person should read when
+ * the workflow step's approval or the bot's ask. Throws what the person should read when
  * the ask was answered elsewhere first or is gone.
  */
 export async function answerAttention(answer: AttentionAnswer, allow: boolean, ports: AnswerPorts): Promise<void> {
@@ -96,9 +93,6 @@ export async function answerAttention(answer: AttentionAnswer, allow: boolean, p
     }
     case 'workflow_approval':
       await ports.transport.request('workflowRuns.approve', { runId: answer.runId, approvalId: answer.approvalId, nodeId: answer.nodeId, instanceKey: answer.instanceKey, attempt: answer.attempt, approved: allow })
-      return
-    case 'agent_ask':
-      await ports.transport.request('automations.asks.answer', { askId: answer.askId, answer: allow ? 'allow' : 'not_now' })
       return
     case 'bot_ask':
       await ports.transport.request('bots.asks.answer', { botId: answer.botId, askId: answer.askId, answer: allow ? 'allow' : 'not_now' })

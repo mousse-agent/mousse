@@ -3,12 +3,13 @@ import type { ChatResourceMethod } from './chatResources'
 import type { WorkflowRunMethod } from './workflowRunPlatform'
 import type { BrowserGuiMethod } from './browser/host'
 import type { BrowserSetupMethod } from './browser/setup'
-import type { BrowserAccessMethod } from './browser/access'
+import type { BrowserTabRequestMethod } from './browser/tabRequests'
 import type { ChatNetworkMethod } from './chatsNetwork'
 import type { NetLocalMethod } from './net/local'
 import type { NetEngineLocalMethod } from './netEngine/local'
 import type { BridgeHubLocalMethod } from './bridge/types'
 import type { BridgeActivityMethod } from './bridge/deviceActivity'
+import type { BridgeListsMethod } from './bridge/computerProjects'
 import type { SpacesLocalMethod } from './spaces/local'
 import type { BotsLocalMethod } from './bots/space/local'
 import type { BotsElsewhereMethod, BotsPersonalV2Method } from './bots/personal/methods'
@@ -25,8 +26,8 @@ import type { SourceControlMethod } from './sourceControl'
 import type { BugReportMethod } from './bugReports'
 import type { RolloutMethod } from './updateRollout'
 
-export type PlatformRequestMethod = ChatMethod | ChatResourceMethod | WorkflowRunMethod | BrowserGuiMethod | BrowserSetupMethod | BrowserAccessMethod
-  | ChatNetworkMethod | NetLocalMethod | NetEngineLocalMethod | BridgeHubLocalMethod | BridgeActivityMethod | SpacesLocalMethod | BotsLocalMethod | SpaceArchiveMethod | SpeechHostMethod | SpeechRemoteMethod
+export type PlatformRequestMethod = ChatMethod | ChatResourceMethod | WorkflowRunMethod | BrowserGuiMethod | BrowserSetupMethod | BrowserTabRequestMethod
+  | ChatNetworkMethod | NetLocalMethod | NetEngineLocalMethod | BridgeHubLocalMethod | BridgeActivityMethod | BridgeListsMethod | SpacesLocalMethod | BotsLocalMethod | SpaceArchiveMethod | SpeechHostMethod | SpeechRemoteMethod
   | BotsPersonalV2Method | BotsElsewhereMethod | BotMarkMethod | BotDeviceMethod | BotsBrowserMethod | BrowserViewMethod
   | AutomationsMethod
   | RolloutMethod
@@ -35,11 +36,11 @@ export type PlatformRequestMethod = ChatMethod | ChatResourceMethod | WorkflowRu
   | SourceControlMethod
   | BugReportMethod
   | 'workflows.list' | 'workflows.get' | 'workflows.getRevision' | 'workflows.create'
-  | 'workflows.saveDraft' | 'workflows.publish' | 'workflows.archive'
+  | 'workflows.saveDraft' | 'workflows.publish' | 'workflows.archive' | 'workflows.unarchive'
   | 'workflows.duplicate' | 'workflows.importBundle' | 'workflows.exportBundle'
   | 'workflows.validate' | 'workflows.listRevisions' | 'workflows.restoreRevision'
   | 'agentDefinitions.list' | 'agentDefinitions.get' | 'agentDefinitions.create'
-  | 'agentDefinitions.saveDraft' | 'agentDefinitions.publish' | 'agentDefinitions.archive'
+  | 'agentDefinitions.saveDraft' | 'agentDefinitions.publish' | 'agentDefinitions.archive' | 'agentDefinitions.unarchive'
   | 'agentDefinitions.duplicate' | 'agentDefinitions.importBundle'
   | 'agentDefinitions.exportBundle' | 'agentDefinitions.validate' | 'agentDefinitions.tryRun'
   | 'agentDefinitions.tryRunPending' | 'agentDefinitions.tryRunAnswer'
@@ -49,6 +50,7 @@ export type PlatformRequestMethod = ChatMethod | ChatResourceMethod | WorkflowRu
   | 'mcp.create' | 'mcp.update' | 'mcp.read' | 'mcp.enable' | 'mcp.delete'
   | 'mcp.testConnection' | 'mcp.beginAuth' | 'mcp.cancelAuth' | 'mcp.revokeAuth'
   | 'orchestrator.sendAccepted' | 'runs.resumeNow' | 'runs.cancelPause' | 'threads.goal' | 'threads.setHidden' | 'threads.chainHold'
+  | 'threads.dismissArchiveKept'
 
 export type PlatformRequestErrorShape = import('./errors').AppErrorShape
 

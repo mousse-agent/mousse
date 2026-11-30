@@ -1,5 +1,6 @@
 import { BLOB_CHUNK_BYTES, DEFAULT_MAX_BLOB_BYTES, MAX_FRAME_BYTES } from '../../shared/net/limits'
 import { DEFAULT_SCAN_INTERVAL_MS } from '../../shared/netEngine/local'
+import { ROUTED_STAGE_PART_BYTES as UPLOAD_PART_BYTES } from '../../shared/bridge/routed'
 
 /**
  * Every limit of the network engine: a named default here, each overridable by one environment variable. The
@@ -19,6 +20,11 @@ export interface EngineLimits {
   maxBlobBytes: number
   /** Longest deadline a caller may give a call. */
   maxCallDeadlineMs: number
+  /**
+   * How long a call or a stream open to another computer waits for its connection when none is ready yet but one is
+   * coming up (the other computer is connected here, or this computer's connection is saying hello).
+   */
+  connectWaitMs: number
   /** How long a pairing's client waits for `mousse.hello` to be answered. */
   helloDeadlineMs: number
   /** How long this computer waits for a pairing that just connected to say its version (`net.info`). */
@@ -29,6 +35,16 @@ export interface EngineLimits {
   blobDeadlineMs: number
   /** How long an append waits. */
   appendDeadlineMs: number
+  /**
+   * How long the bytes of a value sent with a message (`stage.put` on the bulk lane) may go without the other computer
+   * saying it holds more. There is no total time: a slow link that keeps moving gets there.
+   */
+  uploadIdleMs: number
+  /**
+   * How often, in bytes, the computer taking such a value saves how much it holds and says so: what a restart on either
+   * side goes on from. A whole number of 32 KiB parts (`ROUTED_STAGE_PART_BYTES`).
+   */
+  uploadSaveBytes: number
   /** The least time a result lookup is given, however little of the call's own deadline is left. */
   resultWaitFloorMs: number
   /**
@@ -54,6 +70,13 @@ export interface EngineLimits {
   appInteractiveReserveBytes: number
   /** Streams one connection may have open, both directions counted; this computer queues its own opens past it. */
   appStreamsPerConnection: number
+  /**
+   * The first wait before a stream the other computer refused unread (no room there yet) opens again; each further
+   * refusal doubles it, up to `refusedStreamRetryMaxMs`, within the exchange's own deadline.
+   */
+  refusedStreamRetryFirstMs: number
+  /** The longest wait between two opens of a stream the other computer keeps refusing. */
+  refusedStreamRetryMaxMs: number
   /**
    * Bot streams (`mousse.botsub`, `mousse.botrpc`, `mousse.botview`) one connection may have open, counted apart from
    * `appStreamsPerConnection`: a bot open never queues behind thread opens. At most the helper's own bot places (16).
@@ -202,6 +225,17 @@ export interface EngineLimits {
 /** The helper's `APP_READ_AHEAD_BYTES`: a stream's credit must cover it before the helper reads that stream. */
 export const HELPER_READ_AHEAD_BYTES = 64 * 1024
 
+/**
+ * The read-ahead the helper runs with: it inherits this environment and reads `MOUSSE_NET_APP_READ_AHEAD_BYTES` once
+ * at startup, a whole number from 64 KiB to 16 MiB (any other value stops it from starting), else its default.
+ */
+export function helperReadAheadBytes(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.MOUSSE_NET_APP_READ_AHEAD_BYTES
+  if (raw === undefined || !/^[0-9]+$/.test(raw)) return HELPER_READ_AHEAD_BYTES
+  const value = Number(raw)
+  return value >= HELPER_READ_AHEAD_BYTES && value <= 16 * 1024 * 1024 ? value : HELPER_READ_AHEAD_BYTES
+}
+
 export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   maxMessageBytes: MAX_FRAME_BYTES,
   headerReserveBytes: 4 * 1024,
@@ -209,11 +243,14 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   blobChunkBytes: BLOB_CHUNK_BYTES,
   maxBlobBytes: DEFAULT_MAX_BLOB_BYTES,
   maxCallDeadlineMs: 24 * 60 * 60_000,
+  connectWaitMs: 5_000,
   helloDeadlineMs: 15_000,
   peerInfoDeadlineMs: 10_000,
   cancelDeadlineMs: 15_000,
   blobDeadlineMs: 120_000,
   appendDeadlineMs: 60_000,
+  uploadIdleMs: 60_000,
+  uploadSaveBytes: 256 * 1024,
   resultWaitFloorMs: 15_000,
   hubRoutedDeadlineMs: 30_000,
   renewIntervalMs: 60 * 60_000,
@@ -225,6 +262,8 @@ export const ENGINE_LIMIT_DEFAULTS: Readonly<EngineLimits> = Object.freeze({
   appStreamCreditBytes: 256 * 1024,
   appInteractiveReserveBytes: 1024 * 1024,
   appStreamsPerConnection: 32,
+  refusedStreamRetryFirstMs: 50,
+  refusedStreamRetryMaxMs: 1_000,
   botStreamsPerConnection: 16,
   appStreamQueueBytes: 1024 * 1024,
   appStreamQueueMaxBytes: 16 * 1024 * 1024,
@@ -284,11 +323,14 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   blobChunkBytes: 'MOUSSE_NET_ENGINE_BLOB_CHUNK_BYTES',
   maxBlobBytes: 'MOUSSE_NET_ENGINE_MAX_BLOB_BYTES',
   maxCallDeadlineMs: 'MOUSSE_NET_ENGINE_MAX_CALL_DEADLINE_MS',
+  connectWaitMs: 'MOUSSE_NET_ENGINE_CONNECT_WAIT_MS',
   helloDeadlineMs: 'MOUSSE_NET_ENGINE_HELLO_DEADLINE_MS',
   peerInfoDeadlineMs: 'MOUSSE_NET_ENGINE_PEER_INFO_DEADLINE_MS',
   cancelDeadlineMs: 'MOUSSE_NET_ENGINE_CANCEL_DEADLINE_MS',
   blobDeadlineMs: 'MOUSSE_NET_ENGINE_BLOB_DEADLINE_MS',
   appendDeadlineMs: 'MOUSSE_NET_ENGINE_APPEND_DEADLINE_MS',
+  uploadIdleMs: 'MOUSSE_NET_ENGINE_UPLOAD_IDLE_MS',
+  uploadSaveBytes: 'MOUSSE_NET_ENGINE_UPLOAD_SAVE_BYTES',
   resultWaitFloorMs: 'MOUSSE_NET_ENGINE_RESULT_WAIT_FLOOR_MS',
   hubRoutedDeadlineMs: 'MOUSSE_NET_ENGINE_HUB_ROUTED_DEADLINE_MS',
   renewIntervalMs: 'MOUSSE_NET_ENGINE_RENEW_INTERVAL_MS',
@@ -300,6 +342,8 @@ export const ENGINE_LIMIT_VARIABLES: Readonly<Record<keyof EngineLimits, string>
   appStreamCreditBytes: 'MOUSSE_NET_ENGINE_APP_STREAM_CREDIT_BYTES',
   appInteractiveReserveBytes: 'MOUSSE_NET_ENGINE_APP_INTERACTIVE_RESERVE_BYTES',
   appStreamsPerConnection: 'MOUSSE_NET_ENGINE_APP_STREAMS_PER_CONNECTION',
+  refusedStreamRetryFirstMs: 'MOUSSE_NET_ENGINE_REFUSED_STREAM_RETRY_FIRST_MS',
+  refusedStreamRetryMaxMs: 'MOUSSE_NET_ENGINE_REFUSED_STREAM_RETRY_MAX_MS',
   botStreamsPerConnection: 'MOUSSE_NET_ENGINE_BOT_STREAMS_PER_CONNECTION',
   appStreamQueueBytes: 'MOUSSE_NET_ENGINE_APP_STREAM_QUEUE_BYTES',
   appStreamQueueMaxBytes: 'MOUSSE_NET_ENGINE_APP_STREAM_QUEUE_MAX_BYTES',
@@ -386,6 +430,8 @@ export function readEngineLimits(env: NodeJS.ProcessEnv): {
       keep(key, 'can only be lowered')
     else limits[key] = value
   }
+  // Saved progress is a whole number of parts, so a file cut back after a restart lands where the state says.
+  if (limits.uploadSaveBytes % UPLOAD_PART_BYTES !== 0) keep('uploadSaveBytes', `is not a whole number of ${UPLOAD_PART_BYTES}-byte parts`)
   // A message must hold its header and a whole blob chunk; when it cannot, the three sizes keep their defaults,
   // which fit together.
   if (limits.headerReserveBytes + limits.blobChunkBytes > limits.maxMessageBytes)
@@ -415,6 +461,9 @@ export function readEngineLimits(env: NodeJS.ProcessEnv): {
   if (limits.helperRestartFirstMs > limits.helperRestartMaxMs)
     for (const key of ['helperRestartFirstMs', 'helperRestartMaxMs'] as const)
       keep(key, 'makes the first restart wait longer than the longest')
+  if (limits.refusedStreamRetryFirstMs > limits.refusedStreamRetryMaxMs)
+    for (const key of ['refusedStreamRetryFirstMs', 'refusedStreamRetryMaxMs'] as const)
+      keep(key, 'makes the first wait for a refused stream longer than the longest')
   // 1b §13.3 bounds: the request deadline within 1 s to 10 min; the maximum age only tightens; records are kept
   // at least twice the maximum age, so a request id is never seen as new a second time.
   if (limits.sshRequestDeadlineMs < 1000 || limits.sshRequestDeadlineMs > 600_000)

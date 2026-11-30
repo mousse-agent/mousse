@@ -73,7 +73,8 @@ describe('a bot\'s secret command is held as its commands are', () => {
         runId: 'r',
         modeFacts: { readOnly: false, agent: true, build: false },
         ...(caller === 'bot'
-          ? { bot: { appTools: new Set(['secret_run']), workspace: { roots: [], access: 'write', writeRoots: [], scratch, files } } }
+          // The bot's check allows the command (an ordinary one, `commandRisk`).
+          ? { bot: { appTools: new Set(['secret_run']), workspace: { roots: [], access: 'write', writeRoots: [], scratch, files }, check: () => ({ ok: true }) } }
           : { projectPath: files })
       } as never,
       toolCallId: 'c',

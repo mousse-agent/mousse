@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react'
 import type { StoreApi, UseBoundStore } from 'zustand'
-import { ArrowLeft, ArrowRight, ArrowShrink, Bot, Maximize, Minus, MoreVertical, Plus, RefreshCw, User, X } from '../../lib/icons'
+import { ArrowLeft, ArrowRight, ArrowShrink, Maximize, Minus, MoreVertical, Plus, RefreshCw, X } from '../../lib/icons'
 import { WATCHED_BROWSER_PANE, watchedBrowserPageSize, type WatchedBrowserDialog, type WatchedBrowserInput, type WatchedBrowserPageSize, type WatchedBrowserView } from '../../../shared/browser/watched'
 import { browserProblemForPerson } from '../../../shared/browser/navigation'
 import { BROWSER_WINDOW_LINE } from '../../../shared/browser/window'
@@ -17,14 +17,17 @@ import { pageAtZoom, useWatchedBrowserZoom, zoomRange } from './watchedBrowserZo
 import './watchedBrowser.css'
 
 /**
- * A browser without a window, large, where the person watches it and can take it over: a bot's split
- * view beside its chat, or a thread agent's in that thread's Browser panel. It shows the tab its user
- * follows, as pictures the service pushes while it is on screen, with the agent cursor over them. Its bar is
- * the thread browser's: Back, Forward, Reload, the address, who has it (the agent's or the person's icon), and its
- * menu (zoom). Who has it is also the switch: from the agent's, it takes the browser over for this window (the
- * agent's actions wait), and everything the person does then reaches the page in order, each input answered; from
- * the person's, it gives it back. As in the thread browser, using it takes it over too: a click on the page, Back,
- * Forward, Reload or an address. Another window that holds it is named, and can be taken over from here.
+ * A browser without a window, large, where the person watches it and can use it: a bot's split view beside its chat,
+ * or a thread agent's in that thread's Browser panel. It shows the tab its user follows, as pictures the service pushes
+ * while it is on screen, with the agent cursor over them. Its bar is the thread browser's: Back, Forward, Reload, the
+ * address and its menu (zoom).
+ *
+ * There is no switch. Using the page takes it for this window: a click, a wheel turn or a key on the page, Back,
+ * Forward, Reload or an address (from another window that holds it, or while the agent asks for the person, too). The
+ * agent's actions are then refused in plain words, and everything the person does reaches the page in order, each
+ * input answered. It goes back by itself 15 seconds after their last input, and at once on their clear signals: a
+ * message sent to the browser's user, the view closed or gone from the screen (`watchedBrowserStore`), or Give back,
+ * shown in the line under the picture only while they have it. That line always says who is using it, with no countdown.
  */
 
 /** How long, in a few characters: "8 s", "3 min", "2 h". */
@@ -154,8 +157,11 @@ function inputLine(health: ChannelHealth | undefined, note: { text: string; at: 
   return undefined
 }
 
-/** The page's dialog, answered here: the page waits for it and takes nothing else until then. */
-function PageDialog({ dialog, canAnswer, answer }: { dialog: WatchedBrowserDialog; canAnswer: boolean; answer(accept: boolean, text?: string): void }) {
+/**
+ * The page's dialog, answered here: the page waits for it and takes nothing else until then. Answering it uses the
+ * page (it takes the browser first); where it can't be answered from here, `hint` says why.
+ */
+function PageDialog({ dialog, canAnswer, hint, answer }: { dialog: WatchedBrowserDialog; canAnswer: boolean; hint?: string; answer(accept: boolean, text?: string): void }) {
   const [text, setText] = useState(dialog.defaultPrompt ?? '')
   const leaving = dialog.type === 'beforeunload'
   return <div className="watched-browser-dialog" role="alertdialog" aria-label="The page asks">
@@ -168,7 +174,7 @@ function PageDialog({ dialog, canAnswer, answer }: { dialog: WatchedBrowserDialo
           {dialog.type !== 'alert' && <button type="button" onClick={() => answer(false)}>{leaving ? 'Stay' : 'Cancel'}</button>}
           <button type="button" className="is-primary" onClick={() => answer(true, dialog.type === 'prompt' ? text : undefined)}>{leaving ? 'Leave' : 'OK'}</button>
         </div>
-        : <p className="watched-browser-dialog-hint">Take over to answer it.</p>}
+        : hint && <p className="watched-browser-dialog-hint">{hint}</p>}
     </div>
   </div>
 }
@@ -269,20 +275,25 @@ function BrowserMenu({ at, anchor, onClose, children }: { at: { x: number; y: nu
   </FloatingPortal>
 }
 
+/** How it goes back, for the tooltip of the line while the person has it. */
+const GOES_BACK = 'It goes back after 15 seconds without your input, or at once when you send a message, close the browser or press Give back.'
+
 /**
- * Who has the browser, beside the address (`BrowserAgentStatus`'s look): the agent's icon, or the person's once
- * this window holds it. Pressed, it takes the browser over, or gives it back.
+ * Who is using the browser, in the line under the picture when nothing else is to be said: `user` ("Noobesh", "The
+ * agent"), or the person, here, in its own window or in another window. `blocked`: why this window can only watch.
  */
-function ControlToggle({ user, held, elsewhere, busy, blocked, take, giveBack }: { user: string; held: boolean; elsewhere: boolean; busy: boolean; blocked?: string; take(): void; giveBack(): void }) {
-  const owner = held ? 'human' : 'agent'
-  const Icon = held ? User : Bot
-  // Taking over is refused here (`blocked`, its reason): greyed, with the reason as its tooltip. A hold it has is still given back.
-  const refused = !held && blocked !== undefined
-  const title = held ? 'You have it. Give it back' : refused ? blocked : elsewhere ? 'Held in another window. Take it over here' : `${user} has it. Take it over`
-  return <button type="button" className={`browser-toolbar-btn browser-access browser-access-${owner} watched-browser-control`} data-state={owner}
-    aria-label={held ? 'Give back' : 'Take over'} aria-pressed={held} title={title} disabled={busy || refused} onClick={held ? giveBack : take}>
-    <Icon size={14} className="browser-access-icon" aria-hidden="true" />
-  </button>
+export function holdingLine(holding: WatchedBrowserHolding, user: string, blocked?: string): { text: string; detail?: string } {
+  switch (holding) {
+    case 'this-window': return { text: `You're using it. ${user} waits.`, detail: GOES_BACK }
+    case 'window': return { text: `You're using it in its own window. ${user} waits.`, detail: GOES_BACK }
+    case 'another-window': return blocked !== undefined
+      ? { text: `You're using it in another window · ${blocked}`, detail: blocked }
+      : { text: `You're using it in another window. ${user} waits.`, detail: 'Use the page to use it here.' }
+    case 'agent': return blocked !== undefined
+      ? { text: `${user} is using it · ${blocked}`, detail: blocked }
+      : { text: `${user} is using it`, detail: 'Click, scroll or type in the page to use it yourself.' }
+    case 'closed': return { text: '' }
+  }
 }
 
 export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { percent?: number } }>({ kit, browserKey, label, user, view: given, line, lineDetail, closed, open, fullScreen, className, blocked, remote }: {
@@ -294,8 +305,8 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
   /** Who uses it ("Noobesh", "The agent"). */
   user: string
   view: V
-  /** The line under the picture when nothing else is to be said (none when empty). */
-  line(holding: WatchedBrowserHolding): string
+  /** The line under the picture when nothing else is to be said, where it is not who uses it (`holdingLine`): undefined for that. */
+  line?(holding: WatchedBrowserHolding): string | undefined
   /** Its tooltip. */
   lineDetail?(holding: WatchedBrowserHolding): string | undefined
   /** What the stage shows while the browser is closed, given the address the person typed. */
@@ -306,8 +317,8 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
   fullScreen?: WatchedBrowserFullScreen
   className?: string
   /**
-   * Why this window can only watch (a bot of another computer at Use, or that computer offline): taking over, the page
-   * and the address are refused, and Take over says this as its tooltip.
+   * Why this window can only watch (a bot of another computer at Use, or that computer offline): the page and the
+   * address are refused, and the line under the picture says this.
    */
   blocked?: string
   /**
@@ -331,17 +342,27 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
   // In a real window of its own: the person uses it there, and nothing is pictured or sent from here.
   const windowed = view.open && Boolean(view.windowed)
   const drives = owner && !windowed
-  const url = view.tab?.url ?? ''
-  const [address, setAddress] = useState(url)
+  // The shown tab's address: its entry in the tab list when the browser lists them (fresh at once when another tab is
+  // shown), else the followed tab's.
+  const url = view.tabs?.find((tab) => tab.id === view.tabId)?.url ?? view.tab?.url ?? ''
+  // A blank tab's address is empty, as a browser's new tab is: what the person types is the whole address.
+  const blank = !url || url === 'about:blank'
+  const [address, setAddress] = useState(blank ? '' : url)
   const editing = useRef(false)
   const frame = useRef<HTMLDivElement>(null)
   const stage = useRef<HTMLDivElement>(null)
   const keys = useRef<HTMLTextAreaElement>(null)
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | 'bar' | null>(null)
   const menuButton = useRef<HTMLButtonElement>(null)
-  useEffect(() => { if (!editing.current) setAddress(url) }, [url])
-  // Taken over here: the page has the keyboard at once, so typing, copy and paste work without a click first.
-  useEffect(() => { if (drives) keys.current?.focus({ preventScroll: true }) }, [drives])
+  useEffect(() => { if (!editing.current) setAddress(blank ? '' : url) }, [url, blank])
+  // Taken over here: the page has the keyboard at once, so typing, copy and paste work without a click first. A blank
+  // tab of the person's (a new one) gives the address the keyboard instead, as a browser's new tab does.
+  const addressInput = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    if (!drives) return
+    if (blank) addressInput.current?.focus({ preventScroll: true })
+    else keys.current?.focus({ preventScroll: true })
+  }, [drives, view.tabId, blank])
   // The page's field goes with the hold (taken in another window, given back) or the view: a field removed while it had
   // the keyboard may never hear its blur, so the app gets its zoom keys back here too.
   useEffect(() => {
@@ -363,13 +384,32 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
   const now = useNow(Boolean(view.open && stream && !stream.live) || fresh)
   const status = watchedBrowserStatus(view, stream, user, now)
   const quiet = view.open && !status.live && Boolean(status.detail)
+  // Someone else has it (the agent, another window, or nobody while the agent asks for the person): using the page
+  // takes it for this window. Watching only (`blocked`), or in a real window, it can't be.
+  const takes = view.open && !windowed && !owner && blocked === undefined
+  const usable = drives || takes
+  /**
+   * The Take over under way: every use of the page meanwhile waits for it, in order, and none starts a second. While
+   * another change of who holds it is under way (a Give back), the page is not taken.
+   */
+  const taking = useRef<Promise<boolean> | null>(null)
+  const take = (): Promise<boolean> => {
+    if (taking.current) return taking.current
+    if (store().busy) return Promise.resolve(false)
+    return taking.current = store().takeOver(browserKey, elsewhere)
+      .then(() => Boolean(store().holds[browserKey]), () => false)
+      .finally(() => { taking.current = null })
+  }
   const input = useBrowserInput({
     owner: drives, view, frame, keys,
     send: (entry, picture) => store().send(browserKey, entry, picture),
     note: (text) => say(text),
     zoom: changeZoom,
-    menu: (at) => setMenuAt(at)
+    menu: (at) => setMenuAt(at),
+    ...(takes ? { take } : {})
   })
+  // The view is on screen: one that leaves it (another bot or thread shown, its panel collapsed) gives back what it held.
+  useEffect(() => store().viewShown(browserKey), [browserKey, store])
   function say(text: string) {
     kit.useStore.setState((state) => ({ inputNote: { ...state.inputNote, [browserKey]: { text, at: Date.now() } } }))
   }
@@ -377,21 +417,16 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
   const computer = useAppStore((state) => localDeviceName(state.appInfo?.deviceName))
   const said = drives ? inputLine(health, note, computer, now) : undefined
   const send = (entry: WatchedBrowserInput) => { input.send(entry) }
-  // The agent has it (not another window): using the page takes it over first, as in the thread browser.
-  const takes = view.open && !windowed && !owner && !elsewhere && blocked === undefined
-  const usable = drives || takes
-  /** Takes the browser over when this window does not hold it yet; then `then`, once it does. */
+  /** Takes the browser when this window does not hold it yet; then `then`, once it does. */
   const using = async (then: () => void) => {
     if (!drives) {
-      if (!takes) return
-      await store().takeOver(browserKey)
-      if (!store().holds[browserKey]) return
+      if (!takes || !await take()) return
     }
     then()
   }
   const act = (entry: WatchedBrowserInput) => void using(() => send(entry))
   /**
-   * A press on the page while the agent has it: taken over, and the press lands where it was made. Still held once the
+   * A press on the page while someone else has it: taken, and the press lands where it was made. Still held once the
    * browser is this window's, it stays down (a drag selects text); let go of before, it is a click; cancelled before
    * (the system took the pointer), nothing reaches the page.
    */
@@ -418,12 +453,33 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
       window.removeEventListener('pointercancel', cancel, true)
     })
   }
+  /**
+   * A key on the page (focused with Tab) while someone else has it: taken, and the key reaches the page. Tab, Escape,
+   * a modifier alone, the app's own shortcuts (with Control or Command) and keys in the page's dialog stay theirs.
+   */
+  const takeOnKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    // Typing in the page's dialog (its answer field, its buttons) is the dialog's, not the page's.
+    if (event.target instanceof Element && event.target.closest('.watched-browser-dialog, .watched-browser-closed')) return
+    if (busy || event.ctrlKey || event.metaKey || ['Tab', 'Escape', 'Shift', 'Alt', 'Control', 'Meta', 'CapsLock', 'Unidentified', 'Dead'].includes(event.key) || event.nativeEvent.isComposing) return
+    event.preventDefault()
+    const modifiers = (event.altKey ? BROWSER_MODIFIERS.alt : 0) | (event.shiftKey ? BROWSER_MODIFIERS.shift : 0)
+    const text = [...event.key].length === 1 ? event.key : undefined
+    const key = { key: event.key, code: event.code, keyCode: event.keyCode, modifiers }
+    void using(() => {
+      send({ kind: 'keys', type: 'down', ...key, ...(text ? { text } : {}) })
+      send({ kind: 'keys', type: 'up', ...key })
+    })
+  }
   const holding: WatchedBrowserHolding = owner ? (windowed ? 'window' : 'this-window') : elsewhere ? 'another-window' : view.open ? 'agent' : 'closed'
 
-  // The line under the picture: an error, the page's problem, a quiet status, else the view's own line, if any.
+  // The line under the picture: what the person's input meets, an error, the page's problem, a quiet status, else
+  // who is using it. Always there, one line tall: nothing under the picture moves when it changes.
   const problem = view.open && view.problem ? browserProblemForPerson(view.problem) : undefined
-  const noteText = error ? error : problem ? problem.line : quiet ? status.text : line(holding)
-  const noteTitle = error ? errorDetail ?? undefined : problem ? problem.detail : quiet ? status.detail : lineDetail?.(holding) ?? noteText
+  const who = holdingLine(holding, user, blocked)
+  const ownLine = line?.(holding)
+  const noteText = said ? said.text : error ? error : problem ? problem.line : quiet ? status.text : ownLine ?? who.text
+  const noteTitle = said ? said.detail ?? said.text : error ? errorDetail ?? error : problem ? problem.detail : quiet ? status.detail
+    : lineDetail?.(holding) ?? (ownLine !== undefined ? ownLine : who.detail ?? who.text)
 
   const go = () => {
     editing.current = false
@@ -475,41 +531,40 @@ export function WatchedBrowserPane<V extends WatchedBrowserView & { setup?: { pe
       <button type="button" className="browser-toolbar-btn" aria-label="Reload" title="Reload" disabled={!usable || busy} onClick={() => act({ kind: 'reload' })}><RefreshCw size={16} className={view.open && view.loading ? 'spin' : undefined} /></button>
       <form className={`browser-url-form watched-browser-address${view.open && view.loading ? ' is-loading' : ''}`} onSubmit={(event) => { event.preventDefault(); go() }}
         aria-busy={view.open && view.loading ? true : undefined}>
-        <input className="browser-url-input" aria-label={`${label} address`} value={address} readOnly={view.open ? !usable : !open || blocked !== undefined} placeholder="Search or enter URL"
+        <input ref={addressInput} className="browser-url-input" aria-label={`${label} address`} value={address} readOnly={view.open ? !usable : !open || blocked !== undefined} placeholder="Search or enter URL"
           onFocus={() => { editing.current = true }} onBlur={() => { editing.current = false }} onChange={(event) => setAddress(event.target.value)} spellCheck={false} />
       </form>
-      {/* Give back also closes a window an older app opened it in. */}
-      {view.open && <ControlToggle user={user} held={owner} elsewhere={elsewhere} busy={busy} {...(blocked !== undefined ? { blocked } : {})}
-        take={() => void store().takeOver(browserKey, elsewhere)} giveBack={() => void store().giveBack(browserKey)} />}
       <button ref={menuButton} type="button" className={`browser-toolbar-btn${menuAt === 'bar' ? ' active' : ''}`} aria-label="Browser menu" title="More"
         aria-haspopup="menu" aria-expanded={menuAt === 'bar'} onClick={() => setMenuAt(menuAt === 'bar' ? null : 'bar')}><MoreVertical size={16} /></button>
       {fullScreen && <button type="button" className="browser-toolbar-btn" aria-label={fullScreen.on ? 'Exit full screen' : 'Full screen'} title={fullScreen.on ? 'Exit full screen' : 'Full screen'}
         aria-pressed={fullScreen.on} onClick={fullScreen.toggle}>{fullScreen.on ? <ArrowShrink size={16} /> : <Maximize size={16} />}</button>}
-      <button type="button" className="browser-toolbar-btn" aria-label="Close the browser view" title="Close" onClick={() => store().closePane()}><X size={16} /></button>
+      <button type="button" className="browser-toolbar-btn" aria-label="Close the browser view" title="Close" onClick={() => store().closePane(browserKey)}><X size={16} /></button>
     </header>
     <div className="watched-browser-stage" ref={stage}>
       <WatchedBrowserFrame label={label} view={view} frameRef={frame} className={drives ? 'is-held' : takes ? 'is-takeable' : undefined}
-        title={takes && !busy ? 'Click to take over' : undefined} {...(windowed ? {} : drives ? input.frameHandlers : takes ? { onPointerDown: takeOnPress } : {})}>
+        {...(windowed ? {} : drives ? input.frameHandlers : takes ? { onPointerDown: takeOnPress, onKeyDown: takeOnKey, tabIndex: 0, 'aria-label': `Use ${label}` } : {})}>
         {input.marks.map((mark) => <span key={mark.seq} className={`watched-browser-mark is-${mark.state}`} style={{ left: `${mark.left}%`, top: `${mark.top}%` }} aria-hidden />)}
         {drives && <textarea ref={keys} className="watched-browser-keys" aria-label={`Type into ${label}`} autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false}
           {...input.keyHandlers}
           // While the page has the keyboard, the zoom keys are its (this view's zoom), not the app's.
           onFocus={() => pageKeyboard(true)}
           onBlur={() => { pageKeyboard(false); input.keyHandlers.onBlur() }} />}
-        {view.open && !windowed && view.dialog && <PageDialog key={`${view.dialog.type}:${view.dialog.message}`} dialog={view.dialog} canAnswer={owner}
-          answer={(accept, text) => send({ kind: 'dialog', accept, ...(text !== undefined ? { text } : {}) })} />}
+        {view.open && !windowed && view.dialog && <PageDialog key={`${view.dialog.type}:${view.dialog.message}`} dialog={view.dialog} canAnswer={usable}
+          {...(blocked !== undefined ? { hint: blocked } : {})}
+          answer={(accept, text) => act({ kind: 'dialog', accept, ...(text !== undefined ? { text } : {}) })} />}
         {drives && !view.dialog && view.chooser && <FileRequest chooser={view.chooser}
           {...(remote ? {} : { choose: () => void store().chooseFiles(browserKey, view.chooser!) })} cancel={() => send({ kind: 'files' })} />}
         {!view.open && !view.setup && <div className="watched-browser-closed">{closed(address.trim())}</div>}
         {windowed && <div className="watched-browser-closed"><p>{BROWSER_WINDOW_LINE}</p></div>}
       </WatchedBrowserFrame>
     </div>
-    {said
-      ? <p className="watched-browser-note is-input" role="status" title={said.detail ?? said.text}>
-        <span>{said.text}</span>
-        {said.retry && <button type="button" className="watched-browser-retry" onClick={() => store().retry(browserKey)}>Retry</button>}
-      </p>
-      : noteText && <p className={`watched-browser-note${quiet ? ' is-quiet' : ''}`} role="status" title={noteTitle}>{noteText}</p>}
+    <p className={`watched-browser-note${said ? ' is-input' : quiet && !error && !problem ? ' is-quiet' : ''}`} role="status" title={noteTitle || undefined}>
+      <span>{noteText}</span>
+      {said?.retry && <button type="button" className="watched-browser-retry" onClick={() => store().retry(browserKey)}>Retry</button>}
+      {/* Only while this window has it. Give back also closes a window an older app opened it in. */}
+      {owner && <button type="button" className="watched-browser-give-back" title="Give the browser back"
+        disabled={busy} onClick={() => void store().giveBack(browserKey)}>Give back</button>}
+    </p>
     {menuAt && <BrowserMenu at={menuAt} anchor={menuButton} onClose={closeMenu}>
       {menuAt !== 'bar' && <>
         <button type="button" role="menuitem" disabled={!drives} onClick={() => { closeMenu(true); send({ kind: 'copy', cut: true }) }}><span>Cut</span><kbd>{shortcut('X')}</kbd></button>

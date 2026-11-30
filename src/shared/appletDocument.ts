@@ -3,7 +3,7 @@ import {
   validateAppletAppearance,
   type AppletAppearance
 } from './appletAppearance'
-import { APPLET_HOST_STYLES, DEFAULT_APPLET_APPEARANCE } from './appletAppearanceStyles'
+import { APPLET_HOST_STYLES, DEFAULT_APPLET_APPEARANCE, LIGHT_APPLET_SURFACES } from './appletAppearanceStyles'
 import { APPLET_ICON_GEOMETRY, APPLET_ICON_ALIASES } from './appletIcons'
 
 export interface AppletSource {
@@ -78,7 +78,7 @@ export function appletDocument(
   if(!safe(value.fontFamily)||!safe(value.fontSize)||!value.tokens||typeof value.tokens!=='object'||Array.isArray(value.tokens))return false;
   const tokens={};for(const key of appearanceTokens){const token=value.tokens[key];if(token!==undefined){if(!safe(token))return false;tokens[key]=token}}
   currentAppearance=Object.freeze({theme:value.theme,colorScheme:value.colorScheme,fontFamily:value.fontFamily,fontSize:value.fontSize,reducedMotion:value.reducedMotion,tokens:Object.freeze(tokens)});
-  const fallback={...defaultAppearance.tokens,...(value.colorScheme==='light'?{'--surface-base':'#ffffff','--surface-strong':'#f4f4f7','--surface-soft':'#ececf2','--surface-muted':'#e8e8ee','--surface-elevated':'#ffffff','--bg-primary':'#ffffff','--bg-secondary':'#f4f4f7','--bg-tertiary':'#ececf2','--text-primary':'#20212a','--text-secondary':'#515360','--text-muted':'#777987','--border':'#d7d8e0'}:{})};
+  const fallback={...defaultAppearance.tokens,...(value.colorScheme==='light'?${json(LIGHT_APPLET_SURFACES)}:{})};
   const root=document.documentElement;for(const key of appearanceTokens){const token=tokens[key]??fallback[key];if(token!==undefined)root.style.setProperty(key,token);else root.style.removeProperty(key)}
   root.style.setProperty('--mousse-color-scheme',value.colorScheme);root.style.setProperty('--mousse-font-family',value.fontFamily);root.style.setProperty('--mousse-font-size',value.fontSize);root.dataset.theme=value.theme;root.dataset.mousseReducedMotion=String(value.reducedMotion);
   document.dispatchEvent(new CustomEvent('mousse-appearance-change',{detail:currentAppearance}));return true;

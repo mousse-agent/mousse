@@ -131,7 +131,7 @@ const DELEGATION_TOOLS: Tool[] = [
       access: Type.Optional(Type.Union([Type.Literal('read-only'), Type.Literal('write')])),
       contextMode: Type.Optional(Type.Union([Type.Literal('continue'), Type.Literal('fresh')])), resumeResult: Type.Optional(Type.Boolean()) }) },
   { name: 'list_subagents', description: 'List your subagents, one row per subagent: title, childThreadId, state, latest delegationId, whether a result is unread, workspace, provider and model, and for one on another computer, that computer and remoteThreadId, its thread there (the id thread_read and the other thread tools take).', parameters: Type.Object({}) },
-  { name: 'computer_list', description: 'List the user\'s other computers you may start subagents or threads on (thread_create with computer): name, whether it is online, whether the user allowed it, and whether it has this repository. The threads of a computer the user allowed can also be listed and searched (thread_list and thread_search with computer) and read by their ids. Starts nothing.', parameters: Type.Object({}) },
+  { name: 'computer_list', description: 'List the user\'s other computers you may start subagents or threads on (thread_create with computer): name, whether it is online, and whether it has this repository. Each of them decides what your agents may do there. Their threads can also be listed and searched (thread_list and thread_search with computer) and read by their ids. A computer paired one way (it uses this one, which never calls it) is not listed; naming one is refused with computer_not_used. Starts nothing.', parameters: Type.Object({}) },
   { name: 'model_list', description: 'List the agents and models you can start a subagent or a thread (thread_create) on, as the model picker offers them: each entry\'s instanceId and name, whether it is ready (else why not), whether it can run subagents, and its models with their reasoning levels (effort). current is what you run on. Match the model the user names to a model id here; never guess ids. computer (a name from computer_list) lists that computer\'s instead, for thread_create computer. Starts nothing.',
     parameters: Type.Object({ computer: Type.Optional(Type.String()) }) }
 ]
@@ -173,9 +173,13 @@ export async function dispatchDelegationTool(host: DelegationToolHost, toolCall:
   const args = (toolCall.arguments ?? {}) as Record<string, unknown>
   const call: DelegationToolCall = { toolCallId: toolCall.id }
   switch (toolCall.name) {
+    // `thread_create kind: subagent` (`delegate_task` is its old name): its refusals name the tool and arguments it lists.
     case 'delegate_task': {
-      const prompt = requireString(args, 'prompt', 'delegate_task requires a prompt')
-      if (args.workspace !== 'isolated' && args.workspace !== 'shared') throw new Error('delegate_task requires workspace isolated or shared')
+      const prompt = requireString(args, 'prompt', 'thread_create kind "subagent" needs message: its task, standing on its own.')
+      // `isolated` unless the call names it (docs/plans/tool-api.md §2.10).
+      const workspace = args.workspace ?? 'isolated'
+      if (workspace !== 'isolated' && workspace !== 'shared')
+        throw new Error('workspace of kind "subagent" is "isolated" (the default: a worktree of its own) or "shared" (your own folder).')
       if (args.wake !== undefined && args.wake !== 'always' && args.wake !== 'settled_only') throw new Error('wake must be always or settled_only')
       if (args.readOnly !== undefined && typeof args.readOnly !== 'boolean') throw new Error('readOnly must be true or false')
       for (const key of ['instanceId', 'provider', 'model', 'effort', 'role'] as const)
@@ -185,8 +189,8 @@ export async function dispatchDelegationTool(host: DelegationToolHost, toolCall:
         throw new Error('maxMinutes must be a whole number, at least 1')
       if (args.maxMinutes !== undefined && args.computer === undefined) throw new Error('maxMinutes applies only with computer')
       if (args.effort !== undefined && args.model === undefined) throw new Error('effort needs model: name the model (model_list shows yours as current) with its reasoning level')
-      const title = requireString(args, 'title', 'delegate_task requires a title: a short role-like name for the subagent, such as "API reviewer"').trim()
-      return host.delegateTask({ prompt, title, workspace: args.workspace, wake: args.wake as DelegateTaskInput['wake'],
+      const title = requireString(args, 'title', 'thread_create kind "subagent" needs title: a short role-like name, such as "API reviewer", that you address it by later.').trim()
+      return host.delegateTask({ prompt, title, workspace, wake: args.wake as DelegateTaskInput['wake'],
         instanceId: args.instanceId as string | undefined, provider: args.provider as string | undefined, model: args.model as string | undefined, role: args.role as string | undefined,
         ...(args.effort !== undefined ? { effort: (args.effort as string).trim() } : {}),
         ...(args.readOnly === true ? { readOnly: true } : {}),

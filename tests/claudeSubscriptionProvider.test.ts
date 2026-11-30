@@ -743,8 +743,9 @@ describe('Claude Subscription native provider', () => {
     it.each(['logout', 'stop'] as const)('%s waits until the waiting process has ended and its place is gone', async (method) => {
       const { started, query } = processes()
       const { service, home } = fixture((input) => {
-        // The waiting process, as the SDK starts it: through the spawner Mousse hands it, in its place.
-        if (started.length === 1) input.options.spawnClaudeCodeProcess!({ command: nodeExecutable, args: ['-e', 'setInterval(() => {}, 1000)'], cwd: input.options.cwd!, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }, signal: new AbortController().signal })
+        // The waiting process, as the SDK starts it: through the spawner Mousse hands it, in its place, with the full
+        // environment Mousse gives Claude Code. On Windows the job's supervisor runs with that environment too.
+        if (started.length === 1) input.options.spawnClaudeCodeProcess!({ command: nodeExecutable, args: ['-e', 'setInterval(() => {}, 1000)'], cwd: input.options.cwd!, env: process.env, signal: new AbortController().signal })
         return query(input)
       }, true, undefined, [{ id: 'haiku', label: 'Haiku' }])
       await service.status()
@@ -2196,5 +2197,41 @@ describe('a plan usage limit (one-shot query)', () => {
     service.commitFailed('thread', 'H1 + request')
     await service.chat({ ...chatInput(home), history: 'H1 + request' })
     expect(inputs[1].options.resume).toBeUndefined()
+  })
+})
+
+// Each turn waits for a `claude auth status` of its own (`turnSignIn`): the one its setup started (`warm`, while the
+// workspace and snapshots are prepared) or the one its start ran because the last was due. Neither runs twice, and a
+// reading taken before the turn, or under another account subject, never stands for it.
+describe("a Claude turn's own sign-in check", () => {
+  it('counts one check per turn, two when the account changed after the turn\'s setup checked it', async () => {
+    const { accountSubject, saveKey } = managedDropIn()
+    saveKey('first-fixture-key')
+    const query = vi.fn(() => fakeQuery([result]))
+    const f = fixture(query, true, undefined, undefined, { accountSubject })
+    const checks = () => f.runAuth.mock.calls.length
+    try {
+      const turns: Array<{ case: string; warm: boolean; change?: string; checks: number }> = [
+        { case: 'first turn, no reading yet: the due check is the turn\'s', warm: false, checks: 1 },
+        { case: 'no warm: the last turn\'s reading is not this one\'s', warm: false, checks: 1 },
+        { case: 'warmed: the setup\'s check is the turn\'s', warm: true, checks: 1 },
+        { case: 'warmed, then the key changed: the turn checks again', warm: true, change: 'second-fixture-key', checks: 2 }
+      ]
+      const seen: Array<{ case: string; checks: number }> = []
+      for (const turn of turns) {
+        const before = checks()
+        if (turn.warm) f.service.warm('thread')
+        if (turn.change) {
+          await vi.waitFor(() => expect(checks()).toBe(before + 1))
+          saveKey(turn.change)
+        }
+        const reply = await f.service.chat(chatInput(f.home)).catch((error: Error) => `${turn.case}: ${error.message}`)
+        expect(reply).toBe('hello')
+        seen.push({ case: turn.case, checks: checks() - before })
+      }
+      expect(seen).toEqual(turns.map((turn) => ({ case: turn.case, checks: turn.checks })))
+    } finally {
+      await f.service.stop()
+    }
   })
 })

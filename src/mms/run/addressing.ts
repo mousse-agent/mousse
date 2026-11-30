@@ -1,4 +1,5 @@
 import { parseQualifiedId } from '../../shared/threadRef'
+import { botNamed } from '../../shared/bots/personal/botMessages'
 import { normalizeSubagentTitle } from './delegation/subagentAddress'
 
 /**
@@ -85,10 +86,10 @@ export interface AddressSources {
   /** The mirror threads of the native helpers the thread's runs started. */
   helpersOf?(threadId: string): Array<{ threadId: string; title: string }>
   titleOf(threadId: string): string | undefined
-  /** A thread of this computer has this id. */
+  /** A thread of this computer has this id. Any text may be asked: one that can't be an id is not one, never an error. */
   exists(threadId: string): boolean
   /** The bots the caller may reach as `reach` says; never called for `none`. */
-  botsFor?(callerThreadId: string, reach: Exclude<BotReach, 'none'>): Array<{ botId: string; name: string }>
+  botsFor?(callerThreadId: string, reach: Exclude<BotReach, 'none'>): Array<{ botId: string; name: string; computer?: string }>
 }
 
 /** The reserved word or prefix `title` is or starts with; a subagent may not be titled so. Undefined when it is free. */
@@ -99,9 +100,14 @@ export function reservedAddressTitle(title: string): string | undefined {
   return (RESERVED_ADDRESS_WORDS as readonly string[]).includes(word) ? word : undefined
 }
 
-/** Whether `value` is an address that has to be resolved, rather than an id that names its thread as it is. */
+/**
+ * Whether `value` is an address that has to be resolved, rather than an id that names its thread as it is. A
+ * `child:`, `sibling:` or `bot:` form is an address before any id is looked up: no thread id has a colon.
+ */
 export function isNamedAddress(value: string, sources: Pick<AddressSources, 'exists'>): boolean {
-  return parseQualifiedId(value) === undefined && !sources.exists(value.trim())
+  const trimmed = value.trim()
+  if (PREFIXED.test(trimmed)) return true
+  return parseQualifiedId(trimmed) === undefined && !sources.exists(trimmed)
 }
 
 /** A member of a thread's family, with the thread it sits under (none for the parent). */
@@ -225,8 +231,7 @@ export function resolveAddress(sources: AddressSources, callerThreadId: string, 
       default: {
         const reach = options.bots ?? 'none'
         const bots = reach === 'none' ? [] : sources.botsFor?.(callerThreadId, reach) ?? []
-        const wanted = name.replace(/\s+/g, ' ').trim().toLowerCase()
-        const matches = bots.filter((bot) => bot.botId === name.trim() || bot.name.replace(/\s+/g, ' ').trim().toLowerCase() === wanted)
+        const matches = bots.filter((bot) => botNamed(bot, name))
         const candidates = bots.map((bot) => ({ botId: bot.botId, title: bot.name, relation: 'bot' as const }))
         if (matches.length === 1) return { ok: true, address, targets: [{ kind: 'bot', botId: matches[0].botId, name: matches[0].name }], many: false }
         if (matches.length > 1) return { ok: false, reason: 'ambiguous_address', message: `More than one bot you may reach is named "${name.trim()}".`, candidates: matches.map((bot) => ({ botId: bot.botId, title: bot.name, relation: 'bot' as const })) }

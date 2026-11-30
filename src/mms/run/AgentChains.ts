@@ -9,6 +9,12 @@ import type { RunStore } from './RunStore'
  */
 export const CHAIN_BUDGET = 12
 
+/**
+ * The receipt of a repeat that joined the first copy of its message (issue #2044): its key replays that copy's request
+ * (`joinedKey`), and `fingerprint` names the message it was, so the key used for another message is a conflict.
+ */
+export const JOINED_SEND_COMMAND = 'send_joined'
+
 /** What a held message is: a `thread_send` of work, or a note that asks for attention. */
 export type ChainHoldKind = 'work' | 'note'
 
@@ -36,6 +42,8 @@ export interface ChainHoldRecord {
   /** What sending it again needs, as its sender wrote it. */
   payload: unknown
   status: ChainHoldStatus
+  /** What settling it recorded: a failed Continue's `reason`. */
+  result?: unknown
 }
 
 export interface ChainMessage {
@@ -49,11 +57,23 @@ export interface ChainMessage {
   payload: unknown
   /** False for a message that cannot wait (a steer, a queue change on another thread): refused at the budget. */
   holdable?: boolean
+  /**
+   * The same message again (issue #2044): a held message of the chain it matches becomes this one too, and `join` records
+   * that, in the transaction that finds it, instead of a second hold.
+   */
+  sameAs?: { matches(hold: ChainHoldRecord): boolean; join(hold: ChainHoldRecord): void }
+  /**
+   * A sender on another computer (issue #2045), whose chain this computer names `remote:<computer>:<hash>` (`remoteChainId`) and keeps no
+   * record of until the sender's own count passes the limit (`over`). Then the chain starts here at its budget, on the
+   * thread the message is for (`rootThreadId`, where the card shows), so the message is held; after Continue the chain
+   * counts its later messages in this computer's budget, as a chain of this computer does.
+   */
+  remote?: { rootThreadId: string; over: boolean }
 }
 
 export type ChainAdmission =
   | { status: 'go'; chainId: string; seq: number }
-  | { status: 'held'; chainId: string; hold: ChainHoldRecord; replayed: boolean }
+  | { status: 'held'; chainId: string; hold: ChainHoldRecord; replayed: boolean; joined?: true }
 
 /** The chain a run's messages belong to: the one its run carries, or for a run nothing carried on, its own. */
 export function chainIdOf(store: RunStore, runId: string): string {
@@ -70,6 +90,23 @@ export class AgentChains {
   get(chainId: string): AgentChainRecord | null {
     const row = this.db.statement('SELECT * FROM agent_chains WHERE chain_id = ?').get(chainId)
     return row ? toChain(row) : null
+  }
+
+  /** The hold a request made, whatever became of it. */
+  holdByRequestKey(requestKey: string): ChainHoldRecord | null {
+    const row = this.db.statement('SELECT * FROM agent_chain_holds WHERE request_key = ?').get(requestKey)
+    return row ? toHold(row) : null
+  }
+
+  /** Holds sent by Continue whose notify watches are not made yet (`holdAsksNotify`): a restart makes them. */
+  pendingWatchHolds(): ChainHoldRecord[] {
+    return this.db.statement("SELECT * FROM agent_chain_holds WHERE status = 'continued' AND json_extract(result, '$.watches') = 'pending' ORDER BY settled_at, rowid").all().map(toHold)
+  }
+
+  /** Records that a sent hold's watches were made; false when that was recorded already. */
+  watchesMade(holdId: string): boolean {
+    const changed = this.db.statement("UPDATE agent_chain_holds SET result = ? WHERE hold_id = ? AND json_extract(result, '$.watches') = 'pending'").run(stableStringify({ watches: 'made' }), holdId)
+    return Number(changed.changes) === 1
   }
 
   getHold(holdId: string): ChainHoldRecord | null {
@@ -94,6 +131,22 @@ export class AgentChains {
       .map((row) => String(row.root))
   }
 
+  /** The latest holds for `targetThreadId` of chains whose ids start with `chainPrefix`, newest first, whatever became of them. */
+  holdsTo(targetThreadId: string, chainPrefix: string, limit = 50): ChainHoldRecord[] {
+    return this.db
+      .statement('SELECT * FROM agent_chain_holds WHERE target_thread_id = ? AND substr(chain_id, 1, ?) = ? ORDER BY created_at DESC, rowid DESC LIMIT ?')
+      .all(targetThreadId, chainPrefix.length, chainPrefix, limit)
+      .map(toHold)
+  }
+
+  /** What is held now of chains whose ids start with `chainPrefix`, oldest first. */
+  heldWithPrefix(chainPrefix: string): ChainHoldRecord[] {
+    return this.db
+      .statement("SELECT * FROM agent_chain_holds WHERE status = 'held' AND substr(chain_id, 1, ?) = ? ORDER BY created_at, rowid")
+      .all(chainPrefix.length, chainPrefix)
+      .map(toHold)
+  }
+
   /** The chain's held messages, oldest first. */
   heldFor(chainId: string): ChainHoldRecord[] {
     return this.db.statement("SELECT * FROM agent_chain_holds WHERE chain_id = ? AND status = 'held' ORDER BY created_at, rowid").all(chainId).map(toHold)
@@ -102,14 +155,22 @@ export class AgentChains {
   /**
    * One more message of the chain. Under the budget, with nothing held, it goes and is counted. Otherwise a holdable
    * message is kept (a retry of the same request finds its hold) and one that cannot wait throws `ChainBudgetReached`.
+   * The same message as one the chain holds joins that hold (`sameAs`).
    */
   admit(message: ChainMessage): ChainAdmission {
     return this.db.transaction((): ChainAdmission => {
       const earlier = this.db.statement('SELECT * FROM agent_chain_holds WHERE request_key = ?').get(message.requestKey)
       if (earlier) return { status: 'held', chainId: message.chainId, hold: toHold(earlier), replayed: true }
-      const chain = this.ensure(message.chainId, message.senderThreadId)
-      if (chain.used < CHAIN_BUDGET && !this.heldFor(chain.chainId).length) return { status: 'go', chainId: chain.chainId, seq: this.count(chain.chainId) }
+      if (message.remote && !message.remote.over && !this.get(message.chainId)) return { status: 'go', chainId: message.chainId, seq: 0 }
+      const chain = this.ensure(message.chainId, message.senderThreadId, message.remote?.rootThreadId)
+      const held = this.heldFor(chain.chainId)
+      if (chain.used < CHAIN_BUDGET && !held.length) return { status: 'go', chainId: chain.chainId, seq: this.count(chain.chainId) }
       if (message.holdable === false) throw new ChainBudgetReached()
+      const same = message.sameAs && held.find((hold) => message.sameAs!.matches(hold))
+      if (same) {
+        message.sameAs!.join(same)
+        return { status: 'held', chainId: chain.chainId, hold: this.getHold(same.holdId) ?? same, replayed: true, joined: true }
+      }
       const hold: ChainHoldRecord = {
         holdId: `hold:${randomUUID()}`,
         chainId: chain.chainId,
@@ -143,6 +204,12 @@ export class AgentChains {
     return this.get(chainId)?.used ?? 1
   }
 
+  /** Replaces what a message still held keeps for Continue; false when it is not held any more. */
+  updateHeld(holdId: string, payload: unknown): boolean {
+    const changed = this.db.statement("UPDATE agent_chain_holds SET payload = ? WHERE hold_id = ? AND status = 'held'").run(stableStringify(payload ?? null), holdId)
+    return Number(changed.changes) === 1
+  }
+
   /** Gives back a message's count when its send failed after it was admitted. */
   release(chainId: string): void {
     this.db.statement('UPDATE agent_chains SET used = MAX(used - 1, 0), total = MAX(total - 1, 0), updated_at = ? WHERE chain_id = ?').run(this.now(), chainId)
@@ -165,15 +232,17 @@ export class AgentChains {
     return Number(changed.changes) === 1
   }
 
-  private ensure(chainId: string, senderThreadId: string): AgentChainRecord {
+  /** The chain's record, made when missing. A remote sender's (`remoteRoot`) starts at its budget, on that thread. */
+  private ensure(chainId: string, senderThreadId: string, remoteRoot?: string): AgentChainRecord {
     const existing = this.get(chainId)
     if (existing) return existing
     const rootRunId = chainId.startsWith('chain:') ? chainId.slice('chain:'.length) : chainId
-    const rootThreadId = this.store.getRun(rootRunId)?.threadId ?? senderThreadId
+    const rootThreadId = remoteRoot ?? this.store.getRun(rootRunId)?.threadId ?? senderThreadId
+    const used = remoteRoot ? CHAIN_BUDGET : 0
     const at = this.now()
     this.db
-      .statement('INSERT INTO agent_chains(chain_id, root_thread_id, root_run_id, used, total, budget_started_at, created_at, updated_at) VALUES(?, ?, ?, 0, 0, ?, ?, ?)')
-      .run(chainId, rootThreadId, rootRunId, at, at, at)
+      .statement('INSERT INTO agent_chains(chain_id, root_thread_id, root_run_id, used, total, budget_started_at, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(chainId, rootThreadId, rootRunId, used, used, at, at, at)
     return this.get(chainId)!
   }
 
@@ -186,6 +255,17 @@ export class AgentChains {
   }
 }
 
+/** Whether a held message's sender, or a repeat that joined it, asked to be told when it settles (`watchKey`, `watchers`). */
+export function holdAsksNotify(hold: ChainHoldRecord): boolean {
+  const payload = hold.payload as { watchKey?: unknown; watchers?: unknown } | null
+  return Boolean(payload?.watchKey) || (Array.isArray(payload?.watchers) && payload.watchers.length > 0)
+}
+
+/** What its sender is told of a held message the person answered (`outcome`), with where it was going and how it began. */
+export function holdOutcomeNote(target: string, outcome: string, text: string): string {
+  return `Your message to ${target} was held when its chain of agent messages reached ${CHAIN_BUDGET}. ${outcome} It began: "${text.length > 300 ? `${text.slice(0, 300)}…` : text}"`
+}
+
 /** A message kept at its chain's budget, as its sender learns of it. */
 export interface HeldMessage {
   holdId: string
@@ -194,6 +274,8 @@ export interface HeldMessage {
   targetThreadId: string
   /** The same request was held before: this is that hold. */
   replayed: boolean
+  /** The same message was held before under another request, and this one joined it (issue #2044). */
+  joined?: true
 }
 
 /** The send stopped at the chain's budget: the message is held, not refused. */
@@ -238,6 +320,7 @@ function toHold(row: Row): ChainHoldRecord {
     senderRunId: str(row.sender_run_id),
     targetThreadId: String(row.target_thread_id),
     payload: json<unknown>(row.payload),
-    status: row.status as ChainHoldStatus
+    status: row.status as ChainHoldStatus,
+    ...(row.result ? { result: json<unknown>(row.result) } : {})
   }
 }

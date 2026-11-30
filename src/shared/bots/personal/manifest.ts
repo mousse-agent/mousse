@@ -59,7 +59,7 @@ export const BOT_SUBAGENT_APP_TOOLS: readonly string[] = ['web_search', 'web_fet
  * collide with work that uses them, so the chat hands them to work and stays free to talk. Work runs with the whole grant.
  * The chat calls the web, a bound service and the owner's MCP tools itself, within its budgets (`BotQuickCalls`).
  */
-export const BOT_WORK_ONLY_TOOLS: readonly string[] = ['shell', 'computer']
+export const BOT_WORK_ONLY_TOOLS: readonly string[] = ['shell', 'shell_full', 'computer']
 
 /**
  * The runtime's own web (Claude Code's WebSearch and WebFetch): never in a chat turn, whose web is Mousse's `web_search`
@@ -104,6 +104,10 @@ export const BOT_IMAGE_TOOL = 'make_image'
  * grantable. A bot's main turns get it in both lanes; never a consult.
  */
 export const BOT_APPLET_TOOL = 'publish_applet'
+/** Reading the stored source of an applet its thread shows (`read_applet`), to revise it: with `publish_applet`, always. */
+export const BOT_READ_APPLET_TOOL = 'read_applet'
+/** Rendering an applet off screen before publishing it (`preview_applet`), to catch layout faults and errors: with `publish_applet`, always. */
+export const BOT_PREVIEW_APPLET_TOOL = 'preview_applet'
 
 /**
  * Asking the owner a question with answers to tap (`question_ask`, issue #1123). It grants nothing (a "Yes" allows no
@@ -173,7 +177,7 @@ export const BOT_COMPUTER_TOOLS: readonly string[] = COMPUTER_TOOL_NAMES
 
 /**
  * The tool a bot's work asks its owner to set up computer use on this computer with (`computer_use_request`): under "use
- * the computer" too, and only in work its owner asked for in its chat (`compileBotThread`, `BotAuthority.ownerRequested`).
+ * the computer" too, in any of its work (`compileBotThread`).
  */
 export const BOT_COMPUTER_REQUEST_TOOL = COMPUTER_USE_REQUEST_TOOL
 
@@ -217,7 +221,7 @@ export const BOT_THREAD_READ_TOOLS: readonly string[] = ['thread_list', 'thread_
 /**
  * What changes threads: start one, message one, steer or stop one's turn, archive or unarchive one, hide one it started
  * from the owner's sidebar or show it again, fork one and hand a fork's work back, change what waits in a thread's queue,
- * and answer an approval in a thread (only while the owner lets agents answer approvals). A run (work, a reminder, a wake,
+ * and answer a question or an approval in a thread. A run (work, a reminder, a wake,
  * a schedule), a chat turn the owner's message or tapped answer started, and the bot's first message get them; a turn
  * another bot's message started does not.
  */
@@ -385,6 +389,8 @@ const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   BOT_RUNNING_TOOL,
   BOT_IMAGE_TOOL,
   BOT_APPLET_TOOL,
+  BOT_READ_APPLET_TOOL,
+  BOT_PREVIEW_APPLET_TOOL,
   BOT_QUESTION_TOOL,
   BOT_QUESTION_ANSWER_TOOL,
   BOT_QUESTION_WITHDRAW_TOOL,
@@ -460,12 +466,13 @@ export function isOwnBotAppTool(tool: string): boolean {
 }
 
 /**
- * A new bot's grant (Bot Phase 1 §5.3.1): the file tools, which reach only its files folder; the web and its own tools;
- * no limits. Pressing Create bot approves it.
+ * A new bot's grant (Bot Phase 1 §5.3.1): the file tools, which reach only its files folder; "Run commands" (`shell`:
+ * ordinary commands run, destructive ones wait for the owner, `commandRisk`); the web and its own tools; no limits.
+ * Pressing Create bot approves it.
  */
 export function botStarterManifest(): BotManifest {
   return {
-    tools: ['read', 'list', 'search', 'edit', 'write'],
+    tools: ['read', 'list', 'search', 'edit', 'write', 'shell'],
     appTools: [...BOT_DEFAULT_APP_TOOLS],
     mcp: [],
     skills: [],
@@ -535,6 +542,8 @@ export function manifestProblem(value: unknown): string | undefined {
   const manifest = value as Partial<BotManifest>
   const strings = (list: unknown) => Array.isArray(list) && list.every((item) => typeof item === 'string' && item.length > 0 && item.length <= 256)
   if (!Array.isArray(manifest.tools) || !manifest.tools.every((tool) => typeof tool === 'string' && isNeutralTool(tool))) return 'A built-in tool is not one Mousse knows.'
+  // "Full commands" is "Run commands" without asking: it never comes alone.
+  if (manifest.tools.includes('shell_full') && !manifest.tools.includes('shell')) return 'Full commands needs Run commands.'
   if (!strings(manifest.appTools)) return 'An app tool name is invalid.'
   // A grant an older build approved may name a tool by its old name (`canonicalGrantName`): it is that tool (or, for a variant, that variant).
   const refusedApp = (manifest.appTools as string[]).find((tool) => !BOT_APP_TOOLS.has(canonicalGrantName(tool)) && !BOT_RETIRED_APP_TOOLS.has(tool))
@@ -653,6 +662,7 @@ const TOOL_WORDS: Record<NeutralTool, string> = {
   edit: 'Edit files',
   write: 'Create and overwrite files',
   shell: 'Run commands',
+  shell_full: 'Run any command without asking',
   web_fetch: 'Fetch web pages',
   web_search: 'Search the web'
 }

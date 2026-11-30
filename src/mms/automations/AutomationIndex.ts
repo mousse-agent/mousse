@@ -18,8 +18,6 @@ import { tellMeOf, type ScheduledJob, type ScheduledJobRunRecord, type Scheduled
 import { deliveryStartedRun, takesRequests } from '../../shared/requestTrigger'
 import { threadEventsOfOccurrence, threadEventText } from '../../shared/threadEvents'
 import type { BotAutomationFacts, BotAutomationRunStatus } from '../bots/chat/BotChatService'
-import type { AgentJobAsk } from './AgentJobAsks'
-import { describeSchedule } from '../../shared/scheduleLabel'
 import type { RemoteAutomationsPart } from '../protocol/remoteAutomationsPort'
 
 /** How many runs of each automation the list carries (the job keeps at most 20). */
@@ -40,8 +38,6 @@ export interface AutomationIndexSources {
   pendingApproval?(threadId: string): Extract<AttentionAnswer, { kind: 'thread_approval' }> | undefined
   /** A workflow run's open step approval, when it waits for one. */
   workflowApproval?(runId: string): Extract<AttentionAnswer, { kind: 'workflow_approval' }> | undefined
-  /** Agents' open first-creation asks: each is a Needs you item until it is answered. */
-  asks?(): AgentJobAsk[]
   /** A saved agent's name, for a job whose Who is one; undefined when it is gone. */
   savedAgentName?(definitionId: string): string | undefined
   watchStatus?(threadId: string): { state: 'watching' | 'paused' | 'ended' | 'off'; nextCheckAt: string | null }
@@ -89,12 +85,6 @@ function savedAgentName(definitionId: string, sources: AutomationIndexSources): 
   } catch {
     return 'Removed agent'
   }
-}
-
-/** One line of a prompt, cut, for a name. */
-function lineOf(text: string, max = 70): string {
-  const line = text.trim().split(/\r?\n/).find((part) => part.trim())?.trim() ?? ''
-  return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line
 }
 
 /** The effective May of a job: the strictest of its mode, its ceiling and the mode its thread runs in (a workflow's too, #338). */
@@ -279,44 +269,6 @@ function jobItem(job: ScheduledJob, sources: AutomationIndexSources, computer: A
 }
 
 /**
- * The words of an agent's first-creation ask: "<thread> wants to <what> <when>", with what cut to one short line.
- */
-export function askText(ask: Pick<AgentJobAsk, 'input'>, threadName: string | undefined, now: Date = new Date()): string {
-  const what = lineOf(ask.input.prompt, 60)
-  const lowered = what ? what.charAt(0).toLowerCase() + what.slice(1) : 'add an automation'
-  return `${threadName ?? 'An agent'} wants to ${lowered} ${scheduleWords(ask.input.schedule, now)}`.trim()
-}
-
-function scheduleWords(schedule: AgentJobAsk['input']['schedule'], now: Date): string {
-  if (schedule.kind === 'manual') return 'when you run it'
-  const text = describeSchedule(schedule, now)
-  return text.charAt(0).toLowerCase() + text.slice(1)
-}
-
-function askItem(ask: AgentJobAsk, sources: AutomationIndexSources, computer: AutomationItem['computer']): AutomationItem {
-  const thread = sources.thread(ask.threadId)
-  const projectName = ask.input.projectId ? sources.projectName(ask.input.projectId) : undefined
-  const trigger = ask.input.schedule.kind === 'manual' ? 'on_demand' : 'time'
-  return {
-    key: `ask:${ask.id}`,
-    kind: 'ask',
-    id: ask.id,
-    name: ask.input.name,
-    trigger,
-    schedule: ask.input.schedule,
-    whenText: '',
-    who: { kind: 'agent', name: thread?.name ?? 'An agent' },
-    ...(ask.input.projectId ? { where: { projectId: ask.input.projectId, name: projectName ?? 'Removed project' } } : {}),
-    paused: false,
-    runs: [],
-    addedBy: { threadId: ask.threadId, ...(thread?.name ? { threadName: thread.name } : {}) },
-    attention: { kind: 'ask', text: askText(ask, thread?.name, sources.now?.()), threadId: ask.threadId, answer: { kind: 'agent_ask', askId: ask.id } },
-    link: { kind: 'ask', askId: ask.id, threadId: ask.threadId },
-    computer
-  }
-}
-
-/**
  * A scheduled run parked on a question or a wait (#1360), as work parks: not stopped at a missing permission. A question
  * waits for the owner's answer, as a held call does; a wait for a time or an event carries on by itself. Undefined for
  * any other run.
@@ -405,11 +357,6 @@ export function buildAutomationIndex(sources: AutomationIndexSources): Automatio
       continue
     }
     if (facts) items.push(botJobItem(job as ScheduledJob & { bot: NonNullable<ScheduledJob['bot']> }, facts, computer, sources))
-  }
-  try {
-    for (const ask of sources.asks?.() ?? []) items.push(askItem(ask, sources, computer))
-  } catch {
-    // The asks file could not be read: the jobs and the rest still show.
   }
   if (sources.watchStatus) {
     try {

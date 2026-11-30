@@ -8,6 +8,7 @@ import {
   type WorkflowStartRequest
 } from './client'
 import { missingRequiredInputs, SchemaInputForm } from './SchemaInputForm'
+import { errorText } from '../../lib/errorText'
 
 export function WorkflowRunPanel({
   profileId,
@@ -70,7 +71,7 @@ export function WorkflowRunPanel({
       setConnectionError(null)
       onRunChange(snapshot)
     }, (cause) => {
-      if (!closed) setConnectionError(cause instanceof Error ? cause.message : String(cause))
+      if (!closed) setConnectionError(errorText(cause))
     })
     return () => { closed = true; handle.unsubscribe() }
   }, [definitionId, execution, onRunChange, profileId, run?.runId])
@@ -103,7 +104,7 @@ export function WorkflowRunPanel({
         if (isCurrent(started)) { onSuccess?.(); onRunChange(next) }
       })
       .catch((caught: unknown) => {
-        if (isCurrent(started)) setError(caught instanceof Error ? caught.message : String(caught))
+        if (isCurrent(started)) setError(errorText(caught))
       })
       .finally(() => { if (operation.current === ticket) { busyRef.current = false; setBusy(false) } })
   }
@@ -119,7 +120,7 @@ export function WorkflowRunPanel({
         if (isCurrent(started)) onApplied?.()
       })
       .catch((caught: unknown) => {
-        if (isCurrent(started)) setError(caught instanceof Error ? caught.message : String(caught))
+        if (isCurrent(started)) setError(errorText(caught))
       })
       .finally(() => { if (operation.current === ticket) { busyRef.current = false; setBusy(false) } })
   }

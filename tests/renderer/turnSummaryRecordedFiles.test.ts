@@ -10,7 +10,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import type { UIMessage } from 'ai'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TurnEditSummary } from '../../src/renderer/chat/components/agent-elements/turn-edit-summary'
-import { RECORDED_READ_DWELL_MS, resetRecordedTurnsForTests } from '../../src/renderer/chat/components/agent-elements/turn-recorded-files'
+import { RECORDED_READ_DWELL_MS, readGoneFiles, resetRecordedTurnsForTests } from '../../src/renderer/chat/components/agent-elements/turn-recorded-files'
 import { MessageList } from '../../src/renderer/chat/components/agent-elements/message-list'
 import { mousseToUIMessages } from '../../src/renderer/chat/adapters/mousseToUI'
 import { setTurnChangedFiles } from '../../src/renderer/lib/turnChangedFilesSetting'
@@ -213,5 +213,20 @@ describe('in the chat', () => {
     act(() => report!([{ target: summaries[2]!, isIntersecting: false } as IntersectionObserverEntry]))
     await settle()
     expect(reads).toEqual(['turn-5'])
+  })
+})
+
+describe('which listed files are gone, for a thread on another computer', () => {
+  it('reads a file outside the thread’s folder only for a thread of this computer: there it would carry its whole diff', async () => {
+    const asked: string[] = []
+    const mousse = (window as unknown as { mousse: { review: { turnFile: unknown } } }).mousse
+    mousse.review.turnFile = async ({ threadId, path }: { threadId: string; path: string }): Promise<TurnFileResult> => {
+      asked.push(threadId)
+      return { kind: 'missing', path }
+    }
+    const query = { key: outside, inFolder: null, written: outside }
+    expect([...await readGoneFiles('t1', [query], false)]).toEqual([outside])
+    expect([...await readGoneFiles('nod_0123456789abcdefghjkmnpqrs:t1', [query], false)]).toEqual([])
+    expect(asked).toEqual(['t1'])
   })
 })

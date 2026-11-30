@@ -40,9 +40,6 @@ import { createPullRequestForBranch, pullRequestKey, refreshPullRequest, useGitP
 export const GIT_LOG_LIMIT = 40
 /** A fetch younger than this satisfies an ordinary (not forced) request. */
 export const GIT_STATUS_MAX_AGE_MS = 1500
-/** A folder's first status read that has not answered by then shows {@link GIT_STATUS_SLOW_ERROR} instead of "Checking…". */
-export const GIT_STATUS_SLOW_MS = 2_500
-export const GIT_STATUS_SLOW_ERROR = 'Git has not answered yet'
 
 export interface GitStatusEntry {
   status: GitStatusSnapshot | null
@@ -123,11 +120,7 @@ async function fetchInto(key: string, scope: GitScope, current: () => boolean = 
   // A read a newer one replaced (Retry past a read that hung) changes nothing shown.
   const patch = (value: Partial<GitStatusEntry>) => { if (current()) patchEntry(key, value) }
   let status: GitStatusSnapshot
-  // A first read still unanswered after a while ends "Checking…" with an error; its answer still lands when it comes.
-  const slow = setTimeout(() => {
-    if (useGitStatusStore.getState().entries[key]?.loaded) return
-    patch({ loaded: true, loading: false, error: GIT_STATUS_SLOW_ERROR })
-  }, GIT_STATUS_SLOW_MS)
+  // A read slow to answer stays a read on its way: the service, not a timer here, says when a drive is not answering.
   try {
     status = await git.status(scope)
   } catch (error) {
@@ -135,8 +128,6 @@ async function fetchInto(key: string, scope: GitScope, current: () => boolean = 
     if (message.includes(WORKSPACE_CHANGED_MESSAGE)) patch({ ...EMPTY_GIT_ENTRY, error: message })
     else patch({ loaded: true, error: message, fetchedAt: Date.now() })
     return
-  } finally {
-    clearTimeout(slow)
   }
   if (!current()) return
   const previous = useGitStatusStore.getState().entries[key] ?? EMPTY_GIT_ENTRY

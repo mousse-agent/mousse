@@ -3,11 +3,11 @@ import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { realpathSync } from 'node:fs'
 import type { BotManifest, BotThreadSpec } from '../../../shared/bots/personal/definition'
-import { BOT_APP_TOOLS, BOT_AUTOMATION_ENABLE_TOOL, BOT_RETIRED_APP_TOOLS, BOT_APPLET_TOOL, BOT_CARD_TOOL, BOT_REPORT_BUG_TOOL, BOT_GROUP_PERMISSIONS, BOT_MESSAGE_TOOLS, BOT_QUESTION_ANSWER_TOOL, BOT_QUESTION_TOOL, BOT_QUESTION_WITHDRAW_TOOL, BOT_BROWSER_PERMISSION, BOT_COMPUTER_PERMISSION, BOT_COMPUTER_REQUEST_TOOL, BOT_COMPUTER_TOOLS, BOT_IMAGE_TOOL, BOT_BROWSER_TOOLS, BOT_MCP_LIST_TOOL, BOT_PROFILE_TOOL, BOT_RUNNING_TOOL, BOT_PROFILER_CHAT_TOOLS, BOT_PROFILER_TOOLS, BOT_QUICK_ACTION_TOOLS, BOT_SCHEDULE_ACT_TOOLS, BOT_SCHEDULE_READ_TOOLS, BOT_SECRET_TOOLS, BOT_TASK_TOOLS, BOT_THEME_TOOLS, BOT_THREAD_ACT_TOOLS, BOT_THREAD_READ_TOOLS, BOT_THREADS_PERMISSION, BOT_CHAT_NATIVE_OFF, BOT_WORK_ONLY_TOOLS, BOT_WORK_TOOLS, canonicalManifest, intersectManifest, narrowManifest, BOT_SUBAGENT_APP_TOOLS, BOT_SUBAGENT_TOOLS } from '../../../shared/bots/personal/manifest'
+import { BOT_APP_TOOLS, BOT_AUTOMATION_ENABLE_TOOL, BOT_RETIRED_APP_TOOLS, BOT_APPLET_TOOL, BOT_READ_APPLET_TOOL, BOT_PREVIEW_APPLET_TOOL, BOT_CARD_TOOL, BOT_REPORT_BUG_TOOL, BOT_GROUP_PERMISSIONS, BOT_MESSAGE_TOOLS, BOT_QUESTION_ANSWER_TOOL, BOT_QUESTION_TOOL, BOT_QUESTION_WITHDRAW_TOOL, BOT_BROWSER_PERMISSION, BOT_COMPUTER_PERMISSION, BOT_COMPUTER_REQUEST_TOOL, BOT_COMPUTER_TOOLS, BOT_IMAGE_TOOL, BOT_BROWSER_TOOLS, BOT_MCP_LIST_TOOL, BOT_PROFILE_TOOL, BOT_RUNNING_TOOL, BOT_PROFILER_CHAT_TOOLS, BOT_PROFILER_TOOLS, BOT_QUICK_ACTION_TOOLS, BOT_SCHEDULE_ACT_TOOLS, BOT_SCHEDULE_READ_TOOLS, BOT_SECRET_TOOLS, BOT_TASK_TOOLS, BOT_THEME_TOOLS, BOT_THREAD_ACT_TOOLS, BOT_THREAD_READ_TOOLS, BOT_THREADS_PERMISSION, BOT_CHAT_NATIVE_OFF, BOT_WORK_ONLY_TOOLS, BOT_WORK_TOOLS, canonicalManifest, intersectManifest, narrowManifest, BOT_SUBAGENT_APP_TOOLS, BOT_SUBAGENT_TOOLS } from '../../../shared/bots/personal/manifest'
 import { BOT_CATALOGUE_TOOL, BOT_USE_TOOL } from '../../../shared/bots/personal/catalogue'
 import { BOT_MEMORY_TOOLS } from '../../../shared/bots/personal/memory'
 import { BOT_ITEM_TOOLS } from '../../../shared/bots/personal/items'
-import type { NeutralTool } from '../../../shared/harness/tools'
+import { FULL_COMMANDS_TOOL, type NeutralTool } from '../../../shared/harness/tools'
 import type { BindPolicy, HarnessCaps, HarnessError } from '../../../shared/harness/types'
 import { stableStringify } from '../../run/json'
 import { canonicalGrantName } from '../../../shared/toolAliases'
@@ -141,7 +141,7 @@ export interface CompileInput {
     tasks?: boolean
     /** `make_image` (#1088): the owner picked a model in Runs on's Images row. Chat and work alike; never a consult or a subagent. */
     images?: boolean
-    /** `publish_applet` (`BOT_APPLET_TOOL`): a main turn, chat or work, publishes applets; they need no permission. Never a consult. */
+    /** `publish_applet`, `read_applet` and `preview_applet`: a main turn, chat or work, publishes and reads applets; they need no permission. Never a consult. */
     applets?: boolean
     /**
      * A run's turn, its main turn or one of its subagents' at any depth: it may split its job among subagents
@@ -218,10 +218,11 @@ export function compileBotThread(input: CompileInput): CompileResult {
   // name gives the tool it was renamed to; the stored grant and its digest stay as approved.
   const held = { ...narrowed, appTools: narrowed.appTools.filter((tool) => !BOT_RETIRED_APP_TOOLS.has(tool)).map(canonicalGrantName) }
   // A subagent is the work, never more: what the work holds, less what is the bot's alone, and none of the bot's tools
-  // but what a thread's subagent may use (the owner's threads, the profiler, its task list, subagents of its own).
+  // but what a thread's subagent may use (the owner's threads, the profiler, its task list, subagents of its own) and
+  // what its work shows and says (cards, and messages to the owner's other bots where its work sends them).
   const subagent = input.botTools?.subagent === true
   const own = subagent ? undefined : input.botTools
-  const shared = subagent ? { threads: input.botTools?.threads, profiler: input.botTools?.profiler, tasks: input.botTools?.tasks, subagents: input.botTools?.subagents } : own
+  const shared = subagent ? { threads: input.botTools?.threads, profiler: input.botTools?.profiler, tasks: input.botTools?.tasks, subagents: input.botTools?.subagents, cards: input.botTools?.cards, bots: input.botTools?.bots } : own
   const manifest = subagent ? subagentManifest(held) : own?.frontDesk ? frontDeskManifest(held) : held
   // Checked again here, so a grant stored before a tool was refused can never widen later.
   const refusedApp = manifest.appTools.find((tool) => !BOT_APP_TOOLS.has(tool))
@@ -242,7 +243,8 @@ export function compileBotThread(input: CompileInput): CompileResult {
     if (inside(files, scratch) || inside(scratch, files)) return unenforceable("The bot's files folder overlaps its private scratch folder.")
   }
   // Only the bot's own folders: a stored grant's `workspace` ("use files on this computer", removed) opens no folder.
-  const native = input.nativeNames(manifest.tools)
+  // "Full commands" is no tool of its own: the runtime's command tool comes with `shell`, and the authority reads it.
+  const native = input.nativeNames(manifest.tools.filter((tool) => tool !== FULL_COMMANDS_TOOL))
   if (!native.ok) return native
   const { deadlineMs, ...counts } = input.remaining
   const budget: NonNullable<BindPolicy['budget']> = { maxWallMs: deadlineMs }
@@ -274,8 +276,8 @@ export function compileBotThread(input: CompileInput): CompileResult {
     ...(profiler ? (own?.frontDesk ? BOT_PROFILER_CHAT_TOOLS : BOT_PROFILER_TOOLS) : []),
     ...(browser ? BOT_BROWSER_TOOLS : []),
     ...(computer ? BOT_COMPUTER_TOOLS : []),
-    // Asking the owner to set computer use up on this computer: only a main turn the owner's own work runs (never a
-    // subagent or a consult, which have no `own`; the front desk holds no computer at all).
+    // Asking the owner to set computer use up on this computer: any main turn of its work (never a subagent or a
+    // consult, which have no `own`; the front desk holds no computer at all).
     ...(computer && own?.owner === true ? [BOT_COMPUTER_REQUEST_TOOL] : []),
     ...(threads ? BOT_THREAD_READ_TOOLS : []),
     ...(threads === 'all' ? BOT_THREAD_ACT_TOOLS : []),
@@ -300,10 +302,10 @@ export function compileBotThread(input: CompileInput): CompileResult {
     ...(own?.frontDesk ? BOT_WORK_TOOLS.filter((tool) => tool !== 'watch_start' || own.watcherStart === true) : []),
     ...(!own?.frontDesk && own?.timers ? ['remind', ...(own.watcherStart ? ['watch_start'] : [])] : []),
     ...(own?.images ? [BOT_IMAGE_TOOL] : []),
-    ...(own?.applets ? [BOT_APPLET_TOOL] : []),
+    ...(own?.applets ? [BOT_APPLET_TOOL, BOT_READ_APPLET_TOOL, BOT_PREVIEW_APPLET_TOOL] : []),
     ...(own?.questions ? [BOT_QUESTION_TOOL, BOT_QUESTION_WITHDRAW_TOOL, ...(own.frontDesk ? [BOT_QUESTION_ANSWER_TOOL] : [])] : []),
-    ...(own?.cards ? [BOT_CARD_TOOL, BOT_REPORT_BUG_TOOL] : []),
-    ...(own?.bots ? BOT_MESSAGE_TOOLS : []),
+    ...(shared?.cards ? [BOT_CARD_TOOL, BOT_REPORT_BUG_TOOL] : []),
+    ...(shared?.bots ? BOT_MESSAGE_TOOLS : []),
     // A run's turn splits its job among subagents, at any depth, on models from the same list the chat picks work's from.
     ...(shared?.subagents && !own?.frontDesk ? [...BOT_SUBAGENT_TOOLS, 'model_list'] : []),
     // The catalogue's own tools: they reach nothing themselves, and every tool called through them is held to this list.

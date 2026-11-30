@@ -66,19 +66,19 @@ describe('agent actions in the Run Engine (SPEC §15.1)', () => {
       expect(agentEvents('target')).toEqual([])
     })
 
-    it('is refused while the thread is paused, leaving the pause, the run and the audit log as they were; a person\'s message still ends the pause', async () => {
+    it('waits behind a pause without ending it, and never starts beside it; a person\'s message still ends the pause', async () => {
       fx = delegationFixture()
       const run = await fx.runningRun('target')
       fx.engine.pauseRun({ runId: run.runId, pause: PAUSE })
-      const seq = fx.engine.maxSeq('target')
 
-      const refused = await fx.engine.dispatch({ kind: 'send', threadId: 'target', clientRequestId: 'send-1', source: 'mcp', prompt: 'x', actor: actor() })
-      expect(refused).toMatchObject({ status: 'rejected', reason: 'thread_paused' })
+      // Held behind the pause by the engine itself, whether or not its sender asked to queue.
+      const queued = await fx.engine.dispatch({ kind: 'send', threadId: 'target', clientRequestId: 'send-1', source: 'mcp', prompt: 'x', actor: actor() })
+      if (queued.status !== 'accepted') throw new Error('send rejected')
+      expect(queued.heldByPause).toEqual({ runId: run.runId })
       expect(fx.engine.getRun(run.runId)?.status).toBe('paused')
-      expect(fx.engine.listRuns('target')).toHaveLength(1)
-      expect(fx.engine.maxSeq('target')).toBe(seq)
-      expect(agentEvents('target')).toEqual([])
-      expect(fx.store.getReceipt('send-1')).toBeNull()
+      expect(agentEvents('target')).toHaveLength(1)
+      expect(() => fx!.engine.markStarting(queued.runId)).toThrow(/is paused/)
+      expect(fx.engine.getRun(run.runId)?.status).toBe('paused')
 
       // The same message from a person ends the pause, as it always did.
       const typed = await fx.engine.dispatch({ kind: 'send', threadId: 'target', clientRequestId: 'send-2', source: 'gui', prompt: 'x' })

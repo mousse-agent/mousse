@@ -1,13 +1,14 @@
 import { NetError, forbiddenReason, type ForbiddenReason, type NodeId } from '../../../shared/net'
 import { terminalOffMessage, type RoutedRefusal } from '../../../shared/bridge/routed'
+import { notUsedMessage } from '../../../shared/bridge/computerErrors'
 import { DomainRpcError } from '../../protocol/domainRegistry'
+import type { ComputerStatus } from '../../../shared/netEngine/computerStatus'
 
 /**
- * Errors of a call that goes to another computer, with words a person can act on. The codes are
- * the ones a window tells apart (`shared/bridge/computerErrors.ts`): it disables an action it cannot do
- * (`computer_outdated`, `computer_forbidden`), shows the offline state (`computer_offline`) and says an
- * action "may have happened" (`outcome_uncertain`). A refusal of the owner keeps the owner's own code
- * and message.
+ * Errors of a call that goes to another computer, with words a person can act on. Their codes name one of the fixed
+ * kinds a window, a bot and an agent tell apart (`computerFailureKind` in `shared/bridge/computerErrors.ts`):
+ * connecting, offline, busy, didn't answer, access denied, update needed, may have happened. A refusal of the owner
+ * keeps the owner's own code and message.
  */
 export { COMPUTER_ERROR_CODES } from '../../../shared/bridge/computerErrors'
 
@@ -27,16 +28,50 @@ export function computerOffline(computer: ComputerRef, lastSeen?: number): Domai
   })
 }
 
+/** The computer's connection is still coming up: a call waited for it (`connectWaitMs`), and it was not ready in time. */
+export function computerConnecting(computer: ComputerRef): DomainRpcError {
+  return new DomainRpcError('computer_connecting', `${computer.name} is still connecting. Try again in a moment.`, {
+    node: computer.node,
+    name: computer.name
+  })
+}
+
 /**
- * The computer is cut off for its version (pair-with-IP design §5): offline for every call, its threads hidden, until
+ * The computer is cut off for its version (pair-with-IP design §5): no call reaches it, its threads hidden, until
  * the computer named by `who` (`there`, that one; `here`, this one) is updated.
  */
 export function computerNeedsUpdate(computer: ComputerRef, who: 'there' | 'here'): DomainRpcError {
   return new DomainRpcError(
-    'computer_offline',
+    'computer_needs_update',
     who === 'here' ? `Update Mousse here to use ${computer.name}.` : `${computer.name} needs a Mousse update.`,
     { node: computer.node, name: computer.name, needsUpdate: who }
   )
+}
+
+/** Paired one way: `computer` uses this one, and this one never calls it, until the other direction is turned on. */
+export function computerNotUsed(computer: ComputerRef): DomainRpcError {
+  return new DomainRpcError('computer_not_used', notUsedMessage(computer.name), { node: computer.node, name: computer.name })
+}
+
+/**
+ * What a call to a computer whose status is not callable is refused with, before anything is sent: offline (since when
+ * it was last seen), cut off for its version (which side is older), no longer letting this computer in, or paired one
+ * way so this computer never calls it. Undefined for a status a call goes on with (online, or connecting, which it
+ * waits for).
+ */
+export function statusRefusal(status: ComputerStatus, computer: ComputerRef): DomainRpcError | undefined {
+  switch (status.kind) {
+    case 'offline':
+      return computerOffline(computer, status.lastSeenAt)
+    case 'update':
+      return computerNeedsUpdate(computer, status.side)
+    case 'denied':
+      return computerForbidden(computer, 'blocked')
+    case 'not_used':
+      return computerNotUsed(computer)
+    default:
+      return undefined
+  }
 }
 
 const FORBIDDEN_WORDS: Record<ComputerForbiddenReason, (name: string) => string> = {
@@ -50,6 +85,8 @@ const FORBIDDEN_WORDS: Record<ComputerForbiddenReason, (name: string) => string>
   full_control_needed: (name) => `Only a computer with Full control on ${name} can update it.`,
   bots_off: (name) => `${name} doesn't let this device reach its bots.`,
   bots_full_needed: (name) => `${name} lets this device use its bots, not set them up.`,
+  full_access_needed: (name) => `Allow this on ${name}.`,
+  answer_on_computer: (name) => `Answer this on ${name}.`,
   unknown: (name) => `${name} refused this request.`
 }
 
@@ -82,6 +119,22 @@ export function mixedComputers(): DomainRpcError {
     'mixed_computers',
     'One action cannot involve threads on more than one computer.'
   )
+}
+
+/**
+ * Whether a caller may work on a thread or bot of another computer: a person on this computer, in a window or at the
+ * command line. A call that came here from another computer (`bridgeCaller`) never goes on to a third, and an agent's
+ * call is marked by this computer's daemon on its own path (`remoteAgent.ts`), never through a router.
+ */
+export function routesForPerson<C extends { readonly clientType?: string; readonly bridgeCaller?: unknown }>(
+  connection: C | undefined
+): connection is C {
+  return (connection?.clientType === 'gui' || connection?.clientType === 'cli') && !connection.bridgeCaller
+}
+
+/** The refusal of any other caller (`routesForPerson`). */
+export function onlyThisComputer(): DomainRpcError {
+  return new DomainRpcError('forbidden', 'Only a Mousse window or the command line on this computer can work on another computer.')
 }
 
 export function notAvailableRemotely(computer: ComputerRef, method: string): DomainRpcError {
@@ -152,7 +205,9 @@ export function translateNetError(
     case 'rate_limited':
       return new DomainRpcError('rate_limited', `${computer.name} is busy. Try again in a moment.`, {
         node: computer.node,
-        name: computer.name
+        name: computer.name,
+        // This computer's link refused it before sending anything (`queueFullError`): it can go again as it is.
+        ...((error.details as { queueFull?: unknown } | undefined)?.queueFull === true ? { queueFull: true } : {})
       })
     case 'deadline_exceeded':
       return new DomainRpcError('deadline_exceeded', `${computer.name} did not answer in time.`, {

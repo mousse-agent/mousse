@@ -11,6 +11,7 @@ import { ConfirmRemoveButton } from './IconButtons'
 import { SecretRow } from './SecretRow'
 import { MoreDetails, SettingsGroup, SettingsRow, Switch } from './SettingsRow'
 import { Select } from '../ui/Select'
+import { errorText } from '../../lib/errorText'
 
 type WebService = 'exa' | 'parallel'
 /** `anchor`: where a settings search result lands (lib/settingsSearch.ts), here and in the tables below. */
@@ -197,7 +198,7 @@ function WebSearchKeys(props: SettingsProps) {
       await window.mousse.webTools.clearApiKey(service)
       setConfigured((value) => ({ ...value, [service]: false }))
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      setError(errorText(cause))
     } finally { setRemoving(null) }
   }
 

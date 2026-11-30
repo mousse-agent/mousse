@@ -3,6 +3,8 @@ import type { BotLook } from './look'
 import type { BotChatQuestion } from './questions'
 import type { BotChatCard } from './cards'
 import type { BotDeviceAccessMode } from './deviceAccess'
+import type { ComputerFailureKind } from '../../bridge/computerErrors'
+import type { BotLane, BuiltInBot } from './definition'
 
 export type { BotChatQuestion } from './questions'
 export type { BotChatCard } from './cards'
@@ -20,6 +22,8 @@ export type BotState = 'idle' | 'working' | 'needs_you' | 'stuck' | 'paused'
 export interface BotError {
   /** "Gmail sign-in expired" / "Paused until 14:00 (your Claude usage limit)". */
   text: string
+  /** The lane that produced an error row. Older services omit this. */
+  lane?: BotLane
   /** `pick_model` opens About → Runs on (#673: a picked model that can't run). */
   action?: { kind: 'sign_in' | 'open_providers' | 'resume' | 'retry' | 'pick_model'; label: string; instanceId?: string }
 }
@@ -72,6 +76,12 @@ export interface BotAskCard {
   details?: { summary: string; items: string[]; more?: string }
   /** An MCP ask whose server has not listed its tools yet: Allow is off until they are filled in (Not now works). */
   loading?: true
+  /**
+   * One destructive command's ask: the card offers Allow once (`allow_once`: this command, now) beside Allow, which gives
+   * Full commands. `allowedOnce`: it was answered with Allow once.
+   */
+  once?: true
+  allowedOnce?: true
 }
 
 export type BotMessageKind = 'text' | 'run_report' | 'notice' | 'error'
@@ -189,6 +199,7 @@ export interface BotChatQuote {
 export interface BotSummary {
   id: string
   name: string
+  builtIn?: BuiltInBot
   description: string
   /** The owner edited the description (its prompt) in About: Reset to default can put the earlier one back. */
   promptEdited?: true
@@ -248,10 +259,11 @@ export interface BotSummary {
    * The computer it lives on, when that is another of the owner's computers: the viewing computer adds it to the bots
    * it lists from there (`bots.remote.list`), whose ids are qualified (`<node>:<botId>`). `offline`: that computer
    * can't be reached now, and the row and chat are its last copy. `level`: `full` where that computer lets this one set
-   * its bots up (About, the menu's setup items), absent where it lets this one only use them. Absent for this computer's
-   * own bots.
+   * its bots up (About, the menu's setup items), absent where it lets this one only use them. `levelProblem`: that level
+   * could not be read from that computer, and why (`unknown` when the error names no problem a window tells apart);
+   * setup stays greyed and says so. Absent for this computer's own bots.
    */
-  lives?: { node: string; name: string; level?: 'full'; offline?: true }
+  lives?: { node: string; name: string; level?: 'full'; offline?: true; levelProblem?: ComputerFailureKind | 'unknown' }
 }
 
 /** How many of a bot's tasks its summary carries. */

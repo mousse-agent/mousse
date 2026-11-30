@@ -1,16 +1,19 @@
 // @vitest-environment jsdom
 /**
  * The side card's Git section never waits more than its budget: when the thread's folder lookup or its first status
- * read does not answer (a drive asleep, a busy service), it says "Not answering" with Retry before 3 s, and Retry reads
- * both again. Viewing the section never brings a worktree back, and reads nothing but the lookup and the status first.
+ * read has not answered (a drive asleep, a busy service), it says "Still checking…" with Retry before 3 s, and Retry
+ * reads both again. It says "Not answering" only when the service answers that the folder's drive is not answering.
+ * Viewing the section never brings a worktree back, and reads nothing but the lookup and the status first.
  *
- * Stalls: the folder lookup (`git.heads`), the status read, the worktree's drive (the lookup answers it is not
- * answering). Then: a worktree a storage rule retired, which the section names without bringing it back.
+ * Slow answers: the folder lookup (`git.heads`), the status read. The service's answers: the worktree's drive (the
+ * lookup answers it is not answering), the folder's drive (the status read fails `folder_not_answering`). Then: a
+ * worktree a storage rule retired, which the section names without bringing it back.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { GitSection } from '../../src/renderer/components/sideCard/GitSection'
+import { forgetThreadLocations } from '../../src/renderer/hooks/useActiveProjectPath'
 import { ChangesPanel } from '../../src/renderer/components/changes/ChangesPanel'
 import { WORKSPACE_CHANGED_MESSAGE } from '../../src/shared/types'
 import { qualifyId } from '../../src/shared/threadRef'
@@ -44,6 +47,7 @@ const branchButton = () => host.querySelector('.side-card-git-branch')
 
 beforeEach(() => {
   vi.useFakeTimers()
+  forgetThreadLocations()
   calls.getFilesRoot = 0
   calls.getStatus = 0
   calls.status = 0
@@ -100,16 +104,18 @@ it('shows the status from the lookup and one status read, without bringing anyth
   expect(calls).toEqual({ getFilesRoot: 0, getStatus: 0, status: 1 })
 })
 
-it.each<[string, () => void]>([
-  ['the folder lookup does not answer', () => { heads = never }],
-  ['the status read does not answer', () => { status = never }],
-  ['the worktree’s drive is not answering', () => { heads = async () => ({ projects: {}, threads: { t1: { ...ready, folder: undefined, unavailable: 'The drive at E:\\ is not answering.' } } }) }]
-])('when %s, says so with Retry within the budget, and Retry reads again', async (_case, stall) => {
+it.each<[string, () => void, string]>([
+  ['the folder lookup has not answered', () => { heads = never }, 'Still checking…'],
+  ['the status read has not answered', () => { status = never }, 'Still checking…'],
+  ['the worktree’s drive is not answering', () => { heads = async () => ({ projects: {}, threads: { t1: { ...ready, folder: undefined, unavailable: 'The drive at E:\\ is not answering.' } } }) }, 'Not answering'],
+  ['the folder’s drive is not answering', () => { status = async () => { throw new Error('The drive or folder at E:\\ is not answering.') } }, 'Not answering']
+])('when %s, says so with Retry within the budget, and Retry reads again', async (_case, stall, said) => {
   stall()
   await open()
   await advance(GIT_LOOKUP_BUDGET_MS)
   expect(GIT_LOOKUP_BUDGET_MS).toBeLessThan(3_000)
-  expect(host.textContent).toContain('Not answering')
+  expect(host.textContent).toContain(said)
+  if (said !== 'Not answering') expect(host.textContent).not.toContain('Not answering')
   expect(retryButton()).not.toBeNull()
 
   heads = async () => ({ projects: {}, threads: { t1: ready } })

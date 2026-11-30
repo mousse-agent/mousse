@@ -103,6 +103,15 @@ export function piCredentialSubject(providerId: string, credential: Record<strin
   return undefined
 }
 
+/**
+ * The subject of a keyless local server's connection (`local:<hash>` of its id and address), so its
+ * threads keep their Pi session between turns. Ids are never given out again after a removal, and
+ * a connection keeps its address, so another server is always another subject.
+ */
+export function piLocalSubject(providerId: string, root: string): string {
+  return `local:${sha256(`${providerId}|${root}`)}`
+}
+
 const BUILTIN_IDS = new Set(builtinProviders().map((provider) => provider.id))
 
 /** The profile's `rpc` options for the `pi` driver, or undefined when this build ships no runtime. */
@@ -158,6 +167,12 @@ export function piRpcProfileOptions(inputs: PiProfileInputs): PiRpcDriverOptions
     identity: async (providerId) => {
       const env = inputs.env ?? process.env
       const subject = piCredentialSubject(providerId, credential(providerId), env)
+      // A keyless local server has no credential: its connection is the account (a saved key is an `apikey:` subject above).
+      if (!subject) {
+        const local = inputs.auth()?.local
+        const record = local?.has(providerId) ? local.get(providerId) : undefined
+        if (record) return piLocalSubject(providerId, record.root)
+      }
       if (subject || credential(providerId)?.type !== 'oauth') return subject
       // A sign-in whose token names no account (an opaque or never-expiring token, and one stored
       // before Mousse minted ids) gets a credential id now; refreshes keep it (`FileCredentialStore`).

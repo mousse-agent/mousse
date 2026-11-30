@@ -2,12 +2,15 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { X } from '../../lib/icons'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import type { BotLook } from '../../../shared/bots/personal/look'
+import type { BotComputerChoice } from '../../../shared/bots/personal/methods'
 import { useBotsStore, type BotConfirmCommand } from '../../stores/botsStore'
 import { runConfirmed } from './runBotCommand'
 import { useChatsStore } from '../../stores/chatsStore'
 import { BotLookPicker } from './face/BotLookPicker'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifest'
 import { botSetupBlock } from './botSetup'
+import { botComputerOptions } from './BotRunsOn'
+import { Select } from '../ui/Select'
 
 /**
  * A small dialog in the Chats style (`chat-dialog`): focus inside, Escape and the backdrop close it.
@@ -134,7 +137,81 @@ function FullTrustDialog({ bot }: { bot: BotSummary }) {
   </BotDialogFrame>
 }
 
-/** Whichever of Rename, Change look, the Delete confirm, a command's confirm or Allow everything is open. */
+/**
+ * Moves a bot from its current computer to another paired computer, after choosing the destination and confirming.
+ * Offline computers and computers without Full bot access stay visible and disabled with their reason.
+ */
+function TransferDialog({ bot, initialTarget }: { bot: BotSummary; initialTarget?: string }) {
+  const busy = useBotsStore((s) => s.busy)
+  const error = useBotsStore((s) => s.error)
+  const allComputers = useBotsStore((s) => s.allComputers)
+  const remoteComputers = useBotsStore((s) => s.remoteComputers)
+  const otherList: BotComputerChoice[] = allComputers.length
+    ? allComputers
+    : remoteComputers.map((c) => ({
+        id: c.node,
+        name: c.name,
+        ...(c.offline ? { offline: true as const, unavailable: `${c.name} is offline.` } : {})
+      }))
+  const destinations: BotComputerChoice[] = bot.lives
+    ? [{ id: 'this_computer', name: 'This computer' }, ...otherList.filter((c) => c.id !== bot.lives!.node)]
+    : otherList
+  const firstAvailable = destinations.find((c) => !c.unavailable)?.id ?? ''
+  const [target, setTarget] = useState<string>(() => {
+    if (initialTarget && destinations.some((c) => c.id === initialTarget && !c.unavailable)) return initialTarget
+    return firstAvailable
+  })
+  const selected = destinations.find((c) => c.id === target && !c.unavailable) ?? null
+  const sourceLabel = bot.lives ? bot.lives.name : 'this computer'
+  const destinationLabel = selected ? (selected.id === 'this_computer' ? 'this computer' : selected.name) : 'the destination computer'
+  const noneReady = destinations.every((c) => Boolean(c.unavailable))
+  const selectId = useId()
+  return <BotDialogFrame title={`Move ${bot.name}?`} onClose={close} busy={busy} keepOnBackdrop={busy}>
+    <div className="bot-transfer-row">
+      <label className="bot-new-label" htmlFor={selectId}>Destination computer</label>
+      <Select
+        id={selectId}
+        ariaLabel="Destination computer"
+        size="default"
+        value={selected?.id ?? ''}
+        placeholder={noneReady ? 'No computer ready' : 'Choose a computer'}
+        options={botComputerOptions(destinations)}
+        disabled={busy || destinations.length === 0}
+        onChange={setTarget}
+      />
+    </div>
+    <p className="bot-dialog-text">
+      {noneReady
+        ? 'No other computer is online with Full bot access right now. Turn on Full bot access in Settings → Devices on the destination computer when it is online.'
+        : `Its chat, memory, open items, files, permissions, schedules and reminders move to ${destinationLabel}. Active work stops and the copy on ${sourceLabel} is removed once the move finishes.`}
+    </p>
+    {error && <p role="alert" className="chat-error">{error}</p>}
+    <div className="bot-new-foot">
+      <button type="button" className="bot-ghost-button" disabled={busy} onClick={close}>Cancel</button>
+      <button
+        type="button"
+        className="chat-primary-button"
+        disabled={busy || !selected}
+        onClick={() => {
+          if (!selected) return
+          const wasActive = useChatsStore.getState().activeBotId === bot.id
+          void useBotsStore.getState().transfer(bot.id, selected.id).then((result) => {
+            if (!result) return
+            if (wasActive) void useChatsStore.getState().openBot(result.bot.id)
+            if (result.warnings?.length) useBotsStore.getState().addNote(result.bot.id, result.warnings.join(' '), true)
+            if (result.modelsNeedPick) {
+              useBotsStore.getState().addNote(result.bot.id, `Moved to ${destinationLabel}. Pick a model in About → Runs on to continue here.`)
+            }
+          })
+        }}
+      >
+        {busy ? 'Moving…' : 'Move bot'}
+      </button>
+    </div>
+  </BotDialogFrame>
+}
+
+/** Whichever of Rename, Change look, the Delete confirm, a command's confirm, Allow everything or Move is open. */
 export function BotDialogs() {
   const dialog = useBotsStore((s) => s.dialog)
   const bots = useBotsStore((s) => s.bots)
@@ -148,6 +225,7 @@ export function BotDialogs() {
   if (dialog.kind === 'confirm') return <CommandConfirmDialog key={`${bot.id}:${dialog.command}`} bot={bot} command={dialog.command} />
   if (dialog.kind === 'rename') return <RenameDialog key={bot.id} bot={bot} />
   if (dialog.kind === 'fullTrust') return <FullTrustDialog key={bot.id} bot={bot} />
+  if (dialog.kind === 'transfer') return <TransferDialog key={`${bot.id}:${dialog.targetNode ?? ''}`} bot={bot} {...(dialog.targetNode ? { initialTarget: dialog.targetNode } : {})} />
   if (dialog.kind === 'look') return <LookDialog key={bot.id} bot={bot} others={bots.filter((entry) => entry.id !== bot.id).map((entry) => entry.look)} />
   return <DeleteDialog key={bot.id} bot={bot} />
 }

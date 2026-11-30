@@ -7,11 +7,10 @@ import type { LlmModelOption } from '../../../shared/settings'
 import { atomicWriteJsonSync } from '../../data/AtomicFs'
 import type { ProviderCapabilities } from '../adapter'
 import { cliLaunch } from '../cliConfig'
-import { compatibilityFields } from '../compatibility'
 import type { AgentInstalls, InstalledAgent, RegistrySource } from '../agents/install'
 import { DIST_DIR } from '../agents/receipt'
 import type { AcpRegistry } from '../agents/registry'
-import { decodeInstanceConfig, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver, type ManagedInstall } from '../driver'
+import { decodeInstanceConfig, packageVersionCommand, type AuthReading, type DriverContext, type DriverRuntime, type HarnessDriver, type ManagedInstall } from '../driver'
 import { cliNames, resolveCommand } from '../env'
 import { LATEST_TTL_MS } from '../latest'
 import { OpencodeServer, type OpencodeLaunch, type StartedServer } from '../opencode/server'
@@ -227,7 +226,6 @@ export function opencodeDriver(options: OpencodeDriverOptions = {}): HarnessDriv
     kind: 'opencode',
     label: OPENCODE_LABEL,
     binaryNames: cliNames('opencode'),
-    ...compatibilityFields('opencode'),
     latestVersion: { kind: 'npm', package: OPENCODE_NPM_PACKAGE },
     // npm and Homebrew each have two OpenCodes: a copy follows the one it came from.
     packageOf: opencodePackageOf,
@@ -257,6 +255,8 @@ export function opencodeDriver(options: OpencodeDriverOptions = {}): HarnessDriv
     versionArgs: () => ['--version'],
     caps: () => ({ ...OPENCODE_CAPS }),
     updateCommand: opencodeUpdateCommand,
+    // The package it came from, at that version; `opencode upgrade` and Homebrew are not offered an older one here.
+    installVersionCommand: (owner: InstallOwner, version: string, pkg?: string) => packageVersionCommand(owner, pkg, version),
     create: (context) => createOpencodeRuntime(context, options, oneShotCache)
   }
 }
@@ -594,6 +594,16 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
           onProgress
         })
         if (aliased) await agents.release(context.instanceId, aliased).catch(() => undefined)
+        filesChanged = undefined
+        server.stop()
+      },
+      keptInstall: () => {
+        const version = agents.kept(registryId(), context.instanceId)?.receipt.version
+        return version ? { version } : undefined
+      },
+      restoreInstall: async (onProgress) => {
+        onProgress({ message: `Rolling back ${label}…` })
+        await agents.restore({ instanceId: context.instanceId, agentId: registryId(), label })
         filesChanged = undefined
         server.stop()
       },

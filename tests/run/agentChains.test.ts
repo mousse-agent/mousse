@@ -114,3 +114,30 @@ describe('the chain a run belongs to', () => {
     expect(f.engine.chains.get(chainId)?.used).toBe(1)
   })
 })
+
+describe('the chain of a sender on another computer (issue #2045)', () => {
+  let f: DelegationFixture | undefined
+  afterEach(() => {
+    f?.dispose()
+    f = undefined
+  })
+
+  it('keeps no record under the sender\'s limit; past it the chain starts at its budget on the target thread, and after Continue counts here', () => {
+    f = delegationFixture()
+    const chains = f.engine.chains
+    const chainId = 'remote:nod_mac:chain:run:far'
+    const message = (key: string, over: boolean) =>
+      chains.admit({ chainId, senderThreadId: 'far-thread', senderRunId: 'far-run', targetThreadId: 'here', kind: 'work', requestKey: key, payload: { key }, remote: { rootThreadId: 'here', over } })
+    expect(message('under', false)).toEqual({ status: 'go', chainId, seq: 0 })
+    expect(chains.get(chainId)).toBeNull()
+    expect(message('past', true)).toMatchObject({ status: 'held', replayed: false })
+    expect(chains.get(chainId)).toMatchObject({ rootThreadId: 'here', used: CHAIN_BUDGET })
+    expect(chains.heldRoots()).toEqual(['here'])
+    // Behind what it holds, under the limit or not.
+    expect(message('behind', false)).toMatchObject({ status: 'held', replayed: false })
+    chains.renew(chainId)
+    for (const hold of chains.heldFor(chainId)) chains.settleHold(hold.holdId, 'continued')
+    // Its own count past the limit no longer decides: this computer's budget does.
+    expect(message('after', true)).toEqual({ status: 'go', chainId, seq: 1 })
+  })
+})

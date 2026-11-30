@@ -52,7 +52,6 @@ function host() {
     },
     sessions: {
       trustedSessionScope: () => { if (!record) throw new Error('none'); return { threadId: 'home', record } },
-      retireViewerBudget: () => {},
       tabs: async (_context: unknown, _sessionId: string, input: { operation: string; tabId: string }) => {
         if (input.operation === 'close' && tabs.delete(input.tabId)) closedTabs.push(input.tabId)
         return {}
@@ -224,7 +223,7 @@ describe('work that waits for its owner, beside other runs', () => {
     // Its next observation looks at its first tab, the one still open; the closed one is no longer its.
     expect((await h.call('asks', 'browser_observe')).isError).toBe(false)
     expect(h.observed.at(-1)).toBe('tab_1')
-    expect((await h.call('asks', 'browser_observe', { tabId: 'tab_2' })).text).toMatch(/another of your runs/)
+    expect((await h.call('asks', 'browser_observe', { tabId: 'tab_2' })).text).toMatch(/not open/)
     // The control: work that let go of the browser to wait for room has no tab of its own when it goes on.
     h.end('other')
     await expect.poll(() => h.closedTabs).toEqual(['tab_3'])

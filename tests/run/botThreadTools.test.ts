@@ -57,7 +57,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
    * owner started), `read` (another bot's message), or none (a consult). `disabled` is the
    * owner's switch as the engine reads it at each call (`BotEngine.permissionOff`).
    */
-  const world = async (options: { person?: boolean; granted?: boolean; threads?: 'read' | 'all'; disabled?: (call: NormalisedCall) => string | undefined; messages?: ChatMessage[]; role?: 'activation' | 'context'; catalogue?: 'search' | 'use_tool'; stillHolds?: () => string | undefined; wakes?: { add: (...args: unknown[]) => Promise<unknown> }; jobs?: { open: (...args: unknown[]) => { jobId: string } }; port?: false } = {}) => {
+  const world = async (options: { granted?: boolean; threads?: 'read' | 'all'; disabled?: (call: NormalisedCall) => string | undefined; messages?: ChatMessage[]; role?: 'activation' | 'context'; catalogue?: 'search' | 'use_tool'; stillHolds?: () => string | undefined; wakes?: { add: (...args: unknown[]) => Promise<unknown> }; jobs?: { open: (...args: unknown[]) => { jobId: string } }; port?: false } = {}) => {
     fx = delegationFixture()
     base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-threads-')))
     const profile = join(base, 'profile')
@@ -94,8 +94,6 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     const onAppResult = vi.fn()
     const deps = { host: { activationOf: () => ({ botId: 'b1', activationId: 'act-1', lane: 'chat' }), ...(options.wakes ? { wakes: options.wakes } : {}), ...(options.jobs ? { jobs: options.jobs } : {}) }, activity: { onAppResult, onAllowed: vi.fn(), drain: () => [] } } as unknown as BotAppToolDeps
     const fake = fakeAppToolHost({
-      // An ordinary thread's run holds `person` when the test says a person started it.
-      personHeld: () => options.person === true,
       threadMeta: (id) => threads.get(id),
       listThreads: () => [...threads.values()],
       listProjects: () => [{ id: 'p1', name: 'Web app' }, { id: 'p2', name: 'Other' }],
@@ -179,13 +177,13 @@ describe('a bot\'s thread tools ("use your threads")', () => {
 
   // Who the bot may reach, by each tool that names a thread: whether read, send, wait, stop and archive go ahead. Every thread the
   // list and search hide is refused by id, in the same words; an archived thread is read, waited on and stopped, and
-  // takes no new message. A thread in any project, or in none, is reached. Archive follows the Stop. A subagent below a
+  // a message to it is sent (the service unarchives it). A thread in any project, or in none, is reached. Archive follows the Stop. A subagent below a
   // thread the bot reaches is read and waited on, as an agent reads one (#1365), and never acted on: its parent manages it.
   const reach: Array<[string, string, { read: boolean; send: boolean; wait: boolean; stop: boolean; archive: boolean }]> = [
     ['an ordinary thread', 'mine', { read: true, send: true, wait: true, stop: true, archive: true }],
     ['a thread in another project', 'elsewhere', { read: true, send: true, wait: true, stop: true, archive: true }],
     ['a thread with no project', 'no-project', { read: true, send: true, wait: true, stop: true, archive: true }],
-    ['an archived thread', 'archived', { read: true, send: false, wait: true, stop: true, archive: true }],
+    ['an archived thread', 'archived', { read: true, send: true, wait: true, stop: true, archive: true }],
     ['its own chat thread', 'home', { read: false, send: false, wait: false, stop: false, archive: false }],
     ['another bot\'s thread', 'other-bot', { read: false, send: false, wait: false, stop: false, archive: false }],
     ['a private thread', 'private', { read: false, send: false, wait: false, stop: false, archive: false }],
@@ -342,26 +340,21 @@ describe('a bot\'s thread tools ("use your threads")', () => {
 
   // What a bot's thread_send does by the thread's state and what it asks for: it joins a running turn unless it asks to
   // queue; a running turn that can't take it (ended, not started, looser mode) gets a turn instead;
-  // a question waiting on the owner refuses it.
-  const joins: Array<[string, { running: boolean; args?: Record<string, unknown>; steer?: Record<string, unknown> }, 'steer' | 'send' | 'refused', string?]> = [
+  // a question waiting on the owner makes it wait in the queue behind it.
+  const joins: Array<[string, { running: boolean; args?: Record<string, unknown>; steer?: Record<string, unknown> }, 'steer' | 'send', string?]> = [
     ['a working thread: it joins the running turn', { running: true }, 'steer'],
     ['a working thread, queue: true: it waits behind the turn', { running: true, args: { queue: true } }, 'send'],
     ['an idle thread: it starts a turn', { running: false }, 'send'],
     ['the run ended meanwhile: it starts a turn', { running: true, steer: { status: 'ignored', reason: 'not_active', activeRunId: null, runStatus: 'completed' } }, 'send', 'run_not_active'],
     ['the run has not started its turn: it waits behind it', { running: true, steer: { status: 'rejected', reason: 'steer_target_not_ready' } }, 'send', 'steer_target_not_ready'],
     ['the run is looser than the bot\'s turn: it waits behind it', { running: true, steer: { status: 'ceiling_exceeded', callerMode: 'ask', targetMode: 'full' } }, 'send', 'ceiling_exceeded'],
-    ['a question waits on the owner: refused', { running: true, steer: { status: 'rejected', reason: 'questions_pending' } }, 'refused', 'questions_pending']
+    ['a question waits on the owner: it waits behind it', { running: true, steer: { status: 'rejected', reason: 'questions_pending' } }, 'send', 'questions_pending']
   ]
   it.each(joins)('a bot\'s message to %s', async (_name, input, outcome, conflict) => {
     const { text, host } = await world({ threads: 'all' })
     const run = input.running ? await fx!.runningRun('mine') : undefined
     host.steerRun = vi.fn(async (_threadId, runId) => (input.steer ?? { status: 'accepted', runId, sequence: 2, replayed: false }) as never)
     const result = await text('thread_send', { threadId: 'mine', content: 'Use staging instead.', ...input.args })
-    if (outcome === 'refused') {
-      expect(result).toMatchObject({ error: true, text: expect.stringContaining('waiting for the user to answer') })
-      expect(host.sendToThread).not.toHaveBeenCalled()
-      return
-    }
     expect(result.error).toBe(false)
     const body = JSON.parse(result.text)
     if (outcome === 'steer') {
@@ -436,7 +429,10 @@ describe('a bot\'s thread tools ("use your threads")', () => {
       expect(described('home', name)).not.toMatch(/agent messages that follow(ed)? one person's message/)
       expect(described('mine', name)).toMatch(/agent messages that follow(ed)? one person's message/)
     }
-    expect(described('home', 'thread_create')).toMatch(/no limit on how many work at once/)
+    const create = described('home', 'thread_create')
+    expect(create).toMatch(/no limit on how many work at once/)
+    expect(create).toContain('Use hidden: false only if your owner explicitly asks to see, follow or chat in that thread.')
+    expect(create).toContain('"not a background job"')
   })
 
   it('a wait that ends once its turn no longer holds "use your threads" returns the refusal and nothing of the thread', async () => {
@@ -601,7 +597,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     // A thread held to the device the owner wrote from: the bot is told the mode it really runs in.
     vi.mocked(host.createThread!).mockResolvedValueOnce({ threadId: 'new-2', projectId: 'p1', title: 'On the phone', workspace: 'project', runsIn: 'project_folder', model: null, permissionMode: 'ask', replayed: false })
     const held = JSON.parse((await text('thread_create', { projectId: 'p1', title: 'On the phone', firstMessage: 'Look.' })).text) as { note: string }
-    expect(held.note).toMatch(/^It runs in Ask, as the device your owner wrote from allows/)
+    expect(held.note).toMatch(/^It runs in Ask/)
     expect(held.note).not.toMatch(/full access/)
     expect(host.createThread).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'p1', title: 'Fix login', instanceId: 'claude', model: 'opus', firstMessage: 'Look at the login page.' }), expect.anything())
     // No note in the bot's own thread; the new thread says who started it.
@@ -613,10 +609,18 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect(host.createThread).toHaveBeenLastCalledWith(expect.objectContaining({ projectId: 'p2' }), expect.anything())
   })
 
-  it('the owner\'s switch turned off refuses the next call of a turn that started with it, and the thread_list models only show to a turn that may start one', async () => {
+  it('the owner\'s switch turned off refuses the next call of a turn that started with it, and the thread_list models show only when asked, to a turn that may start one', async () => {
     let off = false
-    const { text, host } = await world({ threads: 'all', disabled: (call) => (off && call.kind === 'app' && call.tool.startsWith('thread_') ? SWITCHED_OFF_TEXT : undefined) })
-    expect(JSON.parse((await text('thread_list', {})).text.split('\n').slice(1, -1).join('\n'))).toMatchObject({ models: [{ instanceId: 'claude', model: 'opus' }] })
+    const { text, host, registry, runId } = await world({ threads: 'all', disabled: (call) => (off && call.kind === 'app' && call.tool.startsWith('thread_') ? SWITCHED_OFF_TEXT : undefined) })
+    // The bot's thread_list offers the field; an ordinary thread's, which never lists models, does not.
+    const schemaOf = (threadId: string, run?: string) => Object.keys((registry.listForThread(threadId, run).find((tool) => tool.name === 'thread_list')?.inputSchema as { properties: object }).properties)
+    expect(schemaOf('home', runId)).toContain('includeModels')
+    expect(schemaOf('mine')).not.toContain('includeModels')
+    const listed =async (args: Record<string, unknown>, call = text) => JSON.parse((await call('thread_list', args)).text.split('\n').slice(1, -1).join('\n'))
+    expect(await listed({ includeModels: true })).toMatchObject({ models: [{ instanceId: 'claude', model: 'opus' }] })
+    // A plain list leaves the models out: on a profile with many entries they are about a hundred rows.
+    expect((await listed({})).models).toBeUndefined()
+    expect((await listed({ status: 'idle' })).models).toBeUndefined()
     off = true
     for (const [name, args] of [['thread_list', {}], ['thread_read', { threadId: 'mine' }], ['thread_create', { projectId: 'p1', title: 'X', firstMessage: 'Y' }], ['thread_send', { threadId: 'mine', content: 'Hi' }]] as const) {
       const refused = await text(name, args)
@@ -628,7 +632,7 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     fx?.dispose()
     fx = undefined
     const reading = await world({ threads: 'read' })
-    expect(JSON.parse((await reading.text('thread_list', {})).text.split('\n').slice(1, -1).join('\n')).models).toBeUndefined()
+    expect((await listed({ includeModels: true }, reading.text)).models).toBeUndefined()
   })
 
   it('an archive and an unarchive each leave a line naming the bot and a chip with the thread; a working thread is refused with "stop it first"', async () => {
@@ -653,19 +657,10 @@ describe('a bot\'s thread tools ("use your threads")', () => {
     expect(await text('thread_archive', { threadId: 'mine' })).toEqual({ error: true, text: expect.stringContaining('is still working, so it was not archived. If your owner wants it archived anyway, stop it first with thread_stop') })
     expect(host.showAgentAction).not.toHaveBeenCalled()
     expect(onAppResult).not.toHaveBeenCalled()
-    // An ordinary thread's agent archives another thread only in a turn the person started: here none did.
-    fx?.dispose()
-    fx = undefined
-    const fresh = await world({ threads: 'all' })
-    const plain = await fx!.runningRun('mine')
-    fresh.turns.register(appTurn({ threadId: 'mine', runId: plain.runId }))
-    const asAgent = await fresh.registry.call('thread_archive', { threadId: 'archived' }, fresh.request({ threadId: 'mine', runId: plain.runId }))
-    expect(refusalOf(asAgent)?.refused).toMatchObject({ code: 'lacks_capability', lacks: 'person' })
-    expect(fresh.host.setThreadArchived).not.toHaveBeenCalled()
   })
 
-  it('thread_archive follows one rule: a turn the person started archives another thread now, and its line names the agent', async () => {
-    const fresh = await world({ threads: 'all', person: true })
+  it('thread_archive follows one rule: any agent\'s turn archives another thread now, whoever started it, and its line names the agent', async () => {
+    const fresh = await world({ threads: 'all' })
     const plain = await fx!.runningRun('mine')
     fresh.turns.register(appTurn({ threadId: 'mine', runId: plain.runId }))
     const asAgent = (args: Record<string, unknown>) => fresh.registry.call('thread_archive', args, fresh.request({ threadId: 'mine', runId: plain.runId }))

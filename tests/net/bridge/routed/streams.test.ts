@@ -161,7 +161,7 @@ describe('opening a private stream', () => {
   }, 60_000)
 
   it('refuses what a stream does not take, a thread that is not here, and a terminal that is not allowed', async () => {
-    const { call, ok, thread, f, policy, routes } = await routedOwner({ streams: true })
+    const { call, ok, thread, f, policy } = await routedOwner({ streams: true })
     const t = thread()
     const other = thread('Other')
     // Exactly the keys a kind takes.
@@ -219,13 +219,7 @@ describe('opening a private stream', () => {
       threadId: t.id,
       sequence: 0
     })
-    // A terminal of this thread that another computer (or the owner's window) opened is not this device's to read.
-    expect(
-      await call('stream.open', { kind: 'terminal', threadId: t.id, ptyId: 'pty-1' })
-    ).toMatchObject({ ok: false, error: { code: 'pty_not_found' } })
-    const claim = routes.terminals.claim(f.callerNode, t.id, 'a')
-    claim.created('pty-1')
-    claim.finish()
+    // A terminal of this thread, whoever opened it (another computer or the owner's window), is read like the device's own.
     const opened = (await ok('stream.open', {
       kind: 'terminal',
       threadId: t.id,
@@ -234,7 +228,7 @@ describe('opening a private stream', () => {
     expect(opened).toMatchObject({ kind: 'terminal', subject: 'mousse:pty:pty-1' })
   }, 60_000)
 
-  it('stays inside the quotas: 16 threads for one computer, 32 in all, one lists, one channel, 4 terminals', async () => {
+  it('stays inside the quotas: 16 threads for one computer, 32 in all, one lists, one channel, 16 terminals', async () => {
     const { thread, adapter } = await routedOwner({ streams: true })
     const threads = Array.from({ length: PRIVATE_STREAM_QUOTA.thread + 1 }, (_, i) =>
       thread(`T${i}`)
@@ -261,11 +255,11 @@ describe('opening a private stream', () => {
     // Lists and channel: one each, and they do not count as thread streams.
     expect(() => adapter!.openPrivate({ reader: c, kind: 'lists', subject: '' })).not.toThrow()
     expect(() => adapter!.openPrivate({ reader: c, kind: 'channel', subject: '' })).not.toThrow()
-    // Terminals: four per computer.
+    // Terminals: as many streams as a computer reads threads, so it can follow every terminal of a thread it works on.
     const pty = (n: number) => `${threads[0].id}:pty-${n}`
     for (let n = 0; n < PRIVATE_STREAM_QUOTA.terminal; n += 1)
       adapter!.openPrivate({ reader: c, kind: 'terminal', subject: pty(n) })
-    expect(() => adapter!.openPrivate({ reader: c, kind: 'terminal', subject: pty(9) })).toThrow(
+    expect(() => adapter!.openPrivate({ reader: c, kind: 'terminal', subject: pty(99) })).toThrow(
       expect.objectContaining({ code: 'rate_limited' })
     )
   }, 120_000)
@@ -527,6 +521,19 @@ describe('what a private stream carries', () => {
     expect(shared.threads.map((entry) => entry.id)).toContain(parent.id)
     expect(shared.threads.map((entry) => entry.id)).not.toContain(child.id)
     for (const entry of shared.threads) expect(entry).not.toHaveProperty('lineage')
+  }, 60_000)
+
+  it("carries the owner's model-list revision in its lists stream, which moves when its default model changes", async () => {
+    const { ok, f } = await routedOwner({ streams: true })
+    const opened = (await ok('stream.open', { kind: 'lists' })) as RoutedStreamOpened
+    const stream = (opened.descriptor as { id: never }).id
+    const first = readStream(f, stream, 'mousse:lists').snapshot as { models?: unknown }
+    expect(first.models).toEqual(expect.any(String))
+    // A phone's lists carry none.
+    expect(new MmsListsSource(f.mms as unknown as ListsServices).snapshot()).not.toHaveProperty('models')
+    // The default model is part of what another computer's composer reads (a fresh home lists no provider to change).
+    f.mms.settings.set({ provider: { llmProvider: 'claude-subscription', model: 'a-model-picked-here' } } as never)
+    await vi.waitFor(() => expect((readStream(f, stream, 'mousse:lists').snapshot as { models?: unknown }).models).not.toBe(first.models), { timeout: 10_000 })
   }, 60_000)
 
   it('reports every state a row shows, including Waiting and Paused, and where a thread came from', async () => {
@@ -850,7 +857,7 @@ describe('a long thread on a private stream', () => {
     expect([...older.map((row) => row.id), ...newest]).toEqual(all.map((row) => row.id))
   }, 180_000)
 
-  it('sends a sync of the whole transcript after a turn only from where the reader holds it', async () => {
+  it("sends a turn's changed rows as they are, and a sync of the whole transcript only from where the reader holds it", async () => {
     const { ok, thread, f } = await routedOwner({ streams: true })
     const t = thread()
     const session = f.mms.orchestrator.getOrCreateSession(t.id)
@@ -860,27 +867,41 @@ describe('a long thread on a private stream', () => {
     const view = new RemoteThreadView()
     view.install(readStream(f, stream, t.id).snapshot)
     expect(view.read()?.earlier).toEqual({ before: 'm-2', count: 2 })
+    const syncs = () => readStream(f, stream, t.id).events.filter((event) => event.type === 'thread.messages')
 
-    // A turn completes: one new message, and the whole transcript synced, as the orchestrator does.
+    // A turn completes: it sends the row it added (`partial`), as the orchestrator does. It reaches the reader as an
+    // event, never as a fresh snapshot, though it does not reach back to where the reader's part begins.
+    const snapshotId = () => (recordsOf(f, stream).find((record) => record.type === 'thread.snapshot.begin')!.body as { snapshot: string }).snapshot
+    const opening = snapshotId()
     session.messages = [...session.messages, message(202, 'reply')] as never
-    f.mms.orchestrator.emit('thread-messages', { threadId: t.id, messages: f.mms.orchestrator.getMessages(t.id) })
-    const sync = readStream(f, stream, t.id).events.filter((event) => event.type === 'thread.messages')
-    expect(sync).toHaveLength(1)
-    const sent = (sync[0]!.data.messages as Array<{ id: string }>).map((row) => row.id)
-    expect(sent[0]).toBe('m-2')
-    expect(sent.at(-1)).toBe('m-202')
-    view.apply('thread.messages', sync[0]!.data)
+    f.mms.orchestrator.emit('thread-messages', { threadId: t.id, messages: [message(202, 'reply')], partial: true })
+    expect(snapshotId()).toBe(opening)
+    const partial = syncs()
+    expect(partial).toHaveLength(1)
+    expect((partial[0]!.data.messages as Array<{ id: string }>).map((row) => row.id)).toEqual(['m-202'])
+    view.apply('thread.messages', partial[0]!.data)
     expect(view.read()?.messages).toHaveLength(201)
     expect(view.read()?.earlier).toEqual({ before: 'm-2', count: 2 })
 
+    // A whole transcript (a plain sync) goes from where the reader's part begins.
+    session.messages = [...session.messages, message(203, 'more')] as never
+    f.mms.orchestrator.emit('thread-messages', { threadId: t.id, messages: f.mms.orchestrator.getMessages(t.id) })
+    const sync = syncs().slice(1)
+    expect(sync).toHaveLength(1)
+    const sent = (sync[0]!.data.messages as Array<{ id: string }>).map((row) => row.id)
+    expect(sent[0]).toBe('m-2')
+    expect(sent.at(-1)).toBe('m-203')
+    view.apply('thread.messages', sync[0]!.data)
+    expect(view.read()?.messages).toHaveLength(202)
+    expect(view.read()?.earlier).toEqual({ before: 'm-2', count: 2 })
+
     // The message the reader's part began at is gone (a rewind): a fresh snapshot says where its part begins now.
-    const snapshotId = () => (recordsOf(f, stream).find((record) => record.type === 'thread.snapshot.begin')!.body as { snapshot: string }).snapshot
     const first = snapshotId()
     session.messages = (session.messages as Array<{ id: string }>).filter((row) => row.id !== 'm-2') as never
     f.mms.orchestrator.emit('thread-messages', { threadId: t.id, messages: f.mms.orchestrator.getMessages(t.id) })
     expect(snapshotId()).not.toBe(first)
     const { snapshot } = readStream(f, stream, t.id)
-    expect(snapshot.earlier).toEqual({ before: 'm-3', count: 2 })
+    expect(snapshot.earlier).toEqual({ before: 'm-4', count: 3 })
   }, 120_000)
 
   it('carries the newest 200 of 450 messages kept in thread.db, read without loading the thread', async () => {

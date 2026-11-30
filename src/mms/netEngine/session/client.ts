@@ -40,7 +40,10 @@ export type BridgeClient = Pick<
   | 'state'
   | 'onClosed'
   | 'onEphemeral'
->
+> & {
+  /** The bulk write of a value sent with a message; only an engine session has it (`EngineClient.putStaged`). */
+  putStaged?(stage: string, offset: number, bytes: Uint8Array, options?: { signal?: AbortSignal; onHeld?: (received: number) => void }): Promise<number>
+}
 
 export interface EngineClientPort {
   store: StreamStore
@@ -280,6 +283,47 @@ export class EngineClient implements BridgeClient {
     )
   }
 
+  /**
+   * Sends the bytes of a value the other computer holds for a message (`routed.send.open`) on the bulk lane, from
+   * `offset`, which must be what it holds: `bytes` is the rest of the value. It saves as it goes and says how much it
+   * holds (`onHeld`); the wait ends only when it has said nothing for `uploadIdleMs`, so a slow link that keeps moving
+   * gets there. Answers what it holds at the end: the whole value.
+   */
+  async putStaged(
+    stage: string,
+    offset: number,
+    bytes: Uint8Array,
+    options: { signal?: AbortSignal; onHeld?: (received: number) => void } = {}
+  ): Promise<number> {
+    const reply = await this.exchange(
+      'mousse.put',
+      { t: 'stage.put', stage, offset, bytes: bytes.byteLength },
+      [],
+      {
+        deadlineMs: engineLimits().uploadIdleMs,
+        idle: true,
+        signal: options.signal,
+        until: 'stored',
+        onMessage: (message) => {
+          if (message.header.t === 'held') options.onHeld?.(Number(message.header.received))
+        },
+        after: async (channel) => {
+          const chunk = engineLimits().blobChunkBytes
+          for (let at = 0; at < bytes.byteLength; at += chunk) {
+            channel.send({ t: 'bytes' }, [bytes.subarray(at, at + chunk)])
+            // A slow link holds the next chunk back here, not in memory.
+            await channel.drained()
+            if (!channel.isOpen()) return
+          }
+          channel.send({ t: 'commit' })
+        }
+      }
+    )
+    const received = Number(reply.header.received)
+    if (!Number.isSafeInteger(received)) throw new NetError('bad_request')
+    return received
+  }
+
   subscribe(stream: StreamId, handlers: SubscriptionHandlers): { close(): void } {
     if (this.state() !== 'open') throw new NetError('peer_offline')
     const subscription = new LiveSubscription(this, stream, handlers, () =>
@@ -401,6 +445,8 @@ export class EngineClient implements BridgeClient {
       until?: string
       keepOpen?: boolean
       after?: (channel: Channel) => void | Promise<void>
+      /** The deadline counts from the last message the other computer sent, not from the start. */
+      idle?: boolean
     }
   ): Promise<EngineMessage> {
     if (this.state() !== 'open') return Promise.reject(new NetError('peer_offline'))
@@ -408,7 +454,11 @@ export class EngineClient implements BridgeClient {
     return new Promise<EngineMessage>((resolve, reject) => {
       const method = typeof header.method === 'string' ? header.method : undefined
       const on = this.current
-      const channel = new Channel(on.open(label, method))
+      let channel: Channel | undefined
+      // How many times the other computer refused the stream unread, and whether the exchange waits to open it again.
+      let refusals = 0
+      let waitingToReopen = false
+      let reopen: ReturnType<typeof setTimeout> | undefined
       const lost = (): void => finish(new NetError('peer_offline'))
       const running = this.running.get(on) ?? new Set<() => void>()
       running.add(lost)
@@ -421,48 +471,87 @@ export class EngineClient implements BridgeClient {
         if (!running.size && this.running.get(on) === running) this.running.delete(on)
         this.wake()
         clearTimeout(timer)
+        clearTimeout(reopen)
         options.signal?.removeEventListener('abort', abort)
         if (error) {
-          channel.reset(error.code)
+          channel?.reset(error.code)
           reject(error)
         } else {
-          if (!options.keepOpen) channel.end()
+          if (!options.keepOpen) channel?.end()
           resolve(message!)
         }
       }
       const abort = (): void => finish(new NetError('cancelled'))
-      const timer = setTimeout(() => finish(new NetError('deadline_exceeded')), options.deadlineMs)
+      // Still refused when the time runs out: the other computer is busy, not offline, and nothing ran there.
+      const expire = (): void => finish(new NetError(waitingToReopen ? 'rate_limited' : 'deadline_exceeded'))
+      let timer = setTimeout(expire, options.deadlineMs)
       options.signal?.addEventListener('abort', abort, { once: true })
-      channel.onEnd(() => finish(new NetError('peer_offline')))
-      channel.onMessage((message) => {
-        const t = message.header.t
-        if (t === 'error') return finish(fromWireError(message.header.error))
-        if (t === 'progress') {
-          try {
-            options.onProgress?.(message.header.data)
-          } catch {
-            /* A progress listener does not end the call. */
-          }
-          return
-        }
-        if (t === (options.until ?? 'result')) return finish(undefined, message)
-        try {
-          options.onMessage?.(message)
-        } catch (error) {
-          finish(error instanceof NetError ? error : new NetError('internal'))
-        }
-      })
       const failed = (error: unknown): void =>
         finish(error instanceof NetError ? error : new NetError('internal'))
+      const open = (): void => {
+        waitingToReopen = false
+        const opened = new Channel(on.open(label, method))
+        channel = opened
+        let answered = false
+        opened.onEnd((reason) => {
+          if (settled || opened !== channel) return
+          // Refused before it was read (no room for another stream there yet): the connection is fine and nothing
+          // ran, so the same request opens again after a short wait, within the deadline.
+          if (!answered && REFUSED_STREAM.has(reason ?? '') && on.isOpen()) {
+            const limits = engineLimits()
+            waitingToReopen = true
+            reopen = setTimeout(() => {
+              if (settled) return
+              try {
+                open()
+              } catch (error) {
+                failed(error)
+              }
+            }, Math.min(limits.refusedStreamRetryMaxMs, limits.refusedStreamRetryFirstMs * 2 ** refusals++))
+            return
+          }
+          finish(new NetError('peer_offline'))
+        })
+        opened.onMessage((message) => {
+          answered = true
+          if (options.idle && !settled) {
+            clearTimeout(timer)
+            timer = setTimeout(expire, options.deadlineMs)
+          }
+          const t = message.header.t
+          if (t === 'error') return finish(fromWireError(message.header.error))
+          if (t === 'progress') {
+            try {
+              options.onProgress?.(message.header.data)
+            } catch {
+              /* A progress listener does not end the call. */
+            }
+            return
+          }
+          if (t === (options.until ?? 'result')) return finish(undefined, message)
+          try {
+            options.onMessage?.(message)
+          } catch (error) {
+            finish(error instanceof NetError ? error : new NetError('internal'))
+          }
+        })
+        opened.send(header, parts)
+        void Promise.resolve(options.after?.(opened)).catch(failed)
+      }
       try {
-        channel.send(header, parts)
-        void Promise.resolve(options.after?.(channel)).catch(failed)
+        open()
       } catch (error) {
         failed(error)
       }
     })
   }
 }
+
+/**
+ * The reset words of a stream the other computer refused before reading anything (`HelperConnection.incoming` with no
+ * room on the connection yet): `refused` as the app says it, `refused_stream` as it crosses the wire.
+ */
+const REFUSED_STREAM: ReadonlySet<string> = new Set(['refused', 'refused_stream'])
 
 /** A subscription subscribed again on a renewed connection, waiting to move there. */
 interface Prepared {

@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
-import { mkdir, rm } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { mkdir, rm, rmdir } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import type { UserAction } from '../git/gitPolicy'
 import type { ExecutableRunner } from '../git/ghRunner'
 import { execRunner } from '../git/ghRunner'
@@ -17,6 +17,11 @@ export interface CloneHereServices {
   homes: readonly string[]
   rules?: FolderRuleEnvironment
   run?: ExecutableRunner
+  /**
+   * The asking device has Full control here (`BridgeCaller.fullControl`): shell access as the owner already, so the
+   * hidden, credential, home and Mousse-data folder rules are skipped. Network and device paths stay refused.
+   */
+  fullControl?: boolean
 }
 
 export interface CloneHereResult {
@@ -53,8 +58,9 @@ function existingAncestor(folder: string): { real: string; missing: string[] } {
  * Clones a repository into a new folder on this computer and adds it as a project, for a window on another computer.
  * The folders the clone goes in are made when they are not there yet; the new folder must not exist, or be empty, and
  * must be one that computer could open as a project (`remoteFolderProblem`). With `branch`, the checkout moves to it
- * when the remote has it, and stays on the default branch otherwise. A clone that fails leaves nothing: Git removes the
- * folder it was making, and the folders this call made go too.
+ * when the remote has it, and stays on the default branch otherwise. A clone that fails leaves nothing of its own: Git
+ * removes the folder it was making, and the folders this call made go too, innermost first, each only while it is empty
+ * (another clone into the same new folder may have put its project there meanwhile).
  */
 export async function cloneHere(
   input: { repository: string; path: string; branch?: string },
@@ -75,8 +81,9 @@ export async function cloneHere(
   if (isNetworkOrDevicePath(realBase)) throw refuse('Network and device paths cannot be used from another computer.')
   const destination = join(realBase, ...missing, basename(lexical))
   // A hidden folder is not offered when browsing, so naming one does not clone into it or make it either.
-  if (hasHiddenSegment(lexical) || hasHiddenSegment(destination)) throw refuse('Hidden folders cannot be used from another computer.')
-  const problem = remoteFolderProblem([lexical, destination], services.homes, services.rules)
+  const full = services.fullControl === true
+  if (!full && (hasHiddenSegment(lexical) || hasHiddenSegment(destination))) throw refuse('Hidden folders cannot be used from another computer.')
+  const problem = full ? undefined : remoteFolderProblem([lexical, destination], services.homes, services.rules)
   if (problem?.kind === 'data') throw refuse('That folder is part of the Mousse data folder, or contains it.')
   if (problem) throw refuse(`That folder holds ${problem.holds}, or is inside or above a folder that does, so another computer cannot use it.`)
   const existed = existsSync(destination)
@@ -91,7 +98,7 @@ export async function cloneHere(
       throw refuse('The folder it goes in cannot be made on this computer.')
     }
   }
-  const unmake = async () => { if (made) await rm(made, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined) }
+  const unmake = () => (made ? removeEmptyFolders(dirname(destination), made) : Promise.resolve())
   try {
     await services.clone({ repository: input.repository, destination }, userRequested)
   } catch (error) {
@@ -117,6 +124,27 @@ export async function cloneHere(
     await unmake()
     if (existed) await mkdir(destination, { recursive: true }).catch(() => undefined)
     throw error
+  }
+}
+
+/**
+ * Removes `innermost` and the folders above it up to `outermost`, innermost first, each only when it is empty: the first
+ * one that is not (or cannot be removed) stops it, since the ones above hold it. Nothing outside `outermost` is touched;
+ * `outermost` may be written as Windows' `mkdir` returns it, with its long-path prefix (`\\?\C:\...`).
+ */
+export async function removeEmptyFolders(innermost: string, outermost: string): Promise<void> {
+  const top = resolve(outermost.replace(/^\\\\\?\\/, ''))
+  let folder = resolve(innermost)
+  for (;;) {
+    const below = relative(top, folder)
+    if (below.startsWith('..') || isAbsolute(below)) return
+    try {
+      await rmdir(folder)
+    } catch {
+      return
+    }
+    if (below === '') return
+    folder = dirname(folder)
   }
 }
 

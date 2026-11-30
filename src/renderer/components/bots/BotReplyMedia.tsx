@@ -7,6 +7,10 @@ import { botFileImageUrl, useFileImage } from './BotImages'
 import { fileActions, reason, useBotFiles } from './BotFiles'
 import type { ReplyImage } from './botReplyImages'
 import { copyImage } from '../../lib/copyImage'
+import { pictureFailureLine } from '../../lib/pictureLoad'
+import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
+import { PictureNotShown } from '../../chat/components/agent-elements/picture-not-shown'
+import { remoteBotPictureUrl, useRemoteBotPicture } from './remoteBotPictures'
 // The app's shared row menu, which the picture's right-click menu is.
 import '../integrations/rowMenu.css'
 
@@ -19,9 +23,12 @@ import '../integrations/rowMenu.css'
 
 /** The picture's address once it can show: a file's once read, a `data:` image's own. */
 const urlOf = (image: ReplyImage, read?: string) => image.url ?? read
+/** The picture's address once read: a file's here, or one of a bot of another computer (`botId`) from there. */
+const readUrl = (image: ReplyImage, botId?: string): string | undefined =>
+  image.url ?? (image.path ? botFileImageUrl(image.path) : image.remote && botId ? remoteBotPictureUrl(botId, image.remote) : undefined)
 /** The reply's pictures that can show now, for the preview's Previous and Next. */
-const lightboxSet = (images: readonly ReplyImage[]): LightboxImage[] => images.flatMap((image) => {
-  const url = image.url ?? (image.path ? botFileImageUrl(image.path) : undefined)
+const lightboxSet = (images: readonly ReplyImage[], botId?: string): LightboxImage[] => images.flatMap((image) => {
+  const url = readUrl(image, botId)
   return url ? [{ id: image.key, url, filename: image.name, ...(image.path ? { path: image.path } : {}) }] : []
 })
 
@@ -84,11 +91,26 @@ function PictureMenu({ at, onOpen, onClose }: { at: MenuAt; onOpen(): void; onCl
  */
 function Picture({ image, images, single, onMenu }: { image: ReplyImage; images: readonly ReplyImage[]; single: boolean; onMenu(at: MenuAt): void }) {
   const file = useFileImage(image.path)
+  return <PictureButton image={image} images={images} single={single} onMenu={onMenu} url={urlOf(image, file?.url)} hidden={!urlOf(image, file?.url) && !!file?.failed} />
+}
+
+/**
+ * A picture a bot of another computer names in its words, read from there: its box waits empty while it is read, and
+ * one that can't be shown says why in its place.
+ */
+function RemotePicture({ image, remote, images, single, onMenu }: { image: ReplyImage; remote: string; images: readonly ReplyImage[]; single: boolean; onMenu(at: MenuAt): void }) {
+  const host = useBotFiles()
+  const state = useRemoteBotPicture(host?.botId ?? '', remote)
+  if (state.step === 'failed') return <PictureNotShown label={image.name} title={image.name} why={pictureFailureLine(state.reason, host?.computer ?? UNKNOWN_COMPUTER_NAME)} />
+  return <PictureButton image={image} images={images} single={single} onMenu={onMenu} url={state.step === 'ready' ? state.url : undefined} />
+}
+
+function PictureButton({ image, images, single, onMenu, url, hidden = false }: { image: ReplyImage; images: readonly ReplyImage[]; single: boolean; onMenu(at: MenuAt): void; url?: string; hidden?: boolean }) {
   const gallery = useImageGallery()
-  const url = urlOf(image, file?.url)
+  const botId = useBotFiles()?.botId
   const open = () => {
     if (!url || !gallery) return
-    const set = lightboxSet(images)
+    const set = lightboxSet(images, botId)
     gallery.open({ id: image.key, url, filename: image.name, ...(image.path ? { path: image.path } : {}) }, set.length ? set : undefined)
   }
   const menu = (event: MouseEvent<HTMLElement>) => { event.preventDefault(); onMenu({ image, url, x: event.clientX, y: event.clientY }) }
@@ -98,7 +120,7 @@ function Picture({ image, images, single, onMenu }: { image: ReplyImage; images:
     const box = event.currentTarget.getBoundingClientRect()
     onMenu({ image, url, x: box.left + 12, y: box.top + 12 })
   }
-  if (!url && file?.failed) return null
+  if (hidden) return null
   const className = `bot-picture${single ? ' is-single' : ''}${url ? '' : ' is-empty'}`
   return <button type="button" className={className} aria-label={`Open picture: ${image.name}`} disabled={!url}
     onClick={open} onContextMenu={menu} onKeyDown={keys}>
@@ -182,17 +204,20 @@ function Carousel({ images, menuOpen = false, children }: { images: readonly Rep
 export function BotReplyMedia({ images, onMenuOpen }: { images: readonly ReplyImage[]; onMenuOpen?: (open: boolean) => void }) {
   const [menu, setMenu] = useState<MenuAt | null>(null)
   const gallery = useImageGallery()
+  const botId = useBotFiles()?.botId
   const closeMenu = useCallback(() => setMenu(null), [])
   const menuOpen = menu !== null
   useEffect(() => { onMenuOpen?.(menuOpen) }, [menuOpen, onMenuOpen])
   if (!images.length) return null
   const openFromMenu = () => {
     if (!menu || !gallery) return
-    const set = lightboxSet(images)
+    const set = lightboxSet(images, botId)
     const shown = set.find((image) => image.id === menu.image.key)
     if (shown) gallery.open(shown, set)
   }
-  const pictures = images.map((image) => <Picture key={image.key} image={image} images={images} single={images.length === 1} onMenu={setMenu} />)
+  const pictures = images.map((image) => image.remote
+    ? <RemotePicture key={image.key} image={image} remote={image.remote} images={images} single={images.length === 1} onMenu={setMenu} />
+    : <Picture key={image.key} image={image} images={images} single={images.length === 1} onMenu={setMenu} />)
   return <div className="bot-reply-media">
     {images.length === 1 ? pictures : <Carousel images={images} menuOpen={menuOpen}>{pictures}</Carousel>}
     {menu && <PictureMenu at={menu} onOpen={openFromMenu} onClose={closeMenu} />}

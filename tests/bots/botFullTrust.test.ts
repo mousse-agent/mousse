@@ -30,6 +30,8 @@ beforeEach(async () => {
   f = botFixture()
   await f.bots.reconcileOnStartup()
   botId = (await createBot(f, { name: 'Pip', reply: 'Hello.' })).botId
+  // A bot without Run commands (its commands removed): here only Allow everything, or an Allow, gives them.
+  approve((held) => ({ ...held, tools: held.tools.filter((tool) => tool !== 'shell') }))
 })
 afterEach(() => f.close())
 
@@ -57,6 +59,8 @@ describe('Allow everything', () => {
     expect(f.bots.service.get(botId).fullTrust).toBe(true)
     const trusted = await start(f, await activate('trusted'))
     expect(trusted.prepared.authority.check(command)).toEqual({ ok: true })
+    // Full commands too: a destructive command runs without asking.
+    expect(trusted.prepared.authority.check({ ...command, args: { command: 'rm -rf /' } })).toEqual({ ok: true })
     expect(trusted.prepared.authority.appTools.has('browser_open')).toBe(true)
     expect(trusted.prepared.authority.appTools.has('thread_create')).toBe(true)
     // Off narrows as Remove does: the next run has none of it.

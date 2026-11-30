@@ -30,14 +30,25 @@ export function noteThreadBranchChanged(threadId: string): void {
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
-/** A folder's reads that have not answered by then answer that the drive is not answering; they finish in the background. */
+/**
+ * How long a read may run on its drive, counted from when it is admitted (never while it waits for a slot): past it,
+ * the read answers that the drive is not answering and finishes in the background.
+ */
 export const HEAD_ANSWER_MS = 2_000
 /** Reads running at once on one drive: a drive that hangs holds at most this many of Node's few file threads. */
 const PER_DRIVE = 2
-/** After a read on a drive did not answer, its other folders answer at once that it is not answering, for this long. */
-const STALLED_FOR_MS = 10_000
 
-interface Drive { running: number; queue: Set<() => void>; stalledUntil: number }
+interface Waiter {
+  /** Admits the read to the slot a finished read hands on. */
+  start: () => void
+  /** The drive stalled while the read waited: it answers that the drive is not answering. */
+  stall: () => void
+}
+/**
+ * A drive's slots and queue. `late` counts the reads running on it past their budget: while there is one, the drive
+ * counts as stalled. A read past its budget that finishes after all takes its count back with it.
+ */
+interface Drive { running: number; late: number; queue: Set<Waiter> }
 const drives = new Map<string, Drive>()
 const notAnswering = (volume: string): string => `The drive at ${volume} is not answering.`
 
@@ -47,47 +58,57 @@ export function pendingHeadReads(path: string): number {
 }
 
 /**
- * Runs `work`, which reads files on `path`'s drive, at most {@link PER_DRIVE} at a time per drive, and answers
- * `stalled` when it has not finished within {@link HEAD_ANSWER_MS} or the drive did not answer a moment ago.
+ * Runs `work`, which reads files on `path`'s drive, at most {@link PER_DRIVE} at a time per drive. Its budget
+ * ({@link HEAD_ANSWER_MS}) starts when it is admitted. A read still running past its budget answers `stalled` and marks
+ * the drive stalled until it finishes: then the reads waiting on that drive, and new ones, answer `stalled` at once
+ * (the drive really hangs, so they would hang too). Waiting behind reads that answer in time never fails a read. A
+ * fresh read (Retry) may still take a free slot on a stalled drive.
+ *
+ * `access` is a folder whose volume must answer first (`waitForFolderAccess`): that wait can queue behind another
+ * check of the same volume and has its own bound, so it runs after admission and before the budget starts. When it
+ * fails (the volume is not answering), the read answers `stalled` with its reason.
  */
-async function onDrive<T>(path: string, work: () => Promise<T>, stalled: (reason: string) => T, deadline = Date.now() + HEAD_ANSWER_MS, fresh = false): Promise<T> {
+async function onDrive<T>(path: string, work: () => Promise<T>, stalled: (reason: string) => T, fresh = false, access?: string): Promise<T> {
   const key = volumeKey(path)
   let drive = drives.get(key)
-  if (!drive) drives.set(key, drive = { running: 0, queue: new Set(), stalledUntil: 0 })
+  if (!drive) drives.set(key, drive = { running: 0, late: 0, queue: new Set() })
   const d = drive
-  // A retry can use a free slot even if another read on this drive stalled.
-  if (Date.now() >= deadline || (!fresh && Date.now() < d.stalledUntil)) return stalled(notAnswering(key))
+  const free = d.running < PER_DRIVE
+  if (d.late > 0 && !(fresh && free)) return stalled(notAnswering(key))
+  if (free) d.running++
+  else {
+    // A read that ends hands its slot to the first waiter, so no read arriving meanwhile takes it.
+    const admitted = await new Promise<boolean>((done) => { d.queue.add({ start: () => done(true), stall: () => done(false) }) })
+    if (!admitted) return stalled(notAnswering(key))
+  }
+  let late = false
   const release = () => {
-    d.running--
+    if (late) d.late--
     const next = d.queue.values().next().value
     if (next) {
       d.queue.delete(next)
-      next()
-    }
+      next.start()
+    } else d.running--
   }
-  let admitted!: () => void
-  const turn = new Promise<void>((done) => { admitted = done })
-  const start = () => {
-    d.running++
-    admitted()
-  }
-  if (d.running < PER_DRIVE) start()
-  else d.queue.add(start)
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const late = new Promise<'late'>((done) => { timer = setTimeout(() => done('late'), Math.max(0, deadline - Date.now())) })
-  try {
-    if (await Promise.race([turn.then(() => 'turn' as const), late]) === 'late') {
-      // Drop the waiter immediately. If it already received a slot, hand that slot on.
-      if (!d.queue.delete(start)) release()
-      return stalled(notAnswering(key))
-    }
-    if (!fresh && Date.now() < d.stalledUntil) {
+  if (access) {
+    try {
+      await waitForFolderAccess([resolve(access)], { whenNotAnswering: 'fail' })
+    } catch (error) {
       release()
-      return stalled(notAnswering(key))
+      return stalled(errorText(error))
     }
-    const answer = await Promise.race([work().finally(release), late])
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const overBudget = new Promise<'late'>((done) => { timer = setTimeout(() => done('late'), HEAD_ANSWER_MS) })
+  try {
+    const answer = await Promise.race([work().finally(release), overBudget])
     if (answer !== 'late') return answer
-    d.stalledUntil = Date.now() + STALLED_FOR_MS
+    late = true
+    d.late++
+    // Everything waiting on this drive would wait on the read that hangs.
+    const waiting = [...d.queue]
+    d.queue.clear()
+    for (const waiter of waiting) waiter.stall()
     return stalled(notAnswering(key))
   } finally {
     clearTimeout(timer)
@@ -98,12 +119,11 @@ async function onDrive<T>(path: string, work: () => Promise<T>, stalled: (reason
 export async function folderHead(path: string): Promise<GitFolderHead> {
   return onDrive(path, async () => {
     try {
-      await waitForFolderAccess([resolve(path)], { whenNotAnswering: 'fail' })
       return await folderBranch(path)
     } catch (error) {
       return { error: errorText(error) }
     }
-  }, (reason) => ({ error: reason }))
+  }, (reason) => ({ error: reason }), false, path)
 }
 
 const missingFile = (error: NodeJS.ErrnoException): undefined => {
@@ -133,14 +153,13 @@ const WORKTREE_NOT_A_CHECKOUT = 'The worktree folder is not a Git checkout.'
 type ThreadLocation = { directory: string; placement?: 'worktree' | 'project-folder' }
 
 /**
- * Looks up the thread, checks its workspace record around the branch read, and shares one deadline across those
- * steps. Each occupies a slot on its own drive. No reads create, register, or restore a worktree.
+ * Looks up the thread and checks its workspace record around the branch read. Each step occupies a slot on its own
+ * drive, with its own budget from when it is admitted. No reads create, register, or restore a worktree.
  */
 export async function threadHead(profileHome: string, locate: () => Promise<ThreadLocation | undefined>, retirement: WorktreeRetirementService, fresh = false): Promise<GitThreadHead> {
-  const deadline = Date.now() + HEAD_ANSWER_MS
   const error = (reason: string) => ({ error: reason })
   try {
-    const known = await onDrive<ThreadLocation | ReturnType<typeof error> | undefined>(profileHome, locate, error, deadline, fresh)
+    const known = await onDrive<ThreadLocation | ReturnType<typeof error> | undefined>(profileHome, locate, error, fresh)
     if (!known) return { error: 'Thread not found' }
     if ('error' in known) return known
 
@@ -150,7 +169,7 @@ export async function threadHead(profileHome: string, locate: () => Promise<Thre
       const rebuilding = !project && record?.lifecycle === 'ready' &&
         (record.rebuilding === true || await retirement.rebuildUnfinishedAsync(record.threadId, record.worktreePath))
       return { record, project, rebuilding }
-    }, error, deadline, fresh)
+    }, error, fresh)
     if ('error' in state) return state
     if (state.project) return { project: true }
     const { record } = state
@@ -163,7 +182,6 @@ export async function threadHead(profileHome: string, locate: () => Promise<Thre
     const unavailable = (reason: string) => ({ ...recorded, unavailable: reason })
     const head = await onDrive<GitThreadHead>(record.worktreePath, async () => {
       try {
-        await waitForFolderAccess([resolve(record.worktreePath)], { whenNotAnswering: 'fail' })
         const info = await stat(record.worktreePath).catch(missingFile)
         if (!info) return missing
         if (!info.isDirectory()) return unavailable(WORKTREE_NOT_A_CHECKOUT)
@@ -176,14 +194,14 @@ export async function threadHead(profileHome: string, locate: () => Promise<Thre
       } catch (failure) {
         return unavailable(errorText(failure))
       }
-    }, unavailable, deadline, fresh)
+    }, unavailable, fresh, record.worktreePath)
     if (!('folder' in head) || !head.folder) return head
     return await onDrive<GitThreadHead>(known.directory, async () => {
       if (await retirement.rebuildUnfinishedAsync(record.threadId, record.worktreePath)) return missing
       const current = await readWorkspaceRecord(known.directory)
       if (current?.lifecycle !== 'ready' || current.rebuilding || (current.generation ?? 0) !== recorded.generation || current.worktreePath !== record.worktreePath) return missing
       return head
-    }, unavailable, deadline, fresh)
+    }, unavailable, fresh)
   } catch (failure) {
     return error(errorText(failure))
   }

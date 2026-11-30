@@ -4,7 +4,7 @@ import { shortcutAnchor, shortcutRowTitle } from '../commands/shortcutEditing'
 import { STORAGE_RULE_COPY } from './storageCopy'
 
 /** The Settings pages, in nav order. */
-export const SETTINGS_SECTION_IDS = ['general', 'appearance', 'chat', 'speech', 'shortcuts', 'providers', 'agents', 'integrations', 'computer', 'source-control', 'connections', 'storage', 'activity', 'labs'] as const
+export const SETTINGS_SECTION_IDS = ['general', 'appearance', 'chat', 'speech', 'pill', 'shortcuts', 'providers', 'agents', 'integrations', 'computer', 'source-control', 'connections', 'storage', 'activity', 'labs'] as const
 export type SettingsSectionId = (typeof SETTINGS_SECTION_IDS)[number]
 
 /**
@@ -67,7 +67,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Your reports', section: 'general', anchor: 'general-your-reports', keywords: ['error reports', 'bug reports', 'revoke', 'filed issues'] },
 
   { title: 'Mousse ID', section: 'connections', anchor: 'account-mousse-id', keywords: ['sign in', 'login'] },
-  { title: 'Add a phone', section: 'connections', anchor: 'account-phones', keywords: ['phones', 'mobile', 'pair'] },
+  { title: 'Let a device in', section: 'connections', anchor: 'let-device-in', keywords: ['add a phone', 'phones', 'mobile', 'pair'] },
   { title: 'Activity', section: 'activity', anchor: 'account-activity', keywords: ['heatmap', 'line edits'] },
   { title: 'Token usage', section: 'activity', anchor: 'account-token-usage', keywords: ['tokens'] },
 
@@ -75,8 +75,10 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Keep prompt cache 1 hour', section: 'providers', anchor: 'providers-prompt-cache-hour', keywords: ['cache', 'ttl', 'one hour', 'api key', 'claude code', 'when the cache expires', 'keep the prompt cache for 1 hour'] },
   { title: 'Sign in', section: 'providers', anchor: 'providers-status', keywords: ['status', 'login', 'log in', 'account', 'sign out'] },
   { title: 'Update', section: 'providers', anchor: 'providers-update', keywords: ['cli update', 'upgrade', 'new version', 'update now'], needs: { anchor: 'providers-status', reason: 'Update appears when a newer version is available.' } },
+  { title: 'Roll back', section: 'providers', anchor: 'providers-rollback', keywords: ['rollback', 'downgrade', 'previous version', 'older version', 'undo update'], needs: { anchor: 'providers-status', reason: 'Roll back appears after an update replaced a version.' } },
   { title: 'Models', section: 'providers', anchor: 'providers-models', keywords: ['favorites', 'favourites', 'hidden', 'hide', 'custom model', 'model list'] },
   { title: 'Claude settings', section: 'providers', anchor: 'providers-claude-settings', keywords: ['settings.json', 'claude code settings'], needs: { anchor: 'providers-status', reason: 'Claude settings appear on a Claude Code provider.' } },
+  { title: 'Codex settings', section: 'providers', anchor: 'providers-codex-settings', keywords: ['config.toml', 'codex settings'], needs: { anchor: 'providers-status', reason: 'Codex settings appear on a Codex provider.' } },
   { title: 'API key', section: 'providers', anchor: 'providers-api-key', keywords: ['key'] },
   { title: 'Executable path', section: 'providers', anchor: 'providers-executable', keywords: ['binary', 'cli'] },
   { title: 'Launch arguments', section: 'providers', anchor: 'providers-arguments', keywords: ['flags', 'args'] },
@@ -92,10 +94,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Compact context', section: 'agents', anchor: 'agents-context-compaction', keywords: ['compaction', 'tokens', 'summarize'] },
   { title: 'When the cache expires', section: 'agents', anchor: 'agents-idle-compaction', keywords: ['cache', 'idle', 'compact', 'suggest'] },
   { title: 'Cache time', section: 'agents', anchor: 'agents-cache-time', keywords: ['prompt cache', 'ttl', 'one hour', '5 minutes', 'claude code'], needs: { anchor: 'agents-idle-compaction', reason: 'Cache time appears once a Claude Code provider is on.' } },
-  { title: 'Access', section: 'agents', anchor: 'agents-access', keywords: ['agent access', 'other threads'] },
-  { title: 'Answer approvals on other threads', section: 'agents', anchor: 'agents-access-approvals', keywords: ['permissions', 'agents may answer approvals'] },
   { title: 'Subagents', section: 'agents', anchor: 'agents-subagents', keywords: ['subagent'] },
-  { title: 'Let agents work on your other devices', section: 'agents', anchor: 'agents-remote-subagents', keywords: ['computers', 'remote', 'subagents on other devices', 'let agents start subagents on your other devices'] },
   { title: 'Worktree per subagent', section: 'agents', anchor: 'agents-subagent-worktrees', keywords: ['experimental', 'branch', 'give each subagent its own worktree'] },
   { title: 'GitHub', section: 'source-control', anchor: 'source-control-github', keywords: ['gh', 'github cli', 'sign in', 'sign out', 'login', 'account', 'connect', 'clone'] },
   { title: 'Cua Driver', section: 'computer', anchor: 'computer-driver', keywords: ['computer use', 'cua', 'install', 'version', 'desktop', 'screen'] },
@@ -128,6 +127,16 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Speech service', section: 'speech', anchor: 'speech-service', keywords: ['serve speech', 'share speech', 'remote speech', 'tts', 'stt', 'computers'] },
   { title: 'Serve speech to other devices', section: 'speech', anchor: 'speech-serve-remote', keywords: ['speech service', 'share speech', 'remote speech', 'tts', 'stt', 'devices', 'computers'] },
 
+  { title: 'Bot for the pill', section: 'pill', anchor: 'pill-bot', keywords: ['mousse', 'face', 'quick chat', 'voice chat'] },
+  { title: 'Show the pill', section: 'pill', anchor: 'pill-show', keywords: ['floating window', 'always on top', 'turn on', 'turn off'] },
+  { title: 'Reply toast', section: 'pill', anchor: 'pill-toast', keywords: ['pill', 'quick chat', 'reply', 'seconds', 'how long'] },
+  { title: 'Size', section: 'pill', anchor: 'pill-size', keywords: ['pill', 'small', 'medium', 'large', 'bead'] },
+  { title: 'Opacity at rest', section: 'pill', anchor: 'pill-rest-opacity', keywords: ['pill', 'see-through', 'transparent', 'fade'] },
+  { title: 'Desktop shortcuts', section: 'pill', anchor: 'pill-shortcuts', keywords: ['global shortcuts', 'pill', 'quick chat', 'voice chat', 'dictate', 'show or hide the pill', 'meeting notes', 'wayland', 'keyboard'] },
+  { title: 'Pause before sending', section: 'pill', anchor: 'pill-voice-pause', keywords: ['voice chat', 'end of turn', 'silence', 'quiet', 'pill'] },
+  { title: 'Interrupt by voice', section: 'pill', anchor: 'pill-voice-interrupt', keywords: ['voice chat', 'barge in', 'stop reply', 'pill'] },
+  { title: 'Record computer audio', section: 'pill', anchor: 'pill-meeting-computer-audio', keywords: ['meeting notes', 'system audio', 'call', 'sources', 'pill'] },
+
   { title: 'Let my other devices work here', section: 'connections', anchor: 'devices-inbound', keywords: ['remote', 'sharing', 'computers', "let my other devices work on this device's threads"] },
   { title: 'Unlock to reach older devices', section: 'connections', anchor: 'devices-passphrase', keywords: ['unlock', 'passphrase', 'network keys'], needs: { anchor: 'devices-list', reason: 'Appears only while the passphrase is needed after a restart.' } },
   { title: 'Your devices', section: 'connections', anchor: 'devices-list', keywords: ['networking', 'network', 'pair', 'add device', 'my devices', 'use another computer', 'let a device in', 'scan', 'link', 'ssh', 'qr', 'code', 'access', 'phone', 'computers', 'both ways', 'bots', 'bots on this computer', 'personal bots'] },
@@ -152,11 +161,10 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'New chat animations', section: 'labs', anchor: 'labs-new-chat-animations', keywords: ['performance', 'gpu', 'motion', 'logo', 'wave'] },
   { title: 'Shimmer animations', section: 'labs', anchor: 'labs-shimmer-animations', keywords: ['performance', 'gpu', 'motion', 'loading', 'activity'] },
   { title: 'Hide permissions while running', section: 'labs', anchor: 'labs-hide-permissions-while-running', keywords: ['composer', 'permissions', 'running', 'hide', 'toggle', 'experimental'] },
-  { title: 'Profiler', section: 'labs', anchor: 'labs-profiler', keywords: ['memory', 'ram', 'cpu', 'diagnostics', 'leak', 'performance', 'experimental'] },
+  { title: 'Profiler', section: 'labs', anchor: 'labs-profiler', keywords: ['memory', 'ram', 'cpu', 'diagnostics', 'leak', 'performance', 'experimental', 'agent access', 'profiler tools'] },
   { title: 'Memory', section: 'labs', anchor: 'labs-profiler-memory', keywords: ['ram', 'diagnostics', 'report', 'leak', 'processes'], needs: { anchor: 'labs-profiler', reason: 'This appears once the profiler is on.' } },
   { title: 'Memory notices', section: 'labs', anchor: 'labs-memory-notices', keywords: ['ram', 'diagnostics', 'notification'], needs: { anchor: 'labs-profiler', reason: 'This appears once the profiler is on.' } },
-  { title: 'Heap snapshot', section: 'labs', anchor: 'labs-heap-snapshot', keywords: ['memory', 'diagnostics'], needs: { anchor: 'labs-profiler', reason: 'This appears once the profiler is on.' } },
-  { title: 'Agents can read the profiler', section: 'labs', anchor: 'labs-profiler-agents', keywords: ['agent access', 'tools', 'profiler tools'], needs: { anchor: 'labs-profiler', reason: 'This appears once the profiler is on.' } }
+  { title: 'Heap snapshot', section: 'labs', anchor: 'labs-heap-snapshot', keywords: ['memory', 'diagnostics'], needs: { anchor: 'labs-profiler', reason: 'This appears once the profiler is on.' } }
 ]
 
 /**
@@ -175,7 +183,7 @@ function builtInToolEntries(): SettingsSearchEntry[] {
 }
 
 /** Settings that exist only when this build has the Mousse ID service. */
-export const MOUSSE_ID_ANCHORS: readonly string[] = ['account-mousse-id', 'account-phones']
+export const MOUSSE_ID_ANCHORS: readonly string[] = ['account-mousse-id']
 
 /**
  * Every shortcut, built from the command table: found by its row name, its command's title and words,

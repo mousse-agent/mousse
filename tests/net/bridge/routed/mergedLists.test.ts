@@ -27,6 +27,7 @@ import { listedThreadsFor, projectEventFor } from '../../../../src/mms/protocol/
 import { NetError, newId, type NodeId } from '../../../../src/shared/net'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import type { Project, Thread } from '../../../../src/shared/types'
+import { newGoal } from '../../../../src/shared/threadGoal'
 import { MmsListsSource } from '../../../../src/mms/bridge/remote/MmsListsSource'
 import { HIDDEN_BOT_NAME } from '../../../../src/shared/bots/personal/deviceAccess'
 import { visibleThreads } from '../../../../src/shared/threadLineage'
@@ -691,7 +692,8 @@ describe('lists that cannot be read while the session with the computer is open'
         [new NetError('conflict'), false, true],
         [new NetError('snapshot_required'), false, true],
         [new DomainRpcError('deadline_exceeded', 'slow'), false, false],
-        [new DomainRpcError('computer_offline', 'gone'), true, false]
+        // Its status says it is online: the words of one failed call do not mark its rows offline.
+        [new DomainRpcError('computer_offline', 'gone'), false, false]
       ] as const
     ).map(([error, offline, dropped]) => ({
       name: `opening it again fails with ${error.code}`,
@@ -705,7 +707,21 @@ describe('lists that cannot be read while the session with the computer is open'
       offline,
       dropped,
       error: error.code
-    }))
+    })),
+    {
+      name: 'opening it again fails while its status says offline',
+      fail: async (h: ReturnType<typeof harness>) => {
+        h.attachments.get(h.node)!.error('cancelled' as never)
+        h.hub.attach.mockRejectedValueOnce(new DomainRpcError('computer_offline', 'gone'))
+        h.online.delete(h.node)
+        h.now.at += 10 * 60_000
+        await h.lists.reconcile()
+      },
+      session: 'open' as const,
+      offline: true,
+      dropped: false,
+      error: 'cancelled'
+    }
   ]
   it.each(cases)('$name (session $session)', async ({ fail, session, offline, dropped, error }) => {
     const h = harness()
@@ -1691,6 +1707,22 @@ describe('threads A started, read on another computer C', () => {
     expect(launchedThreadsOf(h.lists.threads(), h.q('launcher', a)).map((entry) => entry.id)).toEqual([h.q('here', a), h.q('there', b)])
   })
 
+  it('carries a thread\'s goal to C from its lists and from its stream, and leaves out one in a state C does not know', async () => {
+    const goal = newGoal('Ship it', 20, iso(1), 'epoch-1')
+    const h = harness()
+    await h.feed(listsOfA([thread('with-goal', { goal }), thread('plain')], { private: true, reader: h.self }))
+    const row = (id: string) => h.lists.threads().find((entry) => entry.id === h.q(id))
+    expect(row('with-goal')!.goal).toEqual(goal)
+    expect(row('plain')).not.toHaveProperty('goal')
+    // The thread in view says its goal moved on before the lists do.
+    const stuck = { ...goal, state: 'stuck' as const, turns: 2, updatedAt: iso(2) }
+    h.lists.applyMetadata(h.node, { ...thread('with-goal'), goal: stuck })
+    expect(row('with-goal')!.goal).toEqual(stuck)
+    // A state a newer computer added is not shown as one this computer knows.
+    h.lists.applyMetadata(h.node, { ...thread('with-goal'), goal: { ...goal, state: 'resting' } })
+    expect(row('with-goal')).not.toHaveProperty('goal')
+  })
+
   it('keeps what a stand-in, a helper\'s mirror and the Automation manager are, and opens a stand-in\'s thread on the computer that runs it', async () => {
     const b = newId('node')
     const native = { runtime: 'claude', instanceId: 'i', sessionEpoch: 'e', agentId: 'ag', hostRunId: 'r', state: 'running' }
@@ -1710,5 +1742,121 @@ describe('threads A started, read on another computer C', () => {
     const onB = harness({ self: b })
     await onB.feed(listsOfA(threads, { private: true, reader: b }))
     expect(rowOn(onB, 'stand-in')!.runsOn).toEqual({ node: b, computerName: 'Desk', ref: 'real' })
+  })
+})
+
+describe('each computer\'s project list state (stage 4 of #2287)', () => {
+  const projects = [{ id: 'rp', name: 'rp', path: '/home/o/rp', order: 0 }]
+  const stateOf = (h: ReturnType<typeof harness>) => h.lists.projectLists().find((entry) => entry.node === h.node)
+  /** What a window gets with the last `projects.updated`: the rows, and each computer's state. */
+  const pushed = (h: ReturnType<typeof harness>) => {
+    const event = h.ofType('projects.updated').at(-1)!
+    return projectEventFor('gui', event as never, h.lists).data as { projects: Project[]; computers: Array<{ node: string; kind: string }> }
+  }
+
+  it('is loading until the computer answers and its projects are matched, then ready; each change reaches the windows with the rows', async () => {
+    const h = harness()
+    await h.lists.reconcile()
+    expect(stateOf(h)).toMatchObject({ kind: 'loading' })
+    const before = stateOf(h)!.revision
+    await h.feed(snapshot([], { projects }))
+    await vi.waitFor(() => expect(stateOf(h)).toMatchObject({ kind: 'ready', live: true }))
+    expect(stateOf(h)!.revision).toBeGreaterThan(before)
+    const window = pushed(h)
+    expect(window.projects.map((project) => project.id)).toEqual([h.q('rp')])
+    expect(window.computers).toEqual([expect.objectContaining({ node: h.node, kind: 'ready' })])
+  })
+
+  it('a computer that answers with no projects is ready, not loading', async () => {
+    const h = harness()
+    await h.feed(snapshot([]))
+    expect(stateOf(h)).toMatchObject({ kind: 'ready', live: true })
+  })
+
+  it('a read that fails with nothing held is failed with its code; Retry reads again at once, not after the wait between tries', async () => {
+    const h = harness()
+    h.hub.attach.mockRejectedValueOnce(new NetError('deadline_exceeded'))
+    await h.lists.reconcile()
+    expect(stateOf(h)).toMatchObject({ kind: 'failed', failure: 'error', code: 'deadline_exceeded' })
+    expect(pushed(h).computers).toEqual([expect.objectContaining({ kind: 'failed', code: 'deadline_exceeded' })])
+    // The wait between tries has not run out: a reconcile does not read again, Retry does.
+    await h.lists.reconcile()
+    expect(h.hub.attach).toHaveBeenCalledTimes(1)
+    expect(await h.lists.retry(h.node)).toMatchObject({ kind: 'loading' })
+    expect(h.hub.attach).toHaveBeenCalledTimes(2)
+    h.attachments.get(h.node)!.update({ kind: 'snapshot', value: snapshot([], { projects }) })
+    await vi.waitFor(() => expect(stateOf(h)).toMatchObject({ kind: 'ready', live: true }))
+  })
+
+  it('the copy kept from an earlier answer is ready but not live while the computer is out of reach', async () => {
+    const h = harness({ cacheSettleMs: 20 })
+    await h.feed(snapshot([], { projects }))
+    await vi.waitFor(() => expect(h.store.snapshots()).toHaveLength(1), { timeout: 5000 })
+    h.online.delete(h.node)
+    const lists = h.restart()
+    await lists.reconcile()
+    expect(lists.projectLists()).toEqual([expect.objectContaining({ node: h.node, kind: 'ready', live: false })])
+  })
+
+  it('a computer that refuses this one is failed as denied, and one cut off for its version as update', async () => {
+    const h = harness()
+    await h.feed(snapshot([], { projects }))
+    ;(h.attachments.get(h.node)!.error as unknown as (code: string) => void)('forbidden')
+    expect(stateOf(h)).toMatchObject({ kind: 'failed', failure: 'denied' })
+    h.cut.add(h.node)
+    await h.lists.reconcile()
+    expect(stateOf(h)).toMatchObject({ kind: 'failed', failure: 'update' })
+  })
+
+  it('lists none while routing is off', async () => {
+    const h = harness()
+    await h.feed(snapshot([], { projects }))
+    h.state.enabled = false
+    await h.lists.reconcile()
+    expect(h.lists.projectLists()).toEqual([])
+  })
+})
+
+describe("each computer's model-list revision (stage 8 of #2287)", () => {
+  const projects = [{ id: 'rp', name: 'rp', path: '/home/o/rp', order: 0 }]
+  const stateOf = (h: ReturnType<typeof harness>) => h.lists.projectLists().find((entry) => entry.node === h.node)
+  const send = (h: ReturnType<typeof harness>, models?: string) =>
+    h.attachments.get(h.node)!.update({ kind: 'snapshot', value: { ...snapshot([], { projects }), ...(models ? { models } : {}) } })
+  const pushed = (h: ReturnType<typeof harness>) => {
+    const event = h.ofType('projects.updated').at(-1)!
+    return (projectEventFor('gui', event as never, h.lists).data as { computers: Array<{ node: string; models?: string; revision: number }> }).computers
+  }
+
+  it('reaches the windows with the project list state, and a new one alone pushes it with a newer revision', async () => {
+    const h = harness()
+    await h.lists.reconcile()
+    send(h, 'r1')
+    await vi.waitFor(() => expect(stateOf(h)).toMatchObject({ kind: 'ready', models: 'r1' }))
+    const before = stateOf(h)!.revision
+    const pushes = h.ofType('projects.updated').length
+    // Only the models changed there: the projects are the same.
+    send(h, 'r2')
+    expect(stateOf(h)).toMatchObject({ models: 'r2' })
+    expect(stateOf(h)!.revision).toBeGreaterThan(before)
+    expect(h.ofType('projects.updated').length).toBe(pushes + 1)
+    expect(pushed(h)).toEqual([expect.objectContaining({ node: h.node, models: 'r2' })])
+    // The same snapshot again pushes nothing.
+    send(h, 'r2')
+    expect(h.ofType('projects.updated').length).toBe(pushes + 1)
+  })
+
+  it('is absent for a computer that sends none, and not taken from the copy kept on disk', async () => {
+    const h = harness({ cacheSettleMs: 20 })
+    await h.lists.reconcile()
+    send(h)
+    await vi.waitFor(() => expect(stateOf(h)).toMatchObject({ kind: 'ready' }))
+    expect(stateOf(h)).not.toHaveProperty('models')
+    send(h, 'r1')
+    await vi.waitFor(() => expect(h.store.snapshots()).toHaveLength(1), { timeout: 5000 })
+    h.online.delete(h.node)
+    const lists = h.restart()
+    await lists.reconcile()
+    expect(lists.projectLists()).toEqual([expect.objectContaining({ node: h.node, kind: 'ready', live: false })])
+    expect(lists.projectLists()[0]).not.toHaveProperty('models')
   })
 })

@@ -6,7 +6,7 @@
  * wake starts when it is due, at any hour.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { ownerChatTurn } from '../../src/mms/bots/activation/BotEngine'
+import { NO_ANSWER_REPLY, ownerChatTurn } from '../../src/mms/bots/activation/BotEngine'
 import { MAX_SAME_WAKES, wakeFiredLabel, type BotWakeEvent } from '../../src/shared/bots/personal/wakes'
 import { botInstructions } from '../../src/mms/bots/instructions'
 import { botFixture, chatOf, createBot, finish, flush, runDispatch, start, type BotFixture } from './botFixture'
@@ -429,9 +429,12 @@ describe('a wake-up with nothing to say', () => {
 
   it.each([
     ['[SILENT]', []],
-    // A marker tacked on to words never swallows them: the words go out without it.
-    ['The deploy finished.\n[SILENT]', ['The deploy finished.']],
-    ['The deploy finished. [SILENT] if nothing changed', ['The deploy finished. [SILENT] if nothing changed']],
+    // The marker beside a few words that tell the owner nothing is silent too, wherever it stands.
+    ['Killed. [SILENT]', []],
+    ['[silent] Nothing new.', []],
+    // A marker tacked on to a real report never swallows it: the report goes out without the marker, wherever it was.
+    ['The deploy finished and all 14 checks passed.\n[SILENT]', ['The deploy finished and all 14 checks passed.']],
+    ['The deploy finished, but 2 checks failed. [SILENT] if nothing changed', ['The deploy finished, but 2 checks failed. if nothing changed']],
     ['The deploy finished.', ['The deploy finished.']]
   ] as const)('a wake-up that says %j posts %j', async (text, posted) => {
     f.host.instructions = (bot) => botInstructions(bot)
@@ -440,7 +443,8 @@ describe('a wake-up with nothing to say', () => {
     // The wake says it may end with no reply; the bot's standing text says how.
     expect(prepared.prompt).toContain('<mousse_notice kind="bot_wake" reply="if-needed"')
     expect(prepared.instructions).toContain('reply="if-needed": your owner never sees what started this turn.')
-    expect(prepared.instructions).toContain('or exactly [SILENT].')
+    expect(prepared.instructions).toContain('then end with exactly [SILENT]: that is the default.')
+    expect(prepared.instructions).toContain('A wake-up, timer, "still running" or "I checked" alone always ends with [SILENT]')
     await finish(f, payload, 'completed', { text })
     expect(postedBy(row.id).map((message) => message.text)).toEqual(posted)
     expect(f.store.activation(row.id)?.status).toBe('done')
@@ -456,12 +460,24 @@ describe('a wake-up with nothing to say', () => {
     const work = await start(f, workId)
     await finish(f, work.payload, 'completed', { text: 'No response requested.\n\n[SILENT]' })
     expect(f.store.activation(workId)?.status).toBe('done')
-    expect(postedBy(workId).map((message) => message.text)).toEqual(fromWake ? [] : ['[SILENT]'])
+    // Work the owner asked for always reports: one that wrote nothing else says so, and the marker itself never shows.
+    expect(postedBy(workId).map((message) => message.text)).toEqual(fromWake ? [] : [NO_ANSWER_REPLY])
   })
 
-  it("an owner's own turn is never silenced", async () => {
-    const turn = await chat('Say nothing', 'm3')
+  it("an owner's own turn that says only the marker says it wrote no answer, never nothing", async () => {
+    const turn = await chat('Is the build green?', 'm4')
     await finish(f, turn.payload, 'completed', { text: '[SILENT]' })
-    expect(postedBy(turn.activation.id).map((message) => message.text)).toEqual(['[SILENT]'])
+    expect(postedBy(turn.activation.id).map((message) => message.text)).toEqual([NO_ANSWER_REPLY])
+  })
+
+  it('a reply saved with the marker before it was taken out shows without it', async () => {
+    f.bots.chat.post({ id: 'bm_old', botId, author: 'bot', kind: 'text', text: 'Killed. [SILENT]' })
+    expect(chatOf(f, botId).find((message) => message.id === 'bm_old')?.text).toBe('Killed.')
+  })
+
+  it("an owner's own turn is never silenced, and never shows the marker", async () => {
+    const turn = await chat('Stop the build', 'm3')
+    await finish(f, turn.payload, 'completed', { text: 'Killed. [SILENT]' })
+    expect(postedBy(turn.activation.id).map((message) => message.text)).toEqual(['Killed.'])
   })
 })

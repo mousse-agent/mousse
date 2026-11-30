@@ -95,8 +95,8 @@ function standInBots(receiver: MousseMainService) {
       if (botId !== BOT) throw Object.assign(new Error('No such bot.'), { code: 'bot_not_found' })
       return { summary: bot, permissions: [], runs: [] }
     },
-    chatSend: async (input: { text: string }) => {
-      reached.push(`chatSend:${input.text}`)
+    chatAccept: async (input: { text: string }) => {
+      reached.push(`chatAccept:${input.text}`)
       return { message: { seq: 1, role: 'owner', text: input.text, at: new Date().toISOString() } }
     },
     create: async () => {
@@ -148,7 +148,7 @@ describe('a device that may view threads only, at bot level Use', () => {
       expect(await rpc('routed.threads.list', {})).toMatchObject({ ok: true })
       expect(await rpc('bots.get', { botId: BOT })).toMatchObject({ summary: { id: BOT } })
       expect(await rpc('bots.chat.send', { botId: BOT, text: 'What is on today?', clientRequestId: `chat-${index}` }, { idem: `chat-${index}` })).toMatchObject({ message: { text: 'What is on today?' } })
-      expect(reached).toEqual(['chatSend:What is on today?'])
+      expect(reached).toEqual(['chatAccept:What is on today?'])
 
       // Work is refused, a person's call and an agent's alike, in every family, before anything runs.
       const refused: Array<[string, Record<string, unknown>]> = [
@@ -169,7 +169,7 @@ describe('a device that may view threads only, at bot level Use', () => {
       // Making a bot follows the bot level, not Work on threads: at Use (the default) it is refused for that.
       const make = { look: { colour: 'teal', accessory: 'cap' }, description: 'Tidy notes', clientRequestId: `make-${index}` }
       await expect(rpc('bots.create', make, { idem: `make-${index}` })).rejects.toMatchObject(forbidden('bots_full_needed'))
-      expect(reached).toEqual(['chatSend:What is on today?'])
+      expect(reached).toEqual(['chatAccept:What is on today?'])
       expect(receiver.threads.getThread(thread.id)?.name).toBe('Plan B')
       // The result it asked for earlier cannot be read back either.
       await expect(session.rpcResult(renamed, { deadlineMs: 15_000 })).rejects.toMatchObject(forbidden('work_off'))

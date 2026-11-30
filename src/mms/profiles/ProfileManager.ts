@@ -80,6 +80,16 @@ function readRegistryFile<T>(path: string, parse: (raw: unknown) => T): T {
   return structuredClone(value)
 }
 
+/** The identity of the directory at `path` itself, or undefined when it is missing, a link or has no identity. */
+function directoryIdentity(path: string): string | undefined {
+  try {
+    const stats = lstatSync(path, { bigint: true })
+    return stats.isDirectory() && stats.ino ? `${stats.dev}:${stats.ino}` : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** Test seam: forget what this process read from the registry files. */
 export function resetProfileRegistryCacheForTests(): void {
   registryFiles.clear()
@@ -606,10 +616,27 @@ export class ProfileManager {
     return trimmed
   }
 
-  private readProfileUnlocked(profileId: ProfileId): ProfileRecord {
+  /**
+   * Where a profile's `profile.json` is. Finding a profile's folder resolves every link on the way to it, which costs
+   * several `realpath` calls; a request reads its profile each time, so the answer is kept with the identity of the
+   * folder it found. One `lstat` then shows the folder is still that directory (and not a link): a folder replaced or
+   * moved, or any folder above it pointed elsewhere, has another identity and is found again with every check.
+   */
+  private readonly profileFiles = new Map<ProfileId, { root: string; file: string; identity: string }>()
+
+  private profileFile(profileId: ProfileId): string {
+    const known = this.profileFiles.get(profileId)
+    if (known && directoryIdentity(known.root) === known.identity) return known.file
+    this.profileFiles.delete(profileId)
     const paths = createProfilePaths(this.installation, profileId)
+    const identity = directoryIdentity(paths.root)
+    if (identity) this.profileFiles.set(profileId, { root: paths.root, file: paths.profileManifest, identity })
+    return paths.profileManifest
+  }
+
+  private readProfileUnlocked(profileId: ProfileId): ProfileRecord {
     try {
-      return readRegistryFile(paths.profileManifest, (raw) => parseProfileRecord(raw, profileId))
+      return readRegistryFile(this.profileFile(profileId), (raw) => parseProfileRecord(raw, profileId))
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         throw new ProfileError('PROFILE_STATE', 'profile.json is missing', { profileId })

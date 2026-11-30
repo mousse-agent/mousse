@@ -12,7 +12,7 @@ import { NO_COMPUTERS, useComputersStore } from '../../src/renderer/lib/computer
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import type { InstanceSnapshot } from '../../src/shared/harness/status'
 import type { ProviderEventEntry, ProviderOperationEvent } from '../../src/shared/harness/types'
-import { openAddProvider, openProvider } from '../../src/renderer/lib/settingsNavigation'
+import { openAddProvider, openProvider, openProvidersOf, openSettingsSection } from '../../src/renderer/lib/settingsNavigation'
 import { watchPendingSignIn } from '../../src/renderer/lib/providerSnapshots'
 import { getDefaultSettings } from '../../src/shared/settings'
 import { snapshot } from '../providerSnapshotFixture'
@@ -89,6 +89,7 @@ describe('Settings → Providers of another computer', () => {
         case 'providers.instances.signIn': return { operationId: 'op-mac-1', instanceId: params.instanceId, kind: 'sign_in' }
         case 'providers.instances.respondSignIn': return true
         case 'providers.instances.recheck': return macEntries[0]
+        case 'providers.instances.update': return { operationId: 'op-mac-2', instanceId: params.instanceId, kind: params.version ? 'rollback' : 'update' }
         case 'providers.events': {
           const events = params.after === undefined ? [] : macEvents.filter((entry) => entry.seq > (params.after as number))
           macEvents = []
@@ -169,6 +170,19 @@ describe('Settings → Providers of another computer', () => {
     expect(local.respondSignIn).not.toHaveBeenCalled()
   })
 
+  it('rolls back on that computer, and shows why it failed there with Retry', async () => {
+    macEntries = [snapshot({ ...macEntries[0], binary: { path: '/m/claude', version: '2.1.4', source: 'managed', owner: 'managed' }, rollback: { version: '2.1.0', kept: true } })]
+    await mount()
+    await chooseComputer('Mac mini')
+    await click(button('Roll back'))
+    expect(remoteCalls('providers.instances.update')).toEqual([[MAC, 'providers.instances.update', { instanceId: 'claude:work', version: '2.1.0' }]])
+    macEmits({ operationId: 'op-mac-2', instanceId: 'claude:work', kind: 'rollback', phase: 'failed', error: { code: 'protocol', message: 'The earlier files changed since install.' } })
+    await vi.waitFor(() => expect(text()).toContain("Couldn't roll back: The earlier files changed since install."), { timeout: 4_000 })
+    // Said once, on the row: not again above the page.
+    expect(text().split('The earlier files changed since install.').length - 1).toBe(1)
+    expect(button('Retry')).toBeDefined()
+  })
+
   it('opens on this computer again for every link into the page, whichever computer it showed', async () => {
     await mount()
     await chooseComputer('Mac mini')
@@ -187,6 +201,24 @@ describe('Settings → Providers of another computer', () => {
     expect(computerMenu()?.textContent).toContain('This device')
     expect(document.body.querySelector('[role="dialog"]')).not.toBeNull()
     expect(remote.mock.calls.slice(before).some((call) => call[1] === 'providers.catalog.addOptions')).toBe(false)
+  })
+
+  it("opens on the computer a chat runs on from its model picker's Add provider, before or while the page is shown", async () => {
+    // Asked before the page is shown (Settings was closed).
+    openProvidersOf(MAC)
+    await mount()
+    expect(computerMenu()?.textContent).toContain('Mac mini')
+    expect(text()).toContain('Work Claude')
+    expect(text()).not.toContain('Claude Code')
+    // Any other link goes back to this computer, and the request was used up.
+    await act(async () => openSettingsSection('providers'))
+    await settle()
+    expect(computerMenu()?.textContent).toContain('This device')
+    // Asked while the page is shown.
+    await act(async () => openProvidersOf(MAC))
+    await settle()
+    expect(computerMenu()?.textContent).toContain('Mac mini')
+    expect(text()).toContain('Work Claude')
   })
 
   it('cancels a sign-in still running on the other computer when another computer is chosen', async () => {

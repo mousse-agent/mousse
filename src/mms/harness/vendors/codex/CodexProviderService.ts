@@ -48,10 +48,14 @@ import {
   CodexAppServerClient,
   CodexRpcError,
   spawnCodexAppServer,
+  type CodexCloseReason,
   type CodexConnection,
   type CodexLaunch,
   type CodexProcess
 } from './CodexAppServerClient'
+import { terminalAuthState, type TerminalAuthState } from './terminalCredentials'
+import { CodexTurnTiming, type CodexLaunchTiming } from './codexTurnTiming'
+import { logInfo, logMeasurement, logWarn } from '../../../log/diag'
 import {
   RPC_INVALID_REQUEST,
   RPC_METHOD_NOT_FOUND,
@@ -81,8 +85,8 @@ import { isUsageLimitFailure, resetFromSnapshot, trimResetCredits } from './rate
 import { appLimitError, isAppLimitText, usageLimitError } from '../../../orchestrator/providerErrors'
 import { normalizePermissionMode, permissionModeAllows, type PermissionMode } from '../../../../shared/permissionMode'
 import { PERMISSION_KEYS } from '../../../../shared/permissionKeys'
-import { CODEX_BOT_CHECKED_VERSIONS, CODEX_BOT_FEATURES_REFUSED, type CodexBotSandbox, codexBotSandbox, codexBotSandboxConfig, codexBotWebOff, codexPackageOf, codexTurnPolicy } from './childPolicy'
-import { CODEX_BOT_SETUP_UNREADABLE_TEXT, codexBotMcpCollisionText, codexBotSettingText, codexBotVersionRefusal, codexVersionOf } from '../../../../shared/harness/codexBotVersion'
+import { CODEX_BOT_FEATURES_REFUSED, type CodexBotSandbox, codexBotSandbox, codexBotSandboxConfig, codexBotWebOff, codexPackageOf, codexTurnPolicy } from './childPolicy'
+import { CODEX_BOT_SETUP_UNREADABLE_TEXT, codexBotMcpCollisionText, codexBotSettingText } from '../../../../shared/harness/codexBotRefusals'
 import { STOP_GRACE_MS, listProcesses, stopCommandProcesses } from '../../stopProcesses'
 import { DEFAULT_TREE_TIMING, HelperTree, RpcRefused, ThreadStatuses, TreeOff, isWakeUp, type TreePorts, type TreeTiming } from './helperTree'
 import {
@@ -104,7 +108,7 @@ import { CODEX_ONE_SHOT_ITEMS, codexOneShotConfig, codexOneShotRunsOn } from './
 import { runCodexDirectOneShot, type CodexDirectStream } from './directOneShot'
 import type { OneShotEvents, OneShotTransport, OneShotWireRequest } from '../../oneShot/route'
 import type { BotAuthority } from '../../../../shared/bots/personal/authority'
-import { CODEX_BOT_USER_MCP_UNREADABLE, codexBotCommand, codexBotFileChange, codexBotMcpOverrides } from './botApprovals'
+import { CODEX_BOT_USER_MCP_UNREADABLE, codexBotCommand, codexBotFileChange, codexUserMcpOff, readOnlyCodexMcpOff } from './botApprovals'
 import type { ChildTurnPolicy, PlanWindowUse } from '../../adapter'
 import { ONE_SHOT_TASK_TEXT, type OneShotSpec } from '../../driver'
 import { harnessAppError } from '../../../../shared/harness/types'
@@ -449,34 +453,9 @@ function chatGptTokenWorkspace(token: string): string | undefined {
   }
 }
 
-function terminalAuthState(home: string) {
-  const read = (name: string) => {
-    try {
-      return readFileSync(join(home, name), 'utf8')
-    } catch (error) {
-      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? null : undefined
-    }
-  }
-  const auth = read('auth.json')
-  const config = read('config.toml')
-  const fingerprint = createHash('sha256').update(JSON.stringify([auth ?? null, config ?? null, auth === undefined, config === undefined])).digest('hex')
-  let account: { tokenHash: string; workspace: string } | undefined
-  try {
-    const stored = auth ? JSON.parse(auth) as { auth_mode?: unknown; tokens?: { account_id?: unknown; access_token?: unknown } } : undefined
-    if (stored?.auth_mode === undefined || stored.auth_mode === 'chatgpt') {
-      const { account_id, access_token } = stored?.tokens ?? {}
-      if (typeof access_token === 'string' && access_token && typeof account_id === 'string' && account_id.trim())
-        account = { tokenHash: createHash('sha256').update(access_token).digest('hex'), workspace: account_id }
-    }
-  } catch {
-    // Invalid or unavailable credentials cannot identify the terminal account.
-  }
-  return { fingerprint, account: config === undefined ? undefined : account }
-}
-
 interface TerminalAuth {
   home: string
-  atLaunch: ReturnType<typeof terminalAuthState>
+  atLaunch: TerminalAuthState
   fileStore: Promise<boolean>
   coldOnly?: boolean
   admitted?: boolean
@@ -842,6 +821,8 @@ class TurnRun {
   stopInterrupt: string | undefined
   /** The app-server process this run talks to; a sweep never reaches into a replacement process. */
   conn: CodexConnection | undefined
+  /** The chat's timing (`codexTurnTiming.ts`): its first item is marked here. */
+  timing?: CodexTurnTiming
   /** A turn the server started on its own while the run waited for its helpers. */
   private adoptedTurn: string | undefined
   /** An adopted turn that ended `failed` or `interrupted`: the run fails with it. */
@@ -1222,6 +1203,7 @@ class TurnRun {
   }
 
   handle(notification: CodexNotification): void {
+    if (this.timing && notification.method.startsWith('item/')) this.timing.mark('firstOutput')
     const started = notificationParams(notification, 'turn/started')
     if (started) {
       if (this.holding && !this.startInFlight && !this.turnOpen && !this.muted) {
@@ -1374,6 +1356,8 @@ export class CodexProviderService {
   private launchGeneration = 0
   private authGeneration = 0
   private draining?: Promise<void>
+  /** Set while the CLI's owner replaces its executable (`holdExecutable`): no process starts until it resolves. */
+  private held?: { done: Promise<void>; release: () => void }
   private probeResult?: { at: number; result: AccountProbe }
   private probing?: Promise<void>
   private modelDiscoveryStarted = false
@@ -1402,8 +1386,8 @@ export class CodexProviderService {
   private readonly orphans = new Set<NativeHelpers>()
   /** The Codex package each app-server process runs (`codexPackageOf`), for a bot's profile. */
   private readonly packages = new WeakMap<CodexConnection, string | undefined>()
-  /** The Codex version each process reported at `initialize` (`codexVersionOf`): a bot's turn runs only on a checked one. */
-  private readonly versions = new WeakMap<CodexConnection, string | undefined>()
+  /** When each app-server was spawned and how long its spawn and `initialize` took (`CodexTurnTiming`). */
+  private readonly launchTimes = new WeakMap<CodexConnection, CodexLaunchTiming>()
   private readonly loaded = new Map<string, LoadedCodexThread>()
   private readonly activeThreads = new Set<string>()
   /**
@@ -1712,7 +1696,9 @@ export class CodexProviderService {
   private checkDue(force = false): boolean {
     if (this.stopped || this.settingsError || this.signedOut()) return false
     const terminal = this.app?.terminal
-    return force || Boolean(terminal && terminalAuthState(terminal.home).fingerprint !== terminal.atLaunch.fingerprint) || Boolean(this.app && this.app.route !== this.routeKey()) || !this.probeResult || Date.now() - this.probeResult.at >= CODEX_ACCOUNT_TTL_MS
+    // A process already waiting to be replaced after its turns (`assertTerminalCredentials`) needs no check: the next
+    // one proves its own sign-in.
+    return force || Boolean(this.app && !this.app.recycleRequired && this.credentialsChanged(this.app)) || !this.probeResult || Date.now() - this.probeResult.at >= CODEX_ACCOUNT_TTL_MS
   }
 
   private async probe(): Promise<AccountProbe> {
@@ -1724,7 +1710,7 @@ export class CodexProviderService {
         const result = await this.readAccount(conn)
         const app = this.app
         if (app && app.conn === conn && app.terminal?.coldOnly && !app.threadUsers.size) {
-          void this.drainProcess(app.conn)
+          void this.drainProcess(app.conn, 'replaced', 'probe: a cold-only server answered its one check')
           this.probeResult = { at: Date.now(), result }
         }
         return result
@@ -1762,15 +1748,17 @@ export class CodexProviderService {
           result = classifyAccount(response, this.options.ownSignIn)
           if (terminal && result.kind === 'signed_in') {
             const fileStore = await (signal ? abortable(terminal.fileStore, signal) : terminal.fileStore)
-            const fileAccount = terminal.atLaunch.account
+            // The file as the process started and as it reads now: a token refreshed since (by this process or another
+            // Codex) is still this file's, as long as the account it names is the same (`terminalAuthState`).
+            const fileAccounts = [terminal.atLaunch.account, terminalAuthState(terminal.home).account]
             const selectedWorkspace = response.workspaceRouting?.chatgptAccountId
-            if (fileStore && fileAccount && !terminal.coldOnly) {
+            if (fileStore && fileAccounts.some(Boolean) && !terminal.coldOnly) {
               // The server can select another workspace even when it holds the bearer from this file.
               const token = await this.chatGptToken(conn!, signal).catch(() => undefined)
               signal?.throwIfAborted()
-              if (!terminal.coldOnly && token && selectedWorkspace === fileAccount.workspace &&
-                  chatGptTokenWorkspace(token) === selectedWorkspace &&
-                  createHash('sha256').update(token).digest('hex') === fileAccount.tokenHash) {
+              const tokenHash = token ? createHash('sha256').update(token).digest('hex') : undefined
+              if (!terminal.coldOnly && token && chatGptTokenWorkspace(token) === selectedWorkspace &&
+                  fileAccounts.some((file) => file && file.workspace === selectedWorkspace && file.tokenHash === tokenHash)) {
                 nativeSubject = JSON.stringify(['chatgpt:terminal-workspace:' + selectedWorkspace, result.email?.trim().toLowerCase() ?? null])
                 result = { ...result, subject: nativeSubject }
               }
@@ -1791,7 +1779,7 @@ export class CodexProviderService {
       const subject = result.kind === 'signed_in' ? accountSubject(result) : undefined
       if (result.kind === 'signed_in' && !subject)
         result = { kind: 'error', message: 'Codex did not identify its ChatGPT account. Recheck the sign-in and try again.' }
-      if (app && (!subject || (app.subject && app.subject !== subject))) this.retireAccount(app.conn)
+      if (app && (!subject || (app.subject && app.subject !== subject))) this.retireAccount(app.conn, subject ? 'account changed' : 'account not identified', 'readAccount')
       else if (app && app.conn === conn) {
         app.subject = subject
         app.threadOwner = codexAccountOwner(nativeSubject)
@@ -1803,23 +1791,38 @@ export class CodexProviderService {
   }
 
   /** Closing synchronously rejects in-flight RPCs and fences every new write to the old process. */
-  private retireAccount(conn: CodexConnection): void {
+  private retireAccount(conn: CodexConnection, reason: CodexCloseReason, caller: string): void {
     if (this.app?.conn !== conn) return
     this.authGeneration += 1
     this.scope += 1
     this.readyToCommit.clear()
     this.interruptedThreads.clear()
     this.probeResult = undefined
-    void this.drainProcess(conn)
+    void this.drainProcess(conn, reason, caller)
   }
 
+  /** The agreed route, or the terminal sign-in `app` started with (`terminalAuthState`), changed since. */
+  private credentialsChanged(app: CodexApp): boolean {
+    return app.route !== this.routeKey() ||
+      Boolean(app.terminal && terminalAuthState(app.terminal.home).fingerprint !== app.terminal.atLaunch.fingerprint)
+  }
+
+  /**
+   * The route or the terminal sign-in changed since `conn` started. With nothing on the process it is retired now,
+   * and the caller retries on a new one (`TerminalCredentialsChanged`). A turn running on it, or admitted to it and
+   * still starting, owns it until that turn ends: the process takes no new turn (`recycleRequired`; a new one waits in
+   * `awaitRecycle`) and closes after its last one (`recycleAfterLastTurn`). A change never fails a turn under way.
+   */
   private assertTerminalCredentials(conn: CodexConnection): void {
     const app = this.app
-    if (app?.conn === conn && (app.route !== this.routeKey() || (app.terminal &&
-        terminalAuthState(app.terminal.home).fingerprint !== app.terminal.atLaunch.fingerprint))) {
-      this.retireAccount(conn)
-      throw new TerminalCredentialsChanged()
+    if (app?.conn !== conn || !this.credentialsChanged(app)) return
+    if (app.threadUsers.size || [...this.turns.values()].some((run) => run.conn === conn)) {
+      if (!app.recycleRequired) logInfo('codex', 'the sign-in changed: the app-server is replaced once its turns end')
+      app.recycleRequired = true
+      return
     }
+    this.retireAccount(conn, 'sign-in changed', 'assertTerminalCredentials')
+    throw new TerminalCredentialsChanged()
   }
 
   private assertAccount(conn: CodexConnection): string {
@@ -1838,13 +1841,16 @@ export class CodexProviderService {
 
   /** Verify the server that will receive input, including a replacement after an observed account switch. */
   private async verifiedConnection(
-    signal: AbortSignal, reserved: Set<string>, options: { input?: CodexChatInput; savedId?: string } = {}
+    signal: AbortSignal, reserved: Set<string>, options: { input?: CodexChatInput; savedId?: string; timing?: CodexTurnTiming } = {}
   ) {
     let replacements = 0
     for (;;) {
       const conn = await abortable(this.connection(), signal)
+      options.timing?.processOf(this.launchTimes.get(conn))
+      options.timing?.mark('connected')
       try {
         const result = await this.readAccount(conn, signal)
+        options.timing?.mark('account')
         if (result.kind !== 'signed_in')
           throw new AppError({ code: 'codex_not_connected', message: result.message, errorInfo: { category: 'unavailable', retryable: false } })
         const app = this.app
@@ -2079,7 +2085,7 @@ export class CodexProviderService {
       wake = undefined
       stopListening()
       await cancelLogin()
-      await this.stopProcesses([live]).catch(() => undefined)
+      await this.stopProcesses([live], 'sign-in finished', 'login').catch(() => undefined)
     }
     checkpoint()
     // Only Codex's own check counts, on a fresh process: one started before the sign-in knows nothing of it.
@@ -2135,7 +2141,8 @@ export class CodexProviderService {
 
   /** Lists the account's models (`model/list`, every page) and stores them for the picker. */
   async refreshModels(): Promise<LlmModelOption[]> {
-    if (this.options.models) {
+    // A route lists its provider's models through Codex, not the service's own source (a plan's list).
+    if (this.options.models && !this.customRoute()) {
       const epoch = this.modelsEpoch
       const listed = await this.options.models.list()
       if (!listed.length) throw new Error('Codex returned no models')
@@ -2172,7 +2179,7 @@ export class CodexProviderService {
 
   /**
    * The user's effective Codex setup for `cwd` (its enabled MCP servers), read without changing it;
-   * see `readCodexUserSetup`. A read-only child runs only where the user has no MCP server, because
+   * see `readCodexUserSetup`. A read-only child runs with those MCP servers off for its thread, because
    * Mousse cannot deny a Codex MCP tool call. A null field could not be read.
    */
   async userSetup(cwd: string | null): Promise<CodexUserSetup> {
@@ -2621,7 +2628,7 @@ export class CodexProviderService {
     this.lastLimits = undefined
     this.save()
     this.abortInFlight()
-    this.app?.conn.close()
+    if (this.app) this.closeConnection(this.app.conn, 'disconnected', 'logout')
   }
 
   /**
@@ -2702,7 +2709,7 @@ export class CodexProviderService {
     this.launchGeneration += 1
     if (!this.app) return
     if (this.busy()) this.closeWhenIdle(CODEX_CHECK_CLOSE_MS)
-    else this.closeProcess()
+    else this.closeProcess('launch settings changed', 'launchChanged')
   }
 
   /**
@@ -2719,7 +2726,42 @@ export class CodexProviderService {
     this.probeResult = undefined
     // A launch being prepared never starts (the epoch moved on), and a spawned process is tracked
     // from its spawn: one still initializing is closed with the rest at once, never awaited.
-    await this.stopProcesses([...this.processes])
+    await this.stopProcesses([...this.processes], 'restarted', `stopAll: ${reason}`)
+  }
+
+  /**
+   * The CLI's owner is replacing its executable (`held`), or has finished. Meanwhile no app-server
+   * starts: a turn or request that needs one waits, then starts on the new executable. A process
+   * started now would hold the files the update replaces (issue #2264).
+   */
+  holdExecutable(held: boolean): void {
+    if (held) {
+      if (this.held) return
+      let release!: () => void
+      const done = new Promise<void>((resolve) => { release = resolve })
+      this.held = { done, release }
+      return
+    }
+    const current = this.held
+    this.held = undefined
+    current?.release()
+  }
+
+  /**
+   * A turn on this entry is being set up (its workspace and snapshots, which can take many seconds): the app-server
+   * starts and its sign-in is checked now, so the turn finds both done. Nothing when a process is up or starting, the
+   * CLI is being updated, or the entry cannot run a turn (stopped, signed out in Mousse, no executable, a sign-in
+   * that last read as not signed in). The process then closes as one a turn used would (`CODEX_IDLE_CLOSE_MS`); a
+   * failure here is left for the turn to meet and report.
+   */
+  warm(): void {
+    if (this.stopped || this.settingsError || this.signedOut() || !this.binary()) return
+    if (this.app || this.launching || this.held || this.draining) return
+    if (this.probeResult && this.probeResult.result.kind !== 'signed_in') return
+    void (async () => {
+      await this.connection()
+      await this.status()
+    })().catch(() => undefined).finally(() => this.closeWhenIdle(CODEX_IDLE_CLOSE_MS))
   }
 
   /** Resolves once every process this service started has exited (a stopped service's last ones included). */
@@ -2732,13 +2774,13 @@ export class CodexProviderService {
    * that has not exited after the grace, and waits for every exit. Rejects when a kill throws or a
    * process is still running at the deadline: the caller must not assume it stopped.
    */
-  private async stopProcesses(live: LiveProcess[]): Promise<void> {
+  private async stopProcesses(live: LiveProcess[], reason: CodexCloseReason, caller: string): Promise<void> {
     if (!live.length) return
     const timing = this.dependencies.stopTiming ?? {}
     const killAfterMs = timing.killAfterMs ?? CODEX_STOP_KILL_AFTER_MS
     const deadlineMs = timing.exitDeadlineMs ?? CODEX_STOP_EXIT_DEADLINE_MS
     // `lost` fails the runs on the attached one; a detached one is closed again (harmless).
-    for (const entry of live) entry.conn.close()
+    for (const entry of live) this.closeConnection(entry.conn, reason, caller)
     const failures: string[] = []
     await Promise.all(live.map(async (entry) => {
       if (entry.process.windowsTree) {
@@ -2771,8 +2813,8 @@ export class CodexProviderService {
     if (this.idleClose) clearTimeout(this.idleClose.timer)
     this.idleClose = undefined
     this.abortInFlight()
-    this.app?.conn.close()
-    const results = await Promise.allSettled([this.stopProcesses([...this.processes]), this.draining])
+    if (this.app) this.closeConnection(this.app.conn, 'stopped', 'stop')
+    const results = await Promise.allSettled([this.stopProcesses([...this.processes], 'stopped', 'stop'), this.draining])
     const failures = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failures.length) throw new AggregateError(failures.map((failure) => failure.reason), 'Codex processes could not be stopped')
   }
@@ -2789,6 +2831,7 @@ export class CodexProviderService {
   private connection(): Promise<CodexConnection> {
     if (this.stopped) return Promise.reject(new Error('Codex provider is stopped'))
     if (this.draining) return this.draining.then(() => this.connection())
+    if (this.held) return this.held.done.then(() => this.connection())
     if (this.app && !this.app.conn.signal.aborted) {
       try {
         this.assertTerminalCredentials(this.app.conn)
@@ -2829,6 +2872,7 @@ export class CodexProviderService {
   private launch(target: CliLaunch, extras?: CodexLaunchExtras, launchedRoute = this.routeKey()): Promise<CodexConnection> {
     let process: CodexProcess
     let terminalAuth: Pick<TerminalAuth, 'home' | 'atLaunch'> | undefined
+    let spawnAt = 0
     try {
       mkdirSync(this.dir, { recursive: true, mode: 0o700 })
       const userArgs = storedCliArgs(this.launchSettings())
@@ -2837,6 +2881,7 @@ export class CodexProviderService {
         const home = env.CODEX_HOME ? resolve(this.dir, env.CODEX_HOME) : join(homedir(), '.codex')
         terminalAuth = { home, atLaunch: terminalAuthState(home) }
       }
+      spawnAt = performance.now()
       process = (this.dependencies.launch ?? spawnCodexAppServer)({
         binary: target.command,
         ...(target.args.length ? { entryArgs: target.args } : {}),
@@ -2850,6 +2895,8 @@ export class CodexProviderService {
       return Promise.reject(error)
     }
     const conn = new CodexAppServerClient(process, { defaultTimeoutMs: this.dependencies.requestTimeoutMs, secrets: () => this.secrets })
+    const launchTiming: CodexLaunchTiming = { at: spawnAt, spawnMs: performance.now() - spawnAt }
+    this.launchTimes.set(conn, launchTiming)
     // The Codex package this process runs: a bot's commands must be able to read it (`codexPackageOf`).
     this.packages.set(conn, codexPackageOf(target.path))
     this.trackProcess(process, conn, () => extras?.onExit())
@@ -2863,18 +2910,23 @@ export class CodexProviderService {
     })
     conn.signal.addEventListener('abort', () => this.lost(conn, conn.signal.reason), { once: true })
     const clientInfo = this.options.clientInfo ?? { name: 'mousse', title: 'Mousse' }
-    const ready = Promise.resolve().then(() => conn.request('initialize', {
+    let initializeAt = 0
+    const ready = Promise.resolve().then(() => {
+      initializeAt = performance.now()
+      return conn.request('initialize', {
         clientInfo: { ...clientInfo, version: mousseVersion() },
         // Experimental API: `thread/list` filters by ancestor. It also stops the server dropping experimental
         // notifications and keeps extra fields on approval requests; Mousse ignores both.
         capabilities: { experimentalApi: true, requestAttestation: false }
-      }))
-      .then((result) => {
-        this.versions.set(conn, codexVersionOf(result?.userAgent))
+      })
+    })
+      .then(() => {
+        launchTiming.initializeMs = performance.now() - initializeAt
+        logMeasurement(`[codex-process] ${JSON.stringify({ pid: process.pid ?? null, spawnMs: Math.round(launchTiming.spawnMs), initializeMs: Math.round(launchTiming.initializeMs) })}`)
         conn.notify('initialized')
         return conn
       })
-    ready.catch(() => conn.close())
+    ready.catch(() => this.closeConnection(conn, 'start failed', 'launch: initialize failed'))
     // The current store includes system and profile config. Native reuse also checks the running credential.
     const terminal: TerminalAuth | undefined = terminalAuth && {
       ...terminalAuth,
@@ -2897,23 +2949,41 @@ export class CodexProviderService {
   }
 
   /** Keep replacement launches behind the old server's actual exit. */
-  private drainProcess(conn: CodexConnection): Promise<void> {
+  private drainProcess(conn: CodexConnection, reason: CodexCloseReason, caller: string): Promise<void> {
     const entry = [...this.processes].find((process) => process.conn === conn)
-    if (!entry) {
-      conn.close()
-      return Promise.resolve()
-    }
-    const draining = Promise.resolve().then(() => this.stopProcesses([entry]))
+    // Closed now, so in-flight requests fail at once with the reason; the stop below then waits for the exit.
+    this.closeConnection(conn, reason, caller)
+    if (!entry) return Promise.resolve()
+    const draining = Promise.resolve().then(() => this.stopProcesses([entry], reason, caller))
     this.draining = draining
     void draining.then(() => {
       if (this.draining === draining) this.draining = undefined
     }, (error: unknown) => console.warn('[codex] server drain failed', this.redact(String(error))))
-    conn.close()
     return draining
   }
 
+  /**
+   * Closes `conn` for `reason`, logged with its process, the caller and what still used it. A close under a turn
+   * (one running on it, or admitted to it and starting) is a warning: that turn fails with the reason.
+   */
+  private closeConnection(conn: CodexConnection, reason: CodexCloseReason, caller: string): void {
+    if (!conn.signal.aborted) {
+      const app = this.app?.conn === conn ? this.app : undefined
+      const fields = {
+        pid: [...this.processes].find((entry) => entry.conn === conn)?.process.pid ?? null,
+        reason,
+        caller,
+        turns: [...this.turns.values()].filter((run) => run.conn === conn).length,
+        admitted: app?.threadUsers.size ?? 0
+      }
+      if (fields.turns || fields.admitted) logWarn('codex', 'app-server closed under a turn', undefined, fields)
+      else logInfo('codex', `app-server closed ${JSON.stringify(fields)}`)
+    }
+    conn.close(reason)
+  }
+
   /** Detaches and closes the process; `lost` then treats the exit as expected. */
-  private closeProcess(): void {
+  private closeProcess(reason: CodexCloseReason, caller: string): void {
     const app = this.app
     if (!app) return
     if (this.idleClose) clearTimeout(this.idleClose.timer)
@@ -2924,8 +2994,8 @@ export class CodexProviderService {
     // Its commands end with the process.
     this.forgetCommands()
     if ([...this.processes].some((entry) => entry.conn === app.conn && entry.process.windowsTree)) {
-      void this.drainProcess(app.conn)
-    } else app.conn.close()
+      void this.drainProcess(app.conn, reason, caller)
+    } else this.closeConnection(app.conn, reason, caller)
   }
 
   /**
@@ -2949,7 +3019,7 @@ export class CodexProviderService {
         return
       }
       // Detached first, so `lost` treats the exit as expected and keeps the sign-in result.
-      this.closeProcess()
+      this.closeProcess(app.generation === this.launchGeneration ? 'idle' : 'launch settings changed', 'closeWhenIdle')
     }, at - Date.now())
     timer.unref?.()
     this.idleClose = { timer, at }
@@ -2981,7 +3051,7 @@ export class CodexProviderService {
     if (app?.conn !== conn || conn.signal.aborted) return
     if (notification.method === 'account/updated') {
       const updated = notificationParams(notification, 'account/updated')
-      if (!app.terminal || (app.subject && (!app.threadOwner || updated?.authMode !== 'chatgpt'))) this.retireAccount(conn)
+      if (!app.terminal || (app.subject && (!app.threadOwner || updated?.authMode !== 'chatgpt'))) this.retireAccount(conn, 'account changed', 'account/updated')
       else {
         app.accountRevision += 1
         this.probeResult = undefined
@@ -3733,7 +3803,7 @@ export class CodexProviderService {
   private async awaitRecycle(app: CodexApp, signal: AbortSignal): Promise<void> {
     if (this.app !== app || this.canAdmitThread(app)) return
     if (!app.threadUsers.size && !this.turns.size) {
-      await abortable(this.drainProcess(app.conn), signal)
+      await abortable(this.drainProcess(app.conn, 'replaced', 'awaitRecycle'), signal)
       return
     }
     let wake!: () => void
@@ -3751,7 +3821,7 @@ export class CodexProviderService {
     if (!app || !(app.recycleRequired || app.terminal?.coldOnly) || app.threadUsers.size || this.turns.size) return
     // Let a queued unsubscribe reach the server before closing the connection.
     return Promise.resolve().then(() => {
-      if (this.app === app && !app.threadUsers.size && !this.turns.size) return this.drainProcess(app.conn)
+      if (this.app === app && !app.threadUsers.size && !this.turns.size) return this.drainProcess(app.conn, 'replaced', 'recycleAfterLastTurn')
     })
   }
 
@@ -3771,10 +3841,6 @@ export class CodexProviderService {
     const botSandbox = input.bot ? codexBotSandbox(input.bot, { codexPackage: this.packages.get(conn) }) : undefined
     if (input.bot) {
       const refuse = (message: string): AppError => new AppError({ code: 'policy_unenforceable', message, errorInfo: { category: 'unavailable', retryable: false } })
-      // Only a Codex whose tools were accounted for runs a bot (`CODEX_BOT_CHECKED_VERSIONS`): it ignores a feature name it
-      // doesn't know, so a tool a newer one added would reach the bot. The owner's own threads run on any version.
-      const unchecked = codexBotVersionRefusal(this.versions.get(conn), CODEX_BOT_CHECKED_VERSIONS)
-      if (unchecked) throw refuse(unchecked)
       const setup = await readCodexUserSetup(conn, cwd)
       signal.throwIfAborted()
       // The owner's own Codex config can't be read: neither its MCP servers nor its process-wide features can be checked.
@@ -3787,12 +3853,19 @@ export class CodexProviderService {
         const files = [...new Set(collisions.flatMap((name) => setup.reservedMcpFiles?.[name] ?? ["Codex's config.toml"]))]
         throw refuse(codexBotMcpCollisionText(collisions, files))
       }
-      botOverrides = codexBotMcpOverrides(setup.mcpServers)
+      botOverrides = codexUserMcpOff(setup.mcpServers)
       if (!botOverrides) throw refuse(CODEX_BOT_USER_MCP_UNREADABLE)
       // A feature a thread's config can't switch off, on in the owner's config: the bot's turn doesn't run.
       const features = setup.features
       const processWide = CODEX_BOT_FEATURES_REFUSED.filter((name) => features[name] === true)
       if (processWide.length) throw refuse(codexBotSettingText(processWide))
+    } else if (input.child?.readOnly) {
+      // A read-only subagent runs with the user's own MCP servers off for its thread: Mousse can't deny one of their tool
+      // calls, and their tools would run under Codex's rules. A setup that can't be read or switched off refuses the turn.
+      const setup = await readCodexUserSetup(conn, cwd)
+      signal.throwIfAborted()
+      botOverrides = readOnlyCodexMcpOff(setup.mcpServers)
+      if (!botOverrides) throw new AppError({ code: 'policy_unenforceable', message: 'Mousse could not read your Codex MCP servers, or switch them off, for this read-only subagent, so it does not run on Codex now.', errorInfo: { category: 'unavailable', retryable: false } })
     }
     const overrides = {
       ...botOverrides,
@@ -3938,6 +4011,8 @@ export class CodexProviderService {
     signal.addEventListener('abort', onAbort, { once: true })
     this.readyToCommit.delete(input.threadId)
     this.interruptedThreads.delete(input.threadId)
+    const timing = new CodexTurnTiming(input.threadId)
+    let outcome: 'answered' | 'failed' | 'stopped' = 'failed'
     try {
       // A stopped run on this thread is still interrupting its turn and helpers; the new turn starts after.
       const sweeping = this.pendingSweeps.get(input.threadId)
@@ -3955,10 +4030,12 @@ export class CodexProviderService {
         return codexImageInput(image)
       })
       const reserved = new Set<string>()
-      const { conn, prepared, reuse, release } = await this.verifiedConnection(signal, reserved, { input })
+      const { conn, prepared, reuse, release } = await this.verifiedConnection(signal, reserved, { input, timing })
       releaseThreads = release
+      timing.mark('admitted')
       scope = this.scope
       const thread = await this.openThread(conn, prepared!, reuse, signal, reserved)
+      timing.mark('thread')
       const codexThreadId = thread.codexThreadId
       unopened = { conn, id: codexThreadId }
       signal.throwIfAborted()
@@ -3970,6 +4047,7 @@ export class CodexProviderService {
       const current = new TurnRun(codexThreadId, input.threadId, signal, input, (id) => this.strays.get(id))
       run = current
       current.conn = conn
+      current.timing = timing
       this.turns.set(codexThreadId, current)
       unopened = undefined
       const { baseId } = parseThinkingSuffixFromModelId(input.model)
@@ -4164,6 +4242,7 @@ export class CodexProviderService {
         // Recorded even when Stop wins the race below, so the interrupt still reaches the turn.
         const starting = conn.request('turn/start', { threadId: codexThreadId, input: nextInput, ...turnParams }).then(
           (started) => {
+            timing.mark('turnStarted')
             // Assigned, not defaulted: a server turn that ended just before may have left its id behind.
             current.turnStarted(started.turn)
             if (current.interruptRequested) this.sendInterrupt(current)
@@ -4256,6 +4335,7 @@ export class CodexProviderService {
         this.readyToCommit.add(input.threadId)
         if (input.child && !input.bot) completedDelegateThread = { conn, id: codexThreadId }
       }
+      outcome = 'answered'
       return {
         text: current.text,
         codexThreadId,
@@ -4279,6 +4359,7 @@ export class CodexProviderService {
       if (run) void this.startSweep(run)
       run?.closeTools('stop')
       const stopped = signal.aborted && input.signal?.aborted
+      if (stopped) outcome = 'stopped'
       // The thread exists on the server and holds the turn up to where it ended: the adapter may fingerprint it
       // (`commitInterrupted`): after a stop or a usage limit, or for a turn that continues a failed one
       // (`failedThreadKept`).
@@ -4298,7 +4379,7 @@ export class CodexProviderService {
       await releaseThreads?.()
       if (completedDelegateThread) this.scheduleThreadUnload(completedDelegateThread.conn, completedDelegateThread.id)
       this.closeWhenIdle(CODEX_IDLE_CLOSE_MS)
-
+      timing.end(outcome)
     }
   }
 

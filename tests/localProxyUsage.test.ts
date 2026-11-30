@@ -14,6 +14,9 @@ import {
   proxyApiCallBody,
   accountWindows,
   readLocalProxyClaudeUsage,
+  readLocalProxyCodexUsage,
+  codexCredits,
+  useLocalProxyCodexReset,
   readLocalProxyClaudeAccount,
   previewLocalProxyClaudeAccounts,
   observedClaudeLimits,
@@ -707,5 +710,177 @@ describe('fewer requests: the limits the proxy already lists', () => {
     expect(withLimits!.observed).toEqual({ at: Date.parse('2026-11-09T11:55:00.123Z'), signals: { '5h-utilization': '0.2' } })
     expect(codexStyle!.observed).toBeUndefined()
     expect(undated!.observed).toBeUndefined()
+  })
+})
+
+describe('ChatGPT (Codex) sign-ins read through the same proxy', () => {
+  const origin = 'http://127.0.0.1:8317'
+  // ChatGPT's plan usage as the proxy relays it (`wham/usage`), trimmed: a Plus plan's 5-hour and weekly windows.
+  const CODEX_USAGE = {
+    plan_type: 'plus',
+    rate_limit: {
+      allowed: true,
+      limit_reached: false,
+      primary_window: { used_percent: 20, limit_window_seconds: 18_000, reset_after_seconds: 3_600, reset_at: 1_794_240_000 },
+      secondary_window: { used_percent: 61, limit_window_seconds: 604_800, reset_after_seconds: 400_000, reset_at: 1_794_700_000 }
+    }
+  }
+  // The listing names a Codex sign-in's workspace in its `id_token` claims.
+  const LISTING = {
+    files: [
+      AUTH_FILES.files[0],
+      { id: 'codex-me.json', provider: 'codex', type: 'codex', email: 'me@example.com', auth_index: 'c3d4', id_token: { chatgpt_account_id: 'ws-123', plan_type: 'plus' } }
+    ]
+  }
+  const reads = (usage: unknown, listing: unknown = LISTING) => fakeFetch({
+    [`GET ${origin}/`]: { status: 200, body: ROOT },
+    [`GET ${origin}/v0/management/auth-files`]: { status: 200, body: listing },
+    [`POST ${origin}/v0/management/api-call`]: { status: 200, body: apiCall(200, usage) }
+  })
+
+  it("reads each Codex sign-in's plan limits from ChatGPT, for its own workspace, and never asks for the Claude one", async () => {
+    const { fetch, calls } = reads(CODEX_USAGE)
+    const usage = await readLocalProxyCodexUsage({ baseUrl: `${origin}/v1`, managementKey: 'k', fetch })
+    expect(usage).toMatchObject({ status: 'available', source: LOCAL_PROXY_SOURCE, plan: 'Plus', proxy: { address: '127.0.0.1:8317', key: 'environment' } })
+    expect(usage!.windows.map((window) => [window.id, window.label, window.remainingPercent, window.resetsAt])).toEqual([
+      ['five_hour', '5-hour limit', 80, new Date(1_794_240_000_000).toISOString()],
+      ['seven_day', 'Weekly limit', 39, new Date(1_794_700_000_000).toISOString()]
+    ])
+    const asked = calls.filter((call) => call.url.endsWith('/v0/management/api-call')).map((call) => JSON.parse(call.body!) as { auth_index: string; url: string; header: Record<string, string> })
+    expect(asked).toHaveLength(1)
+    expect(asked[0]).toMatchObject({ auth_index: 'c3d4', url: 'https://chatgpt.com/backend-api/wham/usage', header: { Authorization: 'Bearer $TOKEN$', 'Chatgpt-Account-Id': 'ws-123' } })
+  })
+
+  it('names windows by their length: a plan with only a weekly limit sends it as the primary window', async () => {
+    const weeklyOnly = { plan_type: 'team', rate_limit: { primary_window: { used_percent: 9, limit_window_seconds: 604_800, reset_at: 1_794_700_000 }, secondary_window: null } }
+    const usage = await readLocalProxyCodexUsage({ baseUrl: origin, managementKey: 'k', fetch: reads(weeklyOnly).fetch })
+    expect(usage!.windows.map((window) => [window.id, window.label, window.remainingPercent])).toEqual([['seven_day', 'Weekly limit', 91]])
+    expect(usage!.plan).toBe('Team')
+  })
+
+  it('a proxy with no Codex sign-in, or one whose sign-in expired, says why instead of showing numbers', async () => {
+    const claudeOnly = await readLocalProxyCodexUsage({ baseUrl: origin, managementKey: 'k', fetch: reads(CODEX_USAGE, { files: [AUTH_FILES.files[0]] }).fetch })
+    expect(claudeOnly).toMatchObject({ status: 'unavailable', windows: [], message: PROXY_LIMITS_UNAVAILABLE })
+    resetLocalProxyDetection()
+    const expired = fakeFetch({
+      [`GET ${origin}/`]: { status: 200, body: ROOT },
+      [`GET ${origin}/v0/management/auth-files`]: { status: 200, body: LISTING },
+      [`POST ${origin}/v0/management/api-call`]: { status: 200, body: apiCall(401, { detail: 'token expired' }) }
+    })
+    const several = await readLocalProxyCodexUsage({ baseUrl: origin, managementKey: 'k', fetch: expired.fetch })
+    expect(several).toMatchObject({ status: 'unavailable', windows: [] })
+  })
+
+  it('reading Claude through the proxy still asks only for Claude sign-ins', async () => {
+    const { fetch, calls } = fakeFetch({ ...proxy(origin), [`GET ${origin}/v0/management/auth-files`]: { status: 200, body: LISTING } })
+    await readLocalProxyClaudeUsage({ baseUrl: origin, managementKey: 'k', fetch })
+    const asked = calls.filter((call) => call.url.endsWith('/v0/management/api-call')).map((call) => JSON.parse(call.body!) as { auth_index: string; url: string })
+    expect(asked.map((call) => [call.auth_index, call.url])).toEqual([['a1b2', 'https://api.anthropic.com/api/oauth/usage']])
+  })
+})
+
+describe("a ChatGPT plan's credits and banked resets through the proxy", () => {
+  const origin = 'http://127.0.0.1:8317'
+  const window = (used: number, seconds: number, reset: number) => ({ used_percent: used, limit_window_seconds: seconds, reset_at: reset })
+  const usage = (resetsLeft: number) => ({
+    plan_type: 'plus',
+    rate_limit: { primary_window: window(65, 18_000, 1_794_240_000), secondary_window: window(62, 604_800, 1_794_700_000) },
+    credits: { has_credits: true, unlimited: false, balance: '44836.4' },
+    rate_limit_reset_credits: { available_count: resetsLeft }
+  })
+  // ChatGPT's list of banked resets, trimmed: one to use and one already used.
+  const RESETS = {
+    available_count: 1,
+    credits: [
+      { id: 'rc_1', reset_type: 'codex_rate_limits', status: 'available', granted_at: '2026-11-26T06:08:28Z', expires_at: '2026-12-26T06:08:28.572Z', title: 'Full reset (Weekly + 5 hr)', description: 'Ready to redeem' },
+      { id: 'rc_0', reset_type: 'codex_rate_limits', status: 'redeemed', granted_at: '2026-10-01T00:00:00Z', expires_at: null }
+    ]
+  }
+  const listing = (codexSignIns = 1) => ({ files: [AUTH_FILES.files[0], ...Array.from({ length: codexSignIns }, (_, i) => ({ id: `codex-${i}.json`, provider: 'codex', email: `me${i}@example.com`, auth_index: `c${i}`, id_token: { chatgpt_account_id: `ws-${i}` } }))] })
+  /** A fake proxy whose `api-call` answers by the upstream URL the call names; every call is kept. */
+  function proxyFor(answers: Record<string, () => { status: number; body: unknown }>, codexSignIns = 1) {
+    const calls: Array<{ url: string; method: string; header: Record<string, string>; data?: string }> = []
+    const fetch: ProxyFetch = vi.fn(async (url, init) => {
+      const reply = (status: number, body: unknown) => ({ status, text: async () => JSON.stringify(body) })
+      if (url === `${origin}/`) return reply(200, ROOT)
+      if (url === `${origin}/v0/management/auth-files`) return reply(200, listing(codexSignIns))
+      if (url !== `${origin}/v0/management/api-call`) return reply(404, { error: 'not found' })
+      const call = JSON.parse(init.body!) as { url: string; method: string; header: Record<string, string>; data?: string }
+      calls.push(call)
+      const answer = answers[`${call.method} ${call.url}`]?.() ?? { status: 404, body: {} }
+      return reply(200, apiCall(answer.status, answer.body))
+    })
+    return { fetch, calls }
+  }
+  const USAGE_URL = 'GET https://chatgpt.com/backend-api/wham/usage'
+  const LIST_URL = 'GET https://chatgpt.com/backend-api/wham/rate-limit-reset-credits'
+  const CONSUME_URL = 'POST https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume'
+
+  it("shows the credit balance and each banked reset's title and expiry, read from their own list only while there are some", async () => {
+    const { fetch, calls } = proxyFor({ [USAGE_URL]: () => ({ status: 200, body: usage(1) }), [LIST_URL]: () => ({ status: 200, body: RESETS }) })
+    const read = await readLocalProxyCodexUsage({ baseUrl: origin, managementKey: 'k', fetch })
+    expect(read).toMatchObject({ planCredits: { balance: 44_836 }, resets: { available: 1, credits: [{ id: 'rc_1', title: 'Full reset (Weekly + 5 hr)', type: 'codexRateLimits', status: 'available', expiresAt: '2026-12-26T06:08:28.572Z' }] } })
+    expect(read!.resets!.credits).toHaveLength(1)
+    expect(calls.map((call) => `${call.method} ${call.url}`)).toEqual([USAGE_URL, LIST_URL])
+    expect(calls[1]!.header).toMatchObject({ Authorization: 'Bearer $TOKEN$', 'Chatgpt-Account-Id': 'ws-0' })
+
+    resetLocalProxyDetection()
+    const none = proxyFor({ [USAGE_URL]: () => ({ status: 200, body: usage(0) }) })
+    expect((await readLocalProxyCodexUsage({ baseUrl: origin, managementKey: 'k', fetch: none.fetch }))!.resets).toEqual({ available: 0 })
+    expect(none.calls.map((call) => call.url)).toEqual(['https://chatgpt.com/backend-api/wham/usage'])
+  })
+
+  it('a list that fails still shows the count from the usage reply', async () => {
+    const { fetch } = proxyFor({ [USAGE_URL]: () => ({ status: 200, body: usage(2) }), [LIST_URL]: () => ({ status: 500, body: {} }) })
+    expect((await readLocalProxyCodexUsage({ baseUrl: origin, managementKey: 'k', fetch }))!.resets).toEqual({ available: 2 })
+  })
+
+  it.each([
+    ['a balance, in whole credits', { has_credits: true, unlimited: false, balance: '44836.4' }, { balance: 44_836 }],
+    ['a numeric balance', { has_credits: true, unlimited: false, balance: 12 }, { balance: 12 }],
+    ['unlimited credits', { has_credits: true, unlimited: true, balance: null }, { unlimited: true }],
+    ['credits without a balance sent', { has_credits: true, unlimited: false, balance: null }, {}],
+    ['no credits', { has_credits: false, unlimited: false, balance: '0' }, undefined],
+    ['no credits section', undefined, undefined]
+  ])('credits: %s', (_name, credits, expected) => {
+    expect(codexCredits(credits === undefined ? {} : { credits })).toEqual(expected)
+  })
+
+  it('uses a banked reset with the request the Codex CLI sends, named so ChatGPT never spends two for it, and reads the limits again after', async () => {
+    let left = 1
+    const { fetch, calls } = proxyFor({
+      [USAGE_URL]: () => ({ status: 200, body: usage(left) }),
+      [LIST_URL]: () => ({ status: 200, body: RESETS }),
+      [CONSUME_URL]: () => { left = 0; return { status: 200, body: { code: 'reset', windows_reset: 2 } } }
+    })
+    const options = { baseUrl: origin, managementKey: 'k', fetch }
+    expect((await readLocalProxyCodexUsage(options))!.resets!.available).toBe(1)
+    expect(await useLocalProxyCodexReset(options, 'rc_1', 'req-1')).toEqual({ outcome: 'reset' })
+    const consume = calls.find((call) => call.method === 'POST')!
+    expect(consume.header).toMatchObject({ Authorization: 'Bearer $TOKEN$', 'Chatgpt-Account-Id': 'ws-0', 'Content-Type': 'application/json' })
+    expect(JSON.parse(consume.data!)).toEqual({ redeem_request_id: 'req-1', credit_id: 'rc_1' })
+    // The next read asks ChatGPT again instead of reusing the one from before the reset.
+    expect((await readLocalProxyCodexUsage(options))!.resets!.available).toBe(0)
+    expect(calls.filter((call) => call.url.endsWith('/wham/usage'))).toHaveLength(2)
+  })
+
+  it.each([
+    ['nothing_to_reset', 'nothingToReset'],
+    ['no_credit', 'noCredit'],
+    ['already_redeemed', 'alreadyRedeemed']
+  ])("ChatGPT's answer %s is the outcome %s", async (code, outcome) => {
+    const { fetch } = proxyFor({ [CONSUME_URL]: () => ({ status: 200, body: { code } }) })
+    expect(await useLocalProxyCodexReset({ baseUrl: origin, managementKey: 'k', fetch }, undefined, 'req')).toEqual({ outcome })
+  })
+
+  it('says why a reset could not be used: refused by ChatGPT, several sign-ins to choose from, no key', async () => {
+    const refused = proxyFor({ [CONSUME_URL]: () => ({ status: 403, body: { detail: 'forbidden' } }) })
+    await expect(useLocalProxyCodexReset({ baseUrl: origin, managementKey: 'k', fetch: refused.fetch }, undefined)).rejects.toThrow('ChatGPT refused the reset')
+    resetLocalProxyDetection()
+    const several = proxyFor({ [CONSUME_URL]: () => ({ status: 200, body: { code: 'reset' } }) }, 2)
+    await expect(useLocalProxyCodexReset({ baseUrl: origin, managementKey: 'k', fetch: several.fetch }, undefined)).rejects.toThrow('Several ChatGPT sign-ins in the proxy')
+    expect(several.calls).toHaveLength(0)
+    resetLocalProxyDetection()
+    await expect(useLocalProxyCodexReset({ baseUrl: origin, managementKey: undefined, fetch: proxyFor({}).fetch }, undefined)).rejects.toThrow('Enter the proxy key first')
   })
 })

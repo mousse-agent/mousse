@@ -38,6 +38,11 @@ export interface BotThreads {
    */
   ownerTurn?(activationId: string, threadId?: string): { limit?: PermissionMode } | undefined
   /**
+   * The bot and other device the turn is held to, with the limit saved for it (`readOnly`: saved but unreadable), for a
+   * job it makes to keep (`ScheduledJob.heldTo`). Undefined: this computer's own turn, held to no device.
+   */
+  ownerDevice?(activationId: string): { botId: string; node?: string; limit: PermissionMode; readOnly?: true } | undefined
+  /**
    * The bot's chat thread (its home) for any of its threads (its chat, its work, a subagent, a consult): what it owns as
    * one bot, whichever turn made it (the scheduled jobs it made, the secrets its owner gave it). Undefined when the thread
    * is no bot's. Never throws.
@@ -51,7 +56,8 @@ export interface BotThreads {
  * output, `claudeOwnFolders`), checked by the runtime's gate; such a file call needs no file access.
  */
 export type NormalisedCall =
-  | { kind: 'builtin'; tool: NeutralTool; nativeName: string; args: Record<string, unknown>; own?: true }
+  /** `callId`: the runtime's id of this one call (Claude Code's tool-use id), the same at each of its checks. */
+  | { kind: 'builtin'; tool: NeutralTool; nativeName: string; args: Record<string, unknown>; own?: true; callId?: string }
   | { kind: 'app'; tool: string; args: Record<string, unknown> }
   /** One of the owner's MCP tools: `server` is the grant's server id (its installation), `serverName` its name for chips. */
   | { kind: 'mcp'; server: string; tool: string; args: Record<string, unknown>; serverName?: string }
@@ -107,6 +113,11 @@ export type WallReason =
   | { kind: 'escalated'; permission: string }
   /** The activation paused: earlier tool calls need the owner's check first (6c-2). */
   | { kind: 'paused' }
+  /**
+   * A destructive command under "Run commands" (`commandRisk`'s `rule`, in words `reason`): it waits for the owner's OK
+   * for this command in this folder, or for "Full commands".
+   */
+  | { kind: 'command_needs_approval'; tool: string; command: string; cwd?: string; rule: string; reason: string }
 
 /**
  * What the authority decides for one call (Bot Phase 1 §5.1.1). `wall` ends the dispatch: a chat
@@ -301,12 +312,6 @@ export interface BotAuthority {
    * chat turn is offered the same tools whatever started it, and a cell that says no is refused here, at the call.
    */
   turnRefusals?: ReadonlyMap<string, string>
-  /**
-   * The turn is the main turn of work its owner asked for in its chat (a work run that the owner's own chat turn
-   * started): never a schedule, a reminder's work, a run started by hand or work another bot's message led to. Only such
-   * a turn may ask its owner to set up computer use (`computer_use_request`).
-   */
-  ownerRequested?: boolean
   /**
    * How the turn reaches the tool catalogue (docs/plans/bot-context.md §15): `search` (Claude Code loads any listed tool
    * itself) or `use_tool` (Codex, Pi: the thread lists the core set and calls the rest through `use_tool`). Absent: none.

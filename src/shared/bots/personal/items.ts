@@ -32,9 +32,10 @@ export const BOT_ITEM_CLOSED: ReadonlySet<BotItemState> = new Set(['done', 'drop
 
 /**
  * Who wrote the item last: the bot in a chat turn its owner started (`chat`), the bot in work or a turn it started
- * itself (`run`), Mousse from a hand-off (`mousse`), or a chat digest that found it open and unlisted (`digest`).
+ * itself (`run`), Mousse from a hand-off (`mousse`), a chat digest that found it open and unlisted (`digest`), or Mousse
+ * from a promise in the bot's own reply that no open item named (`promise`, `trackReplyPromises`).
  */
-export type BotItemBy = 'chat' | 'run' | 'mousse' | 'digest'
+export type BotItemBy = 'chat' | 'run' | 'mousse' | 'digest' | 'promise'
 
 export interface BotItem {
   /** How the bot names it: `i12`. Never reused. */
@@ -113,7 +114,8 @@ export function itemThreads(item: Pick<BotItem, 'links'>): string[] {
 const BY_WORDS: Partial<Record<BotItemBy, string>> = {
   run: 'added in your unattended work',
   mousse: 'added by Mousse when you handed this to a thread: reword or drop it as needed',
-  digest: 'found open in a chat summary, not listed by you: ask your owner to confirm or drop it'
+  digest: 'found open in a chat summary, not listed by you: ask your owner to confirm or drop it',
+  promise: 'added by Mousse from your own reply, which said you would do it: reword it, merge it into the item it belongs to, or drop it'
 }
 
 export interface ItemLineInput {

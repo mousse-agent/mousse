@@ -5,10 +5,10 @@
  *
  * Which binaries: the pinned one (`npm run codex:pin`), or each of `MOUSSE_CODEX_BINARIES` (paths separated by `:`, `;`
  * on Windows; `MOUSSE_CODEX_BINARY` names one). Every tool offered must be accounted for, with what it can reach
- * (`CODEX_BOT_ACCOUNTED_TOOLS`), and the binary's version must be in `CODEX_BOT_CHECKED`: a tool a new Codex adds fails
- * here until someone has decided what it means for a bot, and only then is the version added. Each model kind of the
- * binary's catalog is checked (no subagents, `v1`, `v2`), for a bot without "run commands" and one with it, neither with
- * file access. Then a subagent: the models that have them keep `spawn_agent` whatever the config says, so a child must
+ * (`CODEX_BOT_ACCOUNTED_TOOLS`): run it on a new Codex release to find a tool it adds, then switch its feature off for
+ * bots (`CODEX_BOT_FEATURES_OFF`) or account for it. Bots run on any version; this check doesn't gate one. Each model
+ * kind of the binary's catalog is checked (no subagents, `v1`, `v2`), for a bot without "run commands" and one with
+ * it, neither with file access. Then a subagent: the models that have them keep `spawn_agent` whatever the config says, so a child must
  * inherit the bot's tools and sandbox, and Mousse must answer nothing a child asks.
  */
 import { createServer, type Server } from 'node:http'
@@ -21,11 +21,11 @@ import { CodexProviderService, codexEnvironment } from '../../src/mms/harness/ve
 import type { CodexConnection } from '../../src/mms/harness/vendors/codex/CodexAppServerClient'
 import type { CodexModel } from '../../src/mms/harness/vendors/codex/protocol'
 import { CodexInstallation } from '../../src/mms/harness/vendors/codex/installation'
-import { CODEX_BOT_ACCOUNTED_TOOLS, CODEX_BOT_CHECKED_VERSIONS, CODEX_BOT_FEATURES_OFF, CODEX_BOT_FEATURES_REFUSED } from '../../src/mms/harness/vendors/codex/childPolicy'
+import { CODEX_BOT_ACCOUNTED_TOOLS, CODEX_BOT_FEATURES_OFF, CODEX_BOT_FEATURES_REFUSED } from '../../src/mms/harness/vendors/codex/childPolicy'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import type { NeutralTool } from '../../src/shared/harness/tools'
-import { codexBotSettingText } from '../../src/shared/harness/codexBotVersion'
+import { codexBotSettingText } from '../../src/shared/harness/codexBotRefusals'
 
 const pinned = new CodexInstallation({ installationHome: resolve(__dirname, '..', '..', '.cache', 'codex-pin') }).installed()
 const listed = (process.env.MOUSSE_CODEX_BINARIES || process.env.MOUSSE_CODEX_BINARY || '').split(delimiter).filter(Boolean)
@@ -168,14 +168,6 @@ for (const BINARY of BINARIES) describe.skipIf(!BINARY)(`what Codex ${BINARY ? v
     return requests
   }
   const modelWith = (version: string | null) => models.find((model) => model.multiAgentVersion === version)
-
-  // A bot turn runs only on a Codex this file has checked: Mousse reads the version from what the binary says when it
-  // starts. A binary given by `MOUSSE_CODEX_BINARY` fails here until its tools are accounted for and its version added.
-  it('the version Mousse reads from this binary is one a bot may run on', () => {
-    const app = (service as unknown as { app: { conn: CodexConnection }; versions: WeakMap<CodexConnection, string | undefined> })
-    expect(app.versions.get(app.app.conn)).toBe(versionOf(BINARY!))
-    expect(CODEX_BOT_CHECKED_VERSIONS).toContain(versionOf(BINARY!))
-  })
 
   // A feature Codex reads once for its whole process can't be switched off for one thread: with it on in the owner's
   // config, a bot's turn doesn't run, and says why.

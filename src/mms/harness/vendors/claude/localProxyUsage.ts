@@ -1,11 +1,17 @@
+import { randomUUID } from 'node:crypto'
 import { isIP } from 'node:net'
-import type { ProviderUsage, ProviderUsageWindow, UsageAccount, UsageProxyKeyResult, UsageProxyState } from '../../../../shared/providerAuth'
+import type { LimitResetOutcome, ProviderUsage, ProviderUsageWindow, UsageAccount, UsagePlanCredits, UsageProxyKeyResult, UsageProxyState, UsageResets, UseLimitResetResponse } from '../../../../shared/providerAuth'
+import type { RateLimitSnapshot, RateLimitWindow } from '../codex/protocol'
+import { snapshotPlan, usageWindows } from '../codex/rateLimits'
 import { claudeLimitWindows, claudeResetGrants } from './usage'
 
 /**
- * Plan limits of a Claude sign-in that runs through a local CLI-to-API proxy (CLIProxyAPI): when
- * Claude Code's base URL points at one on this computer or the private network, its management API
- * lists the proxy's Claude sign-ins. Each listed sign-in carries the limits Claude sent on the last
+ * Plan limits of a sign-in that runs through a local CLI-to-API proxy (CLIProxyAPI): when Claude
+ * Code's base URL, or the base URL of the provider a Codex entry runs on, points at one on this
+ * computer or the private network, its management API lists the proxy's sign-ins. Claude and
+ * ChatGPT (Codex) sign-ins are read the same way; {@link ProxyVendor} holds what differs: which
+ * listed sign-ins count, the usage request the proxy sends for each, and how its reply reads.
+ * Each listed Claude sign-in carries the limits Claude sent on the last
  * reply it served (`quota.signals`): the 5-hour and weekly limits. Each sign-in is also read on its
  * own, with the proxy's own credential (`api-call` with `$TOKEN$`), for what only that read reports
  * (weekly limits per model, limit resets): once a quarter hour while its listing is recent, every
@@ -22,6 +28,13 @@ export const PROXY_KEY_VARIABLES = ['CLIPROXY_MANAGEMENT_KEY', 'CLI_PROXY_API_MA
 const PROXY_ROOT_MESSAGE = 'CLI Proxy API Server'
 /** The account usage the proxy reads for a Claude sign-in (the request its own control panel sends). */
 const CLAUDE_USAGE_URL = 'https://api.anthropic.com/api/oauth/usage'
+/** The plan usage the proxy reads for a ChatGPT (Codex) sign-in: the numbers Codex's `/status` shows. */
+const CODEX_USAGE_URL = 'https://chatgpt.com/backend-api/wham/usage'
+/** A ChatGPT sign-in's banked resets, one by one, and where one is used: the requests the Codex CLI itself sends. */
+const CODEX_RESETS_URL = 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits'
+const CODEX_RESET_CONSUME_URL = 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume'
+/** The agent the proxy's own control panel sends for that read: ChatGPT may answer a browser's with a challenge. */
+const CODEX_USAGE_AGENT = 'codex_cli_rs/0.76.0 (Debian 13.0.0; x86_64) WindowsTerminal'
 export const PROXY_DETECT_TIMEOUT_MS = 1_500
 export const PROXY_READ_TIMEOUT_MS = 5_000
 /** The longest a whole read may take, every sign-in included, whether or not the caller set a limit. */
@@ -164,11 +177,13 @@ export async function detectCliProxy(origin: string, fetchImpl: ProxyFetch, opti
   }
 }
 
-export interface ProxyClaudeAccount {
+export interface ProxyAccount {
   /** The credential's own id in the proxy (else its auth index): the only thing two entries are deduped by. */
   id: string
   authIndex: string
   label?: string
+  /** A ChatGPT sign-in's workspace (`id_token.chatgpt_account_id`), sent with its usage read so that plan answers. */
+  accountId?: string
   /** `active`: its usage is read; `disabled` in the proxy, or an `api_key` with no plan limits: shown, not read. */
   state: 'active' | 'disabled' | 'api_key'
   /** The proxy lists it as a Claude subscription sign-in (an OAuth seat), not only as not an API key. */
@@ -176,6 +191,8 @@ export interface ProxyClaudeAccount {
   /** The limits Claude sent on the last reply this sign-in served through the proxy, when the proxy lists them. */
   observed?: ObservedLimits
 }
+/** A Claude sign-in in the proxy's listing. */
+export type ProxyClaudeAccount = ProxyAccount
 
 /** Claude's limit headers from one reply (`anthropic-ratelimit-unified-*`, prefix dropped, lower case) and when it came. */
 export interface ObservedLimits {
@@ -236,18 +253,150 @@ export function observedClaudeLimits(observed: ObservedLimits, now: number): Rec
 const OAUTH_SEAT = /^(oauth|claude[._-]?ai|subscription)$/i
 
 /**
- * Every Claude sign-in in the proxy's credential list (`{ files: [...] }`, `{ credentials: [...] }`
- * or a bare list): active, disabled or an API key, each once by its credential id. None is left out.
+ * What differs between the kinds of sign-in a proxy reads usage for: which listed sign-ins are
+ * this kind, the usage request the proxy sends for one (`$TOKEN$` stands for its credential), and
+ * how that reply reads. Everything else (detection, the key, the listing, reuse, waits, failures)
+ * is the same for every kind.
  */
+export interface ProxyVendor {
+  id: 'claude' | 'codex'
+  /** The listing's `provider` (or `type`) of this kind's sign-ins. */
+  provider: RegExp
+  call(account: ProxyAccount): { url: string; header: Record<string, string> }
+  windows(body: Record<string, unknown>): ProviderUsageWindow[]
+  resets(body: Record<string, unknown>): UsageResets | undefined
+  plan(body: Record<string, unknown>): string | undefined
+  credits(body: Record<string, unknown>): UsagePlanCredits | undefined
+  /**
+   * A second read some replies need, sent the same way with the same credential, and merged into the
+   * usage reply (ChatGPT's banked resets, listed one by one only there). A failed one changes nothing.
+   */
+  details?: { url: string; wanted(body: Record<string, unknown>): boolean; merge(body: Record<string, unknown>, details: Record<string, unknown>): Record<string, unknown> }
+  /** The listing carries the limits of the last reply each sign-in served (`quota.signals`): Claude only. */
+  observed: boolean
+}
+
+export const CLAUDE_PROXY: ProxyVendor = {
+  id: 'claude',
+  provider: /^(claude|anthropic|claude[-_](code|oauth))$/i,
+  call: () => ({ url: CLAUDE_USAGE_URL, header: { Authorization: 'Bearer $TOKEN$', Accept: 'application/json', 'anthropic-beta': 'oauth-2025-04-20' } }),
+  windows: claudeLimitWindows,
+  resets: claudeResetGrants,
+  plan: () => undefined,
+  credits: () => undefined,
+  observed: true
+}
+
+/** One window of ChatGPT's usage reply (`used_percent`, `limit_window_seconds`, `reset_at` in Unix seconds). */
+function codexWindow(value: unknown): RateLimitWindow | null {
+  if (!isRecord(value) || typeof value.used_percent !== 'number' || !Number.isFinite(value.used_percent)) return null
+  const seconds = value.limit_window_seconds
+  const reset = value.reset_at
+  return {
+    usedPercent: value.used_percent,
+    windowDurationMins: typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0 ? Math.ceil(seconds / 60) : null,
+    resetsAt: typeof reset === 'number' && Number.isFinite(reset) ? reset : null
+  }
+}
+
+/**
+ * ChatGPT's usage reply as the snapshot Codex itself reports (`account/rateLimits/read`), so its
+ * windows are named by their length and read like the Codex card's own: a plan with only a weekly
+ * limit sends it as the primary window.
+ */
+export function codexUsageSnapshot(body: Record<string, unknown>): RateLimitSnapshot | undefined {
+  const limit = body.rate_limit
+  if (!isRecord(limit)) return undefined
+  return { primary: codexWindow(limit.primary_window), secondary: codexWindow(limit.secondary_window), planType: typeof body.plan_type === 'string' ? body.plan_type : null }
+}
+
+/** A time ChatGPT sends: Unix seconds (or milliseconds), or an ISO date; as ISO, else undefined. */
+function isoTime(value: unknown): string | undefined {
+  const at = typeof value === 'number' && Number.isFinite(value) && value > 0 ? (value > 1e12 ? value : value * 1000) : typeof value === 'string' && value.length <= 64 ? Date.parse(value) : Number.NaN
+  return Number.isFinite(at) ? new Date(at).toISOString() : undefined
+}
+
+/**
+ * ChatGPT's banked resets: how many are available (`rate_limit_reset_credits.available_count`, which
+ * counts even when the list is cut short) and, when the details read listed them, each available
+ * one's id, title, type (`codex_rate_limits` as Codex names it, `codexRateLimits`) and expiry.
+ */
+export function codexResets(body: Record<string, unknown>): UsageResets | undefined {
+  const summary = body.rate_limit_reset_credits
+  if (!isRecord(summary)) return undefined
+  const count = summary.available_count
+  if (typeof count !== 'number' || !Number.isInteger(count) || count < 0 || count > 1_000) return undefined
+  const text = (value: unknown, max: number) => (typeof value === 'string' && value.trim() && value.length <= max ? value.trim() : undefined)
+  const credits = (Array.isArray(summary.credits) ? summary.credits : []).slice(0, 20).flatMap((item) => {
+    if (!isRecord(item) || item.status !== 'available') return []
+    const id = text(item.id, 256)
+    const title = text(item.title, 120)
+    const type = text(item.reset_type, 64)?.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())
+    const expiresAt = isoTime(item.expires_at)
+    return [{ ...(id ? { id } : {}), ...(title ? { title } : {}), ...(type ? { type } : {}), status: 'available', ...(expiresAt ? { expiresAt } : {}) }]
+  })
+  return { available: count, ...(credits.length ? { credits } : {}) }
+}
+
+/**
+ * ChatGPT's credit balance (`credits`), as Codex's `/status` shows it: unlimited, else the balance in
+ * whole credits while the account has credits (`has_credits`), or that it has some when the balance
+ * is not sent. An account without credits has none to show.
+ */
+export function codexCredits(body: Record<string, unknown>): UsagePlanCredits | undefined {
+  const credits = body.credits
+  if (!isRecord(credits)) return undefined
+  if (credits.unlimited === true) return { unlimited: true }
+  if (credits.has_credits !== true) return undefined
+  const balance = credits.balance
+  const raw = typeof balance === 'number' ? balance : typeof balance === 'string' && balance.trim() && balance.length <= 64 ? Number(balance.trim()) : Number.NaN
+  return Number.isFinite(raw) ? { balance: Math.round(raw) } : {}
+}
+
+export const CODEX_PROXY: ProxyVendor = {
+  id: 'codex',
+  provider: /^codex$/i,
+  call: (account) => ({
+    url: CODEX_USAGE_URL,
+    header: { Authorization: 'Bearer $TOKEN$', Accept: 'application/json', 'User-Agent': CODEX_USAGE_AGENT, ...(account.accountId ? { 'Chatgpt-Account-Id': account.accountId } : {}) }
+  }),
+  windows: (body) => usageWindows(codexUsageSnapshot(body)),
+  resets: codexResets,
+  plan: (body) => snapshotPlan(codexUsageSnapshot(body)),
+  credits: codexCredits,
+  // The usage reply only counts the banked resets; each one's title and expiry come from their own list.
+  details: {
+    url: CODEX_RESETS_URL,
+    wanted: (body) => isRecord(body.rate_limit_reset_credits) && typeof body.rate_limit_reset_credits.available_count === 'number' && body.rate_limit_reset_credits.available_count > 0,
+    merge: (body, details) => (Array.isArray(details.credits) && isRecord(body.rate_limit_reset_credits)
+      ? { ...body, rate_limit_reset_credits: { ...body.rate_limit_reset_credits, credits: details.credits } }
+      : body)
+  },
+  observed: false
+}
+
+/** A ChatGPT workspace id as a listing gives it; anything else is not sent. */
+const ACCOUNT_ID = /^[\w-]{1,128}$/
+
+/** Every Claude sign-in in the proxy's credential list (see {@link proxyAccounts}). */
 export function claudeProxyAccounts(value: unknown): ProxyClaudeAccount[] {
+  return proxyAccounts(value, CLAUDE_PROXY)
+}
+
+/**
+ * Every sign-in of `vendor`'s kind in the proxy's credential list (`{ files: [...] }`,
+ * `{ credentials: [...] }` or a bare list): active, disabled or an API key, each once by its
+ * credential id. None is left out.
+ */
+export function proxyAccounts(value: unknown, vendor: ProxyVendor): ProxyAccount[] {
   const list = Array.isArray(value) ? value : isRecord(value) ? (value.files ?? value.credentials) : undefined
   if (!Array.isArray(list)) return []
-  const accounts: ProxyClaudeAccount[] = []
+  const accounts: ProxyAccount[] = []
   const seen = new Set<string>()
   for (const item of list) {
     if (!isRecord(item)) continue
     const provider = [item.provider, item.type].find((entry): entry is string => typeof entry === 'string')
-    if (!provider || !/^(claude|anthropic|claude[-_](code|oauth))$/i.test(provider.trim())) continue
+    if (!provider || !vendor.provider.test(provider.trim())) continue
     const index = item.auth_index ?? item.authIndex
     const authIndex = typeof index === 'number' && Number.isFinite(index) ? String(index) : typeof index === 'string' ? index.trim() : ''
     if (!authIndex || authIndex.length > 128) continue
@@ -257,9 +406,11 @@ export function claudeProxyAccounts(value: unknown): ProxyClaudeAccount[] {
     const label = [item.email, item.label, item.account].find((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0 && entry.length <= 128)
     const kind = [item.account_type, item.auth_type, item.accountType].find((entry): entry is string => typeof entry === 'string') ?? ''
     const state = item.disabled === true || item.status === 'disabled' ? 'disabled' : /api[_-]?key/i.test(kind) ? 'api_key' : 'active'
-    const observed = observedLimits(item.quota)
+    const observed = vendor.observed ? observedLimits(item.quota) : undefined
     const oauth = state === 'active' && OAUTH_SEAT.test(kind.trim())
-    accounts.push({ id: ownId, authIndex, state, ...(oauth ? { oauth: true as const } : {}), ...(label ? { label: label.trim() } : {}), ...(observed ? { observed } : {}) })
+    const workspace = isRecord(item.id_token) ? item.id_token.chatgpt_account_id : undefined
+    const accountId = typeof workspace === 'string' && ACCOUNT_ID.test(workspace.trim()) ? workspace.trim() : undefined
+    accounts.push({ id: ownId, authIndex, state, ...(oauth ? { oauth: true as const } : {}), ...(label ? { label: label.trim() } : {}), ...(accountId ? { accountId } : {}), ...(observed ? { observed } : {}) })
     if (accounts.length >= MAX_ACCOUNTS) break
   }
   return accounts
@@ -302,7 +453,7 @@ export function proxyApiCallBody(value: unknown, now: number = Date.now()): Upst
 }
 
 /** One account's windows in a flat list: told apart by the account's label when there are several. */
-export function accountWindows(windows: readonly ProviderUsageWindow[], account: ProxyClaudeAccount, index: number, several: boolean): ProviderUsageWindow[] {
+export function accountWindows(windows: readonly ProviderUsageWindow[], account: ProxyAccount, index: number, several: boolean): ProviderUsageWindow[] {
   const name = account.label ?? `account ${index + 1}`
   return windows.map((window) => several ? { ...window, id: `${index}:${window.id}`, label: `${window.label} · ${name}` } : window)
 }
@@ -325,7 +476,7 @@ function agedWindows(windows: readonly ProviderUsageWindow[], now: number): Prov
  * One sign-in's group on the usage page: its own windows, or why it has none. `upstream` is the
  * account usage reply the proxy relayed (undefined when the proxy itself did not answer).
  */
-export function proxyClaudeAccount(account: ProxyClaudeAccount, index: number, upstream: { status: number; body: unknown } | undefined): UsageAccount {
+export function proxyClaudeAccount(account: ProxyAccount, index: number, upstream: { status: number; body: unknown } | undefined, vendor: ProxyVendor = CLAUDE_PROXY): UsageAccount {
   const group = { id: account.id, label: account.label ?? `Account ${index + 1}` }
   if (account.state === 'disabled') return { ...group, windows: [], problem: 'Disabled in proxy' }
   if (account.state === 'api_key') return { ...group, windows: [], problem: 'API key · no plan limits' }
@@ -333,12 +484,15 @@ export function proxyClaudeAccount(account: ProxyClaudeAccount, index: number, u
   if (upstream.status === 401 || upstream.status === 403) return { ...group, windows: [], problem: 'Sign-in expired' }
   if (upstream.status === 429) return { ...group, windows: [], problem: 'Rate limited' }
   if (upstream.status !== 200) return { ...group, windows: [], problem: "Couldn't read limits" }
-  const windows = isRecord(upstream.body) ? claudeLimitWindows(upstream.body) : []
-  const resets = isRecord(upstream.body) ? claudeResetGrants(upstream.body) : undefined
-  return windows.length ? { ...group, windows, ...(resets ? { resets } : {}) } : { ...group, windows: [], problem: 'No limits reported' }
+  const body = isRecord(upstream.body) ? upstream.body : undefined
+  const windows = body ? vendor.windows(body) : []
+  const resets = body ? vendor.resets(body) : undefined
+  const plan = body ? vendor.plan(body) : undefined
+  const planCredits = body ? vendor.credits(body) : undefined
+  return windows.length ? { ...group, windows, ...(resets ? { resets } : {}), ...(plan ? { plan } : {}), ...(planCredits ? { planCredits } : {}) } : { ...group, windows: [], problem: 'No limits reported' }
 }
 
-export type ProxyUsage = Pick<ProviderUsage, 'status' | 'windows' | 'message' | 'source' | 'proxy' | 'accounts' | 'resets'>
+export type ProxyUsage = Pick<ProviderUsage, 'status' | 'windows' | 'message' | 'source' | 'proxy' | 'accounts' | 'resets' | 'plan' | 'planCredits'>
 
 /** `host:port` of a proxy origin, as the usage page shows it. */
 export function proxyAddress(origin: string): string {
@@ -346,7 +500,7 @@ export function proxyAddress(origin: string): string {
 }
 
 export interface ProxyUsageOptions {
-  /** Claude Code's base URL as it runs (environment and settings). */
+  /** The base URL the provider runs on: Claude Code's (environment and settings), or a Codex entry's provider. */
   baseUrl: string | undefined
   /** The management key: from Claude's environment, else the one saved in Mousse for this origin. */
   managementKey: string | undefined
@@ -392,6 +546,7 @@ async function management(fetchImpl: ProxyFetch, origin: string, key: string, pa
 
 /** A detected proxy with a key and its Claude sign-ins, ready to read each one's usage. */
 interface ProxyReading {
+  vendor: ProxyVendor
   origin: string
   key: string
   proxy: UsageProxyState
@@ -399,21 +554,22 @@ interface ProxyReading {
   reads: ProxyUsageOptions
   /** The caller's own signal, without the read's deadline: only this one gives a read up. */
   callerSignal?: AbortSignal
-  accounts: ProxyClaudeAccount[]
+  accounts: ProxyAccount[]
   now: number
   unavailable: (message?: string, problem?: UsageProxyState['problem']) => ProxyUsage
 }
 
 /** How long a credential listing is reused, so a page reading accounts one by one lists them once. */
 const LISTING_REUSE_MS = 10_000
-/** The last listing per proxy origin, with the key it was read with: reused only for that key, then dropped. */
-const listings = new Map<string, { at: number; key: string; accounts: ProxyClaudeAccount[] }>()
+/** The last listing per kind and proxy origin, with the key it was read with: reused only for that key, then dropped. */
+const listings = new Map<string, { at: number; key: string; accounts: ProxyAccount[] }>()
 
 /**
- * The first steps of every read: the proxy is there, has a key, and lists its Claude sign-ins.
- * Undefined when the base URL is not a local CLIProxyAPI; a `ProxyUsage` when it cannot go on.
+ * The first steps of every read: the proxy is there, has a key, and lists its sign-ins of
+ * `vendor`'s kind. Undefined when the base URL is not a local CLIProxyAPI; a `ProxyUsage` when it
+ * cannot go on.
  */
-async function openProxy(options: ProxyUsageOptions): Promise<ProxyReading | ProxyUsage | undefined> {
+async function openProxy(options: ProxyUsageOptions, vendor: ProxyVendor = CLAUDE_PROXY): Promise<ProxyReading | ProxyUsage | undefined> {
   const origin = localProxyOrigin(options.baseUrl)
   if (!origin) return undefined
   const fetchImpl = options.fetch ?? cappedFetch
@@ -426,19 +582,21 @@ async function openProxy(options: ProxyUsageOptions): Promise<ProxyReading | Pro
   const deadline = AbortSignal.timeout(options.timeouts?.totalMs ?? PROXY_TOTAL_TIMEOUT_MS)
   const reads: ProxyUsageOptions = { ...options, signal: options.signal ? AbortSignal.any([options.signal, deadline]) : deadline }
   const now = options.now?.() ?? Date.now()
-  for (const [listedOrigin, listing] of listings) if (now - listing.at >= LISTING_REUSE_MS) listings.delete(listedOrigin)
-  const cached = options.reuseListing ? listings.get(origin) : undefined
+  for (const [listed, listing] of listings) if (now - listing.at >= LISTING_REUSE_MS) listings.delete(listed)
+  const listingId = `${vendor.id}\n${origin}`
+  const cached = options.reuseListing ? listings.get(listingId) : undefined
   const callerSignal = options.signal
-  if (cached && cached.key === key) return { origin, key, proxy, fetchImpl, reads, callerSignal, accounts: cached.accounts, now, unavailable }
+  if (cached && cached.key === key) return { vendor, origin, key, proxy, fetchImpl, reads, callerSignal, accounts: cached.accounts, now, unavailable }
   try {
     const listed = await management(fetchImpl, origin, key, ['/credentials', '/auth-files'], { method: 'GET' }, reads)
     if (listed.status === 401 || listed.status === 403) return unavailable(PROXY_LIMITS_UNAVAILABLE, 'rejected')
     if (listed.status !== 200) return unavailable()
-    const accounts = claudeProxyAccounts(listed.body)
-    seatReadings.set(origin, { at: now, seats: proxySeats(accounts) })
+    const accounts = proxyAccounts(listed.body, vendor)
+    // The seats Claude Code serves with, for Claude's own checks: only its sign-ins say that.
+    if (vendor.id === 'claude') seatReadings.set(origin, { at: now, seats: proxySeats(accounts) })
     if (!accounts.length) return unavailable()
-    listings.set(origin, { at: now, key, accounts })
-    return { origin, key, proxy, fetchImpl, reads, callerSignal, accounts, now, unavailable }
+    listings.set(listingId, { at: now, key, accounts })
+    return { vendor, origin, key, proxy, fetchImpl, reads, callerSignal, accounts, now, unavailable }
   } catch {
     return unavailable(PROXY_LIMITS_UNAVAILABLE, 'unreachable')
   }
@@ -451,7 +609,7 @@ async function openProxy(options: ProxyUsageOptions): Promise<ProxyReading | Pro
  */
 export type ProxySeats = 'subscription' | 'api_key' | 'mixed'
 
-export function proxySeats(accounts: readonly ProxyClaudeAccount[]): ProxySeats | undefined {
+export function proxySeats(accounts: readonly ProxyAccount[]): ProxySeats | undefined {
   const serving = accounts.filter((account) => account.state !== 'disabled')
   if (!serving.length) return undefined
   if (serving.every((account) => account.oauth)) return 'subscription'
@@ -509,8 +667,8 @@ interface AccountReadState {
 const accountReads = new Map<string, AccountReadState>()
 
 /** A usage reply that reports at least one limit: only such a read replaces the last good one. */
-function reportsLimits(reply: UpstreamReply | undefined): boolean {
-  return reply !== undefined && reply.status === 200 && isRecord(reply.body) && claudeLimitWindows(reply.body).length > 0
+function reportsLimits(vendor: ProxyVendor, reply: UpstreamReply | undefined): boolean {
+  return reply !== undefined && reply.status === 200 && isRecord(reply.body) && vendor.windows(reply.body).length > 0
 }
 
 /** A window entry of Claude's account usage that holds a number. */
@@ -533,17 +691,20 @@ function mergedLimits(read: Record<string, unknown> | undefined, listed: Record<
   return limits
 }
 
-/** Asks Anthropic for one sign-in's usage through the proxy's `api-call`. */
-async function askAccountUsage(reading: ProxyReading, account: ProxyClaudeAccount): Promise<{ reply?: UpstreamReply; aborted?: true }> {
-  const call = {
-    auth_index: account.authIndex,
-    method: 'GET',
-    url: CLAUDE_USAGE_URL,
-    header: { Authorization: 'Bearer $TOKEN$', Accept: 'application/json', 'anthropic-beta': 'oauth-2025-04-20' }
-  }
+/** Asks the sign-in's provider (Anthropic, ChatGPT) for its usage through the proxy's `api-call`. */
+async function askAccountUsage(reading: ProxyReading, account: ProxyAccount): Promise<{ reply?: UpstreamReply; aborted?: true }> {
+  const { vendor } = reading
+  const call = { auth_index: account.authIndex, method: 'GET', ...vendor.call(account) }
+  const send = (body: object) => management(reading.fetchImpl, reading.origin, reading.key, ['/requests/api-call', '/api-call'], { method: 'POST', body: JSON.stringify(body) }, reading.reads)
   try {
-    const answer = await management(reading.fetchImpl, reading.origin, reading.key, ['/requests/api-call', '/api-call'], { method: 'POST', body: JSON.stringify(call) }, reading.reads)
+    const answer = await send(call)
     const reply = answer.status === 200 ? proxyApiCallBody(answer.body, reading.now) : undefined
+    const details = vendor.details
+    if (reply && details && reply.status === 200 && isRecord(reply.body) && details.wanted(reply.body)) {
+      // Only adds to the reply: a details read that fails, or a caller giving up on it, keeps the reply as it is.
+      const listed = await send({ ...call, url: details.url }).then((more) => (more.status === 200 ? proxyApiCallBody(more.body, reading.now) : undefined), () => undefined)
+      if (listed?.status === 200 && isRecord(listed.body)) reply.body = details.merge(reply.body, listed.body)
+    }
     return reply ? { reply } : {}
   } catch {
     // Given up by the caller: not an attempt. The read's own deadline is one: it did not answer.
@@ -561,17 +722,18 @@ async function askAccountUsage(reading: ProxyReading, account: ProxyClaudeAccoun
  * shown unused. A 401 says the sign-in expired whatever the listing says; a 403 only without
  * recent listed limits, since a token may serve requests and still not be allowed to read usage.
  */
-async function readProxyAccount(reading: ProxyReading, account: ProxyClaudeAccount, index: number): Promise<UsageAccount> {
+async function readProxyAccount(reading: ProxyReading, account: ProxyAccount, index: number): Promise<UsageAccount> {
+  const { now, vendor } = reading
+  const group = (upstream: { status: number; body: unknown } | undefined) => proxyClaudeAccount(account, index, upstream, vendor)
   // A disabled sign-in or an API key has no plan limits to read: it is listed, not asked.
-  if (account.state !== 'active') return proxyClaudeAccount(account, index, undefined)
-  const { now } = reading
+  if (account.state !== 'active') return group(undefined)
   const listedAt = account.observed?.at
   const observed = account.observed ? observedClaudeLimits(account.observed, now) : undefined
   // A listing stamped well ahead of this computer's clock has an age no one can tell: not recent.
   const listingAge = listedAt === undefined ? Number.NaN : now - listedAt
   const observedFresh = observed !== undefined && listingAge <= OBSERVED_FRESH_MS && listingAge >= -LISTING_CLOCK_AHEAD_MS
 
-  const id = `${reading.origin}\n${account.id}`
+  const id = `${vendor.id}\n${reading.origin}\n${account.id}`
   let state = accountReads.get(id)
   if (!state || state.key !== reading.key) accountReads.set(id, (state = { key: reading.key }))
 
@@ -581,15 +743,15 @@ async function readProxyAccount(reading: ProxyReading, account: ProxyClaudeAccou
     const listedNewer = good !== undefined && listedAt !== undefined && listedAt > (good.listedAt ?? good.at)
     const limits = mergedLimits(good && isRecord(good.reply.body) ? good.reply.body : undefined, observed, listedNewer)
     if (!limits) return undefined
-    const group = proxyClaudeAccount(account, index, { status: 200, body: limits })
-    return aged ? { ...group, windows: agedWindows(group.windows, now) } : group
+    const shown = group({ status: 200, body: limits })
+    return aged ? { ...shown, windows: agedWindows(shown.windows, now) } : shown
   }
   /** After a read that failed; `failed` is undefined when the proxy did not answer. */
   const afterFailure = (failed: UpstreamReply | undefined): UsageAccount => {
-    if (failed?.status === 401 || (failed?.status === 403 && !observedFresh)) return proxyClaudeAccount(account, index, failed)
-    return known(true) ?? proxyClaudeAccount(account, index, failed)
+    if (failed?.status === 401 || (failed?.status === 403 && !observedFresh)) return group(failed)
+    return known(true) ?? group(failed)
   }
-  const answer = (reply: UpstreamReply | undefined): UsageAccount => (reportsLimits(reply) ? known(false) ?? afterFailure(reply) : afterFailure(reply))
+  const answer = (reply: UpstreamReply | undefined): UsageAccount => (reportsLimits(vendor, reply) ? known(false) ?? afterFailure(reply) : afterFailure(reply))
 
   const { last } = state
   if (last) {
@@ -610,22 +772,32 @@ async function readProxyAccount(reading: ProxyReading, account: ProxyClaudeAccou
     if (state.inFlight === asking) state.inFlight = undefined
   }
   const { reply } = result
-  if (result.aborted) return known(true) ?? proxyClaudeAccount(account, index, undefined)
-  const ok = reportsLimits(reply)
+  if (result.aborted) return known(true) ?? group(undefined)
+  const ok = reportsLimits(vendor, reply)
   if (ok && reply) state.good = { at: now, reply, ...(listedAt !== undefined ? { listedAt } : {}) }
   const waitMs = ok ? 0 : reply?.status === 429 ? Math.min(MAX_RATE_LIMIT_WAIT_MS, Math.max(RATE_LIMIT_WAIT_MS, reply.retryAfterMs ?? 0)) : FAILED_READ_WAIT_MS
   state.last = { at: now, ok, waitMs, ...(reply ? { reply } : {}) }
   return answer(reply)
 }
 
+/** The Claude limits a local proxy reads for its Claude sign-ins (see {@link readLocalProxyUsage}). */
+export function readLocalProxyClaudeUsage(options: ProxyUsageOptions): Promise<ProxyUsage | undefined> {
+  return readLocalProxyUsage(options, CLAUDE_PROXY)
+}
+
+/** The ChatGPT plan limits a local proxy reads for its Codex sign-ins (see {@link readLocalProxyUsage}). */
+export function readLocalProxyCodexUsage(options: ProxyUsageOptions): Promise<ProxyUsage | undefined> {
+  return readLocalProxyUsage(options, CODEX_PROXY)
+}
+
 /**
- * The Claude limits a local proxy reads for its sign-ins, or undefined when the base URL is not a
- * CLIProxyAPI on this computer or the private network (the caller keeps its own answer then).
- * A proxy that cannot tell (no key, refused, no Claude sign-in, no numbers) is "Limits unavailable".
- * The sign-ins are read together, not one after another.
+ * The limits a local proxy reads for its sign-ins of `vendor`'s kind, or undefined when the base
+ * URL is not a CLIProxyAPI on this computer or the private network (the caller keeps its own
+ * answer then). A proxy that cannot tell (no key, refused, no such sign-in, no numbers) is
+ * "Limits unavailable". The sign-ins are read together, not one after another.
  */
-export async function readLocalProxyClaudeUsage(options: ProxyUsageOptions): Promise<ProxyUsage | undefined> {
-  const reading = await openProxy(options)
+export async function readLocalProxyUsage(options: ProxyUsageOptions, vendor: ProxyVendor): Promise<ProxyUsage | undefined> {
+  const reading = await openProxy(options, vendor)
   if (!reading || !('accounts' in reading && 'key' in reading)) return reading as ProxyUsage | undefined
   const { accounts, proxy, unavailable } = reading
   const several = accounts.length > 1
@@ -635,9 +807,15 @@ export async function readLocalProxyClaudeUsage(options: ProxyUsageOptions): Pro
   // The flat windows (labelled by account when there are several) serve text readers; the page groups by account.
   const windows = groups.flatMap((group, index) => accountWindows(group.windows, accounts[index]!, index, several))
   if (!windows.length) return several ? { ...unavailable(), accounts: groups } : unavailable()
-  // One sign-in: its resets go on the card itself.
-  const resets = !several ? groups[0]?.resets : undefined
-  return { status: 'available', windows, source: LOCAL_PROXY_SOURCE, proxy, ...(several ? { accounts: groups } : {}), ...(resets ? { resets } : {}) }
+  // One sign-in: its resets, plan and credits go on the card itself.
+  const single = !several ? groups[0] : undefined
+  return {
+    status: 'available', windows, source: LOCAL_PROXY_SOURCE, proxy,
+    ...(several ? { accounts: groups } : {}),
+    ...(single?.resets ? { resets: single.resets } : {}),
+    ...(single?.plan ? { plan: single.plan } : {}),
+    ...(single?.planCredits ? { planCredits: single.planCredits } : {})
+  }
 }
 
 /**
@@ -661,6 +839,45 @@ export async function readLocalProxyClaudeAccount(options: ProxyUsageOptions, ac
   const index = reading.accounts.findIndex((account) => account.id === accountId)
   if (index < 0) return undefined
   return readProxyAccount(reading, reading.accounts[index]!, index)
+}
+
+/** How ChatGPT answers using a reset (`code`), as the usage page names it. */
+const RESET_OUTCOMES: Readonly<Record<string, LimitResetOutcome>> = { reset: 'reset', nothing_to_reset: 'nothingToReset', no_credit: 'noCredit', already_redeemed: 'alreadyRedeemed' }
+
+/**
+ * Uses one of a ChatGPT sign-in's banked resets through the local proxy (`api-call` with the
+ * proxy's credential), the request the Codex CLI sends: the reset named, else the one ChatGPT
+ * picks. `requestId` names this attempt, so ChatGPT never spends two for it. Only a proxy with one
+ * ChatGPT sign-in in use can say whose reset it is; any other answer throws, saying why. The
+ * sign-in's next usage read asks ChatGPT again.
+ */
+export async function useLocalProxyCodexReset(options: ProxyUsageOptions, creditId: string | undefined, requestId: string = randomUUID()): Promise<UseLimitResetResponse> {
+  const reading = await openProxy(options, CODEX_PROXY)
+  if (!reading) throw new Error('Proxy not detected')
+  if (!('key' in reading)) throw new Error(reading.proxy?.key === 'none' ? 'Enter the proxy key first' : reading.proxy?.problem === 'rejected' ? 'Proxy key rejected' : 'Proxy not reachable')
+  const active = reading.accounts.filter((account) => account.state === 'active')
+  if (active.length !== 1) throw new Error(active.length ? 'Several ChatGPT sign-ins in the proxy' : 'No ChatGPT sign-in in the proxy')
+  const account = active[0]!
+  const { header } = CODEX_PROXY.call(account)
+  const call = {
+    auth_index: account.authIndex,
+    method: 'POST',
+    url: CODEX_RESET_CONSUME_URL,
+    header: { ...header, 'Content-Type': 'application/json' },
+    data: JSON.stringify({ redeem_request_id: requestId, ...(creditId ? { credit_id: creditId } : {}) })
+  }
+  const answer = await management(reading.fetchImpl, reading.origin, reading.key, ['/requests/api-call', '/api-call'], { method: 'POST', body: JSON.stringify(call) }, reading.reads)
+  // Whatever happened, the limits are read again next time.
+  accountReads.delete(`${CODEX_PROXY.id}
+${reading.origin}
+${account.id}`)
+  const upstream = answer.status === 200 ? proxyApiCallBody(answer.body, reading.now) : undefined
+  if (!upstream) throw new Error("The proxy couldn't send the reset")
+  if (upstream.status === 401 || upstream.status === 403) throw new Error('ChatGPT refused the reset')
+  if (upstream.status !== 200) throw new Error(`ChatGPT couldn't use the reset (${upstream.status})`)
+  const outcome = isRecord(upstream.body) && typeof upstream.body.code === 'string' ? RESET_OUTCOMES[upstream.body.code] : undefined
+  if (!outcome) throw new Error('Unknown answer from ChatGPT')
+  return { outcome }
 }
 
 /**

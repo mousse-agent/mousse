@@ -1,5 +1,6 @@
 import type { BotDeviceChoice } from '../../shared/bots/personal/deviceAccess'
 import type { BotLevel } from '../../shared/net/local'
+import type { PermissionMode } from '../../shared/permissionMode'
 
 /**
  * Which of the owner's other devices reach which personal bot on this computer, and what they may do with it
@@ -12,6 +13,14 @@ export interface BotReachPort {
   canReach(botId: string, node: string): boolean
   /** The device's bot level here (Settings, Devices); `off` when it can't be read. */
   level(node: string): BotLevel
+  isPhone?(node: string): boolean
+  /**
+   * The level the gate here lets the device through now: its bot level, lowered where its grant lacks read (Off) or
+   * write (Use), as `bridge.access.mine` answers it. Checked for the caller that last opened the device's bots feed;
+   * undefined before one has, or when it can't be checked. What the feed tells the device's window; every call is
+   * still checked as it arrives.
+   */
+  grant?(node: string): BotLevel | undefined
   /**
    * Whether every device of the account reaches `botId`: what a stream every device may read (the phones' shared lists,
    * a thread's shared display stream) may say about it.
@@ -26,4 +35,10 @@ export interface BotReachPort {
   devices(): Promise<BotDeviceChoice[]>
   /** Called after a bot's choice, a device's bot level or the devices on the account change. */
   onChange(listener: () => void): () => void
+  /**
+   * The most this computer lets `node` run a turn in now (Settings, Devices), for a bot turn held to that device; null
+   * once the device no longer reaches `botId`: it left the account, is blocked here, its bot level is Off, or the bot's
+   * Devices leave it out. When the account's devices can't be read, only the settings here decide.
+   */
+  turnLimit?(botId: string, node: string): PermissionMode | null
 }

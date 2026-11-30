@@ -148,6 +148,30 @@
   right: calc(4px + var(--sidebar-speech-room));
 }
 
+/* Chats sidebar: the bot whose chat is being read aloud, as a card shows it. The wave, Pause and Stop take its time's
+   place on the name's line, the pin shown on hover sits left of them, and the name keeps clear of both. */
+.bot-hover-anchor:has(> .threads-sidebar-speech) {
+  --sidebar-speech-room: 58px;
+}
+
+.bot-hover-anchor > .threads-sidebar-speech {
+  top: 6px;
+  right: 5px;
+  transform: none;
+}
+
+.bot-hover-anchor:has(> .threads-sidebar-speech) .bot-row-time {
+  display: none;
+}
+
+.bot-hover-anchor:has(> .threads-sidebar-speech) .bot-row-head {
+  padding-right: calc(var(--sidebar-speech-room) + 25px);
+}
+
+.bot-hover-anchor:has(> .threads-sidebar-speech) .bot-row-actions {
+  right: calc(5px + var(--sidebar-speech-room));
+}
+
 .speech-settings-error,
 .speech-models-error {
   color: var(--danger);

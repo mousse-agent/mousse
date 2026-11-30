@@ -28,7 +28,7 @@ describe('a settle watch on another computer: what ends it', () => {
     for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true })
   })
 
-  const world = (fail: { code: string; details?: Record<string, unknown> } | 'no_reads' | 'denied') => {
+  const world = (fail: { code: string; details?: Record<string, unknown> } | 'no_reads') => {
     const home = mkdtempSync(join(tmpdir(), 'mousse-remote-settle-'))
     homes.push(home)
     const engine = new RunEngine({ store: new RunStore(new ProfileDatabase({ profileHome: home })), pid: 1 })
@@ -53,7 +53,6 @@ describe('a settle watch on another computer: what ends it', () => {
       remote: {
         reads: () => (fail === 'no_reads' ? undefined : reads),
         launched: () => ({ computer: 'Linux box', title: 'Tests on Linux' }),
-        denial: () => (fail === 'denied' ? { code: 'computer_not_allowed', message: 'turned off' } : undefined),
         sentHops: () => 1,
         retryMs: 20,
         maxRetryMs: 40
@@ -82,7 +81,7 @@ describe('a settle watch on another computer: what ends it', () => {
     ['refused this device', { code: 'computer_not_shared', details: { reason: 'blocked' } }, 'unreachable:computer_not_shared:blocked', 'Linux box refused this device'],
     ['stopped sharing its threads', { code: 'computer_not_shared', details: { reason: 'setting_off' } }, 'unreachable:computer_not_shared:setting_off', 'works on threads is off on Linux box'],
     ['too old', { code: 'computer_outdated' }, 'unreachable:computer_outdated', 'Mousse on Linux box is too old'],
-    ['agents here turned off for it', 'denied' as const, 'unreachable:computer_not_allowed', 'working on Linux box'],
+    ['its agent reach left this computer out', { code: 'computer_not_allowed' }, 'unreachable:computer_not_allowed', 'Linux box no longer lets'],
     ['the thread deleted there', { code: 'remote_thread_gone' }, 'deleted', 'that thread was deleted']
   ])('%s: the watch ends with one notice that says so', async (_name, fail, status, words) => {
     const { notices, watch, delivered } = world(fail)

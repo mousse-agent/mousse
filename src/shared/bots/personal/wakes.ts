@@ -141,6 +141,38 @@ export function wakeFiredLabel(fired: BotWakeFired | null): string {
 /** What a turn nobody started replies with when it has nothing for its owner: nothing is posted (`isSilentOutput`). */
 export const SILENT_REPLY = '[SILENT]'
 
+/** The marker anywhere in a reply, in any case, with the spaces around it. */
+const SILENT_ANYWHERE = /[ \t]*\[silent\][ \t]*/gi
+
+/** A few words beside the marker that tell the owner nothing ("Killed.", "Nothing new."): one short line, no link. */
+const BRIEF_REPLY_CHARS = 40
+const BRIEF_REPLY_WORDS = 3
+
+/**
+ * A reply read for the silent marker (`SILENT_REPLY`): its text without the marker wherever it stands, whether it had
+ * one, and whether it is silent. A turn that may stay quiet is silent when it says only the marker, or the marker and a
+ * brief line beside it; one that says more posts the rest. The marker itself never shows.
+ */
+export function readSilentReply(text: string): { text: string; marked: boolean; silent: boolean } {
+  if (!/\[silent\]/i.test(text)) return { text, marked: false, silent: false }
+  const rest = text.split(/\r?\n/)
+    .map((line) => (/\[silent\]/i.test(line) ? line.replace(SILENT_ANYWHERE, ' ').trimEnd().replace(/^ (?=\S)/, '') : line))
+    .join('\n').replace(/\n{3,}/g, '\n\n').trim()
+  const brief = !rest.includes('\n') && rest.length <= BRIEF_REPLY_CHARS && rest.split(/\s+/).filter(Boolean).length <= BRIEF_REPLY_WORDS && !/https?:\/\/|\]\(/.test(rest)
+  return { text: rest, marked: true, silent: brief }
+}
+
+/**
+ * A reply as it is written, for the chat to show live: without the marker, and without its first characters at the end
+ * (`[SIL`). A marked reply that will be silent (`readSilentReply`) shows nothing.
+ */
+export function liveSilentText(text: string): string {
+  const read = readSilentReply(text)
+  if (read.marked && read.silent) return ''
+  const partial = read.text.match(/[ \t]*\[[a-z]{0,6}$/i)
+  return partial && SILENT_REPLY.toLowerCase().startsWith(partial[0].trim().toLowerCase()) ? read.text.slice(0, partial.index) : read.text
+}
+
 /**
  * The text a wake's chat turn starts with: a `bot_wake` notice of what happened (its fixed fields), with outside text
  * (titles, check names, command output) quoted, then what the bot wrote for itself. Mousse's words, never the owner's;

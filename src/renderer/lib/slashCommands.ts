@@ -32,7 +32,8 @@ export type SlashOutcome =
   /** Nothing to do yet: leave the composer as it is. */
   | { kind: 'keep' }
   /** Not run: keep the text and show this one line. */
-  | { kind: 'refused'; message: string }
+  /** `cause`: the error the refusal came from, which names a computer to update when that one is too old. */
+  | { kind: 'refused'; message: string; cause?: unknown }
   /** Handled: empty the composer and show this one line. */
   | { kind: 'info'; message: string }
   /** Send this text as an ordinary message instead; with `adoptGoal`, it becomes the goal of the thread it starts. */
@@ -55,7 +56,7 @@ export interface SlashCommand {
 }
 
 const DONE: SlashOutcome = { kind: 'done' }
-const refused = (message: string): SlashOutcome => ({ kind: 'refused', message })
+const refused = (message: string, cause?: unknown): SlashOutcome => ({ kind: 'refused', message, ...(cause === undefined ? {} : { cause }) })
 
 function def(name: string): ComposerCommandDef {
   const found = COMPOSER_COMMANDS.find((command) => command.name === name)
@@ -183,6 +184,6 @@ export async function runSlashCommand(text: string, env: SlashCommandEnv): Promi
   try {
     return await command.run(parsed.argument, env)
   } catch (error) {
-    return refused(ipcErrorLine(error) || `${name} failed.`)
+    return refused(ipcErrorLine(error) || `${name} failed.`, error)
   }
 }

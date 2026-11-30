@@ -1,6 +1,7 @@
 import { NetError } from '../../shared/net/errors'
 import type { NodeDelegation, NodeId, Roster, StoredRecord, StreamId } from '../../shared/net'
 import type { BridgeNodePolicy } from '../../shared/net/local'
+import type { ComputerStatus } from '../../shared/netEngine/computerStatus'
 import type { SelfUpdateReport } from '../../shared/updates'
 import type { NetService } from '../net/NetService'
 import { engineControl } from '../netEngine/limits'
@@ -38,6 +39,8 @@ export interface PeerRow {
   newerThanThis?: boolean
   /** It follows another update channel (nightly or stable), so neither is simply behind. */
   otherChannel?: boolean
+  /** An engine pairing's one status (`docs/plans/online-status.md`); `state` and `lastSeenAt` follow from it. */
+  computerStatus?: ComputerStatus
 }
 
 /** The engine half of the directory (`NetEngineService`). */
@@ -61,6 +64,10 @@ export interface EngineDirectoryPort {
   cutOff?(node: NodeId): 'there' | 'here' | undefined
   name(node: NodeId): string | undefined
   client(node: NodeId): BridgeClient
+  /** Its one status (`docs/plans/online-status.md`); undefined for no serving pairing. */
+  computerStatus?(node: NodeId): ComputerStatus | undefined
+  /** Hears each computer whose status changed, or went with its pairing. */
+  onComputerStatus?(listener: (node: NodeId) => void): () => void
   /** Opens one live view of a bot's browser there (`mousse.botview`); throws `peer_offline` when not connected. */
   openBotView?(node: NodeId): EngineStream
   online(node: NodeId): boolean
@@ -168,23 +175,26 @@ export class PeerDirectory {
 
   /**
    * The other computers whose threads are listed: v1 devices of the roster that are not this one, not revoked,
-   * connected here, not blocked and not phones; then the engine pairings that serve and are not blocked.
-   * `undefined` when v1 is the only source and its roster cannot be read.
+   * connected here, not blocked and not phones; then the engine pairings that serve, are not blocked and are used from
+   * here (a pairing made one way the other way round is `not_used`: nothing of it can be used from this computer).
+   * `notUsed` keeps those too, for an agent that names one to be told why. `undefined` when v1 is the only source and
+   * its roster cannot be read.
    */
-  computers(): ComputerRef[] | undefined {
+  computers(options: { notUsed?: boolean } = {}): ComputerRef[] | undefined {
     const engine = this.engine()
     const v1 = this.v1On() ? v1Computers(this.options.net) : []
     if (!v1 && !engine) return undefined
     const rt = engine ? this.options.net.runtime() : undefined
     const paired = (engine?.rows() ?? [])
-      .filter((row) => !rt!.policy.get(row.node).blocked)
+      .filter((row) => row.kind !== 'phone' && !rt!.policy.get(row.node).blocked && (options.notUsed || !this.notUsed(row.node)))
       .map((row) => ({ node: row.node, name: row.name || 'the other computer' }))
     return [...(v1 ?? []), ...paired]
   }
 
   /**
    * The other computers whose bots are listed. Like `computers`, but a roster device that is away stays (its bots are
-   * listed offline from their copy), and an engine pairing that no longer accepts this one is left out, so its bots go.
+   * listed offline from their copy), and an engine pairing that no longer accepts this one, or that this one does not
+   * use, is left out, so its bots go.
    * `v1Unknown` when v1 is on and its roster can't be read while the engine's pairings are known: the v1 devices are
    * then neither listed nor forgotten. `undefined` when nothing can be known now (the engine still starting, or v1 the
    * only source and its roster unreadable).
@@ -196,9 +206,14 @@ export class PeerDirectory {
     if (!v1 && !engine) return undefined
     const rt = engine ? this.options.net.runtime() : undefined
     const paired = (engine?.rows() ?? [])
-      .filter((row) => !rt!.policy.get(row.node).blocked && engine!.accepted?.(row.node) !== false)
+      .filter((row) => row.kind !== 'phone' && !rt!.policy.get(row.node).blocked && engine!.accepted?.(row.node) !== false && !this.notUsed(row.node))
       .map((row) => ({ node: row.node, name: row.name || 'the other computer' }))
     return { computers: [...(v1 ?? []), ...paired], v1Unknown: !v1 }
+  }
+
+  /** Paired one way the other way round: it uses this computer, and this one never calls it (its status `not_used`). */
+  private notUsed(node: NodeId): boolean {
+    return this.options.engine()?.computerStatus?.(node)?.kind === 'not_used'
   }
 
   name(node: NodeId, fallback = 'the other computer'): string {
@@ -247,12 +262,50 @@ export class PeerDirectory {
     return this.options.net.session(node)
   }
 
+  /** Whether calls to `node` can go now: an engine pairing's status says online; v1's client is open. */
   online(node: NodeId): boolean {
+    const engine = this.options.engine()
+    if (engine?.isEngine(node)) return engine.on() && engine.online(node)
     try {
       return this.client(node).state() === 'open'
     } catch {
       return false
     }
+  }
+
+  /** An engine pairing's one status; undefined for a v1 device, and while networking is off. */
+  status(node: NodeId): ComputerStatus | undefined {
+    const engine = this.options.engine()
+    return engine?.isEngine(node) && engine.on() ? engine.computerStatus?.(node) : undefined
+  }
+
+  /**
+   * Settles at the next change of whether `node` can be reached: its status (an engine pairing), v1's connection
+   * table, or the list of computers. Settles at once when `signal` aborts. A wait for a computer listens here instead
+   * of asking again on a timer.
+   */
+  nextChange(node: NodeId, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+      if (signal.aborted) return resolve()
+      const offs: Array<() => void> = []
+      const done = (): void => {
+        for (const off of offs.splice(0)) off()
+        signal.removeEventListener('abort', done)
+        resolve()
+      }
+      signal.addEventListener('abort', done, { once: true })
+      const engine = this.options.engine()
+      const offStatus = engine?.onComputerStatus?.((changed) => {
+        if (changed === node) done()
+      })
+      if (offStatus) offs.push(offStatus)
+      try {
+        offs.push(this.options.net.runtime().connections.onChange(() => done()))
+      } catch {
+        // v1 is not running: only the engine's changes tell.
+      }
+      offs.push(this.onChange(done))
+    })
   }
 
   /** An engine pairing that is serving (not removing or removed). */

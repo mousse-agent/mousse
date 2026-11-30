@@ -5,7 +5,6 @@ import { botMayBeOffered, isBotThreadTool, isBotTurnHeldTool } from '../../../..
 import { botCoreTool } from '../../../../shared/bots/personal/catalogue'
 import { canonicalToolName, isBotVariant } from '../../../../shared/toolAliases'
 import type { McpToolDescriptor } from '../../../../shared/integrations'
-import { startedByPerson } from '../../approvalRights'
 import { familyMessageScope } from './family'
 import { refused } from './refusal'
 import { callerThreadOnly } from './thread'
@@ -15,12 +14,12 @@ import { McpToolError, type AppToolTurn, type FamilyRelation, type McpCaller, ty
  * The authority compiler (docs/plans/tool-api.md §1.3, PR 2a): the one place that decides what a thread lists and what
  * a run holds of each Mousse tool. The thread's list (`tools/list`), Pi's per-turn list, the turn preamble's "usable
  * now" line and every call's dispatch read what it compiles, from four inputs:
- * 1. provenance: who started the run (`holdsPerson`, from the run's source and its binding's origin); unknown
- *    provenance grants no person authority, and a subagent never holds `person` (`MousseTool.needsPerson`);
- * 2. lineage: whether the thread is a read-only child, whether it is a subagent (`AppToolTurn.subagent`, from the
- *    thread's lineage: the owner's own preferences never pass down to one), and its role when it is a personal bot's;
- * 3. narrowing: the turn's mode (a mode that denies edits only reads pages);
- * 4. the run's request policy (`approvals`, its permission mode) and its request channel (a bot's grant or owner).
+ * 1. lineage: whether the thread is a read-only child, and its role when it is a personal bot's (a subagent that is not
+ *    read-only holds what its parent holds);
+ * 2. narrowing: the turn's mode (a mode that denies edits only reads pages);
+ * 3. the run's request policy (`approvals`, its permission mode) and its request channel (a bot's grant or owner);
+ * 4. provenance, for one rule only: a run whose task tree a webhook delivery started never takes the owner's actions in
+ *    `WEBHOOK_ROOTED_REFUSED`. Otherwise who started the run decides nothing.
  *
  * Each tool's declaration is read here and nowhere else (`toolNeeds`). What a call holds is `held`, `ask_first` (it
  * asks the person before it runs) or `lacks`: a listed tool the turn does not hold a capability of is refused with
@@ -70,17 +69,12 @@ export interface ToolNeeds {
   readOnlyLacks?: string
   /** It sends messages (`messageIntent`): a read-only child holds it for a note to its family, whatever `readOnlyLacks` says. */
   messages: boolean
-  /** The owner's own preference it changes: it never passes down to a subagent (§1.3 "Subagents"). */
-  owner?: 'themes' | 'quick_actions'
-  /** The variants that need `person` (§1.3 "Provenance"); `personAlways`: every call does. */
-  person?(args: Record<string, unknown>): boolean
-  personAlways: boolean
   /** What a call waits for: the person's approval or their answer to a question. */
   waitsFor?: 'approval' | 'question'
   /** Who answers it on a personal bot's turn: its grant, or its owner in the bot's own chat. */
   botAnswers?: 'grant' | 'owner'
   /** It asks the person first unless the run's permission mode allows what this variant of the call needs. */
-  asksFirst?(args: Record<string, unknown>): 'edit' | 'full'
+  asksFirst?(args: Record<string, unknown>, turn: AppToolTurn): 'edit' | 'full'
   /** A `managesOthers` tool that keeps the `launched` scope for a thread the caller launched. */
   launchedScope: boolean
   /** The browser right a call needs (§2.6 "Rights"): a read-only child, and a mode that denies edits, lack `browser.act`. */
@@ -99,11 +93,26 @@ const WRITE_CAPABILITY: Readonly<Record<ToolAccess, string>> = {
   changesSettings: 'settings'
 }
 
+/**
+ * The owner's actions a run never takes when its task tree is rooted in a webhook delivery (`AuthorityInputs.rootedInWebhook`):
+ * a webhook's payload comes from outside, so work it started may not schedule more work, turn an automation on, ask for
+ * this computer, or change how Mousse looks. Every other tool stays as open to it as to any run.
+ */
+export const WEBHOOK_ROOTED_REFUSED: ReadonlySet<string> = new Set([
+  'schedule_create', 'schedule_update', 'schedule_run', 'automation_enable', 'computer_use_request', 'theme_set', 'create_quick_action'
+])
+
+/** The refusal of a `WEBHOOK_ROOTED_REFUSED` tool in a run a webhook's tree holds. */
+function webhookRootedRefusal(tool: MousseTool): ToolOutcome {
+  return refused('not_granted', `${tool.name} is not available here: this work was started by a webhook, whose payload comes from outside, so it cannot schedule work, turn automations on, use the computer or change how Mousse looks. Ask the user to do it.`, {
+    retry: 'never',
+    data: { reason: 'started_by_webhook' }
+  })
+}
+
 /** What a turn that lacks a capability is told would give it (`fix`). */
 const READ_ONLY_FIX = 'This thread is a read-only subagent: its parent can do this, or start a subagent that is not read-only.'
 const READ_ONLY_MODE_FIX = 'This turn runs in a mode that denies edits; an Agent turn holds this.'
-const OWNER_FIX = 'Only the thread\'s own agent changes the owner\'s preferences: tell your parent what you need.'
-const PERSON_FIX = 'Only a turn the person started holds this: the person asks for it in their own turn of a thread that is not a subagent.'
 
 /** A tool's needs, read from its declaration: the only reader of its access flags. */
 export function toolNeeds(tool: MousseTool): ToolNeeds {
@@ -112,7 +121,6 @@ export function toolNeeds(tool: MousseTool): ToolNeeds {
   // `threads.start`: `thread_create` and `thread_fork` alike (§6, finding 9), whatever their `access`.
   const starts = tool.access === 'startsThreads' || tool.capabilities?.includes('threads.start') === true
   const readOnlyChild = reads || tool.readOnlySafe === true
-  const owner = tool.capabilities?.find((capability): capability is 'themes' | 'quick_actions' => capability === 'themes' || capability === 'quick_actions')
   return {
     access: tool.access,
     effect: tool.class === 'delegation' ? 'delegates' : tool.class === 'mutation' ? 'changes' : READ_ONLY_TOOL_NAMES.has(tool.name) ? 'none' : 'own',
@@ -122,12 +130,9 @@ export function toolNeeds(tool: MousseTool): ToolNeeds {
     ...(readOnlyChild ? {} : { readOnlyLacks: starts ? 'threads.start' : tool.browserRight?.({}) ?? WRITE_CAPABILITY[tool.access] }),
     ...(tool.browserRight ? { browser: tool.browserRight } : {}),
     messages: tool.messageIntent !== undefined,
-    ...(owner ? { owner } : {}),
-    ...(tool.needsPerson ? { person: tool.needsPerson === true ? () => true : tool.needsPerson } : {}),
-    personAlways: tool.needsPerson === true,
     ...(tool.asksUser ? { waitsFor: tool.asksUser } : {}),
     ...(tool.botGrantAnswers ? { botAnswers: 'grant' as const } : tool.botAsksOwner ? { botAnswers: 'owner' as const } : {}),
-    ...(edits ? { asksFirst: (args: Record<string, unknown>) => tool.runsWithoutAsking?.(args) ?? 'edit' } : {}),
+    ...(edits ? { asksFirst: (args: Record<string, unknown>, turn: AppToolTurn) => tool.runsWithoutAsking?.(args, turn) ?? 'edit' } : {}),
     launchedScope: tool.launchedOk === true
   }
 }
@@ -171,10 +176,6 @@ export function listsTool(tool: MousseTool, listing: ToolListing): boolean {
   if (tool.variants) return tool.variants.some((variant) => listsTool(variant, listing))
   const needs = toolNeeds(tool)
   if (listing.readOnly && !needs.readOnlyChild && !needs.messages) return false
-  // A subagent's thread never holds the owner's own preferences, nor `person`, so it never lists them (a bot's thread
-  // is held to its grant instead).
-  if (listing.subagent && needs.owner) return false
-  if (listing.subagent && needs.personAlways && listing.botRole === undefined) return false
   // A bot's main thread lists the thread tools its grant allows: "use your threads" is what lets it use them. Only
   // those its turn holds now are listed (none without the permission, with the switch off, or in a turn that only
   // reads), and every call is held to it again. A consult never has them. The profiler's tools likewise follow "use
@@ -195,12 +196,18 @@ export function listsTool(tool: MousseTool, listing: ToolListing): boolean {
 /** The inputs of one call's or one turn's authority (see the file comment). */
 export interface AuthorityInputs {
   turn: AppToolTurn
-  /** 2. Lineage: the thread is a read-only (`shared`) delegated child. */
+  /** 1. Lineage: the thread is a read-only (`shared`) delegated child. */
   readOnly: boolean
-  /** 4. The permission mode the run enforces, read only when a call would ask; unknown is Ask (it fails closed). */
+  /**
+   * 3. The permission mode the run enforces, read only when a call would ask. Undefined: it could not be read, and the
+   * call is refused with `mousse_unreadable` saying so (never run as Ask or any other mode).
+   */
   permissionMode(): PermissionMode | undefined
-  /** 1. Provenance: the turn holds `person` (a person started it and it is not a subagent's); read only when a call needs it. */
-  person(): boolean
+  /**
+   * 4. Provenance: the run's task tree is rooted in a webhook delivery, read only for a `WEBHOOK_ROOTED_REFUSED` tool. A
+   * root that cannot be read counts as a webhook's. Absent: no run is.
+   */
+  rootedInWebhook?(): boolean
 }
 
 /** What a call that asks first asks for: the mode that would let it run unasked, and whether nobody can answer. */
@@ -227,8 +234,6 @@ export interface CompiledTool {
   authorize(actor: McpCaller, args: Record<string, unknown>, targets: ToolAccessPolicy | undefined): ToolScope | undefined
   /** What the turn lacks for it whatever the arguments, after the targets: an error result, or undefined. */
   lacks(): ToolOutcome | undefined
-  /** The refusal of a variant that needs `person` in a turn that does not hold it, or undefined. A bot's grant answers instead. */
-  personRefusal(args: Record<string, unknown>): ToolOutcome | undefined
   /**
    * A personal bot's grant's refusal of this variant of the call, or undefined (and always for a turn that is not a
    * bot's). Nobody is asked: a list cached before a narrower revision cannot reach a removed tool. Dispatch checks it
@@ -255,11 +260,7 @@ export function compileTool(tool: MousseTool, inputs: AuthorityInputs): Compiled
       const scope = botThreads ? botThreadScope(tool, needs, args, actor, targets) : centralScope(tool, needs, args, actor, inputs, targets)
       return tool.authorize?.(actor, args, targets) ?? scope
     },
-    lacks: () => (lacks ??= { outcome: turnLacks(tool, needs, turn) }).outcome,
-    personRefusal: (args) => {
-      if (turn.bot || !needs.person?.(args) || inputs.person()) return undefined
-      return refused('lacks_capability', personLacks(tool.name), { lacks: 'person', fix: PERSON_FIX, data: { reason: 'mousse_scope_denied' } })
-    },
+    lacks: () => (lacks ??= { outcome: turnLacks(tool, needs, turn) ?? webhookLacks(tool, inputs) }).outcome,
     grantRefusal: (args) => {
       if (!turn.bot) return undefined
       const refusal = botAppToolRefusal(turn.bot, tool.name, args)
@@ -270,8 +271,10 @@ export function compileTool(tool: MousseTool, inputs: AuthorityInputs): Compiled
       // A definition run is held to its own grants; a bot's call of a tool its grant answers asks nobody: the grant is its
       // owner's answer.
       if (!needs.asksFirst || turn.definition || (turn.bot && needs.botAnswers === 'grant')) return undefined
-      const mode = inputs.permissionMode() ?? 'ask'
-      const asks = needs.asksFirst(args)
+      const mode = inputs.permissionMode()
+      if (mode === undefined)
+        throw new McpToolError('mousse_unreadable', `${tool.name} was not run: this run's permission mode could not be read, so whether it may run without asking is not known. Try again; if it keeps failing, the run's record is damaged.`)
+      const asks = needs.asksFirst(args, turn)
       if (asks === 'full' ? mode === 'full' : permissionModeAllows(mode, 'edit')) return undefined
       return { needs: asks, unattended: turn.approvals === 'never' }
     }
@@ -279,12 +282,9 @@ export function compileTool(tool: MousseTool, inputs: AuthorityInputs): Compiled
 }
 
 /**
- * What the turn lacks for a tool whatever the call's arguments: the owner's preferences in a subagent, the bot's
- * browser, availability, the request policy.
+ * What the turn lacks for a tool whatever the call's arguments: the bot's browser, availability, the request policy.
  */
 function turnLacks(tool: MousseTool, needs: ToolNeeds, turn: AppToolTurn): ToolOutcome | undefined {
-  if (turn.subagent && needs.owner)
-    return refused('lacks_capability', `${tool.name} changes the owner's own preferences; a subagent does not hold that.`, { lacks: needs.owner, fix: OWNER_FIX })
   // A bot's thread lists the browser tools whatever it holds: one its owner has not allowed says so, and how to ask,
   // not that no browser is bound to the turn. One the owner allowed after the turn started is answered as held: the
   // bot is not sent to ask again, and its turn continues with the browser once it ends.
@@ -295,12 +295,26 @@ function turnLacks(tool: MousseTool, needs: ToolNeeds, turn: AppToolTurn): ToolO
   return unattended ? refused('needs_person', unattended) : undefined
 }
 
+/** The refusal of an owner action in a run whose tree a webhook started (`WEBHOOK_ROOTED_REFUSED`), or undefined. */
+function webhookLacks(tool: MousseTool, inputs: Pick<AuthorityInputs, 'rootedInWebhook'>): ToolOutcome | undefined {
+  if (!WEBHOOK_ROOTED_REFUSED.has(canonicalToolName(tool.name))) return undefined
+  let rooted: boolean
+  try {
+    rooted = inputs.rootedInWebhook?.() === true
+  } catch {
+    rooted = true
+  }
+  return rooted ? webhookRootedRefusal(tool) : undefined
+}
+
 /** Read-only children, the caller's own thread, a read-only mode, then how the caller reaches another thread. */
 function centralScope(tool: MousseTool, needs: ToolNeeds, args: Record<string, unknown>, caller: McpCaller, inputs: AuthorityInputs, targets: ToolAccessPolicy | undefined): ToolScope | undefined {
-  // A message to the caller's family follows the family rules (a note from anyone in it, work from the direct parent);
-  // one outside the family is checked as before.
+  // A message to the caller's family follows the family rules (a note or work from anyone in it); one outside the family
+  // is checked as before. A read-only subagent sends work only below itself, where every thread is read-only too.
   const intent = tool.messageIntent?.(args)
   const family = intent ? familyMessageScope(tool, intent, args, caller, targets?.family ? (actor, threadId) => targets.family!(actor, threadId) : undefined) : undefined
+  if (family && intent === 'work' && family !== 'descendant' && inputs.readOnly)
+    throw new McpToolError('mousse_read_only', `${tool.name} with work changes what another thread does; a read-only subagent sends work only to its own subagents. Send a note instead (intent "note").`, { lacks: 'threads.write', fix: READ_ONLY_FIX })
   if (family) return family
   if (needs.readOnlyLacks && inputs.readOnly)
     throw new McpToolError('mousse_read_only', `${tool.name} can change threads or the workspace; a read-only subagent cannot call it.`, { lacks: needs.browser?.(args) ?? needs.readOnlyLacks, fix: READ_ONLY_FIX })
@@ -389,45 +403,28 @@ function botThreadScope(tool: MousseTool, needs: ToolNeeds, args: Record<string,
  * turn's "usable now" line is the thread's list less what this refuses; a call is then checked in full, its arguments
  * included (a bot grant's variants, the thread it names), and a tool that asks first is usable.
  */
-export function heldBeforeArguments(tool: MousseTool, turn: AppToolTurn, inputs: { readOnly: boolean; person?(): boolean }): boolean {
+export function heldBeforeArguments(tool: MousseTool, turn: AppToolTurn, inputs: Pick<AuthorityInputs, 'readOnly' | 'rootedInWebhook'>): boolean {
   if (tool.variants) return tool.variants.some((variant) => heldBeforeArguments(variant, turn, inputs))
   const needs = toolNeeds(tool)
   if (needs.readOnlyLacks && inputs.readOnly && !needs.messages) return false
   if (needs.browser?.({}) === 'browser.act' && turn.modeFacts.readOnly) return false
-  if (turnLacks(tool, needs, turn)) return false
-  // A tool every call of which needs `person`; one only some variants need stays usable.
-  if (needs.personAlways && !turn.bot && inputs.person?.() !== true) return false
+  if (turnLacks(tool, needs, turn) || webhookLacks(tool, inputs)) return false
   return botTurnOffers(turn.bot, tool.name)
-}
-
-/** What a turn that lacks `person` is told for `tool`. */
-function personLacks(tool: string): string {
-  return `${tool} is only for a turn a person started. This run was started by a job, an agent's message, a wake, a continuation or a remote send, is a subagent's, or its origin cannot be read.`
 }
 
 /** What a thread holds now, as far as a capability its child lacks is concerned (`parentHolds`). */
 export interface HolderState {
   /** A read-only (`shared`) subagent. */
   readOnly: boolean
-  subagent: boolean
-  /** Its turn holds `person`. */
-  person: boolean
 }
 
 /**
  * Whether a thread in `state` holds the capability `lacks` that its subagent was refused (§2.4): its parent is then told,
- * and otherwise the root names what would give it.
+ * and otherwise the root names what would give it. Every capability a child lacks is one a thread that is not
+ * read-only holds.
  */
-export function parentHolds(lacks: string, state: HolderState): boolean {
-  switch (lacks) {
-    case 'person':
-      return state.person && !state.subagent
-    case 'themes':
-    case 'quick_actions':
-      return !state.subagent
-    default:
-      return !state.readOnly
-  }
+export function parentHolds(_lacks: string, state: HolderState): boolean {
+  return !state.readOnly
 }
 
 /**
@@ -454,18 +451,4 @@ export function userMcpSource(turn: AppToolTurn, botMcp: boolean): 'bot' | 'defi
 /** The user MCP tools of `userMcpSource` a read-only child may still be offered. */
 export function userMcpForReader(tools: readonly McpToolDescriptor[], turn: AppToolTurn, readOnly: boolean): McpToolDescriptor[] {
   return tools.filter((tool) => !readOnly || turn.toolAccess?.allows(tool.providerName) === true)
-}
-
-/**
- * Who started the run (§1.3 "Provenance"): its origin and source, as `startedByPerson` reads them. Absent: unknown,
- * which grants no person authority.
- */
-export interface RunProvenance {
-  origin: string
-  source: string | null | undefined
-}
-
-/** Whether the run holds `person`: only a run a person started (`gui`, `cli`, `resume_now`) does. */
-export function holdsPerson(provenance: RunProvenance | undefined): boolean {
-  return provenance !== undefined && startedByPerson(provenance)
 }

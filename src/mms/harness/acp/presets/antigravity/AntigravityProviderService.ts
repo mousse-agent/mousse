@@ -23,7 +23,7 @@ import { settingsMirror, type MirrorField, type VendorMirror } from '../../../ve
 import { requireExecutable, sharedCliVersions, storedCliArgs, storedCliEnv, withUserEnv, type CliVersionCache, type StoredCliConfig } from '../../../cliConfig'
 import { directLaunch } from '../../../resolveWindowsShim'
 import { ANTIGRAVITY_RELEASE, antigravityInstallState, cancelAntigravityInstall, installedAntigravityBinary, manualAntigravityRuntime, onAntigravityInstallEvent, runSharedAntigravityInstall, type AntigravityInstallProgress } from './installation'
-import { activeNativeRuntime, installNativeAntigravity, readVendorFeed, type NativeRuntime, type NativeVerifier } from './nativeInstall'
+import { activeNativeRuntime, declinedNativeVersion, installNativeAntigravity, keptNativeRuntime, readVendorFeed, restoreNativeAntigravity, type NativeRuntime, type NativeVerifier } from './nativeInstall'
 import { NATIVE_FEED_BASE, NATIVE_MIN_VERSION, WITHDRAWN_NATIVE_VERSIONS, nativeReleaseRefusal, nativeTarget, parseVendorFeed, type NativeRelease, type NativeTarget } from './nativeRelease'
 import { ANTIGRAVITY_LEFTOVER_RULES, sessionLeftovers, settingsLeftover } from './oneShotGuards'
 import { addLeftover, releasePlace, reservePlace, spawnInPlace, type Place, type PlaceProcess } from '../../../oneShot/places'
@@ -160,6 +160,8 @@ export class AntigravityProviderService {
   private feedReading?: Promise<NativeRelease | undefined>
   /** The user's own `agy` as last looked up, and when. */
   private userAgyFound?: { path: string | undefined; at: number }
+  /** The user's `agy` kept while its own update replaces the file (`holdExecutable`). */
+  private heldAgy?: { path: string | undefined }
   /** Versions of the user's `agy`, by executable fingerprint: one too old is passed over. */
   private readonly userAgyVersions = new Map<string, string | null>()
   /** The gateway's lookup of the user's `agy` (its login-shell PATH too), set by the driver. */
@@ -226,7 +228,8 @@ export class AntigravityProviderService {
       },
       launchGeneration: () => this.launchGeneration,
       signInGeneration: () => this.signInGeneration,
-      markSignedOut: () => this.markSignedOut(),
+      // The bot's restricted launch can fail independently of the entry's regular sign-in.
+      markSignedOut: (process) => { if (!process.bot) this.markSignedOut() },
       signInRequiredMessage: SIGN_IN_REQUIRED_MESSAGE
     })
     // An install is shared by every profile of the installation; each tells its own clients.
@@ -325,6 +328,7 @@ export class AntigravityProviderService {
    * up at most every `USER_AGY_TTL_MS`; its version is read once per executable, in the background.
    */
   private userAgy(): string | undefined {
+    if (this.heldAgy) return this.heldAgy.path
     const now = Date.now()
     if (!this.userAgyFound || now - this.userAgyFound.at > USER_AGY_TTL_MS) {
       // Under test only a lookup the test hands in runs: never this computer's own agy.
@@ -354,6 +358,23 @@ export class AntigravityProviderService {
     }
     const version = this.userAgyVersions.get(key)
     return version && compareVersions(version, NATIVE_MIN_VERSION) < 0 ? undefined : path
+  }
+
+  /**
+   * `agy update` is replacing the user's `agy` (`held`), or has ended. In between the file is missing
+   * for a moment: the `agy` found before keeps running, instead of an older install of Mousse's (and
+   * its sign-in) or Mousse's own download. Afterwards it is looked up again, and idle processes
+   * restart on the new one.
+   */
+  holdExecutable(held: boolean): void {
+    if (held) {
+      this.heldAgy ??= { path: this.userAgy() }
+      return
+    }
+    if (!this.heldAgy) return
+    this.heldAgy = undefined
+    this.userAgyFound = undefined
+    this.runtimeChanged()
   }
 
   /** Looks the user's `agy` up the way the gateway does, so both name the same executable. */
@@ -630,6 +651,12 @@ export class AntigravityProviderService {
   async chat(input: AcpChatInput): Promise<string> {
     input.signal?.throwIfAborted()
     if (!this.configured()) throw new Error('Antigravity is not signed in')
+    // An added entry's bot launch reads which flags this `agy` takes, once per executable (`antigravityPrivateBotArgs`).
+    const runtime = this.runtime()
+    if (input.botAuthority && this.options.entry && runtime?.kind === 'native' && !this.options.connect && !this.options.connectIn) {
+      await readAgyAcpFlags(runtime.binary)
+      input.signal?.throwIfAborted()
+    }
     return this.acp.chat(input)
   }
 
@@ -968,6 +995,31 @@ export class AntigravityProviderService {
     }
   }
 
+  /** The release before the one Mousse's own install runs, kept on disk for Roll back, while that install is what runs. */
+  keptVersion(): string | undefined {
+    if (!this.managedRuntime()) return undefined
+    return keptNativeRuntime(this.installationHome, this.nativeTarget(), this.withdrawn())?.version
+  }
+
+  /** Roll back Mousse's own install to the release it kept (`restoreNativeAntigravity`); the agent starts again on it. */
+  async restore(onProgress?: AntigravityInstallProgress): Promise<void> {
+    if (this.stopped) throw new Error('Antigravity provider is stopped')
+    if (this.installing) throw new Error('Antigravity is already being installed')
+    const target = this.nativeTarget()
+    if (!target || !this.managedRuntime()) throw new Error('Mousse no longer has the earlier Antigravity on disk.')
+    const abort = new AbortController()
+    this.installing = abort
+    try {
+      const verify = this.options.native?.verify
+      await runSharedAntigravityInstall(this.installationHome, abort.signal, onProgress, (signal, progress) =>
+        restoreNativeAntigravity(this.installationHome, { target, withdrawn: this.withdrawn(), signal, progress: (message) => progress(message), ...(verify ? { verify } : {}) }))
+      this.relaunchAfterSettingsChange()
+    } finally {
+      if (this.installing === abort) this.installing = undefined
+      this.notifyChanged()
+    }
+  }
+
   /** Stops the install running in this installation, whichever profile started it; false when none is running. */
   cancelInstall(): boolean {
     return cancelAntigravityInstall(this.installationHome)
@@ -1029,7 +1081,9 @@ export class AntigravityProviderService {
 
   /** Installs the feed's release on its own when Mousse's install runs, is older, and nothing is running. */
   private updateWhenIdle(): void {
-    if (this.stopped || this.installing || this.acp.busy() || !this.updateAvailable()) return
+    if (this.stopped || this.heldAgy || this.installing || this.acp.busy() || !this.updateAvailable()) return
+    // The version Roll back left waits for Update.
+    if (this.feed?.value?.version === declinedNativeVersion(this.installationHome)) return
     void this.install().catch(() => undefined)
   }
 

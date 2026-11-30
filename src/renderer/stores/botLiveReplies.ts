@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import type { BotChatMessage, BotSummary } from '../../shared/bots/personal/chat'
 import type { BotReplyEvent } from '../../shared/bots/personal/methods'
-import { SILENT_REPLY } from '../../shared/bots/personal/wakes'
+import { liveSilentText } from '../../shared/bots/personal/wakes'
 import type { ChatMessage } from '../../shared/types'
 import { assistantDisplayText } from '../chat/adapters/mousseToUI'
 
@@ -18,6 +18,7 @@ import { assistantDisplayText } from '../chat/adapters/mousseToUI'
  *
  * What counts as the reply: the latest plain text of the chat's turn. A step (a tool call) after it makes it the bot's
  * status line instead (`statusLineOf`), so it leaves; a new message to the bot (its turn starting, a steer) does too.
+ * A reply older than a bot message the chat already holds is never shown: it was posted already.
  *
  * How it ends:
  * - its message is posted (a bot message of the same activation, after the reply began): it goes at once, even when
@@ -93,12 +94,9 @@ function botOfThread(threadId: string): BotSummary | undefined {
 
 /** What of a home-thread reply the chat may show: its words, without a Stop's mark, an applet's source or the runtime's placeholder. */
 export function liveReplyText(content: string): string {
-  // A turn that stays quiet writes only the silent marker, and nothing is posted (`withoutSilentMarker`): it never
-  // shows, nor its first characters while it is being written.
-  const lines = assistantDisplayText(content).split('\n').filter((line) => line.trim() !== SILENT_REPLY)
-  const last = lines.at(-1)?.trim() ?? ''
-  if (last.startsWith('[') && SILENT_REPLY.startsWith(last)) lines.pop()
-  let text = lines.join('\n')
+  // The silent marker never shows, wherever it stands, nor its first characters while it is being written; a reply the
+  // marker makes silent shows nothing (`liveSilentText`).
+  let text = liveSilentText(assistantDisplayText(content))
   // An applet is shown from what the turn published, once its message is posted: its source never shows.
   const applet = text.search(/^ {0,3}(`{3,}|~{3,})[ \t]*mousse-applet/m)
   if (applet >= 0) text = text.slice(0, applet)
@@ -122,6 +120,7 @@ interface ReplyNote {
   kind?: string
   content: string
   hidden?: boolean
+  timestamp?: string
 }
 
 function isReplyText(message: ReplyNote): boolean {
@@ -131,6 +130,12 @@ function isReplyText(message: ReplyNote): boolean {
 /** The newest seq held in `botId`'s chat. */
 function lastSeq(botId: string): number {
   return sources.messages(botId).at(-1)?.seq ?? 0
+}
+
+/** Whether `botId`'s chat holds a bot message posted after `at` (a home-thread message's time; both are the bot's computer's). */
+function postedAfter(botId: string, at: string | undefined): boolean {
+  const time = at ? Date.parse(at) : NaN
+  return !Number.isNaN(time) && sources.messages(botId).some((message) => message.author === 'bot' && Date.parse(message.at) > time)
 }
 
 function finish(botId: string, messageId: string): void {
@@ -197,7 +202,7 @@ export function noteBotReply(event: BotReplyEvent | undefined): void {
   if (!event?.botId || typeof event.messageId !== 'string') return
   const bot = sources.bots().find((entry) => entry.id === event.botId)
   if (!bot) return
-  noteReply(bot, { id: event.messageId, role: event.role, ...(event.kind ? { kind: event.kind } : {}), content: event.text ?? '' }, event.added)
+  noteReply(bot, { id: event.messageId, role: event.role, ...(event.kind ? { kind: event.kind } : {}), content: event.text ?? '', ...(event.timestamp ? { timestamp: event.timestamp } : {}) }, event.added)
 }
 
 function noteReply(bot: BotSummary, message: ReplyNote, added: boolean): void {
@@ -217,6 +222,12 @@ function noteReply(bot: BotSummary, message: ReplyNote, added: boolean): void {
   }
   if (finished.get(bot.id)?.includes(message.id)) return
   const prior = held.get(bot.id)
+  // A reply this window first hears of after a later bot message was posted is an earlier one, already posted (its
+  // update came late or again, as over another computer's link): never the next turn's.
+  if (prior?.messageId !== message.id && replies.get(bot.id)?.messageId !== message.id && postedAfter(bot.id, message.timestamp)) {
+    finish(bot.id, message.id)
+    return
+  }
   const since = prior?.messageId === message.id ? prior : { afterSeq: lastSeq(bot.id), activationId: bot.chat?.activationId }
   held.set(bot.id, { messageId: message.id, text, afterSeq: since.afterSeq, ...(since.activationId ? { activationId: since.activationId } : {}) })
   schedule()
@@ -294,16 +305,22 @@ export function clearBotLiveReplies(): void {
   for (const botId of bots) notify(botId)
 }
 
+export function subscribeBotLiveReply(botId: string, listener: () => void): () => void {
+  let set = listeners.get(botId)
+  if (!set) listeners.set(botId, (set = new Set()))
+  set.add(listener)
+  return () => {
+    set.delete(listener)
+    if (set.size === 0) listeners.delete(botId)
+  }
+}
+
+export function getBotLiveReply(botId: string): Readonly<LiveReply> | undefined {
+  return replies.get(botId)
+}
+
 function useBot<T>(botId: string, read: () => T): T {
-  const subscribe = useCallback((listener: () => void) => {
-    let set = listeners.get(botId)
-    if (!set) listeners.set(botId, (set = new Set()))
-    set.add(listener)
-    return () => {
-      set.delete(listener)
-      if (set.size === 0) listeners.delete(botId)
-    }
-  }, [botId])
+  const subscribe = useCallback((listener: () => void) => subscribeBotLiveReply(botId, listener), [botId])
   return useSyncExternalStore(subscribe, read, read)
 }
 

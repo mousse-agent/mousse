@@ -166,6 +166,20 @@ describe('parsed Markdown', () => {
     expect(streamedBytes).toBeLessThanOrEqual(markdownCache.bytes)
   })
 
+  it('draws nothing again when a reply that streamed in after blank lines is saved without them', () => {
+    const counts = startRenderCounts()
+    const streamed = '\n\n' + heavyReply
+    for (let end = 10; end < streamed.length + 10; end += 10) mountMarkdown(streamed.slice(0, end), true)
+    const parsed = counts.blockParse
+    const drawn = [...host.querySelectorAll('.an-markdown *')]
+    const html = host.querySelector('.an-markdown')!.innerHTML
+    mountMarkdown(heavyReply, false)
+    expect(counts.blockParse).toBe(parsed)
+    // The same elements, not new ones with the same look.
+    expect(drawn.filter((element) => !element.isConnected)).toEqual([])
+    expect(host.querySelector('.an-markdown')!.innerHTML).toBe(html)
+  })
+
   it("gives the profiler's window breakdown its entries and estimated size only when asked, with no timer", () => {
     vi.useFakeTimers()
     try {

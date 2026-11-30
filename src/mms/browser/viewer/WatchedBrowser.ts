@@ -4,6 +4,7 @@ import { basename, isAbsolute } from 'node:path'
 import {
   MAX_WATCHED_BROWSER_FILES,
   MAX_WATCHED_BROWSER_FILES_BYTES,
+  MAX_WATCHED_BROWSER_TABS,
   WATCHED_BROWSER_FILES_LIMIT_TEXT,
   WATCHED_BROWSER_HOLD_LEASE_MS,
   WATCHED_BROWSER_PAGE,
@@ -22,6 +23,7 @@ import {
   type WatchedBrowserInput,
   type WatchedBrowserRefusal,
   type WatchedBrowserSent,
+  type WatchedBrowserTab,
   type WatchedBrowserUpdate,
   type WatchedBrowserView
 } from '../../../shared/browser/watched'
@@ -79,6 +81,18 @@ export interface WatchedBrowserOptions {
    * the one under way (never stopping it), with no hold. Without it the page keeps its default size.
    */
   resize?<T>(call: (context: BrowserToolContext) => Promise<T>): Promise<T>
+  /**
+   * The browser lists its tabs to its views (`tabs` in each view and update), and the person may show, open and close
+   * them (`showTab`, `openTab`, `closeTab`).
+   */
+  tabs?: boolean
+  /**
+   * A call of the person's that is not input to the page and needs no hold (closing a tab while nobody holds the
+   * browser), in the browser's turn: after the call under way, which it never stops. Without it, `call`.
+   */
+  person?<T>(call: (context: BrowserToolContext) => Promise<T>): Promise<T>
+  /** A tab the views listed is no longer open, and nobody here closed it (a page closed itself, or it crashed). */
+  tabGone?(tabId: string): void
   /** A hold ended and nobody else took it on: the browser is its agent's again, and its user picks the tab the views follow. */
   givenBack?(): void
   /** A hold ran out: the view that held it went away. */
@@ -103,8 +117,14 @@ export interface WatchedBrowserOptions {
   computer: string
 }
 
+/** A tab and document, including same-document changes to its address. */
+function pageKey(tabId: string, url: string, documentId?: string): string {
+  return JSON.stringify([tabId, url, documentId])
+}
+
 /** The latest picture of the followed tab, and what it shows. */
 interface Picture {
+  pageKey: string
   data: string
   width: number
   height: number
@@ -178,7 +198,7 @@ interface Viewer extends WatchedBrowserWatcher {
   lastPictureAt: number
   timer?: { clear(): void }
   /** What it was last sent, so only changes go. */
-  sent: { viewport?: string; tab?: string; cursorAt?: number | null; behind?: boolean; stalled?: boolean; loading?: boolean; problem?: string; holder?: string; dialog?: string; chooser?: string }
+  sent: { viewport?: string; tab?: string; tabId?: string; tabs?: string; cursorAt?: number | null; behind?: boolean; stalled?: boolean; loading?: boolean; problem?: string; holder?: string; dialog?: string; chooser?: string }
   /** Updates its connection refused one after another as busy. */
   busy: number
   release?: () => void
@@ -349,7 +369,7 @@ export class WatchedBrowser {
   private picture?: Picture
   /** The tab the latest picture shows: the one Take over holds when no tab is followed. */
   private pictureTab?: string
-  private tab?: { url: string; title: string }
+  private tab?: WatchedBrowserView['tab']
   private cursor?: BrowserAgentCursor
   private behind?: boolean
   private loading?: boolean
@@ -372,6 +392,10 @@ export class WatchedBrowser {
   private capture?: Capture
   /** The view that holds the browser now (Take over), when one does. */
   private hold?: OwnerHold
+  /** Agents' actions waiting for no view to hold it (`whenFree`). */
+  private readonly freeWaiters = new Set<() => void>()
+  /** Holds still ending (their channel closing, a window shutting, control going back): the agent has it after. */
+  private ending = 0
   /** Changes of who holds it, one at a time. */
   private holding: Promise<unknown> = Promise.resolve()
   /** The pictures sent lately, by number (bounded by count and time): what an input made on one meant. */
@@ -391,6 +415,13 @@ export class WatchedBrowser {
   private resizing = false
   /** Counts views that began asking for a size: the one that began last wins when none holds the browser. */
   private pageAsks = 0
+  /** The open tabs as last read (`tabs`), in the order they opened; undefined while the browser is closed or none was read. */
+  private tabList?: WatchedBrowserTab[]
+  /** A read of the tabs under way. */
+  private tabsReading?: Promise<void>
+  /** How many times the tabs changed (a tab opened, or one followed is not listed), and how many the last good read began after. */
+  private tabChanges = 0
+  private tabsListedAt = 0
 
   constructor(private readonly options: WatchedBrowserOptions) {
     this.now = options.now ?? Date.now
@@ -407,8 +438,16 @@ export class WatchedBrowser {
     const record = this.record()
     const open = Boolean(record && LIVE_LIFECYCLES.has(record.lifecycle))
     if (open && options.frame && (!this.frameAt || this.now() - this.frameAt > FRAME_REUSE_MS)) await this.takeFrame().catch(() => undefined)
+    // The tabs: read before the first answer, and while a tab opened since is not listed yet. Otherwise the answer lists
+    // them as last read (kept current as tabs close and load, and pushed to the views when they change) and they are read
+    // again behind it, never waited for.
+    if (open && this.options.tabs) {
+      if (this.tabList && this.tabsListedAt >= this.tabChanges) void this.refreshTabs()
+      else await this.refreshTabs()
+    }
+    const tabId = this.follow ?? this.pictureTab
     const last = this.picture
-    const frame: WatchedBrowserFrame | undefined = last ? { data: last.data, mimeType: 'image/jpeg', width: last.width, height: last.height, viewport: last.viewport, at: last.at, ...(last.id !== undefined ? { id: last.id } : {}) } : undefined
+    const frame: WatchedBrowserFrame | undefined = last ? { data: last.data, mimeType: 'image/jpeg', width: last.width, height: last.height, viewport: last.viewport, at: last.at, pageKey: last.pageKey, ...(last.id !== undefined ? { id: last.id } : {}) } : undefined
     const holder = open && options.viewId ? this.holderFor(options.viewId) : undefined
     // The hold itself is told only on the connection that has it (a window that reloaded keeps its connection).
     const hold = holder === 'this-view' && this.hold && (options.connectionId === undefined || options.connectionId === this.hold.connectionId) ? this.holdAnswer(this.hold) : undefined
@@ -420,6 +459,8 @@ export class WatchedBrowser {
       ...(open && this.dialog ? { dialog: { ...this.dialog } } : {}),
       ...(open && this.chooser && holder === 'this-view' ? { chooser: { ...this.chooser } } : {}),
       ...(this.tab ? { tab: { ...this.tab } } : {}),
+      ...(open && tabId ? { tabId } : {}),
+      ...(open && this.tabList ? { tabs: this.tabList.map((tab) => ({ ...tab })) } : {}),
       ...(frame && (options.frame || options.last || !open) ? { frame } : {}),
       ...(open && this.cursor && agentCursorLive(this.cursor, this.now()) ? { cursor: this.cursor } : {}),
       ...(open && this.behind ? { behind: true } : {}),
@@ -484,6 +525,8 @@ export class WatchedBrowser {
     viewer.sent.holder = `${view.control}:${view.holder ?? ''}`
     viewer.sent.dialog = JSON.stringify(view.dialog ?? null)
     viewer.sent.chooser = JSON.stringify(view.chooser ?? null)
+    if (view.tabId) viewer.sent.tabId = view.tabId
+    if (view.tabs) viewer.sent.tabs = JSON.stringify(view.tabs)
     return view
   }
 
@@ -660,6 +703,49 @@ export class WatchedBrowser {
     return this.viewAfterChange()
   }
 
+  /**
+   * Resolves true once no view holds the browser and the agent has it again (at once when none holds it), false after
+   * `ms` or when `signal` ends: what an agent's action waits for while the person uses the browser.
+   */
+  whenFree(ms: number, signal?: AbortSignal): Promise<boolean> {
+    if (!this.personHas) return Promise.resolve(true)
+    if (ms <= 0 || signal?.aborted) return Promise.resolve(false)
+    return new Promise((resolve) => {
+      const done = (free: boolean) => {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', aborted)
+        this.freeWaiters.delete(wake)
+        resolve(free)
+      }
+      const wake = () => done(true)
+      const aborted = () => done(false)
+      const timer = setTimeout(() => done(false), ms)
+      timer.unref?.()
+      signal?.addEventListener('abort', aborted, { once: true })
+      this.freeWaiters.add(wake)
+    })
+  }
+
+  /** Nobody holds the browser now: the agents' actions that waited go. */
+  private wakeFree(): void {
+    if (this.personHas) return
+    for (const wake of [...this.freeWaiters]) wake()
+  }
+
+  /**
+   * The agent comes back to a browser it asked a person for (`browser_request_human`) that no view holds: the person
+   * answered, and the session is the agent's again. A view that holds it keeps it.
+   */
+  resumeAgent(): Promise<void> {
+    return this.inTurn(async () => {
+      const sessionId = this.liveSession()
+      if (this.hold || !sessionId || this.record()?.lifecycle !== 'human-controlled') return
+      await this.options.call((context) => this.sessions().control(context, sessionId, 'agent'))
+      this.options.givenBack?.()
+      this.notifyHolder()
+    })
+  }
+
   /** An older app's click, scroll, typing or navigation, while its window holds the browser (`control`). */
   async input(input: PageInput, connectionId = 'local'): Promise<WatchedBrowserView> {
     this.requireLive()
@@ -818,6 +904,17 @@ export class WatchedBrowser {
   private async endHold(hold: OwnerHold, end: HoldEndReason, options: { keepControl?: boolean } = {}): Promise<void> {
     if (this.hold !== hold) return
     this.hold = undefined
+    this.ending += 1
+    try {
+      await this.finishHold(hold, end, options)
+    } finally {
+      this.ending -= 1
+    }
+    if (!options.keepControl) this.wakeFree()
+  }
+
+  /** The rest of `endHold`, while the hold counts as still ending. */
+  private async finishHold(hold: OwnerHold, end: HoldEndReason, options: { keepControl?: boolean }): Promise<void> {
     hold.lease?.clear()
     hold.lease = undefined
     hold.files.clear()
@@ -867,6 +964,7 @@ export class WatchedBrowser {
     hold.lease = undefined
     hold.files.clear()
     void hold.channel.close('not-held', 'The browser closed')
+    this.wakeFree()
   }
 
   /** Each view hears who holds the browser now, when that changed for it. */
@@ -974,6 +1072,26 @@ export class WatchedBrowser {
     return this.hold !== undefined
   }
 
+  /** The view that holds the browser now, when one does. */
+  get holdingView(): string | undefined {
+    return this.hold?.viewId
+  }
+
+  /** The tab the person holds now, when they hold one (none once it closed). */
+  get heldTab(): string | undefined {
+    return this.hold?.tabId
+  }
+
+  /** The tab the views show now: the followed one, else the one the last picture showed. */
+  get followedTab(): string | undefined {
+    return this.follow ?? this.pictureTab
+  }
+
+  /** A person holds the browser, or a hold of theirs is still ending: an agent's action waits (`whenFree`). */
+  get personHas(): boolean {
+    return this.hold !== undefined || this.ending > 0
+  }
+
   // -- the followed tab and the session
 
   /** The views follow another tab (or none): a capture of the previous one ends and starts on this one. */
@@ -983,10 +1101,16 @@ export class WatchedBrowser {
       return
     }
     this.follow = tabId
+    // Its address and title as listed, until its first picture says them.
+    const listed = tabId ? this.tabList?.find((tab) => tab.id === tabId) : undefined
+    if (listed) this.tab = { url: listed.url, title: listed.title, pageKey: pageKey(listed.id, listed.url) }
     const capture = this.capture
     if (capture?.tabId && capture.tabId !== tabId) this.stopWorkerWatch(capture.key)
     this.runCapture()
     capture?.wake?.()
+    if (tabId) this.tellTabs()
+    // A tab the views had not listed yet (one just opened) is listed.
+    if (tabId && this.tabList && !this.tabList.some((tab) => tab.id === tabId)) this.tabsChanged()
   }
 
   /**
@@ -997,11 +1121,185 @@ export class WatchedBrowser {
   tabClosed(tabId: string): void {
     if (this.hold?.tabId === tabId) this.hold.tabId = undefined
     if (this.follow === tabId) this.followTab(undefined)
+    if (this.tabList?.some((tab) => tab.id === tabId)) this.setTabs(this.tabList.filter((tab) => tab.id !== tabId))
+  }
+
+  /** The browser's user opened, closed or moved a tab: the views' list is read again; a state read waits for it. */
+  tabsChanged(): void {
+    this.tabChanges += 1
+    void this.refreshTabs()
+  }
+
+  // -- the tabs, as the views list them (`tabs`)
+
+  /**
+   * Reads the open tabs again, once a read already under way has ended (it may have begun before the change), and
+   * tells the views when the list changed. A tab that left the list without anyone here closing it is told to the
+   * browser's user (`tabGone`). A read that fails keeps the list as it was: the next says.
+   */
+  async refreshTabs(): Promise<void> {
+    if (!this.options.tabs) return
+    const before = this.tabsReading
+    if (before) {
+      await before
+      // Another read began while this one waited: it is as fresh as this one would be.
+      if (this.tabsReading) return this.tabsReading
+    }
+    const sessionId = this.liveSession()
+    if (!sessionId) return
+    const from = this.tabChanges
+    const reading = (async () => {
+      try {
+        const listed = await this.options.call((context) => this.sessions().viewerTabs(context, { sessionId }), AbortSignal.timeout(BROWSER_SIDE_CALL_MS))
+        if (this.liveSession() !== sessionId) return
+        const next = listed.slice(0, MAX_WATCHED_BROWSER_TABS).map((tab) => ({ id: tab.id, url: tab.url, title: tab.title }))
+        const gone = (this.tabList ?? []).filter((tab) => !next.some((entry) => entry.id === tab.id))
+        this.tabsListedAt = Math.max(this.tabsListedAt, from)
+        this.setTabs(next)
+        for (const tab of gone) this.options.tabGone?.(tab.id)
+      } catch {
+        // Kept as it was.
+      }
+    })()
+    this.tabsReading = reading
+    try {
+      await reading
+    } finally {
+      if (this.tabsReading === reading) this.tabsReading = undefined
+    }
+  }
+
+  /** The open tabs as last read (read now when none were): what the person's tab operations go by. */
+  async listTabs(): Promise<WatchedBrowserTab[]> {
+    await this.refreshTabs()
+    return (this.tabList ?? []).map((tab) => ({ ...tab }))
+  }
+
+  /** Keeps the list, and tells each view that has not seen it. */
+  private setTabs(tabs: WatchedBrowserTab[] | undefined): void {
+    const same = JSON.stringify(tabs ?? null) === JSON.stringify(this.tabList ?? null)
+    this.tabList = tabs
+    if (!same) this.tellTabs()
+  }
+
+  /** Each view hears the tabs and the followed one when they changed for it (a browser that lists its tabs). */
+  private tellTabs(): void {
+    if (!this.options.tabs) return
+    const tabId = this.follow ?? this.pictureTab
+    const tabs = this.options.tabs && this.tabList ? JSON.stringify(this.tabList) : undefined
+    for (const viewer of this.viewers.values()) {
+      const next: NonNullable<Viewer['slot']> = { ...viewer.slot }
+      let changed = false
+      if (tabId && viewer.sent.tabId !== tabId) {
+        next.tabId = tabId
+        changed = true
+      }
+      if (tabs !== undefined && viewer.sent.tabs !== tabs) {
+        next.tabs = this.tabList!.map((tab) => ({ ...tab }))
+        changed = true
+      }
+      if (this.tab && viewer.sent.tab !== JSON.stringify(this.tab)) {
+        next.tab = { ...this.tab }
+        changed = true
+      }
+      if (!changed) continue
+      viewer.slot = next
+      this.deliver(viewer)
+    }
+  }
+
+  /** The person's tab operations need a tab list and a browser in the views, not in a window of its own. */
+  private tabsUsable(): string {
+    if (!this.options.tabs) throw new BrowserAutomationError({ code: 'unsupported', message: 'This browser does not list its tabs.' })
+    const sessionId = this.requireLive()
+    if (this.windowed) throw new BrowserAutomationError({ code: 'not_actionable', message: 'The browser is open in a window: use its tabs there.' })
+    return sessionId
+  }
+
+  /** Whether `viewId` on `connectionId` is the view that holds the browser (none holds it: undefined). */
+  private holdOf(viewId: string, connectionId: string): OwnerHold | undefined {
+    const hold = this.hold
+    if (!hold) return undefined
+    if (hold.viewId !== viewId || hold.connectionId !== connectionId) throw heldElsewhere()
+    return hold
+  }
+
+  /**
+   * The person shows another tab. While nobody holds the browser the views follow it (a tab behind is a still, and
+   * never brought to the front for them: the agent acts on the front one); the browser's user keeps it followed. While
+   * this view holds it, the hold moves there: it comes to the front, takes their input and answers its file picker in
+   * their view. Another view's hold is refused.
+   */
+  async showTab(viewId: string, connectionId: string, tabId: string): Promise<void> {
+    await this.inTurn(async () => {
+      const sessionId = this.tabsUsable()
+      const hold = this.holdOf(viewId, connectionId)
+      if (!(await this.listTabs()).some((tab) => tab.id === tabId)) throw new BrowserAutomationError({ code: 'stale_ref', message: 'That tab has closed.' })
+      if (hold && hold.tabId !== tabId) {
+        await this.options.input((context) => this.sessions().control(context, sessionId, 'human', { tabId, chooser: true }), tabId)
+        hold.tabId = tabId
+      }
+      this.followTab(tabId)
+    })
+  }
+
+  /**
+   * The person opens a new tab: theirs, as a browser's new tab is. This view takes the browser over (or keeps its
+   * hold; another view's is refused as `held_elsewhere`), and the tab opens blank in front, unmarked as theirs from its
+   * first script, with their input and file picker going to it; `url` loads there as their input. A closed browser
+   * opens on its first tab instead (`open`).
+   */
+  async openTab(viewId: string, connectionId: string, options: { platform: 'mac' | 'other'; url?: string }, ensure: (context: BrowserToolContext) => Promise<string>): Promise<OwnerHold> {
+    if (!this.liveSession()) return this.open(viewId, connectionId, options, ensure)
+    this.tabsUsable()
+    const current = this.hold
+    const hold = current && current.viewId === viewId && current.connectionId === connectionId ? current : await this.takeHold(viewId, connectionId, { platform: options.platform })
+    return this.inTurn(async () => {
+      if (this.hold !== hold) throw holdEnded()
+      const sessionId = this.tabsUsable()
+      const tab = await this.options.input((context) => this.sessions().personTab(context, { sessionId }))
+      hold.tabId = tab.id
+      this.followTab(tab.id)
+      await this.refreshTabs()
+      if (options.url) {
+        const url = options.url
+        await this.options.input((context) => this.sessions().humanInput(context, { sessionId, input: { kind: 'navigate', url }, tabId: tab.id }), tab.id)
+      }
+      return hold
+    })
+  }
+
+  /**
+   * The person closes a tab (another view's hold is refused). The tab beside it is the one to show next, as in a
+   * browser (the one to its right, else to its left): while this view holds the browser its hold moves there; while
+   * nobody does, the browser's user decides what the views follow. Answers that next tab.
+   */
+  async closeTab(viewId: string, connectionId: string, tabId: string): Promise<{ next?: string }> {
+    return this.inTurn(async () => {
+      const sessionId = this.tabsUsable()
+      const hold = this.holdOf(viewId, connectionId)
+      const tabs = await this.listTabs()
+      const at = tabs.findIndex((tab) => tab.id === tabId)
+      if (at < 0) throw new BrowserAutomationError({ code: 'stale_ref', message: 'That tab has closed.' })
+      const next = tabs[at + 1] ?? tabs[at - 1]
+      const close = (context: BrowserToolContext) => this.sessions().tabs(context, sessionId, { operation: 'close', tabId })
+      if (hold) await this.options.input(close, tabId)
+      else if (this.options.person) await this.options.person(close)
+      else await this.options.call(close)
+      this.tabClosed(tabId)
+      if (hold && next && hold.tabId === undefined) {
+        await this.options.input((context) => this.sessions().control(context, sessionId, 'human', { tabId: next.id, chooser: true }), next.id)
+        hold.tabId = next.id
+        this.followTab(next.id)
+      }
+      return next ? { next: next.id } : {}
+    })
   }
 
   /** A session opened (`sessionId` answers it now): the views follow its first tab. */
   opened(tabId: string | undefined): void {
     this.behind = false
+    this.tabList = undefined
     this.followTab(tabId)
     // A new session opens at the default size: it takes the size a view asks for.
     this.pageSet = { ...WATCHED_BROWSER_PAGE.default }
@@ -1017,6 +1315,7 @@ export class WatchedBrowser {
     this.behind = false
     this.dialog = undefined
     this.chooser = undefined
+    this.tabList = undefined
   }
 
   /**
@@ -1049,9 +1348,10 @@ export class WatchedBrowser {
     this.frameAt = this.now()
     const id = ++this.pictureSerial
     this.rememberPicture({ id, tabId: frame.tabId, ...(frame.spot ? { spot: frame.spot } : {}), at: this.now() })
-    this.picture = { data: frame.data, width: frame.width, height: frame.height, viewport: frame.viewport, at: Date.parse(frame.capturedAt) || this.now(), id }
+    const key = frame.navigation ? pageKey(frame.tabId, frame.navigation.url, frame.navigation.page) : pageKey(frame.tabId, frame.url, frame.page)
+    this.picture = { pageKey: key, data: frame.data, width: frame.width, height: frame.height, viewport: frame.viewport, at: Date.parse(frame.capturedAt) || this.now(), id }
     this.pictureTab = frame.tabId
-    this.tab = { url: frame.url, title: frame.title }
+    this.tab = { url: frame.url, title: frame.title, pageKey: pageKey(frame.tabId, frame.url, frame.page) }
     this.cursor = frame.cursor
   }
 
@@ -1265,19 +1565,25 @@ export class WatchedBrowser {
   /** Hands a worker update to each view: its picture into the view's slot, and what changed of the rest. */
   private distribute(update: BrowserViewerUpdate): void {
     const now = this.now()
+    const key = pageKey(update.tabId, update.url, update.page)
     if (update.picture) {
       // Each picture has a number, and what it showed is kept a while: input made on it lands on that.
-      const { spot, viewport: shows, ...picture } = update.picture
+      const { spot, navigation, viewport: shows, ...picture } = update.picture
       const id = ++this.pictureSerial
       this.rememberPicture({ id, tabId: update.tabId, ...(spot ? { spot } : {}), at: now })
-      this.picture = { ...picture, viewport: shows ?? update.viewport, id }
+      this.picture = { ...picture, viewport: shows ?? update.viewport, id,
+        pageKey: navigation ? pageKey(update.tabId, navigation.url, navigation.page) : key }
     }
     // A picture keeps the size it shows: an update without one says nothing of it.
     this.pictureTab = update.tabId
     this.dialog = update.dialog
     this.chooser = update.chooser
     const dialog = JSON.stringify(update.dialog ?? null)
-    this.tab = { url: update.url, title: update.title }
+    this.tab = { url: update.url, title: update.title, pageKey: key }
+    // The followed tab's address and title as its page sets them: its entry in the views' list follows at once.
+    const listed = this.tabList?.findIndex((tab) => tab.id === update.tabId) ?? -1
+    if (this.tabList && listed >= 0 && (this.tabList[listed]!.url !== update.url || this.tabList[listed]!.title !== update.title))
+      this.setTabs(this.tabList.map((tab, index) => (index === listed ? { id: tab.id, url: update.url, title: update.title } : tab)))
     this.page = update.page
     this.cursor = update.cursor
     this.behind = update.behind
@@ -1298,7 +1604,7 @@ export class WatchedBrowser {
     const cursor = update.cursor && agentCursorLive(update.cursor, now) ? update.cursor : null
     for (const viewer of this.viewers.values()) {
       const next: NonNullable<Viewer['slot']> = { ...viewer.slot }
-      if (update.picture) next.frame = { data: update.picture.data, mimeType: 'image/jpeg', width: update.picture.width, height: update.picture.height, at: update.picture.at, ...(update.picture.sharp ? { sharp: true } : {}), id: this.pictureSerial }
+      if (update.picture) next.frame = { data: update.picture.data, mimeType: 'image/jpeg', width: update.picture.width, height: update.picture.height, at: update.picture.at, ...(update.picture.sharp ? { sharp: true } : {}), id: this.pictureSerial, pageKey: this.picture!.pageKey }
       if ((viewer.sent.dialog ?? 'null') !== dialog) next.dialog = update.dialog ?? null
       // A file picker is answered by the view that holds the browser alone.
       const chooser = JSON.stringify(viewer.viewId && this.hold?.viewId === viewer.viewId ? update.chooser ?? null : null)
@@ -1362,6 +1668,8 @@ export class WatchedBrowser {
     if (send.frame) viewer.lastPictureAt = now
     if (send.viewport) viewer.sent.viewport = JSON.stringify(send.viewport)
     if (send.tab) viewer.sent.tab = JSON.stringify(send.tab)
+    if (send.tabId !== undefined) viewer.sent.tabId = send.tabId
+    if (send.tabs !== undefined) viewer.sent.tabs = JSON.stringify(send.tabs)
     if (send.cursor !== undefined) viewer.sent.cursorAt = send.cursor?.at ?? null
     if (send.behind !== undefined) viewer.sent.behind = send.behind
     if (send.loading !== undefined) viewer.sent.loading = send.loading

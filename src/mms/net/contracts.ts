@@ -992,11 +992,22 @@ export interface RpcMethod {
    */
   sequenced?: boolean
   /**
+   * The handler never stops for a cancel (it does not read `signal`), so a result it returns is its whole outcome: it is
+   * recorded as done even when the caller left while it ran, and a retry under the same key gets it. Without this, a
+   * handler that returns after a cancel is recorded as uncertain, since it may have stopped half way.
+   */
+  finishesOnCancel?: boolean
+  /**
    * A durable result larger than this is kept in the ledger as its hash and size only; the waiting
    * caller still gets it whole, and a later retry is told the outcome may have happened. Absent,
    * the whole result is kept, as long as it fits an RPC reply.
    */
   ledgerResultMaxBytes?: number
+  /**
+   * The part of the (validated) params a retry is matched on in the ledger; absent, all of them. A field that only
+   * changes how the result is shown stays out, so a retry under the same key after it changed finds the first result.
+   */
+  ledgerMatch?(params: unknown): unknown
   /** Explicitly registered methods may accept request-scoped input artifacts. */
   uploadEnabled?: boolean
   /** Pure exact DTO validation, before admission or any execution state exists. */
@@ -1005,9 +1016,10 @@ export interface RpcMethod {
   authorize?(params: unknown, context: RpcContext): void
   /**
    * Refusals that apply only to a new execution. A retry that resolves to a retained execution
-   * skips this and gets its saved result; a refusal fails the admitted execution as a plain error.
+   * skips this and gets its saved result; a refusal fails the admitted execution as a plain error. It may be async (a
+   * check that reads what the computer offers now); it is awaited before the call runs.
    */
-  authorizeNew?(params: unknown, context: RpcContext): void
+  authorizeNew?(params: unknown, context: RpcContext): void | Promise<void>
   /**
    * Checked before a saved result is handed back by request id (`rpc.result.get`), where the call's parameters are no
    * longer at hand: a caller that lost its access since the call ran gets nothing. Throwing refuses the result.

@@ -1,5 +1,7 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { runWithToast } from '../../lib/actionToast'
 import { Modal } from '../ui/Modal'
+import { showToast } from '../ui/Toast'
 import { AUTOSAVE_DELAY_MS, fixIssuesLabel, publishImpactLine, SAVE_STATE_LABELS, type DefinitionSaveState } from './editorState'
 import './automations.css'
 
@@ -24,21 +26,19 @@ export function FixIssuesLink({ id, issues, onShow }: { id?: string; issues: rea
 }
 
 /**
- * Archive always asks, even for a clean draft. Focus starts on the dialog, not on Archive, and
- * Escape or Cancel leaves the definition as it was.
+ * Archive asks only when it would discard unsaved edits; a clean draft archives at once, with Undo.
+ * Focus starts on the dialog, not on Archive, and Escape or Cancel leaves the definition as it was.
  */
 export function ArchiveDefinitionDialog({
   open,
   kind,
   name,
-  dirty,
   onCancel,
   onConfirm
 }: {
   open: boolean
   kind: 'agent' | 'workflow'
   name: string
-  dirty: boolean
   onCancel: () => void
   onConfirm: () => void
 }) {
@@ -59,12 +59,14 @@ export function ArchiveDefinitionDialog({
         </>
       }
     >
-      <p>
-        It leaves the {library} library.
-        {dirty ? ' Your unsaved edits are discarded.' : ''}
-      </p>
+      <p>It leaves the {library} library. Your unsaved edits are discarded.</p>
     </Modal>
   )
+}
+
+/** "Archived <name>" once an archive went through; Undo, when the client can put it back, does so. */
+export function showArchivedToast(name: string, undo: (() => Promise<unknown>) | undefined): void {
+  showToast({ message: `Archived ${name}`, ...(undo ? { action: { label: 'Undo', run: () => void runWithToast('restore', undo) } } : {}) })
 }
 
 /**
@@ -97,29 +99,30 @@ export function SaveFailed({ message, busy, onRetry }: { message: string; busy?:
 /** One automation that uses what is being published. */
 export interface PublishUser { id: string; name: string }
 
+/** The automations that use the definition `key` names, read when it opens; none while `key` is null. */
+export function usePublishUsers(read: () => Promise<PublishUser[]>, key: string | null): readonly PublishUser[] {
+  const [users, setUsers] = useState<readonly PublishUser[]>([])
+  const latest = useRef(read)
+  latest.current = read
+  useEffect(() => {
+    setUsers([])
+    if (!key) return
+    let live = true
+    void latest.current().then((next) => { if (live) setUsers(next) })
+    return () => { live = false }
+  }, [key])
+  return users
+}
+
 /**
- * Before publishing a saved agent or workflow that automations use: "Used by N automations · they get this on their
- * next run", with the list. Publish goes ahead; Cancel leaves it unpublished.
+ * Beside the draft's state while it has changes that are not live: "Used by N automations · they get this on their
+ * next run", their names in the tooltip. Publish itself acts at once.
  */
-export function PublishImpactDialog({ users, onCancel, onPublish }: { users: readonly PublishUser[]; onCancel: () => void; onPublish: () => void }) {
+export function PublishImpact({ users }: { users: readonly PublishUser[] }) {
+  if (users.length === 0) return null
   return (
-    <Modal
-      open
-      title="Publish?"
-      onClose={onCancel}
-      footer={
-        <>
-          <button type="button" className="btn" onClick={onCancel}>Cancel</button>
-          <button type="button" className="btn btn-primary" data-action="confirm-publish" onClick={onPublish}>Publish</button>
-        </>
-      }
-    >
-      <div data-testid="publish-impact">
-        <p>{publishImpactLine(users.length)}</p>
-        <ul className="publish-impact-list">
-          {users.map((user) => <li key={user.id}>{user.name}</li>)}
-        </ul>
-      </div>
-    </Modal>
+    <span className="automation-publish-impact" data-testid="publish-impact" title={users.map((user) => user.name).join(', ')}>
+      {publishImpactLine(users.length)}
+    </span>
   )
 }

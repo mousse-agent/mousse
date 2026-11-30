@@ -175,4 +175,48 @@ describe('Update everywhere', () => {
     expect(calls.map(([method]) => method)).toContain('updates.rollout.cancel')
     expect(calls.map(([method]) => method)).not.toContain('updates.rollout.confirm')
   })
+
+  it('shows remaining manual rows honestly, lingers and dismisses once all are updated, and never lets an older rollout hide a new release', async () => {
+    vi.useFakeTimers()
+    try {
+      const { DOWNLOAD_LINGER_MS } = await import('../../src/renderer/stores/downloadsStore')
+      current = {
+        id: 'r2', version: '0.9.4', startedAt: 1, confirmedAt: 2, step: 'done',
+        rows: [
+          { node: 'self', name: 'Studio', via: 'self', from: '0.9.2', phase: 'updated' },
+          { node: 'laptop', name: 'Laptop', via: 'request', from: '0.9.3', phase: 'updated' },
+          { node: 'desk', name: 'Desk', via: 'manual', from: '0.9.1', phase: 'manual', error: "Mousse isn't open there" }
+        ]
+      }
+      await act(async () => root.render(createElement(DownloadsIndicator, { variant: 'nav' })))
+      await act(async () => { await readRollout() })
+      // Not a misleading green "2 computers updated" while Desk still needs a manual update.
+      expect(document.body.textContent).toContain('2 updated · 1 by hand')
+      await vi.advanceTimersByTimeAsync(DOWNLOAD_LINGER_MS * 2)
+      expect(calls.map(([method]) => method)).not.toContain('updates.rollout.dismiss')
+
+      // Desk updates by hand: all rows are updated, so it lingers and then dismisses permanently.
+      current = {
+        ...current,
+        rows: [...current.rows.slice(0, 2), { ...current.rows[2], phase: 'updated', error: undefined }]
+      }
+      await act(async () => { await readRollout() })
+      expect(document.body.textContent).toContain('3 computers updated')
+      await vi.advanceTimersByTimeAsync(DOWNLOAD_LINGER_MS)
+      expect(calls.map(([method]) => method)).toContain('updates.rollout.dismiss')
+
+      // A stale done rollout for an older version does not hide computers behind for a newer release.
+      current = {
+        id: 'r-old', version: '0.9.3', startedAt: 1, confirmedAt: 2, step: 'done',
+        rows: [
+          { node: 'self', name: 'Studio', via: 'self', from: '0.9.2', phase: 'updated' },
+          { node: 'desk', name: 'Desk', via: 'manual', from: '0.9.1', phase: 'manual' }
+        ]
+      }
+      await act(async () => { await readRollout() })
+      expect(document.body.textContent).toContain('1 computer behind')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

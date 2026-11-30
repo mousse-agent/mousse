@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { botSetupBlock, botWallTitle } from './botSetup'
-import { Eye, EyeOff, Image, Info, Lock, MoreHorizontal, Pause, Pencil, Play, Search, Trash2 } from '../../lib/icons'
+import { Eye, EyeOff, Image, Info, Lock, Monitor, MoreHorizontal, Pause, Pencil, Play, Search, Trash2 } from '../../lib/icons'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import { useBotsStore } from '../../stores/botsStore'
 import { setBotChecklistHidden, useBotChecklistHidden } from './botChecklistSetting'
@@ -8,7 +8,8 @@ import { setBotChecklistHidden, useBotChecklistHidden } from './botChecklistSett
 /**
  * The bot's one menu (bot-ui §4.8): About this bot, Find in chat, Hide or Show checklist, Rename, Change look, Pause or Resume, Make private
  * (only this computer reaches it; About's Devices in one click), Delete bot. A bot of another computer has the same
- * items, greyed with why where this computer has only Use bot access there or that computer is offline.
+ * items, greyed with why where this computer has only Use bot access there or that computer is offline. A built-in bot
+ * (Mousse) has no Delete: the daemon refuses it.
  */
 export function BotMenu({ bot, onFind }: { bot: BotSummary; onFind?: () => void }) {
   const [open, setOpen] = useState(false)
@@ -22,8 +23,12 @@ export function BotMenu({ bot, onFind }: { bot: BotSummary; onFind?: () => void 
   useEffect(() => { if (open) root.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus() }, [open])
   const pick = (action: () => void) => () => { setOpen(false); action() }
   const store = useBotsStore.getState
+  const allComputers = useBotsStore((s) => s.allComputers)
+  const remoteComputers = useBotsStore((s) => s.remoteComputers)
   const paused = bot.state === 'paused'
   const checklistHidden = useBotChecklistHidden(bot.id)
+  // Transfer is offered only when the user has multiple computers (hidden completely on a single-computer setup).
+  const hasOtherComputers = Boolean(bot.lives) || allComputers.length > 0 || remoteComputers.length > 0
   // Only a service that says which devices reach the bot can set it; one already private has nothing to wall off. A
   // bot of another computer doesn't say which devices reach it here, so Make private is always offered for it.
   const canWall = bot.lives ? true : bot.reach !== undefined && bot.reach !== 'this_computer'
@@ -50,9 +55,12 @@ export function BotMenu({ bot, onFind }: { bot: BotSummary; onFind?: () => void 
       {setupItem(<><Pencil size={14} aria-hidden />Rename</>, () => useBotsStore.setState({ dialog: { kind: 'rename', botId: bot.id }, error: null }))}
       {setupItem(<><Image size={14} aria-hidden />Change look</>, () => useBotsStore.setState({ dialog: { kind: 'look', botId: bot.id }, error: null }))}
       {setupItem(<>{paused ? <Play size={14} aria-hidden /> : <Pause size={14} aria-hidden />}{paused ? 'Resume' : 'Pause'}</>, () => void (paused ? store().resume(bot.id) : store().pause(bot.id)))}
+      {hasOtherComputers && setupItem(<><Monitor size={14} aria-hidden />Move to another computer…</>, () => useBotsStore.setState({ dialog: { kind: 'transfer', botId: bot.id }, error: null }))}
       {canWall && setupItem(<><Lock size={14} aria-hidden />Make private</>, () => void store().makePrivate(bot.id), { title: botWallTitle(bot.lives?.name) })}
-      <hr />
-      {setupItem(<><Trash2 size={14} aria-hidden />Delete bot</>, () => useBotsStore.setState({ dialog: { kind: 'delete', botId: bot.id }, error: null }), { danger: true })}
+      {!bot.builtIn && <>
+        <hr />
+        {setupItem(<><Trash2 size={14} aria-hidden />Delete bot</>, () => useBotsStore.setState({ dialog: { kind: 'delete', botId: bot.id }, error: null }), { danger: true })}
+      </>}
     </div>}
   </div>
 }

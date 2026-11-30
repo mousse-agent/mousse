@@ -24,6 +24,7 @@ vi.mock('electron', () => ({
 }))
 
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import type { ProtocolEvent } from '../src/mms/protocol/types'
 import type { ThreadActivitySnapshot } from '../src/shared/types'
@@ -75,7 +76,7 @@ const windowEvent = (type: string, data: unknown, threadId?: string): void => {
 }
 
 beforeAll(() => {
-  registerGuiIpc({ guiMms: inert(guiMms), presentation, settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, () => null)
+  registerGuiIpc({ guiMms: inert(guiMms), presentation, settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, new WindowRoles())
 })
 beforeEach(() => {
   serviceActivity = {}

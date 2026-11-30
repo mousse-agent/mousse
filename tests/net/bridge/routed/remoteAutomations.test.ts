@@ -108,6 +108,19 @@ describe('one owning computer per automation', () => {
     expect(lowered).toMatchObject({ enabled: true, permissionMode: 'ask' })
   }, 60_000)
 
+  it('checks and starts a job a bot made for a device at that device\'s limit, not the ceiling saved with it', async () => {
+    // A bot made it in a turn held to a phone at Ask, from a Full access thread.
+    const held = t.owner.scheduled.createJob({ name: 'Bot made', prompt: 'x', schedule: { kind: 'manual' }, permissionCeiling: 'full', heldTo: { botId: 'b1', node: 'n_phone', limit: 'ask' } })
+    t.owner.scheduled.pauseJob(held.id)
+    // Its runs ask for Ask, within this computer's Auto-accept edits: Resume from here is not refused.
+    expect((await t.dispatch('scheduled.resume', { id: t.qualified(held.id) })).job).toMatchObject({ enabled: true })
+    // A run already queued narrows to it before it starts, as to a job edited narrower.
+    expect((t.owner.orchestrator as unknown as { limitedByJob(limit: string, schedule: { jobId: string }): string }).limitedByJob('full', { jobId: held.id })).toBe('ask')
+    // Once what was saved can't be read, the same.
+    const unreadable = t.owner.scheduled.createJob({ name: 'Bot made, unreadable', prompt: 'x', schedule: { kind: 'manual' }, permissionCeiling: 'full', heldTo: { botId: 'b1', node: 'n_phone', limit: 'full', readOnly: true } })
+    expect((t.owner.orchestrator as unknown as { limitedByJob(limit: string, schedule: { jobId: string }): string }).limitedByJob('full', { jobId: unreadable.id })).toBe('ask')
+  }, 60_000)
+
   it('never lets another computer give an automation a schedule that runs above its limit', async () => {
     const cron = { kind: 'cron', expr: '* * * * *' }
     // The owner's own window: no device limit applies to a person there.
@@ -226,6 +239,16 @@ describe('the merged list', () => {
     remote.cache = undefined
     const again = await whileOffline(() => t.dispatch('automations.list', {}))
     expect(again.items.some((item: { id: string }) => item.id === t.qualified(weekly.id))).toBe(true)
+  }, 60_000)
+
+  it('asks a computer it shows offline: one that answers lists its rows as they are now', async () => {
+    const fresh = t.owner.scheduled.createJob({ name: 'Made just now', prompt: 'x', schedule: { kind: 'manual' } })
+    vi.spyOn(t.router, 'isOnline').mockReturnValue(false)
+    const index = await t.dispatch('automations.list', {})
+    const row = index.items.find((item: { id: string }) => item.id === t.qualified(fresh.id))
+    expect(row).toMatchObject({ computer: { node: t.node, local: false } })
+    expect(row.computer.offline).toBeUndefined()
+    vi.restoreAllMocks()
   }, 60_000)
 
   it('keeps nothing of another computer while routing is off', async () => {

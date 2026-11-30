@@ -19,7 +19,7 @@ import {
 } from '../src/renderer/commands/commandRegistry'
 import { attachCommandShortcuts } from '../src/renderer/commands/useCommandShortcuts'
 import { useAppStore } from '../src/renderer/stores/appStore'
-import { bindingFor, resolveBinding, type CommandId, type KeyInput } from '../src/shared/commands'
+import { bindingFor, resolveBinding, type CommandId, type CommandRun, type KeyInput } from '../src/shared/commands'
 
 const globals = globalThis as { window?: unknown; document?: unknown }
 const original = { window: globals.window, document: globals.document }
@@ -71,6 +71,19 @@ afterEach(() => {
 })
 
 describe('the keyboard dispatcher', () => {
+  it('ignores a desktop shortcut even if a handler and override exist', () => {
+    const { win } = stubWindow()
+    const detach = attachCommandShortcuts(win as never)
+    const run = vi.fn()
+    registerCommand('pill.quickChat', { run })
+    useAppStore.setState({ shortcuts: { 'pill.quickChat': 'Ctrl+N' } })
+
+    expect(keydown(win, ctrlN).defaultPrevented).toBe(false)
+    expect(runCommand('pill.quickChat', 'menu')).toBe(false)
+    expect(run).not.toHaveBeenCalled()
+    detach()
+  })
+
   it('runs the handler of a bound chord once and consumes the key', () => {
     const { win } = stubWindow()
     const detach = attachCommandShortcuts(win as never)
@@ -524,7 +537,7 @@ describe('rebinding in the Shortcuts section', () => {
 
 describe('commands started outside the renderer', () => {
   function fakeBridge() {
-    let listener: ((run: { id: CommandId; source: 'menu' | 'guest' }) => void) | undefined
+    let listener: ((run: CommandRun) => void) | undefined
     const setGuestShortcuts = vi.fn()
     return {
       bridge: {
@@ -537,6 +550,7 @@ describe('commands started outside the renderer', () => {
         setGuestShortcuts
       } as CommandsBridge,
       deliver: (id: CommandId, source: 'menu' | 'guest') => listener?.({ id, source }),
+      deliverKey: (binding: string) => listener?.({ binding, source: 'key' }),
       setGuestShortcuts,
       connected: () => listener !== undefined
     }
@@ -544,6 +558,25 @@ describe('commands started outside the renderer', () => {
   const settle = () => new Promise<void>((resolve) => queueMicrotask(resolve))
   const published = (setGuestShortcuts: ReturnType<typeof vi.fn>) =>
     (setGuestShortcuts.mock.calls.at(-1)?.[0] ?? []) as { binding: string; id: string }[]
+
+  it('resolves a captured desktop chord with the same keyboard rules as a key-down', () => {
+    stubWindow(textarea)
+    const { bridge, deliverKey } = fakeBridge()
+    const detach = attachCommandBridge(bridge)
+    const dictate = vi.fn()
+    registerCommand('composer.dictate', { run: dictate, keysOnly: true })
+
+    deliverKey('Ctrl+Shift+Space')
+    expect(dictate).toHaveBeenCalledTimes(1)
+    const release = registerDialog({} as HTMLElement)
+    deliverKey('Ctrl+Shift+Space')
+    release()
+    setRecording(true)
+    deliverKey('Ctrl+Shift+Space')
+    setRecording(false)
+    expect(dictate).toHaveBeenCalledTimes(1)
+    detach()
+  })
 
   it('runs a command chosen in the application menu through the registry, once', () => {
     stubWindow()

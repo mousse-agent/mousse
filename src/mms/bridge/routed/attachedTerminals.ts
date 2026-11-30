@@ -1,7 +1,9 @@
+import { isUnreachedCode } from '../../../shared/bridge/computerErrors'
 import { ROUTED_PTY_INPUT_MAX_CHARS, ROUTED_PTY_PASTE_MAX_BYTES } from '../../../shared/bridge/routed'
 import { NetError, type NodeId, type StreamDescriptor } from '../../../shared/net'
 import { qualifyId } from '../../../shared/threadRef'
 import { PROJECT_SHELL_AGENT_ID } from '../../../shared/types'
+import { terminalOwnerBot } from '../../../shared/bots/personal/terminal'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { BridgeHub } from '../hub'
@@ -35,9 +37,12 @@ export interface AttachedTerminalsOptions {
 
 interface Terminal {
   node: NodeId
-  /** The thread's id on its own computer, and as windows here name it. */
+  /** Its owner there: the thread's id on its own computer, or a bot's owner key (`botTerminalOwner`). */
   threadId: string
-  qualified: string
+  /** The bot, for a bot's terminal: its calls and stream name the bot instead of a thread. */
+  botId?: string
+  /** The thread as windows here name it; none for a bot's terminal, which is no thread's. */
+  qualified?: string
   ptyId: string
   agentId: string
   handle?: { close(): void; descriptor: StreamDescriptor }
@@ -123,10 +128,11 @@ export class AttachedTerminals {
     const key = this.key(node, ptyId)
     let term = this.terminals.get(key)
     if (!term) {
+      const botId = terminalOwnerBot(threadId)
       term = {
         node,
         threadId,
-        qualified: qualifyId(node, threadId),
+        ...(botId !== undefined ? { botId } : { qualified: qualifyId(node, threadId) }),
         ptyId,
         agentId: agentId ?? PROJECT_SHELL_AGENT_ID,
         holds: 0,
@@ -181,11 +187,7 @@ export class AttachedTerminals {
         {
           room: 'terminal',
           open: async () => {
-            const opened = await client.openStream(term.node, {
-              kind: 'terminal',
-              threadId: term.threadId,
-              ptyId: term.ptyId
-            })
+            const opened = await client.openStream(term.node, { kind: 'terminal', ...ownerOf(term), ptyId: term.ptyId })
             return { descriptor: opened.descriptor as StreamDescriptor, head: opened.head }
           }
         }
@@ -207,7 +209,7 @@ export class AttachedTerminals {
     if (this.closed) return
     const key = this.key(term.node, term.ptyId)
     const closing: Promise<void> = this.options.client
-      .closeStream(term.node, { kind: 'terminal', threadId: term.threadId, ptyId: term.ptyId })
+      .closeStream(term.node, { kind: 'terminal', ...ownerOf(term), ptyId: term.ptyId })
       .catch(() => undefined)
       .finally(() => {
         if (this.closing.get(key) === closing) this.closing.delete(key)
@@ -235,15 +237,15 @@ export class AttachedTerminals {
     if (this.closed || term.dropped || term.exited || term.attaching) return
     let alive = false
     try {
-      const read = await this.options.client.call(term.node, 'pty.isAlive', {
-        threadId: term.threadId,
+      const read = await this.options.client.call(term.node, term.botId !== undefined ? 'pty.bot.isAlive' : 'pty.isAlive', {
+        ...ownerOf(term),
         ptyId: term.ptyId
       })
       alive = isRecord(read) && read.alive === true
     } catch (error) {
       if (
         error instanceof DomainRpcError &&
-        ['computer_offline', 'deadline_exceeded', 'rate_limited', 'cancelled'].includes(error.code)
+        (isUnreachedCode(error.code) || ['deadline_exceeded', 'rate_limited', 'cancelled'].includes(error.code))
       )
         return
       if (error instanceof NetError && ['peer_offline', 'route_unreachable'].includes(error.code)) return
@@ -357,8 +359,8 @@ export class AttachedTerminals {
     const after = term.last?.sequence ?? 0
     this.hold(term)
     try {
-      const got = await this.options.client.call(term.node, 'pty.outputSince', {
-        threadId: term.threadId,
+      const got = await this.options.client.call(term.node, term.botId !== undefined ? 'pty.bot.outputSince' : 'pty.outputSince', {
+        ...ownerOf(term),
         ptyId: term.ptyId,
         afterSequence: after
       })
@@ -379,12 +381,14 @@ export class AttachedTerminals {
   }
 
   private push(term: Terminal, type: 'pty.data' | 'pty.exit', data: Json): void {
+    // A bot's terminal names no thread: windows find it by its id alone.
+    const thread = term.qualified !== undefined ? { threadId: term.qualified } : {}
     this.options.services.events.emit({
       channel: 'protocol:event',
       data: {
         type,
-        data: { ...data, ptyId: term.ptyId, agentId: term.agentId, threadId: term.qualified },
-        threadId: term.qualified
+        data: { ...data, ptyId: term.ptyId, agentId: term.agentId, ...thread },
+        ...thread
       }
     })
   }
@@ -488,6 +492,11 @@ export class AttachedTerminals {
   private call(node: NodeId, method: string, params: Json, signal?: AbortSignal): Promise<unknown> {
     return this.options.client.call(node, method, params, signal ? { signal } : {})
   }
+}
+
+/** What a terminal's calls and stream name it by there: its thread, or its bot. */
+function ownerOf(term: Terminal): { threadId: string } | { botId: string } {
+  return term.botId !== undefined ? { botId: term.botId } : { threadId: term.threadId }
 }
 
 /** Cuts text into pieces of at most `size` characters, never between the two halves of one character. */

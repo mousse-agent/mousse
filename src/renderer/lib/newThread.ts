@@ -108,7 +108,7 @@ export function composerWorkspaceFor(
 }
 
 /**
- * The workspace for work that can only run here (quick actions, file context). A draft that
+ * The workspace for work that can only run here (a terminal opened in a new chat, file context). A draft that
  * names another computer holds that computer's project ids, so it counts for nothing here.
  */
 export function localWorkspaceFor(

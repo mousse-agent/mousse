@@ -24,6 +24,8 @@ vi.mock('../../src/renderer/components/chats/ChatsSidebar', () => ({ ChatsSideba
 const { ThreadsSidebar } = await import('../../src/renderer/components/ThreadsSidebar')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { setReplyPreviews } = await import('../../src/renderer/lib/replyPreviewSetting')
+const { useProviderSnapshotsStore } = await import('../../src/renderer/lib/providerSnapshots')
+const { model: snapshotModel, snapshot: makeSnapshot } = await import('../providerSnapshotFixture')
 
 const at = '2026-11-17T10:00:00.000Z'
 const project: Project = { id: 'p1', name: 'Mousse', path: '/p/Mousse', createdAt: at, order: 0 }
@@ -47,7 +49,7 @@ const threads = [
   thread('b', 'Old link', { pullRequest: legacyLink }),
   thread('c', 'Nothing yet'),
   // In its project's own folder: the folder's branch.
-  thread('d', 'In the folder', { worktreeEnabled: false })
+  thread('d', 'In the folder', { worktreeEnabled: false, localOnly: true })
 ]
 
 const appKeys = ['projects', 'threads', 'threadActivity', 'activeThreadId', 'threadsSidebarView', 'sidebarMode', 'appInfo'] as const
@@ -76,6 +78,7 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   useAppStore.setState(appOriginal)
+  useProviderSnapshotsStore.setState({ profileId: null, scopes: {} })
 })
 
 function show(view: 'projects' | 'threads') {
@@ -112,6 +115,52 @@ describe.each(['projects', 'threads'] as const)('the model a thread in the %s vi
     expect(model('a')).toBe('GPT-6.1 Terra')
     expect(model('c')).toBe('Default model')
   })
+
+  it('shows the instance badge on the sidebar logo when two accounts share a logo, and keeps remote threads isolated', () => {
+    const neon = snapshotModel('gemini-4-neon', { label: 'Gemini 4 Neon' })
+    const agyPrimary = makeSnapshot({ instanceId: 'antigravity', driver: 'antigravity', displayName: 'Antigravity', builtIn: true, models: { entries: [neon], source: 'live' } })
+    const agyWork = makeSnapshot({ instanceId: 'antigravity:work', driver: 'antigravity', displayName: 'Antigravity Work', builtIn: false, models: { entries: [neon], source: 'live' } })
+    const profileId = useAppStore.getState().profileId
+    useProviderSnapshotsStore.setState({ profileId, scopes: { device: { snapshots: [agyPrimary, agyWork], loading: false } } })
+    useAppStore.setState({ appInfo: { platform: 'darwin', repoRoot: '/', llmProvider: 'antigravity' } })
+    show(view)
+    act(() => useAppStore.getState().setThreads(threads.map((entry) => {
+      if (entry.id === 'a') return { ...entry, modelOverride: { instanceId: 'antigravity:work', llmProvider: 'antigravity', model: 'gemini-4-neon', name: 'Gemini 4 Neon' } }
+      if (entry.id === 'b') return { ...entry, modelOverride: { instanceId: 'antigravity', llmProvider: 'antigravity', model: 'gemini-4-neon', name: 'Gemini 4 Neon' } }
+      if (entry.id === 'c') return { ...entry, node: 'macbook', modelOverride: { instanceId: 'antigravity:work', llmProvider: 'antigravity', model: 'gemini-4-neon', name: 'Gemini 4 Neon' } }
+      return entry
+    })))
+    const icon = (id: string) => row(id).querySelector('.threads-sidebar-model-icon')!
+    expect(icon('a').querySelector('.provider-icon-badge')?.textContent).toBe('W')
+    expect(icon('a').getAttribute('title')).toBe('Gemini 4 Neon · Antigravity Work')
+    expect(icon('b').querySelector('.provider-icon-badge')).toBeNull()
+    expect(icon('b').getAttribute('title')).toBe('Gemini 4 Neon')
+    // A remote thread without that computer's snapshots does not inherit this computer's badge.
+    expect(icon('c').querySelector('.provider-icon-badge')).toBeNull()
+  })
+})
+
+it('shows the instance badge and account name in the thread hover card', async () => {
+  vi.useFakeTimers()
+  try {
+    const neon = snapshotModel('gemini-4-neon', { label: 'Gemini 4 Neon' })
+    const agyPrimary = makeSnapshot({ instanceId: 'antigravity', driver: 'antigravity', displayName: 'Antigravity', builtIn: true, models: { entries: [neon], source: 'live' } })
+    const agyWork = makeSnapshot({ instanceId: 'antigravity:work', driver: 'antigravity', displayName: 'Antigravity Work', builtIn: false, models: { entries: [neon], source: 'live' } })
+    const profileId = useAppStore.getState().profileId
+    useProviderSnapshotsStore.setState({ profileId, scopes: { device: { snapshots: [agyPrimary, agyWork], loading: false } } })
+    useAppStore.setState({ appInfo: { platform: 'darwin', repoRoot: '/', llmProvider: 'claude', deviceName: 'Studio' } })
+    show('projects')
+    act(() => useAppStore.getState().setThreads(threads.map((entry) => entry.id === 'd'
+      ? { ...entry, modelOverride: { instanceId: 'antigravity:work', llmProvider: 'antigravity', model: 'gemini-4-neon', name: 'Gemini 4 Neon' } }
+      : entry)))
+    act(() => { row('d').dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' })) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+    const card = document.querySelector('.threads-sidebar-hover-card')!
+    expect(card.querySelector('.provider-icon-badge')?.textContent).toBe('W')
+    expect(card.textContent).toContain('Antigravity Work')
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('a thread rested on opens its card beside it with the whole title, the project, computer, branch and model; leaving closes it', async () => {
@@ -125,6 +174,13 @@ it('a thread rested on opens its card beside it with the whole title, the projec
     await act(async () => { await vi.advanceTimersByTimeAsync(600) })
     expect([...card()!.querySelectorAll('.threads-sidebar-hover-card-item')].map((item) => item.textContent)).toEqual(['Mousse', 'Studio', 'master', 'Default model'])
     expect(card()!.querySelector('.threads-sidebar-hover-card-title')?.textContent).toBe('In the folder')
+    const badge = row('d').querySelector('.thread-private-icon')
+    expect(badge).not.toBeNull()
+    act(() => { badge!.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse', relatedTarget: row('d') })) })
+    expect(card()).toBeNull()
+    act(() => { row('d').dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse', relatedTarget: badge })) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(600) })
+    expect(card()).not.toBeNull()
     act(() => { row('d').dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' })) })
     expect(card()).toBeNull()
   } finally {

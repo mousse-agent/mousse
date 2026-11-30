@@ -12,6 +12,7 @@ import { commentsForFile } from '../review/reviewComments'
 import { isPlaceholderSide, placeholderFor } from '../review/reviewModel'
 import { combineUncommittedSides, commentTarget, contentHash, hunkAnchor, hunkAtLine, hunksFromMetadata, type HunkRange, type UncommittedParts } from './changesModel'
 import type { IncludeState } from './changesApi'
+import { errorText } from '../../lib/errorText'
 
 const NO_REFERENCES: ChatReference[] = []
 
@@ -172,7 +173,7 @@ export function ChangesDiff({
         setFailed(null)
       })
       .catch((error: unknown) => {
-        if (!cancelled) setFailed({ key, message: error instanceof Error ? error.message : String(error) })
+        if (!cancelled) setFailed({ key, message: errorText(error) })
       })
     return () => {
       cancelled = true
@@ -265,7 +266,7 @@ export function ChangesDiff({
       }
       closeForm()
     } catch (caught) {
-      setFormError(caught instanceof Error ? caught.message : String(caught))
+      setFormError(errorText(caught))
     }
   }
 

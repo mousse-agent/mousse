@@ -831,6 +831,74 @@ describe('harness gateway: update available', () => {
     harness.stop()
   })
 
+  it('two entries on one executable update it once: the second Update joins the first, and neither is checked while it is replaced', async () => {
+    const fetchImpl = vi.fn(async () => response('2.2.0')) as unknown as typeof fetch
+    const dir = home()
+    const latest = new LatestVersionCache(dir, { fetchImpl })
+    await latest.refresh({ kind: 'npm', package: '@anthropic-ai/claude-code' })
+    // The owner's updater waits until the test lets it finish, then records one run.
+    const runs = join(dir, 'runs.txt')
+    const go = join(dir, 'go')
+    const script = join(dir, 'update.js')
+    writeFileSync(script, `const fs = require('node:fs'); const wait = () => fs.existsSync(${JSON.stringify(go)}) ? fs.appendFileSync(${JSON.stringify(runs)}, 'run\\n') : setTimeout(wait, 20); wait()`)
+    let replacing = false
+    let checksWhileReplacing = 0
+    const held: boolean[] = []
+    const released: number[] = []
+    const base = adapterDriver(fake('claude'), {
+      runtime: {
+        managed: () => ({ path: process.execPath, version: existsSync(runs) ? '2.2.0' : '2.1.0' }),
+        auth: async () => {
+          if (replacing) checksWhileReplacing += 1
+          return { state: 'signed_in' }
+        },
+        holdExecutable: (on) => void held.push(on),
+        // How many holds came first: each entry is held before its processes are closed (Windows only).
+        releaseExecutable: async () => void released.push(held.length)
+      }
+    })
+    const driver: HarnessDriver = {
+      ...base,
+      multiInstance: true,
+      privateHome: true,
+      decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: true }),
+      latestVersion: { kind: 'npm', package: '@anthropic-ai/claude-code' },
+      updateCommand: () => `node ${script}`
+    }
+    const harness = testHarness({ drivers: [adapterDriver(pi()), driver, adapterDriver(fake('codex')), adapterDriver(fake('antigravity'))], instances: instances(), profileHome: dir, latest })
+    const { instanceId: second } = await harness.instances.add({ driver: 'claude', config: { displayName: 'Work' } })
+    const events: HarnessGatewayEvent[] = []
+    harness.instances.subscribe((event) => events.push(event))
+    let spawned = 0
+    const stops = observeHarnessSpawns((entry) => {
+      if (entry.purpose === 'update') spawned += 1
+    })
+    const phase = (operationId: string, wanted: string) =>
+      events.some((event) => event.type === 'operation' && event.data.operationId === operationId && event.data.phase === wanted)
+    const offered = (await harness.instances.snapshots(device)).filter((entry) => entry.update?.kind === 'advisory').map((entry) => entry.instanceId)
+    expect(offered.sort()).toEqual(['claude', second].sort())
+
+    const first = await harness.instances.update('claude')
+    // Both entries hold the executable once the command is about to replace it.
+    await waitFor(() => held.length === 2)
+    expect(held).toEqual([true, true])
+    replacing = true
+    // A check of the other entry meanwhile keeps what it found: the file may be missing mid-swap.
+    expect((await harness.instances.recheck(second)).binary?.path).toBe(process.execPath)
+    const joined = await harness.instances.update(second)
+    expect(joined).toMatchObject({ instanceId: second, kind: 'update' })
+    expect(checksWhileReplacing).toBe(0)
+    replacing = false
+    writeFileSync(go, '')
+    await waitFor(() => phase(first.operationId, 'completed') && phase(joined.operationId, 'completed'), 10_000)
+    expect(readFileSync(runs, 'utf8')).toBe('run\n')
+    expect(spawned).toBe(1)
+    expect(held).toEqual([true, true, false, false])
+    expect(released).toEqual(process.platform === 'win32' ? [2, 2] : [])
+    stops()
+    harness.stop()
+  })
+
   it('a current install and a driver without a source show no update, and nothing is fetched for them', async () => {
     const fetchImpl = vi.fn(async () => response('9.9.9')) as unknown as typeof fetch
     const dir = home()

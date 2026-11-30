@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ChatImageAttachment, QueuedMessage } from '../../shared/types'
 import { readableError } from '../lib/errorText'
+import { hydrateQueuedImages, queuedImagesVersion, showQueuedImagesOf, subscribeQueuedImages, withQueuedImageBytes } from '../lib/messageImages'
 import { canEditQueued, isOptimisticQueueItem, queuedWords, splitQueuedContent, type QueueEditDraft } from '../lib/queuedContent'
 import { steerLanded, steerOnTheWay, type SteerOnTheWay } from '../lib/steersOnTheWay'
 import { useAppStore } from '../stores/appStore'
@@ -696,11 +697,21 @@ export function useThreadQueue({ threadId, optimisticItems = [], onQueueObserved
   ].filter((item) => !item.internal && (item.state !== 'steering' || next.has(item.id)) && !sentNow[item.id] && !composerSteerItemIds.has(item.id) &&
     item.id !== lastPromptQueueItemId && !(item.clientRequestId && hiddenRequestIds?.has(item.clientRequestId))),
   [startingShown, items, optimisticItems, threadId, sentNow, next, composerSteerItemIds, lastPromptQueueItemId, hiddenRequestIds])
+  // Images the list sent by name only (a queue past its preview budget, a thread of another computer) are fetched while
+  // the thread shows them, and drawn from what was fetched across the list's updates, which send them by name again.
+  const fetchedImages = useSyncExternalStore(subscribeQueuedImages, queuedImagesVersion)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const shownWithImages = useMemo(() => (threadId ? withQueuedImageBytes(threadId, shown) : shown), [threadId, shown, fetchedImages])
+  useEffect(() => {
+    showQueuedImagesOf(threadId, shown)
+    if (threadId) void hydrateQueuedImages(threadId, shown)
+  }, [threadId, shown])
+  useEffect(() => () => showQueuedImagesOf(null, []), [])
   // The message on its way into its turn takes no change.
   const busy = useMemo(() => (startingShown ? { ...busyIds, [startingShown.id]: true } : busyIds), [busyIds, startingShown])
 
   return useMemo(
-    () => ({ threadId, items: shown, busyIds: busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, beginComposerSteer, endComposerSteer, steersOnTheWay, sendingNext: next, remove, reorder, edit }),
-    [threadId, shown, busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, beginComposerSteer, endComposerSteer, steersOnTheWay, next, remove, reorder, edit]
+    () => ({ threadId, items: shownWithImages, busyIds: busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, beginComposerSteer, endComposerSteer, steersOnTheWay, sendingNext: next, remove, reorder, edit }),
+    [threadId, shownWithImages, busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, beginComposerSteer, endComposerSteer, steersOnTheWay, next, remove, reorder, edit]
   )
 }

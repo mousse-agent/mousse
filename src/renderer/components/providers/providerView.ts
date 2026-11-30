@@ -59,6 +59,8 @@ export interface DriverInfo {
    * CLI (`setup: existing`); the Add dialog asks which (Codex).
    */
   setups?: boolean
+  /** A Mousse-managed entry still takes the entry's variables (Codex); its arguments stay Mousse's own. */
+  managedTakesEnv?: boolean
   /**
    * The Add dialog's sign-in path, when the agent signs in from Mousse: its label. It adds the entry
    * with its defaults and starts that sign-in at once; Configure manually stays beside it.
@@ -92,6 +94,7 @@ export const DRIVER_INFO: Record<HarnessDriverKind, DriverInfo> = {
     customModels: true,
     homeHint: '~/.codex',
     setups: true,
+    managedTakesEnv: true,
     signInLabel: 'Continue with ChatGPT'
   },
   antigravity: {

@@ -117,6 +117,24 @@ describe('the Needs me group', () => {
   })
 })
 
+describe('a thread whose agent\'s archive was kept because it still runs something', () => {
+  // Its background command keeps it Waiting; that is what the person is asked about.
+  const kept = thread('k', 'Run the suite', { projectId: 'p1', updatedAt: at(7), archiveKept: { at: at(7), blockers: [{ kind: 'command', label: 'npm test' }] } })
+
+  it('needs the person: it is in Needs me, its line says what still runs, and its mark says so on hover', () => {
+    expect(needsMeThreads([...threads, kept], { k: 'waiting' }).map((entry) => entry.id)).toEqual(['k'])
+    setStore({ projects, threads: [...threads, kept], threadActivity: { k: 'waiting', a: 'awaiting_input' }, threadsSidebarView: 'threads' })
+    const group = needsMeSection(sidebar())
+    expect(titlesIn(group)).toEqual(['Run the suite', 'Fix tests'])
+    expect(group).toContain('title="Not archived: npm test is still running"')
+    expect(group).toContain('Not archived · npm test running')
+  })
+
+  it('leaves Needs me once the notice is gone', () => {
+    expect(needsMeThreads([...threads, { ...kept, archiveKept: undefined }], { k: 'waiting' })).toEqual([])
+  })
+})
+
 describe('a thread an agent keeps out of the sidebar', () => {
   const launched = thread('l', 'Background check', { projectId: 'p1', updatedAt: at(6), hidden: true, createdByThreadId: 'a' })
 

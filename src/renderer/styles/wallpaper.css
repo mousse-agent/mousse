@@ -1,13 +1,18 @@
 /*
- * A theme's wallpaper behind the chat (ChatWallpaper.tsx, lib/wallpaper.ts). The chat pane becomes its own stacking
- * context and the layer sits at its bottom, under the bars, the transcript and the composer, which paint over it as
- * they do over the pane's colour. The layer does not scroll and is never repainted by the transcript: it is one still
- * image with the scrim baked into the same background, no fixed attachment and no blur.
+ * A theme's wallpaper behind the chat and rail pages (ChatWallpaper.tsx, lib/wallpaper.ts). Each pane's own stacking
+ * context keeps the wallpaper over its background and under its content. Settings already has a stacking context
+ * because it is fixed. The layer stays still with the scrim painted in the same background.
  *
  * While a wallpaper shows (`html[data-wallpaper]`) the transcript fades through a mask, as it does for acrylic and the
- * frosted composer (polish.css), because the painted fade bands would cover the image with the pane's colour.
+ * frosted composer (polish.css; bots.css for a bot's chat), because the painted fade bands would cover the image with
+ * the pane's colour.
  */
 html[data-wallpaper] .chat {
+  isolation: isolate;
+}
+
+html[data-wallpaper] :is(.bot-conversation, .usage-rail-page, .inbox-pane) {
+  position: relative;
   isolation: isolate;
 }
 

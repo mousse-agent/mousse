@@ -147,11 +147,20 @@ describe('Settings → Devices → Limits: what a device\'s agents may change he
 
   it('marks the actions its agents made in the device\'s activity, and only those', async () => {
     await showDevices()
-    await click(button('Show details'))
+    const details = host.querySelector<HTMLButtonElement>('button[aria-label="Show details"]')!
+    expect(details.title).toBe('Show details')
+    expect(details.closest('.settings-item')?.textContent).toBe('Activity')
+    expect(host.textContent).not.toContain('1 refused')
+    await click(details)
+    expect(details.getAttribute('aria-expanded')).toBe('true')
+    expect(host.textContent).toContain('1 refused')
     const rows = [...host.querySelectorAll('.devices-activity-list li')].map((row) => row.textContent ?? '')
     expect(rows).toHaveLength(2)
     expect(rows[0]).toContain('by an agent')
     expect(rows[0]).toContain('refused: outside what its agents may change here')
     expect(rows[1]).not.toContain('agent')
+    await click(details)
+    expect(details.getAttribute('aria-expanded')).toBe('false')
+    expect(host.textContent).not.toContain('1 refused')
   })
 })

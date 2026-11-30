@@ -1,13 +1,16 @@
 import { botActionRefusalText, isBotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
-import { NetError, type NodeCapability, type NodeId } from '../../../shared/net'
+import { MAX_BOT_MESSAGE_CHARS } from '../../../shared/bots/personal/botMessages'
+import { NetError, isBlobId, type BlobId, type NodeCapability, type NodeId } from '../../../shared/net'
+import { isSendId, isStageId, type RoutedReply } from '../../../shared/bridge/routed'
+import type { RoutedStaging } from '../routed/staging'
 import { launchedActive, type BotChatCard, type BotChatMessage, type BotDetail, type BotError, type BotSummary } from '../../../shared/bots/personal/chat'
 import { isQualifiedId } from '../../../shared/threadRef'
 import { managingLine } from '../../bots/chat/projection'
-import { MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_NAME_CHARS } from '../../../shared/bots/personal/definition'
+import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_DESCRIPTION_CHARS, MAX_BOT_MODEL_CHARS, MAX_BOT_NAME_CHARS, type BotSchedule } from '../../../shared/bots/personal/definition'
 import { MAX_CHOICE_LABEL_CHARS } from '../../../shared/bots/personal/questions'
 import type { BotLook } from '../../../shared/bots/personal/look'
-import { MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, type BotRunsOnChoices, type BotsPersonalV2Api } from '../../../shared/bots/personal/methods'
-import { REMOTE_BOT_METHOD_NAMES, remoteBotLevel, remoteBotMethod, type RemoteBotMethod } from '../../../shared/bots/personal/methodTable'
+import { BOT_ASK_ANSWERS, MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotRunsOnChoices, type BotsPersonalV2Api } from '../../../shared/bots/personal/methods'
+import { BOT_PERSON_KEY, REMOTE_BOT_METHOD_NAMES, remoteBotLevel, remoteBotMethod, type RemoteBotMethod } from '../../../shared/bots/personal/methodTable'
 import { botLevelReaches, type BotLevel } from '../../../shared/net/local'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../shared/bots/personal/manifest'
 import type { BotChatService } from '../../bots/chat/BotChatService'
@@ -15,14 +18,18 @@ import type { RpcContext, RpcMethod } from '../../net/contracts'
 import type { PermissionMode } from '../../../shared/permissionMode'
 import { canonicalJson } from '../../net/sync/codec'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
+import { isReaction } from '../../bots/registerMethods'
 import type { BotReachPort } from '../../protocol/botReachPort'
 import { BOT_DEVICES_REFUSALS, MAX_BOT_DEVICES, REMOTE_BOT_REACH, botDeviceAccessProblem, type BotDeviceAccess, type BotDevicesRefusal, type BotDeviceChoice, type BotDevicesView } from '../../../shared/bots/personal/deviceAccess'
 import { modelPickProblem, modelRowsProblem } from '../../../shared/bots/personal/modelSlots'
 import type { BotModelPick, BotModelSlots } from '../../../shared/bots/personal/definition'
 import { botDevicesView, type BotDevicesSource } from '../../bots/deviceMethods'
-import { BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, isBotFileRef, isBotStageId, isSvgName } from '../../../shared/bots/personal/remoteFiles'
-import { botFileRef, looksLikeSvg, openInside, readBotFilePage, remoteFileType, sniffImage } from './botFiles'
+import { BOT_STAGE_PART_BYTES, REMOTE_BOT_FILE_BYTES, isBotFileRef, isBotStageId } from '../../../shared/bots/personal/remoteFiles'
+import { botFileRef, openInside, readBotFilePage, remoteFileType, sniffImage } from './botFiles'
 import type { BotStaging } from './botStaging'
+import { BOT_SETUP_REFUSALS, isBotSetupRefusal } from '../../bots/setupRefusals'
+import { remoteSaveFolder } from './remoteFolders'
+import type { FolderRuleEnvironment } from '../../files/sensitiveFolders'
 import { appletJsonBytes, type AppletBundle, type AppletReference } from '../../../shared/applets'
 import {
   REMOTE_APPLET_PAGE_BYTES,
@@ -34,16 +41,26 @@ import {
   type RemoteAppletStatePage
 } from '../../../shared/bots/personal/remoteApplets'
 import { createHash } from 'node:crypto'
-import { holdRequest, isHoldId, isWatchId, sentInputs, viewPlatform } from '../../browser/viewer/watchedParams'
+import { isAbsolute, relative } from 'node:path'
+import { holdRequest, isHoldId, isWatchId, sentInputs, tabRequest, viewPlatform } from '../../browser/viewer/watchedParams'
 import { browserNavigationUrl } from '../../../shared/browser/validation'
-import type { BotBrowserHoldRequest, BotBrowserSent } from '../../../shared/bots/personal/browser'
+import type { BotBrowserHoldRequest, BotBrowserSent, BotBrowserTabRequest } from '../../../shared/bots/personal/browser'
 import type { RemoteBotBrowsers } from './RemoteBotBrowsers'
+import {
+  BOT_TRANSFER_CHUNK_BYTES,
+  BOT_TRANSFER_MAX_BUNDLE_BYTES,
+  BOT_TRANSFER_MAX_FILES,
+  BOT_TRANSFER_MAX_FILE_BYTES,
+  isBotTransferFilePath,
+  isBotTransferId
+} from '../../../shared/bots/personal/transfer'
 
 /**
  * The personal-bot methods of the user's other devices (phones and other computers): a bot's chat and its files both
  * ways, its asks, its pause, what it remembers and the rest of About, and a new bot. Deny-default like
  * `BRIDGE_REMOTE_METHODS`; each one calls the same `BotChatService` method the desktop's `bots.*` handler calls, with
- * the same params (files sent ahead with `bots.stage` in place of `attachments`, which name files on this computer)
+ * the same params (files sent with the message, `bots.send.open` and `sent`, or ahead of it with `bots.stage`, in place of
+ * `attachments`, which name files on this computer)
  * and results. No result carries a path on this computer, and only Runs on's rows (at Full) name its entries and
  * models, as About shows them. Which methods these are, their keys and their levels are the `remote` rows of
  * `BOT_METHODS` (`shared/bots/personal/methodTable.ts`).
@@ -92,6 +109,19 @@ export function remoteBotVersions(): Record<RemoteBotMethod, number> {
 /** The profile's bots, as the remote methods use them. */
 export type RemoteBotsPort = BotChatService
 
+const BOT_SEND_METHOD = 'bots.chat.send:'
+/**
+ * The method a send of a message's files to a bot is opened for (`bots.send.open`), as the routed staging keeps it: the
+ * chat of that one bot. Only a `bots.chat.send` naming that bot, from the device that opened the send, takes its files;
+ * no thread call can, since `routed.send.open` opens sends for routed rows alone.
+ */
+export const botSendMethod = (botId: string): string => `${BOT_SEND_METHOD}${botId}`
+/** The bot whose chat a send was opened for (`botSendMethod`); undefined for a send of a thread call. */
+export function botOfSendMethod(method: string): string | undefined {
+  const botId = method.startsWith(BOT_SEND_METHOD) ? method.slice(BOT_SEND_METHOD.length) : undefined
+  return botId !== undefined && isBotId(botId) ? botId : undefined
+}
+
 const REQUEST_ID = /^[A-Za-z0-9._:-]{1,128}$/
 const ASK_ID = /^esc_[0-9a-f-]{36}$/
 const QUESTION_ID = /^q_[0-9a-f-]{36}$/
@@ -117,7 +147,13 @@ export const REMOTE_BOT_IMAGE_BYTES = 1536 * 1024
 export const REMOTE_BOT_IMAGE_PART_BYTES = 40 * 1024
 /** A staged part as base64: `BOT_STAGE_PART_BYTES` of bytes, rounded up to whole groups of four. */
 const STAGE_PART_B64 = Math.ceil(BOT_STAGE_PART_BYTES / 3) * 4
+/** A transfer chunk as base64: `BOT_TRANSFER_CHUNK_BYTES` of bytes, rounded up to whole groups of four. */
+const TRANSFER_CHUNK_B64 = Math.ceil(BOT_TRANSFER_CHUNK_BYTES / 3) * 4
+const SHA256_HEX = /^[a-f0-9]{64}$/
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/** A time as `Date.toISOString` writes it, as `bots.db` keeps times. */
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 
 const text = (value: unknown, max: number): boolean =>
   typeof value === 'string' && value.trim().length > 0 && value.length <= max
@@ -140,6 +176,14 @@ function lookOf(value: unknown): boolean {
 /** The Images row's pick, as a method takes it: an entry and a model, never a reasoning level. */
 const imagePickOf = (value: unknown): boolean =>
   modelPickProblem(value, { client: true }) === undefined && (value as { effort?: unknown }).effort === undefined
+
+/**
+ * Rule 5: a grant that would let the bot use threads with full access needs Full access here. Only the reason crosses
+ * the wire, and the device says it in its own words ("Allow this on <computer>.").
+ */
+const fullAccessNeeded = () => new NetError('forbidden', 'Allow this on the computer.', { details: { reason: 'full_access_needed' } })
+/** An ask only this computer can answer (an automation let alone with a tool). */
+const onComputerOnly = () => new NetError('forbidden', 'Answer this on the computer.', { details: { reason: 'answer_on_computer' } })
 
 /** Exact keys and bounded values; anything else is `bad_request`. */
 /** A check that throws its own error: any refusal is `bad_request`. */
@@ -213,27 +257,74 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       else ok(isBotStageId(p.stage) && p.name === undefined && p.size === undefined)
       break
     }
+    case 'bots.botMessage.send': {
+      // The sending bot, its id there and its name; which turn in a row without the owner this one is.
+      const from = p.from as Record<string, unknown> | null
+      ok(!!from && typeof from === 'object' && !Array.isArray(from) && Object.keys(from).length === 3 && isBotId(from.botId) && text(from.name, MAX_BOT_NAME_CHARS) && whole(from.chain, 1, 1_000_000))
+      ok(text(p.message, MAX_BOT_MESSAGE_CHARS))
+      // Its id names the message's row there, as a message between bots of one computer does.
+      ok(UUID.test(p.clientRequestId as string))
+      if (p.since !== undefined) ok(typeof p.since === 'string' && ISO_TIME.test(p.since))
+      break
+    }
+    // A send of a message's files: its id, and each file's size and digest, in order.
+    case 'bots.send.open': {
+      ok(isSendId(p.send))
+      const items = p.items
+      ok(
+        Array.isArray(items) &&
+          items.length > 0 &&
+          items.length <= MAX_BOT_CHAT_ATTACHMENTS &&
+          items.every((item: unknown) => {
+            const file = (item && typeof item === 'object' && !Array.isArray(item) ? item : {}) as Record<string, unknown>
+            return Object.keys(file).sort().join() === 'blob,size' && whole(file.size, 1, REMOTE_BOT_FILE_BYTES) && isBlobId(file.blob)
+          })
+      )
+      break
+    }
     case 'bots.chat.send': {
       const staged = p.staged
       if (staged !== undefined)
         ok(Array.isArray(staged) && staged.length > 0 && staged.length <= MAX_BOT_CHAT_ATTACHMENTS && staged.every(isBotStageId) && new Set(staged).size === staged.length)
+      // The files of a send, each named once with the name it gets here; never beside files sent ahead.
+      const sent = p.sent
+      if (sent !== undefined)
+        ok(
+          staged === undefined &&
+            Array.isArray(sent) &&
+            sent.length > 0 &&
+            sent.length <= MAX_BOT_CHAT_ATTACHMENTS &&
+            sent.every((item: unknown) => {
+              const file = (item && typeof item === 'object' && !Array.isArray(item) ? item : {}) as Record<string, unknown>
+              return Object.keys(file).sort().join() === 'name,stage' && isStageId(file.stage) && text(file.name, 255)
+            }) &&
+            new Set(sent.map((file: { stage: string }) => file.stage)).size === sent.length
+        )
       // Files alone are a message too.
-      ok(typeof p.text === 'string' && p.text.length <= REMOTE_BOT_MESSAGE_BYTES && Buffer.byteLength(p.text) <= REMOTE_BOT_MESSAGE_BYTES && (staged !== undefined || text(p.text, REMOTE_BOT_MESSAGE_BYTES)))
+      ok(typeof p.text === 'string' && p.text.length <= REMOTE_BOT_MESSAGE_BYTES && Buffer.byteLength(p.text) <= REMOTE_BOT_MESSAGE_BYTES && (staged !== undefined || sent !== undefined || text(p.text, REMOTE_BOT_MESSAGE_BYTES)))
       if (p.replyTo !== undefined) ok(text(p.replyTo, 200))
       break
     }
+    // A piece of work, or a background command (a watcher, `rem_…`): `/stop` and its line's Stop name either. The bot's
+    // computer stops only one of the bot the call names (`BotEngine.stopWork`).
     case 'bots.work.stop':
-      ok(typeof p.workId === 'string' && WORK_ID.test(p.workId))
+      ok(typeof p.workId === 'string' && (WORK_ID.test(p.workId) || REMINDER_ID.test(p.workId)))
       break
     case 'bots.chat.markRead':
       ok(whole(p.seq, 0))
       break
     case 'bots.asks.answer':
       ok(typeof p.askId === 'string' && ASK_ID.test(p.askId))
-      ok(p.answer === 'allow' || p.answer === 'not_now')
+      ok(BOT_ASK_ANSWERS.includes(p.answer as BotAskAnswer))
       break
     case 'bots.actions.answer':
       ok(text(p.actionId, 100) && text(p.digest, 64) && (p.answer === 'send' || p.answer === 'not_now'))
+      break
+    // A person's answer only: the device's router marks a window's call (`BOT_PERSON_KEY`), and nothing else is one.
+    case 'bots.chainHold.answer':
+      ok(text(p.holdId, 100) && (p.answer === 'continue' || p.answer === 'stop'))
+      if (p[BOT_PERSON_KEY] !== 'person')
+        throw new NetError('forbidden', 'Only a person at a Mousse window answers this.', { details: { reason: 'person_only' } })
       break
     case 'bots.questions.answer':
       ok(typeof p.questionId === 'string' && QUESTION_ID.test(p.questionId))
@@ -269,6 +360,10 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
     case 'bots.reminders.snooze':
       ok(text(p.messageId, 200) && ['10m', '1h', 'tomorrow'].includes(p.choice as string))
       break
+    case 'bots.chat.react':
+      // One emoji, or null to take the reaction off.
+      ok(text(p.messageId, 200) && (p.emoji === null || isReaction(p.emoji)))
+      break
     case 'bots.reminders.cancel':
       ok(typeof p.reminderId === 'string' && REMINDER_ID.test(p.reminderId))
       break
@@ -286,6 +381,64 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
     case 'bots.memory.edit':
       ok(typeof p.id === 'string' && MEMORY_REF.test(p.id) && text(p.text, MAX_MEMORY_EDIT))
       break
+    case 'bots.transfer.prepare':
+      ok(isBotTransferId(p.transferId))
+      break
+    case 'bots.transfer.read':
+      ok(isBotTransferId(p.transferId))
+      ok(p.kind === 'bundle' || p.kind === 'file')
+      if (p.kind === 'file') ok(isBotTransferFilePath(p.path))
+      else ok(p.path === undefined)
+      if (p.offset !== undefined) ok(whole(p.offset, 0, p.kind === 'bundle' ? BOT_TRANSFER_MAX_BUNDLE_BYTES : BOT_TRANSFER_MAX_FILE_BYTES))
+      break
+    case 'bots.transfer.finalize':
+      ok(isBotTransferId(p.transferId))
+      ok(p.action === 'commit' || p.action === 'abort')
+      break
+    case 'bots.transfer.import':
+      ok(isBotTransferId(p.transferId))
+      ok(p.op === 'stage' || p.op === 'commit' || p.op === 'abort')
+      if (p.op === 'stage') {
+        ok(p.kind === 'bundle' || p.kind === 'file')
+        if (p.kind === 'file') ok(isBotTransferFilePath(p.path))
+        else ok(p.path === undefined)
+        const max = p.kind === 'bundle' ? BOT_TRANSFER_MAX_BUNDLE_BYTES : BOT_TRANSFER_MAX_FILE_BYTES
+        ok(whole(p.size, 0, max))
+        ok(whole(p.offset, 0, p.size as number))
+        ok(typeof p.dataB64 === 'string' && p.dataB64.length <= TRANSFER_CHUNK_B64 && p.dataB64.length % 4 === 0 && BASE64.test(p.dataB64))
+        ok(p.bundleSize === undefined && p.bundleSha256 === undefined && p.fileCount === undefined && p.access === undefined)
+      } else if (p.op === 'commit') {
+        ok(whole(p.bundleSize, 1, BOT_TRANSFER_MAX_BUNDLE_BYTES))
+        ok(typeof p.bundleSha256 === 'string' && SHA256_HEX.test(p.bundleSha256))
+        ok(whole(p.fileCount, 0, BOT_TRANSFER_MAX_FILES))
+        if (p.access !== undefined) ok(botDeviceAccessProblem(p.access) === undefined)
+        ok(p.kind === undefined && p.path === undefined && p.size === undefined && p.offset === undefined && p.dataB64 === undefined)
+      } else {
+        ok(p.kind === undefined && p.path === undefined && p.size === undefined && p.offset === undefined && p.dataB64 === undefined && p.bundleSize === undefined && p.bundleSha256 === undefined && p.fileCount === undefined && p.access === undefined)
+      }
+      break
+    case 'bots.memory.wipe':
+      if (p.keep !== undefined) ok(p.keep === 'saved')
+      break
+    // A full path; which folder it may be is the bot computer's check (`remoteSaveFolder`).
+    case 'bots.memory.export':
+      ok(text(p.dir, 4096) && !(p.dir as string).includes('\0') && isAbsolute(p.dir as string))
+      break
+    // The bot's computer says in plain words what is wrong with a name or a description; this keeps the shape.
+    case 'bots.model.setCustom':
+      ok(text(p.name, 64))
+      ok(p.pick === null || modelPickProblem(p.pick, { client: true }) === undefined)
+      if (p.description !== undefined) ok(typeof p.description === 'string' && p.description.length <= MAX_BOT_CUSTOM_SLOT_DESCRIPTION * 4)
+      break
+    case 'bots.schedules.add': {
+      const when = p.when as { kind?: unknown; minutes?: unknown; expr?: unknown } | null
+      ok(Boolean(when) && typeof when === 'object' && !Array.isArray(when) && (
+        (when!.kind === 'interval' && Object.keys(when!).every((key) => key === 'kind' || key === 'minutes') && whole(when!.minutes, 1)) ||
+        (when!.kind === 'cron' && Object.keys(when!).every((key) => key === 'kind' || key === 'expr') && text(when!.expr, 128))))
+      ok(text(p.prompt, REMOTE_BOT_MESSAGE_BYTES) && Buffer.byteLength(p.prompt as string) <= REMOTE_BOT_MESSAGE_BYTES)
+      if (p.model !== undefined) ok(text(p.model, MAX_BOT_MODEL_CHARS))
+      break
+    }
     // The bot's browser: the same checks as this computer's own window's (`registerBotBrowserMethods`).
     case 'bots.browser.get':
       ok(p.viewId === undefined || isWatchId(p.viewId))
@@ -307,6 +460,10 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       checked(() => { p.inputs = sentInputs(p.inputs) })
       // Files come from this computer's own file dialog alone.
       ok((p.inputs as Array<{ input?: { kind?: unknown } }>).every((sent) => sent.input?.kind !== 'files'))
+      break
+    case 'bots.browser.tab':
+      ok(isWatchId(p.viewId))
+      checked(() => { p.request = tabRequest(p.request) })
       break
     default:
       break
@@ -527,10 +684,48 @@ function refusal(error: unknown): never {
   if (isBotActionRefusalCode(code))
     throw new NetError('conflict', undefined, { details: { reason: code } })
   if (code === 'bot_not_found') throw new NetError('stream_unknown', 'This bot is gone.')
+  if (code === 'forbidden') throw new NetError('forbidden', message)
+  if (code === 'transfer_too_large') throw new NetError('too_large', message)
+  // A message between bots the bot here does not take now: the sending bot is told why, in these words.
+  if (code === 'bot_paused' || code === 'bot_message_loop') throw new NetError('conflict', message, { details: { reason: code } })
   // A browser hold that ended (taken back, run out): the window says it no longer holds it.
   if (code === 'hold_ended') throw new NetError('conflict', message, { details: { reason: 'hold_ended' } })
+  // Held bot messages already answered (here or on another device): the window shows what waits now.
+  if (code === 'hold_settled') throw new NetError('conflict', message, { details: { reason: 'hold_settled' } })
   if (code.endsWith('_not_found') || code === 'not_found') throw new NetError('stream_unknown', message)
-  throw new NetError(code === 'invalid_params' ? 'bad_request' : 'conflict', message)
+  throw new NetError(code === 'invalid_params' || code === 'transfer_invalid' || code === 'transfer_corrupt' ? 'bad_request' : 'conflict', message)
+}
+
+/** Words for a refusal of a message's files, as a device shows them; the routed staging's own speak of threads. */
+const SEND_REFUSALS: Record<string, string> = {
+  stage_too_large: 'That file is larger than another device may send.',
+  stage_full: 'Too many files are on their way. Send again when these are sent.',
+  stage_unavailable: 'The computer could not keep that file. Try again shortly.',
+  stage_not_found: 'That file is no longer held. Send it again.',
+  send_incomplete: 'Not every file of that message has arrived. Send it again.',
+  stage_in_use: 'Another message is using that file. Send it again.'
+}
+
+/** The routed staging's refusal of a message's files, as a bot call refuses: the code as the reason. */
+function sendRefused(reply: RoutedReply | { ok: false; error: { code: string; message?: string } }): never {
+  const { code, message } = (reply as { error: { code: string; message?: string } }).error
+  const netCode = code === 'stage_too_large' ? 'too_large' : code === 'stage_not_found' ? 'stream_unknown' : 'conflict'
+  throw new NetError(netCode, SEND_REFUSALS[code] ?? message, { details: { reason: code } })
+}
+
+/** Runs a check or claim of a send's files; what the routed staging refuses is a bot call's refusal (`sendRefused`). */
+function sentFiles<T>(work: () => T): T {
+  const refuse = (error: unknown): never => {
+    const code = (error as { code?: unknown } | undefined)?.code
+    if (error instanceof NetError || typeof code !== 'string') throw error
+    return sendRefused({ ok: false, error: { code, message: error instanceof Error ? error.message : '' } })
+  }
+  try {
+    const done = work()
+    return (done instanceof Promise ? done.catch(refuse) : done) as T
+  } catch (error) {
+    return refuse(error)
+  }
 }
 
 function refusing<T>(check: () => T): T {
@@ -572,13 +767,20 @@ export function remoteBotMethods(options: {
   /**
    * Opens a bot stream for the calling device alone (`bridge.bots.open`, `bridge.bot.open`), after this gate: the
    * device's bot level (any but Off) and, for one bot's chat, that bot in its reach. Absent: neither is offered.
+   * `caller`: who opened it, as the gate checked it (what the bots feed's `grant` is checked for).
    */
-  openStream?(reader: NodeId, stream: { kind: 'bots' } | { kind: 'bot'; botId: string }): Promise<RemoteBotStreamOpened>
+  openStream?(reader: NodeId, stream: { kind: 'bots' } | { kind: 'bot'; botId: string }, caller: RpcContext['caller']): Promise<RemoteBotStreamOpened>
   /**
    * Files another device sends ahead of a message (`bots.stage`), each bound to the bot and the device that sent it.
    * Absent: `bots.stage` refuses, and a message names no staged file.
    */
   staging?: Pick<BotStaging, 'checkBegin' | 'checkAppend' | 'begin' | 'append' | 'take' | 'check' | 'drop'>
+  /**
+   * Where a message's files sent with it are held (`bots.send.open`, their bytes on the bulk lane, then `bots.chat.send`'s
+   * `sent`): the routed staging, each send bound to the device that opened it and to one bot's chat (`botSendMethod`).
+   * Absent: `bots.send.open` refuses, and a message names no file of a send.
+   */
+  sends?: Pick<RoutedStaging, 'openRefusal' | 'openSend' | 'checkFiles' | 'claimFiles' | 'consume' | 'release'>
   /**
    * Which devices reach each bot, as About's Devices row reads and sets it here (`bots.devices.get`, `bots.devices.set`).
    * Absent: both refuse, as on a computer that keeps no such choice. `known`: the account's devices now, connected or
@@ -594,7 +796,12 @@ export function remoteBotMethods(options: {
    * The bots' browsers as another device reads, takes over and opens them (`RemoteBotBrowsers`), after this gate: Use
    * to read, Full for the rest. Absent: those rows answer that the browser is unavailable.
    */
-  browsers?: Pick<RemoteBotBrowsers, 'view' | 'hold' | 'send' | 'open'>
+  browsers?: Pick<RemoteBotBrowsers, 'view' | 'hold' | 'send' | 'open' | 'tab'>
+  /**
+   * Where a memory export from another device may go (`bots.memory.export`): `homes`, the Mousse data folders here (the
+   * profile's and the installation's), and the folder rules, for `remoteSaveFolder`. Absent: the export refuses.
+   */
+  saveFolders?: { homes(): readonly string[]; rules?(): FolderRuleEnvironment }
 }): RpcMethod[] {
   const limitOf = (context: RpcContext): PermissionMode => {
     try {
@@ -670,7 +877,7 @@ export function remoteBotMethods(options: {
     reachable(botId, context)
     refusing(() => port.get(botId))
   }
-  type Check = (p: Record<string, unknown>, port: RemoteBotsPort, context: RpcContext) => void
+  type Check = (p: Record<string, unknown>, port: RemoteBotsPort, context: RpcContext) => void | Promise<void>
   /**
    * One remote row. Every way in (admission, a new call's check, the run, a saved result's lookup) passes the gate with
    * this row's level; `firstCheck` (`first`) adds a check for a new call only, after the gate.
@@ -690,9 +897,11 @@ export function remoteBotMethods(options: {
     authorizeResult: (execution, caller) => savedResult(execution, caller, name),
     ...(firstCheck
       ? {
-          authorizeNew: (value: unknown, context: RpcContext) => {
+          authorizeNew: (value: unknown, context: RpcContext): void | Promise<void> => {
             const p = value as Record<string, unknown>
-            refusing(() => firstCheck.check(p, bots(context, name), context))
+            const checked = refusing(() => firstCheck.check(p, bots(context, name), context))
+            // An async check (one that reads what this computer offers now) refuses as plainly.
+            return checked instanceof Promise ? checked.catch(refusal) : undefined
           }
         }
       : {}),
@@ -717,6 +926,20 @@ export function remoteBotMethods(options: {
   })
   /** For a new call only (a retry of one that went through gets its saved result): `check` refuses plainly. */
   const first = (check: Check): { check: Check } => ({ check })
+  /**
+   * The bot computer's own check of a custom slot or a schedule, run before the call is taken: whatever it refuses is a
+   * bad request with its reason (`BOT_SETUP_REFUSALS`), which the calling device says in plain words, never an outcome
+   * to wonder about. A bot that is gone stays gone.
+   */
+  const asked = async (check: () => Promise<void>): Promise<void> => {
+    try {
+      await check()
+    } catch (error) {
+      const reason = (error as { details?: { reason?: unknown } } | undefined)?.details?.reason
+      if (error instanceof NetError || !isBotSetupRefusal(reason)) refusal(error)
+      throw new NetError('bad_request', error instanceof Error ? error.message : undefined, { details: { reason } })
+    }
+  }
   const gone = (what: string): never => {
     throw new NetError('stream_unknown', `${what} is gone.`)
   }
@@ -753,6 +976,34 @@ export function remoteBotMethods(options: {
     return options.staging
   }
   const takeStaged = (node: string, bot: string, ids: readonly string[]): Array<{ name: string; path: string }> => stagingOf().take(node, bot, ids)
+  /** Where a message's files sent with it are held, on a computer that takes them. */
+  const sendsOf = (): NonNullable<typeof options.sends> => {
+    if (!options.sends) throw new NetError('conflict', 'This computer takes no files from other devices.')
+    return options.sends
+  }
+  /** A message names the files of a send only where they are taken; one that is not there is a file no longer held. */
+  const sentOf = (): NonNullable<typeof options.sends> => {
+    if (!options.sends) throw new NetError('stream_unknown', 'That file is no longer held. Send it again.', { details: { reason: 'stage_not_found' } })
+    return options.sends
+  }
+  const sendOpening = (p: Record<string, unknown>): { send: string; method: string; items: Array<{ size: number; blob: BlobId }> } => ({
+    send: p.send as string,
+    method: botSendMethod(botId(p)),
+    items: p.items as Array<{ size: number; blob: BlobId }>
+  })
+  const sentIds = (p: Record<string, unknown>): string[] => ((p.sent as Array<{ stage: string }> | undefined) ?? []).map((file) => file.stage)
+  /**
+   * The real path of the folder a memory export from another device names, once it is one that device could make a
+   * project here (`remoteSaveFolder`). A folder refused is a bad request with its reason, which the device says in
+   * the words this computer uses (`BOT_SETUP_REFUSALS`).
+   */
+  const saveFolderOf = (p: Record<string, unknown>): string => {
+    const rules = options.saveFolders
+    if (!rules) throw new NetError('conflict', 'This computer saves no memory export from other devices.')
+    const folder = remoteSaveFolder(p.dir as string, rules.homes(), rules.rules?.())
+    if ('refused' in folder) throw new NetError('bad_request', BOT_SETUP_REFUSALS[folder.refused](), { details: { reason: folder.refused } })
+    return folder.real
+  }
   /** Where each bot's Devices choice is kept, on a computer that keeps one. */
   const devicesOf = (): NonNullable<typeof options.devices> => {
     if (!options.devices) throw new NetError('conflict', 'Which devices reach a bot can only be set on its own computer.')
@@ -856,7 +1107,7 @@ export function remoteBotMethods(options: {
       handle: async (value, context) => {
         check(value, context)
         const id = botOf(value)
-        return open(context.caller.node, id === undefined ? { kind: 'bots' } : { kind: 'bot', botId: id })
+        return open(context.caller.node, id === undefined ? { kind: 'bots' } : { kind: 'bot', botId: id }, context.caller)
       }
     }
   }
@@ -878,6 +1129,7 @@ export function remoteBotMethods(options: {
       })
     ),
     method('bots.browser.hold', async (p, _port, context) => browsers().hold(context.caller.node, botId(p), p.viewId as string, p.request as BotBrowserHoldRequest)),
+    method('bots.browser.tab', async (p, _port, context) => browsers().tab(context.caller.node, botId(p), p.viewId as string, p.request as BotBrowserTabRequest)),
     method('bots.browser.send', async (p, _port, context) =>
       browsers().send(context.caller.node, botId(p), p.viewId as string, p.holdId as string, p.inputs as BotBrowserSent[])
     ),
@@ -935,23 +1187,41 @@ export function remoteBotMethods(options: {
       return staging.append(context.caller.node, botId(p), p.stage as string, p.offset as number, part)
     }, first((p, _port, context) => {
       const staging = stagerOf()
-      const part = Buffer.from(p.dataB64 as string, 'base64')
-      if (p.stage !== undefined) return staging.checkAppend(context.caller.node, botId(p), p.stage as string, p.offset as number, part.length)
-      // An SVG is never taken from another device, by its name or its first bytes; the whole file's start is looked at
-      // again when its last part arrives (`BotStaging`).
-      if (isSvgName(p.name as string) || looksLikeSvg(part, part.length === p.size))
-        throw new NetError('conflict', 'SVG files can’t be sent to another computer.', { details: { reason: 'svg' } })
+      if (p.stage !== undefined) return staging.checkAppend(context.caller.node, botId(p), p.stage as string, p.offset as number, Buffer.from(p.dataB64 as string, 'base64').length)
       staging.checkBegin(context.caller.node, p.name as string, p.size as number)
     })),
+    // The files of a message to this bot, sent with it: room is held for all of them before any byte, and the answer is
+    // where each stands, so a send cut short goes on from there. The send is bound to this device and this bot's chat
+    // (`botSendMethod`); its bytes go on the bulk lane, each chunk through this gate again (`BridgeProfileService.stagedWrite`).
+    // Every refusal is given before the call is taken (`first`). Its answer is what this computer holds, true whenever
+    // it was taken, so the device leaving changes none of it (`finishesOnCancel`).
+    {
+      ...method('bots.send.open', async (p, _port, context) => {
+        const reply = sendsOf().openSend(sendOpening(p), context.caller.node)
+        if (!reply.ok) sendRefused(reply)
+        return reply.result
+      }, first((p, _port, context) => {
+        const refused = sendsOf().openRefusal(sendOpening(p), context.caller.node)
+        if (refused) sendRefused(refused)
+      })),
+      finishesOnCancel: true
+    },
     method('bots.memory.list', async (p, port) => port.memoryList(botId(p))),
     method('bots.chat.send', async (p, port, context) => {
       const staged = (p.staged as string[] | undefined) ?? []
-      // Checked again as it runs: each file must be one this device staged for this bot, whole and unused.
-      const files = staged.length ? takeStaged(context.caller.node, botId(p), staged) : []
+      const sent = (p.sent as Array<{ stage: string; name: string }> | undefined) ?? []
+      const ids = sent.map((file) => file.stage)
+      // Checked again and claimed as it runs: every file of a send this device opened for this bot, all of them in. They
+      // are handed on where they are, never read here: each byte was checked as it arrived.
+      const paths = ids.length ? await sentFiles(() => sentOf().claimFiles(context.caller.node, ids, botSendMethod(botId(p)))) : undefined
       let message: BotChatMessage
+      let kept = false
       try {
-        // A retry with the same `clientRequestId` returns the first message and adds no second one.
-        ;({ message } = await port.chatSend({
+        // Checked again as it runs: each file must be one this device staged for this bot, whole and unused.
+        const files = staged.length ? takeStaged(context.caller.node, botId(p), staged) : sent.map((file) => ({ name: file.name, path: paths!.get(file.stage)! }))
+        // A retry with the same `clientRequestId` returns the first message and adds no second one. Each file is copied
+        // into the bot's files folder before this answers.
+        ;({ message } = await port.chatAccept({
           botId: botId(p),
           text: p.text as string,
           ...(files.length ? { attachments: files } : {}),
@@ -960,15 +1230,43 @@ export function remoteBotMethods(options: {
           // The device it came from: a message still queued when the device loses the bot is not delivered.
           from: { limit: limitOf(context), node: context.caller.node }
         }))
+        kept = true
       } finally {
         // Used or refused, a staged file is done with: its copy is in the bot's files folder, or the device sends again.
         options.staging?.drop(staged)
+        // A send's files are used up once the message is kept, and the send is then answered as accepted; refused, they
+        // are given back, held for the device to send the message again.
+        if (ids.length) {
+          if (kept) options.sends?.consume(ids)
+          else options.sends?.release(ids)
+        }
       }
       return { message: fitted(remoteBotMessage(message, botId(p))) }
     }, first((p, _port, context) => {
       const staged = p.staged as string[] | undefined
       if (staged?.length) stagingOf().check(context.caller.node, botId(p), staged)
+      const ids = sentIds(p)
+      if (ids.length) sentFiles(() => sentOf().checkFiles(context.caller.node, ids, botSendMethod(botId(p))))
     })),
+    method('bots.botMessage.send', async (p, port, context) => {
+      const from = p.from as { botId: string; name: string; chain: number }
+      try {
+        // A retry with the same `clientRequestId` is the same message: it is kept once, and answers `replayed`.
+        return await port.botMessageAccept({
+          botId: botId(p),
+          sender: { node: context.caller.node, botId: from.botId, name: from.name, chain: from.chain },
+          message: p.message as string,
+          messageId: p.clientRequestId as string,
+          ...(typeof p.since === 'string' ? { since: p.since } : {}),
+          // The computer it came from: the turn it starts is held to that computer's limit here, and a message still
+          // queued when that computer loses the bot is not delivered.
+          from: { limit: limitOf(context), node: context.caller.node }
+        })
+      } catch (error) {
+        // Refused before anything was kept: said plainly, never an outcome to wonder about.
+        refusal(error)
+      }
+    }),
     method('bots.chat.stop', async (p, port) => port.chatStop(botId(p))),
     method('bots.work.stop', async (p, port) => {
       try {
@@ -983,17 +1281,16 @@ export function remoteBotMethods(options: {
     method(
       'bots.asks.answer',
       async (p, port) => {
-        const { message } = await port.answer(botId(p), p.askId as string, p.answer as 'allow' | 'not_now')
+        const { message } = await port.answer(botId(p), p.askId as string, p.answer as BotAskAnswer)
         return { message: fitted(remoteBotMessage(message, botId(p))) }
       },
       first((p, port, context) => {
         const kind = port.askKind(botId(p), p.askId as string)
-        // A memory export asks for a folder on this computer.
-        if (kind === 'export_memory') throw new NetError('forbidden', 'Answer this on the computer.')
+        // Letting an automation call a tool without asking is answered on this computer.
+        if (kind === 'let_alone') throw onComputerOnly()
         // "Use your threads" starts threads that run with full access: only a device this computer lets run Full access
         // may allow it. Not now works from any device.
-        if (kind === 'threads' && p.answer === 'allow' && limitOf(context) !== 'full')
-          throw new NetError('forbidden', 'Allow this on the computer.')
+        if (kind === 'threads' && p.answer === 'allow' && limitOf(context) !== 'full') throw fullAccessNeeded()
       })
     ),
     // A tap on a question's answer is the owner's chat message, as `bots.chat.send` is: held to the device's limit and
@@ -1013,13 +1310,31 @@ export function remoteBotMethods(options: {
       },
       first((p, port) => port.questionCheck(botId(p), p.questionId as string))
     ),
-    method('bots.actions.answer', async (p, port) => {
+    method('bots.actions.answer', async (p, port, context) => {
       actionSize(p, port)
-      return port.answerAction({ botId: botId(p), actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now' })
+      // The tap is the owner's, from this device: the result turn is held to its limit, as a message from it would be.
+      return port.answerAction({ botId: botId(p), actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now', from: { limit: limitOf(context), node: context.caller.node } })
     }, first((p, port) => {
       port.actionCheck({ botId: botId(p), actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now' })
       actionSize(p, port)
     })),
+    // The owner's Continue or Stop on what the bot holds past the limit between bots (#2045), as their Mousse window here
+    // answers it. A batch already answered, here or on another device, is `hold_settled`, before anything is taken; so
+    // is an answer that meets another one still sending (`chainHoldCheck`), never an uncertain outcome. Continue sends each held step once:
+    // a second answer, or a retry of this one, finds the batch settled.
+    method(
+      'bots.chainHold.answer',
+      async (p, port) => {
+        try {
+          return await port.answerChainHold(botId(p), p.holdId as string, p.answer as 'continue' | 'stop')
+        } catch (error) {
+          // Both refusals come before anything is sent or dropped.
+          refusal(error)
+        }
+      },
+      first((p, port) => port.chainHoldCheck(botId(p), p.holdId as string))
+    ),
+    method('bots.chat.react', async (p, port) => ({ message: fitted(remoteBotMessage(port.react(botId(p), p.messageId as string, p.emoji as string | null).message, botId(p))) })),
     method('bots.reminders.snooze', async (p, port) => fitted(remoteBotMessage(port.reminderSnooze(botId(p), p.messageId as string, p.choice as import('../../../shared/bots/personal/chat').BotSnoozeChoice), botId(p)))),
     method('bots.personal.pause', async (p, port) => ({ bot: remoteBotSummary(port.pause(botId(p)).bot) })),
     method('bots.personal.resume', async (p, port) => ({ bot: remoteBotSummary((await port.resume(botId(p))).bot) })),
@@ -1071,6 +1386,31 @@ export function remoteBotMethods(options: {
       const { bot } = await port.modelImageSet(botId(p), p.pick as BotModelPick | null)
       return { bot: remoteBotSummary(bot) }
     }),
+    // A custom slot of `/model` (added, changed or, with no pick, removed), on this computer's entries. What this
+    // computer would refuse (a base slot's name, a slot it doesn't have, a model no longer offered) is refused first.
+    method('bots.model.setCustom', async (p, port) => {
+      const { bot } = await port.modelCustomSet(botId(p), p.name as string, p.pick as BotModelPick | null, typeof p.description === 'string' ? p.description : undefined)
+      return { bot: remoteBotSummary(bot) }
+    }, first((p, port) => asked(() => port.customSlotCheck(botId(p), p.name as string, p.pick as BotModelPick | null, typeof p.description === 'string' ? p.description : undefined)))),
+    // `/clear`, `/forget`, `/forget history` and `/reset`, as the owner runs them here.
+    method('bots.chat.clear', async (p, port) => port.chatClear(botId(p))),
+    method('bots.memory.wipe', async (p, port) => port.memoryWipe(botId(p), p.keep === 'saved' ? 'saved' : undefined)),
+    // The memory export from another device, into a new folder of the one it picked here. It names the files it wrote
+    // by their place in that folder, never by their full paths here.
+    method('bots.memory.export', async (p, port) => {
+      const folder = saveFolderOf(p)
+      const { files } = await port.memoryExport(botId(p), folder)
+      return { files: files.map((file) => relative(folder, file)) }
+    }, first((p) => void saveFolderOf(p))),
+    method('bots.reset', async (p, port) => ({ bot: remoteBotSummary((await port.reset(botId(p))).bot) })),
+    // An automation the owner gives the bot from this device. It grants no permission: its runs use the permissions the
+    // bot holds, and act on the owner's threads no wider than this device may here, at each run (its limit saved now and
+    // its limit then, the narrower); once the device no longer reaches the bot, they only read them. Its time, its
+    // prompt, the bot's ceiling of schedules and a model no longer offered are refused first.
+    method('bots.schedules.add', async (p, port, context) =>
+      remoteBotDetail(await port.addSchedule(botId(p), p.when as BotSchedule['when'], p.prompt as string, typeof p.model === 'string' ? p.model : undefined, { limit: limitOf(context), node: context.caller.node })),
+      first((p, port) => asked(() => port.scheduleCheck(botId(p), p.when as BotSchedule['when'], p.prompt as string, typeof p.model === 'string' ? p.model : undefined)))
+    ),
     method('bots.devices.get', async (p, _port, context) => devicesView(botId(p), context.caller.node)),
     method(
       'bots.devices.set',
@@ -1107,14 +1447,13 @@ export function remoteBotMethods(options: {
         // Full bot access never widens thread access: Allow everything gives "use your threads" too, so turning it on
         // needs Full access here, as that permission does. Turning it off works from any device at Full.
         if (p.permissionId === BOT_FULL_TRUST_PERMISSION) {
-          if (p.enabled && limitOf(context) !== 'full') throw new NetError('forbidden', 'Allow this on the computer.')
+          if (p.enabled && limitOf(context) !== 'full') throw fullAccessNeeded()
           return
         }
         const permission = port.get(botId(p)).permissions.find((item) => item.id === p.permissionId)
         if (!permission) gone('This permission')
         // Same rule as Allow on its card. The fingerprint is the permission's canonical request.
-        if (p.enabled && limitOf(context) !== 'full' && permission?.needsFullAccess === true)
-          throw new NetError('forbidden', 'Allow this on the computer.')
+        if (p.enabled && limitOf(context) !== 'full' && permission?.needsFullAccess === true) throw fullAccessNeeded()
       })
     ),
     method(
@@ -1137,6 +1476,70 @@ export function remoteBotMethods(options: {
       first((p, port) => {
         const id = (p.id as string).replace(/v[0-9]+$/, '')
         if (!port.memoryList(botId(p)).entries.some((entry) => entry.id === id && entry.status === 'active')) gone('This memory')
+      })
+    ),
+    // Moving a personal bot between computers (Full bot access on both computers).
+    method('bots.transfer.prepare', async (p, port) => {
+      try {
+        return await port.transferPrepare(botId(p), p.transferId as string)
+      } catch (error) {
+        refusal(error)
+      }
+    }),
+    method('bots.transfer.read', async (p, port) =>
+      port.transferRead(
+        botId(p),
+        p.transferId as string,
+        p.kind as 'bundle' | 'file',
+        p.path as string | undefined,
+        offsetOf(p)
+      )
+    ),
+    method('bots.transfer.finalize', async (p, port) => {
+      try {
+        return await port.transferFinalize(botId(p), p.transferId as string, p.action as 'commit' | 'abort')
+      } catch (error) {
+        refusal(error)
+      }
+    }),
+    method(
+      'bots.transfer.import',
+      async (p, port, context) => {
+        const transferId = p.transferId as string
+        try {
+          if (p.op === 'stage') {
+            return port.transferImportStage(transferId, {
+              kind: p.kind as 'bundle' | 'file',
+              ...(typeof p.path === 'string' ? { path: p.path } : {}),
+              size: p.size as number,
+              offset: p.offset as number,
+              dataB64: p.dataB64 as string
+            })
+          }
+          if (p.op === 'abort') {
+            return port.transferImportAbort(transferId)
+          }
+          const access = keepingCaller((p.access as BotDeviceAccess | undefined) ?? { mode: 'this_computer' }, context.caller.node)
+          const res = await port.transferImportCommit(transferId, {
+            bundleSize: p.bundleSize as number,
+            bundleSha256: p.bundleSha256 as string,
+            fileCount: p.fileCount as number,
+            access,
+            callerLimit: limitOf(context)
+          })
+          if ('imported' in res && res.imported) {
+            remember(context.execution, res.bot.id)
+            return { ...res, bot: remoteBotSummary(res.bot) }
+          }
+          return res
+        } catch (error) {
+          refusal(error)
+        }
+      },
+      first((p, _port, context) => {
+        if (p.op === 'commit' && p.access !== undefined) {
+          checkChosen(p.access as BotDeviceAccess, context.caller.node)
+        }
       })
     )
   ]

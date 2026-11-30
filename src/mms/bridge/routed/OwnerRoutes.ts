@@ -1,13 +1,16 @@
 import { createHash } from 'node:crypto'
+import { accessPresetOf } from '../../../shared/net/accessPresets'
 import { isLocalOnlyThread } from '../../../shared/threadLineage'
 import { threadFolderIsLocalOnly } from '../../data/localOnlyThreads'
 import { isAbsolute, win32 } from 'node:path'
-import { NetError, isBlobId, isId, type NodeId, type RpcArtifactRef } from '../../../shared/net'
+import { NetError, isBlobId, isId, type BlobId, type NodeId, type RpcArtifactRef } from '../../../shared/net'
 import type { NodeCapability } from '../../../shared/net'
 import {
   ROUTED_AGENT_BOT_KEY,
+  ROUTED_DISPLAY_ONLY_KEYS,
+  ROUTED_AGENT_CHAIN_KEY,
   ROUTED_AGENT_KEY,
-  ROUTED_FORBIDDEN_KEYS,
+  routedKeyForbidden,
   ROUTED_JOB_METHODS,
   ROUTED_LARGE_READS,
   ROUTED_LARGE_READS_PER_CALLER,
@@ -22,8 +25,11 @@ import {
   ROUTED_SNAPSHOT_MESSAGE_BYTES,
   ROUTED_STAGED_KEY,
   ROUTED_STAGED_MAX_PER_CALL,
+  ROUTED_STAGE_ITEM_BYTES,
+  ROUTED_STAGE_PART_BYTES,
   ROUTED_STREAM_KINDS,
   ROUTED_TRANSPORT_METHODS,
+  isSendId,
   isStageId,
   routedNetMethod,
   type RoutedPage,
@@ -68,6 +74,8 @@ import { RoutedTerminals, type TerminalClaim } from './terminals'
 import { withHiddenBots } from '../remote/botReach'
 import { withLegacySettledAtIn } from '../../../shared/archivedAt'
 import { parseRoutedAgentBot, parseRoutedAgentMark, RemoteAgentCalls, type RemoteAgentCall } from './remoteAgent'
+import { isBotId } from '../../bots/definitions/BotDefinitionStore'
+import { botTerminalOwner } from '../../../shared/bots/personal/terminal'
 
 /** Ids are text of this length at most, as in the protocol handlers. */
 const ID_MAX = 256
@@ -80,13 +88,21 @@ export interface RoutedStreamsPort {
    */
   open(
     caller: NodeId,
-    request: { kind: RoutedStreamKind; threadId?: string; ptyId?: string },
+    request: RoutedStreamRequest,
     stillAllowed?: () => void
   ): RoutedStreamOpened | Promise<RoutedStreamOpened>
   /** Stops serving the stream `caller` opened, which it no longer reads. Its records stay; it can open it again. */
-  close(caller: NodeId, request: { kind: RoutedStreamKind; threadId?: string; ptyId?: string }): void
+  close(caller: NodeId, request: RoutedStreamRequest): void
   /** Where the stream `caller` holds open for `threadId` is now, if it holds one. */
   head(caller: NodeId, threadId: string): { stream: string; epoch: number; seq: number } | undefined
+}
+
+/** A stream a computer asks for: a thread's, or a terminal of a thread (`threadId`) or of a bot (`botId`). */
+export interface RoutedStreamRequest {
+  kind: RoutedStreamKind
+  threadId?: string
+  botId?: string
+  ptyId?: string
 }
 
 export interface OwnerRoutesOptions {
@@ -98,7 +114,7 @@ export interface OwnerRoutesOptions {
   rpc: RpcDispatcher & { authorizedMethod(name: string, caller: RpcContext['caller']): unknown }
   /** What this computer lets each device do here. */
   policy: Pick<SqliteNodePolicy, 'get' | 'list' | 'onChange'>
-  audit: Pick<SqliteBridgeAudit, 'record' | 'countRead' | 'has' | 'countAgentCalls'>
+  audit: Pick<SqliteBridgeAudit, 'record' | 'countRead' | 'has'>
   /** Keeps a call owned by the profile, so it drains when the profile closes. */
   track<T>(work: Promise<T>): Promise<T>
   /**
@@ -127,7 +143,7 @@ export interface OwnerRoutesOptions {
    * The first terminal a device ever opens here. Where a window of this computer can show a desktop
    * notification it does (the daemon sends the event); a computer with no window has the audit row only.
    */
-  onFirstTerminal?: (info: { node: NodeId; name: string; threadId: string }) => void
+  onFirstTerminal?: (info: { node: NodeId; name: string; threadId?: string }) => void
   /**
    * The first time a device changes something on a thread here: a desktop notice for the owner, who is told
    * what that computer can now do and where to limit it. Written to the audit too (`thread.first_use`).
@@ -174,6 +190,67 @@ function exactKeys(
   return value
 }
 
+/** A part as base64: `ROUTED_STAGE_PART_BYTES` of bytes, rounded up to whole groups of four. */
+const STAGE_PART_B64 = Math.ceil(ROUTED_STAGE_PART_BYTES / 3) * 4
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
+
+/**
+ * One part of `routed.stage.part`: an offset and bytes, never more than one part's worth. The first part names the
+ * value's size and digest and no id; each later one names the id the first was given, and no size or digest.
+ */
+function validateStagePart(params: unknown): { offset: number; dataB64: string; size?: number; blob?: BlobId; stage?: string } {
+  const value = exactKeys('stage.part', ROUTED_TRANSPORT_METHODS['stage.part'].keys, params)
+  const { offset, dataB64, size, blob, stage } = value
+  const whole = (n: unknown, min: number, max: number): n is number => Number.isSafeInteger(n) && (n as number) >= min && (n as number) <= max
+  const ok = (test: boolean): void => {
+    if (!test) throw new NetError('bad_request')
+  }
+  ok(whole(offset, 0, ROUTED_STAGE_ITEM_BYTES))
+  ok(typeof dataB64 === 'string' && dataB64.length > 0 && dataB64.length <= STAGE_PART_B64 && dataB64.length % 4 === 0 && BASE64.test(dataB64))
+  if (stage === undefined) {
+    ok(offset === 0 && whole(size, 1, ROUTED_STAGE_ITEM_BYTES) && isBlobId(blob))
+    return { offset: offset as number, dataB64: dataB64 as string, size: size as number, blob: blob as BlobId }
+  }
+  ok(isStageId(stage) && size === undefined && blob === undefined)
+  return { offset: offset as number, dataB64: dataB64 as string, stage: stage as string }
+}
+
+/** `routed.stage.open`: the size and digest of a value about to be sent a part at a time. */
+function validateStageOpen(params: unknown): { size: number; blob: BlobId } {
+  const { size, blob } = exactKeys('stage.open', ROUTED_TRANSPORT_METHODS['stage.open'].keys, params)
+  if (!Number.isSafeInteger(size) || (size as number) < 1 || (size as number) > ROUTED_STAGE_ITEM_BYTES || !isBlobId(blob))
+    throw new NetError('bad_request')
+  return { size: size as number, blob }
+}
+
+/**
+ * `routed.send.open`: a send's id, the routed method whose call will name its values (one whose row stages values), and
+ * each value's size and digest, in order: at least one, never more than a call may stage.
+ */
+export function validateSendOpen(params: unknown): { send: string; method: string; items: Array<{ size: number; blob: BlobId }> } {
+  const { send, method, items } = exactKeys('send.open', ROUTED_TRANSPORT_METHODS['send.open'].keys, params)
+  if (
+    !isSendId(send) ||
+    typeof method !== 'string' ||
+    !Object.hasOwn(ROUTED_METHODS, method) ||
+    !ROUTED_METHODS[method]!.stageable?.length ||
+    !Array.isArray(items) ||
+    items.length < 1 ||
+    items.length > ROUTED_STAGED_MAX_PER_CALL
+  )
+    throw new NetError('bad_request')
+  return {
+    send,
+    method,
+    items: items.map((item: unknown) => {
+      const { size, blob } = isPlainObject(item) && Object.keys(item).sort().join() === 'blob,size' ? item : ({} as Record<string, unknown>)
+      if (!Number.isSafeInteger(size) || (size as number) < 1 || (size as number) > ROUTED_STAGE_ITEM_BYTES || !isBlobId(blob))
+        throw new NetError('bad_request')
+      return { size: size as number, blob }
+    })
+  }
+}
+
 /** A path given as a path of the caller's own disk, which a routed call never takes (only `projects.open` names one). */
 function looksAbsolute(path: string): boolean {
   return (
@@ -197,7 +274,7 @@ export function validateRoutedParams(
 ): Record<string, unknown> {
   if (!isPlainObject(value)) throw new NetError('bad_request', 'A routed call takes an object.')
   for (const key of Object.keys(value)) {
-    if ((ROUTED_FORBIDDEN_KEYS as readonly string[]).includes(key) || !row.keys.includes(key))
+    if (routedKeyForbidden(row, key) || !row.keys.includes(key))
       throw new NetError('bad_request', `${method} does not take ${key}.`)
     if (key === '__proto__' || key === 'constructor' || key === 'prototype')
       throw new NetError('bad_request')
@@ -229,6 +306,9 @@ export function validateRoutedParams(
     if (value[ROUTED_AGENT_KEY] === undefined) throw new NetError('bad_request', `${ROUTED_AGENT_BOT_KEY} comes only with ${ROUTED_AGENT_KEY}.`)
     parseRoutedAgentBot(value[ROUTED_AGENT_BOT_KEY])
   }
+  // So does the sender's chain, which only lets an agent's message be held there instead of refused.
+  if (value[ROUTED_AGENT_CHAIN_KEY] !== undefined && value[ROUTED_AGENT_KEY] === undefined)
+    throw new NetError('bad_request', `${ROUTED_AGENT_CHAIN_KEY} comes only with ${ROUTED_AGENT_KEY}.`)
   const threadKey = row.threadIds?.[0] ?? 'threadId'
   switch (row.target) {
     case 'thread':
@@ -248,6 +328,10 @@ export function validateRoutedParams(
       break
     }
     case 'computer':
+      break
+    // A bot's id is a name, never a path: it is the last part of the folder the owner opens (`bots/files/<botId>`).
+    case 'bot':
+      if (!isBotId(value.botId)) throw new NetError('bad_request', `${method} needs a bot's id.`)
       break
   }
   for (const key of [
@@ -291,9 +375,15 @@ export function validateRoutedParams(
       throw new NetError('bad_request', 'pty.resize needs cols and rows.')
   }
   // A terminal opened from another computer is a project shell, like the ones its own panel opens.
-  if (method === 'pty.create' && !isProjectShellAgentId(String(value.agentId)))
+  if ((method === 'pty.create' || method === 'pty.bot.create') && !isProjectShellAgentId(String(value.agentId)))
     throw new NetError('bad_request', 'A terminal from another computer is a project shell.')
   return value
+}
+
+/** `params` without `keys`, for what a retry is matched on; anything but a plain object is kept as it is. */
+function withoutKeys(params: unknown, keys: readonly string[]): unknown {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return params
+  return Object.fromEntries(Object.entries(params).filter(([key]) => !keys.includes(key)))
 }
 
 /**
@@ -317,7 +407,8 @@ export class OwnerRoutes {
       options.services,
       () => options.services.protocolSequence(),
       undefined,
-      (node) => options.policy.get(node).maxPermissionMode
+      (node) => options.policy.get(node).maxPermissionMode,
+      (node) => accessPresetOf(options.policy.get(node)) === 'full'
     )
     this.clock = options.clock ?? systemClock
     this.pages = options.pages ?? new ReplyPages(this.clock)
@@ -331,12 +422,12 @@ export class OwnerRoutes {
       sweepMs: options.terminalSweepMs
     })
     options.services.routedTerminals = this.terminals
+    // A held message from an agent of a device runs at Continue in what the device may do then (issue #2045).
+    options.services.orchestrator.remoteSenderPolicy = (node) => options.policy.get(node as NodeId)
     this.remoteAgent = new RemoteAgentCalls({
       services: options.services,
       policy: options.policy,
-      audit: options.audit,
-      deviceName: (node) => options.deviceName?.(node) ?? 'another computer',
-      clock: this.clock
+      deviceName: (node) => options.deviceName?.(node) ?? 'another computer'
     })
   }
   /** Calls marked as an agent's (`remoteAgent.ts`). */
@@ -427,6 +518,7 @@ export class OwnerRoutes {
         for (const key of ['threadId', 'ptyId'])
           if (value[key] !== undefined && !text(value[key]))
             throw new NetError('bad_request', `${key} is not valid.`)
+        if (value.botId !== undefined && !isBotId(value.botId)) throw new NetError('bad_request', 'botId is not valid.')
         return value
       }
       rpc.register({
@@ -485,23 +577,76 @@ export class OwnerRoutes {
             )
           )
       })
+    if (this.options.staging)
+      rpc.register({
+        ...common,
+        method: routedNetMethod('stage.open'),
+        capability: ROUTED_TRANSPORT_METHODS['stage.open'].capability,
+        mutating: true,
+        // Its answer is what the owner holds of the value, true whenever it was taken; the caller leaving changes none of it.
+        finishesOnCancel: true,
+        validate: validateStageOpen,
+        handle: (params, context) =>
+          track(
+            Promise.resolve().then(() =>
+              this.options.staging!.openParts(params as ReturnType<typeof validateStageOpen>, context.caller.node)
+            )
+          )
+      })
+    if (this.options.staging)
+      rpc.register({
+        ...common,
+        method: routedNetMethod('send.open'),
+        capability: ROUTED_TRANSPORT_METHODS['send.open'].capability,
+        mutating: true,
+        // Its answer is what the owner holds of the value, true whenever it was taken; the caller leaving changes none of it.
+        finishesOnCancel: true,
+        validate: validateSendOpen,
+        handle: (params, context) =>
+          track(
+            Promise.resolve().then(() =>
+              this.options.staging!.openSend(params as ReturnType<typeof validateSendOpen>, context.caller.node)
+            )
+          )
+      })
+    if (this.options.staging)
+      rpc.register({
+        ...common,
+        method: routedNetMethod('stage.part'),
+        capability: ROUTED_TRANSPORT_METHODS['stage.part'].capability,
+        mutating: true,
+        // Its answer is what the owner holds of the value, true whenever it was taken; the caller leaving changes none of it.
+        finishesOnCancel: true,
+        validate: validateStagePart,
+        handle: (params, context) => {
+          const part = params as ReturnType<typeof validateStagePart>
+          return track(
+            Promise.resolve().then(() =>
+              this.options.staging!.stagePart({ ...part, data: Buffer.from(part.dataB64, 'base64') }, context.caller.node)
+            )
+          )
+        }
+      })
   }
 
   private async openStream(
-    request: { kind: RoutedStreamKind; threadId?: string; ptyId?: string },
+    request: RoutedStreamRequest,
     context: RpcContext
   ): Promise<RoutedReply> {
     const { services, audit, policy, streams } = this.options
     const node = context.caller.node
     try {
-      const need = (key: 'threadId' | 'ptyId', wanted: boolean): void => {
+      const need = (key: 'threadId' | 'botId' | 'ptyId', wanted: boolean): void => {
         if ((request[key] !== undefined) !== wanted)
           throw new NetError(
             'bad_request',
             `A ${request.kind} stream ${wanted ? 'needs' : 'takes no'} ${key}.`
           )
       }
-      need('threadId', request.kind === 'thread' || request.kind === 'terminal')
+      // A terminal is a thread's or a bot's, never both.
+      const bot = request.kind === 'terminal' && request.botId !== undefined
+      need('threadId', request.kind === 'thread' || (request.kind === 'terminal' && !bot))
+      need('botId', bot)
       need('ptyId', request.kind === 'terminal')
       const shared = (): void => {
         if (request.threadId && !this.sharedThread(request.threadId))
@@ -522,11 +667,10 @@ export class OwnerRoutes {
         // The device's terminal switch decides whether it may see terminal output, here and on every record.
         if (!policy.get(node).terminal)
           throw new NetError('forbidden', undefined, { details: { reason: 'terminal_off' } })
-        if (
-          !(await this.belongs('pty', request.ptyId!, request.threadId!)) ||
-          !this.terminals.owns(node, request.ptyId!, request.threadId!)
-        )
-          throw notFoundFor('pty', request.ptyId!, request.threadId!)
+        // A bot's terminal is read by its bot (`botTerminalOwner`), as a thread's is by its thread.
+        const owner = bot ? botTerminalOwner(request.botId!) : request.threadId!
+        if (!(await this.belongs('pty', request.ptyId!, owner)) || (bot && !this.openedBy(node, request.ptyId!)))
+          throw notFoundFor('pty', request.ptyId!, owner)
       }
       const opened = await streams!.open(node, request, stillAllowed)
       audit.countRead(node, 0)
@@ -554,6 +698,8 @@ export class OwnerRoutes {
           ? { ledgerResultMaxBytes: ROUTED_LEDGER_RESULT_MAX_BYTES }
           : { ephemeral: true }),
       validate: (params) => validateRoutedParams(method, row, params),
+      // A display-only key (a bot's name and face) is no part of what a retry is matched on (#2010).
+      ...(ROUTED_DISPLAY_ONLY_KEYS[method] ? { ledgerMatch: (params: unknown) => withoutKeys(params, ROUTED_DISPLAY_ONLY_KEYS[method]!) } : {}),
       handle: (params, context) =>
         this.options.track(this.run(method, row, params as Record<string, unknown>, context))
     }
@@ -588,7 +734,9 @@ export class OwnerRoutes {
     if (method === 'projects.open' && typeof params.path === 'string')
       project = `path:${createHash('sha256').update(params.path).digest('hex').slice(0, 12)}`
     // The first terminal a device opens here is worth telling the owner (below). Read before this call's own row is written.
-    const firstTerminal = method === 'pty.create' && !audit.has(node, 'pty.create')
+    // A thread's terminal or a bot's: both are a shell here, opened, counted and ended alike.
+    const opensTerminal = method === 'pty.create' || method === 'pty.bot.create'
+    const firstTerminal = opensTerminal && !audit.has(node, 'pty.create') && !audit.has(node, 'pty.bot.create')
     // The first folder it registers as a project here, in the same way.
     const firstFolder = method === 'projects.open' && !audit.has(node, 'project.first_open')
     // The first change a device makes on a thread here, in any form (a send, a rename, a save, a Git action).
@@ -607,7 +755,7 @@ export class OwnerRoutes {
       // A save sent staged is a large one (up to 25 MiB): its text, its bytes and the file it replaces are all in memory
       // together, so a computer saves one at a time. A refusal, not a wait: the caller tries again when the first is done.
       if (
-        method === 'files.write' &&
+        (method === 'files.write' || method === 'files.save') &&
         isPlainObject(params[ROUTED_STAGED_KEY]) &&
         Object.hasOwn(params[ROUTED_STAGED_KEY] as object, 'content')
       ) {
@@ -620,7 +768,7 @@ export class OwnerRoutes {
         savingLarge = true
       }
       if (params[ROUTED_STAGED_KEY] !== undefined) {
-        const unstaged = this.unstage(params, node)
+        const unstaged = await this.unstage(params, node, method)
         params = unstaged.params
         stagedIds = unstaged.ids
       }
@@ -637,7 +785,7 @@ export class OwnerRoutes {
         }
         params = rest
       }
-      await this.assertOwned(method, row, params)
+      await this.assertOwned(node, method, row, params)
       if (method.startsWith('providers.')) {
         this.options.providerEvents?.admit(node, method, params)
         // Which program an agent is, and what it runs with, decide what runs here: as much as a terminal, so the same switch.
@@ -652,15 +800,16 @@ export class OwnerRoutes {
       // terminal, so the same switch.
       if (method === 'sourceControl.connect' && !this.options.policy.get(node).terminal)
         throw new DomainRpcError('forbidden', 'Connecting GitHub on that computer needs terminal access to it.')
-      // Terminals: a device types into, resizes and stops only the ones it opened, takes a slot before it starts one,
+      // Trusting a repository's Git settings lets Mousse run the programs its filters name (git-crypt, a local Git LFS)
+      // whenever it uses Git there: as much as a terminal, so the same switch.
+      if (method === 'projects.trustGitSettings' && !this.options.policy.get(node).terminal)
+        throw new DomainRpcError('forbidden', "Trusting a repository's Git settings on that computer needs terminal access to it.")
+      // Terminals: a device whose terminal switch is on (the row's own check) works in every terminal of the thread, as
+      // a window here does (the `owned` check above holds it to the thread's); it takes a slot before it starts one,
       // and each numbered input is applied once.
       if (method === 'pty.create') slot = this.terminals.claim(node, thread!, String(params.agentId))
-      // A device reads, types into, resizes and stops only the terminals it opened.
-      if (row.terminal && typeof params.ptyId === 'string') {
-        const ptyId = params.ptyId
-        if (!this.terminals.owns(node, ptyId, thread!)) throw notFoundFor('pty', ptyId, thread!)
-        if (method === 'pty.kill') this.terminals.markKilled(ptyId)
-      }
+      if (method === 'pty.bot.create') slot = this.terminals.claim(node, botTerminalOwner(String(params.botId)), String(params.agentId))
+      if ((method === 'pty.kill' || method === 'pty.bot.kill') && typeof params.ptyId === 'string') this.terminals.markKilled(node, params.ptyId)
       let result: unknown
       if (row.sequenced) {
         const verdict = await this.terminals.admitInput(node, params.ptyId as string, params.seq as number)
@@ -684,12 +833,14 @@ export class OwnerRoutes {
         if (row.durable || !this.options.policy.get(node).terminal) result = withHiddenLaunchSettings(result)
       }
       // A thread a bot started names that bot only to a computer that reaches it ("Started by a bot" otherwise).
-      if (!row.sequenced) result = withHiddenBots(result, this.options.services.botReach?.hiddenFor(node))
+      // A durable reply can be replayed from the ledger after a bot's Reach changes.
+      const reach = this.options.services.botReach
+      if (!row.sequenced) result = withHiddenBots(result, reach?.hiddenFor(node), !reach || row.durable)
       // A caller that runs an older Mousse reads a thread's archive time only as `settledAt`.
       if (!row.sequenced) result = withLegacySettledAtIn(result)
       if (method === 'projects.open')
         project = (result as { project?: { id?: string } }).project?.id ?? project
-      if (method === 'pty.create') {
+      if (opensTerminal) {
         const cancelled = slot!.cancelled
         slot!.finish()
         // The device lost its right while the shell was starting: the shell was stopped as it appeared.
@@ -703,7 +854,7 @@ export class OwnerRoutes {
         ok: true,
         result: row.durable
           ? withoutLocalLists(method, result)
-          : this.withTerminalState(method, result)
+          : this.withTerminalState(node, method, result)
       }
       const bytes = byteLength(reply)
       if (stagedIds.length) {
@@ -751,7 +902,8 @@ export class OwnerRoutes {
           this.options.onFirstTerminal?.({
             node,
             name: this.options.deviceName?.(node) ?? 'Another computer',
-            threadId: thread!
+            // A bot's terminal is no thread's.
+            ...(thread ? { threadId: thread } : {})
           })
         } catch {
           // A notice that cannot be shown does not undo the terminal.
@@ -804,16 +956,16 @@ export class OwnerRoutes {
     }
   }
 
-  /** What a device needs to know about a terminal it reads: where this computer's input numbers are (`lastSeq`). */
-  private withTerminalState(method: string, result: unknown): unknown {
+  /** What a device needs to know about a terminal it reads: where this computer is in its input numbers (`lastSeq`). */
+  private withTerminalState(node: NodeId, method: string, result: unknown): unknown {
     if (!isPlainObject(result)) return result
-    if ((method === 'pty.isAlive' || method === 'pty.lookup') && result.alive === true)
-      return { ...result, lastSeq: this.terminals.lastSeq(String(result.ptyId)) }
+    if ((method === 'pty.isAlive' || method === 'pty.bot.isAlive' || method === 'pty.lookup') && result.alive === true)
+      return { ...result, lastSeq: this.terminals.lastSeq(node, String(result.ptyId)) }
     if (method === 'pty.list' && Array.isArray(result.ptys))
       return {
         ...result,
         ptys: result.ptys.map((entry) =>
-          isPlainObject(entry) ? { ...entry, lastSeq: this.terminals.lastSeq(String(entry.ptyId)) } : entry
+          isPlainObject(entry) ? { ...entry, lastSeq: this.terminals.lastSeq(node, String(entry.ptyId)) } : entry
         )
       }
     return result
@@ -865,16 +1017,17 @@ export class OwnerRoutes {
    * inline call would have carried, and the handler checks it the same way. The row's checks do not look
    * at a value's content, so a check of that kind added to a row later has to look at staged values too.
    */
-  private unstage(
+  private async unstage(
     params: Record<string, unknown>,
-    node: NodeId
-  ): { params: Record<string, unknown>; ids: string[] } {
+    node: NodeId,
+    method: string
+  ): Promise<{ params: Record<string, unknown>; ids: string[] }> {
     const { staging } = this.options
     if (!staging)
       throw new DomainRpcError('stage_unavailable', 'This computer does not take staged values.')
     const named = params[ROUTED_STAGED_KEY] as Record<string, string>
     const ids = Object.values(named)
-    const bytes = staging.resolve(node, ids)
+    const bytes = await staging.resolve(node, ids, method)
     const { [ROUTED_STAGED_KEY]: _staged, ...rest } = params
     const filled: Record<string, unknown> = { ...rest }
     for (const [key, id] of Object.entries(named)) {
@@ -940,7 +1093,16 @@ export class OwnerRoutes {
   }
 
   /** The thread, project and secondary ids the call names are this profile's, and the thread's. */
+  /**
+   * A bot's terminal is the computer's that opened it, and no other's: bots' ids are the callers' own, so two computers
+   * naming the same id never reach each other's shells, nor one a person here opened.
+   */
+  private openedBy(node: NodeId, ptyId: string): boolean {
+    return this.terminals.holderOf(ptyId)?.node === node
+  }
+
   private async assertOwned(
+    node: NodeId,
     method: string,
     row: RoutedRow,
     params: Record<string, unknown>
@@ -969,7 +1131,7 @@ export class OwnerRoutes {
     // A folder call on a thread without a folder has nothing to read or change; say so instead of failing inside Git.
     // A save names its thread only, but it needs the thread's folder just the same.
     if (
-      (row.target === 'folder' || method === 'files.write') &&
+      (row.target === 'folder' || method === 'files.write' || method === 'files.save') &&
       typeof threadId === 'string' &&
       !resolveThreadProjectPath(services.projects, services.threads, threadId)
     )
@@ -985,11 +1147,14 @@ export class OwnerRoutes {
       throw new DomainRpcError('thread_not_found', 'Thread not found', {
         threadId: params.originThreadId
       })
+    // What a secondary id must belong to: the thread, or on a bot's row the bot's terminals (`botTerminalOwner`).
+    const owner = row.target === 'bot' ? botTerminalOwner(String(params.botId)) : threadId
     for (const [key, kind] of Object.entries(row.owned ?? {})) {
       const id = params[key]
       if (typeof id !== 'string' || kind === 'thread') continue
-      if (typeof threadId !== 'string') throw new NetError('bad_request')
-      if (!(await this.belongs(kind, id, threadId))) throw notFoundFor(kind, id, threadId)
+      if (typeof owner !== 'string') throw new NetError('bad_request')
+      if (!(await this.belongs(kind, id, owner))) throw notFoundFor(kind, id, owner)
+      if (row.target === 'bot' && kind === 'pty' && !this.openedBy(node, id)) throw notFoundFor(kind, id, owner)
     }
     if (method.startsWith('scheduled.')) this.assertAutomation(method, params)
   }
@@ -1080,7 +1245,7 @@ export class OwnerRoutes {
           node: context.caller.node
         })
       )
-      if (method !== 'projects.open') return result
+      if (method !== 'projects.open' && method !== 'projects.setPath') return result
       // A folder the backend will not register answers `{ ok: false, error }` inside a successful result so a
       // phone sees the reason; here it is a refusal like any other.
       const opened = result as { ok?: boolean; error?: string; project?: unknown }
@@ -1121,6 +1286,7 @@ export class OwnerRoutes {
         node,
         user: context.caller.user,
         maxPermissionMode: policy.get(node).maxPermissionMode,
+        ...(accessPresetOf(policy.get(node)) === 'full' ? { fullControl: true } : {}),
         // A terminal is the device's from the moment its shell exists, so a block that lands while it starts catches it.
         ...(slot ? { onTerminalCreated: (ptyId: string) => slot.created(ptyId) } : {})
       },

@@ -1,15 +1,19 @@
-import type { BotDetail, BotSummary, BotWorkItem, BotLaunchedThread } from '../../../shared/bots/personal/chat'
+import type { BotChatMessage, BotDetail, BotSummary, BotWorkItem, BotLaunchedThread } from '../../../shared/bots/personal/chat'
 import type { BotModelPick } from '../../../shared/bots/personal/definition'
 import type { BotsPersonalV2Result } from '../../../shared/bots/personal/methods'
 import type { LlmProviderOption } from '../../../shared/settings'
 import { botsClient, useBotsStore, type BotConfirmCommand } from '../../stores/botsStore'
 import { noteBotStopAsked } from '../../stores/botLiveReplies'
 import { errorText } from '../../services/personalBotsClient'
-import { baseSlotOf, parseBotCommand, resolveModelWord, type BotCommand } from './botCommands'
+import { baseSlotOf, isSetupCommand, parseBotCommand, resolveModelWord, type BotCommand } from './botCommands'
+import { botSetupBlock } from './botSetup'
+import type { VoiceSendOptions } from '../../voice/voiceTarget'
 
 /**
  * Runs the owner's `/` commands in a bot's chat (`botCommands.ts` reads them). Nothing here reaches the bot: each
- * command calls the service's own methods, and its result is a line in the chat for the owner alone (`addNote`).
+ * command calls the service's own methods (for a bot of another computer, that computer's), and its result is a line
+ * in the chat for the owner alone (`addNote`). None of them acts on this computer's files or windows but `/memory`,
+ * which opens Memory here.
  */
 
 type ModelInfo = BotsPersonalV2Result<'bots.model.get'>
@@ -22,18 +26,23 @@ const fail = (botId: string, text: string) => store().addNote(botId, text, true)
  * Sends what the bot's composer holds. A `/` command runs here and is never sent (the box empties); anything else goes
  * to the bot as before.
  */
-export async function submitBotChat(botId: string): Promise<void> {
-  // The commands set a bot up, which a bot of another computer is on its own computer: there, `/` is just words.
-  if (store().bots.find((entry) => entry.id === botId)?.lives) return store().send(botId)
+export async function submitBotChat(botId: string, spokenText?: string, onSaved?: (message: BotChatMessage) => void, options?: VoiceSendOptions): Promise<void> {
+  if (spokenText !== undefined) return store().send(botId, spokenText, onSaved, options)
   const command = parseBotCommand(store().drafts[botId] ?? '')
   if (!command) return store().send(botId)
   store().setDraft(botId, '')
   await runBotCommand(botId, command)
 }
 
-/** Runs one command; `/forget` and `/reset` only open their confirm, which calls `runConfirmed`. */
+/**
+ * Runs one command; `/forget` and `/reset` only open their confirm, which calls `runConfirmed`. A bot of another
+ * computer runs them there, by its qualified id, as they run here: a command that sets it up needs Full bot access
+ * there while that computer is reached, and says so here without asking otherwise.
+ */
 export async function runBotCommand(botId: string, command: BotCommand): Promise<void> {
   const bot = store().bots.find((entry) => entry.id === botId)
+  const blocked = bot && isSetupCommand(command) ? botSetupBlock(bot) : undefined
+  if (blocked) return fail(botId, `${blocked}.`)
   try {
     switch (command.kind) {
       case 'unknown': return fail(botId, `/${command.name} isn't a command. Type / to see them.`)

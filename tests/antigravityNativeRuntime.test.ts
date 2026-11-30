@@ -219,6 +219,24 @@ describe('which Antigravity runs', () => {
     expect(fetchFile.mock.calls.filter(([url]) => String(url).endsWith('.exe'))).toHaveLength(1)
   })
 
+  it('after Roll back, the update on its own leaves the newer release alone; Update still installs it', async () => {
+    const first = setup({ feed: '1.5.12' })
+    await first.service.install()
+    first.feed.version = '1.5.13'
+    await first.service.install()
+    expect(first.service.keptVersion()).toBe('1.5.12')
+    await first.service.restore()
+    expect(first.service.managedRuntime()?.version).toBe('1.5.12')
+    expect(first.service.keptVersion()).toBe('1.5.13')
+    const { service, driver, fetchFile } = setup({ home: first.home, feed: '1.5.13' })
+    void driver.latestVersion
+    await vi.waitFor(() => expect(fetchFile).toHaveBeenCalled())
+    await flush()
+    expect(service.managedRuntime()?.version).toBe('1.5.12')
+    await service.install()
+    expect(service.managedRuntime()?.version).toBe('1.5.13')
+  })
+
   it('waits while a turn runs', async () => {
     const first = setup({ feed: '1.5.12' })
     await first.service.install()
@@ -487,6 +505,41 @@ describe('launching each runtime', () => {
     expect(start('native', agy, dir).env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined()
   })
 
+  it("starts an added entry's bot on the sign-in in the entry's app data, from a home and settings of its own; the first entry's bot is unchanged", async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mousse-agy-launch-'))
+    homes.push(dir)
+    const agy = join(dir, 'agy.exe')
+    writeFileSync(agy, 'agy with cli dir')
+    spawned.help = 'Flags:\n  --cli_dir_name   Subdirectory under app_data_dir\n  --include-default-customizations  Include default customizations (default true)\n'
+    const stateDir = join(dir, 'harness', 'antigravity_antigravity-2')
+    const home = join(stateDir, 'home')
+    mkdirSync(stateDir, { recursive: true })
+    writeFileSync(join(stateDir, 'settings.json'), JSON.stringify({ nativeSignedIn: true, homeSignIn: true, models: [{ id: 'account-model', label: 'Account Model' }] }))
+    const service = new AntigravityProviderService(dir, dir, new UserQuestionService(), undefined, {
+      entry: { instanceId: 'antigravity:antigravity-2', stateDir, home },
+      launch: () => ({ binaryPath: agy, args: ['--user-flag'], env: { USER_VAR: '1' } })
+    })
+    services.push(service)
+    const stop = new AbortController()
+    const turn = service.chat({ threadId: 't', cwd: dir, model: 'account-model', prompt: 'hi', bot: true, botAuthority: { check: vi.fn() } as never, onText: () => {}, signal: stop.signal }).catch(() => undefined)
+    await vi.waitFor(() => expect(spawned.calls).toHaveLength(1))
+    stop.abort()
+    await turn
+    const call = spawned.calls[0]!
+    // `agy` keeps the entry's sign-in file in `<gemini-dir>/<app-data-dir>`; the bot's home has none.
+    expect(call.args).toEqual(['acp', '--gemini-dir', join(home, 'bot-gemini-home'), '--app-data-dir', join('..', 'gemini-home', 'antigravity-acp'),
+      '--cli_dir_name', 'bot', '--include-default-customizations=false'])
+    expect(call.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('1')
+    expect(call.env.USER_VAR).toBeUndefined()
+    // Its settings are its own: what a person's session saves in the entry's settings is not read.
+    const appData = join(home, 'gemini-home', 'antigravity-acp')
+    expect(JSON.parse(readFileSync(join(appData, 'bot', 'settings.json'), 'utf8'))).toEqual({ auth: { type: 'oauth-personal' } })
+    expect(existsSync(join(appData, 'settings.json'))).toBe(false)
+    // The first entry's bot signs in from this computer's keyring, in its own home as before.
+    antigravityConnectionFactory({ profileDir: dir, profileHome: dir, runtime: () => ({ kind: 'native', binary: agy, source: 'managed' }), args: () => [], env: (base) => base })({ handlers: {}, bot: true } as never)
+    expect(spawned.calls.at(-1)!.args).toEqual(['acp', '--gemini-dir', join(dir, 'bot-gemini-home'), '--app-data-dir', 'antigravity-acp', '--include-default-customizations=false'])
+  })
+
   it('starts the 1.1.1 server as before', () => {
     const dir = mkdtempSync(join(tmpdir(), 'mousse-agy-launch-'))
     homes.push(dir)
@@ -494,5 +547,33 @@ describe('launching each runtime', () => {
     expect(call.args).toEqual([...(process.platform === 'linux' ? ['--uid='] : []), '--user-flag'])
     expect(call.env.AGY_ACP_FORCE_FILE_STORAGE).toBe('1')
     expect(call.env.ANTIGRAVITY_HARNESS_PATH).toBe(join(dir, process.platform === 'win32' ? 'localharness_external.exe' : 'localharness_external'))
+  })
+})
+
+describe('while agy update replaces the user\'s agy', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('keeps the agy it found until the update ends, then looks it up again', async () => {
+    const first = setup()
+    await first.service.install()
+    // Mousse's own agy is installed too: the copy a missing user agy falls back to.
+    const { service, driver, paths } = setup({ home: first.home, gatewayLookup: true })
+    let found: string | undefined = paths.userAgy
+    const runtime = runtimeOf(driver, () => found)
+    const runs = async () => (await service.cliConfig()).resolvedBinaryPath
+    expect(await runs()).toBe(paths.userAgy)
+
+    vi.useFakeTimers({ toFake: ['Date'] })
+    runtime.holdExecutable?.(true)
+    // The update moved the file aside, for longer than a lookup is kept.
+    found = undefined
+    vi.setSystemTime(Date.now() + 60_000)
+    expect(await runs()).toBe(paths.userAgy)
+    expect(service.managedRuntime()).toBeUndefined()
+
+    // Once it ends, the next read looks again: here the update left no agy, so Mousse's own runs.
+    runtime.holdExecutable?.(false)
+    expect(await runs()).toBe(service.managedRuntime()?.path)
+    expect(service.managedRuntime()).toBeDefined()
   })
 })

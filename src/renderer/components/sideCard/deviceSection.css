@@ -120,6 +120,14 @@
   white-space: nowrap;
 }
 
+/* A computer whose projects could not be read: picking its row reads them again. */
+.side-card-device-item-note {
+  flex-shrink: 0;
+  margin-left: auto;
+  display: inline-flex;
+  color: var(--text-secondary);
+}
+
 .side-card-device-note {
   padding: 2px var(--ui-menu-row-x) 4px;
   color: var(--ui-faint);

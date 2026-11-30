@@ -14,6 +14,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
 import { BotWatchers, watcherMatchProblem } from '../../src/mms/bots/watchers'
+import { registerPersonalBotMethods } from '../../src/mms/bots/registerMethods'
+import { DomainHandlerRegistry } from '../../src/mms/protocol/domainRegistry'
+import type { HandlerContext } from '../../src/mms/protocol/handlers'
+import { remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
+import type { RpcContext } from '../../src/mms/net/contracts'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
@@ -40,7 +45,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }))
 beforeEach(async () => {
   f = botFixture()
   await f.bots.reconcileOnStartup()
-  botId = (await createBot(f, { name: 'Pip', reply: 'Hello.' })).botId
+  botId = (await createBot(f, { name: 'Pip', reply: 'Hello.', commands: false })).botId
 })
 
 afterEach(() => f.close())
@@ -84,6 +89,24 @@ async function watch(mode: string, extra: { match?: string; minutes?: number } =
   return { ...started, pidFile, turn }
 }
 
+/** Stop on a command's line, or `/stop`, from this computer's window: `bots.work.stop` with the watcher's id. */
+async function windowStop(bot: string, workId: string): Promise<unknown> {
+  const domains = new DomainHandlerRegistry()
+  registerPersonalBotMethods(domains, () => f.bots.service)
+  const gui = { connection: { id: 'c', binding: { profileId: 'p1', epoch: 1 }, capabilities: new Set<string>(), clientType: 'gui' } } as unknown as HandlerContext
+  return domains.dispatch(gui, 'bots.work.stop', { botId: bot, workId })
+}
+
+/** The same from another of the owner's devices: the remote row, as the dispatcher runs a new call. */
+async function remoteStop(bot: string, workId: string): Promise<unknown> {
+  const method = remoteBotMethods({ bots: () => f.bots.service }).find((entry) => entry.method === 'bots.work.stop')!
+  const device = { caller: { node: 'n', user: 'u' } } as unknown as RpcContext
+  const params = method.validate!({ botId: bot, workId })
+  method.authorize?.(params, device)
+  await method.authorizeNew?.(params, device)
+  return method.handle(params, device)
+}
+
 /** The wake a watcher fired, delivered: its chat turn's input. */
 async function woken(watcherId: string): Promise<string> {
   await until(() => f.store.reminder(watcherId)?.fired !== null)
@@ -94,6 +117,19 @@ async function woken(watcherId: string): Promise<string> {
 
 describe('a watcher ends and wakes the bot once', () => {
   beforeEach(allowCommands)
+
+  it('one started in a turn held to another device keeps that device: the wake it ends with is held to it too', async () => {
+    const pidFile = join(dir, `phone-${Math.random().toString(16).slice(2)}.pid`)
+    await f.bots.service.chatSend({ botId, text: 'From my phone: watch the build', clientRequestId: 'phone-watch', from: { limit: 'ask', node: 'n_phone' } })
+    const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+    const turn = await start(f, activation.id)
+    const { watcherId } = f.bots.tools.watchers!.start(botId, activation.id, { command: command('exit', pidFile), brief: 'Tell them how the build went.', title: 'Nightly build' })
+    await finish(f, turn.payload, 'completed', { text: "I'll tell you when the build is done." })
+    expect(f.store.reminder(watcherId)!.device).toEqual({ limit: 'ask', node: 'n_phone' })
+    await until(() => f.store.reminder(watcherId)?.fired !== null)
+    await f.bots.deliverDueReminders()
+    expect(f.bots.ownerTurn(wakeTurn(watcherId)!.id)).toEqual({ limit: 'ask' })
+  })
 
   it('when its command exits: with the exit code and the end of its output, framed as data; its card shows on the reply', async () => {
     const { watcherId, turn } = await watch('exit')
@@ -165,6 +201,8 @@ describe('a watcher stopped wakes nothing and leaves no process', () => {
   it.each([
     ['by the bot (watch_stop)', () => (id: string) => f.bots.tools.watchers!.stop(botId, id)],
     ['by the owner (Stop in the chat)', () => (id: string) => void f.bots.stopWork(botId, id)],
+    ['by the owner from this computer’s window (bots.work.stop)', () => (id: string) => void windowStop(botId, id)],
+    ['by the owner from another device (`/stop` on a bot of another computer)', () => (id: string) => void remoteStop(botId, id)],
     ['by pausing the bot', () => () => f.bots.pauseBot(botId)]
   ])('%s', async (_name, how) => {
     const { watcherId, pidFile } = await watch('sleep')
@@ -176,6 +214,18 @@ describe('a watcher stopped wakes nothing and leaves no process', () => {
     expect(f.store.reminder(watcherId)).toMatchObject({ status: 'cancelled' })
     expect(wakeTurn(watcherId)).toBeUndefined()
     expect(f.bots.service.list().bots.find((bot) => bot.id === botId)?.watchers).toBeUndefined()
+  })
+
+  it('a Stop that names another bot stops nothing, from this computer’s window or another device', async () => {
+    const { watcherId, pidFile } = await watch('sleep')
+    const pid = await pidOf(pidFile)
+    const other = (await createBot(f, { name: 'Other', reply: 'Hi.' })).botId
+    expect(await remoteStop(other, watcherId)).toEqual({ stopped: false })
+    await expect(windowStop(other, watcherId)).rejects.toMatchObject({ code: 'work_not_found' })
+    expect(alive(pid)).toBe(true)
+    expect(f.store.reminder(watcherId)?.status).not.toBe('cancelled')
+    await f.bots.stopWork(botId, watcherId)
+    await until(() => !alive(pid))
   })
 })
 
@@ -209,6 +259,63 @@ describe('who may start one', () => {
     const turn = await chat('Watch the build', 'm1')
     expect(() => f.bots.tools.watchers!.start(botId, turn.activation.id, { command: command('sleep', join(dir, 'never.pid')), brief: 'x' })).toThrow('run commands')
     expect(f.store.waitingReminders(botId)).toEqual([])
+  })
+
+  /** The owner allows Full commands (on top of Run commands), as on the bot's ask. */
+  async function allowFullCommands() {
+    const activation = await f.bots.activate({ botId, input: 'Run', clientRequestId: 'grant-full' })
+    const turn = await start(f, activation.id)
+    turn.prepared.authority.escalate!({ permission: { tool: 'shell_full' }, reason: 'To clean up.' })
+    await finish(f, turn.payload, 'completed', { text: 'Asked.' })
+    for (const ask of f.store.openAsks(botId)) await f.bots.service.answer(botId, ask.id, 'allow')
+    await flush()
+    expect(f.store.activeGrant(botId)!.manifest.tools).toContain('shell_full')
+  }
+  // A destructive command that is harmless here: it overwrites a file outside the bot's folders, in the test's own folder.
+  const destructive = (pidFile: string) => `${command('sleep', pidFile)} > "${join(dir, 'out.txt')}"`
+
+  it('a destructive command from the chat runs only under the bot\'s Full commands, read from its grant', async () => {
+    await allowCommands()
+    const turn = await chat('Watch the build', 'm1')
+    expect(() => f.bots.tools.watchers!.start(botId, turn.activation.id, { command: destructive(join(dir, 'never.pid')), brief: 'x' })).toThrow("owner's OK")
+    // Allowed while the chat turn runs: the same turn may start it now, as the grant gives it now.
+    await allowFullCommands()
+    const pidFile = join(dir, `full-${Math.random().toString(16).slice(2)}.pid`)
+    expect(f.bots.tools.watchers!.start(botId, turn.activation.id, { command: destructive(pidFile), brief: 'x' })).toMatchObject({ watcherId: expect.any(String) })
+    await finish(f, turn.payload, 'completed', { text: 'Watching.' })
+    const pid = await pidOf(pidFile)
+    // Full commands switched off: the destructive command it started on them stops; an ordinary one runs on.
+    const ordinary = await watch('sleep')
+    const ordinaryPid = await pidOf(ordinary.pidFile)
+    const row = f.bots.service.get(botId).permissions.find((item) => item.title === 'run full commands')!
+    f.bots.service.setPermission(botId, row.id, false)
+    await until(() => !alive(pid))
+    expect(alive(ordinaryPid)).toBe(true)
+    expect(f.bots.tools.watchers!.list(botId).map((view) => view.id)).toEqual([ordinary.watcherId])
+    f.bots.tools.watchers!.stop(botId, ordinary.watcherId)
+    await until(() => !alive(ordinaryPid))
+  })
+
+  // The bot holds Full commands, but its main thread is narrowed: a chat turn holds Full commands only when the narrow keeps them.
+  it.each([
+    ['narrowed to Run commands', ['read', 'shell'], false],
+    ['narrowed to Full commands', ['read', 'shell', 'shell_full'], true]
+  ])('a chat turn %s starts a destructive command only when its turn holds Full commands', async (_name, tools, starts) => {
+    await allowCommands()
+    await allowFullCommands()
+    const definitions = f.host.definitions
+    const current = definitions.revision(botId, f.store.registry(botId)!.revision!)!
+    f.store.setPublished(botId, definitions.publishRevision({ ...current, main: { ...current.main, narrow: { tools } } }).revision!)
+    const turn = await chat('Clean up', 'm1')
+    const spawn = vi.spyOn(BotWatchers.prototype, 'start').mockImplementation(() => {})
+    try {
+      const call = () => f.bots.tools.watchers!.start(botId, turn.activation.id, { command: destructive(join(dir, 'never.pid')), brief: 'x' })
+      if (starts) expect(call()).toMatchObject({ watcherId: expect.any(String) })
+      else expect(call).toThrow("owner's OK")
+      expect(spawn).toHaveBeenCalledTimes(starts ? 1 : 0)
+    } finally {
+      spawn.mockRestore()
+    }
   })
 
   it('work starts one detached (#1360): the run ends with its report, the chat runs while the command does, and the chat wakes when it ends', async () => {

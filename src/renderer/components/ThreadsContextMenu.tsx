@@ -51,7 +51,7 @@ export interface ThreadsContextMenuTarget {
   path?: string
   /** Threads only: when it archives itself (`Thread.expiresAt`). */
   expiresAt?: string
-  /** Threads only: its expiry can be set here (a thread of this computer that is not a subagent). */
+  /** Threads only: its expiry can be set here (any thread that is not a subagent, wherever it runs). */
   canExpire?: boolean
   /** Threads only: at expiry a running turn is stopped (`Thread.expiryStopsRun`); kept when the time changes. */
   expiryStopsRun?: boolean
@@ -334,7 +334,7 @@ export function ThreadsContextMenu({
           )}
         </Submenu>
       )}
-      {target.type === 'project' && onTrustGitSettings && !target.node && (
+      {target.type === 'project' && onTrustGitSettings && (
         <Submenu icon={<GitBranch />} label="Git">
           <button
             type="button"
@@ -363,17 +363,15 @@ export function ThreadsContextMenu({
           onClick={onRemove}
         >
           <DeleteRegular />
-          <span>Remove project…</span>
+          <span>Remove project</span>
         </button>
       )}
-      {/* A thread is archived before it can be deleted; deleting is permanent and stays on the thread's computer. */}
+      {/* A thread is archived before it can be deleted; deleting is permanent, on the computer that runs the thread. */}
       {target.type === 'thread' && target.archived && (
         <button
           type="button"
           className="threads-context-menu-item threads-context-menu-item-danger"
           role="menuitem"
-          disabled={Boolean(target.node)}
-          title={target.node ? `Delete on ${target.computerName ?? 'its computer'}` : undefined}
           onClick={onRemove}
         >
           <DeleteRegular />
@@ -405,6 +403,18 @@ export function ThreadsTabMenu({ x, y, onClose, onHideAllBotThreads }: { x: numb
   )
 }
 
+/** An unsent new chat's menu: it has nothing to rename, pin or archive yet, only its draft to throw away. */
+export function UnsentChatMenu({ x, y, onClose, onDiscard }: { x: number; y: number; onClose: () => void; onDiscard: () => void }) {
+  return (
+    <MenuFrame x={x} y={y} label="Draft" onClose={onClose}>
+      <button type="button" className="threads-context-menu-item threads-context-menu-item-danger" role="menuitem" onClick={onDiscard}>
+        <DeleteRegular />
+        <span>Discard draft</span>
+      </button>
+    </MenuFrame>
+  )
+}
+
 /** What a bot's row menu does: its marks on this computer, its checklist, and (this computer's bots) its setup. */
 export type BotRowAction = 'pin' | 'read' | 'unread' | 'mute' | 'hide' | 'checklist' | 'about' | 'rename' | 'look' | 'pause' | 'private' | 'delete'
 
@@ -422,9 +432,10 @@ export interface BotRowMenuTarget {
   offlineComputer?: string
   /**
    * What is set up on the bot itself. `off`: why it can't be from here (a bot of another computer that is offline, or
-   * where this computer has only Use bot access); the items show greyed with it as their tooltip.
+   * where this computer has only Use bot access); the items show greyed with it as their tooltip. `builtIn`: a built-in
+   * bot (Mousse), which has no Delete.
    */
-  setup?: { paused: boolean; canWall: boolean; off?: string; wallTitle?: string }
+  setup?: { paused: boolean; canWall: boolean; off?: string; wallTitle?: string; builtIn?: boolean }
 }
 
 /**
@@ -465,8 +476,10 @@ export function BotRowMenu({ x, y, target, onClose, onAction }: { x: number; y: 
           {item('look', <Image />, 'Change look', { off: setup.off })}
           {item('pause', setup.paused ? <Play /> : <Pause />, setup.paused ? 'Resume' : 'Pause', { off: setup.off })}
           {setup.canWall && item('private', <Lock />, 'Make private', { title: setup.wallTitle ?? 'Only this computer reaches it. Change it in About.', off: setup.off })}
-          <Separator />
-          {item('delete', <DeleteRegular />, 'Delete bot', { danger: true, off: setup.off })}
+          {!setup.builtIn && <>
+            <Separator />
+            {item('delete', <DeleteRegular />, 'Delete bot', { danger: true, off: setup.off })}
+          </>}
         </>
       )}
     </MenuFrame>

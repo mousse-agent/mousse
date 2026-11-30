@@ -14,6 +14,7 @@ import { useChangesStore } from '../../src/renderer/stores/changesStore'
 import { DocumentPanel } from '../../src/renderer/components/DocumentPanel'
 import { ToastHost, dismissToast } from '../../src/renderer/components/ui/Toast'
 import { turnFileOpen } from '../../src/renderer/components/changes/turnFileOpen'
+import { NO_COMPUTERS, useComputersStore } from '../../src/renderer/lib/computers'
 import type { ReviewFilesResult, ReviewScope } from '../../src/shared/review'
 import type { TurnFileResult } from '../../src/shared/turnFiles'
 import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
@@ -160,7 +161,7 @@ describe('a changed file the Changes tab does not list', () => {
     expect(state.documentTabs).toMatchObject([{ title: 'mousse-test.txt', turnFile: { threadId: 't1', path: outside } }])
     expect(useChangesStore.getState().byThread.t1).toBeUndefined()
 
-    // The tab shows the file's path and reads its diff, read-only.
+    // The tab shows the file's path and the diff the click already read, read-only, without reading it again.
     turnFileCalls.length = 0
     const panel = document.createElement('div')
     document.body.append(panel)
@@ -168,9 +169,13 @@ describe('a changed file the Changes tab does not list', () => {
     act(() => panelRoot.render(createElement(DocumentPanel)))
     await settle()
     expect(panel.querySelector('.turn-file-diff-path')!.textContent).toBe(outside)
-    expect(turnFileCalls.filter((path) => path === outside)).toHaveLength(1)
+    expect(turnFileCalls).toEqual([])
     expect(panel.querySelector('.changes-diff')).not.toBeNull()
     expect(panel.querySelector('[aria-label="Hunk actions"]')).toBeNull()
+    // Reload reads it again.
+    click(panel.querySelector('[aria-label="Reload"]'))
+    await settle()
+    expect(turnFileCalls).toEqual([outside])
     act(() => panelRoot.unmount())
     panel.remove()
   })
@@ -217,6 +222,59 @@ describe('a changed file the Changes tab does not list', () => {
   })
 })
 
+describe('a changed file of a thread on another computer', () => {
+  const NODE = 'nod_0123456789abcdefghjkmnpqrs'
+  const REMOTE = `${NODE}:t1`
+  let toastRoot: Root
+  let toasts: HTMLElement
+  beforeEach(() => {
+    useComputersStore.setState({ ...NO_COMPUTERS, loaded: true, routed: true, byNode: { [NODE]: { node: NODE as never, name: 'Laptop', online: true } } })
+    useAppStore.setState({ activeThreadId: REMOTE, threads: [{ id: REMOTE, node: NODE, name: 'On the laptop' }] as never })
+    toasts = document.createElement('div')
+    document.body.append(toasts)
+    toastRoot = createRoot(toasts)
+    act(() => toastRoot.render(createElement(ToastHost)))
+  })
+  afterEach(() => {
+    act(() => toastRoot.unmount())
+    toasts.remove()
+    useComputersStore.setState(NO_COMPUTERS)
+    useAppStore.setState({ threads: [] })
+  })
+  const clickFile = async (path: string) => {
+    draw()
+    click(toggle())
+    click(host.querySelector(`[aria-label="Review ${path}"]`))
+    await settle()
+  }
+
+  it('says to update that computer when it is too old to look the file up', async () => {
+    ;(window.mousse.review as { turnFile: unknown }).turnFile = async () => {
+      // As the window receives the router's refusal: its code and the computer it names.
+      throw { name: 'AppError', code: 'computer_outdated', message: 'Update Mousse on Laptop to do this.', details: { node: 'nod_laptop', name: 'Laptop', method: 'review.turnFile' } }
+    }
+    await clickFile(outside)
+    expect(document.body.textContent).toContain('Update Mousse on Laptop to open this file')
+    expect([...document.body.querySelectorAll('button')].map((button) => button.textContent)).toContain('Update Laptop…')
+    expect(useAppStore.getState().mainView).toBe('browser')
+  })
+
+  it('says which computer has a file outside the thread’s folder, instead of opening it here', async () => {
+    located[outside] = { kind: 'plain', path: outside }
+    const opened: unknown[] = []
+    const listen = (event: Event) => opened.push((event as CustomEvent).detail)
+    window.addEventListener('mousse:open-file', listen)
+    try {
+      await clickFile(outside)
+    } finally {
+      window.removeEventListener('mousse:open-file', listen)
+    }
+    expect(turnFileCalls).toContain(outside)
+    expect(document.body.textContent).toContain('mousse-test.txt is outside the thread’s folder. Open it on Laptop.')
+    expect(opened).toEqual([])
+  })
+})
+
 describe('where a clicked file opens', () => {
   const path = '/elsewhere/a.txt'
   const version = { root: '/elsewhere', path: 'a.txt', original: null, modified: { content: 'a\n', size: 2 } }
@@ -226,7 +284,12 @@ describe('where a clicked file opens', () => {
     ['not listed, changed in its own repository', { listed: false, located: { kind: 'diff', path, version } }, 'diff'],
     ['not listed, nothing for Git to show', { listed: false, located: { kind: 'plain', path } }, 'file'],
     ['not listed, gone', { listed: false, located: { kind: 'missing', path } }, 'missing'],
-    ['not looked up (older service, another computer)', { listed: false, located: null }, 'changes']
+    ['not looked up (older service, offline computer)', { listed: false, located: null }, 'changes'],
+    ['another computer, nothing for Git to show, inside the thread’s folder', { listed: false, located: { kind: 'plain', path }, remote: true, inFolder: true }, 'file'],
+    ['another computer, nothing for Git to show, outside the thread’s folder', { listed: false, located: { kind: 'plain', path }, remote: true, inFolder: false }, 'elsewhere'],
+    ['another computer, changed in its own repository outside the thread’s folder', { listed: false, located: { kind: 'diff', path, version }, remote: true, inFolder: false }, 'diff'],
+    ['another computer too old to look it up', { listed: false, located: { outdated: 'Laptop' }, remote: true }, 'outdated'],
+    ['another computer too old to look it up, listed by the Changes tab', { listed: true, located: { outdated: 'Laptop' }, remote: true }, 'changes']
   ]
   it.each(rows)('%s', (_name, input, kind) => {
     expect(turnFileOpen(input).kind).toBe(kind)

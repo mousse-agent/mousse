@@ -13,6 +13,7 @@ import { ImageLightbox, type LightboxImage } from '../../src/renderer/chat/compo
 import { collectThreadImages, markdownImages } from '../../src/renderer/chat/components/agent-elements/image-sources'
 import { MessageList } from '../../src/renderer/chat/components/agent-elements/message-list'
 import { resetBotFileImages } from '../../src/renderer/components/bots/BotImages'
+import { resetReplyImages } from '../../src/renderer/chat/components/agent-elements/remote-reply-images'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -215,5 +216,61 @@ describe("an image file outside the thread's folder", () => {
     expect(readAsset).not.toHaveBeenCalled()
     expect(host.querySelector(`[aria-label="diagram (can't be shown)"]`)).not.toBeNull()
     expect(host.querySelector('img')).toBeNull()
+  })
+})
+
+describe("an image file a reply of another computer's thread shows", () => {
+  const REMOTE = 'nod_1aj4yqjf4c1dce9m4hysce1c5h:thread-1'
+  const PATH = 'C:\\Users\\me\\shots\\page.png'
+  const reply = (text: string) => [{ id: 'a1', role: 'assistant', parts: [{ type: 'text', text }] }] as unknown as UIMessage[]
+  let readAsset: ReturnType<typeof vi.fn>
+  let replyImage: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    readAsset = vi.fn(async () => ({ data: new Uint8Array([1, 2, 3]), mimeType: 'image/png', size: 3 }))
+    replyImage = vi.fn(async () => ({ data: new Uint8Array([4, 5, 6]), mimeType: 'image/png', size: 3 }))
+    ;(window as unknown as { mousse: unknown }).mousse = { fs: { readAsset }, threads: { replyImage } }
+    let blobs = 0
+    URL.createObjectURL = vi.fn(() => `blob:remote-${++blobs}`)
+    URL.revokeObjectURL = vi.fn()
+    resetBotFileImages()
+    resetReplyImages()
+  })
+
+  afterEach(() => { delete (window as unknown as { mousse?: unknown }).mousse })
+
+  it('is read by that computer, for the reply that shows it, never from this computer’s disk, and steps on in the preview', async () => {
+    const text = `The page: ![page](${PATH}) and ![spaced](<C:/Users/me/my shots/two.png>)`
+    await act(async () => root.render(createElement(MessageList, { messages: reply(text), status: 'ready', threadId: REMOTE })))
+    expect(readAsset).not.toHaveBeenCalled()
+    expect(replyImage).toHaveBeenCalledTimes(2)
+    const [threadId, messageId, src] = replyImage.mock.calls[0]!
+    expect([threadId, messageId, decodeURIComponent(String(src))]).toEqual([REMOTE, 'a1', PATH])
+    // A backslashed path and one with spaces reach the window spelled differently from the reply's text: both are
+    // still part of the thread's preview.
+    click(host.querySelector('button[aria-label="Open image: page"]'))
+    expect(shownSrc()).toMatch(/^blob:remote-/)
+    expect(counter()).toBe('1 / 2')
+    click(next())
+    expect(counter()).toBe('2 / 2')
+  })
+
+  it.each([
+    ['the reply shows no such picture', { code: 'image_not_found', message: 'That reply shows no such picture.' }, 'File not found'],
+    ['that computer is too old for it', { code: 'computer_needs_update', message: 'Update Mousse on Mac mini to do this.' }, 'Update needed'],
+    ['the file is gone', { code: 'file_unavailable', message: "ENOENT: no such file or directory, open 'C:\\Users\\me\\shots\\page.png'" }, 'File not found'],
+    ['this device may not view the thread', { code: 'computer_forbidden', message: 'Not allowed.' }, 'Access denied on Another computer'],
+    ['that computer is offline', { code: 'computer_offline', message: 'Mac mini is offline.' }, 'Another computer is offline'],
+    ['the file is no picture', { code: 'not_an_image', message: 'That file is not a picture.' }, 'Not a picture']
+  ])('says why in its place when that computer can’t hand it over (%s), and is not asked for again', async (_why, refusal, why) => {
+    replyImage.mockRejectedValue(refusal)
+    const messages = reply(`![page](${PATH})`)
+    await act(async () => root.render(createElement(MessageList, { messages, status: 'ready', threadId: REMOTE })))
+    await act(async () => {})
+    expect(host.querySelector(`[aria-label="page (can't be shown: ${why})"]`)).not.toBeNull()
+    act(() => root.unmount())
+    root = createRoot(host)
+    await act(async () => root.render(createElement(MessageList, { messages, status: 'ready', threadId: REMOTE })))
+    expect(replyImage).toHaveBeenCalledTimes(1)
   })
 })

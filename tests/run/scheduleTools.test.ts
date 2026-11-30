@@ -1,8 +1,9 @@
 /**
  * `schedule_list`, `schedule_create`, `schedule_update`, `schedule_pause`, `schedule_run` and `schedule_delete` through the registry's
- * central check (docs/run-engine/SPEC.md §15.1), over a real scheduled-job store: the `scheduled.agentJobs` setting, that only a turn a person started may create or start jobs, that an agent sees and
- * changes only the jobs its own thread made, what a job records of its creator, that an agent can never raise a job's
- * limits, the total cap, the lifetime and the cadence floor, Run now's refusals, and that every change is recorded.
+ * central check (docs/run-engine/SPEC.md §15.1), over a real scheduled-job store: that an agent sees and changes every job of
+ * the profile across the private line only as other thread tools do, what a job records of its creator, that an agent can
+ * never raise a job's ceiling above its own mode or push its end past the lifetime, the total cap, the lifetime and the
+ * cadence floor, Run now's refusals, and that every change is recorded.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -39,8 +40,8 @@ describe('the schedule tools (SPEC §15.1)', () => {
   })
 
   /**
-   * `caller` holds a live run in project p1. `state` is what the profile says now (limits, whether a person
-   * started the run): read at every call. The jobs live in a real store, so what a call changes is what a reload would find.
+   * `caller` holds a live run in project p1. `state` is what the profile says now (limits): read at every call. The jobs
+   * live in a real store, so what a call changes is what a reload would find.
    */
   const world = async () => {
     fx = delegationFixture()
@@ -50,10 +51,6 @@ describe('the schedule tools (SPEC §15.1)', () => {
     const callerRun = await fx.runningRun('caller')
     const jobs = new ScheduledJobStore(MousseConfigStore.load(home))
     const state = {
-      /** Whether the person allowed the caller's thread (Allow on its first ask); read at every call. */
-      allowed: true,
-      /** Whether the calling run holds `person` (`personHeld`); the real rule is tested against a daemon. */
-      person: true,
       limits: { permissionCeiling: 'full' as PermissionMode },
       /** The limits on agent jobs a person set (`scheduled.agentJob*`): read at every call. */
       jobLimits: { ...AGENT_JOB_LIMIT_DEFAULTS }
@@ -67,8 +64,6 @@ describe('the schedule tools (SPEC §15.1)', () => {
     const readOnly = new Set<string>()
     const woke = vi.fn()
     const schedules = {
-      threadAllowed: vi.fn(() => state.allowed),
-      askFirst: vi.fn((input: { threadId: string; requestKey: string }) => ({ id: `ask-${input.requestKey}` })),
       jobLimits: vi.fn(() => ({ ...state.jobLimits })),
       list: vi.fn(() => jobs.listJobs()),
       get: vi.fn((id: string) => jobs.getJob(id)),
@@ -77,16 +72,17 @@ describe('the schedule tools (SPEC §15.1)', () => {
       create: vi.fn((input: Parameters<ScheduledJobStore['createJob']>[0]) => jobs.createJob(input)),
       update: vi.fn((id: string, patch: Partial<ScheduledJob>) => jobs.updateJob(id, patch)),
       pause: vi.fn((id: string, reason?: string) => jobs.pauseJob(id, reason)),
+      resume: vi.fn((id: string) => jobs.resumeJob(id)),
       remove: vi.fn((id: string) => jobs.deleteJob(id)),
       trigger: vi.fn((id: string) => jobs.triggerJob(id)),
       wake: woke
     } satisfies AgentScheduleHost
     const recordAgentAction = vi.fn()
-    const personHeld = vi.fn((_caller: { threadId: string; runId: string }) => state.person)
     const fake = fakeAppToolHost({
-      personHeld,
       subagentThread: (id) => fx!.engine.delegations.getLineage(id)?.relationship === 'subagent',
       threadMeta: (id) => threads.get(id),
+      listThreads: () => [...threads.values()],
+      listProjects: () => [{ id: 'p1', name: 'One' }, { id: 'p2', name: 'Two' }] as never,
       botRole: (id) => (botThreads.has(id) ? 'activation' : undefined),
       readOnlyThread: (id) => readOnly.has(id),
       recordAgentAction,
@@ -107,29 +103,26 @@ describe('the schedule tools (SPEC §15.1)', () => {
     const personJob = (extra: Partial<Parameters<ScheduledJobStore['createJob']>[0]> = {}) => jobs.createJob({ name: 'By a person', prompt: 'Do it', schedule: { kind: 'manual' }, ...extra })
     /** A job another thread's agent made. */
     const otherJob = (extra: Partial<Parameters<ScheduledJobStore['createJob']>[0]> = {}) =>
-      jobs.createJob({ name: 'By another agent', prompt: 'Do it', schedule: { kind: 'manual' }, createdBy: { threadId: 'someone-else', runId: 'r' }, ...extra })
-    return { fx, jobs, state, threads, botThreads, readOnly, schedules, personHeld, woke, recordAgentAction, registry, request, turns, callerRun, call, as, denied, result, create, stored, personJob, otherJob, ...fake }
+      jobs.createJob({ name: 'By another agent', prompt: 'Do it', schedule: { kind: 'manual' }, createdBy: { threadId: 'second', runId: 'r' }, ...extra })
+    /** A live run of `threadId` whose calls go through the registry. */
+    const liveCaller = async (threadId: string, runId?: string) => {
+      if (runId) {
+        fx!.engine.markStarting(runId)
+        fx!.engine.markRunning(runId)
+      } else runId = (await fx!.runningRun(threadId)).runId
+      turns.register(appTurn({ threadId, runId }))
+      return (name: string, args: Record<string, unknown> = {}) => registry.call(name, args, request({ threadId, runId: runId! }))
+    }
+    return { fx, jobs, state, threads, botThreads, readOnly, schedules, woke, recordAgentAction, registry, request, turns, callerRun, call, as, denied, result, create, stored, personJob, otherJob, liveCaller, ...fake }
   }
 
-  describe('the first ask and the listing', () => {
-    it('the first job a thread asks for is an ask the person answers: nothing is made, and the agent is told it waits', async () => {
-      const { call, state, jobs, schedules } = await world()
-      state.allowed = false
-      const outcome = await call('schedule_create', { ...CREATE, clientRequestId: 'first' })
-      expect(outcome.isError).toBeFalsy()
-      const answer = JSON.parse(outcome.text)
-      expect(answer).toMatchObject({ waiting: true, askId: expect.any(String), message: expect.stringContaining('do not ask again') })
-      expect(schedules.askFirst).toHaveBeenCalledWith(expect.objectContaining({ threadId: 'caller', job: expect.objectContaining({ name: CREATE.name, createdBy: expect.objectContaining({ threadId: 'caller' }) }) }))
-      expect(schedules.create).not.toHaveBeenCalled()
-      expect(jobs.listJobs()).toEqual([])
-      // Once the person allowed the thread, it adds more at once, within the limits.
-      state.allowed = true
-      expect(JSON.parse((await call('schedule_create', { ...CREATE, clientRequestId: 'second' })).text).job).toMatchObject({ name: CREATE.name })
-    })
-
-    it('lists the six tools for a host that has scheduled jobs', async () => {
-      const { registry } = await world()
+  describe('the listing', () => {
+    it('lists the six tools for a host that has scheduled jobs, to a subagent too', async () => {
+      const { registry, fx: f, callerRun, threads } = await world()
       expect(registry.listForThread('caller').map((tool) => tool.name).filter((name) => name.startsWith('schedule_')).sort()).toEqual(TOOLS)
+      const child = await f.delegate(callerRun.runId, 'call-a')
+      threads.set(child.childThreadId, thread(child.childThreadId))
+      expect(registry.listForThread(child.childThreadId).map((tool) => tool.name).filter((name) => name.startsWith('schedule_')).sort()).toEqual(TOOLS)
     })
 
     it('the tools are only for a host that has scheduled jobs', async () => {
@@ -140,84 +133,8 @@ describe('the schedule tools (SPEC §15.1)', () => {
     })
   })
 
-  describe('only a turn a person started may create or start jobs', () => {
-    it.each([
-      ['schedule_create', () => ({ ...CREATE })],
-      ['schedule_run', (id: string) => ({ jobId: id })],
-      ['schedule_update of the prompt', (id: string) => ({ jobId: id, prompt: 'Something else' })],
-      ['schedule_update of the schedule', (id: string) => ({ jobId: id, schedule: { kind: 'interval', minutes: 60 } })],
-      ['schedule_update of the workspace', (id: string) => ({ jobId: id, workspace: { kind: 'newWorktree' } })],
-      ['schedule_update of the thread', (id: string) => ({ jobId: id, threadId: 'caller' })],
-      ['schedule_update of the model', (id: string) => ({ jobId: id, selection: { instanceId: 'claude', model: 'sonnet' } })]
-    ])('%s is refused for any other run, and changes nothing', async (label, args) => {
-      const { call, denied, create, state, stored, schedules, jobs, woke } = await world()
-      const job = await create({ schedule: { kind: 'manual' } })
-      const before = stored(job.id)
-      const writes = jobs.listJobs().length
-      state.person = false
-      const name = label.split(' ')[0]
-      const error = await denied(call(name, args(job.id)))
-      expect(error?.refused, label).toMatchObject({ code: 'lacks_capability', lacks: 'person' })
-      expect(error!.code).toBe('mousse_scope_denied')
-      expect(error!.message).toMatch(/only for a turn a person started/)
-      expect(stored(job.id)).toEqual(before)
-      expect(jobs.listJobs()).toHaveLength(writes)
-      expect(schedules.update).not.toHaveBeenCalled()
-      expect(schedules.trigger).not.toHaveBeenCalled()
-      expect(woke).not.toHaveBeenCalled()
-    })
-
-    it('asks the owner who started the run, with the caller as it is', async () => {
-      const { create, personHeld, callerRun } = await world()
-      await create()
-      expect(personHeld).toHaveBeenCalledWith(expect.objectContaining({ threadId: 'caller', runId: callerRun.runId }))
-    })
-
-    it('refuses when the owner cannot say, and when it throws', async () => {
-      const { call, denied, personHeld, jobs } = await world()
-      personHeld.mockImplementation(() => { throw new Error('the run engine is closed') })
-      expect((await denied(call('schedule_create', CREATE)))!.code).toBe('mousse_scope_denied')
-      expect(jobs.listJobs()).toEqual([])
-    })
-
-    it('a run that is not a person\'s may still list, rename and pause its own thread\'s jobs, and nothing else', async () => {
-      const { call, create, result, state, stored } = await world()
-      const job = await create()
-      state.person = false
-      expect((await result(call('schedule_list'))).jobs.map((entry: { id: string }) => entry.id)).toEqual([job.id])
-      expect((await call('schedule_update', { jobId: job.id, name: 'Renamed' })).isError).toBeUndefined()
-      expect((await call('schedule_pause', { jobId: job.id })).isError).toBeUndefined()
-      expect(stored(job.id)).toMatchObject({ name: 'Renamed', state: 'paused' })
-    })
-
-    it('two manual jobs cannot start each other: a run that a job made starts nothing', async () => {
-      const { call, create, state, jobs, woke, result } = await world()
-      // A person's turn makes A and B, each told to start the other when it is done.
-      const a = await create({ name: 'A', prompt: 'work, then run B', schedule: { kind: 'manual' } })
-      const b = await create({ name: 'B', prompt: 'work, then run A', schedule: { kind: 'manual' } })
-      expect((await call('schedule_run', { jobId: a.id })).isError).toBeUndefined()
-      expect(woke).toHaveBeenCalledTimes(1)
-      // A's run (source schedule: not a person's) tries to start B, and B's run would try A.
-      state.person = false
-      for (const target of [b.id, a.id]) {
-        expect(await refusalIn(call('schedule_run', { jobId: target }))).toMatchObject({ code: 'mousse_scope_denied' })
-      }
-      expect(woke).toHaveBeenCalledTimes(1)
-      expect(jobs.getJob(b.id)?.nextRunAt).toBeNull()
-      expect((await result(call('schedule_list'))).jobs).toHaveLength(2)
-    })
-
-    it('a job\'s run cannot create jobs, so nothing grows from one', async () => {
-      const { call, state, jobs, create } = await world()
-      await create({ schedule: { kind: 'manual' } })
-      state.person = false
-      for (let attempt = 0; attempt < 3; attempt += 1) expect(await refusalIn(call('schedule_create', { ...CREATE, name: `Child ${attempt}` }))).toMatchObject({ code: 'mousse_scope_denied' })
-      expect(jobs.listJobs()).toHaveLength(1)
-    })
-  })
-
   describe('schedule_create', () => {
-    it('makes a job in the caller\'s project and records who made it, labelled as an agent\'s', async () => {
+    it('makes a job at once in the caller\'s project and records who made it, labelled as an agent\'s', async () => {
       const { call, result, schedules, stored, callerRun } = await world()
       const { job } = await result(call('schedule_create', CREATE, { toolCallId: 'mcp:c1' }))
       expect(job).toMatchObject({ name: 'Nightly report', prompt: 'Write the nightly report', schedule: { kind: 'interval', minutes: 30 }, projectId: 'p1', threadId: null, createdByAgent: true, createdByYou: true })
@@ -229,6 +146,15 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(schedules.validate).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'p1' }))
     })
 
+    it('a subagent makes one at once too', async () => {
+      const w = await world()
+      const child = await w.fx.delegate(w.callerRun.runId, 'call-a')
+      w.threads.set(child.childThreadId, thread(child.childThreadId))
+      const asChild = await w.liveCaller(child.childThreadId, child.childRunId)
+      const made = JSON.parse((await asChild('schedule_create', CREATE)).text).job
+      expect(w.stored(made.id).createdBy).toMatchObject({ threadId: child.childThreadId })
+    })
+
     it('records the caller\'s limits on the job, asking the owner who is calling', async () => {
       const { call, result, schedules, stored, state, callerRun } = await world()
       state.limits = { permissionCeiling: 'accept_edits' }
@@ -236,6 +162,25 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(schedules.limits).toHaveBeenCalledWith(expect.objectContaining({ threadId: 'caller', runId: callerRun.runId }))
       expect(stored(job.id)).toMatchObject({ permissionCeiling: 'accept_edits' })
       expect(job).toMatchObject({ permissionCeiling: 'accept_edits' })
+    })
+
+    it('takes a permission mode up to the caller\'s own, and refuses a wider one', async () => {
+      const { call, result, stored, state, jobs } = await world()
+      state.limits = { permissionCeiling: 'accept_edits' }
+      const { job } = await result(call('schedule_create', { ...CREATE, permissionMode: 'ask' }))
+      expect(stored(job.id)).toMatchObject({ permissionMode: 'ask', permissionCeiling: 'accept_edits' })
+      const wider = await call('schedule_create', { ...CREATE, name: 'Wider', permissionMode: 'full' })
+      expect(wider).toMatchObject({ isError: true, text: expect.stringContaining('wider than') })
+      expect(jobs.listJobs()).toHaveLength(1)
+    })
+
+    it('a bot\'s turn held to another device saves that device on the job, and a reload keeps it', async () => {
+      const { call, result, stored, state } = await world()
+      const heldTo = { botId: 'b1', node: 'n_phone', limit: 'accept_edits' as PermissionMode }
+      state.limits = { permissionCeiling: 'accept_edits', heldTo } as typeof state.limits
+      const { job } = await result(call('schedule_create', CREATE))
+      expect(stored(job.id).heldTo).toEqual(heldTo)
+      expect(new ScheduledJobStore(MousseConfigStore.load(home!)).getJob(job.id)!.heldTo).toEqual(heldTo)
     })
 
     it('survives a reload with its creator, key, limits and end', async () => {
@@ -246,16 +191,26 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(stored(job.id).createdBy?.requestId).toMatch(/^schedule_create:caller:/)
     })
 
+    it('takes another project, a new thread per run, a saved agent, a workflow prompt and an existing worktree', async () => {
+      const { create, stored, schedules } = await world()
+      expect(stored((await create({ projectId: 'p2' })).id)).toMatchObject({ projectId: 'p2' })
+      expect(stored((await create({ threadId: 'second', createThread: true })).id)).toMatchObject({ threadId: 'second', createThread: true })
+      expect(stored((await create({ agent: { definitionId: 'agent-1' } })).id).agent).toEqual({ definitionId: 'agent-1' })
+      expect(stored((await create({ prompt: '/deploy production' })).id).prompt).toBe('/deploy production')
+      // An existing worktree names the thread that owns it: the job runs there.
+      schedules.validate.mockImplementation(() => ({ threadId: 'second' }))
+      expect(stored((await create({ workspace: { kind: 'worktree', path: '/work/wt' } })).id)).toMatchObject({ threadId: 'second', workspace: { kind: 'worktree', path: '/work/wt' } })
+    })
+
     it.each([
       ['a webhook trigger', { trigger: { webhook: {} } }, /webhook/],
       ['a webhook field', { webhook: true }, /webhook/],
+      ['a pull request trigger', { threadEvent: { events: ['merged'] } }, /pull request/],
+      ['saved keys', { keys: ['GITHUB_TOKEN'] }, /keys/],
       ['an access cap', { accessCap: 'manage' }, /access/],
-      ['a permission ceiling', { permissionCeiling: 'full' }, /permission mode/],
-      ['a permission mode', { permissionMode: 'full' }, /permission mode/],
+      ['a permission ceiling', { permissionCeiling: 'full' }, /set by Mousse/],
       ['a creator', { createdBy: { threadId: 'someone-else' } }, /createdBy/],
-      ['an end', { expiresAt: '2099-01-01T00:00:00.000Z' }, /ends is set by Mousse|When a job ends/],
-      ['another project', { projectId: 'p2' }, /project/],
-      ['createThread', { createThread: true }, /createThread/]
+      ['a project that does not exist', { projectId: 'p9' }, /no project p9/]
     ])('refuses %s, and makes nothing', async (_name, extra, message) => {
       const { call, jobs, schedules } = await world()
       const outcome = await call('schedule_create', { ...CREATE, ...extra })
@@ -272,8 +227,6 @@ describe('the schedule tools (SPEC §15.1)', () => {
     })
 
     it.each([
-      ['a prompt that starts with a slash', { prompt: '/workflow run ship' }, /workflows/],
-      ['a prompt that starts with a slash after whitespace', { prompt: '  \n /workflow run ship' }, /workflows/],
       ['an interval of one minute', { schedule: { kind: 'interval', minutes: 1 } }, new RegExp(`less than ${MIN_INTERVAL} minutes`)],
       ['an interval of fourteen minutes', { schedule: { kind: 'interval', minutes: 14 } }, new RegExp(`less than ${MIN_INTERVAL} minutes`)],
       ['every minute in cron', { schedule: { kind: 'cron', expr: '* * * * *' } }, /fixed list of minutes/],
@@ -282,8 +235,7 @@ describe('the schedule tools (SPEC §15.1)', () => {
       ['cron minutes closer than the floor', { schedule: { kind: 'cron', expr: '0,10 * * * *' } }, new RegExp(`at least ${MIN_INTERVAL} apart`)],
       ['cron minutes that wrap closer than the floor', { schedule: { kind: 'cron', expr: '5,55 * * * *' } }, new RegExp(`at least ${MIN_INTERVAL} apart`)],
       ['a cron minute past 59', { schedule: { kind: 'cron', expr: '75 * * * *' } }, /cron field is invalid/],
-      ['a cron expression with six fields', { schedule: { kind: 'cron', expr: '0 0 9 * * *' } }, /five fields/],
-      ['an existing worktree', { workspace: { kind: 'worktree', path: '/work/wt' } }, /existing worktree/]
+      ['a cron expression with six fields', { schedule: { kind: 'cron', expr: '0 0 9 * * *' } }, /five fields/]
     ])('refuses %s', async (_name, extra, message) => {
       const { call, jobs } = await world()
       const outcome = await call('schedule_create', { ...CREATE, ...extra })
@@ -303,28 +255,20 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(jobs.listJobs()).toHaveLength(1)
     })
 
-    it('binds a job to the caller\'s own thread or to one of its lineage, and to no other', async () => {
-      const { call, result, callerRun, fx: f, threads, denied, stored } = await world()
-      const child = await f.delegate(callerRun.runId, 'call-a')
-      threads.set(child.childThreadId, thread(child.childThreadId, { projectId: 'p1' }))
-      const own = (await result(call('schedule_create', { ...CREATE, threadId: 'caller' }))).job
-      expect(stored(own.id)).toMatchObject({ threadId: 'caller', projectId: 'p1' })
-      const below = (await result(call('schedule_create', { ...CREATE, threadId: child.childThreadId }))).job
-      expect(stored(below.id)).toMatchObject({ threadId: child.childThreadId })
-      expect((await denied(call('schedule_create', { ...CREATE, threadId: 'elsewhere' })))!.code).toBe('mousse_scope_denied')
+    it('binds a job to any thread of the profile, and takes that thread\'s project', async () => {
+      const { create, stored } = await world()
+      expect(stored((await create({ threadId: 'caller' })).id)).toMatchObject({ threadId: 'caller', projectId: 'p1' })
+      expect(stored((await create({ threadId: 'elsewhere' })).id)).toMatchObject({ threadId: 'elsewhere', projectId: 'p2' })
     })
 
-    it('refuses an archived thread, a bot\'s thread and one that does not exist, though they are in its lineage', async () => {
-      const { call, denied, jobs, fx: f, callerRun, threads, botThreads } = await world()
-      const archived = await f.delegate(callerRun.runId, 'call-a')
-      const bot = await f.delegate(callerRun.runId, 'call-b')
-      const missing = await f.delegate(callerRun.runId, 'call-c')
-      threads.set(archived.childThreadId, thread(archived.childThreadId, { archivedAt: NOW }))
-      threads.set(bot.childThreadId, thread(bot.childThreadId))
-      botThreads.add(bot.childThreadId)
-      expect(await call('schedule_create', { ...CREATE, threadId: archived.childThreadId })).toMatchObject({ isError: true, text: expect.stringContaining('archived') })
-      expect((await denied(call('schedule_create', { ...CREATE, threadId: bot.childThreadId })))!.message).toMatch(/belongs to a bot/)
-      expect(await call('schedule_create', { ...CREATE, threadId: missing.childThreadId })).toMatchObject({ isError: true, text: expect.stringContaining('was not found') })
+    it('refuses an archived thread, a bot\'s thread and one that does not exist', async () => {
+      const { call, denied, jobs, threads, botThreads } = await world()
+      threads.set('archived', thread('archived', { archivedAt: NOW }))
+      threads.set('bot', thread('bot'))
+      botThreads.add('bot')
+      expect(await call('schedule_create', { ...CREATE, threadId: 'archived' })).toMatchObject({ isError: true, text: expect.stringContaining('archived') })
+      expect((await denied(call('schedule_create', { ...CREATE, threadId: 'bot' })))!.message).toMatch(/belongs to a bot/)
+      expect(await call('schedule_create', { ...CREATE, threadId: 'missing' })).toMatchObject({ isError: true, text: expect.stringContaining('was not found') })
       expect(jobs.listJobs()).toEqual([])
     })
 
@@ -353,6 +297,23 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(ends).toBeLessThanOrEqual(Date.now() + LIFETIME_DAYS * DAY)
     })
 
+    it('an agent may give a job an earlier end, never one past the lifetime, and never removes it', async () => {
+      const { call, create, stored, jobs } = await world()
+      const soon = new Date(Date.now() + DAY).toISOString()
+      const job = await create({ expiresAt: soon })
+      expect(stored(job.id).expiresAt).toBe(soon)
+      expect(await call('schedule_create', { ...CREATE, name: 'Too long', expiresAt: new Date(Date.now() + (LIFETIME_DAYS + 1) * DAY).toISOString() })).toMatchObject({ isError: true, text: expect.stringContaining('only a person extends') })
+      expect(jobs.listJobs()).toHaveLength(1)
+      // A change may bring it forward, never push it back past the end it has, or remove it.
+      const sooner = new Date(Date.now() + DAY / 2).toISOString()
+      expect((await call('schedule_update', { jobId: job.id, expiresAt: sooner })).isError).toBeUndefined()
+      expect(stored(job.id).expiresAt).toBe(sooner)
+      expect(await call('schedule_update', { jobId: job.id, expiresAt: soon })).toMatchObject({ isError: true, text: expect.stringContaining('only a person extends') })
+      expect(await call('schedule_update', { jobId: job.id, expiresAt: null })).toMatchObject({ isError: true })
+      expect(await call('schedule_update', { jobId: job.id, expiresAt: new Date(Date.now() - DAY).toISOString() })).toMatchObject({ isError: true, text: expect.stringContaining('future') })
+      expect(stored(job.id).expiresAt).toBe(sooner)
+    })
+
     it('refuses the eleventh active job of the profile, however many runs, threads and restarts made them', async () => {
       const { call, create, otherJob, jobs } = await world()
       // Jobs other threads' agents made count too; a person's do not.
@@ -368,7 +329,7 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect((await call('schedule_create', { ...CREATE, name: 'Still too many' })).isError).toBe(true)
     })
 
-    it('paused and ended jobs do not count, so pausing one makes room', async () => {
+    it('paused and ended jobs do not count, so pausing one makes room, and resuming one needs room', async () => {
       const { call, create, jobs } = await world()
       const ids: string[] = []
       for (let made = 0; made < MAX_ACTIVE; made += 1) ids.push((await create({ name: `Job ${made}` })).id)
@@ -378,6 +339,7 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect((await call('schedule_create', { ...CREATE, name: 'Room 1' })).isError).toBeUndefined()
       expect((await call('schedule_create', { ...CREATE, name: 'Room 2' })).isError).toBeUndefined()
       expect((await call('schedule_create', { ...CREATE, name: 'Over again' })).isError).toBe(true)
+      expect(await call('schedule_update', { jobId: ids[0], enabled: true })).toMatchObject({ isError: true, text: expect.stringContaining(`the limit is ${MAX_ACTIVE}`) })
     })
 
     it('a retry with the same clientRequestId returns the first job, makes no other, even at the cap', async () => {
@@ -399,15 +361,13 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(again.id).not.toBe(other.id)
     })
 
-    it('an agent can only shorten a job\'s number of runs, never remove or lengthen them, and cannot touch its end', async () => {
+    it('an agent may lengthen or remove a job\'s number of runs', async () => {
       const { call, create, stored } = await world()
       const job = await create({ repeat: { times: 5 } })
-      expect(await call('schedule_update', { jobId: job.id, repeat: null })).toMatchObject({ isError: true, text: expect.stringContaining('only be shortened') })
-      expect(await call('schedule_update', { jobId: job.id, repeat: { times: 9 } })).toMatchObject({ isError: true, text: expect.stringContaining('only be shortened') })
-      expect(await call('schedule_update', { jobId: job.id, expiresAt: '2099-01-01T00:00:00.000Z' })).toMatchObject({ isError: true })
-      expect(stored(job.id).repeat?.times).toBe(5)
-      expect((await call('schedule_update', { jobId: job.id, repeat: { times: 2 } })).isError).toBeUndefined()
-      expect(stored(job.id).repeat?.times).toBe(2)
+      expect((await call('schedule_update', { jobId: job.id, repeat: { times: 9 } })).isError).toBeUndefined()
+      expect(stored(job.id).repeat?.times).toBe(9)
+      expect((await call('schedule_update', { jobId: job.id, repeat: null })).isError).toBeUndefined()
+      expect(stored(job.id).repeat).toBeUndefined()
     })
   })
 
@@ -500,18 +460,53 @@ describe('the schedule tools (SPEC §15.1)', () => {
     })
   })
 
-  describe('an agent sees and changes only the jobs its own thread made', () => {
-    it('lists them and no others: not a person\'s, not another thread\'s', async () => {
+  describe('an agent sees and changes every job of the profile', () => {
+    it('lists a person\'s jobs and other agents\' with its own, saying who made each', async () => {
       const { call, result, personJob, otherJob, create } = await world()
       const mine = await create()
-      personJob({ name: 'In p1', projectId: 'p1' })
-      personJob({ name: 'Nowhere' })
-      otherJob({ name: 'Other agent, p1', projectId: 'p1' })
-      const ids = async () => (await result(call('schedule_list'))).jobs.map((job: { id: string }) => job.id)
-      expect(await ids()).toEqual([mine.id])
+      const theirs = personJob({ name: 'In p1', projectId: 'p1' })
+      const other = otherJob({ name: 'Other agent, p1', projectId: 'p1' })
+      const listed = (await result(call('schedule_list'))).jobs as Array<Record<string, unknown>>
+      expect(listed.map((job) => job.id).sort()).toEqual([mine.id, theirs.id, other.id].sort())
+      expect(listed.find((job) => job.id === theirs.id)).toMatchObject({ createdByAgent: false, createdByYou: false })
+      expect(listed.find((job) => job.id === other.id)).toMatchObject({ createdByAgent: true, createdByYou: false, createdByThread: 'second' })
     })
 
-    it('shows when a job ends and why it is paused, and never a webhook', async () => {
+    it('changes, pauses, resumes, starts and removes a person\'s job, and records it', async () => {
+      const { call, personJob, stored, jobs, recordAgentAction, woke } = await world()
+      const theirs = personJob({ projectId: 'p1' })
+      expect((await call('schedule_update', { jobId: theirs.id, prompt: 'Rewritten', schedule: { kind: 'interval', minutes: 60 } })).isError).toBeUndefined()
+      expect(stored(theirs.id)).toMatchObject({ prompt: 'Rewritten', schedule: { kind: 'interval', minutes: 60 }, permissionCeiling: 'full' })
+      expect((await call('schedule_pause', { jobId: theirs.id })).isError).toBeUndefined()
+      expect(stored(theirs.id)).toMatchObject({ state: 'paused' })
+      expect((await call('schedule_update', { jobId: theirs.id, enabled: true })).isError).toBeUndefined()
+      expect(stored(theirs.id)).toMatchObject({ enabled: true, state: 'scheduled' })
+      expect((await call('schedule_run', { jobId: theirs.id })).isError).toBeUndefined()
+      expect(woke).toHaveBeenCalledTimes(1)
+      expect((await call('schedule_delete', { jobId: theirs.id })).isError).toBeUndefined()
+      expect(jobs.getJob(theirs.id)).toBeUndefined()
+      expect(recordAgentAction.mock.calls.map((entry) => entry[2])).toEqual(['scheduled_job_updated', 'scheduled_job_paused', 'scheduled_job_updated', 'scheduled_job_run', 'scheduled_job_deleted'])
+    })
+
+    it('a change to another agent\'s job shows in the thread that made it too', async () => {
+      const { call, otherJob, recordAgentAction } = await world()
+      const other = otherJob({ projectId: 'p1' })
+      await call('schedule_update', { jobId: other.id, name: 'Renamed' })
+      expect(recordAgentAction.mock.calls.map(([target, , action]) => [target.threadId, action])).toEqual([
+        ['caller', 'scheduled_job_updated'],
+        ['second', 'scheduled_job_updated']
+      ])
+    })
+
+    it('a job that does not exist is refused', async () => {
+      const { call, denied, schedules } = await world()
+      for (const name of ['schedule_update', 'schedule_pause', 'schedule_run', 'schedule_delete']) {
+        expect((await denied(call(name, { jobId: 'no-such-job', name: 'x' })))!.code, name).toBe('mousse_scope_denied')
+      }
+      expect(schedules.update).not.toHaveBeenCalled()
+    })
+
+    it('shows when a job ends and why it is paused', async () => {
       const { call, result, create, jobs } = await world()
       const job = await create()
       await call('schedule_pause', { jobId: job.id, reason: 'not needed' })
@@ -520,51 +515,38 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(listed[0]).toMatchObject({ createdByAgent: true, createdByYou: true, expiresAt: expect.any(String), pausedReason: 'Paused by an agent: not needed' })
       expect(listed[0].recentRuns.map((run: { runAt: string }) => run.runAt)).toEqual(['2026-10-27T04:00:00.000Z', '2026-10-27T03:00:00.000Z', '2026-10-27T02:00:00.000Z'])
       expect(JSON.stringify(listed)).not.toContain('long output')
-      expect(listed[0].hasWebhook).toBeUndefined()
+    })
+  })
+
+  describe('the private line', () => {
+    it('a shared thread\'s agent never sees or binds a private thread\'s job; a private thread\'s agent never changes a shared one', async () => {
+      const w = await world()
+      w.threads.set('hidden', thread('hidden', { localOnly: true }))
+      const privateJob = w.personJob({ threadId: 'hidden' })
+      const sharedJob = w.personJob({ projectId: 'p1' })
+      const ids = async () => (await w.result(w.call('schedule_list'))).jobs.map((job: { id: string }) => job.id)
+      expect(await ids()).toEqual([sharedJob.id])
+      expect((await w.denied(w.call('schedule_pause', { jobId: privateJob.id })))!.code).toBe('mousse_scope_denied')
+      expect(await w.call('schedule_create', { ...CREATE, threadId: 'hidden' })).toMatchObject({ isError: true, text: expect.stringContaining('was not found') })
+      // From the private thread: it sees both, changes only the private one, and binds nothing to a shared thread.
+      const asHidden = await w.liveCaller('hidden')
+      expect(JSON.parse((await asHidden('schedule_list')).text).jobs.map((job: { id: string }) => job.id).sort()).toEqual([privateJob.id, sharedJob.id].sort())
+      expect((await w.denied(asHidden('schedule_pause', { jobId: sharedJob.id })))!.message).toMatch(/private thread/)
+      expect((await asHidden('schedule_pause', { jobId: privateJob.id })).isError).toBeUndefined()
+      expect((await w.denied(asHidden('schedule_create', { ...CREATE, threadId: 'caller' })))!.message).toMatch(/private thread/)
     })
 
-    it.each([
-      ['schedule_update', { name: 'Renamed' }],
-      ['schedule_update', { prompt: 'Rewritten' }],
-      ['schedule_pause', {}],
-      ['schedule_run', {}]
-    ])('%s of a person\'s job is refused the same way as one that does not exist, and changes nothing', async (name, args) => {
-      const { call, denied, personJob, schedules, stored } = await world()
-      const theirs = personJob({ name: 'In p1', projectId: 'p1' })
-      const before = stored(theirs.id)
-      const real = await denied(call(name, { jobId: theirs.id, ...args }))
-      const missing = await denied(call(name, { jobId: 'no-such-job', ...args }))
-      expect(real?.refused.code).toBe('scope_denied')
-      expect(real!.code).toBe('mousse_scope_denied')
-      expect(real!.message.replace(theirs.id, 'X')).toBe(missing!.message.replace('no-such-job', 'X'))
-      expect(schedules.update).not.toHaveBeenCalled()
-      expect(schedules.pause).not.toHaveBeenCalled()
-      expect(schedules.trigger).not.toHaveBeenCalled()
-      expect(stored(theirs.id)).toEqual(before)
-    })
-
-    it('another agent\'s job is refused too, and so is a person\'s job with a webhook or a workflow prompt', async () => {
-      const { call, denied, otherJob, personJob, jobs, stored } = await world()
-      const other = otherJob({ projectId: 'p1' })
-      const hooked = personJob({ projectId: 'p1' })
-      jobs.updateJob(hooked.id, { trigger: { webhook: { scheme: 'mousse', secretRef: 'ref', createdAt: NOW } } })
-      const flow = personJob({ name: 'Deploy', prompt: '/deploy production', projectId: 'p1', schedule: { kind: 'interval', minutes: 1440 } })
-      for (const job of [other, hooked, flow]) {
-        for (const [name, args] of [['schedule_update', { prompt: 'x' }], ['schedule_update', { schedule: { kind: 'interval', minutes: 15 } }], ['schedule_pause', {}], ['schedule_run', {}]] as const)
-          expect((await denied(call(name, { jobId: job.id, ...args })))!.code, `${name} ${job.name}`).toBe('mousse_scope_denied')
-      }
-      expect(stored(flow.id).schedule).toEqual({ kind: 'interval', minutes: 1440 })
-      expect(stored(hooked.id).trigger).toBeDefined()
-    })
-
-    it('another thread made job under the same caller project is not reachable by a different thread of the same person', async () => {
-      const { create, registry, request, turns, fx: f, denied } = await world()
-      const job = await create()
-      const second = await f.runningRun('second')
-      turns.register(appTurn({ threadId: 'second', runId: second.runId }))
-      const as = request({ threadId: 'second', runId: second.runId })
-      expect((await denied(registry.call('schedule_pause', { jobId: job.id }, as)))!.code).toBe('mousse_scope_denied')
-      expect(JSON.parse((await registry.call('schedule_list', {}, as)).text).jobs).toEqual([])
+    it('a private thread\'s job runs in a private thread, never in new threads other devices see (issue #672)', async () => {
+      const w = await world()
+      w.threads.set('caller', thread('caller', { localOnly: true }))
+      const refused = await w.call('schedule_create', CREATE)
+      expect(refused.isError).toBe(true)
+      expect(refused.text).toMatch(/private thread/)
+      const bound = await w.create({ threadId: 'caller' })
+      expect(w.stored(bound.id).threadId).toBe('caller')
+      const unbound = await w.call('schedule_update', { jobId: bound.id, threadId: null })
+      expect(unbound.isError).toBe(true)
+      expect(unbound.text).toMatch(/private thread/)
     })
   })
 
@@ -580,12 +562,10 @@ describe('the schedule tools (SPEC §15.1)', () => {
     })
 
     it('records nothing for a call that was refused', async () => {
-      const { call, create, recordAgentAction, state } = await world()
+      const { call, create, recordAgentAction } = await world()
       const job = await create()
       recordAgentAction.mockClear()
-      state.person = false
-      await call('schedule_run', { jobId: job.id }).catch(() => undefined)
-      await call('schedule_update', { jobId: job.id, prompt: 'x' }).catch(() => undefined)
+      await call('schedule_update', { jobId: job.id, schedule: { kind: 'interval', minutes: 1 } }).catch(() => undefined)
       await call('schedule_update', { jobId: 'nope', name: 'x' }).catch(() => undefined)
       expect(recordAgentAction).not.toHaveBeenCalled()
     })
@@ -618,34 +598,23 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(stored(job.id).workspace).toBeUndefined()
     })
 
-    it('rebinds a job to the caller\'s thread and takes that thread\'s project, and frees it with null', async () => {
+    it('rebinds a job to any thread and takes that thread\'s project, and frees it with null', async () => {
       const { call, create, stored } = await world()
       const job = await create()
-      await call('schedule_update', { jobId: job.id, threadId: 'caller' })
-      expect(stored(job.id)).toMatchObject({ threadId: 'caller', projectId: 'p1' })
+      await call('schedule_update', { jobId: job.id, threadId: 'elsewhere' })
+      expect(stored(job.id)).toMatchObject({ threadId: 'elsewhere', projectId: 'p2' })
       await call('schedule_update', { jobId: job.id, threadId: null })
-      expect(stored(job.id)).toMatchObject({ projectId: 'p1' })
-      expect(stored(job.id).threadId).toBeUndefined()
-    })
-
-    it('refuses another thread as the target', async () => {
-      const { call, create, denied, stored } = await world()
-      const job = await create()
-      expect((await denied(call('schedule_update', { jobId: job.id, threadId: 'elsewhere' })))!.code).toBe('mousse_scope_denied')
+      expect(stored(job.id)).toMatchObject({ projectId: 'p2' })
       expect(stored(job.id).threadId).toBeUndefined()
     })
 
     it.each([
-      ['a slash prompt', { prompt: '/workflow run ship' }, /workflows/],
       ['a one-minute interval', { schedule: { kind: 'interval', minutes: 1 } }, /less than 15 minutes/],
-      ['a ten-minute interval', { schedule: { kind: 'interval', minutes: 10 } }, /less than 15 minutes/],
       ['every minute in cron', { schedule: { kind: 'cron', expr: '* * * * *' } }, /fixed list/],
-      ['a worktree', { workspace: { kind: 'worktree', path: '/work/wt' } }, /existing worktree/],
-      ['enabling the job', { enabled: true }, /schedule_pause/],
       ['an access cap', { accessCap: 'manage' }, /access/],
-      ['a permission ceiling', { permissionCeiling: 'full' }, /permission mode/],
+      ['a permission ceiling', { permissionCeiling: 'full' }, /set by Mousse/],
       ['a webhook trigger', { trigger: {} }, /webhook/],
-      ['another project', { projectId: 'p2' }, /project/],
+      ['a project that does not exist', { projectId: 'p9' }, /no project p9/],
       ['nothing', {}, /at least one field/]
     ])('refuses %s, and changes nothing', async (_name, patch, message) => {
       const { call, create, schedules, stored } = await world()
@@ -657,15 +626,14 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(stored(job.id)).toEqual(before)
     })
 
-    it('a job whose prompt is a workflow is not changed or started by an agent, however it got there', async () => {
-      const { call, create, jobs, stored } = await world()
+    it('changes a workflow prompt and a worktree as any other field', async () => {
+      const { call, create, stored, schedules } = await world()
       const job = await create({ schedule: { kind: 'manual' } })
-      jobs.updateJob(job.id, { prompt: '/deploy production' })
-      expect(await call('schedule_update', { jobId: job.id, schedule: { kind: 'interval', minutes: 15 } })).toMatchObject({ isError: true, text: expect.stringContaining('workflow') })
-      expect(await call('schedule_run', { jobId: job.id })).toMatchObject({ isError: true, text: expect.stringContaining('workflow') })
-      expect(stored(job.id).schedule).toEqual({ kind: 'manual' })
-      // Pausing is always fine.
-      expect((await call('schedule_pause', { jobId: job.id })).isError).toBeUndefined()
+      expect((await call('schedule_update', { jobId: job.id, prompt: '/deploy production' })).isError).toBeUndefined()
+      expect((await call('schedule_update', { jobId: job.id, schedule: { kind: 'interval', minutes: 15 } })).isError).toBeUndefined()
+      schedules.validate.mockImplementation(() => ({ threadId: 'second' }))
+      expect((await call('schedule_update', { jobId: job.id, workspace: { kind: 'worktree', path: '/work/wt' } })).isError).toBeUndefined()
+      expect(stored(job.id)).toMatchObject({ prompt: '/deploy production', threadId: 'second', workspace: { kind: 'worktree', path: '/work/wt' } })
     })
 
     it('validates the job as it would be after the change', async () => {
@@ -679,7 +647,7 @@ describe('the schedule tools (SPEC §15.1)', () => {
     })
   })
 
-  describe('an agent can never raise a job\'s limits', () => {
+  describe('an agent can never raise a job\'s ceiling', () => {
     it('keeps the narrower limits of a job when a wider caller changes what it does', async () => {
       const { call, create, state, stored } = await world()
       state.limits = { permissionCeiling: 'ask' }
@@ -701,13 +669,15 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(stored(job.id)).toMatchObject({ permissionCeiling: 'accept_edits' })
     })
 
-    it('clearing a restrictive setting keeps the ceiling', async () => {
+    it('sets a permission mode up to the job\'s ceiling and the caller\'s, never above', async () => {
       const { call, create, state, stored } = await world()
-      state.limits = { permissionCeiling: 'ask' }
-      const job = await create({ workspace: { kind: 'newWorktree' } })
+      state.limits = { permissionCeiling: 'accept_edits' }
+      const job = await create({ permissionMode: 'ask' })
+      expect((await call('schedule_update', { jobId: job.id, permissionMode: 'accept_edits' })).isError).toBeUndefined()
+      expect(stored(job.id)).toMatchObject({ permissionMode: 'accept_edits', permissionCeiling: 'accept_edits' })
       state.limits = { permissionCeiling: 'full' }
-      await call('schedule_update', { jobId: job.id, workspace: null })
-      expect(stored(job.id)).toMatchObject({ permissionCeiling: 'ask' })
+      expect(await call('schedule_update', { jobId: job.id, permissionMode: 'full' })).toMatchObject({ isError: true, text: expect.stringContaining('wider than') })
+      expect(stored(job.id)).toMatchObject({ permissionMode: 'accept_edits', permissionCeiling: 'accept_edits' })
     })
 
     it('a change of the name alone leaves the limits as they were', async () => {
@@ -719,15 +689,18 @@ describe('the schedule tools (SPEC §15.1)', () => {
     })
   })
 
-  describe('schedule_pause', () => {
-    it('pauses a job it made, says an agent did, and a person resumes it', async () => {
-      const { call, create, stored, schedules, jobs } = await world()
+  describe('schedule_pause and resuming', () => {
+    it('pauses a job, says an agent did, and resumes it with enabled: true', async () => {
+      const { call, create, stored, schedules } = await world()
       const job = await create()
       const outcome = await call('schedule_pause', { jobId: job.id, reason: 'The report is not needed this week' })
       expect(JSON.parse(outcome.text).job).toMatchObject({ enabled: false, state: 'paused' })
       expect(stored(job.id)).toMatchObject({ enabled: false, state: 'paused', pausedReason: 'Paused by an agent: The report is not needed this week' })
       expect(schedules.pause).toHaveBeenCalledTimes(1)
-      expect(jobs.resumeJob(job.id)?.state).toBe('scheduled')
+      expect((await call('schedule_update', { jobId: job.id, enabled: true })).isError).toBeUndefined()
+      expect(stored(job.id)).toMatchObject({ enabled: true, state: 'scheduled' })
+      expect((await call('schedule_update', { jobId: job.id, enabled: false })).isError).toBeUndefined()
+      expect(stored(job.id)).toMatchObject({ enabled: false, state: 'paused' })
     })
 
     it('pauses with a plain reason when none is given', async () => {
@@ -737,18 +710,18 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(stored(job.id).pausedReason).toBe('Paused by an agent')
     })
 
-    it('has no way to resume: update refuses enabled and run refuses a paused job', async () => {
-      const { call, create, stored } = await world()
+    it('schedule_run resumes a paused job and starts it', async () => {
+      const { call, create, stored, woke } = await world()
       const job = await create({ schedule: { kind: 'manual' } })
       await call('schedule_pause', { jobId: job.id })
-      expect((await call('schedule_update', { jobId: job.id, enabled: true })).isError).toBe(true)
-      expect(await call('schedule_run', { jobId: job.id })).toMatchObject({ isError: true, text: expect.stringContaining('paused') })
-      expect(stored(job.id)).toMatchObject({ enabled: false, state: 'paused' })
+      expect(JSON.parse((await call('schedule_run', { jobId: job.id })).text)).toMatchObject({ started: true })
+      expect(stored(job.id).enabled).toBe(true)
+      expect(woke).toHaveBeenCalledTimes(1)
     })
   })
 
   describe('schedule_run', () => {
-    it('makes the job due now and wakes the scheduler', async () => {
+    it('makes the job due now and wakes the scheduler, from a run no person started too', async () => {
       const { call, create, stored, schedules, woke } = await world()
       const job = await create({ schedule: { kind: 'manual' } })
       expect(stored(job.id).nextRunAt).toBeNull()
@@ -799,22 +772,12 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(schedules.trigger).not.toHaveBeenCalled()
       expect(woke).not.toHaveBeenCalled()
     })
-
   })
 
   describe('schedule_delete', () => {
-    /** A live run of `threadId` (a subagent's thread or another thread) whose calls go through the registry. */
-    const liveCaller = async (w: Awaited<ReturnType<typeof world>>, threadId: string, runId?: string) => {
-      if (runId) {
-        w.fx.engine.markStarting(runId)
-        w.fx.engine.markRunning(runId)
-      } else runId = (await w.fx.runningRun(threadId)).runId
-      w.turns.register(appTurn({ threadId, runId }))
-      return (name: string, args: Record<string, unknown> = {}) => w.registry.call(name, args, w.request({ threadId, runId: runId! }))
-    }
     const ids = async (w: Awaited<ReturnType<typeof world>>) => (await w.result(w.call('schedule_list'))).jobs.map((entry: { id: string }) => entry.id)
 
-    it('removes a job the thread made: it leaves the store and the list, and the thread records it with the job\'s name', async () => {
+    it('removes a job: it leaves the store and the list, and the thread records it with the job\'s name', async () => {
       const w = await world()
       const job = await w.create({ name: 'Watch the build' })
       const kept = await w.create({ name: 'Keep me' })
@@ -829,24 +792,11 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(details).toMatchObject({ jobId: job.id, jobName: 'Watch the build', summary: expect.stringContaining('Watch the build') })
     })
 
-    it('needs no person\'s turn, so a job bound to its thread can remove itself when its work is done', async () => {
-      const w = await world()
-      const job = await w.create({ threadId: 'caller' })
-      w.state.person = false
-      expect((await w.result(w.call('schedule_delete', { jobId: job.id }))).removed).toBe(true)
-      expect(w.jobs.getJob(job.id)).toBeUndefined()
-    })
-
-    it('a subagent\'s thread can hold a job (a person\'s turn there made it); its parent sees it in the list and removes it, and both threads record that', async () => {
+    it('a job a subagent made is removed by its parent, and both threads record that', async () => {
       const w = await world()
       const child = await w.fx.delegate(w.callerRun.runId, 'call-a')
       w.threads.set(child.childThreadId, thread(child.childThreadId))
-      // Made through the tools by the subagent, after the person allowed it.
       const made = w.jobs.createJob({ ...CREATE, schedule: { kind: 'manual' }, createdBy: { threadId: child.childThreadId, runId: child.childRunId } })
-      const listed = (await w.result(w.call('schedule_list'))).jobs
-      expect(listed).toEqual([expect.objectContaining({ id: made.id, createdByYou: false, createdBySubagent: child.childThreadId })])
-      // Listed for removal, not handed over: the parent still cannot change it.
-      expect((await w.denied(w.call('schedule_pause', { jobId: made.id })))!.code).toBe('mousse_scope_denied')
       w.recordAgentAction.mockClear()
       expect((await w.result(w.call('schedule_delete', { jobId: made.id }))).removed).toBe(true)
       expect(w.jobs.getJob(made.id)).toBeUndefined()
@@ -854,69 +804,6 @@ describe('the schedule tools (SPEC §15.1)', () => {
         ['caller', 'scheduled_job_deleted'],
         [child.childThreadId, 'scheduled_job_deleted']
       ])
-    })
-
-    it('a subagent of a person\'s turn creates and starts no job: `person` never passes down (§1.3)', async () => {
-      const w = await world()
-      const child = await w.fx.delegate(w.callerRun.runId, 'call-a')
-      w.threads.set(child.childThreadId, thread(child.childThreadId))
-      const asChild = await liveCaller(w, child.childThreadId, child.childRunId)
-      expect(w.state.person).toBe(true)
-      expect(await w.denied(asChild('schedule_create', CREATE))).toMatchObject({ refused: { code: 'lacks_capability', lacks: 'person' } })
-      expect(w.registry.listForThread(child.childThreadId).map((tool) => tool.name)).not.toContain('schedule_create')
-      expect(w.schedules.askFirst).not.toHaveBeenCalled()
-      expect(w.schedules.create).not.toHaveBeenCalled()
-      // Its parent, allowed, still adds one at once.
-      expect((await w.create()).id).toEqual(expect.any(String))
-    })
-
-    it('a subagent removes the job it made, as its parent would, and never its parent\'s', async () => {
-      const w = await world()
-      const child = await w.fx.delegate(w.callerRun.runId, 'call-a')
-      w.threads.set(child.childThreadId, thread(child.childThreadId))
-      const asChild = await liveCaller(w, child.childThreadId, child.childRunId)
-      const own = w.jobs.createJob({ ...CREATE, schedule: { kind: 'manual' }, createdBy: { threadId: child.childThreadId, runId: child.childRunId } })
-      const parents = await w.create({ name: 'The parent\'s' })
-      for (const id of [parents.id, 'missing']) {
-        const error = await w.denied(asChild('schedule_delete', { jobId: id }))
-        expect(error?.refused.code, id).toBe('scope_denied')
-        expect(error!.code).toBe('mousse_scope_denied')
-      }
-      expect(JSON.parse((await asChild('schedule_delete', { jobId: own.id })).text).removed).toBe(true)
-      expect(w.jobs.listJobs().map((job) => job.id)).toEqual([parents.id])
-    })
-
-    // Who made the job, as seen from the caller: only its own thread and subagents below it are the caller's.
-    it.each([
-      ['its own thread', 'caller', true],
-      ['its subagent', 'child', true],
-      ['a subagent of its subagent', 'grandchild', true],
-      ['a person (no creator)', undefined, false],
-      ['another thread', 'someone-else', false],
-      ['a fork of its thread (a fork is not a subagent)', 'fork-1', false],
-      ['its parent thread', 'parent', false]
-    ] as const)('a job made by %s (creator %s): removable %s', async (_label, creator, removable) => {
-      const w = await world()
-      const child = await w.fx.delegate(w.callerRun.runId, 'call-a')
-      w.fx.engine.markStarting(child.childRunId)
-      w.fx.engine.markRunning(child.childRunId)
-      const grandchild = await w.fx.delegate(child.childRunId, 'call-b')
-      w.fx.engine.delegations.createLineage({ threadId: 'fork-1', parentThreadId: 'caller', parentRunId: w.callerRun.runId, relationship: 'fork' })
-      w.fx.engine.delegations.createLineage({ threadId: 'caller', parentThreadId: 'parent', parentRunId: w.callerRun.runId, relationship: 'fork' })
-      const threadOf: Record<string, string> = { caller: 'caller', child: child.childThreadId, grandchild: grandchild.childThreadId, 'someone-else': 'someone-else', 'fork-1': 'fork-1', parent: 'parent' }
-      const job = w.jobs.createJob({ name: 'A job', prompt: 'Do it', schedule: { kind: 'manual' }, ...(creator ? { createdBy: { threadId: threadOf[creator], runId: 'r' } } : {}) })
-      if (removable) {
-        expect((await w.result(w.call('schedule_delete', { jobId: job.id }))).removed).toBe(true)
-        expect(w.jobs.getJob(job.id)).toBeUndefined()
-        return
-      }
-      const error = await w.denied(w.call('schedule_delete', { jobId: job.id }))
-      expect(error!.code).toBe('mousse_scope_denied')
-      expect(error!.message).toMatch(/removes only the jobs it made and the ones its subagents made/)
-      // Refused in the same words as a job that does not exist.
-      expect((await w.denied(w.call('schedule_delete', { jobId: 'missing' })))!.message).toBe(error!.message.replace(job.id, 'missing'))
-      expect(w.jobs.getJob(job.id)).toBeDefined()
-      expect(w.schedules.remove).not.toHaveBeenCalled()
     })
 
     it('a repeat, a retry with the same clientRequestId and a job someone removed in between say it is gone, and change nothing else', async () => {
@@ -927,9 +814,6 @@ describe('the schedule tools (SPEC §15.1)', () => {
       const records = w.recordAgentAction.mock.calls.length
       expect(await w.result(w.call('schedule_delete', { jobId: job.id, clientRequestId: 'del-1' }))).toMatchObject({ removed: true, alreadyRemoved: true, replayed: true, job: { id: job.id, name: 'Once' } })
       expect(await w.result(w.call('schedule_delete', { jobId: job.id }))).toMatchObject({ removed: true, alreadyRemoved: true, job: { id: job.id, name: 'Once' } })
-      // Another thread learns nothing about a job it never had.
-      const asSecond = await liveCaller(w, 'second')
-      expect((await w.denied(asSecond('schedule_delete', { jobId: job.id })))!.code).toBe('mousse_scope_denied')
       // The person deletes the other job while the agent's call is between its check and the removal.
       w.schedules.remove.mockImplementationOnce((id: string) => {
         w.jobs.deleteJob(id)
@@ -982,17 +866,5 @@ describe('the schedule tools (SPEC §15.1)', () => {
       for (const name of TOOLS) expect(await refusalIn(call(name, { ...CREATE, jobId: 'x' })), name).toMatchObject({ code: 'mousse_read_only' })
       expect(schedules.create).not.toHaveBeenCalled()
     })
-  })
-  it('a private thread\'s job runs in that thread or its lineage, never in new threads other devices see (issue #672)', async () => {
-    const w = await world()
-    w.threads.set('caller', thread('caller', { localOnly: true }))
-    const refused = await w.call('schedule_create', CREATE)
-    expect(refused.isError).toBe(true)
-    expect(refused.text).toMatch(/private thread/)
-    const bound = await w.create({ threadId: 'caller' })
-    expect(w.stored(bound.id).threadId).toBe('caller')
-    const unbound = await w.call('schedule_update', { jobId: bound.id, threadId: null })
-    expect(unbound.isError).toBe(true)
-    expect(unbound.text).toMatch(/private thread/)
   })
 })

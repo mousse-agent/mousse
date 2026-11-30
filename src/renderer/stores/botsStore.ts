@@ -9,7 +9,8 @@ import type { NewBotAccess } from '../../shared/bots/personal/deviceAccess'
 import { withMark, noMarks, type BotMark, type BotMarksByRef } from '../../shared/bots/personal/marks'
 import { DEFAULT_BOT_FILTER, type BotListFilter, type BotStateFilter } from '../lib/botList'
 import { attachmentTooLargeText } from '../../shared/bots/personal/attachments'
-import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_ATTACHMENTS, type BotChatAttachment, type BotElsewhereComputer, type BotShownRows, type BotsPersonalV2Result } from '../../shared/bots/personal/methods'
+import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_ATTACHMENTS, type BotAskAnswer, type BotChatAttachment, type BotComputerChoice, type BotElsewhereComputer, type BotShownRows, type BotsPersonalV2Result } from '../../shared/bots/personal/methods'
+import type { BotTransferResult } from '../../shared/bots/personal/transfer'
 import type { BotFaceState } from '../components/bots/face/BotFace'
 import type { AttachedFile } from '../components/ChatComposer'
 import { attachmentPath, createPersonalBotsClient, errorText, personalBotsEvents, type PersonalBotsClient } from '../services/personalBotsClient'
@@ -17,12 +18,17 @@ import { keepEqualById } from '../lib/keepEqual'
 import { botRetryOf } from '../components/bots/botRetry'
 import { expandComposerQuotes, insertQuoteToken, registerQuote } from '../lib/composerQuotes'
 import { expandComposerThreadChips } from '../lib/composerThreadChips'
+import { expandComposerBotChips } from '../lib/composerBotChips'
+import { expandComposerAttachmentChips } from '../lib/composerAttachmentChips'
+import { formatSentChip } from '../../shared/inlineAttachments'
 import { clearBotLiveReplies, noteBotReply, noteBots, noteBotStopAsked, noteThreadMessage, setBotLiveReplySources } from './botLiveReplies'
 import { adoptFilePreview } from '../components/bots/fileImageCache'
 import { REMOTE_BOT_FILE_BYTES } from '../../shared/bots/personal/remoteFiles'
-import { copyRemotePictures, filesToSend, forgetFailedRemoteFiles, forgetRemoteBot, holdRemotePreview, isRemoteBot, onRemoteFileCopied, placeRemoteFiles, recheckRemoteCopies, resetRemoteBotFiles, setRemoteBotLookup, type RemoteFileRead } from './remoteBotFiles'
+import { copyRemotePictures, filesToSend, forgetFailedRemoteFiles, forgetRemoteBot, holdRemotePreview, isRemoteBot, onRemoteFileCopied, placeRemoteFiles, recheckRemoteCopies, remoteBotPicturesOf, resetRemoteBotFiles, setRemoteBotLookup, type RemoteFileRead } from './remoteBotFiles'
+import { againPictures, resetRemotePictures } from '../lib/remotePictures'
 import type { ChatReference } from '../../shared/chatReferences'
 import { threadLink } from '../../shared/threadLink'
+import { useBotBrowserStore } from './botBrowserStore'
 
 /**
  * The owner's bots in the Chats tab (Bot Phase 1 §5.12): the list, each bot's chat as far as it
@@ -63,7 +69,10 @@ export interface BotChatCache {
 
 /** A `/` command that asks first (`/forget`, `/forget history`, `/reset`). */
 export type BotConfirmCommand = 'forget' | 'forget-history' | 'reset'
-export type BotDialog = { kind: 'rename' | 'look' | 'delete' | 'fullTrust'; botId: string } | { kind: 'confirm'; botId: string; command: BotConfirmCommand }
+export type BotDialog =
+  | { kind: 'rename' | 'look' | 'delete' | 'fullTrust'; botId: string }
+  | { kind: 'confirm'; botId: string; command: BotConfirmCommand }
+  | { kind: 'transfer'; botId: string; targetNode?: string }
 
 /** A line Mousse shows in a bot's chat for the owner alone (a `/` command's result): never sent, never the bot's. */
 export interface BotLocalNote { id: string; at: string; text: string; error?: true }
@@ -123,6 +132,8 @@ interface BotsState {
   bots: BotSummary[]
   /** The other computers where this one has Full bot access: New bot's "Lives on" offers those online. */
   remoteComputers: BotElsewhereComputer[]
+  /** Every paired other computer with online and Full-bot-access state (for moving bots between computers). */
+  allComputers: BotComputerChoice[]
   loaded: boolean
   chats: Record<string, BotChatCache>
   /** A chat's first load while it runs, or after it failed (until Retry). Absent once the chat is held. */
@@ -215,7 +226,7 @@ interface BotsState {
   removeReference(botId: string, referenceId: string): void
   /** Reply to a message (null: not any more). */
   setReplyingTo(botId: string, quote: BotChatQuote | null): void
-  send(botId: string): Promise<void>
+  send(botId: string, spokenText?: string, onSaved?: (message: BotChatMessage) => void, options?: { spoken?: true }): Promise<void>
   /**
    * Retry on the bot's failed message `messageId`: the owner's words and files of the turn that failed are sent again
    * (`botRetryOf`), once however often it is pressed. Nothing when that message offers no Retry.
@@ -224,7 +235,7 @@ interface BotsState {
   stop(botId: string): Promise<void>
   /** Stops one piece of work (the line above the composer); the chat goes on. */
   stopWork(botId: string, workId: string): Promise<void>
-  answer(botId: string, askId: string, answer: 'allow' | 'not_now'): Promise<void>
+  answer(botId: string, askId: string, answer: BotAskAnswer): Promise<void>
   snoozeReminder(botId: string, messageId: string, choice: import('../../shared/bots/personal/chat').BotSnoozeChoice): Promise<boolean>
   /**
    * The owner taps one of a question's answers: it is their reply to the question, which the bot answers. False when it
@@ -240,6 +251,11 @@ interface BotsState {
    */
   react(botId: string, messageId: string, emoji: string | null): Promise<void>
   exportMemory(botId: string, askId: string): Promise<void>
+  /**
+   * A bot of another computer's memory export, into `dir`, a folder on that computer picked by browsing it; then Allow.
+   * Resolves with why it was refused (that computer's words for a folder it does not save into), for the picker to say.
+   */
+  exportMemoryTo(botId: string, askId: string, dir: string): Promise<string | undefined>
   openNewBot(): void
   /** Closes New bot; what was put in stays for the next time it opens. */
   closeNewBot(): void
@@ -267,6 +283,8 @@ interface BotsState {
   /** Make private: only this computer reaches the bot from now on (About's Devices, in one click). */
   makePrivate(botId: string): Promise<void>
   remove(botId: string): Promise<boolean>
+  /** Moves a bot from its current computer to `targetNode` (`'this_computer'` or a node id). */
+  transfer(botId: string, targetNode: string): Promise<BotTransferResult | null>
   loadDetail(botId: string): Promise<void>
   setPermission(botId: string, permissionId: string, enabled: boolean): Promise<void>
   revokePermission(botId: string, permissionId: string): Promise<void>
@@ -346,17 +364,23 @@ const reactions = new Map<string, { confirmed: string | undefined; latest: numbe
 let reactionPicks = 0
 /** The service does not know the method (an older one), by its code or, over IPC, its message. */
 const missingMethod = (cause: unknown) => ['method_not_available', 'method_not_found', 'unknown_method', 'platform_method_not_allowed'].includes(String((cause as { code?: unknown } | null)?.code ?? ''))
-  || /method[ _]not[ _](?:allowed|found|available)|unknown[ _]method|domain method is unavailable|not allowlisted/i.test(cause instanceof Error ? cause.message : String(cause))
+  || /method[ _]not[ _](?:allowed|found|available)|unknown[ _]method|domain method is unavailable|not allowlisted/i.test(errorText(cause))
 /**
  * The bots of the owner's other computers (`bots.remote.list`). None from a service without them (no Bridge, or older);
  * undefined when they could not be read now, so the ones listed before stay.
  */
-async function remoteList(): Promise<{ bots: BotSummary[]; computers: BotElsewhereComputer[] } | undefined> {
+async function remoteList(): Promise<{ bots: BotSummary[]; computers: BotElsewhereComputer[]; allComputers: BotComputerChoice[] } | undefined> {
   try {
     const listed = await bots().remoteList()
-    return { bots: listed.bots.filter((bot) => bot.lives), computers: listed.computers ?? [] }
+    const computers = listed.computers ?? []
+    const allComputers: BotComputerChoice[] = listed.allComputers ?? computers.map((computer) => ({
+      id: computer.node,
+      name: computer.name,
+      ...(computer.offline ? { offline: true as const, unavailable: `${computer.name} is offline.` } : {})
+    }))
+    return { bots: listed.bots.filter((bot) => bot.lives), computers, allComputers }
   } catch (cause) {
-    return missingMethod(cause) ? { bots: [], computers: [] } : undefined
+    return missingMethod(cause) ? { bots: [], computers: [], allComputers: [] } : undefined
   }
 }
 
@@ -397,7 +421,7 @@ const happyTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 const bySeq = (a: BotChatMessage, b: BotChatMessage) => a.seq - b.seq
 /** Reads the copy here of a file of a bot of another computer. */
-const readRemoteFile: RemoteFileRead = (botId, ref) => bots().remoteFile(botId, ref)
+export const readRemoteFile: RemoteFileRead = (botId, ref) => bots().remoteFile(botId, ref)
 /**
  * `botId`'s `messages` with `incoming` added or replaced by id, in seq order. A bot of another computer's files are
  * placed (`remoteBotFiles.ts`), and its pictures without a copy here are read.
@@ -420,6 +444,8 @@ const replaceBot = (list: BotSummary[], bot: BotSummary) =>
 
 /** The computers as listed before when nothing about them changed, so New bot does not render again. */
 const keepEqualByNode = (before: BotElsewhereComputer[], next: BotElsewhereComputer[]): BotElsewhereComputer[] =>
+  JSON.stringify(before) === JSON.stringify(next) ? before : next
+const keepEqualComputers = (before: BotComputerChoice[], next: BotComputerChoice[]): BotComputerChoice[] =>
   JSON.stringify(before) === JSON.stringify(next) ? before : next
 
 /** A composer file as `bots.chat.send` names it: its name and its path on this computer. */
@@ -538,7 +564,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
   }
 
   return {
-    profileId: null, bots: [], remoteComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
+    profileId: null, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
     reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, aboutOpen: false, aboutFocus: null, dialog: null,
     memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, marks: {}, filter: DEFAULT_BOT_FILTER,
 
@@ -557,8 +583,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
       removed.clear()
       reactions.clear()
       resetRemoteBotFiles()
+      resetRemotePictures()
       clearBotLiveReplies()
-      set({ profileId, bots: [], remoteComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
+      set({ profileId, bots: [], remoteComputers: [], allComputers: [], loaded: false, chats: {}, chatLoad: {}, live: {}, activity: {}, statuses: {}, pending: {}, details: {}, happy: {}, drafts: {}, attachments: {}, references: {}, replyingTo: {},
         reactionsMissing: false, snoozeMissing: false, questionsMissing: false, error: null, errorBotId: null, busy: false, newBotOpen: false, newBotDraft: EMPTY_NEW_BOT, aboutOpen: false, aboutFocus: null, dialog: null,
     memory: {}, memoryError: {}, memoryOpen: null, memoryEditMissing: false, notes: {}, modelInfo: {}, marks: {}, filter: DEFAULT_BOT_FILTER })
       marksInFlight = 0
@@ -652,6 +679,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
             // The other computers' bots join the list; when they can't be read now, the ones listed before stay.
             const elsewhere = remote ?? get().bots.filter((bot) => bot.lives)
             const remoteComputers = listed ? keepEqualByNode(get().remoteComputers, listed.computers) : get().remoteComputers
+            const allComputers = listed ? keepEqualComputers(get().allComputers, listed.allComputers) : get().allComputers
             const list = withCreated([...local, ...elsewhere].filter((bot) => !removed.has(bot.id)))
             // A chat held from a computer that was offline reads its newest rows once that computer is back.
             const back = elsewhere.filter((bot) => !bot.lives?.offline && get().bots.some((before) => before.id === bot.id && before.lives?.offline) && get().chats[bot.id])
@@ -676,7 +704,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
               const activity = kept.length === Object.keys(state.activity).length ? state.activity : Object.fromEntries(kept)
               const said = Object.entries(state.statuses).filter(([id]) => running.has(id))
               const statuses = said.length === Object.keys(state.statuses).length ? state.statuses : Object.fromEntries(said)
-              return { bots, remoteComputers, loaded: true, live, activity, statuses, ...dropped, ...celebrate(state.bots, bots) }
+              return { bots, remoteComputers, allComputers, loaded: true, live, activity, statuses, ...dropped, ...celebrate(state.bots, bots) }
             })
             for (const bot of back) void get().loadChat(bot.id)
           } catch {
@@ -696,6 +724,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       if (first) set((state) => ({ chatLoad: { ...state.chatLoad, [botId]: 'loading' } }))
       // Pictures of a bot of another computer that could not be read are tried again as its chat is read again.
       forgetFailedRemoteFiles(botId)
+      againPictures(remoteBotPicturesOf(botId))
       // Its copies known here are asked for again: kept on this computer as recently shown, or read again if let go.
       recheckRemoteCopies(botId, readRemoteFile)
       try {
@@ -816,8 +845,13 @@ export const useBotsStore = create<BotsState>((set, get) => {
       })
     },
 
-    async send(botId) {
-      const typed = expandComposerThreadChips(expandComposerQuotes(get().drafts[botId] ?? '')).trim()
+    async send(botId, spokenText, onSaved, options) {
+      // A file's chip goes as its bracket (`[image: shot.png]`), as a thread's prompt sends it: the bot reads which file
+      // is meant where (it gets every file by its path), and the bubble draws the bracket as the file's chip again.
+      const typed = spokenText?.trim() ?? expandComposerAttachmentChips(
+        expandComposerBotChips(expandComposerThreadChips(expandComposerQuotes(get().drafts[botId] ?? ''))),
+        (entry) => formatSentChip({ kind: entry.kind, name: entry.name }) || entry.name
+      ).trim()
       // A bot of another computer takes words and files; this computer's threads are not sent there.
       const remote = isRemoteBot(botId)
       const attachments = get().attachments[botId] ?? []
@@ -830,8 +864,12 @@ export const useBotsStore = create<BotsState>((set, get) => {
       const refusal = attachmentsRefusal(attachments, remote)
       if (refusal) {
         set({ error: refusal, errorBotId: botId })
+        if (spokenText !== undefined) throw new Error(refusal)
         return
       }
+      // The owner speaks to the bot (an answer to its question, or more work): its browser, if this window holds it, goes
+      // back to it first. Nothing waits for that.
+      useBotBrowserStore.getState().answered(botId)
       const owner = epoch
       // The same words sent again after a failure reuse their request id, so they are not sent twice. Words sent
       // again while the first are still on their way are a second message, with their own id.
@@ -845,7 +883,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       }
       set((state) => ({
         error: null,
-        drafts: { ...state.drafts, [botId]: '' },
+        drafts: spokenText === undefined ? { ...state.drafts, [botId]: '' } : state.drafts,
         attachments: { ...state.attachments, [botId]: [] },
         references: { ...state.references, [botId]: [] },
         replyingTo: withoutKey(state.replyingTo, botId),
@@ -853,7 +891,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       }))
       try {
         const files = await Promise.all(attachments.map(attachmentOf))
-        const [message] = placeRemoteFiles(botId, [await bots().send(botId, text, admission.clientRequestId, files, replyTo?.id)])
+        const [message] = placeRemoteFiles(botId, [await bots().send(botId, text, admission.clientRequestId, files, replyTo?.id, ...(options?.spoken ? [options] as const : []))])
         // The pictures shown while sending go to the sent message's files (unless its copy came first and took them);
         // any left over are no longer needed.
         if (owner === epoch) handOverPreviews(botId, [shown], [message!])
@@ -861,6 +899,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
           if (attached.previewUrl && !handedOver.delete(attached.previewUrl)) URL.revokeObjectURL(attached.previewUrl)
         }
         if (owner !== epoch) return
+        onSaved?.(message!)
         set((state) => ({ pending: { ...state.pending, [botId]: (state.pending[botId] ?? []).filter((entry) => entry.id !== shown.id) } }))
         putConfirmed(botId, [message!])
       } catch (cause) {
@@ -870,13 +909,14 @@ export const useBotsStore = create<BotsState>((set, get) => {
         set((state) => ({
           error: errorText(cause),
           errorBotId: botId,
-          drafts: { ...state.drafts, [botId]: state.drafts[botId] || typed },
+          drafts: spokenText === undefined ? { ...state.drafts, [botId]: state.drafts[botId] || typed } : state.drafts,
           // The unsent threads come back, before any pasted while it was sending.
           references: { ...state.references, [botId]: [...references, ...(state.references[botId] ?? []).filter((entry) => !references.some((sent) => sent.id === entry.id))] },
           attachments: { ...state.attachments, [botId]: state.attachments[botId]?.length ? state.attachments[botId]! : attachments },
           replyingTo: replyTo && !state.replyingTo[botId] ? { ...state.replyingTo, [botId]: replyTo } : state.replyingTo,
           pending: { ...state.pending, [botId]: (state.pending[botId] ?? []).filter((entry) => entry.id !== shown.id) }
         }))
+        if (spokenText !== undefined) throw cause
       }
     },
 
@@ -1092,6 +1132,19 @@ export const useBotsStore = create<BotsState>((set, get) => {
       } catch (cause) { fail(owner, cause, botId) }
     },
 
+    async exportMemoryTo(botId, askId, dir) {
+      const owner = epoch
+      try {
+        await bots().exportMemory(botId, dir)
+        if (owner !== epoch) return undefined
+        const message = await bots().answer(botId, askId, 'allow')
+        if (owner === epoch) putMessages(botId, [message])
+        return undefined
+      } catch (cause) {
+        return errorText(cause)
+      }
+    },
+
     openNewBot() { set({ newBotOpen: true, error: null, errorBotId: null }) },
 
     closeNewBot() { set({ newBotOpen: false, error: null }) },
@@ -1199,6 +1252,42 @@ export const useBotsStore = create<BotsState>((set, get) => {
         })
         return true
       } catch (cause) { fail(owner, cause, botId); return false }
+    },
+
+    async transfer(botId, targetNode) {
+      const owner = epoch
+      set({ busy: true, error: null, errorBotId: null })
+      try {
+        const result = await bots().transfer(botId, targetNode)
+        if (owner !== epoch) return null
+        created.add(result.bot.id)
+        readSeq.delete(botId)
+        set((state) => {
+          const movedMarks = state.marks[botId]
+          const marksWithoutOld = withoutKey(state.marks, botId)
+          const marks = movedMarks ? { ...marksWithoutOld, [result.bot.id]: movedMarks } : marksWithoutOld
+          const remaining = state.bots.filter((bot) => bot.id !== botId && bot.id !== result.bot.id)
+          return {
+            bots: [...remaining, result.bot],
+            chats: withoutKey(state.chats, botId),
+            chatLoad: withoutKey(state.chatLoad, botId),
+            details: withoutKey(state.details, botId),
+            modelInfo: withoutKey(state.modelInfo, botId),
+            live: withoutKey(state.live, botId),
+            pending: withoutKey(state.pending, botId),
+            marks,
+            busy: false,
+            dialog: null,
+            error: null,
+            errorBotId: null
+          }
+        })
+        void get().refresh()
+        return result
+      } catch (cause) {
+        fail(owner, cause, botId)
+        return null
+      }
     },
 
     async loadDetail(botId) {

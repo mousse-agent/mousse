@@ -343,7 +343,7 @@ describe('the draft tool in an ordinary chat', () => {
     context: 'Rerun checkout.spec 20× on main; report only failures, with the failing seed and log.'
   }
 
-  it('is offered to a person\'s chat, keeps what "this" meant and where it was made, and only that chat changes its draft', async () => {
+  it('is offered to a person\'s chat, keeps what "this" meant and where it was made, and no other chat saves over its draft', async () => {
     const service = drafts()
     const host: AutomationToolHost = {
       drafts: service,
@@ -355,15 +355,17 @@ describe('the draft tool in an ordinary chat', () => {
     const save = list.find((tool) => tool.name === 'automation_draft_save')!
     expect(save.listed!({ threadId: 'chat', readOnly: false } as never)).toBe(true)
     expect(save.listed!({ threadId: 'run-thread', readOnly: false } as never)).toBe(false)
-    // The manager's other tools stay the manager's.
-    expect(list.find((tool) => tool.name === 'automation_list')!.listed!({ threadId: 'chat', readOnly: false } as never)).toBe(false)
+    // Since #2385 the chat's agent lists automations too; an automation's run thread still does not.
+    const automationList = list.find((tool) => tool.name === 'automation_list')!
+    expect(automationList.listed!({ threadId: 'chat', readOnly: false } as never)).toBe(true)
+    expect(automationList.listed!({ threadId: 'run-thread', readOnly: false } as never)).toBe(false)
 
     const result = JSON.parse((await save.handler(CHECK, ctx('chat'))).text) as { draftId: string; problems: string[] }
     expect(result.problems).toEqual([])
     const contract = service.list().find((entry) => entry.id === result.draftId)!
     expect(contract).toMatchObject({ draft: true, context: CHECK.context, createdFrom: { threadId: 'chat' } })
     expect(runs.meta(result.draftId)).toEqual({ originThreadId: 'chat', context: CHECK.context })
-    // Another chat cannot change it.
+    // Another chat cannot save over it.
     expect((await save.handler({ ...CHECK, draftId: result.draftId }, ctx('other-chat'))).isError).toBe(true)
     // Turn on keeps where it came from; its runs never post into that chat (a new thread each run).
     const job = service.turnOn(result.draftId)

@@ -7,6 +7,7 @@ import { abortRace, plainSchema, truncateForDisplay, truncateForModel, type AppT
 import { secretOutcomeText, type SecretRequestInput, type SecretRequestOutcome } from '../../../secrets/SecretRequests'
 import { SECRET_RUN_DEFAULT_TIMEOUT_MS, SECRET_RUN_MAX_TIMEOUT_MS, type SecretForCommand, type SecretRunResult } from '../../../secrets/runWithSecrets'
 import type { SecretMasker } from '../../../secrets/secretMasking'
+import { checkMessage } from '../../../../shared/bots/personal/walls'
 
 /** What the secret tools need from the thread's owner. Values pass through `run` only, never through a tool result. */
 export interface SecretToolHost {
@@ -75,11 +76,6 @@ const RUN_DEFINITION: Tool = {
   })
 }
 
-/** Offered where `question_ask` is: the thread's own agent in Agent mode or a read-only mode, never a subagent. */
-function requestOffered(turn: AppToolTurn): boolean {
-  return turn.modeFacts.readOnly || (!turn.subagent && turn.modeFacts.agent)
-}
-
 function runAvailable(turn: AppToolTurn): true | string {
   if (turn.modeFacts.readOnly) return 'secret_run runs a command, which this mode does not allow. Ask for the secret now, and use it in a turn that may run commands.'
   // A personal bot runs it from its files folder, as its commands run.
@@ -142,6 +138,11 @@ export function secretTools(host: AppToolHost): MousseTool[] {
     const command = typeof args.command === 'string' ? args.command : ''
     if (!command.trim()) return { text: 'A command is required.', isError: true }
     if (command.length > 16_000) return { text: 'The command is too long.', isError: true }
+    // A bot's command with a secret is a command: a destructive one waits for its owner's OK, as its other commands do.
+    if (ctx.turn.bot) {
+      const decided = ctx.turn.bot.check({ kind: 'builtin', tool: 'shell', nativeName: 'secret_run', args: { command, cwd } })
+      if (!decided.ok) return { text: checkMessage(decided), isError: true }
+    }
     if (!Array.isArray(args.secrets) || args.secrets.length === 0 || args.secrets.length > 8) return { text: 'Name one to eight secrets.', isError: true }
     const wanted: Array<Pick<SecretForCommand, 'name' | 'as'>> = []
     for (const raw of args.secrets) {
@@ -210,7 +211,7 @@ export function secretTools(host: AppToolHost): MousseTool[] {
       botDescription: 'Ask your owner for a secret (an API key, a token, a password) when the work your owner asked for needs one. A private card shows in your chat, where your owner types it or picks a saved one; never ask for a secret in a message, and never repeat one. You get only its name (like HF_TOKEN), never the value. Optionally bind it with for: {service} or {origin}, read only: Mousse adds its value only in secret_fetch; secret_run refuses bound secrets. Without a binding use secret_run. The call waits for your owner\'s answer (up to an hour), so ask only when they are expecting it.',
       listed: () => Boolean(secrets()),
       available: () => (secrets() ? true : 'Secret requests are not available here.'),
-      offered: (turn) => requestOffered(turn) && Boolean(secrets()),
+      offered: () => Boolean(secrets()),
       describe: (args) => `Asked for a secret: ${text(args.label, 120) || 'secret'}`,
       handler: (args, ctx) => request(args, ctx)
     },
@@ -230,7 +231,7 @@ export function secretTools(host: AppToolHost): MousseTool[] {
       class: 'mutation',
       listed: () => Boolean(secrets()),
       available: (turn) => (secrets() ? runAvailable(turn) : 'secret_run is not available here.'),
-      offered: (turn) => !turn.subagent && runAvailable(turn) === true && Boolean(secrets()),
+      offered: (turn) => runAvailable(turn) === true && Boolean(secrets()),
       describe: (args) => `Ran a command with ${Array.isArray(args.secrets) ? args.secrets.map((entry) => (entry && typeof entry === 'object' ? String((entry as Record<string, unknown>).name ?? '') : '')).filter(Boolean).join(', ') : 'a secret'}`,
       handler: (args, ctx) => runCommand(args, ctx)
     },

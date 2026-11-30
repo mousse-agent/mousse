@@ -40,8 +40,10 @@ const reasonOf = (error: unknown): unknown => {
 export function connectionFailureOf(error: unknown): EditorConnectionFailure | undefined {
   switch (codeOf(error)) {
     case 'computer_offline':
+    case 'computer_connecting':
       return 'offline'
     case 'computer_outdated':
+    case 'computer_needs_update':
       return 'unsupported'
     case 'rate_limited':
       return 'rate_limited'

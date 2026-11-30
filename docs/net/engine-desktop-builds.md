@@ -56,3 +56,18 @@ An installed app also checks its helper: when the helper's hello names a build o
 the switch turns off and reads "Networking helper doesn't match this app".
 
 Mousse Plus over the engine (Phase 4) is off by default and stays on the old networking; `MOUSSE_NET_ENGINE_PLUS=1` turns it on.
+
+## Native phones
+
+Pair a phone through **Settings → Devices → Let a device in**. The phone sends
+`deviceKind: "phone"` in its `mousse.hello` request after the host allows the
+pairing. This is an optional app-session field. Missing or unfamiliar values
+keep the existing computer behavior. Phones use the host's services over
+their own connection.
+
+After hello, the host offers **Use my bots on this phone**, on by default.
+Saving adds the phone to the current bots' Devices choices. Each bot's
+choice can be changed later. A bot call held while the owner picks returns
+`forbidden` with reason `bots_off`. A denied or unknown bot returns
+`stream_unknown` with reason `bot_unavailable`. An empty `mousse.bots` feed
+includes `emptyReason: "no_bots_shared"`.

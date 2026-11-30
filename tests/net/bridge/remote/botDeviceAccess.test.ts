@@ -40,7 +40,7 @@ const WORK = 'act_00000000-0000-0000-0000-000000000000'
 const as = (node: string) => ({ caller: { node, user: 'usr_x' }, signal: new AbortController().signal }) as unknown as RpcContext
 
 /** The params a device sends for each method that names a bot, for `botId`. */
-type Named = Exclude<RemoteBotMethod, 'bots.create' | 'bots.model.choices'>
+type Named = Exclude<RemoteBotMethod, 'bots.create' | 'bots.model.choices' | 'bots.transfer.import'>
 function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
   return {
     'bots.get': { botId },
@@ -48,40 +48,54 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.chat.attachment': { botId, messageId: 'm1', index: 0 },
     'bots.chat.file': { botId, path: 'a.png' },
     'bots.stage': { botId, clientRequestId: `stage-${botId}`, offset: 0, dataB64: 'aGk=', name: 'a.png', size: 2 },
+    'bots.send.open': { botId, send: `snd_${'1'.repeat(32)}`, items: [{ size: 2, blob: `blb_${'1'.repeat(64)}` }] },
     'bots.applets.get': { botId, messageId: 'm1', appletId: 'a1', revisionId: 'r1' },
     'bots.applets.state.get': { botId, messageId: 'm1', appletId: 'a1', revisionId: 'r1' },
     'bots.applets.state.save': { botId, messageId: 'm1', appletId: 'a1', revisionId: 'r1', state: { n: 1 } },
     'bots.memory.list': { botId },
     'bots.chat.send': { botId, text: 'Hi', clientRequestId: `send-${botId}` },
+    'bots.botMessage.send': { botId, from: { botId: 'bot-0123456789ac', name: 'Loki', chain: 1 }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000000' },
     'bots.chat.stop': { botId },
     'bots.work.stop': { botId, workId: WORK },
     'bots.chat.markRead': { botId, seq: 1 },
     'bots.asks.answer': { botId, askId: ASK, answer: 'allow' },
     'bots.actions.answer': { botId, actionId: 'action-1', digest: 'digest-1', answer: 'not_now' },
     'bots.questions.answer': { botId, questionId: 'q_00000000-0000-0000-0000-000000000000', choice: 'Yes', clientRequestId: 'r-q' },
+    'bots.chainHold.answer': { botId, holdId: 'bhold_1', answer: 'stop', window: 'person' },
     'bots.personal.pause': { botId },
     'bots.personal.resume': { botId },
     'bots.update': { botId, name: 'Pip' },
     'bots.reminders.snooze': { botId, messageId: 'm1', choice: '10m' },
+    'bots.chat.react': { botId, messageId: 'm1', emoji: '👍' },
     'bots.reminders.cancel': { botId, reminderId: REM },
+    'bots.schedules.add': { botId, when: { kind: 'interval', minutes: 60 }, prompt: 'Check the inbox.' },
     'bots.schedules.remove': { botId, scheduleId: 'daily' },
     'bots.permissions.set': { botId, permissionId: 'p1', enabled: false },
     'bots.permissions.revoke': { botId, permissionId: 'p1' },
     'bots.memory.forget': { botId, id: 'm1' },
     'bots.memory.edit': { botId, id: 'm1', text: 'Call me Sam.' },
+    'bots.memory.export': { botId, dir: tmpdir() },
     'bots.delete': { botId },
     'bots.model.get': { botId },
     'bots.model.setSlots': { botId, oneWork: true },
     'bots.model.setImage': { botId, pick: null },
+    'bots.model.setCustom': { botId, name: 'research', pick: null },
+    'bots.chat.clear': { botId },
+    'bots.memory.wipe': { botId },
+    'bots.reset': { botId },
     'bots.devices.get': { botId },
     'bots.devices.set': { botId, access: { mode: 'this_computer' } },
     'bots.browser.get': { botId },
     'bots.browser.open': { botId },
     'bots.browser.hold': { botId, viewId: 'v1', request: { op: 'take' } },
-    'bots.browser.send': { botId, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'back' } }] }
+    'bots.browser.send': { botId, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'back' } }] },
+    'bots.transfer.prepare': { botId, transferId: 'trf_12345678' },
+    'bots.transfer.read': { botId, transferId: 'trf_12345678', kind: 'bundle', offset: 0 },
+    'bots.transfer.finalize': { botId, transferId: 'trf_12345678', action: 'abort' },
+    'bots.browser.tab': { botId, viewId: 'v1', request: { op: 'new' } }
   }
 }
-const NAMED = Object.keys(REMOTE_BOT_METHODS).filter((name) => name !== 'bots.create' && name !== 'bots.model.choices') as Named[]
+const NAMED = Object.keys(REMOTE_BOT_METHODS).filter((name) => name !== 'bots.create' && name !== 'bots.model.choices' && name !== 'bots.transfer.import') as Named[]
 
 /** What a call answers, as the dispatcher runs it for a new execution: validate, authorize, authorizeNew, handle. */
 async function outcome(methods: RpcMethod[], name: RemoteBotMethod, params: unknown, context: RpcContext): Promise<{ ok: true } | { code: string; message?: string; details?: unknown }> {
@@ -89,7 +103,7 @@ async function outcome(methods: RpcMethod[], name: RemoteBotMethod, params: unkn
   try {
     const valid = method.validate ? method.validate(params) : params
     method.authorize?.(valid, context)
-    method.authorizeNew?.(valid, context)
+    await method.authorizeNew?.(valid, context)
     await method.handle(valid, context)
     return { ok: true }
   } catch (error) {
@@ -694,7 +708,8 @@ it.each(['send', 'not_now'] as const)('held-action %s rechecks real bot Reach an
   const params = { botId, actionId: 'action-one', digest: 'shown', answer }
   const context = { ...as(PHONE), execution: 'execution-action-one' } as RpcContext
   expect(await outcome(methods, 'bots.actions.answer', params, context)).toEqual({ ok: true })
-  expect(backend).toHaveBeenCalledExactlyOnceWith(params)
+  // With the device that answered and its limit here, which the result turn is held to.
+  expect(backend).toHaveBeenCalledExactlyOnceWith({ ...params, from: { limit: 'accept_edits', node: PHONE } })
   expect(admission).toHaveBeenCalledExactlyOnceWith(params)
   const method = methods.find(method => method.method === 'bots.actions.answer')!
   store.set(botId, { mode: 'chosen', nodes: [LAPTOP] })

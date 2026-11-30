@@ -74,14 +74,14 @@ describe('the Devices screen says what a device did', () => {
   })
 
   it('keeps Limits and Block beside the activity, and offers Unblock for a blocked device', () => {
-    expect(text(view())).toMatch(/Hide details\|Limits…\|Block\|/)
+    expect(text(view())).toMatch(/Limits…\|Block\|/)
     expect(text(view({ blocked: true }))).toContain('Unblock')
     expect(text(view({ onLimits: undefined }))).not.toContain('Limits…')
   })
 
   it('shows the list only when it is open', () => {
     const closed = view({ open: false })
-    expect(closed).toContain('Show details')
+    expect(closed).toContain('aria-label="Show details"')
     expect(closed).not.toContain('devices-activity-list')
   })
 

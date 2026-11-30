@@ -95,6 +95,7 @@ function splitSettings(full: MousseSettings): {
       appearance: full.appearance,
       notifications: full.notifications,
       shortcuts: full.shortcuts,
+      ...(full.pill ? { pill: full.pill } : {}),
       permissions: full.permissions,
       context: full.context,
       agentAccess: full.agentAccess,
@@ -137,11 +138,14 @@ function jobToDefinition(job: ScheduledJob): ScheduledJobDefinition {
     selection: job.selection,
     ...(job.agent?.definitionId ? { agent: { definitionId: job.agent.definitionId } } : {}),
     // An automation's model by hand keeps its entry beside its name (#673); a build that writes only the name drops it.
-    ...(job.bot ? { bot: { botId: job.bot.botId, scheduleId: job.bot.scheduleId, createdBy: job.bot.createdBy, ...(job.bot.ownerAsked !== undefined ? { ownerAsked: job.bot.ownerAsked } : {}), ...(job.bot.say !== undefined ? { say: job.bot.say } : {}), ...(job.bot.model ? { model: job.bot.model } : {}), ...(job.bot.model && job.bot.pick ? { pick: job.bot.pick } : {}) } } : {}),
+    // One added for another device keeps that device (`ScheduledJobBot.device`): its runs are held to it.
+    ...(job.bot ? { bot: { botId: job.bot.botId, scheduleId: job.bot.scheduleId, createdBy: job.bot.createdBy, ...(job.bot.ownerAsked !== undefined ? { ownerAsked: job.bot.ownerAsked } : {}), ...(job.bot.say !== undefined ? { say: job.bot.say } : {}), ...(job.bot.model ? { model: job.bot.model } : {}), ...(job.bot.model && job.bot.pick ? { pick: job.bot.pick } : {}), ...(job.bot.device ? { device: { ...job.bot.device } } : {}) } } : {}),
     // A job's `mode` is retired (Plan mode is gone): one saved with it runs as an agent's, and the field is dropped here.
     workspace: job.workspace,
     permissionMode: job.permissionMode,
     permissionCeiling: job.permissionCeiling,
+    // Made by a bot in a turn held to another device: its runs stay held to that device (`ScheduledJobHeldTo`).
+    ...(job.heldTo ? { heldTo: { ...job.heldTo } } : {}),
     createdBy: job.createdBy,
     accessCap: job.accessCap,
     expiresAt: job.expiresAt,
@@ -332,7 +336,6 @@ export class MousseConfigStore {
           return level ? { ...rest, tellMe: level } : rest
         }),
         ...(raw.scheduled?.webhooks ? { webhooks: raw.scheduled.webhooks } : {}),
-        ...(typeof raw.scheduled?.agentJobs === 'boolean' ? { agentJobs: raw.scheduled.agentJobs } : {}),
         ...savedAgentJobLimits(raw.scheduled)
       },
       mms: { ...base.mms, ...(raw.mms ?? {}) },
@@ -553,9 +556,6 @@ export class MousseConfigStore {
     if (partial.webhooks !== undefined) {
       this.conf.scheduled.webhooks = { ...partial.webhooks }
     }
-    if (partial.agentJobs !== undefined) {
-      this.conf.scheduled.agentJobs = partial.agentJobs === true
-    }
     // Checked before anything is written, so a refused value leaves every setting as it was.
     for (const key of Object.keys(AGENT_JOB_LIMIT_SETTINGS) as AgentJobLimitKey[]) {
       const value = partial[AGENT_JOB_LIMIT_SETTINGS[key]]
@@ -566,11 +566,6 @@ export class MousseConfigStore {
       if (value !== undefined) this.conf.scheduled[AGENT_JOB_LIMIT_SETTINGS[key]] = value
     }
     this.persist()
-  }
-
-  /** Whether agents may use the scheduled-job tools (`scheduled.agentJobs`, off by default). Cheap: read at every tool call. */
-  agentJobsEnabled(): boolean {
-    return this.conf.scheduled.agentJobs === true
   }
 
   /**
@@ -597,16 +592,22 @@ export class MousseConfigStore {
 
   /** Apply a MousseSettingsUpdate-shaped patch across settings/providers/agents sections. */
   applySettingsPatch(partial: Partial<MousseSettings>): void {
-    if (partial.shortcuts) {
+    const pillShortcuts = partial.pill?.shortcuts
+    if (partial.shortcuts || pillShortcuts) {
       // Replaced, not merged: a merge cannot remove a key, and resetting a shortcut removes its entry.
       this.assertPersonalMutation('settings')
-      this.conf.settings = { ...this.conf.settings, shortcuts: structuredClone(partial.shortcuts) }
+      this.conf.settings = {
+        ...this.conf.settings,
+        ...(partial.shortcuts ? { shortcuts: structuredClone(partial.shortcuts) } : {}),
+        ...(pillShortcuts ? { pill: { ...this.conf.settings.pill, shortcuts: structuredClone(pillShortcuts) } } : {})
+      }
     }
     if (
       partial.profile ||
       partial.appearance ||
       partial.notifications ||
       partial.shortcuts ||
+      partial.pill ||
       partial.permissions ||
       partial.context ||
       partial.agentAccess ||
@@ -620,6 +621,7 @@ export class MousseConfigStore {
       partial.botModel
     ) {
       this.updateSettingsSection({
+        ...(partial.pill ? { pill: partial.pill } : {}),
         ...(partial.context ? { context: partial.context as MousseSettingsSection['context'] } : {}),
         ...(partial.agentAccess ? { agentAccess: partial.agentAccess as MousseSettingsSection['agentAccess'] } : {}),
         ...(partial.runs ? { runs: partial.runs as MousseSettingsSection['runs'] } : {}),

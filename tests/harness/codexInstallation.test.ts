@@ -210,6 +210,53 @@ describe('CodexInstallation', () => {
     await expect(install.verify(new AbortController().signal)).resolves.toMatch(/not 0\.170\.0/)
   })
 
+  it('an update keeps the version it replaced; Roll back runs it again after a full check, and Update returns without a download', async () => {
+    // The version an earlier Mousse pinned, then this one's.
+    const OLD = '0.160.0'
+    const oldArchive = tarGzOf(packageEntries({ manifest: manifest({ version: OLD }) }))
+    const archive = tarGzOf(packageEntries())
+    const byFolder = async (binary: string) => `codex-cli ${binary.includes(OLD) ? OLD : CODEX_MANAGED_VERSION}\n`
+    await installation(oldArchive, { release: releaseOf(oldArchive, { version: OLD }), runVersion: async () => `codex-cli ${OLD}\n` }).install(() => {})
+    const fetched = fakeFetch(archive)
+    const install = installation(archive, { fetch: fetched, runVersion: byFolder })
+    expect(install.installed()?.broken).toMatch(/Reinstall/)
+    expect(install.kept()).toBeUndefined()
+    await install.install(() => {})
+    expect(install.kept()).toEqual({ version: OLD })
+
+    const progress: string[] = []
+    expect(await install.restore((entry) => progress.push(entry.message))).toEqual({ path: join(codexDir(), OLD, 'bin', 'codex'), version: OLD })
+    expect(progress).toEqual([`Checking Codex ${OLD}`])
+    // It runs as what it was installed as, and passes its own full check.
+    expect(install.installed()).toMatchObject({ version: OLD, path: join(codexDir(), OLD, 'bin', 'codex') })
+    expect(install.installed()?.broken).toBeUndefined()
+    await expect(install.verify(new AbortController().signal)).resolves.toBeUndefined()
+    expect(install.kept()).toEqual({ version: CODEX_MANAGED_VERSION })
+
+    // Update: the pinned folder on disk is checked and made active again; nothing is downloaded.
+    const calls = fetched.calls
+    await install.install(() => {})
+    expect(fetched.calls).toBe(calls)
+    expect(install.installed()).toMatchObject({ version: CODEX_MANAGED_VERSION })
+    expect(install.kept()).toEqual({ version: OLD })
+
+    // Files changed since install: never run, and nothing changes.
+    writeFileSync(join(codexDir(), OLD, 'codex-path', 'rg'), 'changed')
+    await expect(install.restore(() => {})).rejects.toThrow(/can't run: .*changed since install/)
+    expect(install.installed()).toMatchObject({ version: CODEX_MANAGED_VERSION })
+  })
+
+  it('runs an earlier version only when Roll back chose it', async () => {
+    const archive = tarGzOf(packageEntries())
+    const install = installation(archive)
+    await install.install(() => {})
+    const active = JSON.parse(readFileSync(join(codexDir(), ACTIVE_FILE), 'utf8'))
+    // Marked as rolled back, but naming a version with no completion record of its own.
+    writeFileSync(join(codexDir(), ACTIVE_FILE), JSON.stringify({ ...active, version: '0.150.0', rolledBack: true }))
+    expect(install.installed()?.broken).toMatch(/Reinstall/)
+    await expect(install.restore(() => {})).rejects.toThrow(/no longer has the earlier Codex/)
+  })
+
   it('reads an install without its completion record as broken', async () => {
     const archive = tarGzOf(packageEntries())
     const install = installation(archive)

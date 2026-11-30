@@ -1,6 +1,7 @@
 import type { NetStatus, NodeCapability, NodeId } from '../../shared/net'
 import type { AgentReach, BotLevel, BridgeAccessMine,BridgeNodeConnection, BridgeNodePolicy, NetAddonRecords, PlusStatus, SshRecordView } from '../../shared/net/local'
 import type { PlatformRequestMethod } from '../../shared/platform'
+import type { ComputerStatus } from '../../shared/netEngine/computerStatus'
 import type { TransportManifest } from '../../mms/net/contracts'
 import { formatAgo } from './formatAgo'
 import { serviceFailureLine } from './errorText'
@@ -44,6 +45,11 @@ export interface Device {
   /** Why the last attempt to reach the device failed. */
   error?: string
   lastSeenAt?: number
+  /**
+   * A computer of the new networking: its one status, as the row carried it. The computers store keeps the newest one
+   * it has (row or push) and derives `state` and `lastSeenAt` from it.
+   */
+  computerStatus?: ComputerStatus
   /** True for a device on an older version, including one too old to report its version. */
   olderThanThis?: boolean
   /** True for a device on a newer version than this computer. */

@@ -35,6 +35,17 @@ describe('active project', () => {
     expect(resolveActiveProject({ ...base, isNewChat: true, draftProjectId: 'p2', resolved }).loading).toBe(false)
   })
 
+  it('plans a new worktree on a new chat with Worktree on: no folder to read or wait for, and where it starts', () => {
+    const lookup = { path: '/wt/prepared', loading: true, workspaceThreadId: 'thread-1' }
+    const planned = { ...base, isNewChat: true, draftProjectId: 'p2', draftWorktree: true, resolved: lookup }
+    expect(resolveActiveProject(planned)).toEqual({ projectId: 'p2', path: null, key: null, loading: false, workspaceThreadId: null, plannedWorktree: {} })
+    expect(resolveActiveProject({ ...planned, draftBaseBranch: 'release' }).plannedWorktree).toEqual({ baseBranch: 'release' })
+    // Worktree off: the project folder, as before.
+    expect(resolveActiveProject({ ...planned, draftWorktree: false })).toMatchObject({ path: '/work/two', key: 'project:p2' })
+    // A started thread is never planned, whatever its draft says.
+    expect(resolveActiveProject({ ...planned, isNewChat: false }).plannedWorktree).toBeUndefined()
+  })
+
   it('has no folder for a draft project that no longer exists', () => {
     expect(resolveActiveProject({ ...base, isNewChat: true, draftProjectId: 'gone' })).toEqual({
       projectId: 'gone',

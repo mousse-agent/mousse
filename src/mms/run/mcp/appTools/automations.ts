@@ -13,18 +13,13 @@ export interface AutomationToolHost {
   managerWorkspace?(): string
   /** The bot whose thread this is, on a bot's turn. */
   botOf(threadId: string): string | undefined
-  /**
-   * The person's request in the manager's turn `runId`: their own message that started that turn, which an automation
-   * must be named in to change. Undefined when an agent's or a bot's message started it.
-   */
-  personRequest?(threadId: string, runId: string): string | undefined
   /** The bot activation a thread belongs to, for a bot's scheduled run. */
   activationOf?(threadId: string): string | undefined
   /** Saves only a bot schedule cursor, through its engine and bot store. */
   saveLeftOff?(activationId: string, text: string): string | undefined
   /**
-   * An ordinary chat a person works in (not the manager's, a bot's, or an automation's run thread): its agent may
-   * write a draft with `automation_draft_save`, shown as a card in the chat.
+   * An ordinary chat a person works in (not the manager's, a bot's, or an automation's run thread): its agent uses the
+   * automation tools; a draft it writes shows as a card in the chat.
    */
   ordinaryThread?(threadId: string): boolean
   /** The inbox's runs: `run_report` finds the caller's live run and records its report. */
@@ -35,8 +30,8 @@ export interface AutomationToolHost {
 }
 
 /**
- * A bot turns an automation on itself (`BOT_AUTOMATION_ENABLE_TOOL`): only with "create and turn on automations" in its
- * grant, which its first call (or `escalate`) asks the owner for.
+ * An agent turns an automation on itself. A bot does it only with "create and turn on automations" in its grant, which
+ * its first call (or `escalate`) asks the owner for.
  */
 export const AUTOMATION_ENABLE_TOOL = 'automation_enable'
 
@@ -70,47 +65,36 @@ const FIELDS = {
 }
 
 /**
- * The Automation manager's tools (v4): it turns a person's words into a draft that never runs until the person presses
- * Turn on, asks one question at a time under the draft, and lists, changes and pauses automations ("Change it…").
- * Only the profile's hidden manager thread and a bot that was granted them can use them; a bot asks its owner first.
+ * The automation tools (v4): an agent turns a person's words into a draft, lists, changes, pauses and turns on
+ * automations. The profile's hidden manager thread, an ordinary chat's agent and a bot that was granted them use them
+ * (a bot asks its owner first); questions under a draft (`automation_ask`) are the manager's and a bot's.
  */
 export function automationTools(host: AppToolHost): MousseTool[] {
+  /** The manager's thread, a bot's, or an ordinary chat ("check this daily": its draft's card shows in the chat). */
   const reach = (threadId: string): AutomationToolHost | undefined => {
     const tools = host.automations?.()
     if (!tools) return undefined
-    return tools.isManagerThread(threadId) || tools.botOf(threadId) ? tools : undefined
+    return tools.isManagerThread(threadId) || tools.botOf(threadId) || tools.ordinaryThread?.(threadId) ? tools : undefined
   }
-  /** The draft tool also reaches an ordinary chat ("check this daily"): its card shows in the chat. */
-  const reachDraft = (threadId: string): AutomationToolHost | undefined => {
+  /** A question under a draft comes back to the manager or the bot that asked it. */
+  const reachAsk = (threadId: string): AutomationToolHost | undefined => {
     const tools = host.automations?.()
     if (!tools) return undefined
-    return reach(threadId) ?? (tools.ordinaryThread?.(threadId) ? tools : undefined)
-  }
-  /** Turning an automation on reaches only a bot's thread (its grant decides whether it holds the tool). */
-  const reachBot = (threadId: string): AutomationToolHost | undefined => {
-    const tools = host.automations?.()
-    return tools?.botOf(threadId) ? tools : undefined
+    return tools.isManagerThread(threadId) || tools.botOf(threadId) ? tools : undefined
   }
   const author = (tools: AutomationToolHost, ctx: ToolCallContext): DraftAuthor => {
     const botId = tools.botOf(ctx.caller.threadId)
     if (botId) return { botId }
     return tools.isManagerThread(ctx.caller.threadId) ? { managerThreadId: ctx.caller.threadId } : { originThreadId: ctx.caller.threadId }
   }
-  /** Who edits: a bot, or the manager with the person's request in its current turn (none when no person started it). */
+  /** Who edits: a bot (its own drafts only), or any other agent's thread. */
   const editor = (tools: AutomationToolHost, ctx: ToolCallContext): AutomationEditor => {
     const botId = tools.botOf(ctx.caller.threadId)
-    if (botId) return { botId }
-    let request: string | undefined
-    try {
-      request = tools.personRequest?.(ctx.caller.threadId, ctx.caller.runId)
-    } catch {
-      request = undefined
-    }
-    return { managerThreadId: ctx.caller.threadId, ...(request ? { request } : {}) }
+    return botId ? { botId } : { threadId: ctx.caller.threadId }
   }
   const run = (ctx: ToolCallContext, act: (tools: AutomationToolHost) => unknown, find: (threadId: string) => AutomationToolHost | undefined = reach): ToolOutcome => {
     const tools = find(ctx.caller.threadId)
-    if (!tools) throw new McpToolError('mousse_scope_denied', 'Only the Automation manager or a bot can use the automation tools.')
+    if (!tools) throw new McpToolError('mousse_scope_denied', 'The automation tools are not available in this thread.')
     try {
       return json(act(tools))
     } catch (error) {
@@ -123,8 +107,8 @@ export function automationTools(host: AppToolHost): MousseTool[] {
     access: 'actsAsCaller' as const,
     // The only thread a draft names is a thread event's pull request thread: the service reads it and binds nothing else.
     authorize: checkedInHandler('trigger.threadId of a thread event: AutomationDrafts checks the thread exists and has a pull request'),
-    available: (turn: { threadId: string }) => (reach(turn.threadId) ? true as const : 'Only the Automation manager or a bot can use this.'),
-    // Listed only to the manager's thread and to bots; every other agent never sees them.
+    available: (turn: { threadId: string }) => (reach(turn.threadId) ? true as const : 'The automation tools are not available in this thread.'),
+    // Listed to the manager's thread, an ordinary chat and bots; not to an automation's run or a hidden thread.
     listed: (listing: { threadId?: string }) => Boolean(listing.threadId && reach(listing.threadId))
   }
   // The live automation run a caller's turn is: its engine run, else its thread's (or its bot activation's).
@@ -145,24 +129,21 @@ export function automationTools(host: AppToolHost): MousseTool[] {
       ...common,
       name: 'automation_draft_save',
       description:
-        'Write the person\'s request as an automation draft: When (trigger), what to do (prompt) and the project; who does it is the person\'s pick, never yours. In a conversation where the person says "check this daily", put what "this" means in context. A draft never runs: the person turns it on from the card it shows. Pass draftId to change a draft you wrote. Returns { draftId, problems[] }: each problem is something to fix or to ask the person about.',
+        'Write the person\'s request as an automation draft: When (trigger), what to do (prompt) and the project; who does it is the person\'s pick, never yours. In a conversation where the person says "check this daily", put what "this" means in context. A draft never runs until it is turned on: the person does it from the card it shows, or you do with automation_enable. Pass draftId to change a draft you wrote. Returns { draftId, problems[] }: each problem is something to fix or to ask the person about.',
       inputSchema: { type: 'object', properties: { draftId: { type: 'string' }, ...FIELDS }, required: ['name', 'trigger', 'prompt'] },
       class: 'mutation',
-      available: (turn: { threadId: string }) => (reachDraft(turn.threadId) ? true as const : 'Only a conversation, the Automation manager or a bot can write a draft.'),
-      listed: (listing: { threadId?: string }) => Boolean(listing.threadId && reachDraft(listing.threadId)),
-      handler: (args, ctx) => run(ctx, (tools) => tools.drafts.save(args, author(tools, ctx)), reachDraft)
+      handler: (args, ctx) => run(ctx, (tools) => tools.drafts.save(args, author(tools, ctx)))
     },
     {
       ...common,
       name: AUTOMATION_ENABLE_TOOL,
       description:
-        'Turn an automation on yourself, as if the person pressed Turn on: it runs on its trigger in their permission mode until they pause or delete it. Only for a bot its owner allowed to "create and turn on automations" (without it, write a draft and ask with escalate {tool:"automation_enable"}). Pass draftId alone to turn on a draft you wrote, or the fields of automation_draft_save (with draftId to change one you wrote) to write one and turn it on at once. Turn one on only when your owner asked for it to run. Returns { id, enabled, problems[], automation }: with problems it stays a draft; fix them or ask, then call again.',
+        'Turn an automation on yourself, as if the person pressed Turn on: it runs on its trigger until the person pauses or deletes it, in no wider a permission mode than yours. Pass draftId alone to turn on a draft, or the fields of automation_draft_save (with draftId to change a draft you wrote) to write one and turn it on at once. Returns { id, enabled, problems[], automation }: with problems it stays a draft; fix them or ask, then call again.',
+      botDescription:
+        'Turn an automation on yourself, as if your owner pressed Turn on: it runs on its trigger in their permission mode until they pause or delete it. Only for a bot its owner allowed to "create and turn on automations" (without it, write a draft and ask with escalate {tool:"automation_enable"}). Pass draftId alone to turn on a draft you wrote, or the fields of automation_draft_save (with draftId to change one you wrote) to write one and turn it on at once. Turn one on only when your owner asked for it to run. Returns { id, enabled, problems[], automation }: with problems it stays a draft; fix them or ask, then call again.',
       inputSchema: { type: 'object', properties: { draftId: { type: 'string' }, ...FIELDS } },
       class: 'mutation',
-      // A bot's alone: the manager and a chat's agent write drafts the person turns on.
-      available: (turn: { threadId: string }) => (reachBot(turn.threadId) ? true as const : 'Only a bot its owner allowed to turn automations on can use this.'),
-      listed: (listing: { threadId?: string }) => Boolean(listing.threadId && reachBot(listing.threadId)),
-      handler: (args, ctx) => run(ctx, (tools) => tools.drafts.enable(args, tools.botOf(ctx.caller.threadId)!), reachBot)
+      handler: (args, ctx) => run(ctx, (tools) => tools.drafts.enable(args, author(tools, ctx)))
     },
     {
       ...common,
@@ -174,7 +155,9 @@ export function automationTools(host: AppToolHost): MousseTool[] {
         required: ['draftId', 'question']
       },
       class: 'mutation',
-      handler: (args, ctx) => run(ctx, (tools) => tools.drafts.ask(args, author(tools, ctx)))
+      available: (turn: { threadId: string }) => (reachAsk(turn.threadId) ? true as const : 'Only the Automation manager or a bot asks under a draft; in a chat, ask the person in your reply.'),
+      listed: (listing: { threadId?: string }) => Boolean(listing.threadId && reachAsk(listing.threadId)),
+      handler: (args, ctx) => run(ctx, (tools) => tools.drafts.ask(args, author(tools, ctx)), reachAsk)
     },
     {
       ...common,
@@ -188,7 +171,7 @@ export function automationTools(host: AppToolHost): MousseTool[] {
       ...common,
       name: 'automation_update',
       description:
-        'Change an automation (or a draft) by id: pass only the fields to change (not who does it: the person picks that). You may change your own drafts, and an automation only when the person\'s message names it. A change to what it does, when, where or its context pauses it until the person resumes it, and must leave it with no problems. Its permission mode can only be lowered here.',
+        'Change an automation (or a draft) by id: pass only the fields to change (not who does it: the person picks that). You may change any automation and any draft (a bot: only the drafts it wrote). A change to what it does, when, where or its context pauses it until the person resumes it, and must leave it with no problems. Its permission mode can only be lowered here.',
       inputSchema: { type: 'object', properties: { id: { type: 'string' }, ...FIELDS }, required: ['id'] },
       class: 'mutation',
       handler: (args, ctx) => run(ctx, (tools) => ({ automation: tools.drafts.update(args, editor(tools, ctx)) }))
@@ -196,7 +179,7 @@ export function automationTools(host: AppToolHost): MousseTool[] {
     {
       ...common,
       name: 'automation_pause',
-      description: 'Pause an automation the person\'s message names, by id, until the person resumes it. Only the person pauses until a time. A pause already there stays. A run in progress finishes.',
+      description: 'Pause an automation by id, until the person resumes it. Only the person pauses until a time. A pause already there stays. A run in progress finishes.',
       inputSchema: { type: 'object', properties: { id: { type: 'string' }, reason: { type: 'string' } }, required: ['id'] },
       class: 'mutation',
       handler: (args, ctx) => run(ctx, (tools) => ({ automation: tools.drafts.pause(args, editor(tools, ctx)) }))

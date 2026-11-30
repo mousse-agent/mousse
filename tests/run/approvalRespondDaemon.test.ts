@@ -2,9 +2,9 @@
  * `approval_respond` end to end (docs/run-engine/SPEC.md §15.1, §17): a real `OrchestratorService`, Run Engine,
  * effect worker and Mousse MCP server, with scripted runtimes whose turns call the tool over HTTP. A request is a
  * saved approval of another thread whose provider callback waits in the same process, so an answer is seen
- * reaching it exactly once. Covers the gate (the profile's switch), the bound of the agent's own mode, "always",
- * the caller's own thread and lineage, the record on the target thread, races, replays,
- * and the continuation after a restart.
+ * reaching it exactly once. Covers what it reaches (bots' threads, plain questions), the bound of the agent's own
+ * mode, "always", the caller's own thread, the record on the target thread, races, replays, and the continuation
+ * after a restart.
  */
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -12,7 +12,6 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
-import { recordRevision } from '../../src/mms/run/delegation/treeCorrection'
 import { TURN_TOKEN_KEY } from '../../src/mms/run/mcp/appTools'
 import { McpCredentials } from '../../src/mms/run/mcp/McpCredentials'
 import { MousseMcpServer } from '../../src/mms/run/mcp/MousseMcpServer'
@@ -124,7 +123,7 @@ describe('approval_respond end to end (SPEC §15.1)', () => {
    * A daemon whose threads run on one scripted runtime that talks to the real MCP server. `agent` is the usual
    * caller (permission mode `full`) and `other` the thread whose approvals it answers; `thread` makes more.
    */
-  const world = (script: Script, options: { answerApprovals?: boolean } = {}) => {
+  const world = (script: Script) => {
     home = mkdtempSync(join(tmpdir(), 'mousse-approval-respond-'))
     previousHome = process.env.MOUSSE_HOME
     process.env.MOUSSE_HOME = home
@@ -153,11 +152,6 @@ describe('approval_respond end to end (SPEC §15.1)', () => {
     }
     const agent = thread('Orchestrator')
     const other = thread('Other work')
-    /** The profile's switch "Agents may answer approvals on other threads". */
-    const setAnswerApprovals = (answerApprovals: boolean): void => {
-      ;(d.orch as unknown as { settingsStore: { get(): { agentAccess: unknown } } }).settingsStore.get().agentAccess = { answerApprovals }
-    }
-    setAnswerApprovals(options.answerApprovals ?? true)
     /** A saved approval of `threadId` whose provider callback waits here; `settled()` says whether it has been answered. */
     const ask = (threadId: string, action: ApprovalTag['action'] = 'command', command = 'npm test', reason?: string) => {
       const outcomeOf: { value?: Record<string, string | string[]>; error?: Error; calls: number } = { calls: 0 }
@@ -170,7 +164,7 @@ describe('approval_respond end to end (SPEC §15.1)', () => {
     const rows = (threadId: string, prefix: string) => messages(threadId).filter((message) => message.role === 'system' && message.content.startsWith(prefix)).map((message) => message.content)
     const row = (requestId: string) => d.engine.approvals.get(requestId)!
     return {
-      d, adapter, credentials, server, project, agent, other, thread, setAnswerApprovals, ask, events, messages, rows, row,
+      d, adapter, credentials, server, project, agent, other, thread, ask, events, messages, rows, row,
       attach: async () => { await server.start(); d.orch.setMcpAttachment(server) },
       go: (threadId: string, key = `go-${threadId}`) => d.orch.send('Go', false, { threadId, clientRequestId: key })
     }
@@ -231,66 +225,45 @@ describe('approval_respond end to end (SPEC §15.1)', () => {
     expect(asked.outcome.calls).toBe(1)
   })
 
-  describe('the gate', () => {
-    it('needs the profile switch, which is read at every call: off refuses and leaves the request for the user, on answers, off again refuses at once', async () => {
+  describe('what it reaches', () => {
+    it('a bot\'s thread is not answered from another thread', async () => {
       const seen: Record<string, Rpc> = {}
-      const ids: { first?: string; second?: string } = {}
-      const w = world(async (input, mcp) => {
-        if (input.threadId !== w.agent.id) return 'noop'
-        seen.off = await respond(mcp!, w.other.id, ids.first!, 'allow', 'k-off')
-        w.setAnswerApprovals(true)
-        seen.on = await respond(mcp!, w.other.id, ids.first!, 'allow', 'k-on')
-        w.setAnswerApprovals(false)
-        seen.offAgain = await respond(mcp!, w.other.id, ids.second!, 'allow', 'k-off-again')
-        return 'done'
-      }, { answerApprovals: false })
-      await w.attach()
-      const first = w.ask(w.other.id)
-      const second = w.ask(w.other.id, 'command', 'npm run build')
-      ids.first = first.requestId
-      ids.second = second.requestId
-      await w.go(w.agent.id)
-
-      const off = outcome(seen.off!)
-      expect(off.isError).toBe(true)
-      expect(off.body).toMatchObject({ ok: false, reason: 'approvals_disabled', requestId: first.requestId })
-      expect(off.refusal).toMatchObject({ refused: { code: 'not_granted', retry: 'after_change' } })
-      expect(off.text).toMatch(/not allowed agents to answer approvals on other threads/)
-      expect(outcome(seen.on!).body).toMatchObject({ ok: true, decision: 'allow' })
-      // Turned off again: the running turn's next answer is refused.
-      expect(outcome(seen.offAgain!).body).toMatchObject({ ok: false, reason: 'approvals_disabled', requestId: second.requestId })
-      expect(w.row(second.requestId).status).toBe('pending')
-      expect(second.outcome.calls).toBe(0)
-      // The one the person has not seen is still theirs.
-      expect(w.d.questions.settle(second.requestId, { permission: 'reject' }, USER)).toEqual({ ok: true, decision: 'reject' })
-    })
-
-    it('a bot\'s thread is not answered from another thread, and neither is a plain question for the user', async () => {
-      const seen: Record<string, Rpc> = {}
-      const ids: { bot?: string; plain?: string } = {}
+      const ids: { bot?: string } = {}
       const w = world(async (input, mcp) => {
         if (input.threadId !== w.agent.id) return 'noop'
         seen.bot = await respond(mcp!, botThread.id, ids.bot!, 'allow', 'k-bot')
-        seen.plain = await respond(mcp!, w.other.id, ids.plain!, 'a', 'k-plain')
         return 'done'
       })
       const botThread = w.thread('Bot context')
       w.d.orch.setBotThreads({ roleOf: (threadId) => (threadId === botThread.id ? 'context' : undefined) })
       await w.attach()
       const bot = w.ask(botThread.id)
-      // `question_ask`: a question with no approval behind it, which only the user answers.
-      const plain = w.d.questions.requestAnswers([{ id: 'permission', prompt: 'Which one?', options: [{ id: 'a', label: 'A' }] }], w.other.id)
-      plain.catch(() => undefined)
       ids.bot = bot.requestId
-      ids.plain = w.d.questions.listPendingForThread(w.other.id).at(-1)!.requestId
       await w.go(w.agent.id)
 
       expect(outcome(seen.bot!).refusal!.message).toMatch(/belongs to a bot/)
-      expect(outcome(seen.plain!).refusal).toMatchObject({ code: 'mousse_scope_denied' })
-      expect(outcome(seen.plain!).text).toMatch(/not an approval; only the user answers it/)
-      expect(w.d.questions.getPending(ids.plain!)).not.toBeNull()
       expect(w.row(bot.requestId).status).toBe('pending')
       await w.d.questions.settle(bot.requestId, { permission: 'reject' }, USER)
+    })
+
+    it('a plain question of another thread is answered, its text labelled as the agent\'s, not the user\'s', async () => {
+      const seen: Record<string, Rpc> = {}
+      const ids: { plain?: string } = {}
+      const w = world(async (input, mcp) => {
+        if (input.threadId !== w.agent.id) return 'noop'
+        seen.plain = await respond(mcp!, w.other.id, ids.plain!, 'Use the staging database', 'k-plain')
+        return 'done'
+      })
+      await w.attach()
+      // `question_ask`: a question with no approval behind it.
+      const plain = w.d.questions.requestAnswers([{ id: 'permission', prompt: 'Which database?', options: [{ id: 'a', label: 'Production' }] }], w.other.id)
+      ids.plain = w.d.questions.listPendingForThread(w.other.id).at(-1)!.requestId
+      await w.go(w.agent.id)
+
+      expect(outcome(seen.plain!).body).toEqual({ ok: true, answered: 'question', threadId: w.other.id, requestId: ids.plain })
+      expect(await plain).toEqual({ permission: 'From an agent in thread «Orchestrator» (not the user): Use the staging database' })
+      expect(w.rows(w.other.id, 'Answered by ')).toEqual([expect.stringMatching(/^Answered by an agent in thread «Orchestrator»: .*Use the staging database/)])
+      expect(w.messages(w.other.id).some((message) => message.role === 'user')).toBe(false)
     })
   })
 
@@ -327,6 +300,29 @@ describe('approval_respond end to end (SPEC §15.1)', () => {
       expect(w.row(edit.requestId)).toMatchObject({ status: 'answered', answeredBy: { kind: 'agent', threadId: editor.id } })
       // Rejecting is held to the same mode: the agent widens nothing and narrows only within what it may do.
       expect(w.d.questions.settle(command.requestId, { permission: 'reject' }, USER)).toEqual({ ok: true, decision: 'reject' })
+    })
+
+    it('an agent whose run\'s mode cannot be read is refused saying so, never answered as Ask, and the request stays for the user', async () => {
+      const seen: { response?: Rpc } = {}
+      const ids: { edit?: string } = {}
+      const w = world(async (input, mcp) => {
+        if (input.threadId !== w.agent.id) return 'noop'
+        seen.response = await respond(mcp!, w.other.id, ids.edit!, 'reject', 'edit-unreadable')
+        return 'done'
+      })
+      const orch = w.d.orch as unknown as { readRunPermissionMode(runId: string): PermissionMode | undefined }
+      const read = orch.readRunPermissionMode.bind(orch)
+      // The agent's own run's binding cannot be read; every other run reads as before.
+      vi.spyOn(orch, 'readRunPermissionMode').mockImplementation((runId) => (w.d.engine.getRun(runId)?.threadId === w.agent.id ? undefined : read(runId)))
+      await w.attach()
+      const edit = w.ask(w.other.id, 'edit', 'edit a file')
+      ids.edit = edit.requestId
+      await w.go(w.agent.id)
+      const refused = outcome(seen.response!)
+      expect(refused.refusal).toMatchObject({ code: 'mousse_unreadable', refused: { code: 'unavailable' } })
+      expect(refused.text).toMatch(/permission mode of your run .* could not be read/)
+      expect(w.row(edit.requestId).status).toBe('pending')
+      expect(edit.outcome.calls).toBe(0)
     })
 
     it('never "always for this thread": refused before the call and, if it got through, by the rule; no rule is made and the request stays', async () => {
@@ -440,40 +436,6 @@ describe('approval_respond end to end (SPEC §15.1)', () => {
       expect(w.d.questions.settle(asked.requestId, { permission: 'allow' }, { kind: 'agent', threadId: w.agent.id, runId: 'run-x', permissionMode: 'full' })).toEqual({ ok: false, reason: 'person_only' })
       expect(w.row(asked.requestId).status).toBe('pending')
       expect(w.d.questions.settle(asked.requestId, { permission: 'reject' }, USER)).toEqual({ ok: true, decision: 'reject' })
-    })
-
-    it('a turn a person started is the person\'s to answer; a turn an agent sent is not', async () => {
-      const seen: Record<string, Rpc> = {}
-      const ids: { person?: string; agentSent?: string } = {}
-      const w = world(async (input, mcp) => {
-        if (input.threadId !== w.agent.id) return 'noop'
-        seen.person = await respond(mcp!, personTurn.id, ids.person!, 'allow', 'k-person')
-        seen.agentSent = await respond(mcp!, agentTurn.id, ids.agentSent!, 'allow', 'k-agent')
-        return 'done'
-      })
-      const personTurn = w.thread('Person turn')
-      const agentTurn = w.thread('Agent-sent turn')
-      await w.attach()
-      // Each thread has a run that is asking: one the person started in the app, one an agent sent.
-      for (const [thread, source] of [[personTurn, 'gui'], [agentTurn, 'mcp']] as const) {
-        const sent = await w.d.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: `run-${thread.id}`, source })
-        if (sent.status !== 'accepted') throw new Error('send rejected')
-        w.d.engine.markStarting(sent.runId)
-        w.d.engine.markRunning(sent.runId)
-      }
-      const person = w.ask(personTurn.id)
-      const sentByAgent = w.ask(agentTurn.id)
-      expect(w.row(person.requestId).runId).not.toBeNull()
-      ids.person = person.requestId
-      ids.agentSent = sentByAgent.requestId
-      await w.go(w.agent.id)
-
-      expect(outcome(seen.person!).body).toMatchObject({ ok: false, reason: 'person_turn' })
-      expect(w.row(person.requestId).status).toBe('pending')
-      expect(outcome(seen.agentSent!).body).toMatchObject({ ok: true, decision: 'allow' })
-      await sentByAgent.waiter
-      expect(sentByAgent.outcome.calls).toBe(1)
-      expect(w.d.questions.settle(person.requestId, { permission: 'reject' }, USER)).toEqual({ ok: true, decision: 'reject' })
     })
   })
 
@@ -674,12 +636,11 @@ describe('approval_respond end to end (SPEC §15.1)', () => {
       dir = undefined
     })
 
-    /** The second daemon, with a caller that holds a live `full` run and the profile's answer switch on. */
+    /** The second daemon, with a caller that holds a live `full` run. */
     const reboot = async () => {
       const adapter = piAdapter(() => PI_ADAPTER_REPLY)
       const second = phase6Daemon(dir!, [adapter], { pid: 2 })
       daemons.push(second)
-      ;(second.orch as unknown as { settingsStore: { get(): { agentAccess: unknown } } }).settingsStore.get().agentAccess = { answerApprovals: true }
       const caller = second.store.createThread('Caller')
       second.orch.setThreadPermissionMode(caller.id, 'full')
       const sent = await second.engine.dispatch({ kind: 'send', threadId: caller.id, clientRequestId: 'caller-run', source: 'gui' })
@@ -695,37 +656,17 @@ describe('approval_respond end to end (SPEC §15.1)', () => {
     }
     const runsOf = (daemon: Phase6Daemon, threadId: string) => daemon.engine.listRuns(threadId)
 
-    it('a run a person started before the crash is still the person\'s to answer', async () => {
-      const { threadId, requestIds } = await crashWhileAsking(dir!, ['npm test'], 'gui')
-      const { second, adapter, answer } = await reboot()
-      expect(answer(threadId, requestIds[0]!, 'allow', 'a1')).toEqual({ ok: false, reason: 'person_turn' })
-      expect(second.engine.approvals.get(requestIds[0]!)).toMatchObject({ status: 'pending' })
-      expect(second.questions.settle(requestIds[0]!, { permission: 'allow' }, { kind: 'user', via: 'gui' })).toEqual({ ok: true, decision: 'allow' })
-      await waitFor(() => runsOf(second, threadId).length === 2, 'the continuation to start')
-      expect(adapter.turns.length).toBeLessThanOrEqual(1)
-    })
-
     it.each([
       ['the user at another of their computers continues the thread as their own turn', { kind: 'user' as const, via: 'bridge' as const, node: 'nod_laptop', maxPermissionMode: 'accept_edits' as const }, 'gui'],
       ["a linked phone's answer does not", { kind: 'user' as const, via: 'bridge' as const }, 'internal']
     ])('%s', async (_name, answerer, source) => {
       const { threadId, requestIds } = await crashWhileAsking(dir!, ['npm test'], 'gui')
-      const { second, answer } = await reboot()
-      // An agent is refused either way: the turn that asks is the person's, whichever computer they sit at.
-      expect(answer(threadId, requestIds[0]!, 'allow', 'a1')).toEqual({ ok: false, reason: 'person_turn' })
+      const { second } = await reboot()
       expect(second.questions.settle(requestIds[0]!, { permission: 'allow' }, answerer)).toEqual({ ok: true, decision: 'allow' })
       await waitFor(() => runsOf(second, threadId).length === 2, 'the continuation to start')
       // The continuation is the run that names the one the restart cut off; its source says whose turn it is.
       expect(runsOf(second, threadId).find((run) => run.outcome?.continuationOf)).toMatchObject({ source })
       expect(second.engine.approvals.get(requestIds[0]!)).toMatchObject({ answeredBy: { kind: 'user', via: 'bridge', ...('node' in answerer ? { node: answerer.node } : {}) } })
-    })
-
-    it('a retry of an allow that a correction fenced is still fenced', async () => {
-      const { threadId, requestIds } = await crashWhileAsking(dir!, ['npm publish'])
-      const { second, answer } = await reboot()
-      recordRevision(second.engine.store, { threadId: 'lead', title: 'Lead', text: 'Only build.', deliveries: [{ threadId, title: null, state: 'pending', how: 'after_answer' }] })
-      expect(answer(threadId, requestIds[0]!, 'allow', 'a1')).toEqual({ ok: true, decision: 'reject', replayed: false, fenced: true })
-      expect(answer(threadId, requestIds[0]!, 'allow', 'a1')).toEqual({ ok: true, decision: 'reject', replayed: true, fenced: true })
     })
 
     it('answers given only by an agent record the decisions and start nothing: continuing after a restart is the person\'s click', async () => {

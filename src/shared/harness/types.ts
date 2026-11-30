@@ -290,9 +290,7 @@ export const HARNESS_ERROR_CODES = [
   /** A turn, tool-call, token or cost limit refused the next step (`HarnessError.limit`). */
   'budget_exhausted',
   /** The connection was retired by a Mousse update and must be moved before it runs again. */
-  'provider_retired',
-  /** The agent's version has a known problem (`COMPATIBILITY`), and the user has not allowed it. */
-  'known_broken'
+  'provider_retired'
 ] as const
 export type HarnessErrorCode = (typeof HARNESS_ERROR_CODES)[number]
 
@@ -379,8 +377,7 @@ const HARNESS_ERROR_CATEGORY: Record<HarnessErrorCode, ErrorCategory> = {
   binding_stale: 'conflict',
   no_model_selected: 'invalid',
   budget_exhausted: 'denied',
-  provider_retired: 'unsupported',
-  known_broken: 'denied'
+  provider_retired: 'unsupported'
 }
 
 /** The protocol-safe error for a `HarnessError` (its message is audited text, never vendor output). */
@@ -591,6 +588,17 @@ export interface AddInstanceInput {
   signIn?: 'ambient'
 }
 
+/**
+ * `providers.instances.addPreview`: what an entry added with `{ driver, config }` would read on its computer, before
+ * it is added. `settingsFile` is the agent's own settings file there (Codex's config.toml), `shared` when the user's
+ * terminal CLI reads it too; absent for an agent without one. `addedAs` is the entry there that already reads that
+ * same file: the setup is already added, and the Add dialog offers it as added instead of adding it again.
+ */
+export interface AddPreview {
+  settingsFile?: { path: string; shared: boolean }
+  addedAs?: { instanceId: string; displayName: string }
+}
+
 /** How an Add option signs in once added: a pasted key, a browser sign-in, or the environment's credentials. */
 export type AddOptionMethod = 'api_key' | 'oauth' | 'ambient'
 
@@ -619,7 +627,7 @@ export interface ProviderAddOption {
 }
 
 /** Long provider operations; each returns an operation id at once and reports through events. */
-export type ProviderOperationKind = 'install' | 'update' | 'sign_in'
+export type ProviderOperationKind = 'install' | 'update' | 'sign_in' | 'rollback'
 
 export interface ProviderOperationStarted {
   operationId: string

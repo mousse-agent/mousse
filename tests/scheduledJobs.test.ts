@@ -137,21 +137,6 @@ describe('ScheduledJobStore', () => {
     })
   })
 
-  it('has "Agents may create jobs" off until a person turns it on, and keeps the choice', () => {
-    const config = MousseConfigStore.load(tempHome)
-    expect(config.agentJobsEnabled()).toBe(false)
-    config.updateScheduledSection({ agentJobs: true })
-    expect(MousseConfigStore.load(tempHome).agentJobsEnabled()).toBe(true)
-    config.updateScheduledSection({ agentJobs: false })
-    expect(MousseConfigStore.load(tempHome).agentJobsEnabled()).toBe(false)
-    // Other changes to the section leave the choice alone, and a value that is not a boolean never turns it on.
-    config.updateScheduledSection({ agentJobs: true })
-    config.updateScheduledSection({ enabled: true })
-    expect(MousseConfigStore.load(tempHome).agentJobsEnabled()).toBe(true)
-    config.set('scheduled.agentJobs', 'true')
-    expect(config.agentJobsEnabled()).toBe(false)
-  })
-
   it('has the limits on jobs agents create at their defaults, keeps a person\'s choice, and reads it without a restart', () => {
     const config = MousseConfigStore.load(tempHome)
     expect(config.agentJobLimits()).toEqual({ maxActive: 10, minIntervalMinutes: 15, lifetimeDays: 7 })
@@ -160,7 +145,7 @@ describe('ScheduledJobStore', () => {
     expect(MousseConfigStore.load(tempHome).agentJobLimits()).toEqual({ maxActive: 3, minIntervalMinutes: 60, lifetimeDays: 7 })
     // The ends of each range are allowed; other changes to the section leave the values alone.
     config.updateScheduledSection({ agentJobMaxActive: 100, agentJobMinIntervalMinutes: 1440, agentJobLifetimeDays: 365 })
-    config.updateScheduledSection({ agentJobs: true })
+    config.updateScheduledSection({ enabled: true })
     expect(MousseConfigStore.load(tempHome).agentJobLimits()).toEqual({ maxActive: 100, minIntervalMinutes: 1440, lifetimeDays: 365 })
     config.updateScheduledSection({ agentJobMaxActive: 1, agentJobMinIntervalMinutes: 1, agentJobLifetimeDays: 1 })
     expect(config.agentJobLimits()).toEqual({ maxActive: 1, minIntervalMinutes: 1, lifetimeDays: 1 })
@@ -1113,8 +1098,6 @@ describe('ScheduledJobService concurrency and occurrences', () => {
     tempHome = mkdtempSync(join(tmpdir(), 'mousse-scheduled-service-'))
     process.env.MOUSSE_HOME = tempHome
     config = MousseConfigStore.load(tempHome)
-    // Jobs agents created run only while agents may create jobs; the tests that say otherwise turn it off.
-    config.updateScheduledSection({ agentJobs: true })
     store = new ScheduledJobStore(config)
   })
 
@@ -1435,6 +1418,38 @@ describe('ScheduledJobService concurrency and occurrences', () => {
     serviceOf({ runIsolated: async (_prompt, ingress) => { ingresses.push({ ...ingress }); return { text: 'ok', silent: false, transcriptWritten: true } } }).start()
     await vi.waitFor(() => expect(store.getJob(job.id)?.lastStatus).toBe('ok'))
     expect(ingresses[0]).toMatchObject({ permissionCeiling: 'accept_edits', jobName: 'Capped' })
+  })
+
+  // A job a bot made (schedule_create) in a turn held to another device's limit keeps that device: each run is held to
+  // the narrower of its ceiling, the limit saved then and the device's limit now, and runs at Ask once the device no
+  // longer reaches the bot, its limit can't be read safely, or what was saved can't be read.
+  it.each([
+    ['unchanged', 'accept_edits', {}, 'accept_edits'],
+    ['lowered since', 'ask', {}, 'ask'],
+    ['raised since: never wider than saved', 'full', {}, 'accept_edits'],
+    ['unknown now (Bridge is off): the saved limit', undefined, {}, 'accept_edits'],
+    ['no longer reaching the bot', null, {}, 'ask'],
+    ['unreadable now (the read throws)', 'throws', {}, 'ask'],
+    ['saved unreadable', 'full', { limit: 'root' }, 'ask'],
+    ['saved read-only', 'full', { readOnly: true }, 'ask']
+  ] as const)('a job a bot made for another device: its device %s', async (_name, now, saved, expected) => {
+    const ingresses: Array<Record<string, unknown>> = []
+    const asked: string[] = []
+    const job = due('Held', { createdBy: { threadId: 'bot-chat' }, permissionCeiling: 'full', heldTo: { botId: 'b1', node: 'n_phone', limit: 'accept_edits', ...saved } as never })
+    const service = serviceOf({ runIsolated: async (_prompt, ingress) => { ingresses.push({ ...ingress }); return { text: 'ok', silent: false, transcriptWritten: true } } })
+    service.setBotRunner({
+      findOccurrence: () => undefined,
+      runOccurrence: () => ({ kind: 'not_ready' }),
+      deviceLimit: (botId, node) => {
+        asked.push(`${botId}/${node}`)
+        if (now === 'throws') throw new Error('unreadable')
+        return now
+      }
+    })
+    service.start()
+    await vi.waitFor(() => expect(store.getJob(job.id)?.lastStatus).toBe('ok'))
+    expect(ingresses[0]).toMatchObject({ permissionCeiling: expected })
+    if (!('limit' in saved) && !('readOnly' in saved)) expect(asked).toContain('b1/n_phone')
   })
 
   it('does not apply the slash rule to a job a person created', async () => {

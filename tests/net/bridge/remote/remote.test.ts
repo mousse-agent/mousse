@@ -439,6 +439,8 @@ describe('P3 real MMS remote Bridge', () => {
         .catch((error) => error)
     // The first turn of a fresh profile starts its runtime (and loads its modules) first.
     await vi.waitFor(() => expect(calls).toHaveLength(1), { timeout: 5000 })
+    // The sender is verified as the owner in the signed roster, so the run is the person's own (it holds `person`).
+    expect(p.mms.runEngine.listRuns(thread.id)[0]).toMatchObject({ source: 'remote', outcome: { sentByOwner: true } })
     // Live deltas are batched and published about every 100 ms.
     await vi.waitFor(() => expect(deltas.length).toBeGreaterThan(0))
     expect(await expired).toMatchObject({ code: 'deadline_exceeded' })
@@ -510,7 +512,10 @@ describe('P3 real MMS remote Bridge', () => {
     await expect(
       session.rpc('threads.create', params, { id, idem: 'crash-create', deadlineMs: 3000 })
     ).rejects.toBeDefined()
-    expect((await exited)[1]).toBe('SIGKILL')
+    const [code, signal] = await exited
+    // Windows has no signals: a killed process ends with exit code 1 and none. A thrown error ends with 1 too, but prints.
+    if (process.platform === 'win32') expect({ code, signal, diagnostic }).toEqual({ code: 1, signal: null, diagnostic: '' })
+    else expect(signal).toBe('SIGKILL')
     const reopened = await MousseMainService.create({
       homeDir: p.home,
       headless: true,

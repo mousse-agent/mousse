@@ -8,6 +8,7 @@ import type { Device } from '../../lib/netDevices'
 import { formatVersion } from '../providers/providerView'
 import { useEngineStatus } from '../netEngine/useEngineStatus'
 import type { UpdateState } from '../../../shared/updates'
+import type { NetEngineStatus } from '../../../shared/netEngine/local'
 import { useAppStore } from '../../stores/appStore'
 import { updateActions, useUpdateStore } from '../../stores/updateStore'
 import { FixedReports } from '../bugReports/FiledReports'
@@ -45,7 +46,28 @@ function useRunningTurns(open: boolean): number {
 }
 
 /**
- * The restart that installs a downloaded update. Used by the downloads popover and Settings, General. One line when
+ * Restart to update, from a click: installs at once when the restart interrupts nothing (no running turn on this
+ * computer, no other computer using it); otherwise `ask` opens InstallConfirm, which names what it interrupts.
+ */
+export async function restartToUpdate(ask: () => void): Promise<void> {
+  if (await restartInterrupts()) ask()
+  else void updateActions.install()
+}
+
+/** Whether a restart now would stop a turn or cut off another computer; an answer that cannot be read counts as yes. */
+async function restartInterrupts(): Promise<boolean> {
+  if (Object.values(useAppStore.getState().turnStates).some((turn) => isTurnActivePhase(turn.phase))) return true
+  let turns: number | null = null
+  try { turns = (await window.mousse?.updates?.runningTurns?.()) ?? null } catch { turns = null }
+  if (turns !== 0) return true
+  let status: NetEngineStatus | undefined
+  try { status = await window.mousse?.platformRequest?.request<NetEngineStatus>('netEngine.status', {}) } catch { status = undefined }
+  return computersUsingThis(useComputersStore.getState().devices, status?.on ? status : undefined).length > 0
+}
+
+/**
+ * The restart that installs a downloaded update, asked about only when it interrupts work (`restartToUpdate`). Used
+ * by the downloads popover and Settings, General. One line when
  * nothing else is affected; otherwise one row for each thing the restart touches, only those that apply: this
  * computer, the turns it stops, and each computer using this one.
  */
@@ -128,8 +150,6 @@ export function RolloutConfirm({ open, version, onClose }: { open: boolean; vers
     }
   }, [open, version])
   const service: readonly RolloutRow[] = rollout?.rows ?? plan ?? []
-  const rows = useComputerUpdateRows(version, rollout?.rows ?? plan).filter((row) => !row.current)
-  const byNode = new Map(service.map((row) => [row.node, row]))
   const count = rolloutTargets(service).length
   const turns = rolloutTargets(service).reduce((sum, row) => sum + (row.runningTurns ?? 0), 0)
   const cancel = (): void => {
@@ -149,24 +169,35 @@ export function RolloutConfirm({ open, version, onClose }: { open: boolean; vers
       <button type="button" className="btn btn-ghost" onClick={cancel}>Cancel</button>
       <button type="button" className="btn btn-primary" disabled={!rollout || count === 0} onClick={install}>Update {computersCount(count)}</button>
     </>}>
-      <ul className="rollout-rows" aria-label="Computers">
-        {rows.map((row) => {
-          const live = byNode.get(row.node)
-          const failed = row.updates && live?.phase === 'failed'
-          return (
-            <li key={row.node} className="rollout-row" data-tone={failed ? 'bad' : row.updates ? undefined : 'muted'} title={(failed ? live?.error : row.detail) || undefined}>
-              <span className="rollout-row-name">{row.name}</span>
-              <span className="rollout-row-version">{row.updates ? `${formatVersion(row.from) ?? 'Older version'} → ${to}` : (formatVersion(row.from) ?? '')}</span>
-              <span className="rollout-row-status">{failed && live ? rowStatus(live) : row.plan}</span>
-            </li>
-          )
-        })}
-      </ul>
+      {/* Read only while open: the dialog stays mounted closed, from before the window's profile is bound. */}
+      {open && <RolloutComputerRows version={version} service={rollout?.rows ?? plan} />}
       {error && <p className="rollout-error" role="alert">{error}</p>}
       <p className="update-prompt-line" title={OTHER_PROCESSES_DETAIL}>{turns > 0
         ? `${turns} running agent turn${turns === 1 ? '' : 's'} on these computers ${turns === 1 ? 'is' : 'are'} stopped and marked interrupted.`
         : 'Running agent turns on these computers are stopped and marked interrupted.'}</p>
     </Modal>
+  )
+}
+
+/** Update everywhere's row for each computer: its version change and how it updates, or why not. */
+function RolloutComputerRows({ version, service }: { version: string; service?: readonly RolloutRow[] }) {
+  const rows = useComputerUpdateRows(version, service).filter((row) => !row.current)
+  const byNode = new Map((service ?? []).map((row) => [row.node, row]))
+  const to = formatVersion(version) ?? version
+  return (
+    <ul className="rollout-rows" aria-label="Computers">
+      {rows.map((row) => {
+        const live = byNode.get(row.node)
+        const failed = row.updates && live?.phase === 'failed'
+        return (
+          <li key={row.node} className="rollout-row" data-tone={failed ? 'bad' : row.updates ? undefined : 'muted'} title={(failed ? live?.error : row.detail) || undefined}>
+            <span className="rollout-row-name">{row.name}</span>
+            <span className="rollout-row-version">{row.updates ? `${formatVersion(row.from) ?? 'Older version'} → ${to}` : (formatVersion(row.from) ?? '')}</span>
+            <span className="rollout-row-status">{failed && live ? rowStatus(live) : row.plan}</span>
+          </li>
+        )
+      })}
+    </ul>
   )
 }
 

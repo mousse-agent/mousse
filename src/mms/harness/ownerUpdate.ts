@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { basename, extname, join } from 'node:path'
+import { basename, dirname, extname, join } from 'node:path'
 import type { InstanceBinary } from '../../shared/harness/status'
 import { resolveNpm } from './agents/install'
 import { cliLaunch, type CliLaunch } from './cliConfig'
@@ -18,8 +18,9 @@ function stem(path: string): string {
 /**
  * How to run an owner's update command (`HarnessDriver.updateCommand`): a fixed command line of
  * plain words. Its first word naming the CLI itself (`claude update`) runs the very executable the
- * instance runs, never another copy found on PATH; npm runs the way Mousse runs npm elsewhere;
- * anything else (brew) is looked up on the instance's PATH.
+ * instance runs, never another copy found on PATH; npm runs from the Node the executable's npm shim sits
+ * beside on Windows (a version manager's Node: its global folder is the one to update), else the way
+ * Mousse runs npm elsewhere; anything else (brew) is looked up on the instance's PATH.
  */
 export function ownerUpdateLaunch(
   command: string,
@@ -34,8 +35,20 @@ export function ownerUpdateLaunch(
     const scoop = scoopLaunch(binary?.path, env, platform)
     return scoop ? { launch: scoop, args } : undefined
   }
-  const launch = own ?? (program === 'npm' ? resolveNpm(env, platform) : resolveCommand(program, env, platform))
+  const launch = own ?? (program === 'npm' ? (npmBeside(binary?.path, platform) ?? resolveNpm(env, platform)) : resolveCommand(program, env, platform))
   return launch ? { launch, args } : undefined
+}
+
+/**
+ * npm as the Node it was installed with runs it: `node.exe` and its `node_modules\npm` beside the
+ * executable's shim, as in the folder of an fnm, nvm-windows or plain Node install. Windows only.
+ */
+function npmBeside(path: string | undefined, platform: NodeJS.Platform): CliLaunch | undefined {
+  if (platform !== 'win32' || !path) return undefined
+  const folder = dirname(path)
+  const node = join(folder, 'node.exe')
+  const cli = join(folder, 'node_modules', 'npm', 'bin', 'npm-cli.js')
+  return existsSync(node) && existsSync(cli) ? { path: cli, command: node, args: [cli] } : undefined
 }
 
 /**
@@ -60,6 +73,15 @@ export function withUpdateEnv(env: InstanceEnv, overrides: Record<string, string
   return { ...env, env: withEnforced(env.env, overrides), ...(enforced ? { enforced } : {}) }
 }
 
+/** WinGet's exit code when the package is not installed (`APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND`). */
+const WINGET_NOT_INSTALLED = [0x8a150014, 0x8a150014 - 0x1_0000_0000]
+
+/** WinGet has no such package installed (removed since Mousse last checked): its update cannot run. */
+export function wingetNotInstalled(command: string, code: number | null, output: string): boolean {
+  if (!/^winget\s/i.test(command.trim())) return false
+  return (code !== null && WINGET_NOT_INSTALLED.includes(code)) || /no installed package found matching input criteria/i.test(output)
+}
+
 /** WinGet's exit code when it has no newer version of the package yet (`APPINSTALLER_CLI_ERROR_UPDATE_NOT_APPLICABLE`). */
 const WINGET_NO_UPGRADE = [0x8a15002b, 0x8a15002b - 0x1_0000_0000]
 
@@ -67,6 +89,17 @@ const WINGET_NO_UPGRADE = [0x8a15002b, 0x8a15002b - 0x1_0000_0000]
 export function wingetHasNoUpgrade(command: string, code: number | null, output: string): boolean {
   if (!/^winget\s/i.test(command.trim())) return false
   return (code !== null && WINGET_NO_UPGRADE.includes(code)) || /no (applicable|available) upgrade found|no newer package versions are available/i.test(output)
+}
+
+/**
+ * The file an update could not replace because a program still had it open: WinGet's "remove:
+ * Access is denied.: "<path>"", or npm's `EBUSY` on a path. Undefined for any other failure.
+ */
+export function lockedFile(output: string): string | undefined {
+  const winget = /access is denied\.?:?\s*"([^"\r\n]+)"/i.exec(output)?.[1]
+  const npm = /\bEBUSY\b[^\r\n]*?'([^'\r\n]+)'/.exec(output)?.[1]
+  const path = winget ?? npm
+  return path ? (path.split(/[\\/]/).pop() || undefined) : undefined
 }
 
 function lastLines(text: string, max = 600): string {
@@ -87,6 +120,8 @@ export async function runOwnerUpdate(input: {
   signal: AbortSignal
   onProgress: (message: string) => void
   timeoutMs?: number
+  /** The CLI's name for messages ("Codex"). */
+  label?: string
 }): Promise<void> {
   const env = withUpdateEnv(input.env, input.updateEnv)
   const resolved = ownerUpdateLaunch(input.command, input.binary, env)
@@ -101,9 +136,13 @@ export async function runOwnerUpdate(input: {
   if (result.spawnError === 'aborted') throw new Error('Update cancelled.')
   if (result.spawnError) throw new Error(`Could not start ${program}: ${result.spawnError}. Run this in a terminal: ${input.command}`)
   if (result.timedOut) throw new Error(`${input.command} did not finish in time. Run it in a terminal to see why.`)
+  if (wingetNotInstalled(input.command, result.code, `${result.stdout}\n${result.stderr}`))
+    throw new Error(`WinGet no longer has ${input.label ?? 'this program'} installed. Check again to find the copy Mousse runs now.`)
   if (wingetHasNoUpgrade(input.command, result.code, `${result.stdout}\n${result.stderr}`))
     throw new Error(`WinGet has no version newer than ${input.binary?.version ?? 'this one'} yet. Try again later.`)
   if (result.code !== 0) {
+    const locked = lockedFile(`${result.stdout}\n${result.stderr}`)
+    if (locked) throw new Error(`Close ${input.label ?? 'the program'} first: ${locked} is still running and can't be replaced.`)
     const output = lastLines(result.stderr) || lastLines(result.stdout)
     throw new Error(`${input.command} failed (exit ${result.code})${output ? `: ${output}` : '.'}`)
   }

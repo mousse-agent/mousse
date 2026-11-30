@@ -7,7 +7,10 @@ import type { editor } from 'monaco-editor'
 import { AlertTriangle, ArrowShrink, ChevronRight, Code2, Eye, Maximize, Search, WrapText, X } from '../lib/icons'
 import { profilePreferenceKey } from '../lib/profilePreferences'
 import { useCommand } from '../commands/commandRegistry'
-import { useFilesRoot } from '../hooks/useActiveProjectPath'
+import { remoteFilesRoot, useFilesRoot } from '../hooks/useActiveProjectPath'
+import { isQualifiedId } from '../../shared/threadRef'
+import { UNKNOWN_COMPUTER_NAME, useComputersStore } from '../lib/computers'
+import { ipcErrorLine, errorText } from '../lib/errorText'
 import { isNewEmptyThread, localWorkspaceFor } from '../lib/newThread'
 import type { FileGrepMatch, FileText } from '../../shared/types'
 import { useAppStore } from '../stores/appStore'
@@ -72,8 +75,18 @@ interface OpenFileDetail {
   projectId?: string
 }
 
+/**
+ * A file of this computer's thread is saved only into the folder it was read from (`workspaceRoot`). A thread of
+ * another computer is not bound here: that computer keeps its reads and saves inside the thread's folder itself.
+ */
 function lacksWorkspaceBinding(file: OpenFileState): boolean {
-  return Boolean(file.threadId && !file.workspaceRoot && !file.target.root)
+  return Boolean(file.threadId && !isQualifiedId(file.threadId) && !file.workspaceRoot && !file.target.root)
+}
+
+/** A linked path that is not inside `root` once made relative to it: absolute elsewhere, or climbing out of it. */
+function outsideFolder(path: string, root: string): boolean {
+  const relative = normalizeWorkspacePath(path, root)
+  return isAbsolutePath(relative) || relative === '..' || relative.startsWith('../')
 }
 
 function basename(path: string): string {
@@ -88,8 +101,9 @@ function logicalFilePath(target: FileTabTarget): string {
   return target.root ? joinFolder(target.root, target.path) : target.path
 }
 
+/** A failure's own words, without the IPC prefix ("Mac mini is offline.", the size limit of a save). */
 function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
+  return ipcErrorLine(error) || errorText(error)
 }
 
 /** A refresh read the file again after one failed: its error goes, unless a failed save shows its own. */
@@ -611,6 +625,8 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
           continue
         }
         if (file.binary) continue
+        // A file of another computer's thread is read there: only the tab on screen is checked, like a preview.
+        if (isQualifiedId(file.threadId) && key !== selectedKeyRef.current) continue
         const savedAtReadStart = file.savedContent
         revalidating.current.add(key)
         void readText(file.target, file.threadId, file.workspaceRoot).then(({ content: diskContent }) => {
@@ -640,9 +656,16 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
     const openLink = async (link: unknown): Promise<void> => {
       const detail = link as OpenFileDetail | undefined
       if (!detail?.path) return
+      const requestSequence = ++openRequestSequence.current
+      // A failed open says so, unless a later open has replaced it.
+      await openLinkNow(detail, requestSequence).catch((error: unknown) => {
+        if (openRequestSequence.current !== requestSequence) return
+        showToast({ key: 'file-link-failed', tone: 'error', message: 'Couldn’t open the file.', detail: ipcErrorLine(error) || undefined })
+      })
+    }
+    const openLinkNow = async (detail: OpenFileDetail, requestSequence: number): Promise<void> => {
       const store = useAppStore.getState()
       const ownerProfileId = store.profileId
-      const requestSequence = ++openRequestSequence.current
       let expectedThreadId = store.activeThreadId
       const stillCurrent = () => {
         const current = useAppStore.getState()
@@ -664,15 +687,35 @@ export function FilesPanel({ showing = true }: FilesPanelProps) {
         await selectOrSettle(targetThreadId)
         if (!stillCurrent()) return
       }
-      const targetRoot = await window.mousse.app.getFilesRoot(targetThreadId)
-      if (!stillCurrent()) return
       const linkedPath = detail.path.trim()
-      if (/^[\\/]{2}/.test(linkedPath) && pathInside(linkedPath, targetRoot) === null) {
-        showToast({ key: 'unc-file-link', tone: 'error', message: 'Map the share to a drive letter first' })
-        return
+      const remote = Boolean(targetThreadId && isQualifiedId(targetThreadId))
+      let targetRoot: string
+      if (remote) {
+        // A thread of another computer: its folder comes from that computer (`files.root` answers a window there only),
+        // which reads and saves files inside that folder only.
+        const found = await remoteFilesRoot(ownerProfileId, targetThreadId!)
+        if (!stillCurrent()) return
+        const computer = (targetThread?.node && useComputersStore.getState().byNode[targetThread.node]?.name) || UNKNOWN_COMPUTER_NAME
+        const refusal = !found.root
+          ? { message: `The thread’s folder on ${computer} is unavailable.`, detail: found.unavailable ? ipcErrorLine(found.unavailable) : undefined }
+          : outsideFolder(linkedPath, found.root)
+            ? { message: `This file is outside the thread’s folder on ${computer}.`, detail: linkedPath }
+            : null
+        if (refusal) {
+          showToast({ key: 'remote-file-link', tone: 'error', ...refusal })
+          return
+        }
+        targetRoot = found.root
+      } else {
+        targetRoot = await window.mousse.app.getFilesRoot(targetThreadId)
+        if (!stillCurrent()) return
+        if (/^[\\/]{2}/.test(linkedPath) && pathInside(linkedPath, targetRoot) === null) {
+          showToast({ key: 'unc-file-link', tone: 'error', message: 'Map the share to a drive letter first' })
+          return
+        }
       }
       const targetScope = fileWorkspaceScope(ownerProfileId, targetThreadId, targetProjectId)
-      const localProject = Boolean(targetProjectId && !targetThread?.node && typeof window.mousse.fs.listDrives === 'function')
+      const localProject = Boolean(targetProjectId && !remote && !targetThread?.node && typeof window.mousse.fs.listDrives === 'function')
       const path = tabPathFor(linkedPath, targetRoot, targetScope, localProject)
       const currentStore = useAppStore.getState()
       currentStore.openSurfaceKind('files')

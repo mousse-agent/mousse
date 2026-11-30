@@ -4,7 +4,7 @@ import type { WorkflowWireBundle } from './workflows/wire'
 export const WORKFLOW_DEFINITIONS_CAPABILITY = 'workflows.definitions.v1'
 export const WORKFLOW_DEFINITION_METHODS = [
   'workflows.list', 'workflows.get', 'workflows.getRevision', 'workflows.create',
-  'workflows.saveDraft', 'workflows.publish', 'workflows.archive', 'workflows.duplicate',
+  'workflows.saveDraft', 'workflows.publish', 'workflows.archive', 'workflows.unarchive', 'workflows.duplicate',
   'workflows.importBundle', 'workflows.exportBundle', 'workflows.validate',
   'workflows.listRevisions', 'workflows.restoreRevision'
 ] as const

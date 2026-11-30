@@ -1,6 +1,6 @@
 /**
  * `thread_send` intents (docs/plans/tool-api.md §2.1, §2.2): a note reaches any thread of the caller's family, a
- * read-only subagent's too, as a labelled notice row that grants nothing; work goes only from the direct parent; a note
+ * read-only subagent's too, as a labelled notice row that grants nothing; work goes from anyone in the family; a note
  * outside the family joins the running turn it names, as a steer. What the sender is told follows the target's state,
  * `attention: none` never starts a turn, and a native helper's mirror takes nothing (`runtime_owned`).
  */
@@ -76,7 +76,7 @@ describe('thread_send intents', () => {
     return { f, registry, request, runs, send, result, notes, readers, strategies, waiting, steered, threads, child1: child1.childThreadId, child2: child2.childThreadId, grandchild: grandchild.childThreadId, ...fake }
   }
 
-  it('a read-only subagent lists thread_send and sends its parent a note, labelled as data from it; work to its parent is refused', async () => {
+  it('a read-only subagent lists thread_send and sends its parent a note, labelled as data from it; work to its parent is refused as read-only', async () => {
     const { registry, send, result, notes, readers, child1, host } = await family()
     readers.add(child1)
     expect(registry.listForThread(child1).map((tool) => tool.name)).toContain('thread_send')
@@ -94,7 +94,7 @@ describe('thread_send intents', () => {
     expect(text).toContain('<quoted from="agent note">\nThe bug is in parse()\n</quoted>')
 
     const work = await denied(send(child1, { threadId: 'parent', content: 'fix it' }))
-    expect(work).toMatchObject({ code: 'mousse_scope_denied', message: expect.stringContaining('only a thread\'s direct parent sends it work') })
+    expect(work).toMatchObject({ code: 'mousse_read_only', message: expect.stringContaining('sends work only to its own subagents') })
     expect(host.sendToThread).not.toHaveBeenCalled()
   })
 
@@ -109,14 +109,16 @@ describe('thread_send intents', () => {
     expect(planWakeNotice([row]).text).toContain('may direct your work')
   })
 
-  it('work goes only from a thread\'s direct parent: a sibling and a grandparent are refused', async () => {
-    const { send, child1, child2, grandchild, delegation, host } = await family()
-    expect((await denied(send(child1, { threadId: child2, content: 'do it' })))!.message).toContain('a sibling of yours')
-    expect((await denied(send('parent', { threadId: grandchild, content: 'do it' })))!.code).toBe('mousse_scope_denied')
+  it('work goes from anyone in the family: a sibling and a grandparent send an ordinary message; the direct parent a tracked follow-up', async () => {
+    const { send, result, child1, child2, grandchild, delegation, host } = await family()
+    expect(await result(send(child1, { threadId: child2, content: 'do it' }))).toMatchObject({ threadId: child2, runId: 'run:sent' })
+    expect(await result(send('parent', { threadId: grandchild, content: 'do it too' }))).toMatchObject({ threadId: grandchild, runId: 'run:sent' })
+    expect(vi.mocked(host.sendToThread!).mock.calls.map(([threadId]) => threadId)).toEqual([child2, grandchild])
+    expect(delegation.continueSubagent).not.toHaveBeenCalled()
     // From the direct parent it is the tracked follow-up continue_subagent starts.
     await send('parent', { threadId: child2, content: 'next step' })
     expect(delegation.continueSubagent).toHaveBeenCalledTimes(1)
-    expect(host.sendToThread).not.toHaveBeenCalled()
+    expect(host.sendToThread).toHaveBeenCalledTimes(2)
   })
 
   it('outside the family a note needs the runId and joins that running turn as a steer; a read-only subagent cannot send one', async () => {
@@ -177,17 +179,17 @@ describe('thread_send intents', () => {
     }
   })
 
-  it('a thread waiting on a person gets the note after the answer; interrupt is refused there, and from anyone but the direct parent', async () => {
+  it('a thread waiting on a person gets the note after the answer; interrupt is refused there, and works from anyone in the family', async () => {
     const { send, result, notes, waiting, steered, strategies, child1, grandchild, runs } = await family()
     waiting.add(child1)
     expect(await result(send('parent', { threadId: child1, content: 'fyi', intent: 'note' }))).toMatchObject({ delivery: 'after_answer' })
     expect(await denied(send('parent', { threadId: child1, content: 'stop that', intent: 'note', interrupt: true }))).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'waiting_on_request' } })
     waiting.delete(child1)
-    expect((await denied(send(grandchild, { threadId: child1, content: 'x', intent: 'note', interrupt: true })))!.code).toBe('mousse_scope_denied')
-    // From its direct parent, on a runtime that restarts its reply, interrupt joins the running turn now.
+    // On a runtime that restarts its reply, interrupt joins the running turn now: from its parent, and from a subagent below it.
     strategies.set(child1, 'interrupt_restart')
     expect(await result(send('parent', { threadId: child1, content: 'stop that', intent: 'note', interrupt: true }))).toMatchObject({ delivery: 'presented', interrupted: true, runId: runs[child1] })
-    expect(steered).toEqual([{ threadId: child1, runId: runs[child1], text: 'stop that' }])
+    expect(await result(send(grandchild, { threadId: child1, content: 'look here', intent: 'note', interrupt: true }))).toMatchObject({ delivery: 'presented', interrupted: true, runId: runs[child1] })
+    expect(steered).toEqual([{ threadId: child1, runId: runs[child1], text: 'stop that' }, { threadId: child1, runId: runs[child1], text: 'look here' }])
     expect(notes(child1)).toHaveLength(1)
   })
 

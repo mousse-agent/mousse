@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
+import { useVoiceChat } from '../voice/useVoiceChat'
+import type { VoiceSendOptions } from '../voice/voiceTarget'
 import { stopThreadNow } from '../lib/stopThread'
 import type { UIMessage } from 'ai'
 import { expiryPresetMs } from '../../shared/threadExpiry'
@@ -26,8 +28,9 @@ import type {
 } from '../../shared/types'
 import { DEFAULT_CHAT_MODE } from '../../shared/types'
 import { fileWorkspaceScope } from '../stores/filesStore'
+import { useThreadBrowserStore } from '../stores/threadBrowserStore'
 import { DEFAULT_PERMISSION_MODE, normalizePermissionMode, permissionCeilingOf, type PermissionMode } from '../../shared/permissionMode'
-import { removeInlineSkillToken } from '../../shared/composerCommands'
+import { removeInlineSkillToken, type ComposerSkill } from '../../shared/composerCommands'
 import { runSlashCommand, type SlashCommandEnv } from '../lib/slashCommands'
 import type { SkillDescriptor } from '../../shared/integrations'
 import { isThreadActivityActive, isTurnActivePhase, isTurnStoppable, type TurnPhase } from '../../shared/types'
@@ -91,26 +94,31 @@ import {
 } from '../chat/components/agent-elements/tools/quick-action-approval'
 import '../chat/components/agent-elements/agent-ui.css'
 import type { NodeId } from '../../shared/net'
-import { isQualifiedId, qualifyId } from '../../shared/threadRef'
+import { isQualifiedId, parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { composerCreatesThread, prepareComposerThread } from '../lib/createComposerThread'
-import { boundSendRefusal, errorCodeOf, needsSetup, sendIsFirst, setupRefusalLine, type ThreadSetup } from '../lib/threadSetup'
-import { openRemoteProject, refreshRemoteComposerOptions, remoteErrorMessage, remotePermissionCeiling, remotePermissionView, workspaceOnDevice } from '../lib/remoteComputers'
+import { openingThreadForSend } from '../lib/threadActions'
+import { prepareRemoteChat, takeRemoteChat } from '../lib/remoteChatPreparation'
+import { boundSendRefusal, errorCodeOf, needsSetup, sameModel, sendIsFirst, setupRefusalCause, setupRefusalLine, type ThreadSetup } from '../lib/threadSetup'
+import { openRemoteProject, referenceRefusal, remoteErrorMessage, remotePermissionCeiling, remotePermissionView, workspaceOnDevice } from '../lib/remoteComputers'
 import { UNKNOWN_COMPUTER_NAME, useComputer } from '../lib/computers'
-import { useRemoteComposerOptions, useRunOnDevices } from '../hooks/useRunOnDevices'
+import { retryComputerProjects, useComputerProjects } from '../lib/computerProjects'
+import { useRunOnDevices } from '../hooks/useRunOnDevices'
+import { readComputerModels, useComputerComposerOptions } from '../lib/computerModels'
 import { localProjectsOf } from '../hooks/useLocalProjects'
 import { localDeviceName, runOnLabel } from './sideCard/deviceMenu'
-import { ComputerNotice } from './ComputerNotice'
+import { ComputerNotice, composerFailure, type ComposerFailure } from './ComputerNotice'
 import { ThreadComputerBar } from './ThreadComputerBar'
 import { ThreadOpeningView, useOpenFailedShown } from './ThreadOpening'
 import { ThreadStartedByBar } from './ThreadStartedByBar'
 import { ThreadModeBar } from './ThreadModeBar'
 import { EarlierMessagesBar } from './EarlierMessagesBar'
-import { forgetMessageImageRequests, hydrateMessageImages, missingImages } from '../lib/messageImages'
+import { forgetMessageImageRequests, hydrateMessageImages, imagesNotSentLine, missingImages, withAllImageBytes } from '../lib/messageImages'
 import { isOutcomeUncertain, settleUncertainSend } from '../lib/uncertainSend'
 import { SendRetryIds, type SendRetry } from '../lib/sendRetryIds'
-import { composerAutoModel, composerSelection, fallbackModel, onProviderListingsChanged, pickerListsModel, pickerOffers, pickerIdFor, pickerProviders, projectScope, useProviderSnapshots, type PickerSelection } from '../lib/providerSnapshots'
+import { composerAutoModel, composerSelection, fallbackModel, onProviderListingsChanged, operationOutcome, pickerListsModel, pickerOffers, pickerIdFor, pickerProviders, projectScope, useProviderSnapshots, type PickerSelection } from '../lib/providerSnapshots'
+import { providerRollbackAction } from '../lib/providerRollback'
 import { compactNowFailureLine, errorText, isRequestTimeout, readableError, sendErrorLine } from '../lib/errorText'
-import { openSettingsSection } from '../lib/settingsNavigation'
+import { openProvidersOf, openSettingsSection } from '../lib/settingsNavigation'
 import { showToast } from './ui/Toast'
 import { editablePrompt, PromptUndoNotice } from './PromptUndoControls'
 import { invalidateThreadActionHistory, readThreadActionHistory } from '../utils/threadActionHistory'
@@ -122,12 +130,13 @@ import { ServiceLostNotice } from './ServiceLostNotice'
 import { PausedRunNotice } from '../chat/components/PausedRunNotice'
 import { ChainHoldNotice } from '../chat/components/ChainHoldNotice'
 import { SetupFailureNotice } from '../chat/components/SetupFailureNotice'
+import { ArchiveKeptNotice } from '../chat/components/ArchiveKeptNotice'
 import { CommandInfoNotice, GoalNotice } from '../chat/components/GoalNotice'
 import { composerThreadActions } from '../lib/composerThreadActions'
 import { addPendingThreadRow, afterNextPaint, claimPendingThreadRow, dropPendingThreadRows, holdNewChat, isPendingRowId, pendingThreadRow, typedAfterSend, type PendingThreadRow } from '../lib/pendingThreadRows'
 import { type ComposerWorkspace, composerWorkspaceFor, isComposerWorkspaceLocked, workspaceOnOtherComputer, isNewEmptyThread, isOtherComputersThread, isWorkspacePending, newThreadWorktree, rememberedChoiceOf, withoutPicks, workspaceWithExpiry, workspaceWithPrivate } from '../lib/newThread'
-import { ComposerProjectPicker, ComposerThreadSettings, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
-import { addTargets, computersWithProject, draftLocalProject } from '../lib/addToMachine'
+import { AddRemoteProjectDialog, ComposerProjectPicker, ComposerThreadSettings, type ComposerDeviceProps } from './ComposerWorkspaceToolbar'
+import { addTargets, draftProjectPlaces, HERE } from '../lib/addToMachine'
 import { AddToMachineDialog } from './AddToMachineDialog'
 import { extractChatReferences, type ChatReference } from '../../shared/chatReferences'
 import { resolveChatReference, resolveChatReferences } from '../utils/chatLinks'
@@ -136,7 +145,7 @@ import { isLocalOnlyThread, isSubagentThread } from '../../shared/threadLineage'
 import { pickedSelection, pickerModelId } from '../../shared/modelSelection'
 import '../styles/compact-composer.css'
 import { CHAT_TOOL_RENDERERS } from './automations/inbox/ChatDraftCard'
-import { SecretRequestActionsContext, withSecretRequests, type SecretRequestActions } from './secrets/secretRequestPart'
+import { SecretRequestActionsContext, useSecretRequestsElsewhere, withSecretRequests, type SecretRequestActions } from './secrets/secretRequestPart'
 import { SecretRequestRow } from './secrets/SecretRequestRow'
 import { usePendingSecretRequests } from '../hooks/usePendingSecretRequests'
 import { createSecretsClient } from '../services/secretsClient'
@@ -169,11 +178,15 @@ const EMPTY_CONTEXT_USAGE: ContextUsageSnapshot = {
 const EMPTY_BROWSER_ELEMENTS: BrowserElementAttachment[] = []
 const EMPTY_REFERENCES: ChatReference[] = []
 const NO_ATTACHED_FILES: AttachedFile[] = []
+const NO_SKILLS: ComposerSkill[] = []
 const NO_VOICE_MESSAGES: VoiceMessage[] = []
 
 /** Composer media (files/voice) cannot go in the persisted workspace store — File/Blob + object URLs. */
 type ComposerMediaDraft = { files: AttachedFile[]; voice: VoiceMessage[] }
 const EMPTY_COMPOSER_MEDIA: ComposerMediaDraft = { files: [], voice: [] }
+
+/** Counts visits to chats, to tell voice chat's conversations apart (`chatVisit`). */
+let chatVisits = 0
 
 /** A saved model pick reaches the thread's row as it is now: only the model and the settings revision change (`withSavedModel`). */
 function storeSavedModel(threadId: string, saved: Thread): void {
@@ -214,18 +227,6 @@ function chatTurnPhase(phase: TurnPhase | undefined): TurnPhase | undefined {
   return phase === 'thinking' || phase === 'tool_running' || phase === 'finalizing' ? 'streaming' : phase
 }
 
-/** The thread's model is exactly the wanted one: the same account, model and reasoning level. */
-function sameModel(
-  has: { instanceId?: string; llmProvider: string; model: string; effort?: string } | undefined,
-  wanted: { instanceId?: string; llmProvider: string; model: string; effort?: string }
-): boolean {
-  return !!has &&
-    (has.instanceId ?? '') === (wanted.instanceId ?? '') &&
-    has.llmProvider === wanted.llmProvider &&
-    has.model === wanted.model &&
-    (has.effort ?? '') === (wanted.effort ?? '')
-}
-
 /**
  * A new chat's first message as shown in the transcript from the click on Send, before its thread is made: its id and
  * the click's time, which its turn's Working time counts from. `taken` once the send paints it as its own.
@@ -249,6 +250,13 @@ function startedAsPrompt(messages: readonly ChatMessage[], seenBefore: ReadonlyS
     if (message.role === 'user' && !message.id.startsWith('optimistic:') && message.content === content) return true
   }
   return false
+}
+
+/** Why Continue cannot go out now, said on the "Run interrupted" notice; undefined when it can. */
+function continueUnready(busy: boolean): string | undefined {
+  if (busy) return 'Another run is starting. Try again when it has.'
+  if (!useAppStore.getState().workspaceReady) return 'Mousse is still starting. Try again in a moment.'
+  return undefined
 }
 
 export function OrchestratorChat() {
@@ -380,8 +388,19 @@ export function OrchestratorChat() {
   // A chat that runs on another computer (a new one for it, or one of its threads) offers that
   // computer's models, not this one's.
   const remoteDraft = newChat && Boolean(workspace.node)
+  // A new chat there is made as soon as its first message has text, so that computer makes its worktree while it is typed.
+  const typing = input.trim().length > 0
+  useEffect(() => {
+    if (!remoteDraft || !typing) return
+    prepareRemoteChat(activeThreadId ?? '__blank__', workspace, (projectId, opts) => window.mousse.threads.create(undefined, projectId, opts))
+  }, [remoteDraft, typing, activeThreadId, workspace.node, workspace.projectId, workspace.worktreeEnabled, workspace.baseBranch, workspace.localOnly])
   const remoteNode = (remoteDraft ? workspace.node : activeThread?.node) as NodeId | undefined
-  const remoteOptions = useRemoteComposerOptions(remoteNode)
+  // A thread there also offers its project's skills: one of its chats, or the empty one a new chat there was given while
+  // the send will still use it. A new chat whose project changed since is read without it, so the old project's skills
+  // are not offered for a thread that will not have them.
+  const remoteThreadId = remoteNode && activeThread && (activeThread.node ?? undefined) === remoteNode && !createsThread ? parseQualifiedId(activeThread.id)?.id : undefined
+  const remoteOptions = useComputerComposerOptions(remoteNode, remoteThreadId)
+  const computerName = useCallback((node: NodeId) => runOnDevices.find((device) => device.node === node)?.name ?? UNKNOWN_COMPUTER_NAME, [runOnDevices])
   const { snapshots: providerSnapshots } = useProviderSnapshots(projectScope(remoteNode ? undefined : workspace.projectId))
   const providers = useMemo(
     () => remoteNode ? pickerProviders(undefined, remoteOptions.providers) : pickerProviders(providerSnapshots, catalog),
@@ -442,7 +461,10 @@ export function OrchestratorChat() {
     setSelectedInstanceId(autoModel.instanceId)
     setSelectedModelId(autoModel.model)
   }, [autoModel, selectedLlmProvider, selectedInstanceId, selectedModelId])
-  const [enabledSkills, setEnabledSkills] = useState<SkillDescriptor[]>([])
+  const [localSkills, setLocalSkills] = useState<SkillDescriptor[]>([])
+  // A chat that runs on another computer offers that computer's skills, which its turn loads, and never this one's: a
+  // skill it does not have would be left out of the turn without a word.
+  const enabledSkills: ComposerSkill[] = remoteNode ? remoteOptions.skills ?? NO_SKILLS : localSkills
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
   // Pasted/dropped files and voice notes are kept per-thread in memory (not the
   // shared React state that used to leak screenshots into every other chat).
@@ -457,6 +479,13 @@ export function OrchestratorChat() {
   // Staged media swap with the thread in the render that shows it, matching composerDrafts / browser chips: no frame,
   // and no send, offers one thread's files or voice notes under another's heading. The thread left keeps its own in
   // the map (its setters mirror them there); React draws this render again with the restored ones before showing it.
+  useEffect(() => useAppStore.subscribe((state, previous) => {
+    const id = state.promotedComposerDraft
+    const media = mediaByThreadRef.current.__blank__
+    if (!id || id === previous.promotedComposerDraft || !media) return
+    mediaByThreadRef.current[id] = media
+    delete mediaByThreadRef.current.__blank__
+  }), [])
   const mediaKey = composerMediaKey(activeThreadId)
   if (activeMediaKeyRef.current !== mediaKey) {
     activeMediaKeyRef.current = mediaKey
@@ -525,7 +554,10 @@ export function OrchestratorChat() {
   const secretsClient = useMemo(() => createSecretsClient(window.mousse?.platformRequest), [])
   const { requests: secretRequests, refresh: refreshSecretRequests } = usePendingSecretRequests(activeThreadId, secretsClient)
   const [connectionFailed, setConnectionFailed] = useState(false)
-  const [sendError, setSendError] = useState<string | null>(null)
+  const [sendFailure, setSendFailure] = useState<ComposerFailure | null>(null)
+  const sendError = sendFailure?.message ?? null
+  /** Sets what the composer says went wrong; `cause`, the failure it came from, names a computer to update. */
+  const setSendError = useCallback((message: string | null, cause?: unknown) => setSendFailure(message === null ? null : composerFailure(message, cause)), [])
   /** A line a composer command answered with (`/goal` alone), until dismissed or the thread changes. */
   const [commandInfo, setCommandInfo] = useState<string | null>(null)
   useEffect(() => setCommandInfo(null), [activeThreadId])
@@ -544,12 +576,15 @@ export function OrchestratorChat() {
       const refused = pastedThreadRefusal(reference.threadId)
       if (refused) throw new Error(refused)
     }
+    // A chat takes only the files and projects of the computer it runs on: a path of another one means nothing to its agent.
+    const foreign = referenceRefusal(reference, remoteNode, computerName)
+    if (foreign) throw new Error(foreign)
     const resolved = await resolveChatReference(reference)
     const state = useAppStore.getState()
     if (state.profileId !== expectedProfile || state.activeThreadId !== expectedThread) return
     state.addComposerReference(expectedThread, resolved)
     setSendError(null)
-  }, [pastedThreadRefusal])
+  }, [pastedThreadRefusal, remoteNode, computerName])
   const sendIds = useRef(new SendRetryIds<string>())
   // Prompts sent here and still on their way, by thread (their send answers when the turn ends). A message sent
   // meanwhile is queued behind them, even before the thread reports the turn running.
@@ -577,11 +612,14 @@ export function OrchestratorChat() {
   const [lastSteer, setLastSteer] = useState<{ text: string; at: number } | null>(null)
   // Once a push has shown the saved row, the queue owns its lifetime. A send reply can still carry that row
   // after the queue has taken it, including when the thread was hidden for both updates.
-  const sendsAwaitingQueue = useRef(new Map<string, { threadId: string; observed: boolean }>())
+  const sendsAwaitingQueue = useRef(new Map<string, { threadId: string; observed: boolean; onObserved?: () => void }>())
   const onQueueObserved = useCallback((id: string, items: QueuedMessage[]) => {
     for (const item of items) {
       const sent = item.clientRequestId && sendsAwaitingQueue.current.get(item.clientRequestId)
-      if (sent && sent.threadId === id) sent.observed = true
+      if (sent && sent.threadId === id) {
+        sent.observed = true
+        sent.onObserved?.()
+      }
     }
     if (items.length) setOptimisticQueueItems((current) => {
       const remaining = current.filter((optimistic) => optimistic.threadId !== id || !items.some((item) => sameQueuedSend(item, optimistic)))
@@ -669,12 +707,14 @@ export function OrchestratorChat() {
   // Placed in a separate pass, so a permission request arriving or being answered does not convert the transcript again.
   // Messages a delta did not change stay the same objects, so only the turn that changed renders again.
   const shownMessagesRef = useRef<UIMessage[]>([])
+  // A thread of another computer has its cards there: its open requests say where to answer them instead.
+  const secretRequestsElsewhere = useSecretRequestsElsewhere(activeThread?.node, uiMessages, turnPhase)
   const shownMessages = useMemo(() => {
     // An open secret request is the form at the end of the turn that asked for it.
-    const next = reuseUIMessages(shownMessagesRef.current, placePermissionRequests(withSecretRequests(uiMessages, secretRequests)))
+    const next = reuseUIMessages(shownMessagesRef.current, placePermissionRequests(withSecretRequests(uiMessages, activeThread?.node ? secretRequestsElsewhere : secretRequests)))
     shownMessagesRef.current = next
     return next
-  }, [uiMessages, placePermissionRequests, secretRequests])
+  }, [uiMessages, placePermissionRequests, secretRequests, secretRequestsElsewhere, activeThread?.node])
   const secretActions = useMemo((): SecretRequestActions => ({
     save: async (request, value, keep) => { await secretsClient.answer(request.threadId, request.requestId, value, keep); refreshSecretRequests() },
     useSaved: async (request) => { await secretsClient.useSaved(request.threadId, request.requestId); refreshSecretRequests() },
@@ -912,7 +952,7 @@ export function OrchestratorChat() {
 
     const skillsSnapshot = await skillsRequest
     const enabled = new Set(settings.integrations.skills.enabledSkills)
-    setEnabledSkills(
+    setLocalSkills(
       skillsSnapshot.skills.filter(
         (skill) =>
           skill.isActive !== false &&
@@ -1143,9 +1183,22 @@ export function OrchestratorChat() {
       steer?: boolean | { row: string | null },
       /** The copy of this message shown since the click (a new chat's first message): it is kept, not painted again. */
       firstPrompt?: ShownFirstPrompt,
-      steerTarget?: { runId?: string; retry?: SteerRetry }
+      steerTarget?: { runId?: string; retry?: SteerRetry },
+      /**
+       * A message sent from a control, not the composer (Continue): why it did not go out is told here instead of the
+       * notice above the composer, and its text is never put in the composer.
+       */
+      reportUnsent?: (reason: string) => void,
+      /**
+       * `onAdmitted`: called once the service has the message, which is sooner than this resolves for a message that
+       * starts a turn (its send answers when that turn ends): its saved prompt shows, its queue row shows, or the send
+       * answers.
+       */
+      options?: { spoken?: true; onAdmitted?: () => void }
     ) => {
       if (!content && !(images && images.length)) return
+      // The person speaks to the agent: its browser, if this window holds it, goes back to it first. Nothing waits for that.
+      if (targetThreadId) useThreadBrowserStore.getState().answered(targetThreadId)
 
       setConnectionFailed(false)
       setSendError(null)
@@ -1157,6 +1210,7 @@ export function OrchestratorChat() {
         images,
         ...(conversationBranchId ? { conversationBranchId } : {}),
         ...(expect ? { expect } : {}),
+        ...(options?.spoken ? { spoken: true as const } : {}),
         // Steer goes with the message: the service sends it into the turn, or keeps it first to join the turn being set
         // up, whatever this window shows by the time the send answers. Another computer's thread is asked below instead.
         ...(steer && targetThreadId && !isQualifiedId(targetThreadId) ? { steer: true, ...(steerRunId ? { steerRunId } : {}) } : {})
@@ -1226,6 +1280,16 @@ export function OrchestratorChat() {
           setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
         })
         : undefined
+      let admitted = !options?.onAdmitted
+      const admit = () => {
+        if (admitted) return
+        admitted = true
+        stopWatchingAdmission?.()
+        options?.onAdmitted?.()
+      }
+      const stopWatchingAdmission = admitted ? undefined : useAppStore.subscribe((state, previous) => {
+        if (state.messages !== previous.messages && startedAsPrompt(state.messages, seenBefore, request.content)) admit()
+      })
       // Optimistically mark the selected thread busy; queue accepts keep loading true.
       setLoading(true)
       // Promote drafts immediately and pin the thread to the top of its group
@@ -1256,7 +1320,7 @@ export function OrchestratorChat() {
         // The service's retry key: a send that may have arrived lends its id to the same message sent again.
         requestId = sendIds.current.begin(signature, request.steerRunId, retry)
         const sentId = requestId
-        const pendingQueue = targetThreadId ? { threadId: targetThreadId, observed: false } : undefined
+        const pendingQueue = targetThreadId ? { threadId: targetThreadId, observed: false, onObserved: admit } : undefined
         if (pendingQueue) sendsAwaitingQueue.current.set(sentId, pendingQueue)
         if (paintsSteer) setSteersOnTheWay((current) => new Set(current).add(sentId))
         // The daemon's item carries the same id: whichever arrives first, the queue shows one.
@@ -1266,6 +1330,7 @@ export function OrchestratorChat() {
           : window.mousse.orchestrator.send({ requestId: sentId, ...request })
         ).finally(() => sendIds.current.replied(sentId))
         if (result.error && result.requestAcknowledged === false) throw result.error
+        admit()
         sendIds.current.settle(signature, requestId, 'answered')
         if (useAppStore.getState().profileId !== profileId) return
         // Another computer's thread needs a separate Send now for the original thread.
@@ -1291,7 +1356,7 @@ export function OrchestratorChat() {
         if (steerRow) queue.endComposerSteer(steerRow, false)
         if (result.error) {
           // A failed turn shows its error in the transcript, with Retry. Only a lost connection to the service is a notice here.
-          if (result.error.code === 'workspace_connection_lost') setSendError(sendErrorLine(result.error))
+          if (result.error.code === 'workspace_connection_lost') setSendError(sendErrorLine(result.error), result.error)
           const stillActive = await window.mousse.orchestrator.isTurnActive(targetThreadId ?? undefined).catch(() => false)
           if (stillVisible()) setLoading(stillActive)
           // Admission succeeded: the prompt is already saved in the transcript.
@@ -1318,13 +1383,15 @@ export function OrchestratorChat() {
         sendIds.current.settle(signature, requestId, observed ? 'arrived' : uncertain ? 'unknown' : 'refused')
         if (useAppStore.getState().profileId !== profileId) return
         if (observed) return true
+        const refusal = boundSendRefusal(error, Boolean(expect)) ?? sendErrorLine(error)
+        if (reportUnsent && !uncertain) reportUnsent(refusal)
         if (!stillVisible()) {
           if (uncertain) return 'uncertain' as const
           if (optimisticMessageId) useAppStore.getState().dropMessage(targetThreadId, optimisticMessageId)
           if (optimisticQueueId) setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
           return false
         }
-        setSendError(boundSendRefusal(error, Boolean(expect)) ?? sendErrorLine(error))
+        if (!reportUnsent) setSendError(refusal, error)
         // Settings changed since they were shown: the composer shows what the thread really runs now, and for a thread of
         // another computer that computer's default mode and this device's limit too, which the thread may run in.
         const refusedCode = errorCodeOf(error)
@@ -1333,7 +1400,7 @@ export function OrchestratorChat() {
         if ((refusedCode === 'thread_settings_changed' || refusedCode === 'first_send_unbound') && targetThreadId) {
           void window.mousse.threads.get(targetThreadId).then((thread) => { if (thread && stillVisible()) useAppStore.getState().upsertThread(thread) }).catch(() => undefined)
           const node = useAppStore.getState().threads.find((thread) => thread.id === targetThreadId)?.node
-          if (node) void refreshRemoteComposerOptions(node as NodeId).catch(() => undefined)
+          if (node) void readComputerModels(node as NodeId).catch(() => undefined)
         }
         const changes = pendingChangesDetails(error)
         setSendChanges(changes ? { line: sendErrorLine(error), message: errorText(error), details: changes } : null)
@@ -1363,15 +1430,17 @@ export function OrchestratorChat() {
             // It arrived: the same text sent later is a new message, not a repeat of this one.
             sendIds.current.settle(signature, requestId, outcome === 'arrived' ? 'arrived' : 'unknown')
             if (!stillVisible()) return
-            if (outcome === 'missing' && sendIds.current.retry(signature)?.id === requestId) {
-              setSendError(`${sendErrorLine(error)} It did not arrive, so it is back in the composer.`)
+            if (outcome === 'missing' && sendIds.current.retry(signature)?.id === requestId && reportUnsent) {
+              reportUnsent(`${sendErrorLine(error)} It did not arrive.`)
+            } else if (outcome === 'missing' && sendIds.current.retry(signature)?.id === requestId) {
+              setSendError(`${sendErrorLine(error)} It did not arrive, so it is back in the composer.`, error)
               if (onUnsent) onUnsent()
               else setInput((current) => current || extractChatReferences(content).text)
             } else if (outcome === 'arrived') setSendError(null)
           })
           return 'uncertain' as const
         }
-        if (!onUnsent) setInput((current) => current || extractChatReferences(content).text)
+        if (!onUnsent && !reportUnsent) setInput((current) => current || extractChatReferences(content).text)
         if (optimisticQueueId) {
           setOptimisticQueueItems((current) => current.filter((item) => item.id !== optimisticQueueId))
         }
@@ -1387,6 +1456,7 @@ export function OrchestratorChat() {
         if (steerRow) queue.endComposerSteer(steerRow, false)
         if (promptThread) notePromptOnTheWay(promptThread, -1)
         stopWatchingStart?.()
+        stopWatchingAdmission?.()
       }
     },
     [activeThreadId, profileId, chatMode, loading, turnActive, compactionRunning, replyTakesSteer, setLoading, notePromptOnTheWay, refreshSelection, queue.threadId, queue.items.length, queue.steer, queue.beginComposerSteer, queue.endComposerSteer]
@@ -1412,6 +1482,19 @@ export function OrchestratorChat() {
   // Stop run is bound to a key; the command's own rule limits it to a thread with a run going.
   useCommand('run.stop', () => void handleStop())
 
+  // "Roll back to <version>" beside a failed turn's error: the thread's provider entry on this computer, while it offers
+  // an earlier version Mousse can roll back to itself.
+  const rollbackInstanceId = remoteNode ? undefined : selectedInstanceId ?? providers.find((entry) => entry.id === selectedProviderId)?.instanceId
+  const rollbackSnapshot = rollbackInstanceId ? providerSnapshots?.find((snapshot) => snapshot.instanceId === rollbackInstanceId) : undefined
+  const rollback = useMemo(
+    () => providerRollbackAction(rollbackSnapshot, {
+      start: (instanceId, version) => window.mousse.providers.instances.update(instanceId, version),
+      outcome: operationOutcome,
+      say: (tone, message) => void showToast({ tone, message })
+    }),
+    // A new snapshot object for the same offer builds the same action.
+    [rollbackSnapshot?.instanceId, rollbackSnapshot?.displayName, rollbackSnapshot?.rollback?.version, rollbackSnapshot?.rollback?.command, rollbackSnapshot?.rollback?.manual]
+  )
   // Retry and Continue on the last turn send through the normal path, never while a run is going.
   const resendBusy = turnActive || loading
   const turnActions = useMemo<TurnActions | null>(() => {
@@ -1423,14 +1506,26 @@ export function OrchestratorChat() {
         if (resendBusy || !useAppStore.getState().workspaceReady) return
         void sendMessage(content, chatMode, images, activeThreadId)
       },
+      // Retry sends the prompt's images too: one known here by name only (an older or large one, another computer's
+      // thread) is fetched first, and when one cannot be, Retry sends nothing and says which.
+      fetchImage: (promptId, index) => window.mousse.threads.messageImage(activeThreadId, promptId, index),
+      retryFailed: (reason) => showToast({ tone: 'error', message: reason }),
+      // Continue goes through the normal send (a new turn, which resumes the provider's session where it can); a refusal
+      // is said on the "Run interrupted" notice, not above the composer.
+      sendContinuation: (content, failed) => {
+        const unready = continueUnready(resendBusy)
+        if (unready) return failed(unready)
+        void sendMessage(content, chatMode, undefined, activeThreadId, undefined, undefined, undefined, undefined, undefined, undefined, failed)
+      },
       // SPEC §16.4: a run a restart left uncertain continues as itself, with the tools the person confirmed acknowledged.
-      continueRunOf: (runId) => {
-        if (resendBusy || !useAppStore.getState().workspaceReady) return
+      continueRunOf: (runId, failed) => {
+        const unready = continueUnready(resendBusy)
+        if (unready) return failed(unready)
         void window.mousse.orchestrator.sendToThread(activeThreadId, { content: 'Continue where you left off.', mode: chatMode, continuationOfRunId: runId, acknowledgeUncertain: true })
           .then((result) => {
-            if (result.error) showToast({ tone: 'error', message: readableError(result.error, "The run couldn't be continued. Try again.") })
+            if (result.error) failed(readableError(result.error, "The run couldn't be continued. Try again."))
           })
-          .catch((error: unknown) => showToast({ tone: 'error', message: readableError(error, "The run couldn't be continued. Try again.") }))
+          .catch((error: unknown) => failed(readableError(error, "The run couldn't be continued. Try again.")))
       },
       // The fork opens once it is made; a turn that can't be forked says why.
       forkFrom: (turnId) => {
@@ -1448,13 +1543,14 @@ export function OrchestratorChat() {
           if (!action) throw new Error("This message can't be edited now.")
           // The prompt's images and files go with the edit. They are read now, before the switch puts back the
           // conversation from before the prompt; an image known here by name only (another computer's thread) is
-          // fetched first. The editor shows only the text, so the files are named again after it.
+          // fetched first, and when one cannot be, nothing changes and the line names it. The editor shows only the
+          // text, so the files are named again after it.
           const prompt = useAppStore.getState().messages.find((message) => message.id === promptId && message.role === 'user')
           const original = prompt?.images ?? []
           const files = attachedFilesIn(prompt?.content ?? '')
           const content = files.length ? [text.trim(), formatAttachedFilesMarker(files)].filter(Boolean).join('\n\n') : text
-          const images = await Promise.all(original.map(async (image, index) => image.data ? image
-            : { ...image, ...await window.mousse.threads.messageImage(activeThreadId, promptId, index) }))
+          const { images, missing } = await withAllImageBytes(original, (index) => window.mousse.threads.messageImage(activeThreadId, promptId, index))
+          if (missing.length) throw new Error(imagesNotSentLine(missing))
           const { branch } = await window.mousse.actions.fork({
             threadId: activeThreadId, actionId: action.id, at: 'start', activate: true, name: 'Edited', expectedJournalGeneration: history.journalGeneration
           }) as { branch: { id: string } }
@@ -1466,8 +1562,12 @@ export function OrchestratorChat() {
         }
       }
     })
-    return { ...actions, stopCompaction: () => void window.mousse.threads.stopCompaction(activeThreadId).catch(() => undefined) }
-  }, [activeThreadId, resendBusy, sendMessage, chatMode])
+    return {
+      ...actions,
+      stopCompaction: () => void window.mousse.threads.stopCompaction(activeThreadId).catch(() => undefined),
+      ...(rollback ? { rollback } : {})
+    }
+  }, [activeThreadId, resendBusy, sendMessage, chatMode, rollback])
 
   // Compact now (the composer's chip, the context popover): it starts at once and runs while the person types.
   // Until the daemon's compaction row arrives, and while the request is out, the chip reads Compacting….
@@ -1491,7 +1591,7 @@ export function OrchestratorChat() {
         // Only a refusal before the compaction started is said here, and only on the thread that asked.
         const line = compactNowFailureLine(error)
         if (!line) console.warn('[compact] Compact now got no answer', { threadId, error: errorText(error) })
-        else if (useAppStore.getState().activeThreadId === threadId && compactionRows().every((id) => rowsBefore.has(id))) setSendError(line)
+        else if (useAppStore.getState().activeThreadId === threadId && compactionRows().every((id) => rowsBefore.has(id))) setSendError(line, error)
       })
       .finally(() => setCompactingThread((current) => (current === threadId ? null : current)))
   }, [activeThreadId, turnActive, loading, subagentsWorking])
@@ -1504,7 +1604,8 @@ export function OrchestratorChat() {
     openUsage: () => window.dispatchEvent(new Event('mousse:open-usage')),
     stop: handleStop,
     steer: (text) => window.mousse.orchestrator.steer(text, activeThreadId ?? undefined),
-    newThread: async (title) => { await window.mousse.threads.createAndSelect(title) },
+    // On the computer the chat runs on, as a new chat there.
+    newThread: async (title) => { await window.mousse.threads.createAndSelect(title, undefined, remoteNode ? { node: remoteNode } : undefined) },
     clearContext: async (threadId) => { await window.mousse.threads.clearContext(threadId) },
     // A compaction that got no answer in time may still be running; its row in the conversation says how it ends.
     compact: async (threadId, focus) => {
@@ -1531,28 +1632,29 @@ export function OrchestratorChat() {
     if (!workspaceReady || !selectionRead) return
     if (useAppStore.getState().takeWarmSend(activeThreadId)) void handleSendRef.current?.()
   }, [workspaceReady, selectionRead, activeThreadId])
-  // "Also tell subagents" (docs/plans/tool-api.md §2.5): what the person told the thread reaches its subagents still
-  // working, and a toast says where it went.
-  const tellSubagents = (threadId: string | null, text: string) => {
-    if (!threadId || isQualifiedId(threadId) || !text.trim()) return
-    void window.mousse.orchestrator.correctSubagents(threadId, text, crypto.randomUUID()).then(({ deliveries }) => {
-      if (!deliveries.length) return
-      const waiting = deliveries.filter((entry) => entry.state !== 'delivered').length
-      showToast({
-        key: `correction:${threadId}`,
-        message: `Also told ${deliveries.length === 1 ? '1 subagent' : `${deliveries.length} subagents`}${waiting ? ` · ${waiting} not yet` : ''}`,
-        detail: deliveries.map((entry) => `${entry.title ?? 'Subagent'}: ${entry.state === 'delivered' ? 'delivered' : entry.state === 'pending' ? 'waiting' : 'not sent'}`).join('\n')
-      })
-    }).catch(() => showToast({ key: `correction:${threadId}`, tone: 'attention', message: "Couldn't tell the subagents" }))
-  }
-  const handleSend = async (skillMode?: SkillChatMode, options?: { steer?: boolean; skipQuestions?: boolean; alsoSubagents?: boolean }) => {
+  /**
+   * Sends the composer's message. `text` sends those words in place of the draft (voice chat's spoken turn): the same
+   * path, but words refused never come back to the composer. Resolves true once the message, an answer to the open
+   * questions or a composer command was taken; anything else was refused or stopped and said so. `onThread` names the
+   * thread a new chat's send made, just before the chat moves to it.
+   */
+  const handleSend = async (skillMode?: SkillChatMode, options?: { steer?: boolean; skipQuestions?: boolean; spoken?: true; text?: string; onAdmitted?: () => void; onThread?: (threadId: string) => void }) => {
     if (!useAppStore.getState().workspaceReady) return
+    const spokenText = options?.text
+    const draft = spokenText ?? input
     // A file is sent as its path on this computer, which the agent of a thread on another computer can't read. A long
     // paste is text, so there it goes in the message itself.
     const inlinePastes = remoteNode ? attachedFiles.filter((attached) => attached.pastedText && !attached.path) : []
     const sentFiles = inlinePastes.length ? attachedFiles.filter((attached) => !inlinePastes.includes(attached)) : attachedFiles
     if (remoteNode && fileAttachments(sentFiles).length) {
       setSendError(REMOTE_FILES_REFUSAL)
+      return
+    }
+    // A file or project of another computer than the one the chat runs on, added before the new chat was moved, goes
+    // nowhere its agent can open: refused as when it is added.
+    const foreignReference = references.map((reference) => referenceRefusal(reference, remoteNode, computerName)).find(Boolean)
+    if (foreignReference) {
+      setSendError(foreignReference)
       return
     }
     const startingBlank = newChat
@@ -1562,6 +1664,9 @@ export function OrchestratorChat() {
     // Held from the click, without a render: a quick action or a second Send for this chat is refused until it ends.
     const releaseHold = startingBlank ? holdNewChat(profileId, activeThreadId) : undefined
     if (startingBlank && !releaseHold) return
+    const openingThread = startingBlank && !activeThreadId ? openingThreadForSend(profileId, workspace) : undefined
+    // The create can fail before this Send reaches workspace preparation.
+    if (openingThread) void openingThread.catch(() => undefined)
     // Only this send's own lock is cleared, never one a quick action set.
     let locked = false
     const lockWorkspace = () => {
@@ -1577,7 +1682,10 @@ export function OrchestratorChat() {
       store.setWorkspacePending(profileId, activeThreadId, false)
       store.setWorkspacePending(profileId, targetThreadId, false)
     }
-    const stillVisible = () => useAppStore.getState().profileId === profileId && useAppStore.getState().activeThreadId === targetThreadId
+    const stillVisible = () => {
+      const store = useAppStore.getState()
+      return store.profileId === profileId && store.activeThreadId === targetThreadId && (targetThreadId !== null || store.openingThreadId === null)
+    }
     let pendingRow: PendingThreadRow | undefined
     // The message as shown in the transcript from the click, and the threads it was shown in (the chat at the click,
     // then the thread made for it).
@@ -1586,8 +1694,12 @@ export function OrchestratorChat() {
     // What was typed while the row's frame was drawn (the composer is not locked yet): kept when the send clears it.
     let typedMeanwhile = ''
     // On a thread already made, what was typed after the click while the send was still being prepared (references,
-    // files, a command, the model it runs on): the clear keeps it as the start of the next message.
-    const typedSince = () => startingBlank ? '' : typedAfterSend(input, useAppStore.getState().composerDrafts[activeThreadId ?? '__blank__'] ?? '')
+    // files, a command, the model it runs on): the clear keeps it as the start of the next message. Spoken words were
+    // never the draft, so whatever the draft holds (text an applet added during voice chat) stays as it is.
+    const typedSince = () => {
+      const now = useAppStore.getState().composerDrafts[activeThreadId ?? '__blank__'] ?? ''
+      return spokenText !== undefined ? now : startingBlank ? '' : typedAfterSend(draft, now)
+    }
     let keptTyped = ''
     const clearSent = (releaseUrls?: boolean) => {
       keptTyped = typedSince()
@@ -1597,14 +1709,14 @@ export function OrchestratorChat() {
     // A message that did not go comes back to the composer: ahead of what the clear kept, as the draft was; never over
     // a message typed since.
     const unsentText = (current: string, sent: string) =>
-      !current || current === sent ? input : keptTyped && current === keptTyped ? input + keptTyped : current
+      spokenText !== undefined ? current : !current || current === sent ? draft : keptTyped && current === keptTyped ? draft + keptTyped : current
     try {
     // The thread this send starts is listed now, before anything below awaits: the sidebar paints its row in the next
     // frame, named from the prompt and Working, and the thread's own row takes its place when the service lists it.
     pendingRow = startingBlank
       ? pendingThreadRow({
         profileId,
-        text: input,
+        text: draft,
         attached: attachedFiles.length > 0 || voiceMessages.length > 0 || browserElements.length > 0 || references.length > 0,
         shown: activeThread,
         reuses: Boolean(activeThread) && !composerCreatesThread(activeThread, workspace),
@@ -1616,7 +1728,7 @@ export function OrchestratorChat() {
       addPendingThreadRow(pendingRow)
       // The message shows in the transcript in the same frame, under Working (from the click) and Starting…, while its
       // thread is made and set up. Its files and images join it when the send paints it with them.
-      const shown = removeInlineSkillToken(buildComposerMessageContent(input, [], voiceMessages, browserElements), enabledSkills).trim()
+      const shown = removeInlineSkillToken(buildComposerMessageContent(draft, [], voiceMessages, browserElements), enabledSkills).trim()
       if (shown) {
         firstPrompt = { id: `optimistic:${crypto.randomUUID()}`, at: new Date(pendingRow.at).toISOString(), taken: false }
         useAppStore.getState().addMessage({ id: firstPrompt.id, role: 'user', content: shown, timestamp: firstPrompt.at })
@@ -1626,7 +1738,7 @@ export function OrchestratorChat() {
       // Locking the composer redraws the whole chat, so it waits for the row's frame; the hold above stops a second send.
       await afterNextPaint()
       lockWorkspace()
-      typedMeanwhile = typedAfterSend(input, useAppStore.getState().composerDrafts[activeThreadId ?? '__blank__'] ?? '')
+      typedMeanwhile = typedAfterSend(draft, useAppStore.getState().composerDrafts[activeThreadId ?? '__blank__'] ?? '')
     } else if (startingBlank) lockWorkspace()
     const resolutionProfile = profileId
     const resolutionThread = activeThreadId
@@ -1641,7 +1753,7 @@ export function OrchestratorChat() {
     const pastedTexts = await Promise.all(inlinePastes.map(async (attached) => ({ name: attachedFileName(attached), text: await attached.file.text() })))
     if (useAppStore.getState().profileId !== resolutionProfile || useAppStore.getState().activeThreadId !== resolutionThread) return
     let text = removeInlineSkillToken(
-      buildComposerMessageContent(input, fitted.files, voiceMessages, browserElements, resolvedReferences, filePaths, pastedTexts),
+      buildComposerMessageContent(draft, fitted.files, voiceMessages, browserElements, resolvedReferences, filePaths, pastedTexts),
       enabledSkills
     )
     // The service refuses a longer message with a raw error; say what to do instead.
@@ -1675,16 +1787,16 @@ export function OrchestratorChat() {
     if (command) {
       if (command.kind === 'done') {
         setInput(typedSince())
-        return
+        return true
       }
       if (command.kind === 'info') {
         setInput(typedSince())
         if (stillVisible()) setCommandInfo(command.message)
-        return
+        return true
       }
       if (command.kind === 'keep') return
       if (command.kind === 'refused') {
-        if (stillVisible()) setSendError(command.message)
+        if (stillVisible()) setSendError(command.message, command.cause)
         return
       }
       // A /steer no turn took: next-turn guidance, sent as an ordinary message.
@@ -1743,18 +1855,18 @@ export function OrchestratorChat() {
             }
           })
         }
-        return
+        // It may have arrived; it is not sent again.
+        return true
       }
-      if ((steered === true || steered === 'queued') && options.alsoSubagents) tellSubagents(steerThread, trimmed)
       if (steered === 'queued') {
         // Not steered: the running turn could not take it, so it waits at the end of the queue. Said, not hidden.
         setSendError(STEER_QUEUED)
         releaseComposerUrls()
-        return
+        return true
       }
       if (steered) {
         releaseComposerUrls()
-        return
+        return true
       }
       // The turn cannot take it yet (it is still being set up, or it was stopped): it is queued and sent now, so it
       // goes into the turn as soon as it runs, or first.
@@ -1774,7 +1886,7 @@ export function OrchestratorChat() {
       const answered = card.answerWithMessage(text, images)
       if (!answered) {
         clearSent()
-        return
+        return true
       }
       const outcome = await window.mousse.orchestrator.answerQuestionsDetailed(
         asked.requestId,
@@ -1785,7 +1897,7 @@ export function OrchestratorChat() {
       setPendingQuestions((current) => (current?.requestId === asked.requestId ? null : current))
       if (outcome.ok) {
         clearSent()
-        return
+        return true
       }
       // Another client answered first or the request was closed: say so and keep the message.
       const refusal = describeAnswerOutcome(outcome)
@@ -1820,40 +1932,59 @@ export function OrchestratorChat() {
       // Apply this draft's workspace before sending; a project change creates a
       // new hidden draft instead of moving another thread's transcript storage.
       // A thread made on this computer is made with the shown model and permission mode, so nothing is left to set.
+      const created = openingThread ? await openingThread : undefined
+      const reuse = created && (useAppStore.getState().threads.find((thread) => thread.id === created.id) ?? created)
+      if (!stillVisible()) return
+      let prepared = reuse
+      const activate = (thread: Thread) => {
+        made = thread
+        const store = useAppStore.getState()
+        store.upsertThread(thread)
+        // Move the staged prompt and media with this draft when its project changes.
+        // A selection/model failure must leave the prompt recoverable on the new thread.
+        store.setComposerDraft(thread.id, spokenText === undefined ? draft : '')
+        store.clearComposerDraft(activeThreadId)
+        references.forEach((reference) => store.addComposerReference(thread.id, reference))
+        store.clearComposerReferences(activeThreadId)
+        browserElements.forEach((element) => store.addBrowserElementAttachment(thread.id, element))
+        store.clearBrowserElementAttachments(activeThreadId)
+        store.setComposerWorkspaceDraft(activeThreadId)
+        mediaByThreadRef.current[thread.id] = { files: attachedFiles, voice: voiceMessages }
+        mediaByThreadRef.current[composerMediaKey(activeThreadId)] = { files: [], voice: [] }
+        activeMediaKeyRef.current = thread.id
+        targetThreadId = thread.id
+        store.setWorkspacePending(profileId, thread.id, true)
+        // The message shown since the click moves with the chat to its thread.
+        const carried = firstPrompt ? store.messages.find((message) => message.id === firstPrompt?.id) : undefined
+        if (carried) firstPromptIn.add(thread.id)
+        options?.onThread?.(thread.id)
+        store.switchToThread(thread.id, carried ? { carry: [carried] } : undefined)
+      }
+      // A chat there made while this message was typed is the one it is sent to (`remoteChatPreparation.ts`).
+      const early = remoteDraft ? takeRemoteChat(activeThreadId ?? '__blank__', workspace, (id) => useAppStore.getState().threads.find((thread) => thread.id === id)) : undefined
+      const create = async (...args: Parameters<typeof actions.create>) => (await early) ?? actions.create(...args)
       const id = await prepareComposerThread({
-        thread: activeThread,
+        thread: activeThread ?? reuse,
         workspace,
         started: true,
         ...actions,
         // The pending row becomes the made thread's row, whatever the composer shows by the time it is made.
-        ...(row ? { create: async (...args: Parameters<typeof actions.create>) => claimPendingThreadRow(row.key, await actions.create(...args), listIfMissing) } : {}),
+        create: row ? async (...args: Parameters<typeof actions.create>) => claimPendingThreadRow(row.key, await create(...args), listIfMissing) : create,
+        update: (thread) => {
+          if (thread.id === reuse?.id) prepared = thread
+          actions.update(thread)
+        },
         shown: { ...(wanted ? { model: wanted } : {}), ...(!remoteDraft ? { permissionMode } : {}) },
         picked,
         stillVisible,
-        activate: (thread) => {
-          made = thread
-          const store = useAppStore.getState()
-          store.upsertThread(thread)
-          // Move the staged prompt and media with this draft when its project changes.
-          // A selection/model failure must leave the prompt recoverable on the new thread.
-          store.setComposerDraft(thread.id, input)
-          store.clearComposerDraft(activeThreadId)
-          references.forEach((reference) => store.addComposerReference(thread.id, reference))
-          store.clearComposerReferences(activeThreadId)
-          browserElements.forEach((element) => store.addBrowserElementAttachment(thread.id, element))
-          store.clearBrowserElementAttachments(activeThreadId)
-          store.setComposerWorkspaceDraft(activeThreadId)
-          mediaByThreadRef.current[thread.id] = { files: attachedFiles, voice: voiceMessages }
-          mediaByThreadRef.current[composerMediaKey(activeThreadId)] = { files: [], voice: [] }
-          activeMediaKeyRef.current = thread.id
-          targetThreadId = thread.id
-          store.setWorkspacePending(profileId, thread.id, true)
-          // The message shown since the click moves with the chat to its thread.
-          const carried = firstPrompt ? store.messages.find((message) => message.id === firstPrompt?.id) : undefined
-          if (carried) firstPromptIn.add(thread.id)
-          store.switchToThread(thread.id, carried ? { carry: [carried] } : undefined)
-        }
+        activate
       })
+      if (prepared && id === prepared.id && stillVisible()) {
+        // New Thread already made the compatible empty draft. Keep its id for this Send.
+        if (row) claimPendingThreadRow(row.key, prepared, listIfMissing)
+        activate(prepared)
+        void actions.select(id).catch(() => undefined)
+      }
       if (!id) return
       if (!stillVisible()) return
       // The thread as read once: what its creation answered, else the empty thread shown at the click. Never the store
@@ -1864,7 +1995,8 @@ export function OrchestratorChat() {
         const fresh = await window.mousse.threads.get(id).catch(() => null)
         if (!stillVisible()) return
         if (!fresh || typeof fresh.settingsRevision !== 'number') {
-          setSendError(setupRefusalLine(fresh ? 'computer_outdated' : 'failed', computer))
+          const code = fresh ? 'computer_outdated' : 'failed'
+          setSendError(setupRefusalLine(code, computer), setupRefusalCause(code, computer))
           return
         }
         base = fresh
@@ -1884,7 +2016,8 @@ export function OrchestratorChat() {
         const draft = useAppStore.getState().composerWorkspaceDrafts[id]
         if (draft) useAppStore.getState().setComposerWorkspaceDraft(id, withoutPicks(draft))
         if (!result.ok || typeof result.thread?.settingsRevision !== 'number') {
-          setSendError(setupRefusalLine(result.ok ? 'computer_outdated' : result.code, computer))
+          const code = result.ok ? 'computer_outdated' : result.code
+          setSendError(setupRefusalLine(code, computer), setupRefusalCause(code, computer))
           return
         }
         revision = result.thread.settingsRevision
@@ -1928,7 +2061,7 @@ export function OrchestratorChat() {
       if (state.profileId !== profileId) return
       const key = composerMediaKey(targetThreadId)
       const current = state.composerDrafts[key] ?? ''
-      state.setComposerDraft(targetThreadId, current && current !== text && current !== keptTyped ? [input, current].filter(Boolean).join('\n\n') : unsentText(current, text))
+      state.setComposerDraft(targetThreadId, spokenText === undefined && current && current !== text && current !== keptTyped ? [draft, current].filter(Boolean).join('\n\n') : unsentText(current, text))
       if (key === activeMediaKeyRef.current) {
         setAttachedFiles((files) => [...attachedFiles, ...files])
         setVoiceMessages((voice) => [...voiceMessages, ...voice])
@@ -1947,7 +2080,7 @@ export function OrchestratorChat() {
         await window.mousse.platformRequest.request('threads.goal', { threadId: goalThread, action: 'adopt', text: goalToAdopt })
       } catch (error) {
         if (stillVisible()) {
-          setSendError(sendErrorLine(error))
+          setSendError(sendErrorLine(error), error)
           restoreUnsent()
         }
         return
@@ -1962,21 +2095,21 @@ export function OrchestratorChat() {
       steerShown ? { row: steerShown } : steerQueued, firstPrompt, {
         runId: hasAdmittedTurn ? turnRunId ?? undefined : undefined,
         retry: retrySteer
-      })
+      }, undefined, options)
     // Refused: nothing runs, so the goal set for it goes too. (An unconfirmed send may have arrived; it keeps the goal.)
-    // Only a message the thread took reaches its subagents (§2.5).
-    if (options?.alsoSubagents && !startingBlank && sent === true) tellSubagents(targetThreadId, text)
     if (goalThread && sent === false) void window.mousse.platformRequest.request('threads.goal', { threadId: goalThread, action: 'clear' }).catch(() => undefined)
     if (sent === false) {
       restoreUnsent()
+      return
     } else if (sent !== 'uncertain') {
       // An unconfirmed send keeps its files: they come back with the text if it did not arrive.
       releaseComposerUrls()
     }
+    return true
     } catch (error) {
       // Creation and image decoding happen before clearing the draft.
       if (stillVisible()) {
-        setSendError(sendErrorLine(error))
+        setSendError(sendErrorLine(error), error)
         setLoading(false)
       }
     } finally {
@@ -2049,7 +2182,7 @@ export function OrchestratorChat() {
         if (settleModelPick(threadId, ticket).latest && updated) storeSavedModel(threadId, updated)
       } catch (error) {
         if (!current) {
-          setSendError(sendErrorLine(error))
+          setSendError(sendErrorLine(error), error)
           return
         }
         // The daemon refused: show the model the thread really has, and why. A newer pick decides its own outcome.
@@ -2058,7 +2191,7 @@ export function OrchestratorChat() {
         // Only the model goes back: the rest of the row may have changed since the pick (title, status).
         const row = useAppStore.getState().threads.find((t) => t.id === threadId)
         if (baseline && row) useAppStore.getState().upsertThread({ ...row, modelOverride: baseline.modelOverride })
-        setSendError(sendErrorLine(error))
+        setSendError(sendErrorLine(error), error)
       }
     }
     const saved = modelSaveRef.current.then(save)
@@ -2094,21 +2227,36 @@ export function OrchestratorChat() {
     setComposerWorkspaceDraft(activeThreadId, workspaceOnDevice(workspace, projects, node))
   }
 
-  // The draft's project as this computer has it: the computer menu lists only the computers that have it too, and
-  // Add to machine puts it on another.
-  const draftProject = draftLocalProject(workspace, projects)
-  const projectComputers = useMemo(() => (draftProject ? computersWithProject(projects, draftProject.id) : undefined), [projects, draftProject])
-  const canAddToMachine = Boolean(projectComputers && addTargets(runOnDevices, projectComputers).length > 0)
+  // The draft's project and the computers that have it, wherever the draft runs: the computer menu lists this computer
+  // and those, and Add to machine puts it on any other, this computer included when it does not have it.
+  // Which other computers have it comes from their project lists, the one store every computer picker reads.
+  const { node: draftNode, projectId: draftProjectId, localProjectId: draftLocalId } = workspace
+  const computerLists = useComputerProjects()
+  const places = useMemo(
+    () => draftProjectPlaces({ node: draftNode, projectId: draftProjectId, localProjectId: draftLocalId, worktreeEnabled: false }, projects, computerLists),
+    [draftNode, draftProjectId, draftLocalId, projects, computerLists]
+  )
+  const draftProject = places?.source
+  const addHere = places && !places.here ? localName : undefined
+  const canAddToMachine = Boolean(places && addTargets(runOnDevices, places, undefined, addHere).length > 0)
   const [addingToMachine, setAddingToMachine] = useState<{ projectId: string; threadId: string | null } | null>(null)
-  /** The project is on `node` now: the draft runs there, in it. */
-  const addedToMachine = (node: NodeId, project: Project) => {
+  // Add project in an empty new chat on another computer: a folder of that computer.
+  const [addingRemoteProject, setAddingRemoteProject] = useState(false)
+  /** The project is on `node` now (`HERE`: this computer): the draft runs there, in it. */
+  const addedToMachine = (node: string, project: Project) => {
     const request = addingToMachine
     setAddingToMachine(null)
     const state = useAppStore.getState()
     if (!request || state.profileId !== profileId) return
     if (!state.projects.some((entry) => entry.id === project.id)) state.setProjects([...state.projects, project])
     const draft = composerWorkspaceFor(state.composerWorkspaceDrafts[request.threadId ?? '__blank__'], state.threads.find((t) => t.id === request.threadId), state.projects)
-    setComposerWorkspaceDraft(request.threadId, { ...workspaceOnOtherComputer(draft, node, project.id), localProjectId: request.projectId })
+    if (node === HERE) {
+      setComposerWorkspaceDraft(request.threadId, { projectId: project.id, worktreeEnabled: Boolean(draft.worktreeEnabled), ...(draft.localOnly ? { localOnly: true } : {}) })
+      return
+    }
+    // The project here it was added from is remembered, so going back to this computer restores it.
+    const local = isQualifiedId(request.projectId) ? {} : { localProjectId: request.projectId }
+    setComposerWorkspaceDraft(request.threadId, { ...workspaceOnOtherComputer(draft, node as NodeId, project.id), ...local })
   }
 
   /** Asks the picked computer to open a folder; resolves with its refusal, if any. */
@@ -2147,7 +2295,7 @@ export function OrchestratorChat() {
     } catch (error) {
       // The daemon refused (a subagent above its ceiling): show what the thread really has.
       if (current) useAppStore.getState().upsertThread(current)
-      setSendError(sendErrorLine(error))
+      setSendError(sendErrorLine(error), error)
     }
   }
 
@@ -2217,11 +2365,59 @@ export function OrchestratorChat() {
     onRefresh: refreshRunOnDevices,
     onSelect: (node) => void selectRunOnDevice(node),
     onOpenRemoteProject: openProjectOnRunOnDevice,
-    ...(projectComputers ? { projectComputers } : {}),
+    ...(places ? { places, onRetryProjects: (node: string) => void retryComputerProjects(node) } : {}),
     ...(canAddToMachine && draftProject ? { onAddToMachine: () => setAddingToMachine({ projectId: draftProject.id, threadId: activeThreadId }) } : {})
   }
 
   handleSendRef.current = handleSend
+
+  // Voice chat talks to the thread on screen through the same Send as the button (pill plan rule 6). A new chat offers it
+  // too: its first spoken message makes the thread, and voice chat goes on there. The session is held here, not in the
+  // composer, which is mounted again when the chat moves to the thread made.
+  const voiceFollowRef = useRef<{ key: string; startedOn: string | null; threadId: string | null } | null>(null)
+  // Each visit to a chat is its own conversation for voice chat, so going to another new chat ends one going on.
+  const chatVisit = useMemo(() => ++chatVisits, [profileId, activeThreadId])
+  const followed = voiceFollowRef.current
+  // Where a new chat's voice chat is: the chat it started on until its first message made a thread, then that thread.
+  const voiceFollows = followed !== null && activeThreadId === (followed.threadId ?? followed.startedOn)
+  const voiceThreadId = !newChat && activeThreadId && !isWatchOnlyThread(activeThread) ? activeThreadId : null
+  const voiceKey = voiceFollows ? followed.key : voiceThreadId ? `thread:${voiceThreadId}` : newChat ? `new:${chatVisit}` : null
+  const voiceChatSource = useMemo(() => {
+    if (!voiceKey) return undefined
+    // The target's send options (`spoken`, which asks for a reply that reads well aloud) go into Send with the words.
+    // It resolves once the thread has the message (saved or queued), not when the turn it starts ends: voice chat then
+    // sends what is said next at once, queued as typed (voiceTarget.ts).
+    const send = (text: string, options?: VoiceSendOptions, onThread?: (threadId: string) => void) => new Promise<void>((resolve, reject) => {
+      let admitted = false
+      const admit = () => {
+        admitted = true
+        resolve()
+      }
+      const sent = handleSendRef.current?.(undefined, { ...(options?.spoken ? { spoken: true as const } : {}), text, onAdmitted: admit, ...(onThread ? { onThread } : {}) })
+      void Promise.resolve(sent).then((taken) => {
+        if (taken) admit()
+        else if (!admitted) reject(new Error('The spoken message was not sent.'))
+      }, (error: unknown) => { if (!admitted) reject(error) })
+    })
+    const threadId = voiceThreadId
+    if (threadId && voiceKey === `thread:${threadId}`) {
+      return { key: voiceKey, target: async () => (await import('../voice/threadVoiceTarget')).createThreadVoiceTarget(threadId, send) }
+    }
+    return {
+      key: voiceKey,
+      target: async () => {
+        const { createNewChatVoiceTarget } = await import('../voice/threadVoiceTarget')
+        // Started again on the thread a new chat's voice chat made: it follows that thread, under the same key.
+        const held = voiceFollowRef.current
+        const active = useAppStore.getState().activeThreadId
+        const follow = held?.key === voiceKey && active === (held.threadId ?? held.startedOn) ? held : { key: voiceKey, startedOn: active, threadId: null }
+        voiceFollowRef.current = follow
+        return createNewChatVoiceTarget(() => follow.threadId, (text, options) =>
+          send(text, options, follow.threadId === null ? (made) => { follow.threadId = made } : undefined))
+      }
+    }
+  }, [voiceKey, voiceThreadId])
+  const voiceChat = useVoiceChat(voiceChatSource)
 
   return (
     <div data-mousse="chat" className={`chat${emptyThread ? ' chat--empty' : ''}`} data-new-chat-motion={emptyThread && !newChatAnimations ? 'off' : undefined} style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
@@ -2239,6 +2435,7 @@ export function OrchestratorChat() {
         key={activeThreadId ?? 'no-thread'}
         threadId={activeThreadId}
         busy={turnActive || loading}
+        starting={Boolean(activeThreadId && promptThreadsOnTheWay.has(activeThreadId))}
         messages={shownMessages}
         status={chatStatus}
         toolRenderers={THREAD_TOOL_RENDERERS}
@@ -2260,13 +2457,14 @@ export function OrchestratorChat() {
           ? <PendingChangesNotice threadId={activeThreadId} message={sendChanges.message} details={sendChanges.details}
               onResolved={() => { setSendError(null); setSendChanges(null); void handleSend() }}
               onDismiss={() => { setSendError(null); setSendChanges(null) }} />
-          : <ComputerNotice message={sendError} onDismiss={() => setSendError(null)} />)}
+          : <ComputerNotice failure={sendFailure!} onDismiss={() => setSendError(null)} />)}
         <PromptUndoNotice />
         <PausedRunNotice threadId={activeThreadId} />
         <ChainHoldNotice threadId={newChat ? null : activeThreadId} />
         <SetupFailureNotice threadId={activeThreadId} />
-        {/* A goal is the computer's that runs the thread (`threads.goal` is not routed): none for another computer's thread. */}
-        <GoalNotice threadId={newChat || remoteNode ? null : activeThreadId} />
+        <ArchiveKeptNotice threadId={activeThreadId} />
+        {/* A thread of another computer shows its goal from its row there; its Stop and Continue go there (`threads.goal` routes). */}
+        <GoalNotice threadId={newChat ? null : activeThreadId} />
         {commandInfo && <CommandInfoNotice message={commandInfo} onDismiss={() => setCommandInfo(null)} />}
         <ServiceLostNotice lost={connectionFailed} onReconnect={retryConnection} onDismiss={() => setConnectionFailed(false)} />
         <ComposerNoticeSource notice={lastSteer ? { tone: 'info', title: 'Steered', detail: lastSteer.text, onDismiss: () => setLastSteer(null) } : null} />
@@ -2324,12 +2522,14 @@ export function OrchestratorChat() {
         {/* The dock on the composer's top edge: the top notice, one at a time. */}
         <ComposerNoticeSlot />
 
-        {addingToMachine && draftProject?.id === addingToMachine.projectId && projectComputers && (
+        {addingToMachine && draftProject?.id === addingToMachine.projectId && places && (
           <AddToMachineDialog
             project={draftProject}
             projects={projects}
             devices={runOnDevices}
-            withProject={projectComputers}
+            places={places}
+            lists={computerLists}
+            {...(addHere ? { here: addHere } : {})}
             notSharing={notSharing}
             onAdded={addedToMachine}
             onClose={() => setAddingToMachine(null)}
@@ -2375,9 +2575,10 @@ export function OrchestratorChat() {
                 modelMenuOpen,
                 onModelMenuOpenChange: setModelMenuOpen,
                 onModelSelect: (providerId, modelId) => void handleModelSelect(providerId, modelId),
-                onOpenSettings: () => openSettingsSection('providers'),
+                // The models of a chat that runs on another computer are set up there, as is where it compacts.
+                onOpenSettings: () => (remoteNode ? openProvidersOf(remoteNode) : openSettingsSection('providers')),
                 contextUsage,
-                contextCompactionSetting,
+                contextCompactionSetting: remoteNode ? remoteOptions.context : contextCompactionSetting,
                 contextOpen,
                 onContextOpenChange: setContextOpen,
                 ...(!newChat && activeThreadId && !subagentsWorking ? { onCompactNow: handleCompactNow } : {}),
@@ -2394,7 +2595,6 @@ export function OrchestratorChat() {
                 ? questionComposerSendLabel(questionAnswerSubmits)
                 : approvalWaiting ? DENY_AND_SEND_LABEL : undefined}
               onSend={(skillMode, options) => void handleSend(skillMode, options)}
-              tellSubagents={subagentsRunning && Boolean(activeThreadId) && !isQualifiedId(activeThreadId ?? '')}
               onSteerQueued={() => {
                 // A waiting approval or question is answered first; a steer then would deny it.
                 if (approvalWaiting || questionsTakeMessage) return false
@@ -2405,6 +2605,7 @@ export function OrchestratorChat() {
               }}
               onStop={() => void handleStop()}
               lastPrompt={lastPrompt}
+              {...(voiceChatSource ? { voiceSession: voiceChat } : {})}
               banner={<>
                 <RemoteSubagentNotice runsOn={activeThread?.runsOn} />
                 <NativeHelperNotice thread={activeThread} />
@@ -2432,8 +2633,13 @@ export function OrchestratorChat() {
           />
         )}
         </ComposerNoticeProvider>
-        {emptyThread && newChat && offersAddProject(projects.length, workspace.node) && (
-          <EmptyThreadAddProject onAdd={() => void openProjectForDraft().catch((error) => setSendError(error instanceof Error ? error.message : String(error)))} />
+        {emptyThread && newChat && offersAddProject(projects.length) && (
+          <EmptyThreadAddProject onAdd={() => workspace.node
+            ? setAddingRemoteProject(true)
+            : void openProjectForDraft().catch((error) => setSendError(errorText(error)))} />
+        )}
+        {addingRemoteProject && workspace.node && (
+          <AddRemoteProjectDialog node={workspace.node} device={composerDevice} projects={toolbarProjects} onClose={() => setAddingRemoteProject(false)} />
         )}
       </div>
         )}

@@ -2,6 +2,7 @@ import { canonicalJson, shortHash } from '../integrations/revision'
 import { guardMemoryText } from '../bots/memory/guard'
 import { randomUUID } from 'node:crypto'
 import type { BotModelPick, BotSchedule } from '../../shared/bots/personal/definition'
+import type { BotTransferScheduleRow } from '../../shared/bots/personal/transfer'
 import { MAX_BOT_SCHEDULES } from '../../shared/bots/personal/definition'
 import { copyPick, isPinned, modelPickProblem } from '../../shared/bots/personal/modelSlots'
 import { parseTellMe, tellMeOf, type JobSchedule, type ScheduledJob, type ScheduledJobPatch, type TellMe } from '../../shared/types'
@@ -289,7 +290,7 @@ export class BotScheduleBook {
    * Adds a schedule: at least a minute apart, and at most `MAX_BOT_SCHEDULES` per bot (only a runaway reaches it). It needs no approval (a schedule is not a permission)
    * and starts from now, so it never runs for times before it existed.
    */
-  add(botId: string, input: { when: BotJobWhen; prompt?: string; say?: string; until?: string; model?: string; pick?: BotModelPick; name?: string; tellMe?: TellMe; cliName?: string }, createdBy: 'owner' | 'bot', options: { scheduleId?: string; ownerAsked?: boolean } = {}): BotScheduleEntry {
+  add(botId: string, input: { when: BotJobWhen; prompt?: string; say?: string; until?: string; model?: string; pick?: BotModelPick; name?: string; tellMe?: TellMe; cliName?: string }, createdBy: 'owner' | 'bot', options: { scheduleId?: string; ownerAsked?: boolean; device?: NonNullable<ScheduledJob['bot']>['device'] } = {}): BotScheduleEntry {
     if (this.list(botId).length >= MAX_BOT_SCHEDULES) throw new BotScheduleError('schedule_limit', `A bot can have at most ${MAX_BOT_SCHEDULES} schedules, a ceiling only a runaway reaches. Remove some first.`)
     const ownerAsked = options.ownerAsked === true || (input.say !== undefined && createdBy === 'owner')
     if (input.say !== undefined && !ownerAsked) throw new BotScheduleError('schedule_invalid', 'Only the owner’s message or tap can set a fixed line. Use prompt instead of say.')
@@ -317,8 +318,8 @@ export class BotScheduleBook {
       schedule: jobScheduleOfAny(when),
       threadId: botJobThreadGuard(botId),
       // Only the owner picks a model by hand; a bot's own schedule runs on its own rows. The name stays beside the pick,
-      // for builds that read only the name.
-      bot: { botId, scheduleId, createdBy, ...(ownerAsked ? { ownerAsked: true } : {}), ...(input.say !== undefined ? { say: input.say.trim() } : {}), ...(createdBy === 'owner' && input.model?.trim() ? { model: input.model.trim(), ...(isPinned(input.pick) ? { pick: { ...copyPick(input.pick), instanceId: input.pick.instanceId } } : {}) } : {}) }
+      // for builds that read only the name. One added for another device keeps that device and its limit (`device`).
+      bot: { botId, scheduleId, createdBy, ...(ownerAsked ? { ownerAsked: true } : {}), ...(input.say !== undefined ? { say: input.say.trim() } : {}), ...(createdBy === 'owner' && input.model?.trim() ? { model: input.model.trim(), ...(isPinned(input.pick) ? { pick: { ...copyPick(input.pick), instanceId: input.pick.instanceId } } : {}) } : {}), ...(options.device ? { device: { ...options.device } } : {}) }
     }, { id: botJobId(botId, scheduleId), nextRunAt: computeNextRun(jobScheduleOfAny(when), null, this.now()) })
     this.options.jobs.wake()
     return this.entryOf(job)!
@@ -337,7 +338,75 @@ export class BotScheduleBook {
   removeAll(botId: string): number {
     let removed = 0
     for (const job of this.options.jobs.listJobs()) if (job.bot?.botId === botId && this.options.jobs.deleteJob(job.id)) removed += 1
+    if (removed) this.options.jobs.wake()
     return removed
+  }
+
+  /** Exports all active/paused schedules of a bot for transferring to another computer. */
+  exportBot(botId: string): BotTransferScheduleRow[] {
+    return this.options.jobs
+      .listJobs()
+      .filter((job) => job.bot?.botId === botId && (job.state !== 'completed' || job.schedule.kind === 'once'))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.bot!.scheduleId.localeCompare(b.bot!.scheduleId))
+      .map((job) => ({
+        scheduleId: job.bot!.scheduleId,
+        name: job.name,
+        prompt: job.prompt,
+        schedule: job.schedule,
+        enabled: job.enabled,
+        paused: job.state === 'paused',
+        // A pause with an end resumes on its own there too. A request URL does not move: its secret is this computer's.
+        ...(job.state === 'paused' && job.resumeAt ? { resumeAt: job.resumeAt } : {}),
+        ...(job.state === 'paused' && job.pausedReason ? { pausedReason: job.pausedReason } : {}),
+        ...(job.expiresAt ? { expiresAt: job.expiresAt } : {}),
+        tellMe: tellMeOf(job),
+        createdBy: job.bot!.createdBy,
+        createdAt: job.createdAt,
+        ...(job.bot!.model ? { model: job.bot!.model } : {}),
+        ...(job.bot!.pick ? { pick: copyPick(job.bot!.pick) } : {}),
+        ...(job.bot!.say !== undefined ? { say: job.bot!.say } : {})
+      }))
+  }
+
+  /** Imports transferred schedules for a bot on the target computer, preserving pause state and timing. */
+  importBot(botId: string, rows: readonly BotTransferScheduleRow[]): void {
+    const now = this.now()
+    for (const row of rows) {
+      const when = botJobWhenOf(row.schedule)
+      if (!when) continue
+      const jobSchedule = jobScheduleOfAny(when)
+      const nextRunAt =
+        jobSchedule.kind === 'once' && jobSchedule.runAt && Date.parse(jobSchedule.runAt) <= now.getTime()
+          ? null
+          : computeNextRun(jobSchedule, null, now)
+      const job = this.options.jobs.createJob(
+        {
+          name: row.name?.trim() || botJobName(row.say ?? row.prompt),
+          tellMe: row.tellMe,
+          prompt: row.prompt,
+          ...(row.expiresAt ? { expiresAt: row.expiresAt } : {}),
+          schedule: jobSchedule,
+          threadId: botJobThreadGuard(botId),
+          bot: {
+            botId,
+            scheduleId: row.scheduleId,
+            createdBy: row.createdBy,
+            ...(row.say !== undefined ? { say: row.say, ownerAsked: true } : {}),
+            ...(row.model ? { model: row.model, ...(isPinned(row.pick) ? { pick: { ...copyPick(row.pick), instanceId: row.pick.instanceId } } : {}) } : {})
+          }
+        },
+        { id: botJobId(botId, row.scheduleId), nextRunAt }
+      )
+      if (!row.enabled || row.paused) {
+        this.options.jobs.updateJob(job.id, {
+          enabled: row.enabled,
+          ...(row.paused
+            ? { state: 'paused', nextRunAt: null, pausedAt: now.toISOString(), ...(row.pausedReason ? { pausedReason: row.pausedReason } : {}), ...(row.resumeAt ? { resumeAt: row.resumeAt } : {}) }
+            : {})
+        })
+      }
+    }
+    if (rows.length) this.options.jobs.wake()
   }
 
   /**

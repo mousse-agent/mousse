@@ -146,12 +146,13 @@ export const OUTBOUND: readonly OutboundEntry[] = [
   {
     label: 'Providers you set up',
     kind: 'contacted',
-    hosts: ['api.anthropic.com', 'api.openai.com', 'auth.openai.com', 'opencode.ai', 'grok.com', 'cli-chat-proxy.grok.com', 'ai-gateway.vercel.sh'],
-    when: 'Only for a provider you added: Claude API key, ChatGPT sign-in in Mousse, OpenCode, Grok, Vercel AI Gateway.',
-    sends: 'your chats, the provider sign-in, and requests for its models and usage.',
+    hosts: ['api.anthropic.com', 'api.openai.com', 'auth.openai.com', 'opencode.ai', 'grok.com', 'cli-chat-proxy.grok.com', 'api.x.ai', 'ai-gateway.vercel.sh'],
+    when: 'Only for a provider you added: Claude API key, ChatGPT sign-in in Mousse, OpenCode, Grok, Vercel AI Gateway. Also when one of them writes thread titles or a suggested commit message.',
+    sends: 'your chats, the provider sign-in (its key or token), and requests for its models and usage. A thread title sends an excerpt of the chat; a suggested commit message sends the changes in your repository.',
     sources: [
       'src/mms/harness/claude/apiKey.ts',
       'src/mms/harness/chatgpt/discovery.ts',
+      'src/mms/harness/grok/directOneShot.ts',
       'src/mms/providers/ProviderAuthService.ts',
       'src/mms/providers/vercelGatewayCredits.ts',
       'src/mms/providers/xaiBilling.ts'

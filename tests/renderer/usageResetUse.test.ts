@@ -49,6 +49,16 @@ const q = (testId: string) => document.querySelector<HTMLElement>(`[data-testid=
 const shown = () => [...document.querySelectorAll('[data-testid="usage-reset-row"] .usage-reset-text > .usage-reset-layer[data-on]')].map((layer) => layer.textContent).join('|')
 const buttonsShown = () => !!document.querySelector('[data-testid="usage-reset-row"] .usage-reset-actions[data-on]')
 
+describe('the card header', () => {
+  it("shows the plan's credits beside its plan, and nothing when it has none", () => {
+    render(chatgpt({ planCredits: { balance: 44_836 } }), vi.fn())
+    expect(q('usage-provider-credits')?.textContent).toBe(`${(44_836).toLocaleString()} credits`)
+    act(() => root!.unmount())
+    render(chatgpt(), vi.fn())
+    expect(q('usage-provider-credits')).toBeNull()
+  })
+})
+
 describe('the reset button', () => {
   it('sits in the header while resets are left; the chip is information only', () => {
     render(chatgpt(), vi.fn())
@@ -105,12 +115,18 @@ describe('the inline row', () => {
     expect(q('usage-reset-row')).toBeNull()
   })
 
-  it('an outcome that is not a reset, or a failure, is said in the row', async () => {
-    const answers: Array<UseLimitResetResponse | Error> = [{ outcome: 'noCredit' }, new Error('down')]
+  it('an outcome that is not a reset, or a failure, is said in the row: why when it says, else that it failed', async () => {
+    const answers: Array<UseLimitResetResponse | Error> = [
+      { outcome: 'noCredit' },
+      new Error("Error invoking remote method 'providers:useLimitReset': Error: ChatGPT refused the reset"),
+      new Error('')
+    ]
     render(chatgpt(), vi.fn(async () => { const next = answers.shift()!; if (next instanceof Error) throw next; return next }))
     act(() => q('usage-reset-button')!.click())
     await act(async () => { q('usage-reset-now')!.click() })
     expect(q('usage-reset-problem')?.textContent).toBe(' No resets left')
+    await act(async () => { q('usage-reset-now')!.click() })
+    expect(q('usage-reset-problem')?.textContent).toBe(' ChatGPT refused the reset')
     await act(async () => { q('usage-reset-now')!.click() })
     expect(q('usage-reset-problem')?.textContent).toBe(" Couldn't use the reset")
   })

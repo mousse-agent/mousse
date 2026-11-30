@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { create as createTar } from 'tar'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  activeNativeRuntime, installNativeAntigravity, nativeRoot, verifyNativeHandshake, type NativeInstallOptions, type NativeVerifier
+  activeNativeRuntime, declinedNativeVersion, installNativeAntigravity, keptNativeRuntime, nativeRoot, restoreNativeAntigravity, verifyNativeHandshake, type NativeInstallOptions, type NativeVerifier
 } from '../src/mms/harness/acp/presets/antigravity/nativeInstall'
 import {
   NATIVE_AGENT_NAME, isNativeAssetUrl, nativeTarget, parseVendorFeed, type NativeRelease, type NativeTarget
@@ -199,6 +199,41 @@ describe('installing the native CLI', () => {
     await install(home, exeRelease('1.7.0', third), third)
     expect(existsSync(one.binary)).toBe(false)
     expect(existsSync(two.binary)).toBe(true)
+  })
+
+  it('rolls back to the release it kept once it answers as that version, and Update returns to the newer one without a download', async () => {
+    const home = newHome()
+    const one = await install(home, release, payload)
+    expect(keptNativeRuntime(home, target)).toBeUndefined()
+    const two = await install(home, exeRelease('1.6.0', newer), newer)
+    expect(keptNativeRuntime(home, target)).toEqual(one)
+
+    // An agent that answers as another version is never made active.
+    await expect(restoreNativeAntigravity(home, { target, verify: answers('1.6.0') })).rejects.toThrow(/reports .* 1\.6\.0, not 1\.5\.12/)
+    expect(activeNativeRuntime(home, target)).toEqual(two)
+
+    expect(await restoreNativeAntigravity(home, { target, verify: answers('1.5.12') })).toEqual(one)
+    expect(activeNativeRuntime(home, target)).toEqual(one)
+    expect(keptNativeRuntime(home, target)).toEqual(two)
+    // The update on its own leaves the version Roll back left alone; Update below still installs it.
+    expect(declinedNativeVersion(home)).toBe('1.6.0')
+    expect(stagingLeft(home)).toEqual([])
+
+    const fetchFile = serve(newer)
+    expect(await install(home, exeRelease('1.6.0', newer), newer, { fetch: fetchFile })).toEqual(two)
+    expect(fetchFile).not.toHaveBeenCalled()
+    expect(activeNativeRuntime(home, target)).toEqual(two)
+    expect(keptNativeRuntime(home, target)).toEqual(one)
+    expect(declinedNativeVersion(home)).toBeUndefined()
+  })
+
+  it('has nothing to roll back to while the active release is broken: the kept one already runs', async () => {
+    const home = newHome()
+    await install(home, release, payload)
+    const two = await install(home, exeRelease('1.6.0', newer), newer)
+    rmSync(two.binary)
+    expect(keptNativeRuntime(home, target)).toBeUndefined()
+    await expect(restoreNativeAntigravity(home, { target, verify: answers('1.5.12') })).rejects.toThrow(/no longer has the earlier Antigravity/)
   })
 
   it.each([

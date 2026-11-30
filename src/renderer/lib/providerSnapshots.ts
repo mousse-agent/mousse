@@ -3,11 +3,11 @@ import { create } from 'zustand'
 import { describeStatus, type InstanceSnapshot, type ProviderSnapshotsEvent, type StatusDescription } from '../../shared/harness/status'
 import type { HarnessCaps, HarnessDriverKind, ProviderOperationEvent, ProviderOperationStarted, ProviderScope, SignInPrompt } from '../../shared/harness/types'
 import type { PermissionLimits } from '../../shared/permissionMode'
-import { legacyProviderForInstance } from '../../shared/providerInstances'
+import { legacyProviderForInstance, listingKey } from '../../shared/providerInstances'
 import type { LlmModelOption, LlmProviderOption } from '../../shared/settings'
 import { useAppStore } from '../stores/appStore'
 import { ipcErrorLine } from './errorText'
-import { syncInstanceIcons } from './providerIcons'
+import { providerIconKey, syncInstanceIcons } from './providerIcons'
 import { isApiInstance } from '../components/providers/providerView'
 import { onRemoteOperationStarted, providersApi, readRemoteProviderEvents, startedRemotely } from './providersComputer'
 
@@ -918,4 +918,71 @@ export function instanceBadges(entries: ReadonlyArray<{ key: string; iconKey: st
     if (badge) badges.set(entry.key, badge)
   }
   return badges
+}
+
+/**
+ * Instance badges for a picker's provider list, keyed by `listingKey`: matches `ModelFamilyMenu`
+ * so the closed model button shows the same badge as the open menu's rail and rows.
+ */
+export function providerInstanceBadges(
+  providers: ReadonlyArray<{ id: string; instanceId?: string; label: string; models?: readonly unknown[] }>
+): Map<string, string> {
+  const unique = new Map<string, { key: string; iconKey: string; label: string }>()
+  for (const provider of providers) {
+    if (provider.models && provider.models.length === 0) continue
+    const key = listingKey(provider)
+    if (!unique.has(key)) unique.set(key, { key, iconKey: providerIconKey(provider.id), label: provider.label })
+  }
+  return instanceBadges([...unique.values()])
+}
+
+/** Label and optional logo-corner badge for an instance, as sidebar rows and hover cards show it. */
+export interface SnapshotInstanceInfo {
+  label: string
+  badge?: string
+}
+
+const snapshotInstanceInfoMade = new WeakMap<readonly InstanceSnapshot[], Map<string, SnapshotInstanceInfo>>()
+
+function isPickerVisibleSnapshot(snapshot: InstanceSnapshot): boolean {
+  if (!snapshot.enabled.effective || snapshot.config?.profile === 'locked') return false
+  const hasVisibleModels = snapshot.models.entries.some((model) => !model.hidden)
+  if (!hasVisibleModels) return false
+  if (snapshot.builtIn && !isApiInstance(snapshot) && snapshot.auth.state === 'signed_out') return false
+  return true
+}
+
+/**
+ * Instance badges and display names computed from snapshots in picker order: active picker entries
+ * come first so their badges match `ModelFamilyMenu`, followed by other non-locked entries so older
+ * threads on a disabled second account still keep their badge. Indexed by `instanceId` and, for
+ * built-in instances, also by their picker/legacy provider id.
+ */
+export function snapshotInstanceInfo(snapshots: readonly InstanceSnapshot[] | undefined): Map<string, SnapshotInstanceInfo> {
+  if (!snapshots || snapshots.length === 0) return new Map()
+  const cached = snapshotInstanceInfoMade.get(snapshots)
+  if (cached) return cached
+  const sorted = sortInstances(snapshots).filter((snapshot) => snapshot.config?.profile !== 'locked')
+  const active = sorted.filter(isPickerVisibleSnapshot)
+  const rest = sorted.filter((snapshot) => !isPickerVisibleSnapshot(snapshot))
+  const ordered = [...active, ...rest]
+  const badges = instanceBadges(
+    ordered.map((snapshot) => ({
+      key: snapshot.instanceId,
+      iconKey: providerIconKey(pickerIdOf(snapshot)),
+      label: snapshot.displayName
+    }))
+  )
+  const info = new Map<string, SnapshotInstanceInfo>()
+  for (const snapshot of ordered) {
+    const badge = badges.get(snapshot.instanceId)
+    const entry: SnapshotInstanceInfo = badge ? { label: snapshot.displayName, badge } : { label: snapshot.displayName }
+    info.set(snapshot.instanceId, entry)
+    if (snapshot.builtIn) {
+      const legacyId = pickerIdOf(snapshot)
+      if (!info.has(legacyId)) info.set(legacyId, entry)
+    }
+  }
+  snapshotInstanceInfoMade.set(snapshots, info)
+  return info
 }

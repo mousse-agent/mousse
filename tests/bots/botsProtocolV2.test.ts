@@ -14,7 +14,7 @@ import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import type { BotChatMessage, BotDetail, BotSummary } from '../../src/shared/bots/personal/chat'
 import { BOTS_ELSEWHERE_METHODS, BOTS_PERSONAL_V2_METHODS, BOTS_WORK_METHODS, MAX_BOT_CHAT_ATTACHMENT_BYTES, type BotModelOption } from '../../src/shared/bots/personal/methods'
 import { slotsAllOn } from '../../src/shared/bots/personal/modelSlots'
-import { botFixture, flush, runDispatch, start, finish, type BotFixture } from './botFixture'
+import { botFixture, flush, removeCommands, runDispatch, start, finish, type BotFixture } from './botFixture'
 
 /** Opus on a Claude subscription, and the same model through a paid API key. */
 const OPUS_SUB: BotModelOption = { instanceId: 'claude', entry: 'Claude Code', model: 'opus', label: 'Opus', efforts: ['low', 'medium', 'high'] }
@@ -221,6 +221,8 @@ describe('validation', () => {
     mkdirSync(dirname(original))
     writeFileSync(original, 'milk, eggs')
     const sent = await call<{ message: BotChatMessage }>('bots.chat.send', { botId, text: '', clientRequestId: 'm1', attachments: [{ name: 'list.txt', path: original }] })
+    // The send answers once the message is saved; its turn starts behind it.
+    await flush()
     const copy = sent.message.attachments?.[0]?.path ?? ''
     expect(sent.message).toMatchObject({ author: 'owner', kind: 'text', text: '', attachments: [{ name: 'list.txt' }] })
     expect(dirname(dirname(copy))).toBe(join(f.bots.filesFolder(botId), 'attachments'))
@@ -264,6 +266,7 @@ describe('validation', () => {
 describe('a bot through the v2 methods', () => {
   it('create, chat, an ask, About, the menu and delete; no payload names a model', async () => {
     const botId = await created()
+    removeCommands(f, botId)
     expect((await call<{ bots: BotSummary[] }>('bots.personal.list')).bots).toMatchObject([{ id: botId, name: 'Inbox Helper', state: 'idle', unread: 1 }])
     expect(await call<{ bot: BotSummary }>('bots.update', { botId, name: 'Invoice Sum', look: { colour: 'pink', accessory: 'crown' } })).toMatchObject({ bot: { name: 'Invoice Sum', look: { colour: 'pink', accessory: 'crown' } } })
     // A Mousse with heart eyes, and a picked eye colour, are kept; back to the mouse with pill eyes stores no extra fields.

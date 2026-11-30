@@ -71,7 +71,8 @@
 .error-line-copy:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
 .chat-composer-error { padding: 0 20px; }
 /* The dim, blur, surface, edge and shadow every app dialog has (.modal): solid, so nothing behind shows through, also with acrylic. */
-.chat-dialog-backdrop { position: fixed; z-index: 1000; inset: 0; background: var(--ui-dialog-dim); backdrop-filter: var(--ui-dialog-blur); -webkit-backdrop-filter: var(--ui-dialog-blur); display: grid; place-items: center; }
+/* Above Settings (.settings-page, 1100) so dialogs opened from it, such as New bot in Settings › Pill, show in front; below the usage overlay (1200). */
+.chat-dialog-backdrop { position: fixed; z-index: 1150; inset: 0; background: var(--ui-dialog-dim); backdrop-filter: var(--ui-dialog-blur); -webkit-backdrop-filter: var(--ui-dialog-blur); display: grid; place-items: center; }
 .chat-dialog { width: min(420px, calc(100vw - 40px)); max-height: 85vh; overflow: auto; border: 0; border-radius: 14px; background: var(--ui-raised, #201d23); color: var(--text-primary); padding: 20px; box-shadow: var(--ui-dialog-edge), var(--ui-dialog-drop); }
 .chat-dialog-heading { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
 .chat-dialog h2 { font-size: 17px; margin: 0; }
@@ -121,11 +122,6 @@
 .chat-tool-surface { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .chat-tool-surface[hidden] { display: none; }
 .chat-approval { margin: 0 20px; max-height: 320px; overflow: auto; }
-.chat-browser-permission { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 12px; margin: 6px 20px; padding: 10px; border-radius: 8px; background: rgba(var(--accent-rgb), .1); }
-.chat-browser-permission button { color: var(--accent); }
-.chat-browser-access-on { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 4px 20px; font-size: 12px; color: var(--text-secondary); }
-.chat-browser-access-on button { margin-left: 4px; padding: 0; border: 0; background: none; color: var(--text-secondary); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
-.chat-browser-access-on button:hover:not(:disabled) { color: var(--text-primary); }
 .chat-network-boundary { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 14px; margin: 10px 0 18px; border: 1px solid rgba(var(--accent-rgb), .2); border-radius: 8px; background: rgba(var(--accent-rgb), .05); color: var(--text-primary); font-size: 12px; }
 .chat-network-boundary > span { width: 100%; color: var(--text-secondary); font-size: 11px; }
 .chat-network-presence { display: flex; gap: 8px 16px; flex-wrap: wrap; margin-bottom: 16px; color: var(--text-secondary); font-size: 11px; }

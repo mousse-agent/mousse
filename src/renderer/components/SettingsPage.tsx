@@ -2,8 +2,9 @@ import { findListedModel } from '../../shared/modelChoice'
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { applyAcrylicIntensity, persistLinuxAcrylicIntensity } from '../lib/acrylicIntensity'
 import { applyFrostedComposer, createFrostedComposerSaver } from '../lib/frostedComposer'
-import { Activity, ArrowLeft, Bot, FlaskConical, GitBranch, Keyboard, Laptop, MessagesSquare, Monitor, Palette, Plug, Server, Settings, Sparkles, VolumeHigh } from '../lib/icons'
+import { Activity, ArrowLeft, Bot, FlaskConical, GitBranch, Keyboard, Laptop, MessagesSquare, Monitor, Palette, PictureInPicture, Plug, Server, Settings, Sparkles, VolumeHigh } from '../lib/icons'
 import { SettingsPageTitle } from './settings/SettingsRow'
+import { ChatWallpaper } from './ChatWallpaper'
 import { SettingsSearch } from './settings/SettingsSearch'
 import { DelayedLoader } from './ui/DelayedLoader'
 import { landOnSettingsAnchor, searchIndex, searchSettings, type SettingsSearchResult, type SettingsSectionId } from '../lib/settingsSearch'
@@ -34,6 +35,7 @@ import { ChatSettings } from './settings/ChatSettings'
 import { DownloadsIndicator } from './downloads/DownloadsIndicator'
 import { WindowCaptionButtons } from './WindowCaptionButtons'
 import { SkillsMcpSettings } from './settings/SkillsMcpSettings'
+import { PillSettings } from './settings/PillSettings'
 import { ShortcutsSettings } from './settings/ShortcutsSettings'
 import { createIntegrationPlatformClient } from '../services/integrationPlatformClient'
 import { confirmNavigation } from '../services/navigationGuards'
@@ -45,6 +47,7 @@ const SETTINGS_SECTIONS = [
   { id: 'appearance', label: 'Appearance', icon: Palette, hue: 1, group: 'App', keywords: ['theme', 'dark', 'light', 'acrylic', 'glass', 'accent', 'color', 'project colors', 'tint', 'font', 'window', 'motion', 'animation'] },
   { id: 'chat', label: 'Chat', icon: MessagesSquare, hue: 5, group: 'App', keywords: ['chat', 'conversation', 'composer', 'width', 'replies', 'streaming', 'math', 'latex'] },
   { id: 'speech', label: 'Speech', icon: VolumeHigh, hue: 3, group: 'App', keywords: ['voice', 'read aloud', 'dictation', 'microphone', 'noise', 'speed'] },
+  { id: 'pill', label: 'Pill', icon: PictureInPicture, hue: 1, group: 'App', keywords: ['floating', 'quick chat', 'voice chat', 'dictate', 'meeting notes', 'desktop shortcuts', 'global shortcuts', 'always on top'] },
   { id: 'shortcuts', label: 'Shortcuts', icon: Keyboard, hue: 2, group: 'App', keywords: ['keyboard', 'keys', 'keybindings', 'hotkeys', 'rebind', 'command palette', 'accelerator', 'reset'] },
   { id: 'providers', label: 'Providers', icon: Plug, hue: 4, group: 'Agents', keywords: ['api key', 'subscription', 'claude', 'codex', 'openai', 'login', 'sign in', 'account', 'cache', 'update', 'telemetry'] },
   { id: 'agents', label: 'Agents', icon: Bot, hue: 1, group: 'Agents', keywords: ['main agent', 'orchestrator', 'model', 'title', 'subagent', 'cli', 'headless', 'claude code', 'codex', 'context', 'compaction', 'tokens', 'agent access', 'answer approvals', 'bot', 'experimental', 'worktree', 'subagent worktree'] },
@@ -199,7 +202,8 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
     return unsub
   }, [settingsOpen, refreshProviderData])
 
-  // External theme changes must reach the copy later saves start from.
+  // External theme changes must reach the copy later saves start from. So must the pill's: the tray's Show turns it on
+  // while Settings › Pill may be open.
   useEffect(() => {
     if (!settingsOpen) return
     return window.mousse.settings.onChanged?.((next) => {
@@ -207,7 +211,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
       setSettings((current) => {
         if (!current) return current
         const { theme, userTheme, userThemes } = next.appearance!
-        return { ...current, appearance: { ...current.appearance, theme, userTheme, userThemes } }
+        return { ...current, appearance: { ...current.appearance, theme, userTheme, userThemes }, pill: next.pill }
       })
     })
   }, [settingsOpen])
@@ -472,6 +476,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
   if (!settings || !options) {
     return (
       <div data-mousse="settings" data-mousse-guarded={themeGuarded} className="settings-page overlay-page" hidden={!settingsOpen} data-page-hue={activeSectionInfo.hue}>
+        {settingsOpen && <ChatWallpaper />}
         {settingsHeader}
         <div className="settings-body">
           {settingsNav}
@@ -494,6 +499,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
 
   return (
     <div data-mousse="settings" data-mousse-guarded={themeGuarded} className="settings-page overlay-page" hidden={!settingsOpen} data-page-hue={activeSectionInfo.hue}>
+      {settingsOpen && <ChatWallpaper />}
       {settingsHeader}
 
       <div className="settings-body">
@@ -563,6 +569,8 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
           <SpeechSettings />
         </section>
           )}
+
+          {activeSection === 'pill' && <PillSettings settings={settings} onUpdate={updateSettings} />}
 
           {activeSection === 'shortcuts' && <ShortcutsSettings key={pageFilter.seq} initialQuery={pageFilter.text} settings={settings} onUpdate={updateSettings} />}
 

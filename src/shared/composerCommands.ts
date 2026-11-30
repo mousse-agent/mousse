@@ -1,4 +1,5 @@
 import type { ChatReference } from './chatReferences'
+import type { SkillDescriptor } from './integrations'
 
 /** Whether a command takes text after its name: never, if given, or always. */
 export type ComposerCommandArgument = 'none' | 'optional' | 'required'
@@ -257,6 +258,12 @@ export interface MentionSkill {
   name: string
   description: string
 }
+
+/**
+ * A skill as the composer offers it: this computer's (`SkillDescriptor`), or one another computer's composer lists for
+ * a chat that runs there (`composer.options`), with where it comes from when that computer says.
+ */
+export type ComposerSkill = MentionSkill & Partial<Pick<SkillDescriptor, 'scope' | 'source' | 'managed'>>
 
 export type MentionItem<S extends MentionSkill = MentionSkill> =
   | { kind: 'skill'; skill: S }

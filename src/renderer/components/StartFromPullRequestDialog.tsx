@@ -116,6 +116,8 @@ export function StartFromPullRequestDialog({ projectId, projectName, onClose }: 
   // The list already says to sign in; a typed pull request that fails the same way adds nothing to it.
   const signedOut = list.status === 'signed-out'
   const hint = signInHint(computerName)
+  // The list already says why it failed; the typed pull request failing the same way would only repeat it.
+  const readError = resolved.status === 'error' && !(list.status === 'error' && list.message === resolved.message) ? resolved.message : null
 
   useEffect(() => {
     if (activeIndex >= 0) optionRefs.current[activeIndex]?.scrollIntoView?.({ block: 'nearest' })
@@ -209,7 +211,7 @@ export function StartFromPullRequestDialog({ projectId, projectName, onClose }: 
             {summary.state !== 'open' ? ` (${summary.state})` : summary.isDraft ? ' (draft)' : ''}
           </span>
         )}
-        {resolved.status === 'error' && <span className="start-from-pr-error">{resolved.message}</span>}
+        {readError && <span className="start-from-pr-error">{readError}</span>}
         {resolved.status === 'signed-out' && !signedOut && <span className="start-from-pr-quiet" title={hint}>{SIGNED_OUT_READ}</span>}
       </div>
       {existing.length > 0 && (

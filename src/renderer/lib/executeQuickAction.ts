@@ -6,8 +6,12 @@ import { holdNewChat } from './pendingThreadRows'
 import { normalizePermissionMode } from '../../shared/permissionMode'
 import type { SendExpectation, Thread } from '../../shared/types'
 import { composerCreatesThread } from './createComposerThread'
-import { isNewEmptyThread, isWorkspacePending, localWorkspaceFor, rememberedChoiceOf } from './newThread'
-import { boundSendRefusal, sendIsFirst } from './threadSetup'
+import { composerWorkspaceFor, isNewEmptyThread, isWorkspacePending, localWorkspaceFor, rememberedChoiceOf, type ComposerWorkspace } from './newThread'
+import { boundSendRefusal, needsSetup, sameModel, sendIsFirst, setupRefusalLine, type ThreadSetup } from './threadSetup'
+import { computerComposerOptions, readComputerModels } from './computerModels'
+import { remotePermissionView } from './remoteComputers'
+import { UNKNOWN_COMPUTER_NAME, useComputersStore } from './computers'
+import type { NodeId } from '../../shared/net'
 
 const TERMINAL_SPAWN_TIMEOUT_MS = 15_000
 const TERMINAL_SPAWN_POLL_MS = 150
@@ -60,6 +64,51 @@ function expectationOf(thread: Thread, defaultMode: Thread['permissionMode']): S
   }
 }
 
+/** A new chat's thread could not be given what was picked for it, so nothing was sent; the message says why. */
+export class SetupRefusedError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'SetupRefusedError'
+  }
+}
+
+/**
+ * What the first message of a new chat on another computer runs on, as the composer's Send does: that computer makes
+ * the thread with neither the model nor the permission mode picked for the chat, so they are set there, each only on
+ * the revision this send last read (`threads.applySettings`), and the send is bound to the result. Without a pick, the
+ * mode is the one shown, that computer's default within what it lets this device have. A refusal sends nothing
+ * (`SetupRefusedError`); null when the chat was left meanwhile.
+ */
+async function remoteExpectation(basis: Thread, workspace: ComposerWorkspace, stillVisible: () => boolean): Promise<SendExpectation | null> {
+  const node = basis.node as NodeId
+  const computer = useComputersStore.getState().byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME
+  let thread = basis
+  if (typeof thread.settingsRevision !== 'number') {
+    const fresh = await window.mousse.threads.get(basis.id).catch(() => null)
+    if (!stillVisible()) return null
+    if (!fresh || typeof fresh.settingsRevision !== 'number') throw new SetupRefusedError(setupRefusalLine(fresh ? 'computer_outdated' : 'failed', computer))
+    thread = fresh
+  }
+  const setup: ThreadSetup = {
+    ...(workspace.model && !sameModel(thread.modelOverride, workspace.model) ? { model: workspace.model } : {}),
+    ...(workspace.permissionMode && thread.permissionMode !== workspace.permissionMode ? { permissionMode: workspace.permissionMode } : {})
+  }
+  if (needsSetup(setup)) {
+    const result = await window.mousse.threads.applySettings(thread.id, setup, thread.settingsRevision!)
+    if (result.thread) useAppStore.getState().upsertThread(result.thread)
+    if (!stillVisible()) return null
+    if (!result.ok || typeof result.thread?.settingsRevision !== 'number') throw new SetupRefusedError(setupRefusalLine(result.ok ? 'computer_outdated' : result.code, computer))
+    thread = result.thread
+  }
+  const permission = (computerComposerOptions(node) ?? await readComputerModels(node).catch(() => undefined))?.permission
+  if (!stillVisible()) return null
+  return {
+    permissionMode: remotePermissionView({ threadMode: thread.permissionMode, permission }).mode,
+    ...(thread.modelOverride ? { model: thread.modelOverride } : {}),
+    settingsRevision: thread.settingsRevision!
+  }
+}
+
 /**
  * `threadForSend` with what the first turn of a new chat is bound to. A thread it makes is made with what was picked for
  * the chat (its draft's model and mode), else its project's remembered choices, else the profile's default mode, as the
@@ -93,7 +142,9 @@ async function preparedThreadForSend(profileId: string, beforeSwitch?: (threadId
     return current.profileId === profileId && current.activeThreadId === targetId
   }
   try {
-    const workspace = localWorkspaceFor(store.composerWorkspaceDrafts[startId ?? '__blank__'], thread, store.projects)
+    // A message goes where the chat runs: a new chat for another computer is made there. A terminal is opened here.
+    const draft = store.composerWorkspaceDrafts[startId ?? '__blank__']
+    const workspace = bind ? composerWorkspaceFor(draft, thread, store.projects) : localWorkspaceFor(draft, thread, store.projects)
     const defaultMode = bind ? normalizePermissionMode((await window.mousse.settings.get()).permissions?.defaultMode) : undefined
     if (!stillVisible()) return null
     const creates = composerCreatesThread(thread, workspace)
@@ -125,6 +176,11 @@ async function preparedThreadForSend(profileId: string, beforeSwitch?: (threadId
     if (!threadId) return null
     // Bound to the thread as it was made, else as it was shown at the start (the empty thread this send reuses).
     const basis = made ?? (!creates && thread?.id === threadId ? thread : undefined)
+    if (bind && basis?.node) {
+      // One on another computer is made there with neither the model nor the mode picked for the chat: they are set now.
+      const expect = await remoteExpectation(basis, workspace, stillVisible)
+      return expect === null ? null : { threadId, expect }
+    }
     const expect = bind && basis ? expectationOf(basis, defaultMode) : undefined
     return { threadId, ...(expect ? { expect } : {}) }
   } finally {
@@ -143,7 +199,8 @@ async function sendToActiveThread(content: string, profileId: string): Promise<v
   try {
     prepared = await preparedThreadForSend(profileId)
   } catch (error) {
-    if (error instanceof WorkspaceBusyError) throw error
+    // The settings picked for a new chat on another computer could not be set there: its line says what to do.
+    if (error instanceof WorkspaceBusyError || error instanceof SetupRefusedError) throw error
     requireActiveProfile(profileId)
     throw new Error('Failed to send message.')
   }
@@ -201,9 +258,12 @@ export async function executeSendInNewChat(action: QuickAction, profileId: strin
   const mode = store.chatMode
   const trimmed = action.payload.trim()
   if (!trimmed) return
+  // On the computer the chat shown runs on: a thread of another computer, or a new chat for one.
+  const shown = store.threads.find((entry) => entry.id === store.activeThreadId)
+  const node = composerWorkspaceFor(store.composerWorkspaceDrafts[store.activeThreadId ?? '__blank__'], shown, store.projects).node
   store.setLoading(true)
   try {
-    const thread = await window.mousse.threads.createAndSelect(action.label.slice(0, 60))
+    const thread = await window.mousse.threads.createAndSelect(action.label.slice(0, 60), undefined, node ? { node } : undefined)
     const current = requireActiveProfile(profileId)
     // createAndSelect broadcasts selection; mirror it locally for instant feedback.
     current.switchToThread(thread.id)

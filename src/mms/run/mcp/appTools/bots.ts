@@ -21,6 +21,7 @@ import type { BotImageMaker } from '../../../bots/images/BotImageMaker'
 import { botProfileText } from '../../../bots/profile'
 import { BOT_ACCESSORIES, BOT_COLOURS, BOT_EYE_COLOURS, BOT_EYES, BOT_KINDS, type BotLook } from '../../../../shared/bots/personal/look'
 import { json, plainSchema, truncateForModel, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
+import { checkMessage } from '../../../../shared/bots/personal/walls'
 
 /**
  * The personal-bot app tools (PR 6 §5, Bot Phase 1 §5.5, §5.6, §5.10). They exist only on bot
@@ -316,7 +317,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: 'watch_start',
-    description: `Run a command in the background, and wake up here when it is done, instead of waiting or checking again and again: for example a build, a test run, \`gh run watch\` on a nightly. It runs in a shell (${process.platform === 'win32' ? 'cmd on Windows' : 'sh'}) from your files folder, as your commands do, and needs "run commands". You wake when it exits (with its exit code), when a line of its output matches match (a regular expression; it is stopped then), or when it reaches its time limit (minutes, default ${DEFAULT_WATCHER_MINUTES}, at most ${MAX_WATCHER_MINUTES}; it is stopped then); you get the line that matched and the end of its output. brief is what you will do then, standing on its own. It counts as a wake-up, so the same command with the same brief started again and again before your owner writes is refused as a loop. Run as many as you need at once; a restart of Mousse stops them, and you are told. Tell your owner in a few words what you are waiting on. Started from work or a run, it never holds the run up: it ends on its own, and your chat wakes with what happened.`,
+    description: `Run a command in the background, and wake up here when it is done, instead of waiting or checking again and again: for example a build, a test run, \`gh run watch\` on a nightly. It runs in a shell (${process.platform === 'win32' ? 'cmd on Windows' : 'sh'}) from your files folder, as your commands do, and needs "run commands"; a destructive one waits for your owner's OK, as your other commands do. You wake when it exits (with its exit code), when a line of its output matches match (a regular expression; it is stopped then), or when it reaches its time limit (minutes, default ${DEFAULT_WATCHER_MINUTES}, at most ${MAX_WATCHER_MINUTES}; it is stopped then); you get the line that matched and the end of its output. brief is what you will do then, standing on its own. It counts as a wake-up, so the same command with the same brief started again and again before your owner writes is refused as a loop. Run as many as you need at once; a restart of Mousse stops them, and you are told. Tell your owner in a few words what you are waiting on. Started from work or a run, it never holds the run up: it ends on its own, and your chat wakes with what happened.`,
     parameters: Type.Object({
       command: Type.String({ description: 'The command line.' }),
       brief: Type.String({ description: 'What you will do when it ends, standing on its own, as a note to yourself.' }),
@@ -382,7 +383,7 @@ export const BOT_TOOLS: Tool[] = [
   },
   {
     name: BOT_LIST_TOOL,
-    description: "Your owner's other bots: each one's name, what it does, and whether it is paused. Look here when your owner names another of their bots (\"tell Alpha\"), or before you send one a message.",
+    description: "Your owner's other bots: each one's name, what it does, and whether it is paused; a bot on another of their computers says which (computer), and offline while that computer is. computers lists their other computers whose bots you can't message now, with why. Look here when your owner names another of their bots (\"tell Alpha\"), or tags one in their message: [@Alpha](mousse://bot/…) means exactly their bot of that name, the name bot_send takes. Also look here before you send one a message.",
     parameters: Type.Object({})
   },
   {
@@ -582,12 +583,12 @@ const NO_IMAGE_MODEL_LINE = "Your owner hasn't picked an image model for you. Te
 const CHAT_ONLY = 'Only your chat hands out, stops and adds to work, and sets wake-ups. In a run, do the work yourself and say in your report what should happen next.'
 /** `question_answer` outside the chat: only the chat hears the owner's words to pass on. */
 const ANSWER_CHAT_ONLY = 'Only your chat passes on your owner\'s answers to your work.'
-/** `show_card` where it is never offered (a consult, a subagent): what it would show goes in words. */
+/** `show_card` where it is never offered (a consult): what it would show goes in words. */
 const CARDS_OFF = "You can't show cards from here: say it in words."
 /** What a bot is told of a step held for its owner (issue #1443): it waits for their Continue or Stop. */
 export const BOT_HELD_NOTE = 'Your owner sees it with Continue and Stop: Continue sends it, Stop drops it and you are told. Do not send it again. End your turn, and tell your owner in a few words where things stand.'
 
-/** `bot_list` and `bot_send` where they are never offered (a run started by hand, a consult, a subagent). */
+/** `bot_list` and `bot_send` where they are never offered (a run started by hand, a consult). */
 const BOT_MESSAGES_OFF = "You can't message your owner's other bots from here. Say in your report what you would have told them."
 const OWNER_ONLY = 'Only the owner can change this, in your chat. Suggest it in your report instead.'
 const error = (text: string): ToolOutcome => ({ text, isError: true })
@@ -638,7 +639,7 @@ export function workNoteAnswer(outcome: 'now' | 'after_compaction' | 'step_end' 
   // A turn the owner did not start (a job notice, a wake): the update is the bot's own, and the owner is not waiting on a
   // promise about it. Their report comes from the work itself.
   if (options?.fromOwner === false) {
-    const quiet = `Reply to the owner only if they need to know something now; otherwise end your turn with ${SILENT_REPLY}.`
+    const quiet = `Passing this on is no reason to write to the owner: end your turn with ${SILENT_REPLY} unless the reply="if-needed" rule gives you one.`
     const Job = `${job.charAt(0).toUpperCase()}${job.slice(1)}`
     const notAdded = `The owner did not ask for it, so don't tell them they did, and don't offer to do the job again on its account. ${quiet}`
     switch (outcome) {
@@ -1077,9 +1078,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         if (result !== 'noted') return json({ result, note: workNoteAnswer(result, args.content, title, provenance) })
         // When the work takes it in, truly: the bot tells the owner that, as its own, when the owner's message asked for it.
         const reaches = call.deps.host.work.reach?.(call.botId, args.runId) ?? 'step_end'
-        // The owner's own correction also reaches the work's subagents still working, through the bot port (§2.5).
-        const subagents = provenance ? [] : call.deps.host.work.noteSubagents?.(call.botId, args.runId, args.content) ?? []
-        return json({ result, reaches, note: workNoteAnswer(reaches, args.content, title, provenance), ...(subagents.length ? { subagents } : {}) })
+        return json({ result, reaches, note: workNoteAnswer(reaches, args.content, title, provenance) })
       }
     }),
     ownTool(byName.get('remind')!, deps, {
@@ -1208,6 +1207,14 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         if (typeof args.brief !== 'string' || !args.brief.trim()) return error('watch_start needs a brief: what you will do when it ends.')
         if (args.match !== undefined && typeof args.match !== 'string') return error('match is a regular expression, as text.')
         if (args.minutes !== undefined && typeof args.minutes !== 'number') return error('minutes is a number.')
+        // A background command is a command: a destructive one waits for the owner's OK. Work asks for it as for its
+        // other commands; the chat, which runs none itself, hands it to work.
+        const bot = ctx.turn.bot!
+        if (bot.tools.has('shell')) {
+          const decided = bot.check({ kind: 'builtin', tool: 'shell', nativeName: 'watch_start', args: { command: args.command } })
+          if (!decided.ok) return error(checkMessage(decided))
+        }
+        // From the chat (no command tool of its own), the engine checks it against the bot's grant as it is now.
         try {
           const started = watchers.start(call.botId, call.activationId, {
             command: args.command,
@@ -1390,10 +1397,10 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           return shown.shown ? json({ shown: true, note: shown.text }) : error(shown.text)
         }
       }),
-      // A bot's main turns hold it, in both lanes (`compileBotThread`); a consult and a subagent never list it.
-      listed: (listing) => listing.botRole === 'activation' && Boolean(listing.botTurnTools?.has(BOT_CARD_TOOL)),
-      available: (turn) => (turn.bot?.appTools.has(BOT_CARD_TOOL) && turn.bot.role !== 'subagent' && deps?.() ? true : CARDS_OFF),
-      offered: (turn) => Boolean(turn.bot?.appTools.has(BOT_CARD_TOOL) && turn.bot.role !== 'subagent' && deps?.())
+      // A bot's main turns hold it, in both lanes, and the subagents of its work (`compileBotThread`); a consult never lists it.
+      listed: (listing) => (listing.botRole === 'activation' || listing.botRole === 'subagent') && Boolean(listing.botTurnTools?.has(BOT_CARD_TOOL)),
+      available: (turn) => (turn.bot?.appTools.has(BOT_CARD_TOOL) && deps?.() ? true : CARDS_OFF),
+      offered: (turn) => Boolean(turn.bot?.appTools.has(BOT_CARD_TOOL) && deps?.())
     },
     {
       ...ownTool(byName.get(BOT_LIST_TOOL)!, deps, {
@@ -1404,13 +1411,19 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           if (isOutcome(call)) return call
           if (!call.deps.host.bots) return error(BOT_MESSAGES_OFF)
           const bots = call.deps.host.bots.list(call.botId).map(({ botId: _botId, ...bot }) => bot)
-          return json({ bots, ...(bots.length ? {} : { note: 'Your owner has no other bots.' }) })
+          // The owner's other computers whose bots can't be messaged now, each with why: never a bot left out unsaid.
+          const computers = call.deps.host.bots.elsewhere?.() ?? []
+          return json({
+            bots,
+            ...(computers.length ? { computers } : {}),
+            ...(bots.length ? {} : { note: computers.length ? 'Your owner has no other bots you can message now: computers says why.' : 'Your owner has no other bots.' })
+          })
         }
       }),
-      // A chat turn and work the owner asked for hold it (`compileBotThread`); nothing else lists it.
-      listed: (listing) => listing.botRole === 'activation' && Boolean(listing.botTurnTools?.has(BOT_LIST_TOOL)),
-      available: (turn) => (turn.bot?.appTools.has(BOT_LIST_TOOL) && turn.bot.role !== 'subagent' && deps?.() ? true : BOT_MESSAGES_OFF),
-      offered: (turn) => Boolean(turn.bot?.appTools.has(BOT_LIST_TOOL) && turn.bot.role !== 'subagent' && deps?.())
+      // A chat turn, work that messages other bots and its subagents hold it (`compileBotThread`); nothing else lists it.
+      listed: (listing) => (listing.botRole === 'activation' || listing.botRole === 'subagent') && Boolean(listing.botTurnTools?.has(BOT_LIST_TOOL)),
+      available: (turn) => (turn.bot?.appTools.has(BOT_LIST_TOOL) && deps?.() ? true : BOT_MESSAGES_OFF),
+      offered: (turn) => Boolean(turn.bot?.appTools.has(BOT_LIST_TOOL) && deps?.())
     },
     {
       ...ownTool(byName.get(BOT_SEND_TOOL)!, deps, {
@@ -1427,6 +1440,7 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           try {
             // The call's key (its clientRequestId): a retry, under either name, is the same message (`sendBotMessage`).
             const sent = await call.deps.host.bots.send(call.botId, call.activationId, { to: args.bot, message, requestKey: ctx.toolCallId })
+            if (sent.held && sent.joined) return json({ status: 'held', to: sent.to, holdId: sent.held.holdId, replayed: true, joined: true, note: `You already sent ${sent.to} this same message, and it still waits for your owner, so this call joined it: one message. Don't send it again. ${BOT_HELD_NOTE}` })
             if (sent.held) return json({ status: 'held', to: sent.to, holdId: sent.held.holdId, ...(sent.replayed ? { replayed: true } : {}), note: `Your bots have messaged each other a lot since your owner last wrote, so this message to ${sent.to} waits for them. ${BOT_HELD_NOTE}` })
             if (!sent.replayed) call.deps.activity?.onAppResult(call.activity, BOT_SEND_TOOL, { to: sent.to })
             return json({
@@ -1440,9 +1454,9 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           }
         }
       }),
-      listed: (listing) => listing.botRole === 'activation' && Boolean(listing.botTurnTools?.has(BOT_SEND_TOOL)),
-      available: (turn) => (turn.bot?.appTools.has(BOT_SEND_TOOL) && turn.bot.role !== 'subagent' && deps?.() ? true : BOT_MESSAGES_OFF),
-      offered: (turn) => Boolean(turn.bot?.appTools.has(BOT_SEND_TOOL) && turn.bot.role !== 'subagent' && deps?.())
+      listed: (listing) => (listing.botRole === 'activation' || listing.botRole === 'subagent') && Boolean(listing.botTurnTools?.has(BOT_SEND_TOOL)),
+      available: (turn) => (turn.bot?.appTools.has(BOT_SEND_TOOL) && deps?.() ? true : BOT_MESSAGES_OFF),
+      offered: (turn) => Boolean(turn.bot?.appTools.has(BOT_SEND_TOOL) && deps?.())
     },
     {
       ...ownTool(byName.get(BOT_QUESTION_ANSWER_TOOL)!, deps, {
@@ -1469,12 +1483,33 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
       handler: async (args, ctx) => {
         const call = botCall(deps, ctx)
         if (isOutcome(call)) return call
-        // Only the owner names a model, in the chat: a run never switches on its own.
-        if (call.lane !== 'chat') return error(OWNER_ONLY)
         const model = typeof args.model === 'string' ? args.model.trim().slice(0, 100) : ''
-        if (!model) return error('use_model needs the model, as the owner said it.')
+        if (!model) return error(call.lane === 'chat' ? 'use_model needs the model, as the owner said it.' : 'use_model needs the model, by a name model_list gives.')
         const scope = args.scope === 'always' ? 'always' : args.scope === 'now' ? 'now' : undefined
         if (!scope) return error('scope is now or always.')
+        const stamp = (option: BotModelOption) => ({ instanceId: option.instanceId, model: option.model, ...(option.credential ? { credential: option.credential } : {}), ...(option.account ? { account: option.account } : {}) })
+        // Work picks its own model for the rest of this run, among the choices About → Runs on offers. Changing the rows
+        // for good stays the owner's, in the chat.
+        if (call.lane !== 'chat') {
+          if (scope === 'always') return error(OWNER_ONLY)
+          const offered = call.deps.models ? await call.deps.models.pickable().catch(() => []) : []
+          // By a full name, as `use_model` reads the owner's words; the same model on two entries is one model, and the
+          // entry named with it ("Anthropic API Claude Opus 4.6") decides which.
+          const models = modelsNamedBy(model, offered, shortModelName)
+          const options = models.length === 1 ? models[0]!.options : []
+          const onEntry = options.filter((option) => ownerNamesModel(model, [option.entry]))
+          const named = options.length > 1 && onEntry.length === 1 ? onEntry : options
+          if (named.length !== 1)
+            return error(models.length > 1 || named.length > 1 ? `More than one model matches "${model}": name one, with its entry when two entries offer it, as model_list gives them.` : `No model offered here matches "${model}". Pick one from model_list by its full name, or carry on with your own.`)
+          try {
+            call.deps.host.setModel(call.botId, call.activationId, 'now', { pick: stamp(named[0]!) })
+          } catch (failure) {
+            return error(failure instanceof Error ? failure.message : String(failure))
+          }
+          const result = { ok: true as const, scope }
+          call.deps.activity?.onAppResult(call.activity, 'use_model', result)
+          return json(result)
+        }
         const rows = args.for === undefined ? 'all' : args.for === 'talk' || args.for === 'work' || args.for === 'all' ? args.for : undefined
         if (!rows) return error('for is talk, work or all.')
         // Only among the choices About → Runs on offers, each on its own entry, and only the model the owner's own message
@@ -1487,7 +1522,6 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
         const named = chosen && Object.values(chosen)[0]
         if (!chosen || !named || ![named.label, shortModelName(named.label), named.model, ...(named.names ?? [])].some((name) => ownerNamesModel(name, [model])))
           return json({ ok: false, reason: USE_MODEL_REFUSED })
-        const stamp = (option: BotModelOption) => ({ instanceId: option.instanceId, model: option.model, ...(option.credential ? { credential: option.credential } : {}), ...(option.account ? { account: option.account } : {}) })
         try {
           if (scope === 'now') host.setModel(call.botId, call.activationId, 'now', { pick: stamp(named) })
           else host.setModel(call.botId, call.activationId, 'always', { slots: Object.fromEntries(Object.entries(chosen).map(([key, option]) => [key, stamp(option)])) })

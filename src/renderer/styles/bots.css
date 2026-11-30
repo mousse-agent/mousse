@@ -25,13 +25,11 @@
 .bot-row[data-hidden] > * { opacity: 0.55; }
 /* Marked unread with no count: a dot where the count goes. */
 .bot-row-unread.bot-row-unread-dot { min-width: 8px; width: 8px; height: 8px; padding: 0; border-radius: 50%; }
-/* A row's pin, over its time while the pointer is on the row or the keyboard is in it, as thread rows have it. */
+/* The pin takes the place of the time and computer badge on hover and focus. */
 .bot-hover-anchor { position: relative; }
 .bot-row-actions { position: absolute; top: 4px; right: 5px; display: inline-flex; opacity: 0; pointer-events: none; transition: opacity 0.15s; }
-.bot-hover-anchor:hover .bot-row-actions,
-.bot-hover-anchor:has(:focus-visible) .bot-row-actions { opacity: 1; pointer-events: auto; }
-.bot-hover-anchor:hover .bot-row-time,
-.bot-hover-anchor:has(:focus-visible) .bot-row-time { visibility: hidden; }
+.bot-hover-anchor:is(:hover, :focus-within) .bot-row-actions { opacity: 1; pointer-events: auto; }
+.bot-hover-anchor:is(:hover, :focus-within) :is(.bot-row-time, .bot-row-computer) { visibility: hidden; }
 .bot-row-action { display: inline-flex; align-items: center; justify-content: center; width: 23px; height: 23px; border-radius: 4px; color: var(--text-secondary); transition: background 0.15s, color 0.15s; }
 .bot-row-action:hover, .bot-row-action:focus-visible { background: rgba(var(--accent-rgb), 0.18); color: var(--text-primary); }
 .bot-row-action.active { color: var(--text-primary); }
@@ -79,6 +77,9 @@ span.bot-header-name { display: flex; align-items: center; gap: 6px; }
 .bot-header-model { position: relative; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--text-secondary); }
 .bot-header-model:hover, .bot-header-model.is-open { background: color-mix(in srgb, var(--text-secondary) 12%, transparent); color: var(--text-primary); }
 .bot-header-model:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
+/* A bot of another computer this one can't set up now: greyed, saying why in its title. */
+.bot-header-model[aria-disabled='true'] { opacity: .5; cursor: default; }
+.bot-header-model[aria-disabled='true']:hover { background: none; color: var(--text-secondary); }
 .bot-model-ring { position: absolute; inset: 0; pointer-events: none; }
 .bot-model-ring-track { fill: none; stroke: color-mix(in srgb, var(--text-secondary) 18%, transparent); }
 .bot-model-ring-fill { fill: none; stroke: var(--usage-level); stroke-linecap: round; }
@@ -93,7 +94,7 @@ span.bot-header-name { display: flex; align-items: center; gap: 6px; }
 .bot-header-more { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; color: var(--text-secondary); }
 .bot-header-more:hover, .bot-header-more.is-open { background: color-mix(in srgb, var(--text-secondary) 12%, transparent); color: var(--text-primary); }
 .bot-menu { position: absolute; right: 0; top: 34px; z-index: 20; min-width: 200px; padding: 5px; border-radius: 10px; border: 1px solid rgba(var(--accent-pale-rgb), .15); background: var(--bg-secondary, #201d23); box-shadow: 0 18px 50px #0006; }
-.bot-menu button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 9px; border-radius: 7px; font-size: 12px; color: var(--text-primary); text-align: left; }
+.bot-menu button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 9px; border-radius: 7px; font-size: 12px; color: var(--text-primary); text-align: left; white-space: nowrap; }
 .bot-menu button:hover, .bot-menu button:focus-visible { background: color-mix(in srgb, var(--text-secondary) 11%, transparent); outline: none; }
 .bot-menu button.is-danger { color: var(--error, #e79090); }
 /* Greyed out, yet still reached by the arrow keys so its tooltip can say why. */
@@ -117,16 +118,17 @@ span.bot-header-name { display: flex; align-items: center; gap: 6px; }
 /* The transcript fades in over its first 12px and out over its last 12px. Over the solid workspace the fades are two
    bands in its colour (`--pane-backdrop`, polish.css) laid over the transcript's edges, scrollbar included (anchored to
    its box, outside its scrolled content); a mask would make the GPU keep a transcript-sized copy of it, its mask and
-   their tiles (about 39 MB). In a see-through (acrylic) window the mask stays. */
-html[data-acrylic='true'] .bot-conversation .chat-transcript { -webkit-mask-image: linear-gradient(to bottom, transparent, #000 12px, #000 calc(100% - 12px), transparent); mask-image: linear-gradient(to bottom, transparent, #000 12px, #000 calc(100% - 12px), transparent); }
-html:not([data-acrylic='true']) .bot-conversation { anchor-scope: --bot-transcript; }
-html:not([data-acrylic='true']) .bot-conversation .chat-transcript { anchor-name: --bot-transcript; isolation: isolate; }
-html:not([data-acrylic='true']) .bot-conversation::before,
-html:not([data-acrylic='true']) .bot-conversation::after { content: ''; position: absolute; position-anchor: --bot-transcript; left: anchor(left); right: anchor(right); z-index: 1; height: 12px; pointer-events: none; }
-html:not([data-acrylic='true']) .bot-conversation::before { top: anchor(top); background: linear-gradient(to bottom, var(--pane-backdrop), transparent); }
-html:not([data-acrylic='true']) .bot-conversation::after { bottom: anchor(bottom); background: linear-gradient(to bottom, transparent, var(--pane-backdrop)); }
+   their tiles (about 39 MB). In a see-through (acrylic) window, and over a theme's wallpaper (wallpaper.css), the mask
+   stays: no colour can stand in for what lies behind. */
+:is(html[data-acrylic='true'], html[data-wallpaper]) .bot-conversation .chat-transcript { -webkit-mask-image: linear-gradient(to bottom, transparent, #000 12px, #000 calc(100% - 12px), transparent); mask-image: linear-gradient(to bottom, transparent, #000 12px, #000 calc(100% - 12px), transparent); }
+html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation { anchor-scope: --bot-transcript; }
+html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-transcript { anchor-name: --bot-transcript; isolation: isolate; }
+html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation::before,
+html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation::after { content: ''; position: absolute; position-anchor: --bot-transcript; left: anchor(left); right: anchor(right); z-index: 1; height: 12px; pointer-events: none; }
+html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation::before { top: anchor(top); background: linear-gradient(to bottom, var(--pane-backdrop), transparent); }
+html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation::after { bottom: anchor(bottom); background: linear-gradient(to bottom, transparent, var(--pane-backdrop)); }
 /* The composer's shadow falls over the transcript's bottom edge, so the composer sits above the band. */
-html:not([data-acrylic='true']) .bot-conversation .chat-input-area.bot-input-area { z-index: 2; }
+html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-input-area.bot-input-area { z-index: 2; }
 .bot-conversation .chat-transcript > * { width: var(--bot-column); margin-inline: auto; box-sizing: border-box; }
 
 /* Messages in groups (messageGroups.ts): one sender's messages close in time sit tight; a new sender, a quiet line or a
@@ -144,6 +146,17 @@ html:not([data-acrylic='true']) .bot-conversation .chat-input-area.bot-input-are
 /* A `/` command's result: several lines (`/status`, `/model`) read left to right in a rounded box. */
 .bot-system-line.is-note > span { white-space: pre-line; overflow-wrap: anywhere; text-align: left; border-radius: 10px; }
 .bot-system-line.is-error > span { color: var(--danger); background: color-mix(in srgb, var(--danger) 9%, transparent); }
+/* Messages from the owner's other bots, folded behind one such line: the senders' faces, who sent how many, and a
+   chevron that turns down while the run is open. */
+.bot-exchange-line > button { display: inline-flex; align-items: center; gap: 6px; max-width: 80%; min-width: 0; padding: 2px 8px 2px 4px; border: 0; border-radius: 999px; font: inherit; font-size: 12px; line-height: 18px; color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 7%, transparent); cursor: pointer; transition: color 150ms ease-out; }
+.bot-exchange-line > button:hover { color: var(--text-primary); }
+.bot-exchange-line > button:focus-visible { outline: none; color: var(--text-primary); background-image: var(--ui-focus-layer); }
+.bot-exchange-line > button > span:not(.bot-exchange-faces) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-exchange-faces { display: inline-flex; flex: none; }
+.bot-exchange-faces > * + * { margin-left: -6px; }
+.bot-exchange-chevron { flex: none; transition: transform 150ms ease-out; }
+.bot-exchange-line > button[aria-expanded="true"] > .bot-exchange-chevron { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .bot-exchange-line > button, .bot-exchange-chevron { transition: none; } }
 
 /* The bot's messages: bubbles on the left, the time in each one's corner. */
 /* A reply keeps a gutter on its right, so it reads as the bot's side; its applets take the whole reply width instead. */
@@ -375,6 +388,12 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-path-chip:hover .bot-path-folder, .bot-path-chip:focus-within .bot-path-folder { display: grid; }
 .bot-path-chip:hover { background: color-mix(in srgb, var(--text-primary) 12%, transparent); }
 .bot-path-folder:hover { color: var(--text-primary); }
+/* A file the owner's message names, in their tinted bubble: a filled chip on the raised grey, no border, in the bubble's
+   own sans type and size. */
+.bot-you-bubble .bot-path-chip { background: var(--ui-raised); vertical-align: baseline; }
+.bot-you-bubble .bot-path-chip:hover { background: color-mix(in srgb, var(--text-primary) 6%, var(--ui-raised)); }
+.bot-you-bubble .bot-path { margin: 0; vertical-align: baseline; }
+.bot-you-bubble .bot-path-open { padding: 0 7px; font: inherit; line-height: 1.45; }
 /* A reply's pictures, above its words: one at a good size in its own shape; several side by side, a carousel that
    scrolls with snap, its arrows on hover or focus and "2/4" while they don't all fit. A picture still being read keeps
    its box, so nothing moves when it shows. */
@@ -502,7 +521,8 @@ html[data-theme] .app .bot-chat-pane::after { content: ''; position: absolute; i
 .bot-side-slide.is-settled { overflow: visible; }
 .bot-side-slide > .bot-side { opacity: 0; transform: translateX(24px); transition: opacity var(--ui-dur-slow) ease, transform var(--ui-dur-slow) cubic-bezier(0.22, 1, 0.36, 1); }
 .bot-side-slide.is-open > .bot-side { opacity: 1; transform: none; }
-.bot-side { position: relative; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; min-width: 0; min-height: 0; padding: 0 8px 8px 0; container-type: inline-size; container-name: bot-side; }
+/* Also a `main-area`: its tab strip narrows as a thread's panel strip does (names cut shorter, tabs shrink), so + stays in view. */
+.bot-side { position: relative; box-sizing: border-box; display: flex; flex-direction: column; flex-shrink: 0; min-width: 0; min-height: 0; padding: 0 8px 8px 0; container-type: inline-size; container-name: bot-side main-area; }
 /* However wide it was dragged, the chat keeps 240px beside it when the window narrows (MIN_CHAT_WIDTH); full screen is the whole pane. */
 .bot-side-slide:not(.is-fullscreen) { max-width: calc(100% - 240px); }
 .bot-side-slide:not(.is-fullscreen) > .bot-side { max-width: 100%; }
@@ -525,14 +545,6 @@ html[data-theme] .app .bot-chat-pane::after { content: ''; position: absolute; i
 /* The views fill the panel, with no lines of their own. */
 .bot-side .bot-about, .bot-side .bot-file-pane, .bot-side .watched-browser-pane { flex: 1 1 0; width: auto; min-width: 0; min-height: 0; border-left: 0; }
 .bot-side .watched-browser-pane { background: transparent; }
-/* The Browser view's browsers: the bot's own, then one per thread it started that has one. The chosen one is filled. */
-.bot-browser-tabs { display: flex; flex: none; gap: 2px; min-width: 0; padding: 0 4px 6px; overflow-x: auto; }
-.bot-browser-tabs > button { display: inline-flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; max-width: 180px; height: 26px; padding: 0 10px; border-radius: var(--ui-row-radius); font-size: 12.5px; color: var(--text-secondary); white-space: nowrap; transition: background var(--ui-dur-fast) ease, color var(--ui-dur-fast) ease; }
-.bot-browser-tabs > button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.bot-browser-tabs > button > svg { flex: none; }
-.bot-browser-tabs > button:hover:not(.is-on) { background-color: var(--ui-hover); color: var(--text-primary); }
-.bot-browser-tabs > button.is-on { background: var(--ui-raised); color: var(--text-primary); }
-.bot-browser-tabs > button:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
 /* The panel's strip closes it: the browser's own Close is not shown here. */
 .bot-side .watched-browser-bar > button[aria-label='Close the browser view'] { display: none; }
 .bot-side .bot-file-head { border-bottom: 0; padding: 4px 4px 8px 12px; }
@@ -667,32 +679,51 @@ html[data-theme] .bot-prompt-card textarea.bot-prompt-field { background: transp
 /* About's one Memory row: the count and its split; it opens the Memory dialog. */
 /* No heading of its own (the row names it): it keeps a section's space above it. */
 
-/* The Memory dialog: a search box, then the owner's wishes and the bot's notes, each entry with its date. */
-.bot-memory-search { display: flex; align-items: center; gap: 8px; padding: 0 12px; margin-bottom: 12px; border-radius: 9px; border: 1px solid rgba(var(--accent-pale-rgb), .15); background: #0002; color: var(--text-secondary); }
-.chat-dialog.bot-dialog .bot-memory-search input[type=search] { flex: 1; width: auto; min-width: 0; padding: 9px 0; border: 0; border-radius: 0; background: none; box-shadow: none; color: var(--text-primary); font: inherit; font-size: 13px; outline: none; }
-.bot-memory-search:focus-within { border-color: rgba(var(--accent-pale-rgb), .35); }
-.bot-memory-search input::placeholder { color: var(--text-secondary); }
-.bot-memory-list { max-height: min(60vh, 520px); overflow: auto; margin: 0 -8px; padding: 0 8px; }
-.bot-memory-group + .bot-memory-group { margin-top: 14px; }
-.bot-memory-group h3 { margin: 0 0 4px; font-size: 11px; font-weight: 500; letter-spacing: .075em; text-transform: uppercase; color: var(--text-secondary); }
-.bot-memory-group ul { list-style: none; margin: 0; padding: 0; }
-.bot-memory-entry { margin: 0 -8px; padding: 8px; border-radius: 8px; }
-.bot-memory-entry:hover, .bot-memory-entry:focus-within, .bot-memory-entry.is-open { background: color-mix(in srgb, var(--text-secondary) 8%, transparent); }
-.bot-memory-entry.is-focused { background: color-mix(in srgb, var(--accent) 14%, transparent); }
-.bot-memory-text { margin: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
-.chat-dialog .bot-memory-edit { min-height: 64px; margin: 0; resize: vertical; }
-.bot-memory-foot { display: flex; align-items: center; gap: 10px; min-height: 20px; margin-top: 2px; }
-.bot-memory-date { font-size: 11px; color: var(--text-secondary); }
-.bot-memory-actions { display: flex; align-items: center; gap: 12px; margin-left: auto; opacity: 0; }
-.bot-memory-entry:hover .bot-memory-actions, .bot-memory-entry:focus-within .bot-memory-actions, .bot-memory-actions.is-shown { opacity: 1; }
-.bot-memory-actions button { font-size: 11px; color: var(--text-secondary); }
-.bot-memory-actions button:hover { color: var(--text-primary); }
-.bot-memory-actions button.is-strong { color: var(--accent); font-weight: 600; }
-.bot-memory-actions button.is-danger { color: var(--error, #e79090); font-weight: 600; }
-.bot-memory-actions button:disabled { opacity: .5; }
-.bot-memory-ask { font-size: 11px; color: var(--text-primary); }
-.bot-memory-error { margin: 4px 0 0; font-size: 11px; color: var(--error, #e79090); }
-.bot-memory-empty { padding: 12px 0; }
+/* The Memory dialog: a switch between the owner's wishes and the bot's notes beside a search field, then that side's
+   entries, each with its date on the left and its actions in a small raised bar on hover or keyboard focus. */
+.bot-memory-tools { --space-4: 4px; --space-8: 8px; --space-12: 12px; --settings-control-h: 28px; --settings-fs-small: 12.5px; --ui-faint: var(--text-secondary); display: flex; align-items: center; gap: var(--space-8); }
+.bot-memory-tools .settings-seg { flex: none; min-width: 0; }
+/* The chosen side's usual fill (--ui-raised) is this dialog's own surface: here it is lifted from the track instead. */
+.bot-memory-tools .settings-seg button.on { background: color-mix(in srgb, var(--text-primary) 10%, transparent); }
+/* Dialog buttons inherit their colour (chats.css); the side not chosen keeps the switch's quieter one. */
+.chat-dialog .bot-memory-tools .settings-seg button:not(.on, :hover) { color: var(--text-secondary); }
+.bot-memory-tab-name { display: inline-block; max-width: 160px; overflow: hidden; text-overflow: ellipsis; vertical-align: top; }
+.bot-memory-count { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.bot-memory-search { flex: 1; min-width: 120px; }
+/* Dialog inputs are boxed (chats.css); the search field keeps its soft fill. */
+.chat-dialog.bot-dialog .bot-memory-search input[type=search] { width: auto; height: 100%; padding: 0 var(--space-8) 0 calc(var(--space-8) * 2 + 14px); border: 0; border-radius: inherit; background: transparent; box-shadow: none; }
+.chat-dialog.bot-dialog .bot-memory-search:has(.settings-search-clear) input[type=search] { padding-right: calc(20px + var(--space-8)); }
+/* The top padding is room for the first entry's action bar. */
+.bot-memory-list { max-height: min(60vh, 520px); overflow: auto; margin: 0 -8px; padding: 14px 8px 0; }
+.bot-memory-list ul { list-style: none; margin: 0; padding: 0; }
+.bot-memory-row { position: relative; display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 12px; align-items: start; margin: 0 -8px; padding: 10px 8px; border-radius: 8px; }
+/* A hairline between entries, none after the last; it steps aside next to a lit entry. */
+.bot-memory-row + .bot-memory-row::before { content: ''; position: absolute; top: 0; left: 8px; right: 8px; height: 1px; background: color-mix(in srgb, var(--text-secondary) 14%, transparent); }
+.bot-memory-row:is(:hover, :focus-within, .is-open, .is-focused)::before, .bot-memory-row:is(:hover, :focus-within, .is-open, .is-focused) + .bot-memory-row::before { visibility: hidden; }
+.bot-memory-row:is(:hover, :focus-within, .is-open) { background: var(--ui-hover); }
+.bot-memory-row.is-focused { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.bot-memory-date { font-size: 11.5px; line-height: 19.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.bot-memory-body { min-width: 0; }
+.bot-memory-text { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text-primary); overflow-wrap: anywhere; white-space: pre-wrap; }
+.bot-memory-text a { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--text-secondary) 55%, transparent); text-underline-offset: 2px; }
+.bot-memory-text a:hover { text-decoration-color: currentColor; }
+.chat-dialog .bot-memory-edit { min-height: 64px; max-height: 40vh; margin: 0; resize: vertical; field-sizing: content; }
+/* Hidden, the bar takes no pointer: it overlaps the entry above, which must keep its own hover. */
+.bot-memory-actions { position: absolute; top: -14px; right: 8px; z-index: 1; display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--ui-raised); box-shadow: var(--ui-dialog-edge), 0 4px 14px #0006; opacity: 0; pointer-events: none; }
+.bot-memory-row:is(:hover, :focus-within) .bot-memory-actions { opacity: 1; pointer-events: auto; }
+.chat-dialog .bot-memory-icon { display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; border-radius: 6px; color: var(--text-secondary); }
+.chat-dialog .bot-memory-icon:hover:not(:disabled) { color: var(--text-primary); background-color: var(--ui-hover); }
+.chat-dialog .bot-memory-icon.is-danger:hover:not(:disabled) { color: var(--danger, #e79090); }
+.chat-dialog .bot-memory-icon:disabled { opacity: .4; cursor: default; }
+.bot-memory-confirm { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 6px; }
+.chat-dialog .bot-memory-confirm button { font-size: 12px; color: var(--text-secondary); }
+.chat-dialog .bot-memory-confirm button:hover:not(:disabled) { color: var(--text-primary); }
+.chat-dialog .bot-memory-confirm button.is-strong { color: var(--accent); font-weight: 600; }
+.chat-dialog .bot-memory-confirm button.is-danger { color: var(--danger, #e79090); font-weight: 600; }
+.chat-dialog .bot-memory-confirm button:disabled { opacity: .5; cursor: default; }
+.bot-memory-ask { font-size: 12px; color: var(--text-primary); }
+.bot-memory-error { margin: 4px 0 0; font-size: 12px; color: var(--danger, #e79090); }
+.bot-memory-empty { margin: 0; padding: 0 0 8px; font-size: 12.5px; color: var(--text-secondary); }
 /* Under a reply whose turn saved a memory: opens it in Memory. */
 .bot-memory-tag { display: inline-flex; align-items: center; gap: 5px; margin: 4px 0 0 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 9%, transparent); }
 .bot-memory-tag:hover { color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 15%, transparent); }
@@ -707,7 +738,6 @@ html[data-theme] .bot-prompt-card textarea.bot-prompt-field { background: transp
 .bot-model-rows .settings-model-picker { display: flex; width: 100%; }
 .bot-model-rows .settings-model-btn { flex: 1; max-width: none; }
 .bot-model-rows .settings-model-btn-label { flex: 1; text-align: left; }
-.bot-model-note { margin: 4px 0 0; font-size: 12px; color: var(--text-secondary); }
 .bot-model-advanced { display: flex; align-items: center; justify-content: space-between; padding: 6px 0 3px; font-size: 12px; color: var(--text-secondary); }
 /* About is a narrow panel: a tighter label column, so a model, its level and the entry's icon fit. */
 .bot-about .bot-model-picker { --bot-row-label: 78px; }
@@ -855,7 +885,7 @@ button.bot-reaction:hover, button.bot-reaction:focus-visible { background: color
 .bot-emoji-grid [aria-checked='true'] { background: rgba(var(--accent-rgb), .22); }
 @media (prefers-reduced-motion: reduce) { .bot-react-bar { transition: none; } }
 
-/* A message's words can be selected, to copy them. */
+/* A message's words can be selected, to copy them, read them aloud or reply to that part (SelectionReplyButton). */
 .bot-conversation .bot-markdown {
   user-select: text;
   -webkit-user-select: text;
@@ -942,3 +972,7 @@ html[data-theme='blacksphere-plus'] .chat-list-row:not(.active):hover { backgrou
 .bot-bubble.has-media > .bot-reply-media { margin-inline: -9px; }
 .bot-bubble.has-media > .bot-reply-media:first-child { margin-top: -6px; }
 .bot-bubble.has-media > .bot-reply-media .bot-picture { border-radius: 13px; }
+
+/* Move bot dialog: destination picker sits cleanly above the confirmation copy. */
+.bot-transfer-row { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.bot-transfer-row .ui-select { width: 100%; }

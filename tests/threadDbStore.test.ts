@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, 
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import { ThreadDbStore } from '../src/mms/data/threadDb/threadDbStore'
 import { ThreadDbEngine } from '../src/mms/data/threadDb/threadDbEngine'
@@ -18,6 +18,18 @@ function context(messages: unknown[], retired?: unknown[]): NativeLlmContext {
   return { version: 2, messages, ...(retired ? { retiredMessages: retired } : {}), fidelity: 'native', activeStartIndex: 0 } as unknown as NativeLlmContext
 }
 
+/**
+ * A second client, as another process would have. Each is closed before its folder is removed: an open database file
+ * keeps a folder from being removed on Windows.
+ */
+const otherClients: ThreadDbClient[] = []
+function otherClient(): ThreadDbClient {
+  const client = new ThreadDbClient({ script: null })
+  otherClients.push(client)
+  return client
+}
+const closeOtherClients = async (): Promise<void> => { for (const client of otherClients.splice(0)) await client.close() }
+
 describe('ThreadDbStore', () => {
   let dir: string
   let client: ThreadDbClient
@@ -32,6 +44,7 @@ describe('ThreadDbStore', () => {
 
   afterEach(async () => {
     await client.close()
+    await closeOtherClients()
     rmSync(dir, { recursive: true, force: true })
   })
 
@@ -101,7 +114,7 @@ describe('ThreadDbStore', () => {
     const owner = store
     owner.save(dir, { messages: [message('a', 'a')] })
     const session = owner.load(dir).messages
-    const peer = new ThreadDbStore(new ThreadDbClient({ script: null }))
+    const peer = new ThreadDbStore(otherClient())
     const peerView = peer.load(dir).messages
     peerView.push(message('peer', 'scheduled result'))
     peer.save(dir, { messages: peerView })
@@ -204,12 +217,13 @@ describe('ThreadDbStore keeps rows its caller never saw', () => {
     dir = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-threaddb-peer-')))
     client = new ThreadDbClient({ script: null })
     store = new ThreadDbStore(client)
-    peer = new ThreadDbStore(new ThreadDbClient({ script: null }))
+    peer = new ThreadDbStore(otherClient())
     client.callSync('create', dir)
   })
 
   afterEach(async () => {
     await client.close()
+    await closeOtherClients()
     rmSync(dir, { recursive: true, force: true })
   })
 
@@ -259,12 +273,13 @@ describe('ThreadDbStore removes only rows a caller had', () => {
     dir = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-threaddb-had-')))
     client = new ThreadDbClient({ script: null })
     store = new ThreadDbStore(client)
-    peer = new ThreadDbStore(new ThreadDbClient({ script: null }))
+    peer = new ThreadDbStore(otherClient())
     client.callSync('create', dir)
   })
 
   afterEach(async () => {
     await client.close()
+    await closeOtherClients()
     rmSync(dir, { recursive: true, force: true })
   })
 
@@ -401,7 +416,7 @@ describe('ThreadDbStore removes only rows a caller had', () => {
 
   it('a store that never loaded the thread removes nothing', () => {
     store.save(dir, { messages: [message('a', 'a')] })
-    const fresh = new ThreadDbStore(new ThreadDbClient({ script: null }))
+    const fresh = new ThreadDbStore(otherClient())
     fresh.save(dir, { messages: [] })
     expect(ids()).toEqual(['a'])
   })
@@ -419,6 +434,7 @@ describe('JSON fidelity of saved rows', () => {
 
   afterEach(async () => {
     await client.close()
+    await closeOtherClients()
     rmSync(dir, { recursive: true, force: true })
   })
 
@@ -461,6 +477,20 @@ describe('JSON fidelity of saved rows', () => {
     let counter = 0
     store.save(dir, { agents: [{ toJSON: () => ({ n: ++counter }) }] as never })
     expect(store.load(dir).agents).toEqual(new ThreadDbStore(client).load(dir).agents)
+  })
+
+  it('compares a thread of plain messages without probing each object for a boxed value', () => {
+    // Each probe threw and caught an exception per object: a save of a 10,000-message thread took seconds.
+    const messages = Array.from({ length: 50 }, (_, i) => ({ id: `m${i}`, role: 'assistant', content: 'x', timestamp: 't', parts: [{ type: 'text', meta: { n: i } }] }))
+    const skeletons = messages.map((message) => skeletonOf(message))
+    const probes = [vi.spyOn(Number.prototype, 'valueOf'), vi.spyOn(String.prototype, 'valueOf'), vi.spyOn(Boolean.prototype, 'valueOf')]
+    try {
+      expect(messages.every((message, i) => sameAsSkeleton(message, skeletons[i]))).toBe(true)
+      expect(messages.map((message) => skeletonOf(message))).toEqual(skeletons)
+      for (const probe of probes) expect(probe).not.toHaveBeenCalled()
+    } finally {
+      for (const probe of probes) probe.mockRestore()
+    }
   })
 
   it('follows JSON.stringify for functions with toJSON, boxed values, BigInt objects and cycles', () => {

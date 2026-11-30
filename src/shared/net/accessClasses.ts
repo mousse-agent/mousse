@@ -78,6 +78,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
   'threads.settle': 'work',
   'threads.regenerateTitle': 'work',
   'threads.setExpiry': 'work',
+  'threads.delete': 'work',
+  'projects.setPath': 'work',
   'orchestrator.send': 'work',
   'orchestrator.steer': 'work',
   'orchestrator.abort': 'work',
@@ -123,7 +125,12 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     // A terminal's stream is held to the terminal switch where it opens and on every record.
     'stream.open': 'view',
     'stream.close': 'view',
-    stage: 'work'
+    stage: 'work',
+    // Opens an upload sent a part at a time (or reads how much of it is here), then its parts.
+    'stage.open': 'work',
+    'stage.part': 'work',
+    // Opens a message's large values as one send (or reads where it stands); their bytes go on the bulk lane under it.
+    'send.open': 'work'
   }),
 
   // ---------------------------------------------------------------- routed: reads
@@ -134,10 +141,14 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'thread.messages': 'view',
     'thread.changesSince': 'view',
     'thread.messageImage': 'view',
+    // A picture a reply shows by its file's path, read only when that reply names it.
+    'thread.replyImage': 'view',
     'orchestrator.isTurnActive': 'view',
     'orchestrator.contextUsage': 'view',
     'orchestrator.pendingQuestions': 'view',
     'orchestrator.sendAccepted': 'view',
+    // An agent's read of what became of its own message held here; it changes nothing.
+    'orchestrator.heldSend': 'view',
     'queue.list': 'view',
     'runs.list': 'view',
     'runs.get': 'view',
@@ -180,6 +191,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'github.status': 'view',
     'sourceControl.status': 'view',
     'sourceControl.repositories': 'view',
+    'sourceControl.projectSource': 'view',
     'folders.browse': 'work',
     'automations.list': 'view',
     // Reads of the computer's files and Git: not a view of the thread.
@@ -187,6 +199,9 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'actions.getAffectedFiles': 'work',
     'review.files': 'work',
     'review.file': 'work',
+    // A file the thread's agent wrote, read from the owner's disk as it is now (and its repository's last commit):
+    // more than the transcript shows, so it follows the device's work access, as the Files and review reads do.
+    'review.turnFile': 'work',
     'git.status': 'work',
     'git.checkUpstream': 'work',
     'git.changes': 'work',
@@ -209,7 +224,9 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'pty.lookup': 'terminal',
     'pty.scrollback': 'terminal',
     'pty.isAlive': 'terminal',
-    'pty.outputSince': 'terminal'
+    'pty.outputSince': 'terminal',
+    'pty.bot.isAlive': 'terminal',
+    'pty.bot.outputSince': 'terminal'
   }),
 
   // ---------------------------------------------------------------- routed: chat and changes
@@ -223,6 +240,8 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'threads.clearContext': 'work',
     'threads.compact': 'work',
     'threads.stopCompaction': 'work',
+    // Setting or continuing a goal starts turns.
+    'threads.goal': 'work',
     'orchestrator.answerQuestions': 'work',
     'orchestrator.dismissQuestions': 'work',
     'queue.enqueue': 'work',
@@ -254,10 +273,12 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'threads.archive': 'work',
     // Legacy name of `threads.archive`, from a computer that runs an older Mousse.
     'threads.settle': 'work',
+    'threads.dismissArchiveKept': 'work',
     'threads.delete': 'work',
     'threads.regenerateTitle': 'work',
     'threads.setWorktreeEnabled': 'work',
     'threads.setExpiry': 'work',
+    'threads.setHidden': 'work',
     'thread.fork': 'work',
     'thread.mergeBack': 'work',
     'actions.undoLatest': 'work',
@@ -273,6 +294,7 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'operations.abort': 'work',
     'operations.recover': 'work',
     'files.write': 'work',
+    'files.save': 'work',
     'publish.start': 'work',
     'git.checkout': 'work',
     'git.commit': 'work',
@@ -306,11 +328,21 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'pty.kill': 'terminal',
     'pty.write': 'terminal',
     'pty.resize': 'terminal',
+    'pty.bot.create': 'terminal',
+    'pty.bot.kill': 'terminal',
+    'pty.bot.write': 'terminal',
+    'pty.bot.resize': 'terminal',
     'threads.create': 'work',
     'projects.rename': 'work',
     'projects.pin': 'work',
     'projects.remove': 'work',
+    // What Mousse then runs for the repository is as much as a terminal: the owner also checks the terminal switch.
+    'projects.trustGitSettings': 'work',
     'projects.open': 'work',
+    // A project's icon is an image file of the computer, as a Files preview is.
+    'projects.icon': 'work',
+    'projects.setIcon': 'work',
+    'projects.setPath': 'work',
     'sourceControl.connect': 'work',
     'sourceControl.cancel': 'work',
     'sourceControl.clone': 'work',
@@ -338,10 +370,13 @@ export const METHOD_ACCESS: Readonly<Record<string, AccessClass>> = Object.freez
     'providers.instances.signIn': 'work',
     'providers.instances.respondSignIn': 'work',
     'providers.instances.signOut': 'work',
-    'providers.instances.allowKnownProblem': 'work',
     'providers.instances.refreshModels': 'work',
     'providers.instances.refreshAllModels': 'work',
     'providers.instances.setModelPrefs': 'work',
+    // A Codex entry's model provider: reading the summary is a view; agreeing to it (or back to ChatGPT) is work.
+    'providers.instances.modelRoute': 'view',
+    'providers.instances.setModelRoute': 'work',
+    'providers.instances.addPreview': 'view',
     // Local model servers: finding them is a view; connecting one, setting a window or checking tools is work.
     'providers.local.detect': 'view',
     'providers.local.connect': 'work',

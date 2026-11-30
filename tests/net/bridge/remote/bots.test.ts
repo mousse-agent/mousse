@@ -8,7 +8,7 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { gzipSync } from 'node:zlib'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NetError, newId } from '../../../../src/shared/net'
 import type { RpcContext, RpcMethod } from '../../../../src/mms/net/contracts'
 import { systemClock } from '../../../../src/mms/net/clock'
@@ -31,7 +31,7 @@ import { isSvgName } from '../../../../src/shared/bots/personal/remoteFiles'
 import type { BotChatMessage, BotLaunchedThread, BotSummary } from '../../../../src/shared/bots/personal/chat'
 import { qualifyId } from '../../../../src/shared/threadRef'
 import type { PermissionMode } from '../../../../src/shared/permissionMode'
-import { botFixture, chatOf, createBot, finish, start, type BotFixture } from '../../../bots/botFixture'
+import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from '../../../bots/botFixture'
 import { actionDigest } from '../../../../src/mms/bots/actions/BotActions'
 import { aloneKey, argumentContract } from '../../../../src/mms/bots/actions/BotAlone'
 import { botManifestDigest } from '../../../../src/mms/bots/grants/compile'
@@ -39,6 +39,8 @@ import { getDefaultSettings } from '../../../../src/shared/settings'
 import { BotDeviceAccessStore } from '../../../../src/mms/bots/definitions/BotDeviceAccessStore'
 import { BOT_FULL_TRUST_PERMISSION } from '../../../../src/shared/bots/personal/manifest'
 import type { BotLevel } from '../../../../src/shared/net/local'
+import { BOT_SETUP_REFUSALS, type BotSetupRefusal } from '../../../../src/mms/bots/setupRefusals'
+import { MAX_BOT_CUSTOM_SLOT_DESCRIPTION, MAX_BOT_CUSTOM_SLOTS, MAX_BOT_SCHEDULES } from '../../../../src/shared/bots/personal/definition'
 
 const at = '2026-11-07T09:00:00.000Z'
 const BOT = 'bot-0123456789ab'
@@ -50,7 +52,7 @@ async function call(methods: RpcMethod[], name: RemoteBotMethod, params: unknown
   const method = methods.find((entry) => entry.method === name)!
   const valid = method.validate ? method.validate(params) : params
   method.authorize?.(valid, caller)
-  method.authorizeNew?.(valid, caller)
+  await method.authorizeNew?.(valid, caller)
   return method.handle(valid, caller)
 }
 
@@ -99,6 +101,24 @@ describe('bot method params', () => {
     expect(validateRemoteBotParams('bots.schedules.remove', { botId: BOT, scheduleId: 'daily-1' })).toBeTruthy()
     expect(validateRemoteBotParams('bots.memory.forget', { botId: BOT, id: 'm12' })).toBeTruthy()
     expect(validateRemoteBotParams('bots.memory.edit', { botId: BOT, id: 'm12v2', text: 'Call me Sam.' })).toBeTruthy()
+    // The owner's `/` commands and a new schedule, from another computer: exact keys, bounded values.
+    expect(validateRemoteBotParams('bots.chat.clear', { botId: BOT })).toBeTruthy()
+    expect(validateRemoteBotParams('bots.memory.wipe', { botId: BOT, keep: 'saved' })).toBeTruthy()
+    expect(validateRemoteBotParams('bots.reset', { botId: BOT })).toBeTruthy()
+    expect(validateRemoteBotParams('bots.model.setCustom', { botId: BOT, name: 'iosdev', pick: { instanceId: 'codex', model: 'gpt-6.1-sol' }, description: 'iOS apps' })).toBeTruthy()
+    expect(validateRemoteBotParams('bots.model.setCustom', { botId: BOT, name: 'iosdev', pick: null })).toBeTruthy()
+    expect(validateRemoteBotParams('bots.schedules.add', { botId: BOT, when: { kind: 'interval', minutes: 60 }, prompt: 'Check the servers.' })).toBeTruthy()
+    expect(validateRemoteBotParams('bots.schedules.add', { botId: BOT, when: { kind: 'cron', expr: '0 9 * * 1-5' }, prompt: 'Digest', model: 'Opus 5.5' })).toBeTruthy()
+    bad('bots.chat.clear', { botId: BOT, all: true })
+    bad('bots.memory.wipe', { botId: BOT, keep: 'everything' })
+    bad('bots.model.setCustom', { botId: BOT, name: 'iosdev' })
+    bad('bots.model.setCustom', { botId: BOT, name: 'x'.repeat(65), pick: null })
+    bad('bots.model.setCustom', { botId: BOT, name: 'iosdev', pick: null, description: 'x'.repeat(10_000) })
+    bad('bots.schedules.add', { botId: BOT, when: { kind: 'interval', minutes: 0 }, prompt: 'Hi' })
+    bad('bots.schedules.add', { botId: BOT, when: { kind: 'cron', expr: '* * * * *', tz: 'UTC' }, prompt: 'Hi' })
+    bad('bots.schedules.add', { botId: BOT, when: { kind: 'interval', minutes: 5 }, prompt: '' })
+    bad('bots.schedules.add', { botId: BOT, when: { kind: 'interval', minutes: 5 }, prompt: 'x'.repeat(200_000) })
+    bad('bots.schedules.add', { botId: BOT, when: { kind: 'interval', minutes: 5 }, prompt: 'Hi', schedule: {} })
     // A file is named by its place inside the bot's files folder: never a way out of it.
     // Nor a name Windows reads as another: a stream (`:`), or a part ending in a dot or a space (`pic.svg.` is `pic.svg`).
     for (const path of ['../other/a.png', 'images/../../a.png', './a.png', '/etc/passwd', '~/a.png', 'C:/a.png', 'images\\a.png', 'images//a.png', '',
@@ -138,6 +158,30 @@ describe('bot method params', () => {
     bad('bots.stage', { botId: BOT, clientRequestId: 's1', offset: 0, dataB64: '', name: 'a.png', size: 2 })
     bad('bots.stage', { botId: BOT, clientRequestId: 's2', offset: 2, dataB64: '', stage: STAGE })
     bad('bots.stage', { botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'aGk=', name: 'a.png', size: 1 })
+  })
+
+  it('takes the files of a send by their ids and names, and a send of up to ten files of a size and digest each', () => {
+    const ID = `stg_${'a'.repeat(32)}`
+    const SEND = `snd_${'b'.repeat(32)}`
+    const BLOB = `blb_${'c'.repeat(64)}`
+    const file = (index: number) => ({ stage: `stg_${String(index).padStart(32, '0')}`, name: `f${index}.png` })
+    expect(validateRemoteBotParams('bots.chat.send', { botId: BOT, text: '', clientRequestId: 'r1', sent: [{ stage: ID, name: 'a.png' }] })).toBeTruthy()
+    expect(validateRemoteBotParams('bots.send.open', { botId: BOT, send: SEND, items: [{ size: 2, blob: BLOB }] })).toBeTruthy()
+    // Never beside files sent ahead; each named once, by a send's id, with a name; at most ten.
+    bad('bots.chat.send', { botId: BOT, text: 'Hi', clientRequestId: 'r1', sent: [{ stage: ID, name: 'a.png' }], staged: [`bst_${'a'.repeat(32)}`] })
+    bad('bots.chat.send', { botId: BOT, text: 'Hi', clientRequestId: 'r1', sent: [{ stage: ID, name: 'a.png' }, { stage: ID, name: 'b.png' }] })
+    bad('bots.chat.send', { botId: BOT, text: 'Hi', clientRequestId: 'r1', sent: [{ stage: `bst_${'a'.repeat(32)}`, name: 'a.png' }] })
+    bad('bots.chat.send', { botId: BOT, text: 'Hi', clientRequestId: 'r1', sent: [{ stage: ID, name: 'x'.repeat(256) }] })
+    bad('bots.chat.send', { botId: BOT, text: 'Hi', clientRequestId: 'r1', sent: [{ stage: ID, name: 'a.png', path: '/a.png' }] })
+    bad('bots.chat.send', { botId: BOT, text: 'Hi', clientRequestId: 'r1', sent: [] })
+    bad('bots.chat.send', { botId: BOT, text: 'Hi', clientRequestId: 'r1', sent: Array.from({ length: 11 }, (_, index) => file(index)) })
+    bad('bots.send.open', { botId: BOT, send: 'snd_1', items: [{ size: 2, blob: BLOB }] })
+    bad('bots.send.open', { botId: BOT, send: SEND, items: [] })
+    bad('bots.send.open', { botId: BOT, send: SEND, items: [{ size: 0, blob: BLOB }] })
+    bad('bots.send.open', { botId: BOT, send: SEND, items: [{ size: 25 * 1024 * 1024 + 1, blob: BLOB }] })
+    bad('bots.send.open', { botId: BOT, send: SEND, items: [{ size: 2, blob: 'blb_short' }] })
+    bad('bots.send.open', { botId: BOT, send: SEND, items: [{ size: 2, blob: BLOB, name: 'a.png' }] })
+    bad('bots.send.open', { botId: BOT, send: SEND, items: Array.from({ length: 11 }, () => ({ size: 2, blob: BLOB })) })
   })
 
   it('tells an SVG by its name as a file system keeps it, and by its bytes however they are written', () => {
@@ -183,21 +227,24 @@ describe('bot method params', () => {
       'bots.chat.send': { capability: 'chat', mutating: true },
       'bots.asks.answer': { capability: 'chat', mutating: true },
       'bots.questions.answer': { capability: 'chat', mutating: true },
+      'bots.chainHold.answer': { capability: 'chat', mutating: true },
       'bots.personal.pause': { capability: 'write', mutating: true },
       'bots.create': { capability: 'write', mutating: true }
     })
     const methods = remoteBotMethods({ bots: () => undefined })
     expect(methods.map((entry) => entry.method).sort()).toEqual(Object.keys(REMOTE_BOT_METHODS).sort())
     // A read's result (the chat, the model rows, the devices) is never kept in the request ledger.
-    expect(methods.filter((entry) => entry.ephemeral).map((entry) => entry.method).sort()).toEqual(['bots.applets.get', 'bots.applets.state.get', 'bots.browser.get', 'bots.browser.hold', 'bots.browser.open', 'bots.browser.send', 'bots.chat.attachment', 'bots.chat.file', 'bots.chat.list', 'bots.devices.get', 'bots.get', 'bots.memory.list', 'bots.model.choices', 'bots.model.get'])
+    expect(methods.filter((entry) => entry.ephemeral).map((entry) => entry.method).sort()).toEqual(['bots.applets.get', 'bots.applets.state.get', 'bots.browser.get', 'bots.browser.hold', 'bots.browser.open', 'bots.browser.send', 'bots.browser.tab', 'bots.chat.attachment', 'bots.chat.file', 'bots.chat.list', 'bots.devices.get', 'bots.get', 'bots.memory.list', 'bots.model.choices', 'bots.model.get', 'bots.transfer.read'])
     expect(REMOTE_BOT_METHODS).toMatchObject({
       'bots.chat.attachment': { capability: 'read', mutating: false },
       'bots.chat.file': { capability: 'read', mutating: false },
       'bots.stage': { capability: 'chat', mutating: true },
+      'bots.send.open': { capability: 'chat', mutating: true },
       // An applet a message shows: read there, and its state saved there.
       'bots.applets.get': { capability: 'read', mutating: false },
       'bots.applets.state.get': { capability: 'read', mutating: false },
       'bots.applets.state.save': { capability: 'chat', mutating: true },
+      'bots.botMessage.send': { capability: 'chat', mutating: true },
       'bots.memory.list': { capability: 'read', mutating: false },
       'bots.update': { capability: 'write', mutating: true },
       'bots.reminders.cancel': { capability: 'write', mutating: true },
@@ -214,17 +261,26 @@ describe('bot method params', () => {
       'bots.model.setSlots': { capability: 'write', mutating: true },
       'bots.model.setImage': { capability: 'write', mutating: true },
       'bots.devices.get': { capability: 'read', mutating: false },
-      'bots.devices.set': { capability: 'write', mutating: true }
+      'bots.devices.set': { capability: 'write', mutating: true },
+      // The owner's `/clear`, `/forget`, `/reset`, a custom slot of `/model`, and a new schedule.
+      'bots.chat.clear': { capability: 'write', mutating: true },
+      'bots.memory.wipe': { capability: 'write', mutating: true },
+      'bots.reset': { capability: 'write', mutating: true },
+      'bots.model.setCustom': { capability: 'write', mutating: true },
+      'bots.schedules.add': { capability: 'write', mutating: true }
     })
     // A bot's browser: its state read at Use; taking over, input and opening at Full, none of them kept.
     expect(REMOTE_BOT_METHODS).toMatchObject({
       'bots.browser.get': { capability: 'read', mutating: false },
       'bots.browser.open': { capability: 'write', mutating: false },
       'bots.browser.hold': { capability: 'write', mutating: false },
-      'bots.browser.send': { capability: 'write', mutating: false }
+      'bots.browser.send': { capability: 'write', mutating: false },
+      'bots.browser.tab': { capability: 'write', mutating: false }
     })
-    // What stays on the bot's own computer: the old single model, memory export, a new schedule, and its own list.
-    for (const name of ['bots.model.set', 'bots.memory.export', 'bots.schedules.add', 'bots.personal.list'])
+    // A memory export into a folder there, at Full.
+    expect(REMOTE_BOT_METHODS['bots.memory.export']).toMatchObject({ capability: 'write', mutating: true })
+    // What stays on the bot's own computer: the old single model and its own list.
+    for (const name of ['bots.model.set', 'bots.personal.list'])
       expect(Object.keys(REMOTE_BOT_METHODS)).not.toContain(name)
   })
 })
@@ -368,7 +424,7 @@ describe('bot methods on a real bot', () => {
     expect(await call(methods, 'bots.work.stop', { botId, workId: 'act_00000000-0000-0000-0000-000000000000' })).toEqual({ stopped: false })
   })
 
-  it('answers a permission ask, and leaves memory export to the computer', async () => {
+  it('saves a memory export into a folder here another computer could make a project, then answers its ask', async () => {
     await f.bots.service.chatSend({ botId, text: 'Export your memory', clientRequestId: 'm1' })
     const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
     const { payload, prepared } = await start(f, activation.id)
@@ -376,10 +432,46 @@ describe('bot methods on a real bot', () => {
     await finish(f, payload, 'completed', { text: 'Pick a folder.' })
     const card = chatOf(f, botId).at(-1)!.ask!
     expect(card.kind).toBe('export_memory')
-    const error = await refused(() => call(methods, 'bots.asks.answer', { botId, askId: card.askId, answer: 'allow' }))
-    expect(error).toMatchObject({ code: 'forbidden', message: 'Answer this on the computer.' })
-    expect(chatOf(f, botId).at(-1)!.ask!.status).toBe('open')
-    // An ask that is not there is a plain refusal too.
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-export-')))
+    try {
+      const data = join(root, 'data')
+      const home = join(root, 'home')
+      const place = join(root, 'exports')
+      for (const folder of [data, join(home, '.ssh'), join(root, 'hidden', '.notes'), place]) mkdirSync(folder, { recursive: true })
+      const exporting = remoteBotMethods({ bots: () => f.bots.service, saveFolders: { homes: () => [data], rules: () => ({ platform: process.platform, home, env: {} }) } })
+      // The export as the desktop's writes it: a new folder in the one picked, its files in it.
+      const exported = vi.spyOn(f.bots.service, 'memoryExport').mockImplementation(async (_bot, dir) => {
+        mkdirSync(join(dir, 'bot-memory-penny'))
+        writeFileSync(join(dir, 'bot-memory-penny', 'memory.md'), '')
+        return { files: [join(dir, 'bot-memory-penny', 'memory.md')] }
+      })
+      // The folders another computer may not make a project are refused before anything is written, with their reason.
+      for (const [dir, reason] of [
+        [join(root, 'missing'), 'save_folder_missing'],
+        [join(data, '..', 'data'), 'save_folder_data'],
+        [join(home, '.ssh'), 'save_folder_hidden'],
+        [home, 'save_folder_sensitive'],
+        [join(root, 'hidden', '.notes'), 'save_folder_hidden']
+      ] as const) {
+        const error = await refused(() => call(exporting, 'bots.memory.export', { botId, dir }))
+        expect(error).toMatchObject({ code: 'bad_request', details: { reason } })
+      }
+      // Without the rules this computer saves no export from another device at all.
+      expect((await refused(() => call(methods, 'bots.memory.export', { botId, dir: place }))).code).toBe('conflict')
+      expect((await refused(() => call(exporting, 'bots.memory.export', { botId, dir: 'relative/dir' }))).code).toBe('bad_request')
+      expect(exported).not.toHaveBeenCalled()
+      // A folder it could make a project: the export goes there, and its files are named by their place in it, never by
+      // their full paths here.
+      const { files } = (await call(exporting, 'bots.memory.export', { botId, dir: place })) as { files: string[] }
+      expect(exported).toHaveBeenCalledWith(botId, realpathSync.native(place))
+      expect(files).toEqual([join('bot-memory-penny', 'memory.md')])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+    // Its Allow is the device's to give too.
+    await call(methods, 'bots.asks.answer', { botId, askId: card.askId, answer: 'allow' })
+    expect(chatOf(f, botId).at(-1)!.ask!.status).not.toBe('open')
+    // An ask that is not there is a plain refusal.
     const missing = await refused(() => call(methods, 'bots.asks.answer', { botId, askId: ASK, answer: 'allow' }))
     expect(missing.code).toBe('stream_unknown')
   })
@@ -415,7 +507,7 @@ describe('bot methods on a real bot', () => {
     f.store.run('UPDATE bot_escalations SET permission_json = ? WHERE id = ?', JSON.stringify({ ask: 'let_alone', scheduleId: 's', serverId: 'mail', tool: 'send' }), ask.id)
     const before = f.store.all('SELECT * FROM bot_memory_state')
     const error = await refused(() => call(methods, 'bots.asks.answer', { botId, askId: ask.id, answer: 'allow' }))
-    expect(error).toMatchObject({ code: 'forbidden', message: 'Answer this on the computer.' })
+    expect(error).toMatchObject({ code: 'forbidden', message: 'Answer this on the computer.', details: { reason: 'answer_on_computer' } })
     expect(f.store.escalation(ask.id)?.status).toBe('open')
     expect(f.store.all('SELECT * FROM bot_memory_state')).toEqual(before)
   })
@@ -424,6 +516,8 @@ describe('bot methods on a real bot', () => {
     let limit: PermissionMode = 'ask'
     methods = remoteBotMethods({ bots: () => f.bots.service, deviceLimit: (node) => (node === 'n' ? limit : 'full') })
     await call(methods, 'bots.chat.send', { botId, text: 'Start a thread to fix the login page', clientRequestId: 'phone-t1' })
+    // The send answers once the message is saved; its turn starts behind it.
+    await flush()
     const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
     expect(f.bots.ownerTurn(activation.id)).toEqual({ limit: 'ask' })
     const { payload, prepared } = await start(f, activation.id)
@@ -462,6 +556,7 @@ describe('bot methods on a real bot', () => {
   it('"use your threads": Not now works from any device, and with no device settings wired at all a device is held to Ask', async () => {
     methods = remoteBotMethods({ bots: () => f.bots.service })
     await call(methods, 'bots.chat.send', { botId, text: 'Start a thread', clientRequestId: 'phone-t2' })
+    await flush()
     const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
     expect(f.bots.ownerTurn(activation.id)).toEqual({ limit: 'ask' })
     const { payload, prepared } = await start(f, activation.id)
@@ -550,29 +645,39 @@ describe('the bot level of the calling device', () => {
       'bots.chat.attachment': { botId: BOT, messageId: 'm1', index: 0 },
       'bots.chat.file': { botId: BOT, path: 'a.png' },
       'bots.stage': { botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'aGk=', name: 'a.png', size: 2 },
+      'bots.send.open': { botId: BOT, send: `snd_${'1'.repeat(32)}`, items: [{ size: 2, blob: `blb_${'1'.repeat(64)}` }] },
       'bots.applets.get': { botId: BOT, messageId: 'm1', appletId: 'a1', revisionId: 'r1' },
       'bots.applets.state.get': { botId: BOT, messageId: 'm1', appletId: 'a1', revisionId: 'r1' },
       'bots.applets.state.save': { botId: BOT, messageId: 'm1', appletId: 'a1', revisionId: 'r1', state: { n: 1 } },
       'bots.memory.list': { botId: BOT },
       'bots.chat.send': { botId: BOT, text: 'Hi', clientRequestId: 'r1' },
+      'bots.botMessage.send': { botId: BOT, from: { botId: 'bot-0123456789ac', name: 'Loki', chain: 1 }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000000' },
       'bots.chat.stop': { botId: BOT },
       'bots.work.stop': { botId: BOT, workId: 'act_00000000-0000-0000-0000-000000000000' },
       'bots.chat.markRead': { botId: BOT, seq: 1 },
       'bots.asks.answer': { botId: BOT, askId: ASK, answer: 'allow' },
       'bots.actions.answer': { botId: BOT, actionId: 'action_1', digest: 'digest', answer: 'send' },
+      'bots.chainHold.answer': { botId: BOT, holdId: 'bhold_1', answer: 'stop', window: 'person' },
       'bots.questions.answer': { botId: BOT, questionId: 'q_00000000-0000-0000-0000-000000000000', choice: 'Yes', clientRequestId: 'r-q' },
       'bots.personal.pause': { botId: BOT },
       'bots.personal.resume': { botId: BOT },
       'bots.create': { look: { colour: 'teal', accessory: 'cap' }, description: 'Tidy', clientRequestId: 'c1' },
       'bots.update': { botId: BOT, name: 'Pip' },
       'bots.reminders.snooze': { botId: BOT, messageId: 'm1', choice: '10m' },
+      'bots.chat.react': { botId: BOT, messageId: 'm1', emoji: '👍' },
       'bots.reminders.cancel': { botId: BOT, reminderId: 'rem_00000000-0000-0000-0000-000000000000' },
       'bots.schedules.remove': { botId: BOT, scheduleId: 'daily' },
       'bots.permissions.set': { botId: BOT, permissionId: 'p1', enabled: false },
       'bots.permissions.revoke': { botId: BOT, permissionId: 'p1' },
       'bots.memory.forget': { botId: BOT, id: 'm1' },
+      'bots.memory.export': { botId: BOT, dir: tmpdir() },
       'bots.memory.edit': { botId: BOT, id: 'm1', text: 'Call me Sam.' },
       'bots.delete': { botId: BOT },
+      'bots.chat.clear': { botId: BOT },
+      'bots.memory.wipe': { botId: BOT },
+      'bots.reset': { botId: BOT },
+      'bots.model.setCustom': { botId: BOT, name: 'iosdev', pick: null },
+      'bots.schedules.add': { botId: BOT, when: { kind: 'interval', minutes: 60 }, prompt: 'Check the servers.' },
       'bots.model.get': { botId: BOT },
       'bots.model.choices': {},
       'bots.model.setSlots': { botId: BOT, oneWork: true },
@@ -582,11 +687,16 @@ describe('the bot level of the calling device', () => {
     'bots.browser.get': { botId: BOT },
     'bots.browser.open': { botId: BOT },
     'bots.browser.hold': { botId: BOT, viewId: 'v1', request: { op: 'take' } },
-    'bots.browser.send': { botId: BOT, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'back' } }] }
+    'bots.browser.send': { botId: BOT, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, input: { kind: 'back' } }] },
+    'bots.transfer.prepare': { botId: BOT, transferId: 'trf_12345678' },
+    'bots.transfer.read': { botId: BOT, transferId: 'trf_12345678', kind: 'bundle', offset: 0 },
+    'bots.transfer.finalize': { botId: BOT, transferId: 'trf_12345678', action: 'abort' },
+    'bots.transfer.import': { transferId: 'trf_12345678', op: 'abort' },
+    'bots.browser.tab': { botId: BOT, viewId: 'v1', request: { op: 'new' } }
   }
   const names = Object.keys(REMOTE_BOT_METHODS) as RemoteBotMethod[]
   /** The rows another device may call at Use; every other remote row needs Full. */
-  const USE_ROWS = ['bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.stage', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.actions.answer', 'bots.browser.get']
+  const USE_ROWS = ['bots.botMessage.send', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.stage', 'bots.send.open', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.questions.answer', 'bots.reminders.snooze', 'bots.chat.react', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.browser.get']
   /** Methods over a port that counts every read, for a device at `level`. */
   const counted = (level: BotLevel) => {
     const seen = { reads: 0 }
@@ -666,7 +776,8 @@ describe('Full bot access never widens thread access', () => {
     expect(await call(methods, 'bots.update', { botId, name: 'Pip' })).toMatchObject({ bot: { name: 'Pip' } })
     expect(await call(methods, 'bots.personal.pause', { botId })).toMatchObject({ bot: { state: 'paused' } })
     const error = await refused(() => call(methods, 'bots.permissions.set', { botId, permissionId: BOT_FULL_TRUST_PERMISSION, enabled: true }))
-    expect(error).toMatchObject({ code: 'forbidden', message: 'Allow this on the computer.' })
+    // Its reason crosses the wire, so the window says it in these words, naming the computer.
+    expect(error).toMatchObject({ code: 'forbidden', message: 'Allow this on the computer.', details: { reason: 'full_access_needed' } })
     expect(f.bots.service.get(botId).fullTrust).not.toBe(true)
     // With a Full access ceiling it may, and turning it off needs no ceiling.
     await call(at('full', 'full'), 'bots.permissions.set', { botId, permissionId: BOT_FULL_TRUST_PERMISSION, enabled: true })
@@ -919,7 +1030,7 @@ describe('files and About from another device', () => {
       expect(await refused(() => call(staged, 'bots.chat.send', { botId, text: 'Again', clientRequestId: 'again', staged: [id] }, PHONE))).toMatchObject({ code: 'stream_unknown', details: { reason: 'stage_not_found' } })
     })
 
-    it('refuses another device\'s or another bot\'s staged file, one not all there, and an SVG', async () => {
+    it('refuses another device\'s or another bot\'s staged file, and one not all there', async () => {
       const id = await stage(png(1000))
       const other = (await createBot(f, { name: 'Otto', reply: 'Hi.' })).botId
       // Neither the file nor that it exists reaches another device or another bot's message.
@@ -930,12 +1041,28 @@ describe('files and About from another device', () => {
       expect(staging.count('phone')).toBe(1)
       const half = (await call(staged, 'bots.stage', { botId, clientRequestId: 'h1', offset: 0, dataB64: png(10).toString('base64'), name: 'half.png', size: 20 }, PHONE)) as { stage: string }
       expect(await refused(() => call(staged, 'bots.chat.send', { botId, text: 'Half', clientRequestId: 't4', staged: [half.stage] }, PHONE))).toMatchObject({ code: 'conflict', details: { reason: 'stage_incomplete' } })
-      const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>')
-      // By its name as a file system keeps it (`evil.svg.` is saved as `evil.svg`), or by its bytes in UTF-16.
-      for (const [name, data] of [['a.svg', png(10)], ['a.png', svg], ['evil.svg.', png(10)], ['notes.txt', Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(svg.toString(), 'utf16le')])]] as const) {
-        expect(await refused(() => call(staged, 'bots.stage', { botId, clientRequestId: `svg-${name}`, offset: 0, dataB64: data.toString('base64'), name, size: data.length }, PHONE))).toMatchObject({ code: 'conflict', details: { reason: 'svg' } })
-      }
       expect(staging.count('phone')).toBe(2)
+    })
+
+    it('takes an SVG from a phone, by its name or only by its bytes, as a file in the bot\'s folder that is never sent back', async () => {
+      const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>')
+      // Named SVG; SVG bytes under a picture's name; SVG behind a comment longer than the first part.
+      const sent: Array<[string, Buffer]> = [
+        ['drawing.svg', svg],
+        ['notes.png', svg],
+        ['notes.txt', Buffer.from(`<!--${'x'.repeat(40 * 1024)}-->${svg.toString()}`)]
+      ]
+      const ids: string[] = []
+      for (const [name, data] of sent) ids.push(await stage(data, name))
+      const { message } = (await call(staged, 'bots.chat.send', { botId, text: 'Drawings', clientRequestId: 'with-svg', staged: ids }, PHONE)) as { message: { attachments: Array<{ name: string; path: string }> } }
+      expect(message.attachments.map((file) => file.name)).toEqual(sent.map(([name]) => name))
+      const folder = f.bots.service.filesFolderOf(botId)
+      for (const [index, file] of message.attachments.entries()) {
+        expect(readFileSync(join(folder, file.path)).equals(sent[index]![1])).toBe(true)
+        // The bot has it; no device is sent its bytes.
+        expect(await refused(() => call(staged, 'bots.chat.file', { botId, path: file.path }, PHONE))).toMatchObject({ code: 'conflict', details: { reason: 'svg' } })
+      }
+      expect(staging.count()).toBe(0)
     })
 
     it('holds a device to its share of files and bytes', async () => {
@@ -964,15 +1091,6 @@ describe('files and About from another device', () => {
       const id = await stage(png(100))
       now += 60_001
       expect(await refused(() => call(staged, 'bots.chat.send', { botId, text: 'Late', clientRequestId: 'late', staged: [id] }, PHONE))).toMatchObject({ code: 'stream_unknown', details: { reason: 'stage_not_found' } })
-      expect(staging.count()).toBe(0)
-      await staging.settled()
-      expect(readdirSync(staging.area)).toEqual([])
-    })
-
-    it('looks at the whole file when its last part is in: an SVG behind a long comment is not kept', async () => {
-      const data = Buffer.from(`<!--${'x'.repeat(40 * 1024)}--><svg xmlns="http://www.w3.org/2000/svg"/>`)
-      const { stage: id } = await staging.begin('phone', botId, 'notes.txt', data.length, data.subarray(0, 32 * 1024))
-      await expect(staging.append('phone', botId, id, 32 * 1024, data.subarray(32 * 1024))).rejects.toMatchObject({ code: 'conflict', details: { reason: 'svg' } })
       expect(staging.count()).toBe(0)
       await staging.settled()
       expect(readdirSync(staging.area)).toEqual([])
@@ -1045,6 +1163,46 @@ describe('files and About from another device', () => {
       expect(() => method.authorizeNew!(params, context)).toThrow(NetError)
       expect((await refused(() => call(methods, name, params))).code).toBe('stream_unknown')
     }
+  })
+
+  it('refuses a custom slot or a schedule its computer can’t keep before the call is taken, with the reason and its words', async () => {
+    /** The new call's check (`authorizeNew`): a refusal there fails the call plainly, never "it may have run". */
+    const refusedFirst = async (name: RemoteBotMethod, params: Record<string, unknown>): Promise<NetError> => {
+      const method = methods.find((entry) => entry.method === name)!
+      const valid = method.validate!(params)
+      method.authorize?.(valid, context)
+      return refused(async () => method.authorizeNew!(valid, context))
+    }
+    const slot = (name: string, more: Record<string, unknown> = {}) => ({ botId, name, pick: null, ...more })
+    const every = (minutes: number, more: Record<string, unknown> = {}) => ({ botId, when: { kind: 'interval', minutes }, prompt: 'Check the servers.', ...more })
+    const many = <T>(count: number, item: (index: number) => T): T[] => Array.from({ length: count }, (_, index) => item(index))
+    const cases: Array<[RemoteBotMethod, Record<string, unknown>, BotSetupRefusal, (() => void)?]> = [
+      ['bots.model.setCustom', slot('Talk'), 'custom_slot_base'],
+      ['bots.model.setCustom', slot('9lives'), 'custom_slot_name'],
+      ['bots.model.setCustom', slot('research', { description: `Deep\n${'x'.repeat(MAX_BOT_CUSTOM_SLOT_DESCRIPTION)}` }), 'custom_slot_about'],
+      ['bots.model.setCustom', slot('research'), 'custom_slot_missing'],
+      ['bots.model.setCustom', slot('research', { pick: { instanceId: 'claude', model: 'opus' } }), 'custom_slot_limit',
+        () => { vi.spyOn(f.bots, 'customSlots').mockReturnValue(many(MAX_BOT_CUSTOM_SLOTS, (index) => ({ name: `s${index}`, pick: null }))) }],
+      ['bots.model.setCustom', slot('research', { pick: { instanceId: 'claude', model: 'no-such-model' } }), 'model_unavailable'],
+      ['bots.schedules.add', every(400 * 24 * 60), 'schedule_invalid'],
+      ['bots.schedules.add', { botId, when: { kind: 'cron', expr: '61 * * * *' }, prompt: 'Check the servers.' }, 'schedule_invalid'],
+      ['bots.schedules.add', every(90, { model: 'no-such-model' }), 'model_unavailable'],
+      ['bots.schedules.add', every(90), 'schedule_limit', () => { vi.spyOn(f.bots, 'schedulesOf').mockReturnValue(many(MAX_BOT_SCHEDULES, () => ({}) as never)) }]
+    ]
+    const runs = f.bots.service.get(botId).runs.length
+    for (const [name, params, reason, arrange] of cases) {
+      arrange?.()
+      try {
+        const no = await refusedFirst(name, params)
+        expect(no, reason).toMatchObject({ code: 'bad_request', message: BOT_SETUP_REFUSALS[reason](params), details: { reason } })
+      } finally {
+        vi.restoreAllMocks()
+      }
+    }
+    // The schedule's words are its own: what is wrong with the cron field, not a generic refusal.
+    expect(BOT_SETUP_REFUSALS.schedule_invalid({ when: { kind: 'cron', expr: '61 * * * *' }, prompt: 'x' })).not.toBe("This schedule can't be kept.")
+    expect(f.bots.customSlots(botId)).toEqual([])
+    expect(f.bots.service.get(botId).runs).toHaveLength(runs)
   })
 })
 

@@ -82,9 +82,9 @@ describe('thread addresses', () => {
     expect(notes(writer)).toEqual([])
   })
 
-  it('an address grants nothing: work to a sibling by address is refused as it is by id', async () => {
-    const { send, reader } = await family()
-    expect(await denied(send(reader, { thread: 'sibling:Writer', content: 'do it' }))).toMatchObject({ code: 'mousse_scope_denied' })
+  it('an address names the thread its id does: work to a sibling by address reaches it', async () => {
+    const { send, result, reader, writer } = await family()
+    expect(await result(send(reader, { thread: 'sibling:Writer', content: 'do it' }))).toMatchObject({ threadId: writer })
   })
 
   it('a retry after a rename reaches the thread its first call recorded, not the new holder of the name', async () => {
@@ -221,6 +221,19 @@ describe('thread addresses', () => {
     expect(rows(await result(call('thread_list', reader, { scope: 'family' }))).map(([id]) => id)).not.toContain(writer)
     // Called by its old name, the listing is list_subagents' rows, as it always was.
     expect(JSON.parse((await call('list_subagents', reader, {})).text)).toEqual([{ title: 'Writer', childThreadId: nested, state: 'running', latestDelegationId: 'd-nested' }])
+  })
+
+  it('a family row says what it knows and leaves out what it does not know; the row of the caller says it is working', async () => {
+    const { call, result, delegation, reader, nested } = await family()
+    const row = { title: 'Writer', childThreadId: nested, state: 'idle', latestDelegationId: 'd-nested', workspace: 'shared', role: null, provider: null, model: null }
+    vi.mocked(delegation.listSubagents).mockReturnValue([row] as never)
+    const items = (await result(call('thread_list', reader, { scope: 'family' }))).items as Array<Record<string, unknown>>
+    expect(items[0]).toMatchObject({ thread: reader, relation: 'self', state: 'working' })
+    const child = items.find((item) => item.thread === nested)!
+    expect(child).toMatchObject({ state: 'idle', workspace: 'shared' })
+    for (const key of ['role', 'provider', 'model']) expect(child).not.toHaveProperty(key)
+    // Under its old name, list_subagents' rows are as they always were.
+    expect(JSON.parse((await call('list_subagents', reader, {})).text)).toEqual([row])
   })
 
 })

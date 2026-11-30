@@ -16,6 +16,7 @@ import type { GitHeadsRequest, GitHeadsResult, Project, Thread } from '../../src
 const actions = vi.hoisted(() => ({
   selectThread: vi.fn(async () => undefined),
   createAndSelectThread: vi.fn(async () => undefined),
+  createAndSelectNoProjectThread: vi.fn(async () => undefined),
   createAndSelectProjectThread: vi.fn(async () => undefined),
 }))
 vi.mock('../../src/renderer/lib/threadActions', () => actions)
@@ -145,7 +146,8 @@ describe('starting work', () => {
     const group = host.querySelector('.threads-sidebar-other-threads')!
     expect(group.querySelector('[aria-haspopup="menu"]')).toBeNull()
     click(group.querySelector('.threads-sidebar-project-row button[aria-label="New thread"]')!)
-    expect(actions.createAndSelectThread).toHaveBeenCalledTimes(1)
+    expect(actions.createAndSelectNoProjectThread).toHaveBeenCalledTimes(1)
+    expect(actions.createAndSelectThread).not.toHaveBeenCalled()
     expect(actions.createAndSelectProjectThread).not.toHaveBeenCalled()
   })
 
@@ -271,6 +273,43 @@ describe('the footer', () => {
       click(menuItem('Delete all archived…'))
       await flush()
       expect(document.querySelector('[role="dialog"], [role="alertdialog"]')?.textContent).toContain('Delete 300 archived threads?')
+    } finally {
+      stopRenderCounts()
+    }
+  })
+})
+
+describe('a long list', () => {
+  it('draws only the first cards of the Threads tab, and the open thread\'s wherever it is', () => {
+    const threads = many(80)
+    show(threads, { view: 'threads', active: 't80' })
+    const cards = host.querySelectorAll('.threads-sidebar-feed-list [data-thread-id]')
+    expect(cards.length).toBeLessThanOrEqual(ARCHIVED_FIRST_ROWS + 1)
+    expect(host.querySelector('.threads-sidebar-feed-list [data-thread-id="t80"]')).not.toBeNull()
+  })
+
+  it('redraws only the changed thread\'s row when the whole list is read or pushed again', () => {
+    show(many(40), { view: 'threads', active: 't1' })
+    const counts = startRenderCounts()
+    try {
+      // The service's list comes as new objects for every thread; only t10 changed.
+      const again = useAppStore.getState().threads.map((entry) => (entry.id === 't10' ? { ...entry, name: 'Renamed' } : structuredClone(entry)))
+      act(() => useAppStore.getState().setThreads(again))
+      expect(Object.keys(counts).filter((name) => name.startsWith('SidebarRow:')).sort()).toEqual(['SidebarRow:t10'])
+      expect(row('t10').textContent).toContain('Renamed')
+    } finally {
+      stopRenderCounts()
+    }
+  })
+
+  it('redraws only the rows whose thread is opened or left when another thread opens', () => {
+    show(many(40), { view: 'threads', active: 't1' })
+    const counts = startRenderCounts()
+    try {
+      // t10 sorts second (by id) in both lists, so opening it reveals nothing new.
+      act(() => useAppStore.setState({ activeThreadId: 't10' }))
+      const redrawn = new Set(Object.keys(counts).filter((name) => name.startsWith('SidebarRow:')))
+      expect([...redrawn].sort()).toEqual(['SidebarRow:t1', 'SidebarRow:t10'])
     } finally {
       stopRenderCounts()
     }
@@ -463,6 +502,20 @@ describe('unsent drafts', () => {
     expect(draftMark('a')).toBeNull()
   })
 
+  it('marks a started thread\'s draft by redrawing its mark only, not the sidebar or its rows', () => {
+    show(many(40), { active: 't1' })
+    const counts = startRenderCounts()
+    try {
+      // t10 sorts second (by id), so it is one of the 5 rows shown.
+      draft({ t10: 'x' })
+      expect(draftMark('t10')).not.toBeNull()
+      expect(counts.ThreadsSidebar ?? 0).toBe(0)
+      expect(Object.keys(counts).filter((name) => name.startsWith('SidebarRow:'))).toEqual([])
+    } finally {
+      stopRenderCounts()
+    }
+  })
+
   it('lists a new chat in its project once it has a draft, titled by the draft, below pinned threads; a click opens it', () => {
     show([thread('a', 'Fix tests', { pinnedAt: at }), thread('b', 'Release notes'), chat], { active: 'b' })
     expect(rowOf('n')).toBeNull()
@@ -477,7 +530,7 @@ describe('unsent drafts', () => {
     expect(rowOf('n')).toBeNull()
   })
 
-  it('gives a new chat nothing to rename, pin, archive, drag or open a menu on', () => {
+  it('gives a new chat nothing to rename, pin, archive or drag; its menu only discards the draft', () => {
     show([thread('a', 'Fix tests'), chat], { active: 'a' })
     draft({ n: 'a question' })
     const item = rowOf('n')!
@@ -487,14 +540,35 @@ describe('unsent drafts', () => {
     act(() => { item.querySelector('.threads-sidebar-thread-name')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })) })
     expect(host.querySelector('input:not(.thread-filter-field)')).toBeNull()
     act(() => { item.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })) })
+    const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    expect(items.map((entry) => entry.textContent)).toEqual(['Discard draft'])
+    click(items[0])
+    expect(rowOf('n')).toBeNull()
     expect(document.querySelector('[role="menuitem"]')).toBeNull()
+    expect(useAppStore.getState().composerDrafts.n).toBeUndefined()
   })
 
-  it('keeps new chats out of the Threads tab', () => {
-    show([thread('a', 'Fix tests'), chat], { view: 'threads' })
+  it('opens the draft menu from the keyboard too', () => {
+    show([thread('a', 'Fix tests'), chat], { active: 'a' })
     draft({ n: 'a question' })
+    key(rowOf('n')!, { key: 'ContextMenu' })
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((entry) => entry.textContent)).toEqual(['Discard draft'])
+  })
+
+  it('lists a new chat in the Threads tab too, below pinned threads and titled by the draft; Discard draft removes it', () => {
+    show([thread('a', 'Fix tests', { pinnedAt: at }), thread('b', 'Release notes'), chat], { view: 'threads' })
     expect(host.querySelector('[data-thread-id="n"]')).toBeNull()
-    expect(host.querySelector('[data-thread-id="a"]')).not.toBeNull()
+    draft({ n: 'Why does the\nrefund   fail?' })
+    const cards = [...host.querySelectorAll<HTMLElement>('button[data-thread-id]')]
+    expect(cards.map((item) => item.dataset.threadId)).toEqual(['a', 'n', 'b'])
+    const card = host.querySelector<HTMLElement>('button[data-thread-id="n"]')!
+    expect(card.textContent).toContain('Why does the refund fail?')
+    expect(card.querySelector('[role="img"][aria-label="Unsent draft"]')).not.toBeNull()
+    click(card)
+    expect(actions.selectThread).toHaveBeenCalledWith('n')
+    act(() => { card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })) })
+    click(document.querySelector<HTMLElement>('[role="menuitem"]')!)
+    expect(host.querySelector('[data-thread-id="n"]')).toBeNull()
   })
 })
 
@@ -538,7 +612,8 @@ describe('the Projects tree', () => {
 
   it('shows the rest of a project when Down goes past its first 5 threads', () => {
     show(many(7), { active: 't1' })
-    expect(row('t6').closest('[inert]')).not.toBeNull()
+    // Folded rows are not drawn until they show.
+    expect(row('t6')).toBeNull()
     row('t5').focus()
     key(row('t5'), { key: 'ArrowDown' })
     expect(host.querySelector('.threads-sidebar-thread-list')!.classList.contains('expanded')).toBe(true)
@@ -571,11 +646,11 @@ describe('the Projects tree', () => {
     expect(document.querySelector('.ui-toast [data-action="undo"]')).toBeNull()
   })
 
-  it('asks before removing a project on Delete', () => {
+  it('removes a project on Delete, with no dialog', () => {
     show([thread('a', 'Fix tests')])
     projectRow().focus()
     key(projectRow(), { key: 'Delete' })
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Mousse leaves the sidebar.')
-    expect(projectsApi.remove).not.toHaveBeenCalled()
+    expect(document.querySelector('[role="dialog"]')).toBeNull()
+    expect(projectsApi.remove).toHaveBeenCalledWith('p1')
   })
 })

@@ -33,7 +33,7 @@ export async function readServiceCounts(profiles: MmsProfileServices[], replayEv
     const cache = services.threads.threadDbCacheStats()
     threadCacheThreads += cache.threads
     threadCacheBytes += cache.bytes
-    ptys += services.ptyManager.list().length
+    ptys += services.ptyManager.count()
   }
   const db = (await existingThreadDbClient()?.diagnostics()) ?? { workers: 0, connections: 0, workerHeaps: [], workerCrashes: 0 }
   return {

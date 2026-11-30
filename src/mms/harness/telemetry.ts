@@ -1,6 +1,5 @@
 import type { InstanceTelemetry } from '../../shared/harness/status'
-import type { TelemetrySetting } from '../../shared/harness/types'
-import { COMPATIBILITY, type CompatibilityKey } from './compatibility'
+import type { HarnessDriverKind, TelemetrySetting } from '../../shared/harness/types'
 import type { DriverContext, HarnessDriver, InstanceConfig, TelemetryLaunch } from './driver'
 
 /**
@@ -9,14 +8,16 @@ import type { DriverContext, HarnessDriver, InstanceConfig, TelemetryLaunch } fr
  * never edits an agent's files or home. An agent that documents no switch gets nothing.
  */
 
+/** The runtimes Mousse ships as npm dependencies: Cursor (`@cursor/sdk`) and Pi (`@earendil-works/pi-coding-agent`). */
+export const BUNDLED_RUNTIMES: ReadonlySet<HarnessDriverKind> = new Set<HarnessDriverKind>(['cursor', 'pi'])
+
 /**
  * Whether Mousse set the instance up itself: it runs in a home of its own, on a runtime Mousse ships
- * (its compatibility row is `bundled`), or on an agent Mousse installed with no executable of the
- * user's in its place.
+ * (`BUNDLED_RUNTIMES`), or on an agent Mousse installed with no executable of the user's in its place.
  */
 export function ownsSetup(driver: Pick<HarnessDriver, 'kind'>, config: InstanceConfig, home: string | undefined): boolean {
   if (home) return true
-  if (COMPATIBILITY[driver.kind as CompatibilityKey]?.bundled) return true
+  if (BUNDLED_RUNTIMES.has(driver.kind)) return true
   return !config.binaryPath && (config.setup === 'managed' || config.source?.kind === 'registry')
 }
 

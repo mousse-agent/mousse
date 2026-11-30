@@ -1,13 +1,15 @@
 import type { BrowserRuntimePort } from '../../../../shared/browser/runtime'
+import type { ComputerStatusKind } from '../../../../shared/netEngine/computerStatus'
 import type { BugReportService } from '../../../bugReports/BugReportService'
 import type { AgentJobLimits } from '../../../../shared/agentJobLimits'
 import type { PermissionMode } from '../../../../shared/permissionMode'
 import type { ModelOverride } from '../../../../shared/providerInstances'
 import type { ApprovalTag } from '../../../orchestrator/UserQuestionService'
-import type { RemoteComputerReach, RemoteListedThread, RemoteReach, RemoteSearchResult, RemoteTarget, RemoteUncertain, RemoteWaitResult } from '../../../orchestrator/RemoteLaunchedThreads'
+import type { RemoteComputerReach, RemoteHeld, RemoteListedThread, RemoteReach, RemoteSearchResult, RemoteSent, RemoteTarget, RemoteUncertain, RemoteWaitResult } from '../../../orchestrator/RemoteLaunchedThreads'
 import type { MessageRow } from './messageRows'
 import type { ThreadEvent } from '../../types'
 import type { ChatMessage, ThreadActivityState, CreateScheduledJobInput, PendingUserQuestions, QueuedMessage, ScheduledJob, Thread, ThreadSetupFailure, UserQuestion, UserQuestionAnswers, UserQuestionAttachments } from '../../../../shared/types'
+import type { ArchiveBlocker } from '../../../../shared/archiveBlockers'
 import type { ScheduledJobOptionsInput } from '../../../scheduled/validateJobOptions'
 import type { DevGuiTools } from '../../../devgui/DevGuiTools'
 import type { MousseIntegrationsSettings } from '../../../../shared/integrations'
@@ -51,6 +53,8 @@ export interface AgentSendResult {
   queued: boolean
   /** The same `clientRequestId` was sent before: this is the first result, nothing new was started. */
   replayed: boolean
+  /** The same message was still waiting under another request, and this one joined it: its result is that one's (issue #2044). */
+  joined?: true
 }
 
 /** What `thread_create` asks for, checked for shape by the tool. */
@@ -149,13 +153,14 @@ export interface RemoteThreadsHost {
   /** The threads that computer shares with this one; a refusal is thrown with its code. */
   list(callerThreadId: string, target: { node: string; computer: string }, filter: { projectId?: string }): Promise<{ threads: RemoteListedThread[]; projects: Array<{ id: string; name: string }>; activity: Record<string, ThreadActivityState> }>
   /** That computer's search, or why it was not searched. */
-  search(target: { node: string; computer: string; online: boolean }, query: string, limit: number): Promise<RemoteSearchResult>
+  search(target: { node: string; computer: string; status: ComputerStatusKind }, query: string, limit: number): Promise<RemoteSearchResult>
   events(target: RemoteTarget, page: { afterSeq: number; limit: number }): Promise<{ events: ThreadEvent[]; maxSeq: number }>
   messages(target: RemoteTarget, page: { afterIndex: number; limit: number; textOffset: number; textMax: number }): Promise<{ messages: MessageRow[]; total: number }>
   /** `thread_read` view `summary`: the thread record there and its newest runs (newest first), as that computer answers them. */
   summary(target: RemoteTarget): Promise<{ thread: Record<string, unknown>; runs: Array<Record<string, unknown>> }>
   wait(target: RemoteTarget, request: { runId?: string; timeoutMs: number; signal?: AbortSignal }): Promise<RemoteWaitResult>
-  send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'sent'; runId?: string; queued: boolean; replayed: boolean; mode?: string } | RemoteUncertain>
+  /** `notify`: the sender asked to be told when its message's work settles; for one held there, once Continue sends it. */
+  send(target: RemoteTarget, input: { content: string }, options: { clientRequestId: string; actor: AgentActor; notify?: boolean }): Promise<RemoteSent | RemoteHeld | RemoteUncertain>
   steer(target: RemoteTarget, runId: string, text: string, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'accepted'; runId: string } | { status: 'ignored'; reason: string; runId?: string } | RemoteUncertain>
   interrupt(target: RemoteTarget, runId: string, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'stopped' | 'left'; runId?: string; left?: string } | RemoteUncertain>
   /**
@@ -199,25 +204,28 @@ export type AgentRunCommandResult =
 
 /**
  * What archiving or unarchiving a thread for a personal bot did (`thread_archive`): `changed` is false when the thread
- * already was so. Refused (`thread_running`) while the thread or a subagent below it has a run working or paused.
+ * already was so. Refused while the archive would stop something there or in a subagent below it (`blockers`, from
+ * `archiveBlockers`): `thread_running` while a run works or is paused, `thread_busy` for anything else.
  * A subagent that runs on another computer is archived or unarchived there first, and here only once that computer said
  * so: `there` names its thread there. That computer's refusal is thrown (`RemoteThreadRefusal`); an answer the link lost
  * is `uncertain`, with nothing changed here.
  */
 export type AgentArchiveResult =
   | { status: 'accepted'; archived: boolean; changed: boolean; there?: { threadId: string; computer: string; changed: boolean; gone?: true } }
-  | { status: 'rejected'; reason: 'thread_running' }
+  | { status: 'rejected'; reason: 'thread_running' | 'thread_busy'; blockers?: ArchiveBlocker[] }
   | RemoteUncertain
 
 /**
  * What asking to archive the caller's own thread did (`thread_archive` from a thread's agent): `scheduled` archives it
- * when the running turn ends well, `changed: false` when it already is archived. Refused for a subagent, a bot's thread,
- * a turn no person started, or a run that is not the thread's running turn.
+ * when the running turn ends well, `changed: false` when it already is archived. Refused for a bot's thread or a run
+ * that is not the thread's running turn; and (`busy`) while the archive would stop something besides that turn, named
+ * by `blockers`.
  */
 export type AgentArchiveOwnResult =
   | { status: 'scheduled' }
   | { status: 'accepted'; changed: false }
-  | { status: 'rejected'; reason: 'subagent' | 'not_started_by_person' | 'not_running' }
+  | { status: 'rejected'; reason: 'not_running' }
+  | { status: 'rejected'; reason: 'busy'; blockers: ArchiveBlocker[] }
 
 /**
  * What `thread_update access` did (docs/plans/tool-api.md §2.4): the subagent's access now and its capability revision
@@ -281,11 +289,9 @@ export interface ApprovalRequestInfo {
 /** What an agent's answer to an approval did. Everything but a conflicting key is a value the caller can act on. */
 export type AgentApprovalResult =
   /** Settled by this call (`replayed: false`), or by an earlier call with the same `clientRequestId` (`replayed: true`). */
-  | { ok: true; decision: 'allow' | 'reject'; replayed: boolean; fenced?: true }
-  /** A plain question, answered by the bot that started its thread (`supervisorOf`). */
+  | { ok: true; decision: 'allow' | 'reject'; replayed: boolean }
+  /** A plain question, answered by the caller (an agent or a bot), labelled as its answer. */
   | { ok: true; answered: 'question'; replayed: boolean }
-  /** A plain question that is the user's: the caller is not the bot that started the thread, or the thread's turn is not one it supervises. */
-  | { ok: false; reason: 'question_for_user' }
   /** A plain question's answer named no question of the request: `questionIds` are its questions. */
   | { ok: false; reason: 'unknown_question'; questionIds: string[] }
   /** Someone else (a person at a client, or another agent) answered first; the request is theirs. */
@@ -304,16 +310,6 @@ export type AgentApprovalResult =
  */
 export interface AgentScheduleHost {
   /**
-   * Whether the person allowed this thread's agent to add automations: they answered Allow to its first ask. Read at
-   * every call. A thread not allowed yet asks first (`askFirst`).
-   */
-  threadAllowed(threadId: string): boolean
-  /**
-   * Records the first-creation ask instead of making the automation: the person sees "<thread> wants to …" in Needs you
-   * and answers Allow or Not now. A retried call (the same request key) returns the ask it already made.
-   */
-  askFirst(input: { threadId: string; requestKey: string; job: Omit<CreateScheduledJobInput, 'expiresAt'> }): { id: string }
-  /**
    * The limits on jobs agents create as they are now (`scheduled.agentJobMaxActive`, `agentJobMinIntervalMinutes`,
    * `agentJobLifetimeDays`), read at every call. Read only: a person sets them on the Scheduled page, and no tool does.
    */
@@ -326,13 +322,16 @@ export interface AgentScheduleHost {
    */
   validate(job: ScheduledJobOptionsInput): { selection?: ModelOverride; threadId?: string }
   /**
-   * What a job created or changed by this caller may run in: the permission mode its run is bound to, the narrowest
-   * when the run is not a person's turn, which the tools refuse before they ask.
+   * What a job created or changed by this caller may run in: the permission mode its run is bound to, whoever started
+   * it. `heldTo`: a bot's turn held to another
+   * device's limit, saved on the job it creates so each run is held to that device then too.
    */
-  limits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode }
+  limits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode; heldTo?: ScheduledJob['heldTo'] }
   create(input: CreateScheduledJobInput): ScheduledJob
   update(id: string, patch: Partial<ScheduledJob>): ScheduledJob | null
   pause(id: string, reason?: string): ScheduledJob | null
+  /** Resumes a paused job, as Resume on the Automations page does. */
+  resume(id: string): ScheduledJob | null
   /**
    * Deletes the job as Automations' Delete does (`MmsProfileServices.deleteScheduledJob`, the one deletion path): the job
    * and its run history go; a run already started or queued in its thread still runs there. False when it was gone.
@@ -424,8 +423,6 @@ export interface AppToolHost extends DelegationToolsHost {
   projectPathFor?(threadId: string): string | undefined
   /** The thread is a Mousse subagent, from its lineage. */
   subagentThread?(threadId: string): boolean
-  /** The run holds `person`: a person started it and its thread is not a subagent (§1.3 "Provenance"). */
-  personHeld?(caller: { threadId: string; runId: string }): boolean
   /** The parent a subagent's lineage names; undefined for a thread that is not a subagent. */
   parentThread?(threadId: string): string | undefined
   /** Tells a subagent's parent, or the root of its tree, what the subagent was refused for lacking (§2.4). */
@@ -570,6 +567,8 @@ export interface AppToolHost extends DelegationToolsHost {
   automations?(): import('./automations').AutomationToolHost | undefined
   /** Computer use (Settings → Computer use), read at every listing and call; absent: its tools are never listed. */
   computerUse?(): import('./computer').ComputerUseToolHost | undefined
+  /** Renders applet previews (`preview_applet`); absent: the tool says previews are unavailable here. */
+  appletPreview?(): import('./applets').AppletPreviewer | undefined
   /** The profiler's tools (Settings → Labs), read at every call; absent: they are never listed. */
   profiler?(): import('./profiler').ProfilerToolHost | undefined
   /** The profile's appearance settings (`theme_read`, `theme_set`), read at every call; absent: the tools say themes are unavailable. */
@@ -583,10 +582,9 @@ export interface AppToolHost extends DelegationToolsHost {
    */
   answeredRequest?(callerThreadId: string, keys: readonly string[]): 'subagent' | 'approval' | undefined
   /**
-   * Answers an approval of another thread as `actor` (`approval_respond`) through the one settlement the app,
-   * the CLI and `answer_subagent` use: the rule `canAnswerApproval` decides, one answer wins and the loser learns
-   * who did. The host reads the profile's switch "Agents may answer approvals on other threads" as it is now.
-   * The call is recorded as a receipt under `clientRequestId` before it answers, so a retry is told from another
+   * Answers an approval or a question of another thread as `actor` (`approval_respond`) through the one settlement the
+   * app, the CLI and `answer_subagent` use: for an approval the rule `canAnswerApproval` decides, one answer wins and the
+   * loser learns who did; a question's text is labelled as the agent's. The call is recorded as a receipt under `clientRequestId` before it answers, so a retry is told from another
    * caller's answer. A winning answer is shown in the target thread's transcript ("Approved by an agent in thread …").
    */
   answerApproval?(

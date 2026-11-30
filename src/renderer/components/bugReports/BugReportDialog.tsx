@@ -5,6 +5,7 @@ import { useBugReportStore, watchPendingBugReports, type OpenBugReport } from '.
 import { useAppStore } from '../../stores/appStore'
 import { Modal } from '../ui/Modal'
 import '../../styles/bugReports.css'
+import { errorMessage } from '../../lib/errorText'
 
 type Phase =
   | { at: 'loading' }
@@ -47,7 +48,7 @@ function BugReportDialog({ open }: { open: OpenBugReport }) {
       setBody(withoutSignature(draft))
       setPhase({ at: 'editing', draft, diagnostics })
     }, (error: unknown) => {
-      if (live) setPhase({ at: 'failed', message: error instanceof Error ? error.message : 'The draft could not be made.' })
+      if (live) setPhase({ at: 'failed', message: errorMessage(error) ?? 'The draft could not be made.' })
     })
     return () => { live = false }
   }, [open])
@@ -84,7 +85,7 @@ function BugReportDialog({ open }: { open: OpenBugReport }) {
       if (outcome.status === 'browser') window.open(outcome.url, '_blank', 'noopener')
       setPhase({ at: 'done', outcome })
     } catch (error) {
-      setPhase({ at: 'failed', message: error instanceof Error ? error.message : 'The report could not be sent.', draft, diagnostics })
+      setPhase({ at: 'failed', message: errorMessage(error) ?? 'The report could not be sent.', draft, diagnostics })
     }
   }
 

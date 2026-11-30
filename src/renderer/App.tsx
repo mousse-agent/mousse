@@ -21,6 +21,7 @@ import { QuickActionEditorHost } from './components/QuickActionEditor'
 import { WorkspaceLoading } from './components/WorkspaceLoading'
 import type { GitSetup } from '../shared/gitSetup'
 import { WarmChat } from './components/WarmChat'
+import { ChatWallpaper } from './components/ChatWallpaper'
 import { showSavedView } from './lib/warmHandover'
 
 import { LinuxWindowResizeHandles } from './components/LinuxWindowResizeHandles'
@@ -56,10 +57,11 @@ import { isOlderThreadList, threadRowAction, type ThreadListVersion, type Thread
 import { useAppCommands } from './commands/useAppCommands'
 import { useBotsStore } from './stores/botsStore'
 // Rail pages, Chats and New bot load as their own chunks; see lib/lazySurfaces.
-import { AutomationsPage, BotThreadHeader, ChatWorkspace, NewBotDialogHost, SubscriptionUsagePage, preloadSplitSurfaces } from './lib/lazySurfaces'
+import { AutomationsPage, BotThreadHeader, ChatDialogsHost, ChatWorkspace, NewBotDialogHost, SubscriptionUsagePage, preloadSplitSurfaces } from './lib/lazySurfaces'
 import { useCommandShortcuts } from './commands/useCommandShortcuts'
 
 import './styles/app.css'
+import { errorText } from './lib/errorText'
 
 
 
@@ -125,6 +127,8 @@ export default function App() {
   // The sidebar and conversation are laid out: from the trusted binding, or earlier from the warm start.
   const workspaceShown = profileReady || warmShown
   const newBotOpen = useBotsStore((s) => s.newBotOpen)
+  const newChatOpen = useChatsStore((s) => s.newChatOpen)
+  const botDialogOpen = useBotsStore((s) => s.dialog !== null)
   // The Automations page's (hidden) shell is there from the profile binding; the page itself, and its first inbox
   // read, mount once the workspace has painted (or when it is opened first) and then stay mounted.
   const [automationsMounted, setAutomationsMounted] = useState(false)
@@ -139,9 +143,10 @@ export default function App() {
     if (profileReady) scheduleHighlighterWarmup()
   }, [profileReady])
   const sidebarMode = useAppStore((s) => s.sidebarMode)
-  const threadsSidebarView = useAppStore((s) => s.threadsSidebarView)
-  // The workspace beside the sidebar swaps with the sidebar's tabs (Projects/Threads or Chats): the new one shows
-  // at once and settles in, in step with the sidebar lists (sidebar-view-motion.css).
+  // Only whether the sidebar shows Chats: switching it between Projects and Threads redraws the sidebar, not the app.
+  const chatsListShown = useAppStore((s) => s.threadsSidebarView === 'chats')
+  // The workspace beside the sidebar swaps when a thread or a bot is opened from the other side (the sidebar's tabs
+  // alone never swap it): the new one shows at once and settles in (sidebar-view-motion.css).
   const sidebarAnimations = useAppStore((s) => s.sidebarAnimations)
   const shimmerAnimations = useAppStore((s) => s.shimmerAnimations)
   const { shown: workspaceMode, phase: workspaceSwap } = useViewSwap(sidebarMode, sidebarAnimations)
@@ -155,7 +160,7 @@ export default function App() {
     if (!profileReady) return
     useChatsStore.getState().activate(profileId)
     void useChatsStore.getState().refresh()
-    if (sidebarMode !== 'chats' && threadsSidebarView !== 'chats') return
+    if (sidebarMode !== 'chats' && !chatsListShown) return
     return followPushedList({
       refresh: () => { void useChatsStore.getState().refresh() },
       onChanged: (listener) => window.mousse.chats?.onChanged(listener) ?? (() => undefined),
@@ -163,7 +168,7 @@ export default function App() {
       window,
       document
     })
-  }, [profileId, profileReady, sidebarMode, threadsSidebarView])
+  }, [profileId, profileReady, sidebarMode, chatsListShown])
 
   const setMainAreaWidth = useAppStore((s) => s.setMainAreaWidth)
 
@@ -256,7 +261,7 @@ export default function App() {
         }
         useAppStore.getState().activateProfile(bound)
       }).catch((error: unknown) => {
-        if (!disposed && !isSessionClosing(error)) setBootstrapError(error instanceof Error ? error.message : String(error))
+        if (!disposed && !isSessionClosing(error)) setBootstrapError(errorText(error))
       })
     return () => { disposed = true }
   }, [profileReady, bootstrapAttempt])
@@ -419,6 +424,16 @@ export default function App() {
       // Non-selected or legacy full-sync path (select/resnapshot use thread:view instead).
       window.mousse.orchestrator.onThreadMessages((snapshot) => {
         if (!isCurrentProfile()) return
+        // The rows a turn changed land like single messages: never the transcript a thread being opened waits for.
+        if (snapshot.partial) {
+          if (!isSelectedThread(snapshot.threadId)) {
+            for (const message of snapshot.messages) useAppStore.getState().holdOpeningMessage(snapshot.threadId, message)
+            return
+          }
+          messageUpdates.flush()
+          startTransition(() => applyThreadMessages(snapshot, profileId))
+          return
+        }
         if (isSelectedThread(snapshot.threadId)) messageUpdates.flush()
         // Restore events replace retired rows; hydration snapshots retain a live tail.
         // The store checks selection/profile atomically, including a switch in flight.
@@ -443,9 +458,9 @@ export default function App() {
       }),
       // The thread the window opened on is on a computer that cannot be reached: the window opens, and the thread says
       // it could not be read, with Retry.
-      window.mousse.threads.onViewFailed(({ threadId, reason }) => {
+      window.mousse.threads.onViewFailed(({ threadId, reason, kind }) => {
         if (!isCurrentProfile() || !isSelectedThread(threadId)) return
-        useAppStore.getState().failLoadedTranscript(threadId, reason)
+        useAppStore.getState().failLoadedTranscript(threadId, reason, kind)
         hydrationReceived = true
         finishHydration()
       }),
@@ -515,7 +530,7 @@ export default function App() {
       finishHydration()
     }).catch((error: unknown) => {
       // A window whose service connection is closing quits or reloads next; it shows nothing.
-      if (isCurrentProfile() && !isSessionClosing(error)) setBootstrapError(error instanceof Error ? error.message : String(error))
+      if (isCurrentProfile() && !isSessionClosing(error)) setBootstrapError(errorText(error))
     })
 
     const stopFollowingThreads = followPushedList({
@@ -664,6 +679,7 @@ export default function App() {
           ? <Suspense fallback={<div className="automations-page" hidden={!automationsOpen} />}><AutomationsPage /></Suspense>
           : <div className="automations-page" hidden={!automationsOpen} />)}
         {profileReady && usageOpen && <div className="usage-rail-page">
+          <ChatWallpaper />
           <Suspense fallback={null}><SubscriptionUsagePage key={profileId} onClose={() => setUsageOpen(false)} /></Suspense>
         </div>}
         <div className="app-workspace" data-workspace-swap={workspaceSwap ?? undefined} data-inbox-thread={inboxThread || undefined} style={{ display: railPageOpen && !inboxThread ? 'none' : 'flex', flex: 1, minWidth: 0, minHeight: 0 }}>
@@ -784,6 +800,8 @@ export default function App() {
       <ThreadRenameDialog />
       {/* New bot opens from the Chats sidebar, which can show while the pane is on Projects (after a restart). */}
       {profileReady && newBotOpen && <Suspense fallback={null}><NewBotDialogHost /></Suspense>}
+      {/* New chat or group and a bot's dialogs open from the Chats sidebar too, which can show beside a thread. */}
+      {profileReady && (newChatOpen || botDialogOpen) && <Suspense fallback={null}><ChatDialogsHost /></Suspense>}
 
       {/* A `mousse://pair` link that opened Mousse: the profile that joins, then Enter link. */}
       {profileReady && <PairLinkHost />}

@@ -7,6 +7,10 @@ import { routeLink } from '../../utils/chatLinks'
 import { botImageSource, fileNameOf, isImageAttachment } from './imageSources'
 import { fileImages, listeners, loadFileImage, type FileImage } from './fileImageCache'
 import { useBotFiles } from './botFilesHost'
+import { remoteBotPictureRef, useRemoteBotPicture } from './remoteBotPictures'
+import { pictureFailureLine } from '../../lib/pictureLoad'
+import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
+import { PictureNotShown } from '../../chat/components/agent-elements/picture-not-shown'
 
 export { adoptFilePreview, botFileImageUrl, resetBotFileImages } from './fileImageCache'
 
@@ -85,6 +89,13 @@ function FileThumb({ path, name, className }: { path: string; name: string; clas
   return <Thumb id={path} url={image?.url} name={name} failed={image?.failed} className={className} />
 }
 
+/** A picture in the files folder of a bot of another computer, inline, read from there; one that can't be says why. */
+function RemoteThumb({ botId, remote, name, computer }: { botId: string; remote: string; name: string; computer: string }) {
+  const state = useRemoteBotPicture(botId, remote)
+  if (state.step === 'failed') return <PictureNotShown label={name} title={name} why={pictureFailureLine(state.reason, computer)} />
+  return <Thumb id={`remote:${remote}`} url={state.step === 'ready' ? state.url : undefined} name={name} className="is-inline" />
+}
+
 type BotFiles = NonNullable<BotChatMessage['attachments']>
 
 /**
@@ -111,13 +122,20 @@ export function BotOtherFiles({ files }: { files: BotFiles }) {
 /**
  * An image in a message's text. A `data:` image (PNG, JPEG, GIF, WebP) or an image file of this computer shows as a
  * thumbnail; a web image is never loaded and shows as a link that opens in the browser; anything else is left out. A
- * bot of another computer names files there, never here: such an image shows as its name only.
+ * bot of another computer names files there, never here: one in its files folder is read from there, any other shows
+ * its name and that it is not in the bot's folder.
  */
 export function BotMarkdownImage({ src, alt }: { src?: string; alt?: string }) {
-  const remote = useBotFiles()?.remote
+  const host = useBotFiles()
   const source = botImageSource(src)
   if (source.kind === 'data') return <Thumb id={source.url} url={source.url} name={alt} className="is-inline" />
-  if (source.kind === 'file' && !remote) return <FileThumb path={source.path} name={alt?.trim() || fileNameOf(source.path)} className="is-inline" />
+  if (source.kind === 'file' && host?.remote) {
+    const name = alt?.trim() || fileNameOf(source.path)
+    const ref = remoteBotPictureRef(host.botId, source.path)
+    if (!ref) return <PictureNotShown label={name} title={source.path} why={pictureFailureLine('outside', host.computer ?? UNKNOWN_COMPUTER_NAME)} />
+    return <RemoteThumb botId={host.botId} remote={ref} name={name} computer={host.computer ?? UNKNOWN_COMPUTER_NAME} />
+  }
+  if (source.kind === 'file') return <FileThumb path={source.path} name={alt?.trim() || fileNameOf(source.path)} className="is-inline" />
   if (source.kind === 'link') {
     const label = alt?.trim() || new URL(source.url).hostname
     return <a className="bot-image-link" href={source.url} title={source.url} onClick={(event) => { event.preventDefault(); routeLink(source.url) }}>

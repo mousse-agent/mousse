@@ -1,3 +1,12 @@
+import type { WindowRoles } from '../windows/windowRoles'
+import type { BotTerminalCreated, BotTerminalRef } from '../../shared/bots/personal/terminal'
+import type { PillWindow } from '../pill/PillWindow'
+import { pasteText, undoPaste } from '../pill/textDelivery'
+import { ACCESSIBILITY_SETTINGS_URL } from '../pill/textDelivery/keys'
+import type { SystemAudioHost } from '../pill/systemAudio'
+import { forwardPillEvent, type PillFollowedBot } from '../pill/pillEvents'
+import type { PillShapeRect, PillShortcutStatus, PillSizeRequest } from '../../shared/pill'
+import type { PasteResult, UndoHandle, UndoResult } from '../../shared/pillTextDelivery'
 import { ROLLOUT_METHOD_LIST } from '../../shared/updateRollout'
 import type { BotTelling } from '../../shared/bots/personal/telling'
 import { registerAppletIpc } from '../applets/registerAppletIpc'
@@ -16,6 +25,7 @@ import { NET_LOCAL_METHODS } from '../../shared/net/local'
 import { NET_ENGINE_LOCAL_METHODS } from '../../shared/netEngine/local'
 import { BRIDGE_HUB_LOCAL_METHODS } from '../../shared/bridge/types'
 import { BRIDGE_ACTIVITY_METHODS } from '../../shared/bridge/deviceActivity'
+import { BRIDGE_LISTS_METHODS } from '../../shared/bridge/computerProjects'
 import { SPACES_LOCAL_METHODS } from '../../shared/spaces/local'
 import { BOTS_LOCAL_METHODS } from '../../shared/bots/space/local'
 import { BOTS_ELSEWHERE_METHODS, BOTS_PERSONAL_V2_METHODS, BOTS_WORK_METHODS } from '../../shared/bots/personal/methods'
@@ -47,7 +57,7 @@ import { randomUUID } from 'node:crypto'
 import type { WarmStartCache } from '../warmStartCache'
 import type { ProfilePublicDto } from '../../shared/profiles/types'
 import type { GuiMmsController, ReadOrder, ThreadSnapshotResult } from '../mms/GuiMmsController'
-import { updateOrders, type UpdateKind } from '../mms/updateOrder'
+import { UpdateOrder, updateOrders, type UpdateKind } from '../mms/updateOrder'
 import { PresentationState } from '../mms/PresentationState'
 import { bootstrapPresentation } from '../mms/bootstrapPresentation'
 import { coalescedRunner } from '../mms/coalescedRunner'
@@ -73,7 +83,8 @@ import { setGuestShortcuts } from '../menu/guestShortcutForward'
 import type { ShortcutOverrides } from '../../shared/commands'
 import { BrowserViewManager } from '../browser/BrowserViewManager'
 import type { AttachedBrowserHost } from '../browser/AttachedBrowserHost'
-import { domainObject } from '../../mms/protocol/domainRegistry'
+import { DomainRpcError, domainObject } from '../../mms/protocol/domainRegistry'
+import { ipcFailure, type IpcFailure } from '../../shared/ipcFailure'
 import { profileBrowserPartition } from '../browser/browserPolicy'
 import { ThreadActivityTracker } from '../data/ThreadActivityTracker'
 import { LOCAL_TTS_MODELS, type KokoroTtsModel, type ProviderSpeechRequest, type ProviderSpeechResult } from '../../shared/readAloud'
@@ -86,13 +97,15 @@ import {
 } from '../../shared/dictation'
 import { LocalModelManager, defaultLocalModelsRoot } from '../localModels/LocalModelManager'
 import { NativeTtsSlots } from '../readAloud/NativeTtsSlots'
+import { registerMicrophoneIpc } from './microphoneIpc'
+import { registerMeetingIpc } from './meetingIpc'
 import { kokoroOnnxFile, spawnVoiceEngine, voiceEnginePath } from '../readAloud/voiceEngineProcess'
 import type { KokoroFrontEnd } from '../readAloud/kokoroText'
 import type { PlatformRequestMethod, PlatformResponse } from '../../shared/platform'
 import { WORKFLOW_RUN_METHODS } from '../../shared/workflowRunPlatform'
 import { BROWSER_GUI_METHODS } from '../../shared/browser/host'
 import { BROWSER_VIEW_METHODS } from '../../shared/browser/threadView'
-import { BROWSER_ACCESS_METHODS } from '../../shared/browser/access'
+import { BROWSER_TAB_REQUEST_METHODS } from '../../shared/browser/tabRequests'
 import { BROWSER_SETUP_METHODS } from '../../shared/browser/setup'
 import {
   appearanceUsesAcrylic,
@@ -140,6 +153,7 @@ import {
 import { NotificationThreadIndex } from '../notifications/threadNotificationTarget'
 import { seenReporter, showsDone } from './threadSeen'
 import { playThreadCompletionSound } from '../notifications/completionSound'
+import { VoiceChatQuiet } from '../notifications/voiceChatQuiet'
 import { AttentionCounts, showAttentionCount } from '../attentionBadge'
 import type {
   BrowserBounds,
@@ -181,6 +195,7 @@ import type {
   ScheduledWebhookGrant,
   ThreadActivitySnapshot,
   Thread,
+  ThreadAnsweredAsInput,
   ThreadSearchResponse,
   ThreadActivityState,
   TurnState,
@@ -240,6 +255,14 @@ export interface GuiIpcServices {
   attachedBrowserHost?: AttachedBrowserHost
   repoRoot: string
   requestAppRestart?: () => Promise<void>
+  systemAudio?: SystemAudioHost
+  pill?: {
+    shortcutStatus?: () => PillShortcutStatus
+    getWindow(): Pick<PillWindow, 'window' | 'resize' | 'focusForTyping' | 'notifyHideRefused' | 'recordingStarted' | 'dragStart' | 'dragMove' | 'dragEnd' | 'setShape' | 'setPointerThrough'> | null
+    openMousse(): Promise<BrowserWindow | null>
+    hide(): Promise<void>
+    quit(): void
+  }
   /** `<home>/logs/gui-connection.log`: what happened to the windows' updates and each catch-up (#1042). */
   connectionLog?: Pick<GuiConnectionLog, 'write' | 'undeliverable'>
   /**
@@ -260,6 +283,13 @@ let warmStartViewListening = false
 const UNDELIVERED_CATCH_UP_DELAY_MS = 1_000
 
 /**
+ * Messages in one page of a long thread's older messages. A turn of agent work is often more than a hundred of them
+ * (each tool call is one), so the service's default of 100 brought less than a turn per page. The service also caps a
+ * page's bytes, and takes at most 500.
+ */
+const EARLIER_PAGE_MESSAGES = 300
+
+/**
  * The renderer feature bridge is deliberately smaller than the legacy GUI IPC
  * surface. New profile-scoped feature clients may only invoke registrations
  * owned by the platform domain layer through this list.
@@ -273,6 +303,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...ROLLOUT_METHOD_LIST,
   ...BRIDGE_HUB_LOCAL_METHODS,
   ...BRIDGE_ACTIVITY_METHODS,
+  ...BRIDGE_LISTS_METHODS,
   ...SPACES_LOCAL_METHODS,
   ...BOTS_LOCAL_METHODS,
   ...BOTS_PERSONAL_V2_METHODS,
@@ -289,17 +320,17 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...SPACE_ARCHIVE_METHODS,
   ...SPEECH_HOST_METHODS,
   ...SPEECH_REMOTE_METHODS,
-  ...BROWSER_ACCESS_METHODS,
+  ...BROWSER_TAB_REQUEST_METHODS,
   ...BROWSER_GUI_METHODS,
   ...BROWSER_VIEW_METHODS,
   ...BROWSER_SETUP_METHODS,
   ...WORKFLOW_RUN_METHODS,
   'workflows.list', 'workflows.get', 'workflows.getRevision', 'workflows.create',
-  'workflows.saveDraft', 'workflows.publish', 'workflows.archive',
+  'workflows.saveDraft', 'workflows.publish', 'workflows.archive', 'workflows.unarchive',
   'workflows.duplicate', 'workflows.importBundle', 'workflows.exportBundle',
   'workflows.validate', 'workflows.listRevisions', 'workflows.restoreRevision',
   'agentDefinitions.list', 'agentDefinitions.get', 'agentDefinitions.create',
-  'agentDefinitions.saveDraft', 'agentDefinitions.publish', 'agentDefinitions.archive',
+  'agentDefinitions.saveDraft', 'agentDefinitions.publish', 'agentDefinitions.archive', 'agentDefinitions.unarchive',
   'agentDefinitions.duplicate', 'agentDefinitions.importBundle',
   'agentDefinitions.exportBundle', 'agentDefinitions.validate', 'agentDefinitions.tryRun',
   'agentDefinitions.tryRunPending', 'agentDefinitions.tryRunAnswer',
@@ -309,7 +340,8 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'skills.importPackage', 'skills.exportPackage',
   'mcp.create', 'mcp.update', 'mcp.read', 'mcp.enable', 'mcp.delete',
   'mcp.testConnection', 'mcp.beginAuth', 'mcp.cancelAuth', 'mcp.revokeAuth',
-  'orchestrator.sendAccepted', 'runs.resumeNow', 'runs.cancelPause', 'threads.goal', 'threads.setHidden', 'threads.chainHold'
+  'orchestrator.sendAccepted', 'runs.resumeNow', 'runs.cancelPause', 'threads.goal', 'threads.setHidden', 'threads.chainHold',
+  'threads.dismissArchiveKept'
 ])
 
 class PlatformRequestError extends AppError {
@@ -357,6 +389,17 @@ async function withPendingChangesFailure<T>(run: () => Promise<T>): Promise<T | 
   }
 }
 
+/**
+ * A known error as the window receives it (`shared/ipcFailure.ts`): a refusal of the background service, a domain
+ * error or an `AppError` keeps its code, message and details. Any other error is thrown on as it is: Electron passes
+ * only its message, and its code (a Node one, such as `ENOENT`) says nothing a window may act on.
+ */
+function windowFailure(error: unknown): IpcFailure | undefined {
+  if (error instanceof MmsProtocolError || error instanceof AppError) return ipcFailure(serializeAppError(error))
+  if (error instanceof DomainRpcError) return ipcFailure(serializeAppError({ code: error.code, message: error.message, details: error.details }))
+  return undefined
+}
+
 function registerHandler(
   channel: string,
   handler: Parameters<typeof ipcMain.handle>[1]
@@ -368,6 +411,8 @@ function registerHandler(
       return await activeGuiMms.runWithSender(event.sender, () => handler(event, ...args))
     } catch (error) {
       noteUncertainOutcome(error)
+      const failure = windowFailure(error)
+      if (failure) return failure
       throw error
     }
   })
@@ -388,6 +433,14 @@ function stoppedByPerson(data: unknown): boolean {
  */
 export function supervisedWait(data: unknown): boolean {
   return (data as { supervised?: unknown } | null)?.supervised === true
+}
+
+/** The bot a window's bot-terminal call names, and the computer it runs on when it is not this one (`BotTerminalRef`). */
+function botTerminalRef(ref: unknown): BotTerminalRef {
+  const value = ref as Partial<BotTerminalRef> | null
+  if (!value || typeof value.botId !== 'string' || !value.botId || value.botId.length > 64) throw new Error('Invalid bot terminal')
+  if (value.node !== undefined && (typeof value.node !== 'string' || !value.node || value.node.length > 256)) throw new Error('Invalid terminal computer')
+  return { botId: value.botId, ...(value.node ? { node: value.node } : {}) }
 }
 
 function withThreadId<T extends object>(params: T, threadId: unknown): T & { threadId?: string } {
@@ -444,6 +497,7 @@ function normalizeSendContent(request: OrchestratorSendInput): {
   await?: 'ack'
   steer?: boolean
   steerRunId?: string
+  spoken?: true
 } {
   if (typeof request === 'string') return { content: request }
   return {
@@ -456,6 +510,7 @@ function normalizeSendContent(request: OrchestratorSendInput): {
       : {}),
     ...(request.expect && typeof request.expect === 'object' ? { expect: request.expect } : {}),
     ...(request.steer === true ? { steer: true, ...(typeof request.steerRunId === 'string' ? { steerRunId: request.steerRunId } : {}) } : {}),
+    ...(request.spoken === true ? { spoken: true } : {}),
     mode: request.mode,
     images: request.images
   }
@@ -494,11 +549,13 @@ export const REMOTE_PROVIDER_RESULTS: Readonly<Record<string, string>> = Object.
   'providers.instances.signIn': 'operation',
   'providers.instances.respondSignIn': 'ok',
   'providers.instances.signOut': 'snapshot',
-  'providers.instances.allowKnownProblem': 'snapshot',
   'providers.instances.recheck': 'snapshot',
   'providers.instances.refreshModels': 'snapshot',
   'providers.instances.refreshAllModels': 'results',
   'providers.instances.setModelPrefs': 'snapshot',
+  'providers.instances.modelRoute': 'route',
+  'providers.instances.setModelRoute': 'route',
+  'providers.instances.addPreview': '.',
   'providers.local.detect': 'rows',
   'providers.local.connect': '.',
   'providers.local.setModel': 'ok',
@@ -507,7 +564,7 @@ export const REMOTE_PROVIDER_RESULTS: Readonly<Record<string, string>> = Object.
 
 export function registerGuiIpc(
   services: GuiIpcServices,
-  getWindow: () => BrowserWindow | null
+  windows: WindowRoles
 ): { syncDaemonTurnSnapshot: (snap: unknown) => void } {
   const {
     guiMms,
@@ -517,9 +574,10 @@ export function registerGuiIpc(
     repoRoot,
     warmStart
   } = services
+  const getMainWindow = (): BrowserWindow | null => windows.getMain()
   activeGuiMms = guiMms
-  registerLinuxWindowResizeIpc(getWindow)
-  registerAppletIpc(registerHandler, guiMms, () => [getWindow()])
+  registerLinuxWindowResizeIpc(getMainWindow)
+  registerAppletIpc(registerHandler, guiMms, () => [getMainWindow()])
   registerMemoryDiagnosticsIpc(registerHandler, guiMms, { acrylic: () => appearanceUsesAcrylic(normalizeAppearance(settings.get().appearance)) })
 
   const browserHost = (event: Electron.IpcMainInvokeEvent): AttachedBrowserHost => {
@@ -546,6 +604,25 @@ export function registerGuiIpc(
 
   // Bot names seen in the Bot UI's replies, and the bot rows already announced, for bot notifications.
   const botNotifications = new BotNotificationIndex()
+  async function sendWithSpokenHint<T>(
+    method: 'orchestrator.send' | 'bots.chat.send',
+    params: Record<string, unknown>,
+    targetId: string,
+    spoken?: true
+  ): Promise<T> {
+    if (!spoken || isQualifiedId(targetId)) return guiMms.request<T>(method, params)
+    try {
+      return await guiMms.request<T>(method, { ...params, spoken })
+    } catch (error) {
+      // Older daemons reject the field before admission. Retry that refusal with the same request ID.
+      const [code, message] = method === 'orchestrator.send'
+        ? ['invalid_params', 'spoken is not allowed']
+        : ['unknown_field', 'Unexpected field: spoken']
+      if (!(error instanceof MmsProtocolError) || error.code !== code || error.message !== message) throw error
+      return guiMms.request<T>(method, params)
+    }
+  }
+
   const BOT_NAMED_REPLIES = new Set(['bots.personal.list', 'bots.create', 'bots.get', 'bots.update', 'bots.personal.pause', 'bots.personal.resume'])
   registerHandler('platform:request', async (event, request: unknown): Promise<PlatformResponse<unknown>> => {
     try {
@@ -568,7 +645,14 @@ export function registerGuiIpc(
       if (Buffer.byteLength(encoded, 'utf8') > 512 * 1024) {
         throw new PlatformRequestError('platform_params_too_large', 'Platform parameters exceed the size limit')
       }
-      const value = await guiMms.request(method, params)
+      const botSend = method === 'bots.chat.send' ? params as Record<string, unknown> | undefined : undefined
+      let value: unknown
+      if (botSend?.spoken === true && typeof botSend.botId === 'string') {
+        const { spoken, ...body } = botSend
+        value = await sendWithSpokenHint('bots.chat.send', body, botSend.botId, spoken)
+      } else {
+        value = await guiMms.request(method, params)
+      }
       if (BOT_NAMED_REPLIES.has(method)) {
         const profileId = guiMms.getWindowBindingForSender(event.sender.id)?.profileId
         if (profileId) botNotifications.note(profileId, value)
@@ -594,10 +678,10 @@ export function registerGuiIpc(
   const windowPresentations = new Map<number, PresentationState>()
   const windowSettings = new Map<number, MousseSettings>()
   // The application menu and the key gate show the shortcuts of the profile this window is bound to.
-  const rememberWindowSettings = (senderId: number, next: MousseSettings): void => {
+  const rememberWindowSettings = (senderId: number, next: MousseSettings, updateMenu = true): void => {
     windowSettings.set(senderId, next)
     shortcutsByWindow.set(senderId, next.shortcuts ?? {})
-    refreshApplicationMenu(next.shortcuts)
+    if (updateMenu) refreshApplicationMenu(next.shortcuts)
   }
   const currentPresentation = (): PresentationState => {
     const senderId = guiMms.getCurrentSenderId()
@@ -617,9 +701,171 @@ export function registerGuiIpc(
     }
     return state
   }
+  const pillPresentations = new WeakMap<BrowserWindow, PresentationState>()
+  const pillPresentation = (win: BrowserWindow): PresentationState => {
+    let state = pillPresentations.get(win)
+    if (!state) {
+      state = new PresentationState()
+      pillPresentations.set(win, state)
+    }
+    return state
+  }
+  /** The bot whose chat the pill's voice chat talks in (`pill:followBot`), per pill window. */
+  const pillFollowedBots = new WeakMap<BrowserWindow, PillFollowedBot>()
+  const isPillSender = (senderId: number): boolean => {
+    const win = windowBySender(senderId)
+    return !!win && windows.roleOf(win) === 'pill'
+  }
+  const requirePill = (senderId: number) => {
+    const pill = services.pill?.getWindow()
+    if (!pill || pill.window.isDestroyed() || pill.window.webContents.id !== senderId ||
+        windows.roleOf(pill.window) !== 'pill') {
+      throw new Error('This action is only available in the pill.')
+    }
+    return pill
+  }
+  const threadIdFromPill = (threadId: unknown): string => {
+    if (typeof threadId !== 'string' || !threadId.trim()) throw new Error('Choose a thread first.')
+    return threadId
+  }
+  registerHandler('pill:shortcutStatus', (): PillShortcutStatus =>
+    services.pill?.shortcutStatus?.() ?? { waylandFallback: false, bindings: {} })
+  registerHandler('pill:resize', (event, size: PillSizeRequest) => {
+    const pill = requirePill(event.sender.id)
+    if (!size || !['bead', 'composer', 'toast', 'menu'].includes(size.layout) ||
+        ![size.width, size.height, size.beadSize].every((value) => Number.isSafeInteger(value) && value > 0) ||
+        size.beadSize > Math.min(size.width, size.height)) {
+      throw new Error('The pill needs a valid content size.')
+    }
+    return pill.resize(size)
+  })
+  // A drag of the bot's face: the page says when it starts, where the pointer goes on screen, and when it ends.
+  const pointerOf = (pointer: unknown): { x: number; y: number } => {
+    const { x, y } = (pointer ?? {}) as { x?: unknown; y?: unknown }
+    if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) {
+      throw new Error('The pill needs the pointer\'s screen point.')
+    }
+    return { x, y }
+  }
+  registerHandler('pill:dragStart', (event, pointer: unknown) => requirePill(event.sender.id).dragStart(pointerOf(pointer)))
+  registerHandler('pill:dragMove', (event, pointer: unknown) => requirePill(event.sender.id).dragMove(pointerOf(pointer)))
+  registerHandler('pill:dragEnd', (event) => requirePill(event.sender.id).dragEnd())
+  registerHandler('pill:setShape', (event, rects: unknown) => {
+    const pill = requirePill(event.sender.id)
+    const valid = Array.isArray(rects) && rects.length <= 32 && rects.every((rect) => {
+      const { x, y, width, height } = (rect ?? {}) as Record<string, unknown>
+      return [x, y, width, height].every((value) => typeof value === 'number' && Number.isFinite(value)) &&
+        (width as number) >= 0 && (height as number) >= 0
+    })
+    if (!valid) throw new Error('The pill needs up to 32 rectangles for its shape.')
+    pill.setShape((rects as PillShapeRect[]).map(({ x, y, width, height }) => ({ x, y, width, height })))
+  })
+  registerHandler('pill:setPointerThrough', (event, through: unknown) => {
+    if (typeof through !== 'boolean') throw new Error('The pill needs to say whether clicks go through it.')
+    requirePill(event.sender.id).setPointerThrough(through)
+  })
+  let pillDeliveriesInFlight = 0
+  const deliverWithoutFocusing = async <T>(pill: ReturnType<typeof requirePill>, deliver: () => Promise<T>): Promise<T> => {
+    pillDeliveriesInFlight += 1
+    try {
+      if (pill.window.isFocused()) pill.focusForTyping(false)
+      return await deliver()
+    } finally {
+      pillDeliveriesInFlight -= 1
+    }
+  }
+  registerHandler('pill:focusForTyping', (event, typing: boolean) => {
+    const pill = requirePill(event.sender.id)
+    if (typing === true && pillDeliveriesInFlight > 0) return false
+    return pill.focusForTyping(typing === true)
+  })
+  const pillUndo = new WeakMap<BrowserWindow, UndoHandle>()
+  registerHandler('pill:deliverText', async (event, text: unknown): Promise<PasteResult> => {
+    const pill = requirePill(event.sender.id)
+    if (typeof text !== 'string') throw new Error('Dictation text must be a string.')
+    if (!text) return pasteText(text)
+    const result = await deliverWithoutFocusing(pill, () => pasteText(text))
+    if (result.status === 'sent') pillUndo.set(pill.window, result.undo)
+    else if (result.status !== 'empty') pillUndo.delete(pill.window)
+    return result
+  })
+  registerHandler('pill:undoDelivery', (event): Promise<UndoResult> | UndoResult => {
+    const pill = requirePill(event.sender.id)
+    const undo = pillUndo.get(pill.window)
+    if (!undo) return { status: 'refused', reason: 'expired-undo' }
+    return deliverWithoutFocusing(pill, () => undoPaste(undo))
+  })
+  registerHandler('pill:openInputPermissionSettings', async (event): Promise<boolean> => {
+    requirePill(event.sender.id)
+    if (process.platform !== 'darwin') return false
+    await shell.openExternal(ACCESSIBILITY_SETTINGS_URL)
+    return true
+  })
+  registerHandler('pill:setCurrentThread', (event, threadId: unknown) => {
+    const pill = requirePill(event.sender.id)
+    pillPresentation(pill.window).setActiveThreadId(threadId === null ? null : threadIdFromPill(threadId))
+  })
+  registerHandler('pill:followBot', (event, target: unknown) => {
+    const pill = requirePill(event.sender.id)
+    const { botId, homeThreadId } = (target ?? {}) as { botId?: unknown; homeThreadId?: unknown }
+    if (target === null) pillFollowedBots.delete(pill.window)
+    else if (typeof botId === 'string' && botId) {
+      pillFollowedBots.set(pill.window, { botId, ...(typeof homeThreadId === 'string' && homeThreadId ? { homeThreadId } : {}) })
+    } else throw new Error('Choose a bot first.')
+  })
+  registerHandler('pill:openBot', async (event, botId: unknown) => {
+    requirePill(event.sender.id)
+    if (typeof botId !== 'string' || !botId) throw new Error('Choose a bot first.')
+    const win = await services.pill?.openMousse()
+    if (!win || win.isDestroyed()) throw new Error('The main Mousse window could not open.')
+    const mainProfile = guiMms.getWindowBindingForSender(win.webContents.id)?.profileId
+    const pillProfile = guiMms.getWindowBindingForSender(event.sender.id)?.profileId
+    if (mainProfile && pillProfile && mainProfile !== pillProfile) {
+      throw new Error("Switch the main Mousse window to the pill's profile to open this bot.")
+    }
+    win.webContents.send('notifications:openBot', botId)
+  })
+  registerHandler('pill:openThread', async (event, requestedId: unknown) => {
+    requirePill(event.sender.id)
+    const threadId = threadIdFromPill(requestedId)
+    const win = await services.pill?.openMousse()
+    if (!win || win.isDestroyed()) throw new Error('The main Mousse window could not open.')
+    const mainProfile = guiMms.getWindowBindingForSender(win.webContents.id)?.profileId
+    const pillProfile = guiMms.getWindowBindingForSender(event.sender.id)?.profileId
+    if (mainProfile && pillProfile && mainProfile !== pillProfile) {
+      throw new Error("Switch the main Mousse window to the pill's profile to open this thread.")
+    }
+    win.webContents.send('app:openThread', threadId)
+  })
+  registerHandler('pill:openMousse', async (event) => {
+    requirePill(event.sender.id)
+    await services.pill?.openMousse()
+  })
+  registerHandler('pill:hide', async (event) => {
+    const pill = requirePill(event.sender.id)
+    try {
+      await services.pill?.hide()
+    } catch (error) {
+      if (!(error instanceof MmsProtocolError) || error.code !== 'meeting_recording') throw error
+      pill.notifyHideRefused()
+    }
+  })
+  registerHandler('pill:quit', (event) => {
+    requirePill(event.sender.id)
+    services.pill?.quit()
+  })
 
   // Thread rows the main process has seen, so a notification knows whether its thread is a subagent.
   const notificationThreads = new NotificationThreadIndex()
+  // One microphone use at a time, across windows and profiles. A voice chat's claim also says which conversation it talks
+  // in, so that conversation's replies, which it speaks, do not alert as well.
+  const microphones = registerMicrophoneIpc(registerHandler)
+  const voiceChatQuiet = new VoiceChatQuiet(() => {
+    const running = microphones.voiceChat()
+    if (!running || running.owner.isDestroyed()) return undefined
+    const profileId = guiMms.getWindowBindingForSender(running.owner.id)?.profileId ?? currentProfileKey()
+    return { session: running.session, profileId, conversation: running.conversation }
+  })
   // How many threads need the person in each window, for the dock or taskbar badge.
   const attentionCounts = new AttentionCounts()
   // Done is "finished, and you haven't seen it": a window that opens a thread, or shows it in focus, clears it everywhere.
@@ -649,7 +895,7 @@ export function registerGuiIpc(
     if (channel === 'projects:updated') notificationThreads.noteProjects(targetProfileId ?? currentProfileKey(), data)
     warmStart?.observe(targetProfileId, channel, data)
     for (const win of BrowserWindow.getAllWindows()) {
-      if (!win.isDestroyed()) {
+      if (!win.isDestroyed() && windows.roleOf(win) !== 'pill') {
         if (targetProfileId) {
           const binding = guiMms.getWindowBindingForSender(win.webContents.id)
           if (!binding || binding.profileId !== targetProfileId) continue
@@ -663,7 +909,7 @@ export function registerGuiIpc(
     threadId: string,
     kind: ThreadNotificationKind,
     activeThreadId: string | null,
-    targetWindow = getWindow(),
+    targetWindow = getMainWindow(),
     profileSettings = settings.get(),
     profileId = currentProfileKey()
   ): void => {
@@ -671,8 +917,14 @@ export function registerGuiIpc(
     // the sidebar is quiet too, unless the person chose to hear about bot threads.
     const about = notificationThreads.resolve(profileId, threadId, kind, profileSettings.notifications?.botThreads === true)
     if (!about) return
-    const content = getThreadNotificationPresentation(kind, profileSettings)
     const win = targetWindow
+    const voice = voiceChatQuiet.decide({ profileId, threadIds: [threadId, about.threadId] }, kind)
+    if (voice !== 'alert') {
+      // Voice chat spoke this reply: the person heard it, so it is seen, and its Done marker does not count as unread.
+      if (voice === 'spoken' && win && !win.isDestroyed()) reportSeen(win.webContents.id, about.threadId)
+      return
+    }
+    const content = getThreadNotificationPresentation(kind, profileSettings)
     const isFocused = win?.isFocused() ?? false
     const viewingThread = activeThreadId === about.threadId || (about.viaThreadId !== undefined && activeThreadId === about.viaThreadId)
     const plan = planThreadNotification(threadNotificationChannels(profileSettings.notifications, kind), {
@@ -771,6 +1023,7 @@ export function registerGuiIpc(
     tellingBanners.delete(key)
     if (!telling.rows.length) return
     const botId = telling.rows[0]!.botId
+    if (voiceChatQuiet.decide({ profileId, botId }, telling.kind) !== 'alert') return
     const channels = { ...threadNotificationChannels(profileSettings.notifications, telling.kind), toast: false }
     channels.sound &&= telling.sound
     const viewing = BrowserWindow.getAllWindows().some(w => !w.isDestroyed() && w.isFocused() &&
@@ -806,6 +1059,7 @@ export function registerGuiIpc(
     if (quiet === true) return
     const kind = botNotificationKind(message)
     if (!kind || !botNotifications.first(profileId, message.id)) return
+    if (voiceChatQuiet.decide({ profileId, botId }, kind) !== 'alert') return
     const channels = { ...threadNotificationChannels(profileSettings.notifications, kind), toast: false }
     const plan = planThreadNotification(channels, {
       windowFocused: win.isFocused(),
@@ -842,7 +1096,7 @@ export function registerGuiIpc(
       body: `${device} opened an editor connection to this computer. It is the same as shell access, and you can turn it off for ${device} in Devices.`
     })
     notification.on('click', () => {
-      const win = getWindow()
+      const win = getMainWindow()
       if (win && !win.isDestroyed()) {
         if (win.isMinimized()) win.restore()
         win.show()
@@ -860,7 +1114,7 @@ export function registerGuiIpc(
       body: `Let ${device}’s editor connect to this computer? Gives shell access.`
     })
     notification.on('click', () => {
-      const win = getWindow()
+      const win = getMainWindow()
       if (win && !win.isDestroyed()) {
         if (win.isMinimized()) win.restore()
         win.show()
@@ -880,7 +1134,7 @@ export function registerGuiIpc(
         : `${device} opened a terminal on this computer.`
     })
     notification.on('click', () => {
-      const win = getWindow()
+      const win = getMainWindow()
       if (win && !win.isDestroyed()) {
         if (win.isMinimized()) win.restore()
         win.show()
@@ -898,7 +1152,7 @@ export function registerGuiIpc(
       body: `${device} is working on this computer's threads${threadName ? ` (${threadName})` : ''}. Open Settings, Devices to limit what it can do.`
     })
     notification.on('click', () => {
-      const win = getWindow()
+      const win = getMainWindow()
       if (win && !win.isDestroyed()) {
         if (win.isMinimized()) win.restore()
         win.show()
@@ -916,7 +1170,7 @@ export function registerGuiIpc(
       body: `${device} opened a folder${projectName ? ` (${projectName})` : ''} as a project on this computer. Open Settings, Devices to see what it did and to limit it.`
     })
     notification.on('click', () => {
-      const win = getWindow()
+      const win = getMainWindow()
       if (win && !win.isDestroyed()) {
         if (win.isMinimized()) win.restore()
         win.show()
@@ -986,16 +1240,28 @@ export function registerGuiIpc(
     return senderId === null ? orderOfAnswer(answer, guiMms.hello?.instanceId, threadId) : orderOfAnswer(answer, guiMms.instanceForSender?.(senderId), threadId)
   }
 
-  /** Update per-profile live state for a window session before bridging it. Returns true when already broadcast. */
+  // Pill events and reads can see a transition before the main connection. Keep their activity and read order separate
+  // so they cannot consume the transition the main window uses to tell the person a turn ended or needs them.
+  const pillActivity = new WeakMap<BrowserWindow, { profileId: string; tracker: ThreadActivityTracker; order: UpdateOrder }>()
+  const activityForWindow = (win: BrowserWindow | undefined, profileId: string) => {
+    if (!win || windows.roleOf(win) !== 'pill') return { tracker: activityTrackerFor(profileId), order: orderFor(profileId) }
+    const held = pillActivity.get(win)
+    if (held?.profileId === profileId) return held
+    const activity = { profileId, tracker: new ThreadActivityTracker(), order: new UpdateOrder() }
+    pillActivity.set(win, activity)
+    return activity
+  }
+
+  /** Update live state for a window session before bridging it. Returns true when already sent. */
   const routeWindowState = (
     event: ProtocolEvent,
     profileId: string,
     target: (channel: string, data: unknown) => void,
+    activity: ReturnType<typeof activityForWindow>,
     instance?: string
   ): boolean => {
-    const tracker = activityTrackerFor(profileId)
-    const order = orderFor(profileId)
     if (event.type === 'activity' || event.type === 'activity.snapshot') {
+      const { tracker, order } = activity
       const data = event.data as { state?: ThreadActivityState; activity?: ThreadActivitySnapshot } | null
       if (event.type === 'activity' && event.threadId && data?.state) {
         tracker.setState(event.threadId, data.state)
@@ -1010,6 +1276,7 @@ export function registerGuiIpc(
       return true
     }
     if (event.type === 'turn.state' || event.type === 'turn.snapshot' || event.type === 'turns.state' || event.type === 'turns.snapshot') {
+      const order = orderFor(profileId)
       const raw = event.data as (TurnState & { state?: TurnState; snapshot?: TurnStateSnapshot; turns?: TurnStateSnapshot }) | null
       const state = raw?.state ?? raw
       const snapshot = raw?.snapshot ?? raw?.turns ?? (event.type === 'turn.state' ? undefined : raw as unknown as TurnStateSnapshot)
@@ -1182,7 +1449,7 @@ export function registerGuiIpc(
       if (next) {
         try {
           settings.set(next)
-          applyWindowAccentBackground(getWindow(), next)
+          applyWindowAccentBackground(getMainWindow(), next)
         } catch {
           /* chrome mirror best-effort */
         }
@@ -1199,7 +1466,7 @@ export function registerGuiIpc(
       if (info?.kind === 'remote-project') notifyRemoteProject(device, typeof info.projectName === 'string' ? info.projectName : '')
     }
     if (event.type === 'ui.focus-intent') {
-      const win = getWindow()
+      const win = getMainWindow()
       if (win && !win.isDestroyed()) {
         if (win.isMinimized()) win.restore()
         win.show()
@@ -1231,7 +1498,7 @@ export function registerGuiIpc(
   guiMms.on('window-connection-event', ({ senderId, event }: { senderId: number; event: import('../../mms/protocol/types').ProtocolConnectionEvent }) => {
     const win = BrowserWindow.getAllWindows().find(candidate => candidate.webContents.id === senderId)
     const binding = guiMms.getWindowBindingForSender(senderId)
-    if (!win || win.isDestroyed() || !binding ||
+    if (!win || win.isDestroyed() || windows.roleOf(win) === 'pill' || !binding ||
       event.profileId !== binding.profileId || event.profileEpoch !== binding.epoch) return
     if (event.type === 'mcp.auth-url') {
       void guiMms.runWithSender(win.webContents, () => dispatchMcpAuthBrowser(
@@ -1255,6 +1522,16 @@ export function registerGuiIpc(
     const win = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === senderId)
     if (!win || win.isDestroyed()) return
     const binding = guiMms.getWindowBindingForSender(senderId)
+    if (windows.roleOf(win) === 'pill') {
+      if (binding && event.profileId === binding.profileId) {
+        if (!replay && event.type === 'meetings.activeChanged' && (event.data as { active?: boolean } | null)?.active) {
+          const pill = services.pill?.getWindow()
+          if (pill?.window === win) pill.recordingStarted()
+        }
+        forwardPillEvent(event, pillPresentation(win), (channel, data) => win.webContents.send(channel, data), pillFollowedBots.get(win))
+      }
+      return
+    }
     if (!binding && event.profileId) {
       // A profile switch: the new profile's replay arrives while it is in progress, and the window reads that profile
       // in full once it ends. Nothing is lost, so nothing is logged or caught up.
@@ -1286,16 +1563,18 @@ export function registerGuiIpc(
     if (!event.threadId || event.threadId === senderPresentation.getActiveThreadId()) {
       queueMicrotask(() => noteShown(senderId))
     }
+    const isMain = windows.roleOf(win) === 'main'
     const target = (channel: string, data: unknown): void => {
       if (win.isDestroyed()) return
-      warmStart?.observe(binding.profileId, channel, data)
+      if (isMain) warmStart?.observe(binding.profileId, channel, data)
       win.webContents.send(channel, data)
     }
-    const tracker = activityTrackerFor(binding.profileId)
+    const activity = activityForWindow(win, binding.profileId)
+    const { tracker } = activity
     const previousActivity = event.type === 'activity' && event.threadId
       ? tracker.getState(event.threadId)
       : undefined
-    const routedState = routeWindowState(event, binding.profileId, target, instance)
+    const routedState = routeWindowState(event, binding.profileId, target, activity, instance)
     // A thread that finishes while a focused window shows it was seen as it finished.
     if (event.type === 'activity' || event.type === 'activity.snapshot') reportSeenIfDone(win)
     if (event.type === 'threads.updated') notificationThreads.note(binding.profileId, event.data)
@@ -1311,7 +1590,7 @@ export function registerGuiIpc(
         (threadId) => !notificationThreads.isUnwatchedTranscriptThread(binding.profileId, threadId)
       )
     }
-    if (event.type === 'activity' && event.threadId) {
+    if (isMain && event.type === 'activity' && event.threadId) {
       const state = (event.data as { state?: ThreadActivityState } | null)?.state
       // Working → Waiting is still the same work cycle; only its end notifies. A scheduled occurrence's end is the
       // automation's to announce (`scheduled.runEnded`, as its Tell me says), unless it stopped to ask.
@@ -1333,16 +1612,18 @@ export function registerGuiIpc(
         )
       }
     }
-    if (event.type === 'bots.tell' && !replay) notifyTelling(event.data as BotTelling, win, windowSettings.get(senderId) ?? settings.get(), binding.profileId, event.sequence, instance)
-    if (event.type === 'bots.message' && !replay && !guiMms.tellsForSender?.(senderId)) notifyBot(event.data, win, windowSettings.get(senderId) ?? settings.get(), binding.profileId)
-    if (event.type === 'scheduled.runEnded' && !replay) notifyAutomationRun(event.data, win, presentationForSender(senderId).getActiveThreadId(), windowSettings.get(senderId) ?? settings.get())
+    if (isMain && !replay) {
+      if (event.type === 'bots.tell') notifyTelling(event.data as BotTelling, win, windowSettings.get(senderId) ?? settings.get(), binding.profileId, event.sequence, instance)
+      if (event.type === 'bots.message' && !guiMms.tellsForSender?.(senderId)) notifyBot(event.data, win, windowSettings.get(senderId) ?? settings.get(), binding.profileId)
+      if (event.type === 'scheduled.runEnded') notifyAutomationRun(event.data, win, senderPresentation.getActiveThreadId(), windowSettings.get(senderId) ?? settings.get())
+    }
     if (event.type === 'questions.pending' && event.threadId && isThreadActivityActive(tracker.getState(event.threadId))) {
       // A question asked without waiting leaves the thread working: the person is told, and the agent carries on.
       if ((event.data as { wait?: unknown } | null)?.wait !== false) {
         tracker.setState(event.threadId, 'awaiting_input')
         target('threads:activity', tracker.getSnapshot())
       }
-      if (!replay && !supervisedWait(event.data)) notifyThread(
+      if (isMain && !replay && !supervisedWait(event.data)) notifyThread(
         event.threadId,
         'question',
         presentationForSender(senderId).getActiveThreadId(),
@@ -1354,8 +1635,8 @@ export function registerGuiIpc(
     if (event.type === 'settings.changed') {
       const next = (event.data as { settings?: MousseSettings } | null)?.settings
       if (next) {
-        rememberWindowSettings(senderId, next)
-        if (binding.profileId === guiMms.getBaseBinding()?.profileId) {
+        rememberWindowSettings(senderId, next, isMain)
+        if (isMain && binding.profileId === guiMms.getBaseBinding()?.profileId) {
           try {
             settings.set(next)
           } catch {
@@ -1365,7 +1646,7 @@ export function registerGuiIpc(
         applyWindowAccentBackground(win, next)
       }
     }
-    if (event.type === 'ui.focus-intent') {
+    if (isMain && event.type === 'ui.focus-intent') {
       if (win.isMinimized()) win.restore()
       win.show()
       win.focus()
@@ -1443,6 +1724,33 @@ export function registerGuiIpc(
   const windowBySender = (senderId: number): BrowserWindow | undefined =>
     BrowserWindow.getAllWindows().find((candidate) => !candidate.isDestroyed() && candidate.webContents.id === senderId)
 
+  const catchUpPill = coalescedRunner(async (senderId: number) => {
+    const win = windowBySender(senderId)
+    const binding = guiMms.getWindowBindingForSender(senderId)
+    if (!win || windows.roleOf(win) !== 'pill' || !binding) return
+    const presentation = pillPresentation(win)
+    const threadId = presentation.getActiveThreadId()
+    try {
+      if (threadId) {
+        const snap = await guiMms.snapshotThreadForSender(senderId, threadId)
+        if (!win.isDestroyed() && presentation.getActiveThreadId() === threadId &&
+            guiMms.getWindowBindingForSender(senderId)?.epoch === binding.epoch) {
+          win.webContents.send('orchestrator:thread-messages', { threadId, messages: snap.messages, replace: true, earlier: snap.earlier })
+          win.webContents.send('orchestrator:turn-state', resnapshotTurnState(threadId, snap, undefined))
+          for (const question of snap.pendingQuestions ?? []) {
+            win.webContents.send('orchestrator:questionsPending', { ...question, threadId })
+          }
+        }
+      } else {
+        // Clear the connection's gap flag. There is no open transcript to read.
+        await guiMms.activityForSender(senderId, true)
+      }
+      if (!win.isDestroyed()) win.webContents.send('bots:changed', {})
+    } catch (error) {
+      linkLog.write('pill.catch-up.failed', { window: senderId, error: describeLinkError(error) })
+    }
+  })
+
   /** Whether the window's shown thread has a turn that looks active there: what the quiet-turn watch follows. */
   const noteShown = (senderId: number): void => {
     const binding = guiMms.getWindowBindingForSender(senderId)
@@ -1450,7 +1758,7 @@ export function registerGuiIpc(
     const threadId = presentationForSender(senderId).getActiveThreadId()
     const active = Boolean(threadId) && (
       isTurnStoppable(turnStateMapFor(binding.profileId).get(threadId!)) ||
-      isThreadActivityActive(activityTrackerFor(binding.profileId).getState(threadId!))
+      isThreadActivityActive(activityForWindow(windowBySender(senderId), binding.profileId).tracker.getState(threadId!))
     )
     quietWatch.setShown(senderId, threadId, active)
   }
@@ -1465,11 +1773,11 @@ export function registerGuiIpc(
    * Every thread's status from the service, through the window's connection. A thread main applied a newer status
    * update about (sent after the service read, arrived before its answer) keeps it (#1042). Returns how many moved.
    */
-  const readStatuses = async (senderId: number, profileId: string, clearsGap: boolean): Promise<number> => {
-    const tracker = activityTrackerFor(profileId)
+  const readStatuses = async (win: BrowserWindow, profileId: string, clearsGap: boolean): Promise<number> => {
+    const { tracker, order } = activityForWindow(win, profileId)
     const before = tracker.getSnapshot()
-    const answer = await guiMms.activityForSender(senderId, clearsGap)
-    tracker.reconcileSnapshot(answer.activity, (threadId) => !answerApplies(profileId, 'activity', answer, threadId))
+    const answer = await guiMms.activityForSender(win.webContents.id, clearsGap)
+    tracker.reconcileSnapshot(answer.activity, (threadId) => !order.mayApply('activity', answer, threadId))
     const after = tracker.getSnapshot()
     return new Set([...Object.keys(before), ...Object.keys(after)].filter((id) => before[id] !== after[id])).size
   }
@@ -1544,10 +1852,10 @@ export function registerGuiIpc(
     const threadWaits = computerWait.waiting(senderId, activeId) && !reasons.includes(COMPUTER_RETRY)
     const target = (channel: string, data: unknown): void => {
       if (win.isDestroyed()) return
-      warmStart?.observe(profileId, channel, data)
+      if (windows.roleOf(win) === 'main') warmStart?.observe(profileId, channel, data)
       win.webContents.send(channel, data)
     }
-    const tracker = activityTrackerFor(profileId)
+    const { tracker } = activityForWindow(win, profileId)
     const activityBefore = activeId ? tracker.getState(activeId) ?? 'idle' : undefined
     const turnBefore = activeId ? turnStateMapFor(profileId).get(activeId) : undefined
     const changed: string[] = []
@@ -1556,7 +1864,7 @@ export function registerGuiIpc(
     // The missed events may have changed any thread's status (a turn ended, the service restarted): read them all
     // again, so the sidebar's Working and Done marks are the service's.
     try {
-      const moved = await readStatuses(senderId, profileId, !activeId || threadWaits)
+      const moved = await readStatuses(win, profileId, !activeId || threadWaits)
       if (moved) changed.push(`activity:${moved}`)
       target('threads:activity', tracker.getSnapshot())
     } catch (error) {
@@ -1697,14 +2005,15 @@ export function registerGuiIpc(
         return
       }
       const activeId = presentationForSender(senderId).getActiveThreadId()
+      const { tracker, order } = activityForWindow(win, binding.profileId)
       const answersGap = reasons.includes('gap')
       if (activeId && computerWait.waiting(senderId, activeId)) {
         // The shown thread's computer cannot be reached and its own wait reads it again. A gap reads every thread's
         // status, which answers the gap flag: the flag a failed read left would otherwise ask again on every update.
         if (answersGap) {
           try {
-            await readStatuses(senderId, binding.profileId, true)
-            if (!win.isDestroyed()) win.webContents.send('threads:activity', activityTrackerFor(binding.profileId).getSnapshot())
+            await readStatuses(win, binding.profileId, true)
+            if (!win.isDestroyed()) win.webContents.send('threads:activity', tracker.getSnapshot())
           } catch (error) {
             linkLog.write('check.failed', { window: senderId, reasons, read: 'activity', error: describeLinkError(error) })
           }
@@ -1726,28 +2035,28 @@ export function registerGuiIpc(
       if (answersGap) {
         // Every thread's status is small to read: after a gap the sidebar's marks are the service's again.
         try {
-          await readStatuses(senderId, binding.profileId, false)
-          if (!win.isDestroyed()) win.webContents.send('threads:activity', activityTrackerFor(binding.profileId).getSnapshot())
+          await readStatuses(win, binding.profileId, false)
+          if (!win.isDestroyed()) win.webContents.send('threads:activity', tracker.getSnapshot())
         } catch (error) {
           linkLog.write('check.failed', { window: senderId, reasons, read: 'activity', error: describeLinkError(error) })
         }
       }
       const status = await statusRead
       const held = turnStateMapFor(binding.profileId).get(activeId)
-      const shownActive = isTurnStoppable(held) || isThreadActivityActive(activityTrackerFor(binding.profileId).getState(activeId))
+      const shownActive = isTurnStoppable(held) || isThreadActivityActive(tracker.getState(activeId))
       const serviceActive = status.turnState
         ? isTurnStoppable(status.turnState)
         : status.activeTurn.active || status.activeTurn.running
       // What main applied after the service read wins over the answer: the window is not behind on it.
       const turnCurrent = !answerApplies(binding.profileId, 'turn', status, activeId)
-      const statusCurrent = !answerApplies(binding.profileId, 'activity', status, activeId)
+      const statusCurrent = !order.mayApply('activity', status, activeId)
       const behind: string[] = []
       if (!turnCurrent && (status.turnState ? turnBehind(held, status.turnState, status.turnHeld) : isTurnStoppable(held) !== serviceActive)) behind.push('turn-differs')
       if (!turnCurrent && !statusCurrent && shownActive && !serviceActive && status.activity !== undefined && !isThreadActivityActive(status.activity as ThreadActivityState)) behind.push('ended')
       if (!behind.length) {
         // The thread's activity tells a turn that is running, or a finished turn whose thread still works (its
         // subagents, a checkpoint), from a window that shows Working the service does not.
-        if (reasons.includes('quiet')) linkLog.write('check.running', { window: senderId, thread: activeId, reasons, phase: status.turnState?.phase ?? null, activity: status.activity ?? null, shown: activityTrackerFor(binding.profileId).getState(activeId) ?? 'idle', newer: turnCurrent || undefined })
+        if (reasons.includes('quiet')) linkLog.write('check.running', { window: senderId, thread: activeId, reasons, phase: status.turnState?.phase ?? null, activity: status.activity ?? null, shown: tracker.getState(activeId) ?? 'idle', newer: turnCurrent || undefined })
         return
       }
       linkLog.write('check.behind', { window: senderId, thread: activeId, reasons, found: behind, shown: held?.phase ?? null, service: status.turnState?.phase ?? null })
@@ -1768,6 +2077,7 @@ export function registerGuiIpc(
   })
   /** Runs the cheap check for a window; `reason` says why, in the log. */
   function requestCheck(senderId: number, reason: string): void {
+    if (isPillSender(senderId)) return
     let reasons = checkReasons.get(senderId)
     if (!reasons) {
       reasons = new Set()
@@ -1782,6 +2092,12 @@ export function registerGuiIpc(
   })
 
   guiMms.on('window-resnapshot', ({ senderId, subscribed }: { senderId: number; subscribed?: boolean }) => {
+    const win = windowBySender(senderId)
+    if (win && !win.isDestroyed()) win.webContents.send('meetings:activeChanged')
+    if (isPillSender(senderId)) {
+      void catchUpPill(senderId)
+      return
+    }
     // The service's replay no longer held what the window missed: read it all again.
     if (subscribed) {
       requestCatchUp(senderId, 'gap')
@@ -1795,11 +2111,23 @@ export function registerGuiIpc(
   })
   // The window's own connection dropped and was opened again: everything since is unknown.
   guiMms.on('window-session-reopened', ({ senderId }: { senderId: number }) => {
+    // What the window remembers of where its threads work may have changed meanwhile (`app.onWindowReconnected`).
+    const win = windowBySender(senderId)
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('app:windowReconnected')
+      win.webContents.send('meetings:activeChanged')
+    }
+    if (isPillSender(senderId)) {
+      void catchUpPill(senderId)
+      return
+    }
     requestCatchUp(senderId, 'reconnected')
   })
   // A window subscribed to its profile's updates: a counter that started again voids the numbers held for it.
   guiMms.on('window-subscribed', ({ senderId, profileId, instance, sequence, how }: { senderId: number; profileId: string; instance?: string; sequence: number; how?: string }) => {
     orderFor(profileId).subscribed(instance, sequence)
+    const win = windowBySender(senderId)
+    if (win && windows.roleOf(win) === 'pill') activityForWindow(win, profileId).order.subscribed(instance, sequence)
     // A window's first connection: the window reads everything as it starts, so a catch-up asked before it had one
     // (the service came up after the window) has nothing to add.
     if (how === 'opened') {
@@ -1926,7 +2254,7 @@ export function registerGuiIpc(
     void resnapshotBase('base')
   })
 
-  browserView.init(getWindow, (state) => broadcast('browser:state', state))
+  browserView.init(getMainWindow, (state) => broadcast('browser:state', state))
 
   // ── Orchestrator / queue (protocol) ──────────────────────────────────────
 
@@ -1946,7 +2274,7 @@ export function registerGuiIpc(
       // SPEC §16.4: a continuation of a run is `continue:<runId>`, so a second click replays the first. Only the
       // receipt key: `requestId` stays the send's own (a slash workflow's receipt, 64 characters at most).
       const clientRequestId = body.continuationOfRunId ? `continue:${body.continuationOfRunId}` : requestId
-      const result = await guiMms.request<{ queued?: boolean; heldByPause?: boolean; message?: string }>(
+      const result = await sendWithSpokenHint<{ queued?: boolean; heldByPause?: boolean; message?: string }>(
         'orchestrator.send',
         {
           threadId: targetThreadId,
@@ -1965,7 +2293,9 @@ export function registerGuiIpc(
           ...(body.steer && !isQualifiedId(targetThreadId) ? { steer: true, ...(body.steerRunId ? { steerRunId: body.steerRunId } : {}) } : {}),
           // Opt-in: answer once the run is committed, so a caller that watches the turn is not held for all of it.
           ...(body.await === 'ack' ? { await: 'ack' } : {})
-        }
+        },
+        targetThreadId,
+        body.spoken
       )
       if (result.heldByPause) {
         // The message waits behind a usage-limit pause: nothing started, so the thread shows what it showed before.
@@ -1997,11 +2327,24 @@ export function registerGuiIpc(
     async (_e, threadId: string, request: OrchestratorSendInput) => runSend(request, threadId)
   )
 
+  // A side chat's whole transcript: the newest page, then each older page before it until none is left. The panel
+  // keeps every row, so a replacement that begins at a row it holds keeps the shared rows before it.
   registerHandler('orchestrator:getMessages', async (_e, threadId?: string) => {
     const id = threadId ?? currentPresentation().getActiveThreadId()
     if (!id) return []
     const snap = await guiMms.snapshotThread(id)
-    return snap.messages
+    let messages = snap.messages as unknown[]
+    let earlier = snap.earlier
+    while (earlier) {
+      const page = await guiMms.request<{ messages: unknown[]; earlier?: { before: string; count: number } }>(
+        'thread.messages',
+        withThreadId({ before: earlier.before, limit: EARLIER_PAGE_MESSAGES }, id)
+      )
+      if (!page.messages.length) break
+      messages = [...page.messages, ...messages]
+      earlier = page.earlier
+    }
+    return messages
   })
 
   registerHandler(
@@ -2056,8 +2399,9 @@ export function registerGuiIpc(
     return res.requests
   })
   // Every thread's waiting questions and approval requests, so the sidebar can tell which threads wait for an approval.
-  registerHandler('orchestrator:pendingQuestions', async () => {
-    const res = await guiMms.request<{ pending: PendingUserQuestions[] }>('orchestrator.pendingQuestions', {})
+  // Given a thread, only its own: a thread of another computer is read there (`orchestrator.pendingQuestions` routes).
+  registerHandler('orchestrator:pendingQuestions', async (_e, threadId?: string) => {
+    const res = await guiMms.request<{ pending: PendingUserQuestions[] }>('orchestrator.pendingQuestions', withThreadId({}, threadId))
     return res.pending
   })
 
@@ -2097,10 +2441,6 @@ export function registerGuiIpc(
     })
     return { ok: res.ok === true, ...(res.reason ? { reason: res.reason } : {}) }
   })
-
-  registerHandler('orchestrator:correctSubagents', async (_e, threadId: string, text: string, clientRequestId: string) =>
-    guiMms.request('orchestrator.correctSubagents', { threadId: String(threadId ?? ''), text: String(text ?? ''), clientRequestId: String(clientRequestId ?? '') })
-  )
 
   registerHandler('orchestrator:isTurnActive', async (_e, threadId?: string) => {
     const id = threadId ?? currentPresentation().getActiveThreadId()
@@ -2247,8 +2587,8 @@ export function registerGuiIpc(
   registerStorageHandler('storage:cleanupLastReport', async () => guiMms.request('storage.cleanup.lastReport', {}))
   // Settings → Storage → Worktree folder. The folder is picked here, with the system's folder picker, and checked by the daemon.
   registerStorageHandler('storage:worktreeFolder', async () => guiMms.request('storage.worktreeFolder', {}))
-  registerStorageHandler('storage:chooseWorktreeFolder', async () => {
-    const win = getWindow()
+  registerStorageHandler('storage:chooseWorktreeFolder', async (event) => {
+    const win = windowBySender(event.sender.id)
     const options: Electron.OpenDialogOptions = {
       title: 'Choose a folder for new worktrees',
       buttonLabel: 'Use this folder',
@@ -2271,14 +2611,14 @@ export function registerGuiIpc(
 
   // With no folder, asks for one. A typed folder (New project) is opened as it is; with `create`, it is made first, as a
   // new empty project, and becomes a Git repository.
-  registerHandler('projects:open', async (_e, target?: { path?: unknown; create?: unknown }) => {
+  registerHandler('projects:open', async (event, target?: { path?: unknown; create?: unknown }) => {
     let path: string
     const create = target?.create === true
     if (typeof target?.path === 'string') {
       path = expandFolderPath(target.path)
       if (create) await makeProjectFolder(path)
     } else {
-      const win = getWindow()
+      const win = windowBySender(event.sender.id)
       const result = win
         ? await dialog.showOpenDialog(win, { properties: ['openDirectory'] })
         : await dialog.showOpenDialog({ properties: ['openDirectory'] })
@@ -2313,8 +2653,8 @@ export function registerGuiIpc(
     return res.project
   })
   // Asks for the project's new folder, starting at its current one; null when cancelled.
-  registerHandler('projects:changeFolder', async (_e, projectId: string, defaultPath?: unknown) => {
-    const win = getWindow()
+  registerHandler('projects:changeFolder', async (event, projectId: string, defaultPath?: unknown) => {
+    const win = windowBySender(event.sender.id)
     const options: Electron.OpenDialogOptions = {
       title: 'Choose the project folder',
       properties: ['openDirectory'],
@@ -2323,6 +2663,12 @@ export function registerGuiIpc(
     const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
     if (result.canceled || result.filePaths.length === 0) return null
     const res = await guiMms.request<{ project: unknown; projects: unknown[] }>('projects.setPath', { projectId, path: result.filePaths[0] })
+    broadcast('projects:updated', res.projects)
+    return res.project
+  })
+  // A project of another computer: the folder there was picked by browsing that computer's folders, not in a picker here.
+  registerHandler('projects:setFolder', async (_e, projectId: string, path: string) => {
+    const res = await guiMms.request<{ project: unknown; projects: unknown[] }>('projects.setPath', { projectId, path })
     broadcast('projects:updated', res.projects)
     return res.project
   })
@@ -2360,8 +2706,8 @@ export function registerGuiIpc(
     return res.project
   })
   /** Settings → Computer use: the person picks a Cua Driver file; the page saves its path and the daemon checks it. */
-  registerHandler('computerUse:chooseDriver', async () => {
-    const win = getWindow()
+  registerHandler('computerUse:chooseDriver', async (event) => {
+    const win = windowBySender(event.sender.id)
     const options: Electron.OpenDialogOptions = {
       title: 'Choose Cua Driver',
       buttonLabel: 'Use this driver',
@@ -2372,8 +2718,8 @@ export function registerGuiIpc(
     return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]
   })
   /** The icon file picker, starting in the project's folder. */
-  registerHandler('projects:pickIcon', async (_e, defaultPath: unknown) => {
-    const win = getWindow()
+  registerHandler('projects:pickIcon', async (event, defaultPath: unknown) => {
+    const win = windowBySender(event.sender.id)
     const options: Electron.OpenDialogOptions = {
       title: 'Choose an icon',
       properties: ['openFile'],
@@ -2386,9 +2732,9 @@ export function registerGuiIpc(
   // Theme wallpapers. The file dialog and the import are one step here, so the page never names a file; the daemon keeps
   // its own copy (`WallpaperStore`). Each call carries the profile it was made for, and the daemon refuses it once the
   // window shows another one.
-  registerHandler('appearance:chooseWallpaper', async (_e, profileId: unknown) => {
+  registerHandler('appearance:chooseWallpaper', async (event, profileId: unknown) => {
     const expectedProfileId = typeof profileId === 'string' ? profileId : guiMms.getWindowBinding()?.profileId
-    const win = getWindow()
+    const win = windowBySender(event.sender.id)
     const options: Electron.OpenDialogOptions = {
       title: 'Choose a wallpaper',
       properties: ['openFile'],
@@ -2462,20 +2808,22 @@ export function registerGuiIpc(
   // A window reads what every thread is doing from the service when it opens. The events it replays on connecting
   // are the service's last 512 (less when they are large), so after a long reply they hold no status at all, and the
   // sidebar showed no Done, Working or Input icon until some thread's status changed.
-  registerHandler('threads:activity', async () => {
+  registerHandler('threads:activity', async (event) => {
     const profileId = currentProfileKey()
-    const tracker = activityTrackerFor(profileId)
+    const { tracker, order } = activityForWindow(windowBySender(event.sender.id), profileId)
     try {
       const result = await guiMms.request<{ activity?: ThreadActivitySnapshot; revision?: number }>('activity.snapshot')
-      const order = orderInWindow(result)
+      const readOrder = orderInWindow(result)
       if (result?.activity && typeof result.activity === 'object' && !Array.isArray(result.activity)) {
-        tracker.reconcileSnapshot(result.activity, (threadId) => !answerApplies(profileId, 'activity', order, threadId))
+        tracker.reconcileSnapshot(result.activity, (threadId) => Boolean(readOrder && !order.mayApply('activity', readOrder, threadId)))
       }
     } catch (error) {
       console.warn('thread statuses could not be read; showing the last ones received', error)
     }
     const snapshot = tracker.getSnapshot()
-    warmStart?.observe(guiMms.getWindowBinding()?.profileId, 'threads:activity', snapshot)
+    if (getMainWindow()?.webContents.id === event.sender.id) {
+      warmStart?.observe(guiMms.getWindowBinding()?.profileId, 'threads:activity', snapshot)
+    }
     return snapshot
   })
 
@@ -2483,6 +2831,7 @@ export function registerGuiIpc(
   // Coalesce Strict Mode's concurrent effects without caching across reloads.
   const presentationBootstraps = new Map<string, Promise<void>>()
   registerHandler('threads:initialize', (event) => {
+    if (isPillSender(event.sender.id)) throw new Error('The pill has its own thread view.')
     const binding = guiMms.getWindowBindingForSender(event.sender.id)
     if (!binding) throw new Error('Window MMS profile binding is unavailable')
     const key = `${event.sender.id}:${binding.profileId}:${binding.epoch}`
@@ -2513,7 +2862,12 @@ export function registerGuiIpc(
   /** Monotonic generation so rapid switches drop stale snapshot replies. */
   let selectGeneration = 0
 
+  const assertCanSelectThread = (senderId: number | null): void => {
+    if (senderId !== null && isPillSender(senderId)) throw new Error('Open the thread in Mousse to select it.')
+  }
+
   const selectThread = async (threadId: string): Promise<void> => {
+    assertCanSelectThread(guiMms.getCurrentSenderId())
     const gen = ++selectGeneration
     const previous = currentPresentation().getActiveThreadId()
     currentPresentation().setActiveThreadId(threadId)
@@ -2593,16 +2947,17 @@ export function registerGuiIpc(
   }
 
   /** `opts.node`: create the chat on another of the user's computers; the daemon sends the call there. */
-  const createParams = (name: string | undefined, projectId: string | undefined, opts: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> } | undefined) => ({
+  const createParams = (name: string | undefined, projectId: string | undefined, opts: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> } | undefined) => ({
     name: name?.trim() || 'New Chat',
     projectId,
     ...(typeof opts?.worktreeEnabled === 'boolean' ? { worktreeEnabled: opts.worktreeEnabled } : {}),
     ...(typeof opts?.node === 'string' && opts.node ? { node: opts.node } : {}),
     // A private thread stays on this computer; the daemon refuses one sent to another computer.
     ...(opts?.localOnly === true ? { localOnly: true } : {}),
+    ...(opts?.answeredAs !== undefined ? { answeredAs: opts.answeredAs } : {}),
     ...(typeof opts?.expiresAt === 'string' ? { expiresAt: opts.expiresAt, ...(opts.expiryStopsRun === true ? { expiryStopsRun: true } : {}) } : {}),
-    // A worktree started from another branch is made on this computer only.
-    ...(typeof opts?.baseBranch === 'string' && opts.baseBranch && !opts.node ? { baseBranch: opts.baseBranch } : {}),
+    // A new worktree started from another branch, on this computer or another (one too old to take it refuses the create).
+    ...(typeof opts?.baseBranch === 'string' && opts.baseBranch ? { baseBranch: opts.baseBranch } : {}),
     // A new chat of this window takes its project's remembered choices; another computer is never asked to.
     ...(opts?.rememberedChoices === true && !opts.node ? { rememberedChoices: true } : {}),
     // The model and mode the composer shows; another computer's create takes neither, so they are set there afterwards.
@@ -2611,10 +2966,12 @@ export function registerGuiIpc(
     // Which of them the person picked, so only those are remembered for the project.
     ...(Array.isArray(opts?.picked) && opts.picked.length && !opts.node ? { picked: opts.picked } : {}),
     // A chat created for a message being sent is listed at once; a chat on another computer is listed when its message arrives.
-    ...(opts?.started === true && !opts.node ? { started: true } : {})
+    ...(opts?.started === true && !opts.node ? { started: true } : {}),
+    // A chat on another computer made while its first message is typed: that computer makes its worktree at once.
+    ...(opts?.prepare === true && opts.node ? { prepare: true } : {})
   })
 
-  registerHandler('threads:create', async (_e, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
+  registerHandler('threads:create', async (_e, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
     const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>(
       'threads.create',
       createParams(name, projectId, opts)
@@ -2626,7 +2983,8 @@ export function registerGuiIpc(
 
   registerHandler(
     'threads:createAndSelect',
-    async (_e, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
+    async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
+      assertCanSelectThread(event.sender.id)
       const res = await guiMms.request<{ thread: { id: string }; threads: unknown[] }>(
         'threads.create',
         createParams(name, projectId, opts)
@@ -2638,7 +2996,7 @@ export function registerGuiIpc(
     }
   )
 
-  registerHandler('threads:select', async (_e, threadId: string) => {
+  registerHandler('threads:select', async (_event, threadId: string) => {
     await selectThread(threadId)
   })
 
@@ -2647,7 +3005,7 @@ export function registerGuiIpc(
   registerHandler('threads:loadEarlier', async (_e, threadId: string, before: string) =>
     guiMms.request<{ messages: unknown[]; earlier?: { before: string; count: number } }>(
       'thread.messages',
-      withThreadId({ before }, threadId)
+      withThreadId({ before, limit: EARLIER_PAGE_MESSAGES }, threadId)
     )
   )
   registerHandler('threads:messageImage', async (_e, threadId: string, messageId: string, index: number) =>
@@ -2662,6 +3020,12 @@ export function registerGuiIpc(
       withThreadId({ queueItemId, index }, threadId)
     )
   )
+  // A picture a reply of another computer's thread shows by its file's path: that computer reads it, in pieces.
+  registerHandler('threads:replyImage', async (_e, threadId: string, messageId: string, src: string): Promise<FileAsset> =>
+    readAssetInPieces((offset, length) =>
+      guiMms.request<AssetPiece>('thread.replyImage', withThreadId({ messageId, src, offset, length }, threadId))
+    )
+  )
 
   // What a window has in view may be older than what happened on the other computer once a call there is
   // not confirmed ("may have happened"): read it again.
@@ -2674,7 +3038,7 @@ export function registerGuiIpc(
 
   // Deletes an archived thread for good; its worktrees, branches and Git refs stay. The window asked first, so scratch
   // files only the thread had go with it. A window showing the thread leaves it when the list without it arrives
-  // (`watchDeletedShownThread`), as for a delete from anywhere else. Another computer's thread is never deleted from here.
+  // (`watchDeletedShownThread`), as for a delete from anywhere else. Another computer's thread is deleted on that computer, the same way.
   registerStorageHandler('threads:delete', async (_e, threadId: string) => {
     const res = await guiMms.request<{ threads: Pick<Thread, 'id' | 'archivedAt' | 'lineage'>[] }>(
       'threads.delete',
@@ -2711,7 +3075,8 @@ export function registerGuiIpc(
 
   // `/fork`: the same fork agents make with `thread_fork`, after the thread's latest finished turn. Fork on a turn
   // passes that turn's run: the fork starts after it, from the code it left.
-  registerHandler('threads:fork', async (_e, threadId: string, options?: { atRunId?: string }) => {
+  registerHandler('threads:fork', async (event, threadId: string, options?: { atRunId?: string }) => {
+    assertCanSelectThread(event.sender.id)
     const atRunId = typeof options?.atRunId === 'string' && options.atRunId ? options.atRunId : undefined
     const run = atRunId ? (await guiMms.request<{ run: { ordinal: number; threadId: string } }>('runs.get', { threadId, runId: atRunId })).run : undefined
     // The turn must be this thread's: an ordinal of another thread's run would fork this one at an unrelated turn.
@@ -2734,9 +3099,9 @@ export function registerGuiIpc(
     return { threadId: forked.threadId }
   })
 
-  // A side chat: a fork of the thread as it is now, kept in its side panel. The open thread stays open.
+  // A side chat: a fork of the thread as it is now, kept in its side panel. The open thread stays open. A side chat of a
+  // thread on another computer is made there, and reaches this computer's lists with that computer's next list.
   registerHandler('threads:newSideChat', async (_e, threadId: string) => {
-    if (isQualifiedId(threadId)) throw new Error('Side chats are for threads on this computer.')
     const forked = await guiMms.request<{ threadId: string }>('thread.fork', {
       sourceThreadId: threadId,
       atRunOrdinal: 'latest_stable',
@@ -2745,6 +3110,14 @@ export function registerGuiIpc(
       clientRequestId: randomUUID()
     })
     return { threadId: forked.threadId }
+  })
+
+  // A window shows a thread of another computer that is not its selected one (an open side chat): its live events reach
+  // this computer only while a window holds it (`threads.focus`), as selecting a thread does. A thread of this computer
+  // reaches every window anyway.
+  registerHandler('threads:focus', async (_e, threadId: string, focused: boolean) => {
+    if (!isQualifiedId(threadId)) return
+    await guiMms.request('threads.focus', { threadId, focused: focused === true })
   })
 
   registerHandler('threads:clearContext', async (_e, threadId: string) => {
@@ -2867,10 +3240,20 @@ export function registerGuiIpc(
     broadcastIfRouted([threadId], res)
     return res.thread
   })
-  registerHandler('threads:archive', async (_e, threadId: string, archived: boolean) => {
-    const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>('threads.archive', { threadId, archived })
-    broadcastIfRouted([threadId], res)
-    return res.thread
+  registerHandler('threads:archive', async (_e, threadId: string, archived: boolean, options?: { force?: boolean }) => {
+    try {
+      // `force`: Stop and archive. A service from before it takes no such key and archives as it always did.
+      const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>('threads.archive', { threadId, archived, ...(options?.force === true ? { force: true } : {}) })
+      broadcastIfRouted([threadId], res)
+      return res.thread
+    } catch (error) {
+      // Answered, not thrown, so the window gets what still runs: it offers Stop and archive.
+      if (error instanceof MmsProtocolError && error.code === 'thread_busy') {
+        const blockers = (error.details as { blockers?: unknown } | undefined)?.blockers
+        return { ok: false, code: error.code, message: error.message, blockers: Array.isArray(blockers) ? blockers : [] }
+      }
+      throw error
+    }
   })
   registerHandler(
     'threads:reorder',
@@ -3013,13 +3396,20 @@ export function registerGuiIpc(
       if (named !== undefined && named !== null && (typeof named !== 'string' || !named || named.length > 256))
         throw new Error('Invalid terminal thread')
       const threadId = (named === undefined ? currentPresentation().getActiveThreadId() : named) ?? '__unbound__'
-      // On another computer the terminal starts in the thread's own folder, in that computer's default shell:
-      // this window names no folder of its own, no shell arguments and no environment.
+      // On another computer the terminal takes the folder, command, shell arguments and variables a window names, as here
+      // (that computer holds the folder to the thread's); only what is set is sent, so an older computer opens it as before.
       const remote = isQualifiedId(threadId)
       const res = await guiMms.request<{ ptyId: string }>(
         'pty.create',
         remote
-          ? { threadId, agentId: request.agentId }
+          ? {
+              threadId,
+              agentId: request.agentId,
+              ...(request.cwd !== undefined ? { cwd: request.cwd } : {}),
+              ...(request.command !== undefined ? { command: request.command } : {}),
+              ...(request.env !== undefined ? { env: request.env } : {}),
+              ...(request.shellArgs !== undefined ? { shellArgs: request.shellArgs } : {})
+            }
           : {
               threadId,
               agentId: request.agentId,
@@ -3035,6 +3425,25 @@ export function registerGuiIpc(
   )
   registerHandler('pty:kill', async (_e, ptyId: string, threadId?: unknown) => {
     await guiMms.request('pty.kill', withThreadId({ ptyId }, threadId))
+  })
+  // A bot's terminals: the daemon opens one in the bot's files folder here, or routes the call to the computer `node`
+  // names, which picks its own folder. The window never names a folder.
+  registerHandler('pty:bot:create', async (_e, ref: unknown, agentId: unknown) => {
+    if (typeof agentId !== 'string' || !agentId || agentId.length > 256) throw new Error('Invalid terminal agent')
+    return guiMms.request<BotTerminalCreated>('pty.bot.create', { ...botTerminalRef(ref), agentId })
+  })
+  registerHandler('pty:bot:write', async (_e, ref: unknown, ptyId: string, data: string) => {
+    await guiMms.request('pty.bot.write', { ...botTerminalRef(ref), ptyId, data })
+  })
+  registerHandler('pty:bot:resize', async (_e, ref: unknown, ptyId: string, cols: number, rows: number) => {
+    await guiMms.request('pty.bot.resize', { ...botTerminalRef(ref), ptyId, cols, rows })
+  })
+  registerHandler('pty:bot:kill', async (_e, ref: unknown, ptyId: string) => {
+    await guiMms.request('pty.bot.kill', { ...botTerminalRef(ref), ptyId })
+  })
+  registerHandler('pty:bot:isAlive', async (_e, ref: unknown, ptyId: string) => {
+    const res = await guiMms.request<{ alive: boolean }>('pty.bot.isAlive', { ...botTerminalRef(ref), ptyId })
+    return res.alive
   })
 
   // ── Scheduler / mcp / skills (daemon protocol) ─────────────────────────
@@ -3262,7 +3671,7 @@ export function registerGuiIpc(
   // Mousse ID sign-in runs in the system browser and calls back over loopback.
   mousseIdCallbacks?.dispose()
   mousseIdCallbacks = new MousseIdCallbacks(() => {
-    const window = getWindow()
+    const window = getMainWindow()
     if (!window || window.isDestroyed()) return
     if (window.isMinimized()) window.restore()
     window.show()
@@ -3328,7 +3737,7 @@ export function registerGuiIpc(
   // What this profile's window showed last, read from disk at startup; it never waits for the service. The window's
   // preload asks once, synchronously, so its first frame already shows it. Only the main window's own page is answered.
   answerWarmStartView = (event) => {
-    const win = getWindow()
+    const win = getMainWindow()
     const fromWindow = Boolean(win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame?.parent === null)
     if (!fromWindow || !warmStart) {
       event.returnValue = null
@@ -3342,7 +3751,11 @@ export function registerGuiIpc(
     ipcMain.on('app:warmStartView', (event) => answerWarmStartView(event))
   }
   registerHandler('profiles:status', () => guiMms.request('profiles.status'))
-  registerHandler('profiles:bind', (_e, profile: string) => guiMms.request('profiles.bind', { profile }))
+  registerHandler('profiles:bind', async ({ sender }, profile: string) => {
+    const result = await guiMms.request('profiles.bind', { profile })
+    if (!sender.isDestroyed()) sender.send('meetings:activeChanged')
+    return result
+  })
   registerHandler('profiles:create', (_e, input: unknown) => guiMms.request('profiles.create', input))
   registerHandler('profiles:update', (_e, input: unknown) => guiMms.request('profiles.update', input))
   // A profile archived or removed is not shown at the next launch.
@@ -3766,7 +4179,7 @@ export function registerGuiIpc(
   registerHandler('localFiles:open', async (_e, path: unknown) => openLocalPath(path))
   registerHandler('localFiles:showInFolder', async (_e, path: unknown) => { await showFileInFolder(path) })
   registerHandler('localFiles:saveCopy', async (event, path: unknown) =>
-    saveFileCopy(path, BrowserWindow.fromWebContents(event.sender) ?? getWindow(), app.getPath('downloads')))
+    saveFileCopy(path, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads')))
   // A file dragged out of the window into Finder, Explorer or another app (fileDrag.ts): the window names it, this
   // process checks that it belongs to the thread and starts the system's drag.
   registerHandler('files:startDrag', async (event, request: unknown) => startFileDrag(event.sender, request, {
@@ -3803,8 +4216,8 @@ export function registerGuiIpc(
     return response.result
   })
   // New project's Change: where new and cloned projects go.
-  registerHandler('projects:chooseFolder', async () => {
-    const win = getWindow()
+  registerHandler('projects:chooseFolder', async (event) => {
+    const win = windowBySender(event.sender.id)
     const options: Electron.OpenDialogOptions = {
       title: 'Choose where new projects go',
       buttonLabel: 'Use this folder',
@@ -3813,8 +4226,8 @@ export function registerGuiIpc(
     const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
     return result.canceled || result.filePaths.length === 0 ? null : result.filePaths[0]
   })
-  registerHandler('github:chooseCloneDestination', async () => {
-    const win = getWindow()
+  registerHandler('github:chooseCloneDestination', async (event) => {
+    const win = windowBySender(event.sender.id)
     const options: Electron.OpenDialogOptions = {
       title: 'Choose an empty folder for the cloned repository',
       buttonLabel: 'Use this folder',
@@ -3886,8 +4299,9 @@ export function registerGuiIpc(
     const res = await guiMms.request<{ settings: MousseSettings }>('settings.get')
     const senderId = guiMms.getCurrentSenderId()
     if (senderId !== null) {
-      rememberWindowSettings(senderId, res.settings)
       const win = BrowserWindow.getAllWindows().find((candidate) => candidate.webContents.id === senderId)
+      if (win && windows.roleOf(win) === 'pill') return res.settings
+      rememberWindowSettings(senderId, res.settings)
       applyWindowAccentBackground(win, res.settings)
     }
     if (guiMms.getWindowBinding()?.profileId === guiMms.getBaseBinding()?.profileId) {
@@ -3903,6 +4317,8 @@ export function registerGuiIpc(
     const res = await guiMms.request<{ settings: MousseSettings }>('settings.set', {
       partial
     })
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (win && windows.roleOf(win) === 'pill') return res.settings
     rememberWindowSettings(event.sender.id, res.settings)
     if (guiMms.getWindowBinding()?.profileId === guiMms.getBaseBinding()?.profileId) {
       try {
@@ -3911,7 +4327,7 @@ export function registerGuiIpc(
         /* ignore */
       }
     }
-    applyWindowAccentBackground(BrowserWindow.fromWebContents(event.sender), res.settings)
+    applyWindowAccentBackground(win, res.settings)
     return res.settings
   })
   // Chords the renderer can run when they are typed into the browser surface (see menu/guestShortcutForward).
@@ -4010,6 +4426,12 @@ export function registerGuiIpc(
   })
 
   // Dictation. Same installation-wide model state as read aloud, for speech-to-text.
+  registerMeetingIpc(
+    registerHandler,
+    guiMms,
+    (sender, token) => isPillSender(sender.id) && microphones.owns(sender, 'meeting', token),
+    services.systemAudio
+  )
   const localSttModels = new LocalModelManager({
     rootDir: defaultLocalModelsRoot('stt'),
     models: LOCAL_STT_MODELS,
@@ -4079,7 +4501,7 @@ export function registerGuiIpc(
   const setInstanceVendorSetting = instanceCommand('providers.instances.setVendorSetting', 'settings')
   const instanceModelRoute = instanceCommand('providers.instances.modelRoute', 'route')
   const setInstanceModelRoute = instanceCommand('providers.instances.setModelRoute', 'route')
-  const allowKnownProblem = instanceCommand('providers.instances.allowKnownProblem', 'snapshot')
+  const addPreview = (params: Record<string, unknown>) => guiMms.request('providers.instances.addPreview', params as never)
   const moveInstance = instanceCommand('providers.instances.move', 'result')
   const removeInstanceInstall = instanceCommand('providers.instances.removeInstall', 'result')
   const searchRegistry = instanceCommand('providers.registry.search', 'agents')
@@ -4102,7 +4524,8 @@ export function registerGuiIpc(
   registerHandler('providers:instances:install', async (_e, instanceId: string) => installInstance({ instanceId }))
   registerHandler('providers:instances:cancelInstall', async (_e, operationId: string) =>
     cancelInstanceInstall({ operationId }))
-  registerHandler('providers:instances:update', async (_e, instanceId: string) => updateInstance({ instanceId }))
+  registerHandler('providers:instances:update', async (_e, instanceId: string, version?: string) =>
+    updateInstance({ instanceId, ...(typeof version === 'string' ? { version } : {}) }))
   registerHandler('providers:instances:signIn', async (_e, instanceId: string, method?: string) =>
     signInInstance({ instanceId, method }))
   registerHandler('providers:instances:respondSignIn', async (_e, operationId: string, response: unknown) =>
@@ -4116,8 +4539,7 @@ export function registerGuiIpc(
       instanceId: input?.instanceId,
       key: input?.key,
       value: input?.value,
-      expectedRevision: input?.expectedRevision,
-      ...(input?.confirmShared === true ? { confirmShared: true } : {})
+      expectedRevision: input?.expectedRevision
     }))
   // A Codex entry's model provider, on this computer's service only; the key comes back masked.
   registerHandler('providers:instances:modelRoute', async (_e, instanceId: string) => instanceModelRoute({ instanceId }))
@@ -4126,8 +4548,7 @@ export function registerGuiIpc(
       instanceId: input?.instanceId,
       route: input?.route ? { table: input.route.table, baseUrl: input.route.baseUrl } : null
     }))
-  registerHandler('providers:instances:allowKnownProblem', async (_e, instanceId: string, version: string) =>
-    allowKnownProblem({ instanceId, version }))
+  registerHandler('providers:instances:addPreview', async (_e, input: unknown) => addPreview(objectParams(input)))
   registerHandler('providers:instances:move', async (_e, instanceId: string, toInstanceId: string, options?: { copyKey?: boolean }) =>
     moveInstance({ instanceId, toInstanceId, copyKey: options?.copyKey === true }))
   registerHandler('providers:instances:removeInstall', async (_e, instanceId: string, force: unknown) =>
@@ -4156,7 +4577,7 @@ export function registerGuiIpc(
   })
   // A bot's "export your memory" ask and its chat's Attach pick here, with the system's pickers.
   registerHandler('dialog:pickFolder', async (event, request: unknown) => {
-    const win = BrowserWindow.fromWebContents(event.sender) ?? getWindow()
+    const win = BrowserWindow.fromWebContents(event.sender)
     const input = (request ?? {}) as { title?: unknown; buttonLabel?: unknown }
     const options: Electron.OpenDialogOptions = {
       ...(typeof input.title === 'string' ? { title: input.title } : {}),
@@ -4177,7 +4598,7 @@ export function registerGuiIpc(
   // A page in a browser without a window (a bot's, or a thread's) asks for files: this computer's own dialog
   // picks them, and the window's renderer gets a one-time token for them, never the paths.
   const browserFilesDeps = (event: Electron.IpcMainInvokeEvent): BrowserViewFilesDeps => {
-    const win = BrowserWindow.fromWebContents(event.sender) ?? getWindow()
+    const win = BrowserWindow.fromWebContents(event.sender)
     return {
       showOpenDialog: (options) => (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options)),
       stat: (path) => stat(path),
@@ -4191,7 +4612,7 @@ export function registerGuiIpc(
     request: ((method: string, params: unknown) => guiMms.request(method as never, params as never)) as BotBrowserWindowDeps['request']
   }))
   registerHandler('dialog:pickExecutable', async (event, request: unknown) => {
-    const win = BrowserWindow.fromWebContents(event.sender) ?? getWindow()
+    const win = BrowserWindow.fromWebContents(event.sender)
     return pickExecutable((options) => (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options)), request)
   })
   registerHandler('providers:openLoginUrl', async (_e, url: string) => {
@@ -4256,45 +4677,45 @@ export function registerGuiIpc(
     showAttentionCount(attentionCounts.set(sender.id, profile, value))
   })
   registerHandler('window:focusMain', () => {
-    const win = getWindow()
+    const win = getMainWindow()
     if (!win || win.isDestroyed()) return
     if (win.isMinimized()) win.restore()
     win.show()
     win.focus()
   })
   registerHandler('window:minimize', () => {
-    getWindow()?.minimize()
+    getMainWindow()?.minimize()
   })
   registerHandler('window:maximize', () => {
-    const win = getWindow()
+    const win = getMainWindow()
     if (!win) return
     toggleWindowZoom(win, settings)
   })
   registerHandler('window:dragStart', (_e, point: WindowDragPoint) => {
-    const win = getWindow()
+    const win = getMainWindow()
     if (!win) return
     beginWindowDrag(win, settings, point)
   })
   registerHandler('window:dragMove', (_e, point: WindowDragPoint) => {
-    const win = getWindow()
+    const win = getMainWindow()
     if (!win) return
     updateWindowDrag(win, settings, point)
   })
   registerHandler('window:dragEnd', () => {
-    const win = getWindow()
+    const win = getMainWindow()
     if (!win) return
     endWindowDrag(win, settings)
   })
   registerHandler('window:close', () => {
     console.info('[window] Close requested by caption control')
-    getWindow()?.close()
+    getMainWindow()?.close()
   })
   registerHandler('window:isMaximized', () => {
-    const win = getWindow()
+    const win = getMainWindow()
     return win ? isWindowZoomed(win) : false
   })
-  registerHandler('clipboard:showCopyMenu', (_e, x: number, y: number, text: string) => {
-    showCopyMenu(getWindow, x, y, text)
+  registerHandler('clipboard:showCopyMenu', (event, x: number, y: number, text: string) => {
+    showCopyMenu(() => windowBySender(event.sender.id) ?? null, x, y, text)
   })
   registerHandler('clipboard:writeImage', (_e, png: unknown) => { writePngToClipboard(png) })
   registerHandler('zoom:pageKeyboard', (event, on: unknown) => { setPageKeyboard(event.sender.id, on === true) })

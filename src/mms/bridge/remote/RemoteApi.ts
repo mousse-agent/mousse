@@ -1,6 +1,6 @@
 import type { RpcId, NodeId, UserId } from '../../../shared/net'
 import { NetError } from '../../../shared/net'
-import type { Clock, RpcContext, RpcDispatcher, RpcMethod } from '../../net/contracts'
+import { isEngineCaller, type Clock, type RpcContext, type RpcDispatcher, type RpcMethod } from '../../net/contracts'
 import {
   BRIDGE_REMOTE_METHODS,
   type BridgeOrdinaryMethod,
@@ -38,14 +38,17 @@ export interface RemoteBackendPort {
   /**
    * Must bind signal to this exact admitted run and return only after its lease/turn settles.
    * `onAccepted` is called once the message is stored on the thread, never for a turn that was
-   * refused or cancelled before that.
+   * refused or cancelled before that. `verifiedOwner`: the caller was verified as this profile's own user in the
+   * owner's signed roster (the dispatcher's check for every v1 caller); the run then holds `person`.
    */
   run(
     threadId: string,
     content: string,
-    control: { signal: AbortSignal; drainSteer(): string | undefined; onAccepted(): void },
+    control: { signal: AbortSignal; drainSteer(): string | undefined; onAccepted(): void; caller?: NodeId; verifiedOwner?: boolean },
     extras?: RemoteChatExtras
   ): Promise<unknown>
+  /** A device may need Reach to add input to a running turn. */
+  steerRefusal?(threadId: string, caller: NodeId): string | undefined
   /** A remote Stop also stops the thread and every subagent below it (the run's own signal ends only the turn it carries). */
   stop?(threadId: string): Promise<unknown>
   /** Whether the thread has a turn running that is not a remote run (the desktop's, the CLI's, a channel's, a schedule's). */
@@ -176,7 +179,7 @@ export class RemoteApi {
         result = await this.backend.execute(method, {
           ...rest,
           ...(resolved.extras.images ? { images: resolved.extras.images } : {})
-        })
+        }, { node: context.caller.node })
       } catch (error) {
         this.release(resolved.keys)
         throw error
@@ -251,7 +254,13 @@ export class RemoteApi {
           params.content as string,
           {
             signal: abort.signal,
+            caller: context.caller.node,
+            // Only a v1 caller reaches this method, and the dispatcher admits a v1 caller only once its delegation is
+            // verified as the same user in the owner's signed roster (`RpcDispatcher.authorize`). An engine pairing
+            // cannot call it (`ENGINE_OWNER_METHODS`); if one ever did, it would not count as the person.
+            verifiedOwner: !isEngineCaller(context.caller),
             drainSteer: () => {
+              if (this.backend.steerRefusal?.(threadId, run.caller)) return undefined
               const text = run.pending.shift()
               if (text !== undefined) run.bytes -= Buffer.byteLength(text)
               return text
@@ -298,6 +307,8 @@ export class RemoteApi {
         return { ok: true }
       }
       if (run.abort.signal.aborted) return { ok: false }
+      const refusal = this.backend.steerRefusal?.(run.threadId, context.caller.node)
+      if (refusal) return { ok: false, error: refusal }
       const text = params.text as string,
         bytes = Buffer.byteLength(text)
       if (run.pending.length >= 32 || run.bytes + bytes > 128 * 1024)

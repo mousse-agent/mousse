@@ -163,6 +163,27 @@ describe('remote composer methods', () => {
     bad('attachments.stage', { ...chunk, data: 'A'.repeat(48 * 1024 + 4) })
   })
 
+  it('passes a send on as the verified owner only for a v1 caller, never for an engine pairing', async () => {
+    const verified: Array<boolean | undefined> = []
+    const backend: RemoteBackendPort = {
+      execute: async (method, params) => ({ method, params }),
+      snapshot: () => ({}),
+      run: async (_threadId, _content, control) => {
+        control.onAccepted()
+        verified.push(control.verifiedOwner)
+        return { text: 'done', silent: false }
+      }
+    }
+    const api = new RemoteApi(backend, clock)
+    resources.push(() => api.close())
+    // A v1 caller reaches the handler only after the dispatcher verified it as the owner in the signed roster.
+    await call(api, 'orchestrator.send', { threadId: 't', content: 'from my phone' })
+    // An engine pairing is not on this method's allowlist; if it ever reached it, it would not be the person.
+    const engine = { source: 'engine', node: newId('node') as NodeId, user: phone.user, role: 'owner', grant: 'g', endpoint: 'e' }
+    await call(api, 'orchestrator.send', { threadId: 't2', content: 'from a pairing' }, engine as unknown as typeof phone)
+    expect(verified).toEqual([true, false])
+  })
+
   it('assembles staged images for the caller that staged them and consumes them on send', async () => {
     const runs: Array<{ content: string; extras: unknown }> = []
     const backend: RemoteBackendPort = {
@@ -581,6 +602,7 @@ describe('remote composer methods on a real profile', () => {
   it('lists composer options without paths', async () => {
     const { mms, api } = await profile()
     const thread = mms.threads.createThread('Options')
+    mms.settings.set({ context: { compactionEnabled: true, compactionTokens: 300_000, idleCompaction: 'suggest' } } as Parameters<typeof mms.settings.set>[0])
     const options = (await call(api, 'composer.options', { threadId: thread.id })) as Record<
       string,
       unknown
@@ -588,6 +610,8 @@ describe('remote composer methods on a real profile', () => {
     expect(Array.isArray(options.providers)).toBe(true)
     expect(options.modes).toEqual(['agent', 'build'])
     expect(Array.isArray(options.skills)).toBe(true)
+    // Where its threads compact, for the context popover of a window on another computer.
+    expect(options.context).toEqual({ compactionEnabled: true, compactionTokens: 300_000, idleCompaction: 'suggest' })
     const commands = options.commands as Array<{ name: string }>
     expect(commands.map((command) => command.name)).toEqual(
       expect.arrayContaining(['new', 'stop', 'steer', 'skills'])
@@ -627,8 +651,9 @@ describe('remote composer methods on a real profile', () => {
     enable([])
     expect(await skillsOf()).toEqual([])
     enable(['mousse-profile:one'])
+    // With where it comes from, for the picker's icon.
     expect(await skillsOf()).toEqual([
-      { id: 'mousse-profile:one', name: 'one', description: 'About mousse-profile:one' }
+      { id: 'mousse-profile:one', name: 'one', description: 'About mousse-profile:one', scope: 'global', source: 'mousse-profile' }
     ])
 
     const enqueue = (skillId: string) =>

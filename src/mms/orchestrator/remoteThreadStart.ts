@@ -1,4 +1,5 @@
-import { ROUTED_AGENT_BOT_KEY, ROUTED_DEADLINE_KEY, ROUTED_METHODS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
+import { outgoingMessageText, type QualifyContext } from '../../shared/bridge/routedIds'
+import { ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_KEY, ROUTED_DEADLINE_KEY, ROUTED_METHODS, type RoutedAgentBot, type RoutedAgentMark } from '../../shared/bridge/routed'
 import { isPermissionMode, narrowPermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import { DomainRpcError } from '../protocol/domainRegistry'
 
@@ -7,6 +8,8 @@ import { DomainRpcError } from '../protocol/domainRegistry'
  * `thread_create` with `computer` (issue #1160) share. Each step is one routed call to that computer:
  *
  *   threads.create → threads.setModel → composer.options → threads.setPermissionMode → orchestrator.send
+ *
+ * A launch that inherits the target's default gets its mode in the create reply and skips both permission setup calls.
  *
  * Every write carries its own idempotency key, made from the start's key, so a step sent again after a lost reply, a
  * restart or a retry reaches the first execution there and never acts twice. The mode's key also names the mode: it is
@@ -21,6 +24,8 @@ import { DomainRpcError } from '../protocol/domainRegistry'
 /** Codes of failures that say nothing about the call itself: the next attempt tries again. */
 export const REMOTE_START_TRANSIENT: ReadonlySet<string> = new Set([
   'computer_offline',
+  'computer_connecting',
+  'computer_needs_update',
   'deadline_exceeded',
   'rate_limited',
   'cancelled',
@@ -58,11 +63,18 @@ export interface RemoteThreadStart {
    * the mark, and dropped for a computer from before it (`ROUTED_DROPPABLE_KEYS`).
    */
   subagent?: true
+  /**
+   * The subagent is held read-only there (`threads.create` version 7): sent only with `subagent` and the mark. The caller
+   * checks that computer takes it before it starts (`readOnlyOnTheWire`); it is never dropped.
+   */
+  readOnly?: true
   /** The model chosen with the thread (both, or neither: that computer's default). */
   instanceId: string | null
   model: string | null
   /** The most the work may run in there, before that computer's limit for this one narrows it. */
   permissionMode: PermissionMode
+  /** Apply the receiving computer's default at create time, or reuse the mode its create already returned. */
+  inheritDefault?: { createdMode: PermissionMode | null }
   /** The far thread when an earlier step made it (or a follow-up on an existing thread); null before. */
   remoteThreadId: string | null
   /**
@@ -89,9 +101,11 @@ export interface RemoteThreadStartIo {
   /** One routed call to that computer. */
   call(method: string, params: Record<string, unknown>, idem?: string): Promise<unknown>
   /** The far thread exists: record it before anything else. */
-  created(remoteThreadId: string): void
+  created(remoteThreadId: string, mode?: PermissionMode): void
   /** That computer's name, for messages. */
   computerName: string
+  /** That computer and this one: the message's references and thread links are named the way that computer names threads. */
+  context: QualifyContext
 }
 
 export interface RemoteThreadStarted {
@@ -145,6 +159,17 @@ export async function subagentOnTheWire(
   return createKeyOnTheWire('subagent', port, node, stored, created, drop, signal)
 }
 
+/**
+ * Whether `node` holds a subagent read-only (`threads.create` from version 7, `readOnly`). A computer that does not would
+ * run it as an ordinary subagent, so the caller refuses the task instead. Undefined while its versions can't be read.
+ */
+export async function readOnlyOnTheWire(port: VersionsPort, node: string, signal?: AbortSignal): Promise<boolean | undefined> {
+  if (!port.versions) return false
+  const versions = await port.versions(node, signal)
+  if (!versions) return undefined
+  return (versions['threads.create'] ?? 0) >= (ROUTED_METHODS['threads.create']?.since?.readOnly ?? Number.MAX_SAFE_INTEGER)
+}
+
 type VersionsPort = { versions?(node: string, signal?: AbortSignal): Promise<Record<string, number> | undefined> }
 
 async function createKeyOnTheWire(
@@ -170,6 +195,7 @@ async function createKeyOnTheWire(
 export async function runRemoteThreadStart(start: RemoteThreadStart, io: RemoteThreadStartIo): Promise<RemoteThreadStarted> {
   const keys = remoteStartKeys(start.key)
   let remoteThreadId = start.remoteThreadId
+  let mode = start.inheritDefault?.createdMode ?? undefined
   let made = false
   if (!remoteThreadId) {
     const created = await io.call('threads.create', {
@@ -178,30 +204,42 @@ export async function runRemoteThreadStart(start: RemoteThreadStart, io: RemoteT
       worktreeEnabled: start.worktree,
       ...(start.hidden !== undefined ? { hidden: start.hidden } : {}),
       ...(start.subagent && Object.keys(start.mark).length > 0 ? { subagent: true } : {}),
+      ...(start.readOnly && start.subagent && Object.keys(start.mark).length > 0 ? { readOnly: true } : {}),
+      ...(start.inheritDefault ? { inheritDefault: true } : {}),
       ...start.mark
     }, keys.create)
     const thread = isRecord(created) && isRecord(created.thread) ? created.thread : undefined
     if (typeof thread?.id !== 'string') throw new DomainRpcError('bad_reply', `${io.computerName} did not say which thread it created.`)
+    if (start.inheritDefault) {
+      if (!isPermissionMode(thread.permissionMode)) throw new DomainRpcError('bad_reply', `${io.computerName} did not say which permission mode it assigned.`)
+      mode = thread.permissionMode
+    }
     remoteThreadId = thread.id
     made = true
-    io.created(remoteThreadId)
+    io.created(remoteThreadId, mode)
   }
   if (start.instanceId && (made || start.modelPending))
     await io.call('threads.setModel', { threadId: remoteThreadId, model: { instanceId: start.instanceId, model: start.model ?? '' }, ...start.mark }, keys.model)
-  // That computer refuses a mode above the limit it set for this one, so the mode is first narrowed to that limit.
-  const options = await io.call('composer.options', {})
-  const permission = isRecord(options) && isRecord(options.permission) ? options.permission : undefined
-  const mode = narrowPermissionMode(start.permissionMode, isPermissionMode(permission?.limit) ? permission.limit : undefined)
-  await io.call('threads.setPermissionMode', { threadId: remoteThreadId, mode, ...start.mark }, remoteStartKeys(start.key, mode).mode)
+  if (!start.inheritDefault) {
+    // That computer refuses a mode above the limit it set for this one, so the mode is first narrowed to that limit.
+    const options = await io.call('composer.options', {})
+    const permission = isRecord(options) && isRecord(options.permission) ? options.permission : undefined
+    mode = narrowPermissionMode(start.permissionMode, isPermissionMode(permission?.limit) ? permission.limit : undefined)
+    await io.call('threads.setPermissionMode', { threadId: remoteThreadId, mode, ...start.mark }, remoteStartKeys(start.key, mode).mode)
+  }
+  if (!mode) throw new DomainRpcError('bad_reply', `${io.computerName}'s selected permission mode was not recorded.`)
   if (!start.message) return { remoteThreadId, mode }
+  const sendMark = start.inheritDefault
+    ? { [ROUTED_AGENT_KEY]: { ...start.mark[ROUTED_AGENT_KEY], mode } }
+    : start.mark
   const sent = await io.call('orchestrator.send', {
     threadId: remoteThreadId,
-    content: start.message.content,
+    content: outgoingMessageText(start.message.content, io.context),
     clientRequestId: start.message.clientRequestId,
     ...(start.message.refuseWhilePaused ? { refuseWhilePaused: true } : {}),
     ...(start.message.deadlineMinutes ? { [ROUTED_DEADLINE_KEY]: start.message.deadlineMinutes } : {}),
     ...(start.message.bot && Object.keys(start.mark).length > 0 ? { [ROUTED_AGENT_BOT_KEY]: start.message.bot } : {}),
-    ...start.mark
+    ...sendMark
   }, keys.send)
   return { remoteThreadId, mode, sent }
 }

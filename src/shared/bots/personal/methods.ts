@@ -7,6 +7,13 @@ import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from './
 import type { LlmProviderOption } from '../../settings'
 import type { BotDeviceChoice, NewBotAccess } from './deviceAccess'
 
+/**
+ * An answer to an ask card (`bots.asks.answer`): Allow, Not now, or Allow once, which only a destructive command's card
+ * offers (`BotAskCard.once`): that command, now, without Full commands.
+ */
+export type BotAskAnswer = 'allow' | 'allow_once' | 'not_now'
+export const BOT_ASK_ANSWERS: readonly BotAskAnswer[] = ['allow', 'allow_once', 'not_now']
+
 /** A computer on a bot's About and create row: this one (`this_computer`), or another of the person's computers by node. */
 export interface BotComputerChoice {
   id: string
@@ -60,8 +67,6 @@ export interface BotRunsOnChoices {
   /** The computer that holds (or will hold) the bot: always `this_computer` for now. */
   computer: string
   computers: BotComputerChoice[]
-  /** By entry, the line Runs on shows once when a row is picked there, and its tooltip: a Codex not checked for bots. */
-  notes?: Record<string, { text: string; title: string }>
   /**
    * The Images row's choices (#1088): each ready entry with the models Mousse can make pictures with on it. Absent from an
    * older service, whose app shows no Images row; empty when none of the owner's entries can, and `imagesMissing` says
@@ -211,7 +216,7 @@ export interface BotsPersonalV2Api {
     /** `live`: the working activation, its live chip and its status (the bot's latest line before a step). */
     result: { messages: BotChatMessage[]; live?: { activationId: string; chip?: BotChip; status?: string } }
   }
-  'bots.chat.send': { params: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string }; result: { message: BotChatMessage } }
+  'bots.chat.send': { params: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; spoken?: true }; result: { message: BotChatMessage } }
   'bots.chat.stop': { params: { botId: string }; result: Record<string, never> }
   /** Stops one piece of work (or a scheduled run) of the bot; the chat goes on. `stopped` is false when it had ended. */
   'bots.work.stop': { params: { botId: string; workId: string }; result: { stopped: boolean } }
@@ -221,7 +226,7 @@ export interface BotsPersonalV2Api {
   'bots.chat.markRead': { params: { botId: string; seq: number }; result: Record<string, never> }
   /** The owner's reaction on one of the bot's messages: an emoji, which replaces any other, or `null` to remove it. */
   'bots.chat.react': { params: { botId: string; messageId: string; emoji: string | null }; result: { message: BotChatMessage } }
-  'bots.asks.answer': { params: { botId: string; askId: string; answer: 'allow' | 'not_now' }; result: { message: BotChatMessage } }
+  'bots.asks.answer': { params: { botId: string; askId: string; answer: BotAskAnswer }; result: { message: BotChatMessage } }
   /**
    * The owner taps one of a question's answers (`choice`, its label): their reply to its bubble, which starts or continues
    * a chat turn, as writing it would. `message` is the owner's answer, `question` the bubble as it is now. One already
@@ -348,7 +353,7 @@ export interface BotsPersonalV2EventData {
  * bot's files folder there). Calls about one of those bots are the usual bot methods with its qualified id, routed to
  * its computer.
  */
-export const BOTS_ELSEWHERE_METHODS = ['bots.remote.list', 'bots.focus', 'bots.remote.file'] as const
+export const BOTS_ELSEWHERE_METHODS = ['bots.remote.list', 'bots.focus', 'bots.remote.file', 'bots.transfer'] as const
 /**
  * An applet such a bot's message shows (`bots.remote.applet`), read there for the app's main process to run in its
  * applet frame (or the copy here, read-only, while that computer is away), and its state saved there
@@ -365,11 +370,13 @@ export type BotsElsewhereMethod = (typeof BOTS_ELSEWHERE_METHODS)[number] | (typ
 export interface BotsElsewhereApi {
   /**
    * `computers`: the other computers where this one has Full bot access, for New bot's "Lives on" (offline ones marked,
-   * not offered). Absent from an older service.
+   * not offered). `allComputers`: every other paired computer with its online and Full-access state, for showing
+   * multi-computer transfer options. Absent from an older service.
    */
-  'bots.remote.list': { params: Record<string, never>; result: { bots: BotSummary[]; computers?: BotElsewhereComputer[] } }
+  'bots.remote.list': { params: Record<string, never>; result: { bots: BotSummary[]; computers?: BotElsewhereComputer[]; allComputers?: BotComputerChoice[] } }
   'bots.focus': { params: { botId: string; focused: boolean }; result: { routed: boolean; focused: boolean } }
   'bots.remote.file': { params: { botId: string; path: string }; result: { path: string; name: string; size: number } }
+  'bots.transfer': { params: { botId: string; targetNode: string }; result: import('./transfer').BotTransferResult }
   'bots.remote.applet': {
     params: { botId: string; messageId: string; appletId: string; revisionId: string }
     result: { bundle: import('../../applets').AppletReference & { source: import('../../applets').AppletSubmission }; state: unknown; readOnly?: true }
@@ -380,7 +387,8 @@ export interface BotsElsewhereApi {
 /**
  * A bot of another computer writing its chat turn's reply, while a window shows its chat (`bots.reply`): the reply's
  * text so far (`text`, assistant rows only), or a new message or step in its home thread (`added`) that ends the reply
- * shown. Display only, never stored; the posted message replaces it.
+ * shown, and when that message was made (`timestamp`, that computer's clock; absent from an older one). Display only,
+ * never stored; the posted message replaces it.
  */
 export interface BotReplyEvent {
   botId: string
@@ -389,4 +397,5 @@ export interface BotReplyEvent {
   kind?: string
   text?: string
   added: boolean
+  timestamp?: string
 }

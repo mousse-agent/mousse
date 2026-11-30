@@ -1,5 +1,4 @@
 import {
-  COMMANDS,
   COMMANDS_IN_DISPLAY_ORDER,
   beats,
   bindingFor,
@@ -88,7 +87,7 @@ function bareKeyProblem(id: CommandId, binding: string): string | null {
   return 'It needs Ctrl, Cmd or Alt, otherwise it would also run while you type'
 }
 
-/** The command that runs where two overlapping commands share a chord: a scoped one beats a global one, then table order. */
+/** The command that runs where two overlapping commands share a chord: a scoped one beats an app-wide one, then table order. */
 function winnerOf(a: CommandDefinition, b: CommandDefinition): CommandDefinition {
   return beats(b, a) ? b : a
 }
@@ -148,10 +147,10 @@ export function resetPatch(id: CommandId, overrides: ShortcutOverrides, platform
   return overrides[id] === undefined ? {} : { [id]: defaultBindingFor(id, platform) }
 }
 
-/** The patch that puts every overridden command back on its default. */
+/** The patch that puts every overridden in-app command back on its default. */
 export function resetAllPatch(overrides: ShortcutOverrides, platform: string): ShortcutOverrides {
   const patch: ShortcutOverrides = {}
-  for (const id of Object.keys(overrides) as CommandId[]) Object.assign(patch, resetPatch(id, overrides, platform))
+  for (const { id } of COMMANDS_IN_DISPLAY_ORDER) Object.assign(patch, resetPatch(id, overrides, platform))
   return patch
 }
 
@@ -219,7 +218,7 @@ export function shortcutAnchor(id: CommandId): string {
   return `shortcuts-${id.replace(/\./g, '-').replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`
 }
 
-/** Every command in display order, grouped by category, narrowed to the ones that match every word of `query`. */
+/** In-app commands in display order, grouped by category, matching every word of `query`. */
 export function shortcutGroups(query: string, overrides: ShortcutOverrides, platform: string): ShortcutGroup[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)
   const shadows = shadowedBy(overrides, platform)

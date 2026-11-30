@@ -22,11 +22,8 @@ import { delegationFixture, type DelegationFixture } from './delegationFixture'
 
 const NOW = '2026-11-15T10:00:00.000Z'
 const thread = (id: string, patch: Partial<Thread> = {}): Thread => ({ id, name: `Thread ${id}`, createdAt: NOW, updatedAt: NOW, startedAt: NOW, projectId: 'p1', ...patch }) as Thread
-/** Labs → Profiler with agent access on, and every tool's switch on, the heap summary included. */
-const ON: ProfilerSettings = (() => {
-  const settings = normalizeProfilerSettings({ enabled: true, agentAccess: true })
-  return { ...settings, tools: { ...settings.tools, profiler_heap_summary: true } }
-})()
+/** Labs → Profiler on: every agent has every profiler tool. */
+const ON: ProfilerSettings = normalizeProfilerSettings({ enabled: true })
 const profilerNames = (names: readonly string[]) => names.filter((name) => name.startsWith('profiler_')).sort()
 
 describe('a bot\'s profiler tools', () => {
@@ -131,7 +128,7 @@ describe('a bot\'s profiler tools', () => {
     expect(listed()).toEqual([...shown].sort())
   })
 
-  it('the work runs a profiler tool with no grant for it; the heap summary never runs, even with its switch on', async () => {
+  it('the work runs a profiler tool with no grant for it; the heap summary never runs, though any thread agent may', async () => {
     const allowed = await world()
     expect(BOT_PROFILER_TOOLS).not.toContain('profiler_heap_summary')
     expect(allowed.listed()).not.toContain('profiler_heap_summary')
@@ -141,16 +138,12 @@ describe('a bot\'s profiler tools', () => {
     expect(await allowed.call('profiler_heap_summary')).toMatchObject({ error: true, text: expect.stringMatching(/not allowed to use profiler_heap_summary/) })
   })
 
-  it('with Labs off, or agent access off, a bot gets the plain refusal', async () => {
+  it('with Labs off, a bot gets the plain refusal', async () => {
     let settings = ON
     const { call, listed } = await world({ settings: () => settings })
     settings = { ...ON, enabled: false }
     expect(listed()).toEqual([])
     expect(await call('profiler_overview')).toEqual({ error: true, text: 'The profiler is off. The person can turn it on in Settings → Labs.' })
-    settings = { ...ON, agentAccess: false }
-    expect(await call('profiler_sample_now')).toMatchObject({ error: true, text: expect.stringMatching(/^Agents may not use the profiler\./) })
-    settings = { ...ON, tools: { ...ON.tools, profiler_children: false } }
-    expect(await call('profiler_children')).toEqual({ error: true, text: 'profiler_children is turned off in Settings → Labs → Profiler.' })
   })
 
   // Which threads the breakdown names for a bot: what thread_list would list it, and nothing without "use your threads".

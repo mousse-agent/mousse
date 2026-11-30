@@ -10,9 +10,10 @@ import { askText } from '../../../shared/bots/personal/askText'
 import { launchedActive, withAppletNames, type BotAskCard, type BotAskStatus, type BotChatApplet, type BotChatMessage, type BotChatQuote, type BotLaunchedThread, type BotTaskItem, type BotWatcherItem, type BotWorkItem, type BotChip, type BotDetail, type BotError, type BotMessageKind, type BotPermissionItem, type BotReminderItem, type BotRunItem, type BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_MODEL_SLOT_KEYS, type BotDefinition, type BotLane, type BotManifest } from '../../../shared/bots/personal/definition'
 import { isPinned, limitOnPick, slotsOf, stuckRowsOf } from '../../../shared/bots/personal/modelSlots'
-import { askFingerprint, BOT_BUDGET_WALL_KEYS, isSpecialAsk, mcpAskTools, type BotAskRequest, type BotEscalationStatus, type BotPermissionRequest } from '../../../shared/bots/personal/escalation'
+import { askFingerprint, BOT_BUDGET_WALL_KEYS, isCommandAsk, isSpecialAsk, mcpAskTools, type BotAskRequest, type BotEscalationStatus, type BotPermissionRequest } from '../../../shared/bots/personal/escalation'
 import { BOT_AUTOMATION_APP_TOOLS, BOT_RETIRED_APP_TOOLS, BOT_THREADS_PERMISSION, botStarterManifest, canonicalManifest, isOwnBotAppTool, withFullTrust } from '../../../shared/bots/personal/manifest'
 import type { BotJournalKind } from '../../../shared/bots/personal/memory'
+import { FULL_COMMANDS_TOOL } from '../../../shared/harness/tools'
 import { botState } from '../../../shared/bots/personal/state'
 import { normalizeBotLook } from '../../../shared/bots/personal/look'
 import { workModelDetail } from '../../../shared/bots/personal/chips'
@@ -25,7 +26,7 @@ import { MAX_BOT_CHAT_ATTACHMENTS } from '../../../shared/bots/personal/methods'
 import { replyApplets } from './replyApplets'
 import { takeToolImages } from './toolImages'
 import { takeReplyCards } from './replyCards'
-import { WAKE_LINE_PREFIX, wakeEventLabel } from '../../../shared/bots/personal/wakes'
+import { readSilentReply, WAKE_LINE_PREFIX, wakeEventLabel } from '../../../shared/bots/personal/wakes'
 import { BOT_FOLD_LINE_PREFIX, BOT_FOLD_LINE_TITLE } from '../../../shared/bots/personal/memory'
 
 function isServiceLine(id: string): boolean {
@@ -329,7 +330,7 @@ export class BotChatProjection {
         text: shown.text,
         chips: input.chips ?? [],
         askId: input.askId ?? null,
-        error: input.error ?? null,
+        error: input.error && input.lane ? { ...input.error, lane: input.lane } : input.error ?? null,
         activationId: input.activationId ?? null,
         attachments: shown.attachments.length ? shown.attachments : null,
         clientRequestId: input.clientRequestId ?? null,
@@ -413,6 +414,8 @@ export class BotChatProjection {
     // Its cards as plain text first, then the question's answers: an app that draws them stops at `plainFrom`.
     const cards = row.author === 'bot' ? chatCards(row.cards) : []
     const plain = [plainCards(cards), asks && asks.spec.choices.length ? plainChoices(asks.spec) : ''].filter(Boolean).join('\n\n')
+    // A bot's words never show the silent marker, in a message saved before it was taken out too (`readSilentReply`).
+    const said = row.author === 'bot' ? readSilentReply(row.text).text : row.text
     return {
       ...(reminder && expiresAt && expiresAt > this.store.now() && !reminder.work && !reminder.wake && !this.store.messageForgotten(row.botId, row.id) ? { reminder: { expiresAt, ...(snoozed ? { snoozedUntil: snoozed.dueAt } : {}) } } : {}),
       ...(typeof sentAction?.ran_at === 'string' ? { actionSentAt: sentAction.ran_at } : {}),
@@ -428,8 +431,8 @@ export class BotChatProjection {
       ...(row.kind === 'notice' && isServiceLine(row.id) ? { systemLine: true as const } : {}),
       // A fold's line says what happened on hover (docs/plans/bot-context.md §14).
       ...(row.kind === 'notice' && row.id.startsWith(BOT_FOLD_LINE_PREFIX) ? { systemTitle: BOT_FOLD_LINE_TITLE } : {}),
-      text: plain ? (row.text ? `${row.text}\n\n${plain}` : plain) : row.text,
-      ...(plain ? { plainFrom: row.text.length } : {}),
+      text: plain ? (said ? `${said}\n\n${plain}` : plain) : said,
+      ...(plain ? { plainFrom: said.length } : {}),
       ...(cards.length ? { cards } : {}),
       ...(asks ? { question: questionView(asks, asks.lane === 'run' && asks.status === 'open' && this.store.activation(asks.activationId)?.endReason === 'question', row.id) } : {}),
       ...(question && row.author === 'owner' && question.answerMessage === row.id && question.status === 'answered'
@@ -532,6 +535,7 @@ export class BotChatProjection {
       kind: isSpecialAsk(escalation.permission) && escalation.permission.ask === 'export_memory' ? 'export_memory' : 'permission',
       ...(tools.length ? { details: { summary: `${tools.length} ${mcp?.added ? 'new ' : ''}tool${tools.length === 1 ? '' : 's'}`, items: tools, ...(more ? { more } : {}) } } : {}),
       ...(mcp && !tools.length && escalation.status === 'open' ? { loading: true as const } : {}),
+      ...(isCommandAsk(escalation.permission) ? { once: true as const, ...(escalation.status === 'allowed_once' ? { allowedOnce: true as const } : {}) } : {}),
       ...('ask' in escalation.permission && escalation.permission.ask === 'let_alone' ? this.options.aloneAsk?.(escalation.botId, escalation.activationId, escalation.permission) : {}),
       ...this.limitOutcome(escalation),
       ...this.permissionOutcome(escalation)
@@ -620,8 +624,11 @@ export class BotChatProjection {
     // sight: no typing, no working line. Only what it says shows, as any reply.
     const liveRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant']).filter((row) => !unattendedChatTurn(row))
     const live = liveRows.length
-    // The chat and its work are apart: the chat's turn has the status line and Stop, work its own line.
+    // The chat and its work are apart: the chat's turn has the status line and Stop, work its own line. The chat's turn is
+    // the owner's reply coming, from the moment their message is kept: the turn that runs, or else the one waiting to
+    // start (a moment, while its model and context are read), unless the bot is paused or stuck and it can't start.
     const chatTurn = liveRows.find((row) => row.lane === 'chat' && row.status === 'running')
+      ?? (paused || error ? undefined : liveRows.find((row) => row.lane === 'chat' && row.status === 'queued'))
     // Work that waits to go on keeps its line (with Stop): held while it waits, waiting its turn once allowed.
     const workRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant', 'paused', 'blocked'])
       .filter((row) => row.lane === 'run' && (row.status !== 'blocked' || workWaits(row)))
@@ -684,6 +691,7 @@ export class BotChatProjection {
     return {
       id: definition.id,
       name: definition.name,
+      ...(definition.builtIn ? { builtIn: definition.builtIn } : {}),
       description: definition.description,
       ...(definition.promptDefault ? { promptEdited: true as const } : {}),
       look: normalizeBotLook(definition.look),
@@ -812,7 +820,8 @@ export function askFingerprintOf(request: BotAskRequest): string {
 export function grantedPermissions(manifest: BotManifest): BotPermissionRequest[] {
   const starter = starterManifest()
   const items: BotPermissionRequest[] = []
-  for (const tool of manifest.tools) if (!starter.tools.includes(tool)) items.push({ tool })
+  // "Run commands" is a starter permission with a row of its own: its switch stops commands (`cutForSwitch`).
+  for (const tool of manifest.tools) if (!starter.tools.includes(tool) || tool === 'shell') items.push({ tool })
   // The bot's own tools are never permissions, and a retired one gives nothing: About never lists them.
   for (const tool of manifest.appTools) if (!starter.appTools.includes(tool) && !isOwnBotAppTool(tool) && !BOT_RETIRED_APP_TOOLS.has(tool) && !BOT_AUTOMATION_APP_TOOLS.includes(tool)) items.push({ tool })
   // The owner's MCP tools: one permission per server, whose tools the grant keeps one by one.
@@ -836,7 +845,8 @@ export function withoutPermission(manifest: BotManifest, permission: BotPermissi
   const next: BotManifest = { ...manifest, tools: [...manifest.tools], appTools: [...manifest.appTools], mcp: manifest.mcp.map((pair) => ({ ...pair })), skills: [...manifest.skills], budget: { ...manifest.budget } }
   if ('path' in permission) return canonicalManifest(next)
   if ('tool' in permission) {
-    next.tools = next.tools.filter((tool) => tool !== permission.tool)
+    // "Full commands" is "Run commands" without asking: without commands it gives nothing, so it goes too.
+    next.tools = next.tools.filter((tool) => tool !== permission.tool && !(permission.tool === 'shell' && tool === FULL_COMMANDS_TOOL))
     next.appTools = next.appTools.filter((tool) => tool !== permission.tool)
   } else if ('skill' in permission) next.skills = next.skills.filter((skill) => skill !== permission.skill)
   // A server's tools go together: it is one permission.
@@ -854,7 +864,7 @@ export function restorePermission(manifest: BotManifest, remembered: BotManifest
   const next = withoutPermission(manifest, permission)
   if ('path' in permission) return next
   if ('tool' in permission) {
-    next.tools.push(...remembered.tools.filter((tool) => tool === permission.tool))
+    next.tools.push(...remembered.tools.filter((tool) => tool === permission.tool || (permission.tool === 'shell' && tool === FULL_COMMANDS_TOOL)))
     next.appTools.push(...remembered.appTools.filter((tool) => tool === permission.tool))
   } else if ('skill' in permission) next.skills.push(permission.skill)
   else if ('mcp' in permission) next.mcp.push(...remembered.mcp.filter((pair) => pair.serverId === permission.mcp.serverId))

@@ -30,7 +30,7 @@ const app = (tool: string): NormalisedCall => ({ kind: 'app', tool, args: {} })
  * What only the bot and its work may have: a subagent never holds one of these, whatever the grant says. Its own
  * subagents' tools and `model_list` it holds as the work does.
  */
-const NEVER_A_SUBAGENTS = [...BOT_OWN_APP_TOOLS, ...BOT_WORK_TOOLS, ...BOT_MEMORY_TOOLS, ...BOT_AUTOMATION_APP_TOOLS, BOT_IMAGE_TOOL, 'consult', 'permission_ask', 'mcp_servers', 'delegate_task', 'question_ask', 'question_answer', 'show_card'].filter((tool) => tool !== 'model_list')
+const NEVER_A_SUBAGENTS = [...BOT_OWN_APP_TOOLS, ...BOT_WORK_TOOLS, ...BOT_MEMORY_TOOLS, ...BOT_AUTOMATION_APP_TOOLS, BOT_IMAGE_TOOL, 'consult', 'permission_ask', 'mcp_servers', 'delegate_task', 'question_ask', 'question_answer'].filter((tool) => tool !== 'model_list')
 
 describe('a subagent is compiled from its work\'s grant, and holds no more', () => {
   let base: string
@@ -129,7 +129,7 @@ describe('a bot\'s work and its subagents', () => {
     // Each entry names its built-ins its own way, so a subagent's turn shows which runtime it was compiled for.
     f.host.harness.nativeToolNames = (instanceId, tools) => ({ ok: true, names: tools.flatMap((tool) => [...(PI_NATIVE_TOOLS[tool] ?? [tool])].map((name) => (instanceId === CHEAP.instanceId ? `cheap_${name}` : name))) })
     await f.bots.reconcileOnStartup()
-    botId = (await createBot(f, { name: 'Pip', description: 'Look things up for me.', reply: 'Hello.' })).botId
+    botId = (await createBot(f, { name: 'Pip', description: 'Look things up for me.', reply: 'Hello.', commands: false })).botId
   })
   afterEach(() => f.close())
 
@@ -170,6 +170,19 @@ describe('a bot\'s work and its subagents', () => {
     await finish(f, prices.payload, 'completed', { text: 'Prices: 199, 249, 310.' })
     await finish(f, job.payload, 'completed', { text: 'Done.' })
     expect(f.store.activation(job.id)!.status).toBe('done')
+  })
+
+  it('a subagent of work shows cards and messages the owner\'s other bots as its work does, its calls filed under that work', async () => {
+    const job = await work('w1')
+    await job.prepared.authority.subagents!.start({ title: 'Look', brief: 'List the folder.' })
+    const child = await startSubagent(f, subagentNs(job.id)[0])
+    for (const tool of ['show_card', 'report_bug']) expect(child.prepared.authority.appTools.has(tool), tool).toBe(true)
+    // Messages to the owner's other bots follow the work: a run started by hand sends none, and neither does its subagent.
+    for (const tool of ['bot_list', 'bot_send']) expect(child.prepared.authority.appTools.has(tool), tool).toBe(job.prepared.authority.appTools.has(tool))
+    // Its thread resolves to the work it belongs to, so a card or a message is the work's.
+    expect(f.bots.tools.activationOf(child.payload.threadId)).toMatchObject({ activationId: job.id, role: 'subagent' })
+    await finish(f, child.payload, 'completed', { text: 'Listed.' })
+    await finish(f, job.payload, 'completed', { text: 'Done.' })
   })
 
   it('a subagent holds only what the work holds: a command runs only when the work may run commands, and nothing it lacks asks the owner', async () => {
@@ -235,7 +248,7 @@ describe('a bot\'s work and its subagents', () => {
     expect(followUp.prepared.history).toBe('thread')
   })
 
-  it('a model that can\'t run, a runtime that can\'t hold the bot, or a Codex not checked for bots: refused, and nothing starts', async () => {
+  it('a model that can\'t run, or a runtime that can\'t hold the bot: refused, and nothing starts', async () => {
     const job = await work('w1')
     const subagents = job.prepared.authority.subagents!
     f.pickMiss = (pick) => (pick.instanceId === CHEAP.instanceId ? { label: 'Cheap Model on Cheap Router', reason: 'off' } : undefined)
@@ -244,8 +257,6 @@ describe('a bot\'s work and its subagents', () => {
     f.host.harness.checkPolicy = (instanceId) => (instanceId === CHEAP.instanceId ? { ok: false, error: { code: 'policy_unenforceable', message: 'This runtime approves tools itself.', missing: ['toolControl'] } } : { ok: true })
     expect(await subagents.start({ title: 'Reviews', brief: 'Find reviews.', model: cheap })).toMatchObject({ refused: expect.stringMatching(/approves tools itself.*Nothing was started/) })
     f.host.harness.checkPolicy = () => ({ ok: true })
-    f.host.runsOnNote = (instanceId) => (instanceId === CHEAP.instanceId ? { text: 'Bots\' work won\'t run on this version of Codex: it hasn\'t been checked for bots yet.', title: '' } : undefined)
-    expect(await subagents.start({ title: 'Reviews', brief: 'Find reviews.', model: cheap })).toMatchObject({ refused: expect.stringMatching(/checked for bots yet.*Nothing was started/) })
     expect(subagentNs(job.id)).toEqual([])
   })
 

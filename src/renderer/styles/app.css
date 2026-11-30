@@ -1339,11 +1339,6 @@ html[data-chat-width='full'] .chat {
   cursor: default;
 }
 
-/* Discard, confirmed from a notice: the destructive button says so in red text. */
-.composer-discard-dialog .btn-danger {
-  color: var(--danger);
-}
-
 .composer {
   border: 1px solid var(--border);
   border-radius: 15px;
@@ -1425,6 +1420,12 @@ html[data-chat-width='full'] .chat {
 
 .composer-command-suggestion:hover {
   background: var(--ui-hover);
+}
+
+/* A row that can't run here: greyed, saying why in its title and description. */
+.composer-command-suggestion[aria-disabled='true'] {
+  opacity: 0.5;
+  cursor: default;
 }
 
 /* Selection is a neutral raised fill; polish.css adds the shared specular light. Never an accent tint or an edge bar. */
@@ -1588,6 +1589,36 @@ html[data-chat-width='full'] .chat {
 .app .composer .composer-recorder-done:disabled {
   background: color-mix(in srgb, var(--text-primary) 10%, transparent);
   color: var(--text-secondary);
+}
+
+/* Voice chat's bar takes the recorder's place: what it is doing, the microphone's wave (the read-aloud wave in the
+   accent while the reply is spoken), then Mute, End and Send now. While speaking, the status is a button that
+   stops the voice. */
+.composer-voice-label {
+  flex-shrink: 0;
+  min-width: 64px;
+}
+
+.composer-voice-status:is(button) {
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.composer-voice-status:is(button):hover {
+  color: var(--text-primary);
+}
+
+.composer-voice-status:is(button):focus-visible {
+  outline: none;
+  background-image: var(--ui-focus-layer);
+}
+
+.composer-voice-speaking-wave {
+  color: var(--accent);
 }
 
 .composer-pill-btn,
@@ -2014,6 +2045,50 @@ html[data-chat-width='full'] .chat {
   font-weight: 600;
   line-height: 1;
   pointer-events: none;
+}
+
+/* Same instance badge on a standalone provider logo (composer model button, sidebar rows, settings). */
+.provider-icon-badged {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-right: 4px;
+}
+
+.provider-icon-badge {
+  position: absolute;
+  right: -5px;
+  bottom: -3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 11px;
+  height: 11px;
+  padding: 0 2px;
+  border-radius: 6px;
+  background: var(--ui-raised);
+  box-shadow: 0 0 0 1px var(--ui-line-strong);
+  color: var(--text-primary);
+  font-size: 7.5px;
+  font-weight: 600;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.provider-icon-badged[data-size='sm'] {
+  margin-right: 3px;
+}
+
+.provider-icon-badged[data-size='sm'] > .provider-icon-badge {
+  right: -4px;
+  bottom: -3px;
+  min-width: 10px;
+  height: 10px;
+  padding: 0 1.5px;
+  border-radius: 5px;
+  font-size: 7px;
 }
 
 .model-picker-row-chevron {
@@ -2643,6 +2718,11 @@ html[data-chat-width='full'] .chat {
   -webkit-text-fill-color: currentColor;
 }
 
+/* Voice chat's words as they are heard read as text, not as a hint. */
+html .composer-input.composer-input-mirrored[data-voice-words]::placeholder {
+  color: var(--text-primary);
+}
+
 .composer-input.composer-input-mirrored::selection {
   background: rgba(var(--accent-rgb), 0.28);
 }
@@ -2762,6 +2842,27 @@ html[data-chat-width='full'] .chat {
 
 .composer-thread-chip-icon {
   color: currentColor;
+}
+
+/* A bot chip: one of the owner's bots tagged with `@` (lib/composerBotChips.ts). Its face sits in the token's blank
+ * slot; the chip takes the bot's colour, as the tag in the sent message does (botTag.css). */
+.composer-bot-chip {
+  color: color-mix(in srgb, var(--tag-colour) 62%, var(--text-primary));
+  background: color-mix(in srgb, var(--tag-colour) 15%, transparent);
+}
+
+.composer-bot-chip-face {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: flex;
+  transform: translate(-50%, -50%);
+}
+
+/* A bot's row in the `@` list: its face where other rows have their icon. */
+.composer-suggestion-icon.composer-suggestion-bot {
+  width: 18px;
+  justify-content: center;
 }
 
 .composer-thread-chip-computer {
@@ -3587,6 +3688,10 @@ html[data-chat-width='full'] .chat {
   background-color: var(--terminal-bg) !important;
 }
 
+/* Geist Mono's ligatures shrink a run of '-' or '.', and xterm measures each character's cell from such a run: every
+   terminal draws characters as typed, so no gap opens after them. */
+.xterm { font-variant-ligatures: none; font-feature-settings: 'liga' 0, 'calt' 0; }
+
 .terminal-container-empty {
   background: rgba(var(--surface-base-rgb), 0.7);
 }
@@ -4290,6 +4395,13 @@ html[data-theme='high-contrast'] {
   height: 72px;
   color: var(--accent);
   opacity: 0.7;
+}
+
+.browser-blank-text {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
 }
 
 .browser-blank-copy {

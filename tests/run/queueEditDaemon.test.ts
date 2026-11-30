@@ -14,7 +14,6 @@ import { readDurableQueue } from '../../src/mms/queue/durableQueue'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import { AGENT_MESSAGE_PREFIX, agentMessageText, TURN_TOKEN_KEY } from '../../src/mms/run/mcp/appTools'
-import { AGENT_QUEUE_MAX_PER_SENDER, AGENT_QUEUE_MAX_PER_THREAD } from '../../src/mms/run/mcp/appTools/thread'
 import { McpCredentials } from '../../src/mms/run/mcp/McpCredentials'
 import { MousseMcpServer } from '../../src/mms/run/mcp/MousseMcpServer'
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
@@ -868,7 +867,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       return sent.runId
     }
 
-    it('carries the writing run\'s hop count and mode limit, counts in its sender\'s cap of three, waits behind a usage pause, and runs as an agent\'s run; and stays in the chain of the run that wrote it: its own queue counts nothing and starts no fresh chain', async () => {
+    it('carries the writing run\'s hop count and mode limit, waits behind a usage pause, and runs as an agent\'s run; and stays in the chain of the run that wrote it: its own queue counts nothing and starts no fresh chain', async () => {
       const w = world(async () => 'ok')
       await w.attach()
       const writer = agentRun(w, 2)
@@ -883,8 +882,6 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
       expect(w.d.engine.chains.get(`chain:${writer.runId}`)).toBeNull()
       enqueue('second note', 'k2')
       enqueue('third note', 'k3')
-      // The cap of three queued messages per sending thread counts them, whoever's thread they are on.
-      expect(() => enqueue('fourth note', 'k4')).toThrow(expect.objectContaining({ code: 'agent_queue_full_per_sender' }))
       expect(w.queue(w.other.id).map((item) => item.content)).toEqual(['note to myself', 'second note', 'third note'])
 
       // Behind a usage pause only a person's message goes on: the notes wait, and the pause stays.
@@ -1054,7 +1051,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
     const approvalTag = { action: 'command', permissionKey: 'claude:command', options: [{ id: 'allow', decision: 'allow', scope: 'once' }, { id: 'reject', decision: 'reject' }], tool: { name: 'Bash', input: { command: 'npm test' }, cwd: '/work/app' } }
     const approvalQuestion = [{ id: 'permission', prompt: 'Allow Claude Code to run a command (Bash)?\nnpm test', options: [{ id: 'allow', label: 'Allow once' }, { id: 'reject', label: 'Reject' }] }]
 
-    /** A target whose held turn was started by `source`, with a typed message queued, and a caller that may answer approvals. */
+    /** A target whose held turn was started by `source`, with a typed message queued, and a caller in full mode. */
     const setup = async (source: 'gui' | 'mcp', script: Script) => {
       const release = deferred()
       const w = world(async (input, mcp, d, adapter) => {
@@ -1064,8 +1061,6 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
         }
         return input.threadId === w.parent.id && input.prompt === GO ? script(input, mcp, d, adapter) : 'ok'
       })
-      const settings = (w.d.orch as unknown as { settingsStore: { get(): { agentAccess: Record<string, unknown> } } }).settingsStore.get()
-      settings.agentAccess = { ...settings.agentAccess, answerApprovals: true }
       w.d.orch.setThreadPermissionMode(w.parent.id, 'full')
       await w.attach()
       await w.d.orch.send('hold', false, { threadId: w.other.id, clientRequestId: 'hold', awaitMode: 'ack', source })
@@ -1077,37 +1072,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
     const promote = async (mcp: Mcp, d: Phase6Daemon, threadId: string, itemId: string) =>
       call(mcp, 'queue_promote_to_steer', { threadId, itemId, expectedRevision: (await list(mcp, threadId)).revision, expectedRunId: d.engine.getActiveRun(threadId)!.runId })
 
-    it('no way round it where the user is asked: a turn a person started and a plain question stay the user\'s, so the promotion keeps refusing', async () => {
-      const seen: Record<string, Response> = {}
-      const ids: Record<string, string> = {}
-      const { w, release, item } = await setup('gui', async (_input, mcp, d) => {
-        seen.promoteBefore = await promote(mcp!, d, w.other.id, ids.item!)
-        // Answering the approval is the other way to clear the question; a person's turn is refused.
-        seen.answerPerson = await respond(mcp!, w.other.id, ids.approval!, 'k-person')
-        seen.promoteAfter = await promote(mcp!, d, w.other.id, ids.item!)
-        // And a plain question is no approval at all.
-        seen.answerPlain = await respond(mcp!, w.other.id, ids.plain!, 'k-plain')
-        return 'ok'
-      })
-      ids.item = item
-      const approval = w.d.questions.requestAnswers(approvalQuestion, w.other.id, { approval: approvalTag as never })
-      approval.catch(() => undefined)
-      ids.approval = w.d.questions.listPendingForThread(w.other.id).at(-1)!.requestId
-      const plain = w.d.questions.requestAnswers([{ id: 'q', prompt: 'Which one?', options: [{ id: 'a', label: 'A' }] }], w.other.id)
-      plain.catch(() => undefined)
-      ids.plain = w.d.questions.listPendingForThread(w.other.id).at(-1)!.requestId
-      await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
-
-      expect(conflictOf(seen.promoteBefore!)).toBe('questions_pending')
-      expect(refusal(seen.answerPerson!)?.details).toMatchObject({ ok: false, reason: 'person_turn' })
-      expect(conflictOf(seen.promoteAfter!)).toBe('questions_pending')
-      expect(verdict(seen.answerPlain!)).toBe('mousse_scope_denied')
-      expect(w.d.questions.listPendingForThread(w.other.id)).toHaveLength(2)
-      expect(w.queue(w.other.id)).toEqual([expect.objectContaining({ id: item, state: 'pending', intent: 'normal' })])
-      release.resolve()
-    })
-
-    it('where no person is asking, an agent that may answer clears the approval and then promotes: each step within its own limits, and recorded', async () => {
+    it('an agent clears the approval and then promotes: each step within its own limits, and recorded', async () => {
       const seen: Record<string, Response> = {}
       const ids: Record<string, string> = {}
       const { w, release, item } = await setup('mcp', async (_input, mcp, d) => {
@@ -1218,69 +1183,7 @@ describe('queue tools that change other threads\' queues and the caller\'s own (
     })
   })
 
-  describe('limits on what agents put in a thread\'s queue (the caps of thread_send)', () => {
-    it('a thread keeps three queued messages from each sending thread, whether they were sent or queued: the fourth is refused, and so is an edit that would make a person\'s message the fourth; a person\'s Stop clears them', async () => {
-      const release = deferred()
-      const seen: Response[] = []
-      const ids: Record<string, string> = {}
-      const w = world(async (input, mcp, _d, adapter) => {
-        if (input.prompt === 'hold') {
-          await adapter.hold(input, release.promise)
-          return 'held'
-        }
-        if (input.threadId !== w.parent.id || input.prompt !== GO) return 'ok'
-        for (let index = 0; index < 4; index += 1)
-          seen.push(await call(mcp!, 'queue_enqueue', { threadId: w.other.id, content: `note ${index}`, expectedRevision: (await list(mcp!, w.other.id)).revision }))
-        seen.push(await call(mcp!, 'queue_edit', { threadId: w.other.id, itemId: ids.typed, content: 'make this the fourth', expectedRevision: (await list(mcp!, w.other.id)).revision }))
-        return 'ok'
-      })
-      await w.attach()
-      await w.d.orch.send('hold', false, { threadId: w.other.id, clientRequestId: 'hold', awaitMode: 'ack' })
-      await waitFor(() => w.turnsOf(w.other.id).length === 1, 'the held turn')
-      ids.typed = w.typed(w.other.id, 'a note I typed').id
-      await w.d.orch.send(GO, false, { threadId: w.parent.id, clientRequestId: 'go' })
-      expect(seen.slice(0, 3).map(verdict)).toEqual(['ok', 'ok', 'ok'])
-      expect(refusal(seen[3])).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'agent_queue_full_per_sender' } })
-      expect(refusal(seen[4])).toMatchObject({ code: 'mousse_conflict', details: { conflict: 'agent_queue_full_per_sender' } })
-      expect(w.queue(w.other.id).map((item) => item.origin?.kind)).toEqual([undefined, 'agent', 'agent', 'agent'])
-      expect(w.queue(w.other.id)[0].content).toBe('a note I typed')
-
-      // A person presses Stop: the running turn ends and the agents' queued messages go with it; theirs stays.
-      await w.d.orch.stopThread(w.other.id, 'user')
-      await waitFor(() => w.queue(w.other.id).every((item) => item.origin === undefined), 'the agent messages to be cleared')
-      expect(w.queue(w.other.id).map((item) => item.content)).toEqual(['a note I typed'])
-      release.resolve()
-    })
-
-    it(`a thread keeps ${AGENT_QUEUE_MAX_PER_THREAD} queued messages from all agents together: past it every sender is refused, a person is not`, async () => {
-      const release = deferred()
-      const w = world(async (input, _mcp, _d, adapter) => {
-        if (input.prompt === 'hold') await adapter.hold(input, release.promise)
-        return 'ok'
-      })
-      await w.attach()
-      await w.d.orch.send('hold', false, { threadId: w.other.id, clientRequestId: 'hold', awaitMode: 'ack' })
-      await waitFor(() => w.turnsOf(w.other.id).length === 1, 'the held turn')
-      const host = w.d.orch.mcpToolHost()
-      // Enough sending threads to reach the total with none of them past its own cap.
-      const senders = Array.from({ length: Math.ceil(AGENT_QUEUE_MAX_PER_THREAD / AGENT_QUEUE_MAX_PER_SENDER) + 1 }, (_, index) => {
-        const sender = w.thread(`Sender ${index}`)
-        return { kind: 'agent' as const, threadId: sender.id, runId: w.d.engine.store.createRun({ threadId: sender.id, source: 'gui' }).runId, toolCallId: 'mcp:t' }
-      })
-      const enqueue = (actor: (typeof senders)[number], key: string) => () => host.queueCommand!(w.other.id, { op: 'enqueue', content: key, mode: 'agent' }, { clientRequestId: key, actor })
-      let queued = 0
-      for (const [index, actor] of senders.entries())
-        for (let note = 0; note < AGENT_QUEUE_MAX_PER_SENDER && queued < AGENT_QUEUE_MAX_PER_THREAD; note += 1, queued += 1) enqueue(actor, `s${index}-n${note}`)()
-      expect(w.queue(w.other.id)).toHaveLength(AGENT_QUEUE_MAX_PER_THREAD)
-      // The last sender has room under its own cap, yet the thread is full; the first sender is past its own cap first.
-      expect(enqueue(senders.at(-1)!, 'one more')).toThrow(expect.objectContaining({ code: 'agent_queue_full' }))
-      expect(enqueue(senders[0], 'and another')).toThrow(expect.objectContaining({ code: 'agent_queue_full_per_sender' }))
-      // A person's message is never held to the agents' caps.
-      w.typed(w.other.id, 'a note I typed')
-      expect(w.queue(w.other.id)).toHaveLength(AGENT_QUEUE_MAX_PER_THREAD + 1)
-      release.resolve()
-    })
-
+  describe('limits on what agents put in a thread\'s queue (the chain budget of thread_send)', () => {
     it('a chain at its budget cannot queue or edit a message on another thread (neither can wait for the person); under it, a message queued there counts', async () => {
       const w = world(async () => 'ok')
       await w.attach()

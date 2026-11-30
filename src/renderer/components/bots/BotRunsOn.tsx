@@ -46,9 +46,33 @@ export function BotModelSelect({ ariaLabel, models, value, onChange }: { ariaLab
   return <Select ariaLabel={ariaLabel} size="small" value={value ?? ''} options={botModelOptions(models, value)} title={BY_USAGE_TITLE} onChange={(model) => onChange(model || null)} />
 }
 
-/** The computer picker, shown once there are two or more computers: only the one that holds the bot can be picked. */
-export function BotComputerSelect({ ariaLabel, title, choices }: { ariaLabel: string; title: string; choices: Pick<BotRunsOnChoices, 'computer' | 'computers'> }) {
-  return <Select ariaLabel={ariaLabel} size="small" value={choices.computer} options={botComputerOptions(choices.computers)} title={title} onChange={() => undefined} />
+/** The computer picker, shown once there are two or more computers; picking another opens the move confirmation. */
+export function BotComputerSelect({
+  ariaLabel,
+  title,
+  choices,
+  onChange,
+  disabled
+}: {
+  ariaLabel: string
+  title: string
+  choices: Pick<BotRunsOnChoices, 'computer' | 'computers'>
+  onChange?: (computerId: string) => void
+  disabled?: boolean
+}) {
+  return (
+    <Select
+      ariaLabel={ariaLabel}
+      size="small"
+      value={choices.computer}
+      options={botComputerOptions(choices.computers)}
+      title={title}
+      disabled={disabled}
+      onChange={(next) => {
+        if (next && next !== choices.computer) onChange?.(next)
+      }}
+    />
+  )
 }
 
 // -- Rows (#673) ------------------------------------------------------------------------------------------------------
@@ -120,16 +144,6 @@ export interface BotImageRow {
   onPick: (pick: (BotModelPick & { instanceId: string }) | null) => void
 }
 
-/** The line to say once for the rows: the first picked row's entry that has one (a Codex not checked for bots). */
-export function pickedNote(slots: BotShownRows, notes: BotRunsOnChoices['notes']): { text: string; title: string } | undefined {
-  if (!notes) return undefined
-  for (const row of ['talk', 'light', 'medium', 'hard'] as const) {
-    const pick = slots[row]
-    if (isPinned(pick) && notes[pick.instanceId]) return notes[pick.instanceId]
-  }
-  return undefined
-}
-
 interface RowSpec {
   key: BotModelSlotKey | 'work'
   label: string
@@ -154,7 +168,7 @@ const ROWS_OF: Record<RowSpec['key'], readonly BotModelSlotKey[]> = { talk: ['ta
  * when the work rows differ; closing it puts Medium work's pick on all work (`onOneWork`), and is refused while Medium
  * work has no pick and the rows differ. Controlled: `onPick` gets the rows a pick goes on (Work is all three).
  */
-export function BotModelRows({ name, providers, unavailableProviders, slots, named, notes, image, borrows, onPick, onOneWork, disabled }: {
+export function BotModelRows({ name, providers, unavailableProviders, slots, named, image, borrows, onPick, onOneWork, disabled }: {
   /** The bot's name for the controls' labels ("Pip's Talk model"); New bot passes "New bot". */
   name: string
   providers: readonly LlmProviderOption[]
@@ -162,8 +176,6 @@ export function BotModelRows({ name, providers, unavailableProviders, slots, nam
   slots: BotShownRows
   /** Rows of a bot from before picks that run a model by name. */
   named?: Partial<Record<BotModelSlotKey, string>>
-  /** By entry, what to say once when a row is picked there (`BotRunsOnChoices.notes`). */
-  notes?: BotRunsOnChoices['notes']
   /** The Images row, under the work rows in Advanced (#1088). */
   image?: BotImageRow
   /**
@@ -187,7 +199,6 @@ export function BotModelRows({ name, providers, unavailableProviders, slots, nam
   const entries = severalEntries(providers)
   // Closing puts Medium work's pick on all work: there must be one.
   const cannotClose = advanced && differ && !isPinned(slots.medium)
-  const note = pickedNote(slots, notes)
   const toggle = (next: boolean) => {
     if (!next && cannotClose) return
     setAdvanced(next)
@@ -224,7 +235,6 @@ export function BotModelRows({ name, providers, unavailableProviders, slots, nam
     })}
     {advanced && image ? <ImageRow name={name} image={image} disabled={disabled} /> : null}
   </div>
-    {note ? <p className="bot-model-note" title={note.title} data-testid="bot-model-note">{note.text}</p> : null}
     <div className="bot-model-advanced">
       <span id={advancedId} title={cannotClose ? 'Pick a model for Medium work first' : image ? 'A model for each kind of work, and for pictures' : 'A model for each kind of work'}>Advanced</span>
       <Switch checked={advanced} onChange={toggle} labelledBy={advancedId} disabled={disabled || cannotClose} />

@@ -30,7 +30,6 @@ beforeEach(() => {
   }
   onUse = vi.fn<(model: LocalModelManifest) => void>()
   onStatus = vi.fn()
-  vi.spyOn(window, 'confirm').mockReturnValue(true)
 })
 
 afterEach(() => {

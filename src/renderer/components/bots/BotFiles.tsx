@@ -5,11 +5,13 @@ import { FileText, FolderOpen, Image as ImageIcon, X } from '../../lib/icons'
 import { Markdown, restoreMousseHref, type MarkdownImages } from '../../chat/components/agent-elements/markdown'
 import { LinkLabel, threadLinkLabel } from '../../chat/components/agent-elements/link-label-view'
 import { ThreadChip } from '../ThreadChip'
+import { BotTag } from './BotTag'
 import { classifyLink, routeLink } from '../../utils/chatLinks'
 import { fileLocation, isAbsolutePath } from '../../utils/filesBrowse'
 import { parseMousseFileLink } from '../../../shared/chatReferences'
 import { BotMarkdownImage, useFileImage } from './BotImages'
 import { botPathLabel, joinCodeToPunctuation, linkBotPaths, pathName } from './botPaths'
+import { ownerChipMarkdown, type OwnerFile } from './ownerChips'
 import { MathInline } from '../../markdown/math/MathView'
 import { readMathClass } from '../../markdown/math/math-markup'
 
@@ -20,8 +22,8 @@ import { readMathClass } from '../../markdown/math/math-markup'
 
 export { useBotFiles } from './botFilesHost'
 
-export function BotFilesProvider({ botId, open, failed, remote, children }: BotFilesHost & { children: ReactNode }) {
-  return <BotFilesContext.Provider value={{ botId, open, ...(failed ? { failed } : {}), ...(remote ? { remote } : {}) }}>{children}</BotFilesContext.Provider>
+export function BotFilesProvider({ botId, open, failed, remote, computer, children }: BotFilesHost & { children: ReactNode }) {
+  return <BotFilesContext.Provider value={{ botId, open, ...(failed ? { failed } : {}), ...(remote ? { remote } : {}), ...(computer ? { computer } : {}) }}>{children}</BotFilesContext.Provider>
 }
 
 const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp)$/i
@@ -47,9 +49,10 @@ export const fileActions = {
 }
 
 /** One file the bot named: its name, a click to open it here, and Show in folder. A picture also shows above the reply. */
-export function BotPathChip({ path }: { path: string }) {
+export function BotPathChip({ path, label: named }: { path: string; label?: string }) {
   const host = useContext(BotFilesContext)
-  const label = botPathLabel(path, host?.botId)
+  // `label`: the name the owner's message gives its own file (the saved copy's name may differ).
+  const label = named || botPathLabel(path, host?.botId)
   // A path of another computer: its words only, never opened or shown in a folder here.
   if (host?.remote) return <span className="bot-path-text" title={path}>{label}</span>
   const Icon = IMAGE_FILE.test(path) ? ImageIcon : FileText
@@ -114,6 +117,8 @@ export function BotLink({ href: written, children, ...props }: { href?: string; 
   if (host?.remote && (route.kind === 'file' || route.kind === 'relative-file')) return <span>{children}</span>
   // A thread link is the same chip a thread's reply shows: the thread's title and live status.
   if (route.kind === 'thread') return <ThreadChip threadId={route.threadId} label={threadLinkLabel(href, children)} />
+  // One of the owner's bots tagged in it: that bot's face and name, which open its chat.
+  if (route.kind === 'bot') return <BotTag botId={route.botId}>{children}</BotTag>
   return <a {...props} href={href} className="an-md-link" onClick={(event) => { event.preventDefault(); routeLink(href) }}>
     <LinkLabel href={href}>{children}</LinkLabel>
   </a>
@@ -130,6 +135,22 @@ const botMarkdownComponents: Partial<Components> = {
     return <code {...props} className={`an-md-code${text.length <= WHOLE_CODE && !/\s/.test(text) ? ' is-whole' : ''}`}>{children}</code>
   }
 }
+
+const ownerMarkdownComponents: Partial<Components> = {
+  // A file of the message is its chip, under the name the owner sent it with (`ownerChipMarkdown`).
+  a: ({ href, children, node: _node, ...props }) => {
+    const path = linkedPath(href)
+    return path ? <BotPathChip path={path} label={Children.toArray(children).join('')} /> : <BotLink href={href} {...props}>{children}</BotLink>
+  }
+}
+
+/**
+ * The owner's message in its bubble: its Markdown, with each file the text names (`[image: shot.png]`) drawn as that
+ * file's chip in place, as a thread's prompt draws it.
+ */
+export const OwnerMarkdown = memo(function OwnerMarkdown({ text, files, className }: { text: string; files: readonly OwnerFile[]; className?: string }) {
+  return <Markdown content={ownerChipMarkdown(text, files)} className={className} images={BOT_IMAGES} components={ownerMarkdownComponents} />
+})
 
 /** A bot message's text, drawn as a thread's reply is (headings, lists, tables, code), with its paths as chips. */
 // Memoized: a bubble that renders again for its corner alone (its time moving to a later message) leaves its words alone.

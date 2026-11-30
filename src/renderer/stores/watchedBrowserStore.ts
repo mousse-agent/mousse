@@ -2,6 +2,7 @@ import { useEffect, useRef, type RefObject } from 'react'
 import { create } from 'zustand'
 import {
   WATCHED_BROWSER_HOLD_BEAT_MS,
+  WATCHED_BROWSER_IDLE_GIVE_BACK_MS,
   WATCHED_BROWSER_RENEW_MS,
   type WatchedBrowserAck,
   type WatchedBrowserFrame,
@@ -35,6 +36,12 @@ import { BrowserInputChannel, viewerPlatform, type ChannelHealth } from './brows
  *   (whatever is on screen); every input goes on the hold's numbered channel (`BrowserInputChannel`) and
  *   is answered. Whether input arrives is known per browser (`inputHealth`), and a refusal is said once
  *   (`inputNote`).
+ * - **There is no switch**: the person's use of the page takes the hold (`WatchedBrowserPane`), and it goes back by
+ *   itself `WATCHED_BROWSER_IDLE_GIVE_BACK_MS` after their last input (a press, a key, a wheel turn, text, a tab they open,
+ *   show or close), and at once
+ *   on their clear signals: they send a message to the browser's user (`answered`), close its view (`closePane`), or the
+ *   view leaves the screen for longer than a moment (`viewShown`); and on Give back. A browser open in a real window, or
+ *   taken while the agent asked for the person, goes back only on those signals (the person answers).
  */
 
 /** How often a service that cannot push pictures is asked for one while the browser is seen. */
@@ -47,6 +54,11 @@ const RETRY_MS = 2000
 export const STOP_GRACE_MS = 1000
 /** A renewal not answered within this long counts as the stream stopping (a service that hangs). */
 const RENEW_ANSWER_MS = 5000
+/**
+ * How long a held browser may be off screen (its view unmounted: another bot or thread shown, its panel collapsed)
+ * before it goes back: a view that moves on the page (full screen and back) keeps it.
+ */
+export const UNSEEN_GIVE_BACK_MS = 1000
 
 /** Whether pictures can arrive: live, or not updating since a time (ms since the epoch). */
 export type WatchedBrowserStream = { live: true } | { live: false; since: number }
@@ -82,16 +94,32 @@ export interface WatchedBrowserState<V extends WatchedBrowserView> {
   inputNote: Record<string, { text: string; at: number; detail?: string }>
   load(key: string, frame: boolean): Promise<void>
   openPane(key: string): void
-  closePane(): void
+  /** Closes the larger view; a browser this window holds goes back with it (`key`: the view's own, else the one open). */
+  closePane(key?: string): void
   /** Take over (`force`: from another window that holds it) and Give back. */
   takeOver(key: string, force?: boolean): Promise<void>
   giveBack(key: string): Promise<void>
+  /**
+   * The person sent the browser's user a message (an answer to its ask, or more work): a browser this window holds
+   * goes back to it first, quietly. Nothing waits for it.
+   */
+  answered(key: string): void
+  /**
+   * A view of the browser that the person can use is on screen, until the call it returns. When the last one goes and
+   * none comes back within `UNSEEN_GIVE_BACK_MS`, a browser this window holds goes back.
+   */
+  viewShown(key: string): () => void
   /** The person's input, made on picture `picture`, on this window's hold; settles with the service's answer. */
   send(key: string, input: WatchedBrowserInput, picture?: number): { seq: number; done: Promise<WatchedBrowserAck> }
   /** Sends what has no answer yet again. */
   retry(key: string): void
   /** Opens a closed browser for the person, under their control (a bot's only). */
   open(key: string, url?: string): Promise<void>
+  /**
+   * The person's tabs (a bot's only): show one, open a new one of theirs (this window's hold), or close one (the last
+   * closes the browser). Resolves once the service answered; a refusal is the store's error.
+   */
+  tab(key: string, request: { op: 'show' | 'close'; tabId: string } | { op: 'new'; url?: string }): Promise<void>
   /**
    * The page asks for files: this computer's own file dialog (opened by the app, not the page) picks
    * them, and the page gets only those, by a one-time token; the paths never pass through here.
@@ -126,6 +154,8 @@ export interface WatchedBrowserStoreConfig<E extends WatchedBrowserUpdate> {
     send: string
     /** A service's own Open (the person opens a closed browser): a bot's only. */
     open?: string
+    /** The person's tab operations (show, new, close): a bot's only. */
+    tab?: string
     /** What a service that predates holds takes instead (`control`, `input`): a bot's only. */
     legacy?: { control: string; input: string }
   }
@@ -161,6 +191,11 @@ const refusesViewId = (cause: unknown) => String((cause as { code?: unknown } | 
 const samePage = (a: WatchedBrowserPageSize | undefined, b: WatchedBrowserPageSize | undefined) =>
   a === b || Boolean(a && b && a.width === b.width && a.height === b.height && a.scale === b.scale)
 
+/** Older daemons leave the key out. Keep the address and tab known when the picture arrived. */
+export function watchedPageKey(view: Pick<WatchedBrowserView, 'tab' | 'tabId'>): string {
+  return view.tab?.pageKey ?? JSON.stringify([view.tabId, view.tab?.url])
+}
+
 /** The same picture (whenever it was read). */
 const samePicture = (a: WatchedBrowserFrame, b: WatchedBrowserFrame) =>
   a.data === b.data && a.width === b.width && a.height === b.height && a.viewport.width === b.viewport.width && a.viewport.height === b.viewport.height
@@ -192,6 +227,13 @@ export function viewId(): string {
     // Kept for this page only.
   }
   return windowViewId
+}
+
+/** Input that shows the person is using the page: a press, a key, a wheel turn, text (not a hover, nor letting go). */
+function activeInput(input: WatchedBrowserInput): boolean {
+  if (input.kind === 'pointer') return input.type === 'down'
+  if (input.kind === 'keys') return input.type === 'down'
+  return input.kind !== 'release'
 }
 
 /** Inputs whose refusal is worth a line (a hover's is not). */
@@ -266,12 +308,28 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
   const givenBack = new Set<string>()
   /** Holds that opened the browser in a real window: one that ends went back with its window, which is no error. */
   const windowHolds = new Set<string>()
+  /** How many views the person can use are on screen, per browser, and the give-back armed when the last one went. */
+  const shown = new Map<string, number>()
+  const unseen = new Map<string, ReturnType<typeof setTimeout>>()
+  /** Per browser this window holds, the give-back armed by the person's last input. */
+  const idle = new Map<string, ReturnType<typeof setTimeout>>()
+  /** Browsers whose idle time does not run now: the person is choosing files in this computer's dialog, or a window opens. */
+  const idlePaused = new Set<string>()
 
   const call: WatchedBrowserCall = (method, params) => (transport ?? ((m, p) => window.mousse.platformRequest.request(m as never, p)))(method, params)
   const subscribeFrames: WatchedBrowserFrames<E> = (listener) => (frameSource ?? config.frames)(listener)
   const params = (key: string, extra: Record<string, unknown> = {}) => ({ ...config.owner(key), ...extra })
 
   const useStore = create<WatchedBrowserState<V>>((set, get) => {
+    /**
+     * A browser this window holds goes back on one of the person's signals. One open in a real window is the person's
+     * there, until that window closes.
+     */
+    const handBack = async (key: string) => {
+      const hold = get().holds[key]
+      if (!hold || windowHolds.has(hold.id) || get().views[key]?.windowed) return
+      await get().giveBack(key)
+    }
     const act = async (key: string, run: () => Promise<{ browser: V; hold?: WatchedBrowserHold }>) => {
       set({ busy: true, error: null, errorDetail: null })
       try {
@@ -317,7 +375,11 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         }
       },
       openPane: (key) => set({ pane: key, error: null, errorDetail: null }),
-      closePane: () => set({ pane: null, error: null, errorDetail: null }),
+      closePane: (key) => {
+        const closing = key ?? get().pane
+        set({ pane: null, error: null, errorDetail: null })
+        if (closing) void handBack(closing)
+      },
       takeOver: (key, force) => act(key, async () => {
         const legacy = config.methods.legacy
         if (!legacyService) {
@@ -346,15 +408,49 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       }),
       send(key, input, picture) {
         const channel = channels.get(key)
-        if (!channel) return { seq: 0, done: Promise.resolve({ seq: 0, status: 'refused', reason: 'not-held', text: 'Take over first' } satisfies WatchedBrowserAck) }
+        if (!channel) return { seq: 0, done: Promise.resolve({ seq: 0, status: 'refused', reason: 'not-held', text: 'You don\'t hold the browser now' } satisfies WatchedBrowserAck) }
+        if (activeInput(input)) armIdle(key)
         return channel.push(input, picture)
       },
       retry: (key) => channels.get(key)?.retry(),
+      answered: (key) => { void handBack(key) },
+      viewShown(key) {
+        shown.set(key, (shown.get(key) ?? 0) + 1)
+        const armed = unseen.get(key)
+        if (armed) clearTimeout(armed)
+        unseen.delete(key)
+        let gone = false
+        return () => {
+          if (gone) return
+          gone = true
+          const left = (shown.get(key) ?? 1) - 1
+          if (left > 0) {
+            shown.set(key, left)
+            return
+          }
+          shown.delete(key)
+          // Armed whether or not it is held yet: a Take over still on its way when the view went is caught too.
+          unseen.set(key, setTimeout(() => {
+            unseen.delete(key)
+            if (!shown.has(key)) void handBack(key)
+          }, UNSEEN_GIVE_BACK_MS))
+        }
+      },
       open: (key, url) => act(key, () => {
         if (!config.methods.open) throw new Error('This browser opens when its agent uses it.')
         return call(config.methods.open, params(key, { ...(url ? { url } : {}), ...(legacyService ? {} : { viewId: viewId(), platform: viewerPlatform() }) }))
       }),
-      inWindow: (key, op) => act(key, async () => {
+      tab: async (key, request) => {
+        await act(key, async () => {
+          if (!config.methods.tab || legacyService) throw new Error('Update Mousse where this browser runs to use its tabs.')
+          // What the person did on the tab they leave reaches it first.
+          await channels.get(key)?.drain(1_500)
+          return await call(config.methods.tab, params(key, { viewId: viewId(), request: request.op === 'new' ? { ...request, platform: viewerPlatform() } : request })) as { browser: V; hold?: WatchedBrowserHold }
+        })
+        // Opening, showing or closing a tab is using the browser: while it is theirs, it goes back that long from now.
+        if (get().holds[key]) armIdle(key)
+      },
+      inWindow: (key, op) => pausingIdle(key, () => act(key, async () => {
         const run = config.window?.()
         if (!run) throw new Error('This app can\'t open the browser in a window.')
         // Opening takes the browser over first: the window is this person's for as long as they hold it.
@@ -385,8 +481,8 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
           dropHold(key)
         } else windowHolds.add(hold.id)
         return { browser: answer.browser as V }
-      }),
-      async chooseFiles(key, chooser) {
+      })),
+      chooseFiles: (key, chooser) => pausingIdle(key, async () => {
         const hold = get().holds[key]
         const choose = config.chooseFiles()
         if (!hold || hold.id === LEGACY_HOLD || !choose) return
@@ -402,9 +498,26 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
         } catch (cause) {
           setInput(key, { note: errorText(cause) })
         }
-      }
+      })
     }
   })
+
+  /**
+   * While `work` runs (this computer's file dialog, a window opening), the browser's idle time does not run: the person
+   * is busy with it. It starts again from the end.
+   */
+  async function pausingIdle(key: string, work: () => Promise<void>): Promise<void> {
+    idlePaused.add(key)
+    const armed = idle.get(key)
+    if (armed) clearTimeout(armed)
+    idle.delete(key)
+    try {
+      await work()
+    } finally {
+      idlePaused.delete(key)
+      armIdle(key)
+    }
+  }
 
   // -- this window's holds
 
@@ -425,6 +538,26 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       }
       return next
     })
+  }
+
+  /**
+   * The person's last input was now: the browser goes back by itself `WATCHED_BROWSER_IDLE_GIVE_BACK_MS` from now, unless
+   * it is open in a real window or was taken while the agent asked for them.
+   */
+  function armIdle(key: string): void {
+    const armed = idle.get(key)
+    if (armed) clearTimeout(armed)
+    idle.delete(key)
+    const hold = useStore.getState().holds[key]
+    if (!hold || hold.id === LEGACY_HOLD || windowHolds.has(hold.id) || idlePaused.has(key)) return
+    idle.set(key, setTimeout(() => {
+      idle.delete(key)
+      if (useStore.getState().holds[key]?.id !== hold.id) return
+      // The page waits on the person (its dialog, its file request): the time runs again from now.
+      const view = useStore.getState().views[key]
+      if (view?.dialog || view?.chooser) armIdle(key)
+      else useStore.getState().answered(key)
+    }, WATCHED_BROWSER_IDLE_GIVE_BACK_MS))
   }
 
   /** This window holds the browser (taken now, or picked up again after a reload): its channel and heartbeat. */
@@ -448,6 +581,8 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     channels.set(key, channel)
     useStore.setState((state) => ({ holds: { ...state.holds, [key]: { id: hold.id, computer: hold.computer } } }))
     if (legacy) return
+    // Taken, or picked up after a reload with nothing done yet: it goes back unless the person uses it.
+    armIdle(key)
     // Said every 5 seconds while this window holds it, whatever is on screen: a window that goes away lets it go after 2 minutes.
     let unanswered = false
     const beat = () => {
@@ -462,7 +597,7 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
           const inWindow = windowHolds.has(hold.id) || Boolean(useStore.getState().views[key]?.windowed)
           dropHold(key, 'You don\'t hold the browser now')
           if (inWindow) void useStore.getState().load(key, false)
-          else useStore.setState({ error: 'You no longer hold this browser: it went back while this window was away. Take over to use it again.', errorDetail: null })
+          else useStore.setState({ error: 'You no longer hold this browser: it went back while this window was away. Use the page to take it again.', errorDetail: null })
         } else unanswered = true
       })
     }
@@ -474,6 +609,9 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
 
   /** This window no longer holds the browser: what it sent with no answer is refused here. */
   function dropHold(key: string, why?: string): void {
+    const armed = idle.get(key)
+    if (armed) clearTimeout(armed)
+    idle.delete(key)
     const beat = beats.get(key)
     if (beat) {
       clearInterval(beat.timer)
@@ -518,7 +656,12 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     if (view.windowed && view.hold) windowHolds.add(view.hold.id)
     useStore.setState((state) => {
       const previous = state.views[key]
-      const frame = view.frame && previous?.frame && samePicture(view.frame, previous.frame) ? previous.frame : view.frame ?? previous?.frame
+      const incoming = view.frame
+      const old = previous?.frame
+      const same = incoming && old && samePicture(incoming, old) && (incoming.pageKey === undefined || incoming.pageKey === old.pageKey)
+      const pageKey = watchedPageKey(view)
+      const obsolete = incoming?.pageKey !== undefined && incoming.pageKey !== pageKey && old?.pageKey === pageKey
+      const frame = same || obsolete || !incoming ? old : { ...incoming, pageKey: incoming.pageKey ?? pageKey }
       const next = { ...view, ...(frame ? { frame } : {}) }
       if (previous && sameView(previous, next)) return state
       return { views: { ...state.views, [key]: next } }
@@ -546,8 +689,6 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       if (!previous) return state
       const viewport = event.viewport ?? previous.frame?.viewport ?? { width: 1280, height: 720 }
       const next: V = { ...previous }
-      if (event.frame) next.frame = { data: event.frame.data, mimeType: event.frame.mimeType, width: event.frame.width, height: event.frame.height, viewport, at: event.frame.at, ...(event.frame.id !== undefined ? { id: event.frame.id } : {}) }
-      else if (event.viewport && previous.frame) next.frame = { ...previous.frame, viewport }
       // Who holds the browser, as the service tells every view at once.
       if (event.control) next.control = event.control
       if (event.holder) next.holder = event.holder
@@ -557,6 +698,16 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
       if (event.chooser === null) delete next.chooser
       else if (event.chooser) next.chooser = event.chooser
       if (event.tab) next.tab = event.tab
+      if (event.tabId) next.tabId = event.tabId
+      if (event.frame) {
+        const { sharp: _sharp, ...frame } = event.frame
+        const pageKey = watchedPageKey(next)
+        // A delayed picture must never displace one we already have for this page.
+        if (frame.pageKey === undefined || frame.pageKey === pageKey || previous.frame?.pageKey !== pageKey) {
+          next.frame = { ...frame, viewport, pageKey: frame.pageKey ?? pageKey }
+        }
+      } else if (event.viewport && previous.frame) next.frame = { ...previous.frame, viewport }
+      if (event.tabs) next.tabs = event.tabs
       if (event.cursor === null) delete next.cursor
       else if (event.cursor) next.cursor = event.cursor
       if (event.behind === true) next.behind = true
@@ -789,6 +940,10 @@ export function createWatchedBrowserStore<V extends WatchedBrowserView, E extend
     // Another service: its holds are its own.
     givenBack.clear()
     windowHolds.clear()
+    for (const armed of unseen.values()) clearTimeout(armed)
+    unseen.clear()
+    shown.clear()
+    idlePaused.clear()
     legacyService = false
     fixedPage = false
     unsubscribeFrames?.()

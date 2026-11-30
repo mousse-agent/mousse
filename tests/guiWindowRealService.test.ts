@@ -36,6 +36,7 @@ import { MmsProtocolServer } from '../src/mms/protocol/server'
 import type { LocalMmsClient } from '../src/mms/protocol/client'
 import { GuiMmsController } from '../src/main/mms/GuiMmsController'
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import type { GitStatusSnapshot, TurnState } from '../src/shared/types'
 
@@ -119,7 +120,7 @@ beforeAll(async () => {
     browserView: inert(),
     repoRoot: '',
     connectionLog: { ...sink, undeliverable: () => undefined }
-  } as unknown as GuiIpcServices, () => win as never)
+  } as unknown as GuiIpcServices, new WindowRoles(win as never))
   await gui.prepareWindow(webContents as never)
 }, 60_000)
 

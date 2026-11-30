@@ -2,7 +2,7 @@
  * The app's end of the helper channel (design §2): what it writes under the helper's credit, in what order, and
  * what closes it.
  */
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import {
   AppChannel,
   creditFrame,
@@ -16,7 +16,7 @@ import {
   type HandleSink
 } from '../../src/mms/netEngine/helper/appChannel'
 import { EngineHelper } from '../../src/mms/netEngine/helper/connections'
-import { engineLimits } from '../../src/mms/netEngine/limits'
+import { engineLimits, HELPER_READ_AHEAD_BYTES } from '../../src/mms/netEngine/limits'
 import { EngineClient } from '../../src/mms/netEngine/session/client'
 import { encodeMessage } from '../../src/mms/netEngine/session/frame'
 import { EngineHost } from '../../src/mms/netEngine/session/host'
@@ -236,6 +236,47 @@ describe('the helper, as the app sees it', () => {
     p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'in', grant: 1 }))
     p.push(jsonFrame({ ev: 'stream.incoming', conn: 2, handle: 100, label: 'mousse.rpc', class: 'interactive' }))
     expect(credit(100)).toBe(appStreamCreditBytes)
+  })
+
+  it.each([
+    ['the helper\'s default read-ahead', undefined, HELPER_READ_AHEAD_BYTES],
+    ['a read-ahead the helper was started with', String(128 * 1024), 128 * 1024],
+    ['a read-ahead above the stream share', String(128 * 1024), 128 * 1024, String(64 * 1024)]
+  ])('reads a new stream while idle streams of other connections hold the whole budget, at %s', async (_what, set, readAhead, share?: string) => {
+    vi.stubEnv('MOUSSE_NET_APP_READ_AHEAD_BYTES', set)
+    if (share) vi.stubEnv('MOUSSE_NET_ENGINE_APP_STREAM_CREDIT_BYTES', share)
+    onTestFinished(() => void vi.unstubAllEnvs())
+    // The limits are read once per process: these modules are loaded again, under this test's environment.
+    vi.resetModules()
+    const { AppChannel } = await import('../../src/mms/netEngine/helper/appChannel')
+    const { EngineHelper } = await import('../../src/mms/netEngine/helper/connections')
+    const { engineLimits } = await import('../../src/mms/netEngine/limits')
+    const p = pipe()
+    new EngineHelper(new AppChannel(p.app), {
+      peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
+      attach: async (connection) => connection.onStream((stream) => stream.onEnd(() => undefined)),
+      name: () => 'Desk'
+    })
+    const credit = (handle: number) =>
+      p.written
+        .filter((frame) => frame.type === FRAME_CREDIT && frame.body.readUInt32BE(0) === handle)
+        .reduce((sum, frame) => sum + frame.body.readUInt32BE(4), 0)
+    const { appStreamsPerConnection, appStreamCreditBytes, appCreditBudgetBytes } = engineLimits()
+    // Each connected computer's hello and subscriptions stay open and send nothing; together they take every byte.
+    const idle = Math.ceil(appCreditBudgetBytes / appStreamCreditBytes)
+    let handle = 0
+    for (let conn = 1; handle < idle; conn += 1) {
+      p.push(jsonFrame({ ev: 'conn.up', conn, identity: 'ab', dir: 'in', grant: 1 }))
+      for (let n = 0; n < appStreamsPerConnection && handle < idle; n += 1)
+        p.push(jsonFrame({ ev: 'stream.incoming', conn, handle: ++handle, label: 'mousse.sub', class: 'interactive' }))
+    }
+    let held = 0
+    for (let idleHandle = 1; idleHandle <= handle; idleHandle += 1) held += credit(idleHandle)
+    expect(held).toBeGreaterThanOrEqual(appCreditBudgetBytes)
+    // The next computer's call still gets what the helper needs to read it.
+    p.push(jsonFrame({ ev: 'conn.up', conn: 1000, identity: 'ab', dir: 'in', grant: 1 }))
+    p.push(jsonFrame({ ev: 'stream.incoming', conn: 1000, handle: 5000, label: 'mousse.rpc', class: 'interactive' }))
+    expect(credit(5000)).toBeGreaterThanOrEqual(readAhead)
   })
 
   it('resets a stream the helper names in the same read as its connection going down', async () => {
@@ -644,6 +685,78 @@ describe('the helper, as the app sees it', () => {
       expect(onEndListener).toBeDefined()
       vi.advanceTimersByTime(engineLimits().tunnelCloseLingerMs)
       expect(resetsSeen).toEqual(['cancelled'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('retries attaching a live outbound connection after a transient hello failure and stops on conn.down', async () => {
+    vi.useFakeTimers()
+    try {
+      const p = pipe()
+      const channel = new AppChannel(p.app)
+      let attempts = 0
+      let attached: EngineConnection | undefined
+      new EngineHelper(channel, {
+        peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
+        attach: async (connection) => {
+          attempts += 1
+          if (attempts < 3) throw new Error('hello timed out')
+          attached = connection
+        },
+        name: () => 'Desk'
+      })
+      p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'out' }))
+      await Promise.resolve()
+      expect(attempts).toBe(1)
+      expect(attached).toBeUndefined()
+      // First retry after 1s still fails; second retry after 2s succeeds while conn 1 stays up.
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(attempts).toBe(2)
+      expect(attached).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(attempts).toBe(3)
+      expect(attached?.isOpen()).toBe(true)
+
+      // If conn.down arrives while a retry is pending, the retry is cancelled cleanly.
+      attempts = 0
+      attached = undefined
+      p.push(jsonFrame({ ev: 'conn.down', conn: 1, reason: 'closed' }))
+      p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'out' }))
+      await Promise.resolve()
+      expect(attempts).toBe(1)
+      p.push(jsonFrame({ ev: 'conn.down', conn: 2, reason: 'closed' }))
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(attempts).toBe(1)
+      channel.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('retries a failed attach while another connection to the same computer still waits for its hello', async () => {
+    vi.useFakeTimers()
+    try {
+      const p = pipe()
+      const channel = new AppChannel(p.app)
+      let attempts = 0
+      new EngineHelper(channel, {
+        peers: { byIdentity: () => ({ node: 'node' as NodeId, grant: '1', endpoint: 'ab' }) },
+        attach: async () => {
+          attempts += 1
+          if (attempts === 1) throw new Error('hello timed out')
+          // The second connection's hello never answers.
+          if (attempts === 2) await new Promise(() => {})
+        },
+        name: () => 'Desk'
+      })
+      p.push(jsonFrame({ ev: 'conn.up', conn: 1, identity: 'ab', dir: 'out' }))
+      p.push(jsonFrame({ ev: 'conn.up', conn: 2, identity: 'ab', dir: 'out' }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(attempts).toBe(2)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(attempts).toBe(3)
+      channel.close()
     } finally {
       vi.useRealTimers()
     }

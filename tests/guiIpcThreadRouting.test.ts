@@ -30,10 +30,11 @@ vi.mock('../src/renderer/components/profiles/ProfileSwitcher', () => ({ ProfileS
 vi.mock('../src/renderer/components/chats/ChatsSidebar', () => ({ ChatsSidebar: () => null }))
 
 import { registerGuiIpc, type GuiIpcServices } from '../src/main/ipc/registerGuiIpc'
+import { WindowRoles } from '../src/main/windows/windowRoles'
 import { PresentationState } from '../src/main/mms/PresentationState'
 import { MmsProtocolError, type LocalMmsClient } from '../src/mms/protocol/client'
-import { GUI_REQUIRED_METHODS, connectGuiClient, daemonSupports } from '../src/main/mms/guiDaemonCompatibility'
-import { MMS_PROTOCOL_VERSION } from '../src/mms/protocol/types'
+import { GUI_REQUIRED_METHODS, connectGuiClient, daemonSupports, readThreadEditorFile, writeThreadEditorFile } from '../src/main/mms/guiDaemonCompatibility'
+import { FILE_WORKSPACE_BINDING_CAPABILITY, MMS_PROTOCOL_VERSION } from '../src/mms/protocol/types'
 import { isQualifiedId, qualifyId } from '../src/shared/threadRef'
 import type { TurnState } from '../src/shared/types'
 import { useAppStore } from '../src/renderer/stores/appStore'
@@ -41,6 +42,7 @@ import { ThreadsSidebar } from '../src/renderer/components/ThreadsSidebar'
 import { dispatchMethod, type HandlerContext } from '../src/mms/protocol/handlers'
 import { ThreadRouter } from '../src/mms/bridge/routed/ThreadRouter'
 import { phase6Daemon, piAdapter, PI } from './run/phase6Fixture'
+import { ipcResult } from '../src/shared/ipcFailure'
 
 const NODE = 'nod_0123456789abcdefghjkmnpqrs'
 const REMOTE = qualifyId(NODE, 'thread-1')
@@ -65,8 +67,12 @@ const presentation = new PresentationState()
 /** Services the handlers under test do not use: every method does nothing. */
 const inert = (base: object = {}): object => new Proxy(base, { get: (target, key) => key in target ? (target as Record<PropertyKey, unknown>)[key] : () => undefined })
 let legacyClient: LocalMmsClient | undefined
+/** The editor's reads and saves as `GuiMmsController` makes them, over a service that binds this computer's files. */
+const editorClient = { hello: { capabilities: [FILE_WORKSPACE_BINDING_CAPABILITY] }, request } as unknown as Pick<LocalMmsClient, 'hello' | 'request'>
 const guiMms = {
   request,
+  readThreadEditorFile: (params: Record<string, unknown>, expectedRoot?: string) => readThreadEditorFile(editorClient, params, expectedRoot),
+  writeThreadEditorFile: (params: Record<string, unknown>, expectedRoot?: string) => writeThreadEditorFile(editorClient, params, expectedRoot),
   supports: async (method: string) => legacyClient ? daemonSupports(legacyClient, method) : true,
   snapshotThread,
   runWithSender: (_sender: unknown, run: () => unknown) => run(),
@@ -78,16 +84,31 @@ const guiMms = {
 const invoke = (channel: string, ...args: unknown[]): Promise<unknown> => {
   const handler = handlers.get(channel)
   if (!handler) throw new Error(`No handler for ${channel}`)
-  return Promise.resolve(handler({ sender: { id: 1 } }, ...args))
+  // As the window receives what main answered: Electron passes only the message of a thrown error, and the preload
+  // throws a failure main answered with its code and details.
+  return Promise.resolve(handler({ sender: { id: 1 } }, ...args)).then(ipcResult, (error: unknown) => {
+    throw new Error(`Error invoking remote method '${channel}': ${String(error)}`)
+  })
 }
 const sent = (method: string) => calls.filter((call) => call.method === method)
 
 beforeAll(() => {
   expect(isQualifiedId(REMOTE)).toBe(true)
-  registerGuiIpc({ guiMms: inert(guiMms), presentation, settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, () => null)
+  registerGuiIpc({ guiMms: inert(guiMms), presentation, settings: inert(), browserView: inert(), repoRoot: '' } as unknown as GuiIpcServices, new WindowRoles())
 })
 beforeEach(() => { calls.length = 0; windows.length = 0; presentation.setActiveThreadId(null) })
 afterEach(() => { legacyClient = undefined; vi.restoreAllMocks() })
+
+it('forwards the selected bot and answer kind through the thread-create handler', async () => {
+  const answeredAs = { botId: 'garden-helper', kind: 'quick_chat' }
+  const thread = { id: 'new-thread', name: 'Garden', answeredAs: { ...answeredAs, name: 'Garden helper' } }
+  request.mockImplementationOnce(async (method, params) => {
+    calls.push({ method, params })
+    return { thread, threads: [thread] }
+  })
+  await expect(invoke('threads:create', 'Garden', undefined, { answeredAs })).resolves.toEqual(thread)
+  expect(sent('threads.create')).toEqual([{ method: 'threads.create', params: { name: 'Garden', projectId: undefined, answeredAs } }])
+})
 
 describe('calls about a request name the thread for the router', () => {
   it('forwards the thread id given by the window', async () => {
@@ -97,13 +118,16 @@ describe('calls about a request name the thread for the router', () => {
     await invoke('git:cancelOperation', 'op-1', REMOTE)
     await invoke('pty:isAlive', 'pty-1', REMOTE)
     await invoke('pty:lookup', 'pty-2', REMOTE)
+    // The sidebar reads which threads of another computer wait on an approval there, one thread at a time.
+    await invoke('orchestrator:pendingQuestions', REMOTE)
     expect(calls).toEqual([
       { method: 'orchestrator.answerQuestions', params: { requestId: 'req-1', answers: { a: 'yes' }, threadId: REMOTE } },
       { method: 'orchestrator.answerQuestions', params: { requestId: 'req-2', answers: { a: 'no' }, threadId: REMOTE } },
       { method: 'orchestrator.dismissQuestions', params: { requestId: 'req-3', threadId: REMOTE } },
       { method: 'git.cancelOperation', params: { operationId: 'op-1', threadId: REMOTE } },
       { method: 'pty.isAlive', params: { ptyId: 'pty-1', threadId: REMOTE } },
-      { method: 'pty.lookup', params: { ptyId: 'pty-2', threadId: REMOTE } }
+      { method: 'pty.lookup', params: { ptyId: 'pty-2', threadId: REMOTE } },
+      { method: 'orchestrator.pendingQuestions', params: { threadId: REMOTE } }
     ])
   })
 
@@ -113,8 +137,9 @@ describe('calls about a request name the thread for the router', () => {
     await invoke('git:cancelOperation', 'op-1')
     await invoke('pty:isAlive', 'pty-1')
     await invoke('pty:lookup', 'pty-2', undefined)
+    await invoke('orchestrator:pendingQuestions')
     for (const call of calls) expect(Object.keys(call.params as object)).not.toContain('threadId')
-    expect(calls.map((call) => call.method)).toEqual(['orchestrator.answerQuestions', 'orchestrator.dismissQuestions', 'git.cancelOperation', 'pty.isAlive', 'pty.lookup'])
+    expect(calls.map((call) => call.method)).toEqual(['orchestrator.answerQuestions', 'orchestrator.dismissQuestions', 'git.cancelOperation', 'pty.isAlive', 'pty.lookup', 'orchestrator.pendingQuestions'])
   })
 
   it("names the project when a Git action of a project's folder is cancelled, and only when one is given", async () => {
@@ -148,11 +173,15 @@ describe('a terminal on another computer', () => {
     ])
   })
 
-  it('opens it with a thread and a project shell only: no folder, shell, arguments or environment of this computer', async () => {
+  it('opens it with the folder, command, arguments and environment the window names, and sends only what is set', async () => {
     presentation.setActiveThreadId(REMOTE)
     const request = { agentId: '__project-shell__:tab', cwd: 'C:\\here', command: 'x', env: { A: 'b' }, shellArgs: ['-c'] }
     await invoke('pty:create', request)
-    expect(sent('pty.create')[0].params).toEqual({ threadId: REMOTE, agentId: '__project-shell__:tab' })
+    expect(sent('pty.create')[0].params).toEqual({ threadId: REMOTE, ...request })
+    // Nothing named, nothing sent: a computer from before opens it as it always did.
+    calls.length = 0
+    await invoke('pty:create', { agentId: '__project-shell__:tab' })
+    expect(Object.keys(sent('pty.create')[0].params as object).sort()).toEqual(['agentId', 'threadId'])
     // A terminal of this computer is opened as it always was.
     calls.length = 0
     presentation.setActiveThreadId('local-thread')
@@ -164,12 +193,12 @@ describe('a terminal on another computer', () => {
     presentation.setActiveThreadId('shown-thread')
     await invoke('pty:create', { agentId: '__project-shell__:a', threadId: 'tab-thread', cwd: 'C:\\here' })
     await invoke('pty:create', { agentId: '__project-shell__:b', threadId: null, cwd: 'C:\\here' })
-    // A tab of a thread on another computer still names no folder of this computer.
+    // A tab of a thread on another computer opens on that thread too, with the folder it names there.
     await invoke('pty:create', { agentId: '__project-shell__:c', threadId: REMOTE, cwd: 'C:\\here' })
     expect(sent('pty.create').map((call) => call.params)).toEqual([
       { threadId: 'tab-thread', agentId: '__project-shell__:a', cwd: 'C:\\here' },
       { threadId: '__unbound__', agentId: '__project-shell__:b', cwd: 'C:\\here' },
-      { threadId: REMOTE, agentId: '__project-shell__:c' }
+      { threadId: REMOTE, agentId: '__project-shell__:c', cwd: 'C:\\here' }
     ])
     await expect(invoke('pty:create', { agentId: '__project-shell__:d', threadId: 42 })).rejects.toThrow('Invalid terminal thread')
   })
@@ -231,6 +260,27 @@ describe('selecting a thread on another computer', () => {
   })
 })
 
+describe('a side chat of a thread on another computer', () => {
+  it('is forked there as a side chat, and held in view while a window shows it', async () => {
+    const side = qualifyId(NODE, 'side-1')
+    request.mockImplementationOnce(async (method: string, params?: unknown) => {
+      calls.push({ method, params })
+      return { threadId: side }
+    })
+    await expect(invoke('threads:newSideChat', REMOTE)).resolves.toEqual({ threadId: side })
+    expect(sent('thread.fork').map((call) => call.params)).toEqual([expect.objectContaining({ sourceThreadId: REMOTE, sideChat: true })])
+
+    await invoke('threads:focus', side, true)
+    await invoke('threads:focus', side, false)
+    // A side chat of this computer's thread reaches every window without a hold.
+    await invoke('threads:focus', 'local-side', true)
+    expect(sent('threads.focus').map((call) => call.params)).toEqual([
+      { threadId: side, focused: true },
+      { threadId: side, focused: false }
+    ])
+  })
+})
+
 describe('a chat is created on another computer', () => {
   it('names the computer for the daemon, and only when one is picked', async () => {
     const project = qualifyId(NODE, 'project-1')
@@ -262,6 +312,16 @@ describe('a chat is created on another computer', () => {
     expect(sent('threads.create').map((call) => call.params)).toEqual([
       { name: 'New Chat', projectId: 'project-1', worktreeEnabled: true, model, permissionMode: 'ask' },
       { name: 'New Chat', projectId: qualifyId(NODE, 'project-1'), worktreeEnabled: true, node: NODE }
+    ])
+  })
+
+  it('sends the base branch of a new worktree to the computer that makes it, this one or another', async () => {
+    await invoke('threads:create', undefined, 'project-1', { worktreeEnabled: true, baseBranch: 'feat/x' })
+    await invoke('threads:create', undefined, qualifyId(NODE, 'project-1'), { worktreeEnabled: true, baseBranch: 'feat/x', node: NODE })
+    expect(sent('threads.create').map((call) => call.params)).toEqual([
+      { name: 'New Chat', projectId: 'project-1', worktreeEnabled: true, baseBranch: 'feat/x' },
+      // Another computer too old to take it refuses the create in words (`threads.create` v6).
+      { name: 'New Chat', projectId: qualifyId(NODE, 'project-1'), worktreeEnabled: true, baseBranch: 'feat/x', node: NODE }
     ])
   })
 
@@ -307,12 +367,30 @@ describe('the thread list after a change', () => {
 })
 
 describe('a long thread of another computer', () => {
-  it('reads a page of older messages and a missing image, naming the thread for the router', async () => {
+  it('reads a page of 300 older messages (more than one turn of agent work) and a missing image, naming the thread for the router', async () => {
     await invoke('threads:loadEarlier', REMOTE, 'message-9')
     await invoke('threads:messageImage', REMOTE, 'message-3', 1)
     expect(calls).toEqual([
-      { method: 'thread.messages', params: { before: 'message-9', threadId: REMOTE } },
+      { method: 'thread.messages', params: { before: 'message-9', limit: 300, threadId: REMOTE } },
       { method: 'thread.messageImage', params: { messageId: 'message-3', index: 1, threadId: REMOTE } }
+    ])
+  })
+
+  it('reads a picture a reply shows by its path from that computer, piece by piece, joined whole', async () => {
+    const bytes = Buffer.from('a picture of nine bytes'.slice(0, 9))
+    const piece = async (method: string, params?: unknown) => {
+      calls.push({ method, params })
+      const { offset } = params as { offset: number }
+      // Two pieces: the first five bytes, then the rest.
+      const part = offset === 0 ? bytes.subarray(0, 5) : bytes.subarray(offset)
+      return { mimeType: 'image/png', size: bytes.length, mtimeMs: 1, data: part.toString('base64') }
+    }
+    request.mockImplementationOnce(piece).mockImplementationOnce(piece)
+    const picture = (await invoke('threads:replyImage', REMOTE, 'message-4', 'C:%5Cshots%5Cpage.png')) as { data: Uint8Array; mimeType: string }
+    expect({ mimeType: picture.mimeType, bytes: Buffer.from(picture.data) }).toEqual({ mimeType: 'image/png', bytes })
+    expect(calls.map((call) => [call.method, call.params])).toEqual([
+      ['thread.replyImage', expect.objectContaining({ threadId: REMOTE, messageId: 'message-4', src: 'C:%5Cshots%5Cpage.png', offset: 0 })],
+      ['thread.replyImage', expect.objectContaining({ threadId: REMOTE, offset: 5 })]
     ])
   })
 
@@ -335,9 +413,10 @@ describe('a long thread of another computer', () => {
 
 describe('a call to another computer that was not confirmed', () => {
   const uncertain = (method: string) =>
-    Object.assign(new Error('Studio did not confirm this. It may have happened; check before trying again.'), {
-      code: 'outcome_uncertain',
-      details: { node: NODE, name: 'Studio', method }
+    new MmsProtocolError('outcome_uncertain', 'Studio did not confirm this. It may have happened; check before trying again.', {
+      node: NODE,
+      name: 'Studio',
+      method
     })
 
   it('still tells the window, and reads the thread in view again', async () => {
@@ -376,10 +455,55 @@ describe('a call to another computer that was not confirmed', () => {
       calls.push({ method, params })
       throw new Error('Request timeout: orchestrator.send')
     })
-    const answer = (await invoke('orchestrator:sendToThread', 'local-thread', { content: 'Long task', requestId: 'req-9' })) as { requestAcknowledged?: boolean; error?: { code?: string } }
+    const answer = (await invoke('orchestrator:sendToThread', 'local-thread', { content: 'Long task', requestId: 'req-9', spoken: true })) as { requestAcknowledged?: boolean; error?: { code?: string } }
     expect(answer.requestAcknowledged).toBe(false)
     expect(answer.error).toMatchObject({ code: 'outcome_uncertain' })
-    expect(sent('orchestrator.send')[0].params).toMatchObject({ requestId: 'req-9', clientRequestId: 'req-9' })
+    expect(sent('orchestrator.send')).toHaveLength(1)
+    expect(sent('orchestrator.send')[0].params).toMatchObject({ requestId: 'req-9', clientRequestId: 'req-9', spoken: true })
+  })
+
+  it.each([
+    {
+      method: 'orchestrator.send',
+      invokeSend: () => invoke('orchestrator:sendToThread', 'local-thread', { content: 'Hello', requestId: 'voice-1', spoken: true }),
+      code: 'invalid_params',
+      message: 'spoken is not allowed'
+    },
+    {
+      method: 'bots.chat.send',
+      invokeSend: () => invoke('platform:request', { method: 'bots.chat.send', params: { botId: 'local-bot', text: 'Hello', clientRequestId: 'voice-1', spoken: true } }),
+      code: 'unknown_field',
+      message: 'Unexpected field: spoken'
+    }
+  ])('retries $method with the same request ID when the daemon does not accept the spoken field', async ({ method, invokeSend, code, message }) => {
+    request.mockImplementationOnce(async (calledMethod, params) => {
+      calls.push({ method: calledMethod, params })
+      throw new MmsProtocolError(code, message)
+    }).mockImplementationOnce(async (calledMethod, params) => {
+      calls.push({ method: calledMethod, params })
+      return { message: 'Accepted' }
+    })
+
+    await expect(invokeSend()).resolves.toMatchObject(method === 'bots.chat.send'
+      ? { ok: true, value: { message: 'Accepted' } }
+      : { message: 'Accepted' })
+    const [initial, fallback] = sent(method)
+    expect(initial.params).toMatchObject({ clientRequestId: 'voice-1', spoken: true })
+    const { spoken: _spoken, ...rest } = initial.params as Record<string, unknown>
+    expect(fallback.params).toEqual(rest)
+  })
+
+  it('does not retry a spoken send after a different invalid-parameters refusal', async () => {
+    request.mockImplementationOnce(async (method, params) => {
+      calls.push({ method, params })
+      throw new MmsProtocolError('invalid_params', 'The message is too long')
+    })
+
+    await expect(invoke('orchestrator:sendToThread', 'local-thread', {
+      content: 'Hello', requestId: 'voice-2', spoken: true
+    })).resolves.toMatchObject({ requestAcknowledged: false, error: { code: 'invalid_params' } })
+    expect(sent('orchestrator.send')).toHaveLength(1)
+    expect(sent('orchestrator.send')[0].params).toMatchObject({ spoken: true })
   })
 
   it('answers a send cut off by the app quitting as a lost connection, so the window does not give its prompt back', async () => {
@@ -447,9 +571,15 @@ describe('a call to another computer that was not confirmed', () => {
     presentation.setActiveThreadId(REMOTE)
     request.mockImplementationOnce(async (method: string, params?: unknown) => {
       calls.push({ method, params })
-      throw Object.assign(new Error('Studio is offline.'), { code: 'computer_offline', details: { node: NODE, name: 'Studio' } })
+      throw new MmsProtocolError('computer_offline', 'Studio is offline.', { node: NODE, name: 'Studio' })
     })
-    await expect(invoke('threads:rename', REMOTE, 'New name')).rejects.toMatchObject({ code: 'computer_offline' })
+    // The refusal reaches the window with its code and the computer it names.
+    await expect(invoke('threads:rename', REMOTE, 'New name')).rejects.toEqual({
+      name: 'AppError',
+      code: 'computer_offline',
+      message: 'Studio is offline.',
+      details: { node: NODE, name: 'Studio' }
+    })
     await new Promise((done) => setTimeout(done, 20))
     expect(calls.map((call) => call.method)).toEqual(['threads.rename'])
   })
@@ -703,6 +833,17 @@ describe('a checkout switch the service refuses', () => {
   })
 })
 
+describe('an Archive the service refuses because the thread still runs something', () => {
+  it('answers with what still runs, which a thrown error would lose on its way to the window; Stop and archive sends force', async () => {
+    const blockers = [{ kind: 'command', label: 'npm run dev' }]
+    request.mockImplementationOnce(async () => { throw new MmsProtocolError('thread_busy', 'Not archived: npm run dev is still running', { threadId: 'thread-1', blockers }) })
+    await expect(invoke('threads:archive', 'thread-1', true)).resolves.toEqual({ ok: false, code: 'thread_busy', message: 'Not archived: npm run dev is still running', blockers })
+    expect(request).toHaveBeenLastCalledWith('threads.archive', { threadId: 'thread-1', archived: true })
+    await invoke('threads:archive', 'thread-1', true, { force: true })
+    expect(request).toHaveBeenLastCalledWith('threads.archive', { threadId: 'thread-1', archived: true, force: true })
+  })
+})
+
 describe('Settings → Providers of another computer', () => {
   it("sends the page's call to the chosen computer and answers with the value this computer's own call answers", async () => {
     const reply = await invoke('providers:remote', NODE, 'providers.instances.setSecret', { instanceId: 'pi:openai', value: 'sk-typed-here' })
@@ -726,7 +867,7 @@ describe('steering a thread on another computer', () => {
     const peerCall = vi.fn(async (_node: string, method: string, params: Record<string, unknown>) =>
       dispatchMethod({
         mms: {
-          orchestrator: { steerThreadOrEnqueueExternal: ownerSteer, unarchiveForPerson: ownerUnarchive },
+          orchestrator: { steerThreadOrEnqueueExternal: ownerSteer, unarchiveOnSend: ownerUnarchive },
           threads: { getThread: () => undefined }
         },
         globalSequence: () => 0,
@@ -788,5 +929,98 @@ describe('steering a thread on another computer', () => {
 
     request.mockImplementationOnce(async () => { throw new Error('Connection closed') })
     await expect(invoke('orchestrator:steer', 'Check again', REMOTE)).resolves.toBe('uncertain')
+  })
+})
+
+describe('the Files tab of a thread on another computer', () => {
+  const SELF_NODE = 'nod_9876543210abcdefghjkmnpqrs'
+  /** The next request goes through this computer's router; `owner` answers for the thread's computer. */
+  function nextThroughRouter(owner: (method: string, params: Record<string, unknown>) => unknown) {
+    const peerCall = vi.fn(async (_node: string, method: string, params: Record<string, unknown>) => owner(method, params))
+    const router = new ThreadRouter({
+      services: {} as never,
+      net: { runtime: () => ({ identity: { self: () => ({ node: SELF_NODE }) } }) } as never,
+      peers: { client: () => ({} as never), computers: () => [], online: () => true, name: () => 'Mac mini' },
+      enabled: () => true,
+      hub: {} as never,
+      signal: new AbortController().signal,
+      client: { call: peerCall } as never
+    })
+    request.mockImplementationOnce(async (method, params) => {
+      calls.push({ method, params })
+      const routed = await router.dispatch({
+        mms: {} as never,
+        globalSequence: () => 0,
+        connection: { id: 'gui-1', clientType: 'gui', capabilities: new Set() }
+      } as unknown as HandlerContext, method, params)
+      return routed?.result
+    })
+    return peerCall
+  }
+
+  it('opens a file by the thread and its path only, which that computer takes', async () => {
+    const peerCall = nextThroughRouter(() => ({ content: 'remote text' }))
+    // The editor's first read, as `readFileInWorkspace` sends it before any folder is known.
+    await expect(invoke('fs:readFile', 'src/app.ts', undefined, REMOTE, undefined, { expectedRoot: undefined })).resolves.toEqual({ content: 'remote text' })
+    expect(sent('files.read').map((call) => call.params)).toEqual([{ threadId: REMOTE, path: 'src/app.ts' }])
+    expect(peerCall).toHaveBeenCalledWith(NODE, 'files.read', { threadId: 'thread-1', path: 'src/app.ts' }, expect.any(Object))
+  })
+
+  it('saves through files.save, and the text reaches that computer exactly as written', async () => {
+    const peerCall = nextThroughRouter((_method, params) => ({ path: params.path }))
+    // A file can hold what a message would carry: thread references are written as they are, not renamed for that computer.
+    const text = `notes\n[Mousse references data="${encodeURIComponent(JSON.stringify([{ id: 'r', kind: 'thread', title: 'T', threadId: 'local-1' }]))}"]\n  Thread ID: local-1\n[/Mousse references]\n`
+    await invoke('fs:writeFile', 'src/notes.md', text, undefined, REMOTE)
+    expect(sent('files.writeDirect')).toEqual([])
+    expect(sent('files.write')).toEqual([])
+    expect(sent('files.save').map((call) => call.params)).toEqual([{ threadId: REMOTE, path: 'src/notes.md', content: text }])
+    expect(peerCall).toHaveBeenCalledWith(NODE, 'files.save', { threadId: 'thread-1', path: 'src/notes.md', content: text }, expect.any(Object))
+  })
+
+  it('sends the saves of tabs saved together one at a time, so a large one never meets another there', async () => {
+    let finishFirst!: () => void
+    request.mockImplementationOnce(async (method, params) => {
+      calls.push({ method, params })
+      await new Promise<void>((resolve) => { finishFirst = resolve })
+      return { path: 'a.txt' }
+    })
+    const first = invoke('fs:writeFile', 'a.txt', 'first', undefined, REMOTE)
+    const second = invoke('fs:writeFile', 'b.txt', 'second', undefined, OTHER_REMOTE)
+    await vi.waitFor(() => expect(sent('files.save')).toHaveLength(1))
+    // A thread of this computer is not held up by them.
+    await invoke('fs:writeFile', 'local.txt', 'mine', undefined, 'local-thread', undefined, '/work')
+    expect(sent('files.writeDirect')).toHaveLength(1)
+    expect(sent('files.save').map((call) => (call.params as { path: string }).path)).toEqual(['a.txt'])
+    finishFirst()
+    await first
+    await second
+    expect(sent('files.save').map((call) => (call.params as { path: string }).path)).toEqual(['a.txt', 'b.txt'])
+  })
+
+  it('still sends the next save when the one before it failed', async () => {
+    request.mockImplementationOnce(async (method, params) => {
+      calls.push({ method, params })
+      throw new Error('Mac mini is offline.')
+    })
+    await expect(invoke('fs:writeFile', 'a.txt', 'first', undefined, REMOTE)).rejects.toThrow('Mac mini is offline.')
+    await invoke('fs:writeFile', 'a.txt', 'again', undefined, REMOTE)
+    expect(sent('files.save').map((call) => (call.params as { content: string }).content)).toEqual(['first', 'again'])
+  })
+
+  it("says a save too large for one request is not written, before sending it", async () => {
+    await expect(invoke('fs:writeFile', 'big.txt', 'a'.repeat(5 * 1024 * 1024), undefined, REMOTE)).rejects.toThrow(/too large to save.*Nothing was written/)
+    expect(calls).toEqual([])
+  })
+
+  it("leaves a thread of this computer bound to the folder it opened, saving with files.writeDirect", async () => {
+    request.mockImplementationOnce(async (method, params) => {
+      calls.push({ method, params })
+      return { content: 'local text', workspaceRoot: '/work' }
+    })
+    await expect(invoke('fs:readFile', 'notes.txt', undefined, 'local-thread', undefined, { expectedRoot: '/work' })).resolves.toMatchObject({ content: 'local text', workspaceRoot: '/work' })
+    await invoke('fs:writeFile', 'notes.txt', 'changed', undefined, 'local-thread', undefined, '/work')
+    expect(sent('files.read')[0].params).toMatchObject({ threadId: 'local-thread', path: 'notes.txt', bindRoot: true, expectedRoot: '/work' })
+    expect(sent('files.writeDirect')[0].params).toMatchObject({ threadId: 'local-thread', path: 'notes.txt', content: 'changed', expectedRoot: '/work' })
+    expect(sent('files.save')).toEqual([])
   })
 })

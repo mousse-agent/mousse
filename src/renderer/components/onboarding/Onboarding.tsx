@@ -1,12 +1,15 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { create } from 'zustand'
 import { describeStatus, type InstanceSnapshot } from '../../../shared/harness/status'
 import type { ProviderAddOption } from '../../../shared/harness/types'
 import type { Project } from '../../../shared/types'
+import connectArt from '../../assets/onboarding/connect.webp'
+import phoneArt from '../../assets/onboarding/phone.webp'
+import projectArt from '../../assets/onboarding/project.webp'
+import welcomeArt from '../../assets/onboarding/welcome.jpg'
 import { isThreadStarted } from '../../../shared/threadTitle'
 import { runWithToast } from '../../lib/actionToast'
-import { Check, ExternalLink, FolderOpen, GitFork, KeyRound, Laptop, Smartphone, X } from '../../lib/icons'
-import { phonesBlocked } from '../../lib/plusEnrollment'
+import { Check, ChevronLeft, ExternalLink, FolderOpen, GitFork, KeyRound, Laptop, Smartphone, X } from '../../lib/icons'
 import { formatCountdown, secondsLeft } from '../../lib/plusSignIn'
 import { profilePreferenceKey } from '../../lib/profilePreferences'
 import { DEVICE_SCOPE, sortInstances, useProviderSnapshots, watchPendingSignIn } from '../../lib/providerSnapshots'
@@ -15,14 +18,12 @@ import { openAddProvider, openSettingsSection } from '../../lib/settingsNavigati
 import { listProjectAndStartThread } from '../../lib/threadActions'
 import { useAppStore } from '../../stores/appStore'
 import { mousseIdSignedIn, useMousseId, useMousseIdAvailable } from '../../stores/mousseIdStore'
-import { AddPhoneDialog } from '../MousseIdSection'
 import { MousseLogoOutline } from '../MousseLogoOutline'
 import { CommandBox } from '../providers/parts'
 import { formatVersion, iconIdOf, isApiInstance } from '../providers/providerView'
 import { shortPath } from '../newThreadPickerLogic'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Spinner } from '../ui/Spinner'
-import { WizardSteps } from '../ui/WizardSteps'
 import { WindowCaptionButtons } from '../WindowCaptionButtons'
 import '../../styles/settings.css'
 import '../../styles/providers.css'
@@ -30,7 +31,6 @@ import './onboarding.css'
 
 /** Finished or skipped, per profile, on this computer. */
 const DONE_PREFERENCE = 'setup.done'
-const STEPS = ['Connect an AI', 'Pick a project', 'Your phone'] as const
 
 function setupDone(profileId: string): boolean {
   try {
@@ -40,10 +40,9 @@ function setupDone(profileId: string): boolean {
   }
 }
 
-/** First-run setup: open, which step, and the project picked on step 2. */
-export const useOnboarding = create<{ open: boolean; step: number; projectId: string | null }>(() => ({
+/** First-run setup: open, and the project picked in Pick a project. */
+export const useOnboarding = create<{ open: boolean; projectId: string | null }>(() => ({
   open: false,
-  step: 0,
   projectId: null
 }))
 
@@ -61,12 +60,12 @@ export function OnboardingHost() {
     decided.current = profileId
     const { projects, threads } = useAppStore.getState()
     const fresh = !setupDone(profileId) && projects.length === 0 && !threads.some(isThreadStarted)
-    useOnboarding.setState(fresh ? { open: true, step: 0, projectId: null } : { open: false })
+    useOnboarding.setState(fresh ? { open: true, projectId: null } : { open: false })
   }, [workspaceReady, profileId])
   return open ? <Onboarding /> : null
 }
 
-/** Done, or Skip on the last step: never again for this profile, and a new thread in the picked project. */
+/** Start chatting or Skip setup: never again for this profile, and a new thread in the picked project. */
 function finish(project: Project | undefined): void {
   const profileId = useAppStore.getState().profileId
   try {
@@ -78,15 +77,52 @@ function finish(project: Project | undefined): void {
   if (project) void runWithToast('start a thread', () => listProjectAndStartThread(project), { retry: true })
 }
 
+type Step = 'welcome' | 'connect' | 'project' | 'phone'
+
+/** The picture at the top of a page, in the README hero's clay style. */
+const ART: Record<Step, { src: string; alt: string }> = {
+  // The README's own hero image; it carries its words, so its alt text says them.
+  welcome: { src: welcomeArt, alt: 'Mousse: every agent, one window.' },
+  // The others only decorate the page's title.
+  connect: { src: connectArt, alt: '' },
+  project: { src: projectArt, alt: '' },
+  phone: { src: phoneArt, alt: '' }
+}
+
+/**
+ * One page per step: Welcome, Connect an AI, Pick a project and, with Mousse ID, the phone. Back
+ * and Next move freely; the last page's Start chatting closes it once an AI and a project are set;
+ * Skip setup closes it at any time.
+ */
 function Onboarding() {
-  const { step, projectId } = useOnboarding()
+  const projectId = useOnboarding((state) => state.projectId)
   const project = useAppStore((state) => state.projects.find((entry) => entry.id === projectId))
-  // Builds without Mousse ID, or with it off in Labs, have no phone step.
-  const steps = useMousseIdAvailable() ? STEPS : STEPS.slice(0, 2)
-  const current = Math.min(step, steps.length - 1)
-  const go = (next: number) => useOnboarding.setState({ step: next })
-  const next = (from: number) => (from < steps.length - 1 ? go(from + 1) : finish(project))
-  const nextLabel = (from: number) => (from < steps.length - 1 ? 'Continue' : 'Done')
+  // Builds without Mousse ID, or with it off in Labs, have no phone page.
+  const phone = useMousseIdAvailable()
+  const { snapshots } = useProviderSnapshots(DEVICE_SCOPE)
+  const anyReady = (snapshots ?? []).some(ready)
+  const steps: Step[] = phone ? ['welcome', 'connect', 'project', 'phone'] : ['welcome', 'connect', 'project']
+  const [index, setIndex] = useState(0)
+  // Mousse ID can turn off while setup is open: stay on the last page that is left.
+  const at = Math.min(index, steps.length - 1)
+  const step = steps[at]
+  const last = at === steps.length - 1
+  const art = ART[step]
+  // What a first chat still needs, each named with the page that sets it.
+  const needs: { step: Step; label: string }[] = []
+  if (!anyReady) needs.push({ step: 'connect', label: 'connect an AI' })
+  if (!project) needs.push({ step: 'project', label: 'pick a project' })
+  const done = () => finish(project)
+  const body = useRef<HTMLDivElement>(null)
+  const shown = useRef(step)
+  useEffect(() => {
+    if (shown.current === step) return
+    shown.current = step
+    // A new page starts at its top, with focus on its title: a screen reader reads it, and Tab goes on
+    // to its controls.
+    if (body.current) body.current.scrollTop = 0
+    body.current?.querySelector<HTMLElement>('.onb-title')?.focus({ preventScroll: true })
+  }, [step])
   return (
     <section className="onb-page settings-scope overlay-page" aria-label="Set up Mousse">
       <header className="overlay-titlebar overlay-page-drag-header onb-titlebar">
@@ -96,50 +132,104 @@ function Onboarding() {
           <WindowCaptionButtons />
         </div>
       </header>
-      <div className="onb-body">
+      <div className="onb-body" ref={body}>
         <div className="onb-column">
-          <WizardSteps steps={steps} current={current} onStep={go} />
-          {current === 0 && <ConnectStep onNext={() => next(0)} nextLabel={nextLabel(0)} />}
-          {current === 1 && <ProjectStep project={project} onBack={() => go(0)} onNext={() => next(1)} nextLabel={nextLabel(1)} />}
-          {current === 2 && <PhoneStep onBack={() => go(1)} onDone={() => finish(project)} />}
+          {/* Keyed by page so each new page plays its short fade-in. */}
+          <div className="onb-art" key={`art-${step}`}>
+            <img src={art.src} alt={art.alt} draggable={false} />
+          </div>
+          <div className="onb-content" key={`content-${step}`}>
+            {step === 'welcome' && <WelcomeSection />}
+            {step === 'connect' && <ConnectSection snapshots={snapshots} />}
+            {step === 'project' && <ProjectSection project={project} />}
+            {step === 'phone' && <PhoneSection />}
+            {last && needs.length > 0 && (
+              <p className="onb-needs">
+                To start chatting,{' '}
+                {needs.map((need, position) => (
+                  <Fragment key={need.step}>
+                    {position > 0 && ' and '}
+                    {need.step === step ? need.label : (
+                      <button type="button" className="onb-link" onClick={() => setIndex(steps.indexOf(need.step))}>
+                        {need.label}
+                      </button>
+                    )}
+                  </Fragment>
+                ))}{' '}
+                first.
+              </p>
+            )}
+          </div>
+          <footer className="onb-footer">
+            <div className="onb-footer-start">
+              {at > 0 && (
+                <button type="button" className="settings-btn onb-btn onb-btn-quiet" onClick={() => setIndex(at - 1)}>
+                  <ChevronLeft size={14} />
+                  Back
+                </button>
+              )}
+            </div>
+            <StepDots count={steps.length} at={at} />
+            <div className="onb-footer-end">
+              {/* Once a first chat can start, the last page's main button does what Skip setup would. */}
+              {!(last && needs.length === 0) && (
+                <button type="button" className="settings-btn onb-btn onb-btn-quiet" onClick={done}>Skip setup</button>
+              )}
+              {last ? (
+                <button
+                  type="button"
+                  className="btn btn-primary onb-btn onb-btn-primary"
+                  disabled={needs.length > 0}
+                  onClick={done}
+                >
+                  Start chatting
+                </button>
+              ) : (
+                <button type="button" className="btn btn-primary onb-btn onb-btn-primary" onClick={() => setIndex(at + 1)}>
+                  {step === 'welcome' ? 'Get started' : 'Next'}
+                </button>
+              )}
+            </div>
+          </footer>
         </div>
       </div>
     </section>
   )
 }
 
-function StepHead({ title, children }: { title: string; children: ReactNode }) {
+/** Where the person is: one dot per page, read out as "Step 2 of 4". */
+function StepDots({ count, at }: { count: number; at: number }) {
+  return (
+    <p className="onb-steps">
+      <span className="sr-only">Step {at + 1} of {count}</span>
+      {Array.from({ length: count }, (_, dot) => (
+        <span key={dot} aria-hidden="true" className={dot === at ? 'onb-dot onb-dot-current' : 'onb-dot'} />
+      ))}
+    </p>
+  )
+}
+
+function SectionHead({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="onb-head">
-      <h2 className="onb-title">{title}</h2>
+      <h2 className="onb-title" tabIndex={-1}>{title}</h2>
       <p className="onb-lead">{children}</p>
     </div>
   )
 }
 
-function Footer({ onBack, skip, next, nextLabel, nextDisabled }: {
-  onBack?: () => void
-  skip?: () => void
-  next: () => void
-  nextLabel: string
-  nextDisabled?: boolean
-}) {
+function WelcomeSection() {
   return (
-    <div className="onb-footer">
-      {onBack ? <button type="button" className="settings-btn onb-btn" onClick={onBack}>Back</button> : <span />}
-      <div className="onb-footer-end">
-        {skip && <button type="button" className="settings-btn onb-btn onb-btn-quiet" onClick={skip}>Skip</button>}
-        <button type="button" className="btn btn-primary onb-btn onb-btn-primary" disabled={nextDisabled} onClick={next}>{nextLabel}</button>
-      </div>
-    </div>
+    <section className="onb-section" aria-label="Welcome">
+      <SectionHead title="Welcome to Mousse">A few quick steps and you’re ready to start.</SectionHead>
+    </section>
   )
 }
 
 const ready = (snapshot: InstanceSnapshot) => describeStatus(snapshot).tone === 'ready'
 
-/** Step 1: each coding agent found on this computer, with the one thing it needs. */
-function ConnectStep({ onNext, nextLabel }: { onNext: () => void; nextLabel: string }) {
-  const { snapshots } = useProviderSnapshots(DEVICE_SCOPE)
+/** Each coding agent found on this computer, with the one thing it needs. */
+function ConnectSection({ snapshots }: { snapshots: InstanceSnapshot[] | undefined }) {
   const [apiOptions, setApiOptions] = useState<ProviderAddOption[]>([])
   useEffect(() => {
     void window.mousse.providers.catalog.addOptions().then(setApiOptions).catch(() => {})
@@ -147,27 +237,25 @@ function ConnectStep({ onNext, nextLabel }: { onNext: () => void; nextLabel: str
   const agents = useMemo(() => sortInstances((snapshots ?? []).filter((entry) => !isApiInstance(entry))), [snapshots])
   // Model APIs show once one is connected (Add key below); the catalog's are not listed one by one.
   const apis = useMemo(() => (snapshots ?? []).filter((entry) => isApiInstance(entry) && ready(entry)), [snapshots])
-  const anyReady = (snapshots ?? []).some(ready)
   const named = ['OpenAI', 'Anthropic', 'Google', 'OpenRouter']
   const more = Math.max(apiOptions.length - named.length, 0)
 
   return (
-    <>
-      <StepHead title="Connect an AI">
-        Mousse runs coding agents on this computer, signed in to your own accounts. Sign in to at least one.
-      </StepHead>
+    <section className="onb-section" aria-label="Connect an AI">
+      <SectionHead title="Connect an AI">
+        Sign in to at least one. Mousse uses your own accounts.
+      </SectionHead>
       <SettingsGroup className="onb-group">
-        {!snapshots && <SettingsRow title="Looking for agents on this computer…" control={<Spinner size={14} />} />}
+        {!snapshots && <SettingsRow title="Looking for AI apps on this computer…" control={<Spinner size={14} />} />}
         {[...agents, ...apis].map((snapshot) => <AgentRow key={snapshot.instanceId} snapshot={snapshot} />)}
         <SettingsRow
           leading={<span className="onb-lead-icon"><KeyRound size={16} /></span>}
-          title="API key"
-          description={more > 0 ? `${named.join(', ')} and ${more} more` : named.join(', ')}
+          title="Use an API key"
+          description={`From ${more > 0 ? `${named.join(', ')} and ${more} more` : named.join(', ')}`}
           control={<button type="button" className="settings-btn onb-btn" onClick={openAddProvider}>Add key</button>}
         />
       </SettingsGroup>
-      <Footer skip={onNext} next={onNext} nextLabel={nextLabel} nextDisabled={!anyReady} />
-    </>
+    </section>
   )
 }
 
@@ -213,13 +301,8 @@ function AgentRow({ snapshot }: { snapshot: InstanceSnapshot }) {
   )
 }
 
-/** Step 2: the folder agents work in. A project New project adds (Clone) is picked here too. */
-function ProjectStep({ project, onBack, onNext, nextLabel }: {
-  project: Project | undefined
-  onBack: () => void
-  onNext: () => void
-  nextLabel: string
-}) {
+/** The folder agents work in. A project New project adds (Clone) is picked here too. */
+function ProjectSection({ project }: { project: Project | undefined }) {
   const [busy, setBusy] = useState(false)
   const projects = useAppStore((state) => state.projects)
   const known = useRef<ReadonlySet<string> | null>(null)
@@ -243,10 +326,10 @@ function ProjectStep({ project, onBack, onNext, nextLabel }: {
     }
   }
   return (
-    <>
-      <StepHead title="Pick a project">
-        The folder your agents work in. In a Git repository each thread gets its own branch, so your checkout stays as it is.
-      </StepHead>
+    <section className="onb-section" aria-label="Pick a project">
+      <SectionHead title="Pick a project">
+        Choose the folder you want your AI to work in. You can add more later.
+      </SectionHead>
       <SettingsGroup className="onb-group">
         {project ? (
           <SettingsRow
@@ -265,29 +348,24 @@ function ProjectStep({ project, onBack, onNext, nextLabel }: {
             />
             <SettingsRow
               leading={<span className="onb-lead-icon"><GitFork size={16} /></span>}
-              title="Clone from GitHub"
-              description="A repository URL or owner/name"
+              title="Get one from GitHub"
+              description="Copy a GitHub project here from its link"
               control={<button type="button" className="settings-btn onb-btn" onClick={() => useAppStore.getState().setNewProjectOpen(true)}>Clone</button>}
             />
           </>
         )}
       </SettingsGroup>
-      <Footer onBack={onBack} skip={project ? undefined : onNext} next={onNext} nextLabel={nextLabel} nextDisabled={!project} />
-    </>
+    </section>
   )
 }
 
 /**
- * Step 3, optional: Mousse ID on this computer, and a phone on the same account. A phone signed in
- * to the same Mousse ID joins this computer's devices without an approval.
+ * The optional Mousse ID sign-in and the shortcut to device pairing in Settings.
  */
-function PhoneStep({ onBack, onDone }: { onBack: () => void; onDone: () => void }) {
+function PhoneSection() {
   const state = useMousseId()
-  const { plus, net, pending, busy, error } = state
+  const { plus, pending, busy, error } = state
   const signedIn = mousseIdSignedIn(plus)
-  // Only the computer that owns the devices list makes a phone code; a phone still joins by signing in.
-  const canAddPhone = !phonesBlocked(net, plus)
-  const [addingPhone, setAddingPhone] = useState(false)
   const [now, setNow] = useState(Date.now())
   useEffect(() => {
     if (!pending) return
@@ -301,10 +379,10 @@ function PhoneStep({ onBack, onDone }: { onBack: () => void; onDone: () => void 
   }
 
   return (
-    <>
-      <StepHead title="Your phone">
-        Optional. Sign in to Mousse ID to reach this computer from your phone and your other computers.
-      </StepHead>
+    <section className="onb-section" aria-label="Use Mousse on your phone">
+      <SectionHead title="Use Mousse on your phone">
+        Optional. Check on your chats and reply from anywhere. Pair your phone to reach this computer.
+      </SectionHead>
       <SettingsGroup className="onb-group">
         <SettingsRow
           leading={<span className="onb-lead-icon"><Laptop size={16} /></span>}
@@ -336,24 +414,20 @@ function PhoneStep({ onBack, onDone }: { onBack: () => void; onDone: () => void 
         <SettingsRow
           leading={<span className="onb-lead-icon"><Smartphone size={16} /></span>}
           title="Phone"
-          description="In the Mousse app, sign in with the same Mousse ID. No approval needed."
-          control={(canAddPhone || !signedIn) && (
+          description="Scan the pairing code in the Mousse app on your phone."
+          control={
             <button
               type="button"
               className="settings-btn onb-btn"
-              disabled={!canAddPhone}
-              title={canAddPhone ? 'Show a code to scan with the Mousse app' : 'Sign in this computer first'}
-              onClick={() => setAddingPhone(true)}
+              onClick={() => openSettingsSection('connections', 'let-device-in')}
             >
-              Add phone
+              Let a device in
             </button>
-          )}
+          }
         />
       </SettingsGroup>
       {error && <p className="onb-error" role="alert">{error}</p>}
-      {/* Optional step: Done always finishes; a sign-in still in progress completes on its own. */}
-      <Footer onBack={onBack} next={onDone} nextLabel="Done" />
-      {addingPhone && <AddPhoneDialog onClose={() => setAddingPhone(false)} />}
-    </>
+      {/* Optional: Start chatting does not wait for it; a sign-in still in progress completes on its own. */}
+    </section>
   )
 }
