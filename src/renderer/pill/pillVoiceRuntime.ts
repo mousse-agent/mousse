@@ -1,4 +1,5 @@
 import type { PillSettings } from '../../shared/pill'
+import type { AudioLevels } from '../speech/audioLevels'
 import { useDictationStore } from '../dictation/dictationStore'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
 import { useSpeechPreferences } from '../speech/speechPreferences'
@@ -56,6 +57,17 @@ export function quickChatVoiceTarget(): VoiceTarget {
     subscribe: (refresh) => useQuickChatStore.subscribe((state, previous) => {
       if (state.threadId !== previous.threadId || state.messages !== previous.messages || state.turn !== previous.turn) refresh()
     })
+  })
+}
+
+/** Why voice chat could not start, in the app's words: without the prefix Electron adds to a main-process error. */
+export { ipcErrorMessage as errorText } from '../utils/voiceErrors'
+
+/** The loudness of the reply being spoken, for the bar's read-aloud wave, as it changes. Returns a stop function. */
+export function watchSpeakerLevels(onLevels: (levels: AudioLevels | null) => void): () => void {
+  onLevels(useReadAloudStore.getState().levels)
+  return useReadAloudStore.subscribe((state, previous) => {
+    if (state.levels !== previous.levels) onLevels(state.levels)
   })
 }
 
