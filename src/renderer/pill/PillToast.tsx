@@ -31,6 +31,27 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
+/**
+ * Reports a toast's height as it changes, and 0 when it goes, so the pill asks main for room for it. Returns the ref for
+ * the toast's element.
+ */
+export function useToastHeight(onHeight: (height: number) => void) {
+  const element = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const node = element.current
+    if (!node) return
+    const measure = () => onHeight(Math.ceil(node.getBoundingClientRect().height) || TOAST_FALLBACK_HEIGHT)
+    measure()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    observer?.observe(node)
+    return () => {
+      observer?.disconnect()
+      onHeight(0)
+    }
+  }, [onHeight])
+  return element
+}
+
 /** What a run paused at a usage limit waits for: when it goes on by itself, or that it goes on from Mousse. */
 function pauseLine(pause: TurnPause | undefined): string {
   if (!pause || !pause.autoResume || pause.stale) return 'It goes on from Mousse.'
@@ -100,26 +121,13 @@ export function PillToast({ toast, style, placed, onHeight, onHold }: {
   /** The pointer or focus is on the toast (true) or has left it (false). */
   onHold(held: boolean): void
 }) {
-  const element = useRef<HTMLDivElement>(null)
+  const element = useToastHeight(onHeight)
   const [copied, setCopied] = useState(false)
   const tone = toast.status === 'error' ? 'error' : toast.ask ? 'attention' : toast.status === 'paused' ? 'paused' : 'neutral'
   const finished = toast.status === 'done' && !toast.ask
   const paused = toast.status === 'paused' && !toast.ask
   // A reply that never ends (its send's answer lost, say) must not hold the pill: Open in Mousse is there while it runs.
   const running = toast.status === 'working' && !toast.ask
-
-  useLayoutEffect(() => {
-    const node = element.current
-    if (!node) return
-    const measure = () => onHeight(Math.ceil(node.getBoundingClientRect().height) || TOAST_FALLBACK_HEIGHT)
-    measure()
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
-    observer?.observe(node)
-    return () => {
-      observer?.disconnect()
-      onHeight(0)
-    }
-  }, [onHeight])
 
   // A toast that goes while the pointer or focus is on it holds nothing any more.
   useEffect(() => () => onHold(false), [onHold])
