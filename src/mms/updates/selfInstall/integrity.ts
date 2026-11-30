@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import { readFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { isReleaseVersion } from '../../../shared/remoteUpdates'
 import { replaceFile } from './linuxLayout'
@@ -39,50 +38,57 @@ export function readReleaseRecord(directory: string): ReleaseRecord | undefined 
   }
 }
 
-export function fileSha256(path: string, from: Pick<typeof import('node:fs'), 'createReadStream'> = fs): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const hash = createHash('sha256')
-    from.createReadStream(path)
-      .on('error', reject)
-      .on('data', (chunk) => hash.update(chunk))
-      .on('end', () => resolve(hash.digest('hex')))
-  })
+/**
+ * Runs `call` (synchronous) without Electron's archive layer, so an `.asar` archive is a plain file to it. Switched
+ * back before anything else can run: nothing else in the process ever sees it off.
+ */
+function plain<T>(call: () => T): T {
+  const electron = process as NodeJS.Process & { noAsar?: boolean }
+  const before = electron.noAsar
+  electron.noAsar = true
+  try {
+    return call()
+  } finally {
+    electron.noAsar = before
+  }
+}
+
+const CHUNK = 1024 * 1024
+
+/** The SHA-256 of a file's bytes, read in chunks (an `.asar` archive too, byte for byte), yielding between chunks. */
+export async function fileSha256(path: string): Promise<string> {
+  const hash = createHash('sha256')
+  const fd = plain(() => fs.openSync(path, 'r'))
+  try {
+    const buffer = Buffer.alloc(CHUNK)
+    for (let n = 0; ; n++) {
+      const read = fs.readSync(fd, buffer, 0, CHUNK, null)
+      if (read === 0) break
+      hash.update(buffer.subarray(0, read))
+      if (n % 16 === 15) await new Promise((resolve) => setImmediate(resolve))
+    }
+  } finally {
+    fs.closeSync(fd)
+  }
+  return hash.digest('hex')
 }
 
 /**
  * One digest of everything under `directory`: each entry's path, kind, executable bits, and its content (a file) or
  * target (a link), in a fixed order. Anything changed, added or removed changes it. `skip` names top-level entries
- * left out (the record itself).
+ * left out (the record itself). An `.asar` archive counts as the file it is.
  */
 export async function treeDigest(directory: string, skip: readonly string[] = [RECORD_FILE]): Promise<string> {
-  return digest(directory, skip)
-}
-
-/**
- * The file system without Electron's archive support (`original-fs`): an `.asar` archive is one file here, hashed
- * byte for byte, where Electron's own `fs` would show it as a folder of what it holds.
- */
-function plainFs(): typeof import('node:fs') {
-  if (!process.versions.electron) return fs
-  try {
-    return createRequire(typeof __filename === 'string' ? __filename : import.meta.url)('original-fs') as typeof import('node:fs')
-  } catch {
-    return fs
-  }
-}
-
-async function digest(directory: string, skip: readonly string[]): Promise<string> {
-  const { lstatSync, readdirSync, readlinkSync } = plainFs()
   const outer = createHash('sha256')
   const walk = async (relative: string): Promise<void> => {
-    const names = readdirSync(join(directory, relative)).sort()
+    const names = plain(() => fs.readdirSync(join(directory, relative))).sort()
     for (const name of names) {
       if (!relative && skip.includes(name)) continue
       const path = relative ? `${relative}/${name}` : name
       const full = join(directory, path)
-      const stat = lstatSync(full)
+      const stat = plain(() => fs.lstatSync(full))
       const exec = (stat.mode & 0o111).toString(8)
-      if (stat.isSymbolicLink()) outer.update(`l ${path} ${readlinkSync(full)}\n`)
+      if (stat.isSymbolicLink()) outer.update(`l ${path} ${plain(() => fs.readlinkSync(full))}\n`)
       else if (stat.isDirectory()) {
         outer.update(`d ${path} ${exec}\n`)
         await walk(path)
