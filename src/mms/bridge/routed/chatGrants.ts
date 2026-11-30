@@ -140,11 +140,12 @@ export class ChatGrants {
     return grant?.runs.has(run) ? grant : undefined
   }
 
-  /** Its window sent a message: its idle time starts again. */
+  /** Its window sent a message: its idle time starts again, and windows read its new end. */
   touch(grant: ChatGrant): void {
     if (this.current(keyOf(grant.node, grant.botId)) !== grant) return
     grant.activeAt = this.options.now()
     this.arm(grant)
+    this.options.changed(grant.node, grant.botId)
   }
 
   /** The chat's grant as window `window` sees it, with the names of its bots from `names`. */

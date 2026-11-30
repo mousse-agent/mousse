@@ -1058,7 +1058,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     : turn === browserRun || bot.work?.some((item) => item.id === browserRun && (item.status === 'running' || item.waitsFor === 'answer')))
   const composerArea = useRef<HTMLDivElement>(null)
   // A bot of another computer: whether this chat is allowed for bots here ("Allow for this chat"), as this computer says.
-  const chatGrant = useChatGrant(bot.id, remote && !unreachable)
+  const chatGrant = useChatGrant(bot.id, remote, !unreachable)
   const setGrant = chatGrant.set
   const endGrant = useCallback(async () => {
     try {
@@ -1399,7 +1399,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           <ComposerNoticeSource notice={error ? { tone: 'error', title: error, onDismiss: () => useBotsStore.setState({ error: null, errorBotId: null }) } : null} />
           {/* Answered here for a bot on another computer too: that computer takes it as this person's (#2045). */}
           <BotChainHoldNotice botId={bot.id} botName={bot.name} hold={bot.chainHold} />
-          {remote && <BotChatGrantNotice botName={bot.name} grant={chatGrant.grant} onEnd={endGrant} />}
+          {remote && <BotChatGrantNotice botName={bot.name} state={chatGrant} onEnd={endGrant} />}
           <ComposerNoticeSlot />
           {replying && <div className="bot-quote bot-replying" data-author={replying.author} role="status" aria-label={`Replying to ${quoteOwner(replying, bot.name)}: ${quoteLine(replying)}`}>
             <QuoteLine quote={replying} botName={bot.name} />

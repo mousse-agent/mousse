@@ -20,9 +20,24 @@ import { useDismiss } from './BotEmoji'
  * computer keeps the grant and decides everything (`bots.remote.grantOpen`); the window only shows what it says.
  */
 
-/** The chat's grant as this window sees it, read again when it opens or ends anywhere here, or the connection came back. */
-export function useChatGrant(botId: string, live: boolean): { grant: BotChatGrantView | undefined; set(next: BotChatGrantView): void } {
+export interface ChatGrantState {
+  grant: BotChatGrantView | undefined
+  /** Why the grant this window last saw open ended, when this window did not end it; until dismissed or it opens again. */
+  ended: BotChatGrantEnd | undefined
+  dismiss(): void
+  set(next: BotChatGrantView): void
+}
+
+/**
+ * The chat's grant as this window sees it, read again when it opens, changes or ends anywhere here, or the bot's
+ * computer comes back. This computer keeps the grant, so it is read while that computer is offline too: an end then
+ * (the connection dropped) is still told once it is back.
+ */
+export function useChatGrant(botId: string, live: boolean, reachable: boolean): ChatGrantState {
   const [grant, setGrant] = useState<BotChatGrantView | undefined>(undefined)
+  const [ended, setEnded] = useState<BotChatGrantEnd | undefined>(undefined)
+  // The last open grant this window saw, to tell an end it did not ask for.
+  const seen = useRef<BotChatGrantView | undefined>(undefined)
   // A read asked for later wins over one that answers late.
   const asked = useRef(0)
   const read = useCallback(() => {
@@ -31,17 +46,39 @@ export function useChatGrant(botId: string, live: boolean): { grant: BotChatGran
   }, [botId])
   useEffect(() => {
     setGrant(undefined)
+    setEnded(undefined)
+    seen.current = undefined
     if (!live) return
     read()
     return personalBotsEvents().onChanged?.((event) => {
       if (event?.grant === botId || (event?.reread && (!event.botId || event.botId === botId))) read()
     })
   }, [botId, live, read])
+  // Back from offline: whether that computer takes grants is read again with it.
+  const wasReachable = useRef(reachable)
+  useEffect(() => {
+    const back = reachable && !wasReachable.current
+    wasReachable.current = reachable
+    if (live && back) read()
+  }, [live, reachable, read])
+  useEffect(() => {
+    if (grant?.active) {
+      seen.current = grant
+      setEnded(undefined)
+      return
+    }
+    // Not read yet: what was seen stands.
+    if (!grant) return
+    const was = seen.current
+    seen.current = undefined
+    if (was && grant.ended && !(was.mine && grant.ended === 'ended')) setEnded(grant.ended)
+  }, [grant])
   const set = useCallback((next: BotChatGrantView) => {
     asked.current += 1
     setGrant(next)
   }, [])
-  return { grant, set }
+  const dismiss = useCallback(() => setEnded(undefined), [])
+  return { grant, ended, dismiss, set }
 }
 
 /** "Alpha", "Alpha and Beta", "Alpha, Beta and Gamma", "Alpha, Beta and 3 more". */
@@ -87,23 +124,11 @@ function useMinuteClock(on: boolean): number {
  * The line above the composer while the chat is allowed (who, time left, End access in the window that allowed it,
  * "Allowed in another window" in any other), and once after it ends for a reason this window did not give.
  */
-export function BotChatGrantNotice({ botName, grant, onEnd }: { botName: string; grant: BotChatGrantView | undefined; onEnd(): Promise<void> }) {
+export function BotChatGrantNotice({ botName, state, onEnd }: { botName: string; state: ChatGrantState; onEnd(): Promise<void> }) {
+  const { grant, ended, dismiss } = state
   const active = grant?.active === true
   const now = useMinuteClock(active)
   const [ending, setEnding] = useState(false)
-  const [ended, setEnded] = useState<BotChatGrantEnd | undefined>(undefined)
-  // The last open grant this window saw, to tell an end it did not ask for.
-  const seen = useRef<BotChatGrantView | undefined>(undefined)
-  useEffect(() => {
-    if (grant?.active) {
-      seen.current = grant
-      setEnded(undefined)
-      return
-    }
-    const was = seen.current
-    seen.current = undefined
-    if (was && grant?.ended && !(was.mine && grant.ended === 'ended')) setEnded(grant.ended)
-  }, [grant])
   const end = async () => {
     setEnding(true)
     try {
@@ -130,7 +155,7 @@ export function BotChatGrantNotice({ botName, grant, onEnd }: { botName: string;
         }
       : { tone: 'info', icon, title, detail: 'Allowed in another window', label: 'Allowed for this chat' }
   } else if (ended) {
-    notice = { tone: 'info', icon, title: `${botName} can't message bots here now`, detail: ENDED_LINES[ended], label: 'Access ended', onDismiss: () => setEnded(undefined) }
+    notice = { tone: 'info', icon, title: `${botName} can't message bots here now`, detail: ENDED_LINES[ended], label: 'Access ended', onDismiss: dismiss }
   }
   useComposerNotice(notice)
   return null
@@ -177,8 +202,10 @@ function BotChatGrantPicker({ botId, botName, grant, onDone }: { botId: string; 
     void botsClient().offerState(botId, []).then((answer) => {
       if (!live) return
       setRecipients(answer.recipients)
-      // The only one is picked already.
-      if (!allowed && answer.recipients.length === 1) setPicked(new Set([answer.recipients[0]!.botId]))
+      // The only one is picked already; a bot that no longer takes these (made private meanwhile) is not.
+      const ids = new Set(answer.recipients.map((bot) => bot.botId))
+      if (!allowed && answer.recipients.length === 1) setPicked(ids)
+      else setPicked((before) => new Set([...before].filter((id) => ids.has(id))))
     }, (cause) => { if (live) setState({ kind: 'refused', text: errorText(cause) }) })
     return () => { live = false }
   }, [botId, allowed])

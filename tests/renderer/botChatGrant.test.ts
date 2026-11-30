@@ -122,6 +122,42 @@ describe('Allow for this chat', () => {
     expect(notice()).toBeNull()
   })
 
+  it('an end while the bot\'s computer is offline is told once it is back', async () => {
+    fake.grants[loki.id] = { active: true, mine: true, recipients: [{ botId: 'alpha', name: 'Alpha' }], endsAt: new Date(NOW + 10 * 60_000).toISOString() }
+    await open()
+    fake.bots = [{ ...loki, lives: { ...loki.lives!, offline: true } }, alpha, beta]
+    await act(async () => fake.emit.remote())
+    await settle()
+    expect(notice()).toBeNull()
+    // This computer ends it while that one is away, and says so.
+    fake.grants[loki.id] = { active: false, recipients: [], ended: 'offline' }
+    await act(async () => fake.emit.grant(loki.id))
+    await settle()
+    fake.bots = [loki, alpha, beta]
+    await act(async () => fake.emit.remote())
+    await settle()
+    expect(notice()!.querySelector('.composer-notice-detail')!.textContent).toBe('The connection dropped')
+  })
+
+  it('a bot made private while the pick is open leaves the pick, and Allow sends only the others', async () => {
+    const gamma = summary('gamma', { name: 'Gamma' })
+    fake.grants[loki.id] = { active: true, mine: true, recipients: [{ botId: 'alpha', name: 'Alpha' }, { botId: 'beta', name: 'Beta' }], endsAt: new Date(NOW + 10 * 60_000).toISOString() }
+    await open()
+    fake.bots = [loki, alpha, beta, gamma]
+    await act(async () => linkButton()!.click())
+    await settle()
+    expect(row('Alpha').getAttribute('aria-checked')).toBe('true')
+    // Alpha is made private in another window: the grant ends, and Alpha no longer takes these.
+    fake.devices.alpha = { access: { mode: 'this_computer' }, devices: [], offers: false }
+    fake.grants[loki.id] = { active: false, recipients: [], ended: 'private' }
+    await act(async () => fake.emit.grant(loki.id))
+    await settle()
+    expect([...picker()!.querySelectorAll('[role="checkbox"]')].map((button) => button.textContent)).toEqual(['Beta', 'Gamma'])
+    await act(async () => allowButton().click())
+    await settle()
+    expect(fake.client.grantOpen).toHaveBeenCalledWith(loki.id, ['beta'])
+  })
+
   it('a computer from before grants shows no button; a refusal is said in the daemon\'s words', async () => {
     fake.grants[loki.id] = { active: false, recipients: [], unsupported: true }
     await open()

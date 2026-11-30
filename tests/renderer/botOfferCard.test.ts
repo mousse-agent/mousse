@@ -122,6 +122,26 @@ describe('an offered message on the computer it is for', () => {
     expect(sendButton()).toBeUndefined()
   })
 
+  it('one sent here with no Send (under the chat\'s grant) turns into Sent once the offering computer says so', async () => {
+    await open(loki, [offerRow({ forYou: true, state: 'queued' })])
+    expect(sendButton()).toBeDefined()
+    vi.mocked(fake.client.offerState).mockResolvedValueOnce({ recipients: [{ botId: 'alpha', name: 'Alpha' }], delivered: { [OFFER]: { to: { botId: 'alpha', name: 'Alpha' }, at: '2026-12-01T10:00:00.000Z' } } })
+    await act(async () => fake.emit.message(loki.id, offerRow({ forYou: true, state: 'delivered', sentTo: 'Alpha' })))
+    await settle()
+    expect(stateLine()).toBe('Sent to Alpha')
+    expect(sendButton()).toBeUndefined()
+  })
+
+  it('one made under a grant that ends here says it expired, though the offering computer is away and says nothing', async () => {
+    await open(loki, [offerRow({ forYou: true, state: 'queued' })])
+    expect(sendButton()).toBeDefined()
+    vi.mocked(fake.client.offerState).mockResolvedValueOnce({ recipients: [{ botId: 'alpha', name: 'Alpha' }], delivered: {}, expired: [OFFER] })
+    await act(async () => fake.emit.grant(loki.id))
+    await settle()
+    expect(stateLine()).toBe('This offer expired.')
+    expect(sendButton()).toBeUndefined()
+  })
+
   it('with no bot here that takes offered messages, says where to turn one on', async () => {
     fake.devices.alpha = { access: { mode: 'chosen', nodes: [] }, devices: [], offers: false }
     fake.devices.beta = { access: { mode: 'this_computer' }, devices: [], offers: false }

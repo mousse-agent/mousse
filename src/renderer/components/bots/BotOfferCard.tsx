@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { BOT_OFFER_REFUSALS, isBotOfferRefusal, offerShownState, plainOfferName, type BotOfferCard, type BotOfferDelivered, type BotOfferRecipient } from '../../../shared/bots/personal/offers'
 import { botsClient } from '../../stores/botsStore'
-import { errorText } from '../../services/personalBotsClient'
+import { errorText, personalBotsEvents } from '../../services/personalBotsClient'
 import { Select } from '../ui/Select'
 
 /**
@@ -95,9 +95,17 @@ function BotOfferSend({ card, botId, messageId, seq, words }: { card: BotOfferCa
 
   useEffect(() => {
     let live = true
-    void read().then((next) => { if (live) setStep(next) })
-    return () => { live = false }
-  }, [read])
+    // A Send under way keeps its own step.
+    const load = () => void read().then((next) => { if (live) setStep((before) => (before.kind === 'sending' || before.kind === 'checking' ? before : next)) })
+    load()
+    // The chat's grant changed here: an offer made under one that ended has expired, even when the offering computer
+    // is offline and can't say so.
+    const off = personalBotsEvents().onChanged?.((event) => { if (event?.grant === botId) load() })
+    return () => {
+      live = false
+      off?.()
+    }
+  }, [read, botId])
 
   const send = async () => {
     if (!picked) return
