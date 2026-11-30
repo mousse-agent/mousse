@@ -337,6 +337,11 @@ function forgetOffer(meetingId: string): void {
  * When the pill opens: a meeting that stopped early (Mousse quit or crashed while it recorded) and has words in its
  * transcript is offered as "Make notes from what was recorded". One read at start; nothing runs after it (rule 11).
  */
+/** A meeting's transcript has words: only then are notes offered from it. */
+async function hasWords(owner: string, meetingId: string): Promise<boolean> {
+  return (await window.mousse.meetings.get(owner, meetingId)).segments.length > 0
+}
+
 async function offerInterruptedMeeting(): Promise<void> {
   const meetings = window.mousse.meetings
   if (!meetings || !window.mousse.profiles) return
@@ -344,13 +349,16 @@ async function offerInterruptedMeeting(): Promise<void> {
     const bound = (await window.mousse.profiles.status()).binding?.profileId
     if (!bound) return
     const dismissed = new Set(dismissedOffers())
-    const latest = (await meetings.list(bound))
+    const stopped = (await meetings.list(bound))
       .filter((record) => record.state === 'interrupted' && !record.notesThreadId && !dismissed.has(record.id))
-      .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0]
-    if (!latest) return
-    const detail = await meetings.get(bound, latest.id)
-    if (!detail.segments.length || get().phase || get().notice) return
-    set({ notice: { kind: 'interrupted', profileId: bound, meetingId: latest.id } })
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+    // Newest first, the first one with words: a Start that failed leaves an empty record that must not hide it.
+    for (const record of stopped) {
+      if (!(await hasWords(bound, record.id))) continue
+      if (get().phase || get().notice) return
+      set({ notice: { kind: 'interrupted', profileId: bound, meetingId: record.id } })
+      return
+    }
   } catch (error) {
     console.error('Meetings that stopped early could not be read:', error)
   }
