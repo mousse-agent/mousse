@@ -92,19 +92,6 @@
       "expiresAt": "2026-11-29T23:51:49.985Z"
     },
     {
-      "task": "issue-2287-editor-update-routed",
-      "session": "Animatrix-ef4526",
-      "machine": "Animatrix",
-      "branch": "issue-2287-editor-update-routed",
-      "paths": [
-        "src/mms/netEngine/NetEngineService.ts",
-        "src/mms/netEngine/gatedCalls.ts",
-        "src/mms/net/NetService.ts"
-      ],
-      "claimedAt": "2026-11-30T03:05:15.859Z",
-      "expiresAt": "2026-11-30T05:05:15.859Z"
-    },
-    {
       "task": "issue-514-continue-interrupted-runs",
       "session": "LAPTOP-HIEROJK7-af5e25",
       "machine": "LAPTOP-HIEROJK7",
