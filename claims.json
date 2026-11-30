@@ -151,20 +151,6 @@
       "expiresAt": "2026-11-29T23:51:49.985Z"
     },
     {
-      "task": "issue-2287-ipc-error-kinds",
-      "session": "Animatrix-81c133",
-      "machine": "Animatrix",
-      "branch": "issue-2287-ipc-error-kinds",
-      "paths": [
-        "src/main/ipc/registerGuiIpc.ts",
-        "src/preload/index.ts",
-        "src/shared/ipcFailure.ts",
-        "src/renderer"
-      ],
-      "claimedAt": "2026-11-29T20:41:55.809Z",
-      "expiresAt": "2026-11-29T22:41:55.809Z"
-    },
-    {
       "task": "issue-2287-windows-computer-status",
       "session": "Animatrix-647331",
       "machine": "Animatrix",
