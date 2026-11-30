@@ -695,23 +695,23 @@ describe('a personal bot\'s thread on another computer (issue #2003)', () => {
     expect(records.hasOpen()).toBe(records.listOpen().length > 0)
   }, 120_000)
 
-  it('hidden: true starts it out of that computer\'s sidebar', async () => {
+  it.each([undefined, true, false])('hidden: %s controls the bot thread in that computer\'s sidebar', async (hidden) => {
     standInForTurns()
     const { chat, create } = await botCaller()
-    const out = await create({ hidden: true, clientRequestId: 'bot-hidden' })
+    const out = await create({ ...(hidden === undefined ? {} : { hidden }), clientRequestId: 'bot-hidden' })
     expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
     const [far] = launchedBy(chat.id)
-    // Hidden once its first message named the bot there.
-    expect(far).toMatchObject({ hidden: true, startedByBot: { botId: 'bot-pip' }, startedFrom: { node: t.callerNode, agent: { thread: chat.id } } })
+    expect(far?.hidden).toBe(hidden === false ? undefined : true)
+    expect(far).toMatchObject({ startedByBot: { botId: 'bot-pip' }, startedFrom: { node: t.callerNode, agent: { thread: chat.id } } })
   }, 120_000)
 
-  it('a start that names no hidden keeps the key a bot stored before hidden: its retry is the same launch, shown there', async () => {
+  it('a start that names no hidden keeps the key a bot stored before hidden: its retry is the same launch', async () => {
     standInForTurns()
     const { chat, create } = await botCaller()
     const out = await create({ clientRequestId: 'bot-shown' })
     expect(out.isError, JSON.stringify(out.body)).toBeUndefined()
     const [far] = launchedBy(chat.id)
-    expect(far!.hidden).toBeUndefined()
+    expect(far!.hidden).toBe(true)
     // The fingerprint a bot's start stored before hidden could be passed: the same arguments, nothing else.
     const record = t.caller.runEngine.remoteLaunches.listForLauncher(chat.id)[0]!
     const stored = t.caller.runEngine.store.getReceipt(record.creationKey)!.result as { fingerprint: string }
