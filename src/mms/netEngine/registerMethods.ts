@@ -401,6 +401,9 @@ export function registerNetEngineMethods(
               engine.refuseCutOff(p.node)
               await engine.access().let(p.node, p.access)
               return engine.status()
+            case 'netEngine.keyNotice.dismiss':
+              engine.dismissKeyNotice()
+              return engine.status()
             case 'netEngine.versionNotice.claim':
               if (typeof p.since !== 'number' || !Number.isFinite(p.since))
                 throw new NetError('bad_request', 'since must be a number.')

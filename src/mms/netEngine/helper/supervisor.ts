@@ -27,6 +27,7 @@ export const HELPER_TEXT = {
   storeFailed: "Couldn't save the network key in the Keychain",
   newKeyLost: "Couldn't read this computer's new network key",
   keyLost: "This computer's network key is gone",
+  recoveryUnreadable: "Couldn't read the network key recovery record",
   needsGlibc: (version: string) => `Networking needs glibc ${version} or newer`
 } as const
 
@@ -36,6 +37,9 @@ export class HelperNotInBuild extends Error {
     super(HELPER_TEXT.notInBuild)
   }
 }
+
+/** A launch that must not go ahead: the restarts stop and the switch says why until it is started again. */
+export class HelperHalted extends Error {}
 
 const LOCK_HELD = /another process is already running this endpoint/i
 
@@ -153,6 +157,7 @@ export class HelperSupervisor {
         return
       }
       if (error instanceof HelperNeedsGlibc) return this.needsGlibc(error.version)
+      if (error instanceof HelperHalted) return this.halt(error.message)
       this.exited(
         generation,
         this.now(),
