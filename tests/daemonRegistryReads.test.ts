@@ -11,6 +11,7 @@ import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdm
 import { atomicWriteJsonSync } from '../src/mms/data/AtomicFs'
 import { FileLockBusyError, withFileLock } from '../src/mms/scheduled/fileLock'
 import { PROCESS_INSTANCE_ID } from '../src/mms/queue/processLiveness'
+import { getThreadDataMutationLockPath, withThreadDataMutationLock } from '../src/mms/queue/ThreadExecutionLease'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -178,6 +179,19 @@ describe('lifecycle record reads', () => {
 })
 
 describe('file lock release', () => {
+  it('removes its own thread save lock, but not one that replaced it', () => {
+    const thread = tempDir('mousse-thread-lock-')
+    const lock = getThreadDataMutationLockPath(thread)
+    withThreadDataMutationLock(thread, () => expect(existsSync(lock)).toBe(true))
+    expect(existsSync(lock)).toBe(false)
+
+    withThreadDataMutationLock(thread, () => {
+      unlinkSync(lock)
+      heldByAnotherOwner(lock)
+    })
+    expect(JSON.parse(readFileSync(lock, 'utf8')).token).toBe('another-owner')
+  })
+
   it('removes its own lock, but not one that replaced it', () => {
     const lock = join(tempDir('mousse-file-lock-'), 'registry.lock')
     withFileLock(lock, () => expect(existsSync(lock)).toBe(true))
