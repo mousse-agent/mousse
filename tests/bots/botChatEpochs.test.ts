@@ -152,7 +152,30 @@ describe('a bot chat on epochs', () => {
     expect((await chatTurn('And now?', 'u3')).prepared.history).toBe('thread')
   })
 
-  it('where a thread would compact it folds, without waiting for a digest that has not come, and the chat shows one quiet line', async () => {
+  it('where a thread would compact it folds, without waiting for a digest that has not come, and the chat shows one quiet line where older chat moved into the summary', async () => {
+    // A digest that never comes.
+    f.host.context = createBotContextProvider({ store: memory, journal: { syncThread: async () => {} }, digest: () => new Promise<string>(() => {}) })
+    const first = await chatTurn('Hi', 'u1')
+    first.prepared.metrics!({ totalResponseTimeMs: 1, context: { input: 2_000, cacheRead: 8_000, cacheWrite: 0, contextWindow: 400_000 } })
+    await finish(f, first.payload, 'completed', { text: 'Hi.' })
+    // Close to the point: the digest is asked for, and the conversation goes on.
+    const turn = await chatTurn('Go on', 'u2')
+    turn.prepared.metrics!({ totalResponseTimeMs: 1, context: { input: 2_000, cacheRead: FOLD_AT - 10_000, cacheWrite: 0, contextWindow: 400_000 } })
+    await finish(f, turn.payload, 'completed', { text: 'OK.' })
+    const near = await chatTurn('More', 'u3')
+    expect(near.prepared.history).toBe('thread')
+    near.prepared.metrics!({ totalResponseTimeMs: 1, context: { input: 2_000, cacheRead: FOLD_AT, cacheWrite: 0, contextWindow: 400_000 } })
+    // Chat past the tail a fold keeps (this fixture journals nothing by itself), so older chat moves into the summary.
+    for (const n of [1, 2, 3, 4]) memory.append({ botId, sourceKey: `bm:long${n}`, kind: 'bot_msg', lane: 'chat', who: 'bot', text: 'word '.repeat(1_000) })
+    await finish(f, near.payload, 'completed', { text: 'Sure.' })
+    expect(chatOf(f, botId).filter((message) => message.id.startsWith(BOT_FOLD_LINE_PREFIX))).toEqual([])
+    const next = await chatTurn('And now?', 'u4')
+    expect(next.prepared.history).toBe('cleared')
+    expect(chatOf(f, botId).filter((message) => message.id.startsWith(BOT_FOLD_LINE_PREFIX)))
+      .toEqual([expect.objectContaining({ text: BOT_FOLD_LINE_TEXT, systemLine: true, systemTitle: BOT_FOLD_LINE_TITLE })])
+  })
+
+  it('a fold that moves no chat into the summary cut no history, and the chat shows no line for it', async () => {
     // A digest that never comes.
     f.host.context = createBotContextProvider({ store: memory, journal: { syncThread: async () => {} }, digest: () => new Promise<string>(() => {}) })
     const first = await chatTurn('Hi', 'u1')
@@ -169,7 +192,6 @@ describe('a bot chat on epochs', () => {
     expect(chatOf(f, botId).filter((message) => message.id.startsWith(BOT_FOLD_LINE_PREFIX))).toEqual([])
     const next = await chatTurn('And now?', 'u4')
     expect(next.prepared.history).toBe('cleared')
-    expect(chatOf(f, botId).filter((message) => message.id.startsWith(BOT_FOLD_LINE_PREFIX)))
-      .toEqual([expect.objectContaining({ text: BOT_FOLD_LINE_TEXT, systemLine: true, systemTitle: BOT_FOLD_LINE_TITLE })])
+    expect(chatOf(f, botId).filter((message) => message.id.startsWith(BOT_FOLD_LINE_PREFIX))).toEqual([])
   })
 })

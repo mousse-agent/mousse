@@ -127,7 +127,7 @@ import { MAX_BOT_MESSAGE_CHARS, MAX_BOT_MESSAGES_UNANSWERED_BY_OWNER, botAddress
 import { qualifyId } from '../../../shared/threadRef'
 import { OtherComputerBotRefusal, type OtherComputerBotMessage, type OtherComputersBotsPort } from '../../protocol/otherComputersBotsPort'
 import { message as mousseMessage, notice as mousseNotice, quoted } from '../../../shared/mousseContext'
-import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, MAX_WAKE_BRIEF_CHARS, WAKE_LINE_PREFIX, wakeEventLabel, wakeFiredLabel, wakeInput, wakeLoopKey, SILENT_REPLY, type BotWakeEvent, type BotWakeFired } from '../../../shared/bots/personal/wakes'
+import { DEFAULT_EVENT_WAKE_HOURS, MAX_EVENT_WAKE_HOURS, MAX_SAME_WAKES, MAX_WAKE_BRIEF_CHARS, WAKE_LINE_PREFIX, wakeEventLabel, wakeFiredLabel, wakeInput, wakeLoopKey, SILENT_REPLY, readSilentReply, type BotWakeEvent, type BotWakeFired } from '../../../shared/bots/personal/wakes'
 import type { LlmProviderOption } from '../../../shared/settings'
 import { BOT_THREADS_READ_ONLY_TURN_NOTE, botAllowedOf, namedPowerOf, type BotAllowed, type BotSwitchedOff } from '../instructions'
 import { isProviderTurnCap, type Enforceability, type HarnessError, type ProviderSelection, type RunPolicy } from '../../../shared/harness/types'
@@ -2935,10 +2935,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           })
           this.packs.set(row.id, context.text)
           this.chatEpochs.set(row.id, { id: context.epochId, fresh: context.fresh })
-          // A fold leaves one quiet line in the chat (docs/plans/bot-context.md §14); its details are on hover.
+          // A fold leaves one quiet line in the chat (docs/plans/bot-context.md §14); its details are on hover. Folds with
+          // nothing said between them (the owner's and the notices' sides, one after the other) share one line.
           if (context.folded) {
             try {
-              this.chat.post({ id: `${BOT_FOLD_LINE_PREFIX}${row.id}`, botId: row.botId, author: 'bot', kind: 'notice', text: BOT_FOLD_LINE_TEXT, lane: 'chat' })
+              this.chat.post({ id: `${BOT_FOLD_LINE_PREFIX}${row.id}`, botId: row.botId, author: 'bot', kind: 'notice', text: BOT_FOLD_LINE_TEXT, lane: 'chat', unlessLatest: true })
             } catch (error) {
               console.warn("a bot chat's fold line could not be posted", { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
             }
@@ -6773,14 +6774,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // started, may say `[SILENT]` (the default it is told) unless the owner must act or their request is all done: nothing
     // is posted and nobody is notified; the event itself never shows in the chat, and the work list shows the work. An empty reply
     // stays as it is (a chat turn that only handed work off still shows it).
-    // Its marker is a line of its own: a reply that also says something posts what it says, without the marker.
+    // The marker never shows, wherever it stands. In such a turn the marker alone, or beside a brief line ("Killed."), is
+    // silent; a reply that says more posts what it says (`readSilentReply`). Any other turn posts its words without it.
     const quietTurn = unattendedChatTurn(row) || (report && row.trigger.kind === 'work' && unattendedChatTurn(this.store.activation(row.trigger.from) ?? { lane: 'run', idempotencyKey: '' }))
-    const marked = quietTurn ? withoutSilentMarker(said) : undefined
+    // A scheduled run may end quiet the same way, and also with the marker as its first or last line (`isSilentOutput`).
+    const scheduled = report && row.trigger.kind === 'schedule'
+    const read = readSilentReply(said)
+    const marked = quietTurn || scheduled ? { text: read.silent || (scheduled && isSilentOutput(said)) ? '' : read.text, marked: read.marked } : undefined
     const skippedCall = report && this.scheduledCallNotSent(row)
     const uncertainCall = report && !!this.store.get("SELECT id FROM bot_actions WHERE activation_id = ? AND kind = 'mcp' AND status = 'uncertain' LIMIT 1", row.id)
     const lastCall = uncertainCall ? this.actions.forWork(row.id) : undefined
     const declinedRetry = lastCall?.status === 'declined' && !!this.store.get("SELECT id FROM bot_actions WHERE activation_id = ? AND kind = 'mcp' AND status = 'uncertain' AND target_json = ? LIMIT 1", row.id, lastCall.target_json)
-    const reported = skippedCall && isSilentOutput(said) ? 'A scheduled call was not sent this run.' : marked?.text ?? said
+    const reported = skippedCall && isSilentOutput(said) ? 'A scheduled call was not sent this run.' : marked?.text ?? read.text
     const uncertainty = 'The first attempt may already have gone through. Check before trying again.'
     const plain = isSilentOutput(reported) ? '' : reported
     const written = declinedRetry
@@ -6792,7 +6797,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ? `(Due ${scheduledDueTime(row.trigger.occurrenceAt, this.now())}, this computer was off or asleep) ` : ''
     const body = silent ? '' : lateReport ? `${lateReport}${written || 'Done.'}` : written
     if (!body && !chips.length && !asks.length && !report && !waiting && !questions.length && !cards) {
-      if (ENDED_ACTIVATION_STATUSES.has(row.status)) this.postChatDraft(row)
+      // A held draft that is itself the silent marker says nothing either: it goes, rather than coming back here.
+      const draft = this.chatDraft(row)
+      if (draft && draft.n === dispatch.n && readSilentReply(draft.text).marked && !readSilentReply(draft.text).text) this.clearChatDraft(row)
+      else if (ENDED_ACTIVATION_STATUSES.has(row.status)) this.postChatDraft(row)
       return
     }
     // A turn that asked and said nothing else shows its question alone.
@@ -13419,16 +13427,6 @@ export function withoutRuntimePlaceholder(text: string): { text: string; cut: bo
 
 /** The runtime's placeholder as a whole paragraph, in any case, with or without its full stop. */
 const RUNTIME_PLACEHOLDER_PATTERN = /^no response requested\.?$/i
-
-/**
- * `text` without its lines that are exactly the silent marker (`SILENT_REPLY`), and whether it had one. A reply that is
- * only the marker is silent; one that says more posts the rest.
- */
-export function withoutSilentMarker(text: string): { text: string; marked: boolean } {
-  const lines = text.split(/\r?\n/)
-  const kept = lines.filter((line) => line.trim() !== SILENT_REPLY)
-  return kept.length < lines.length ? { text: kept.join('\n').trim(), marked: true } : { text, marked: false }
-}
 
 /**
  * The owner's messages as they reach a chat turn while it answers (sent quickly, one after another): part of the same
