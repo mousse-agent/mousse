@@ -5,6 +5,7 @@ import {
   itemStages, itemThreads, openItems, parseItemRef, parseJournalRef, type BotItem, type BotItemBy, type BotItemState
 } from '../../../shared/bots/personal/items'
 import type { BotJob } from '../../../shared/bots/personal/jobs'
+import { namesPromise, replyPromises } from '../../../shared/bots/personal/promises'
 import { threadLink } from '../../../shared/threadLink'
 import type { BotMemoryStore } from './BotMemoryStore'
 import { guardMemoryText } from './guard'
@@ -65,7 +66,7 @@ export interface BotItemSave {
   /** The write is a tool result of the chat's own conversation, which so holds it already. */
   inConversation?: boolean
   /** Written by Mousse itself, not by a call of the bot. */
-  by?: Extract<BotItemBy, 'mousse' | 'digest'>
+  by?: Extract<BotItemBy, 'mousse' | 'digest' | 'promise'>
 }
 
 export type BotItemSaveResult =
@@ -245,6 +246,56 @@ export function addUntrackedAsks(store: BotMemoryStore, botId: string, threads: 
         break
       }
     }
+  })
+  return added
+}
+
+/** How far the bot's replies were read for promises: the journal seq of the last one read. */
+export const PROMISES_READ_KEY = 'promises_read'
+/** Replies read in one pass; a longer backlog (a daemon that was down) is read on the next. */
+const PROMISE_REPLIES_PER_PASS = 50
+
+/**
+ * After a chat reply is posted (and before a chat turn reads the list): each reply since the last read is read for what it
+ * says the bot will still do (`replyPromises`). A promise no open item names becomes an item marked as from that reply
+ * (`by: 'promise'`, the reply as its source), which the next chat turn is told of with the other changes made outside
+ * its conversation, to reword, merge or drop. No model is called, and nothing is posted, so a check never starts another.
+ * A turn that handed work off (`handedOff`) is skipped: its hand-off is listed by `linkHandoffs`, and its reply speaks of
+ * that. A pass's items and its read mark move in one transaction, so a crash re-reads its replies or none of them. A
+ * promise the guard refuses (it reads like a secret or an instruction) or a full list skips is not retried: the mark
+ * moves on, so one bad reply never holds up the ones after it. The first pass starts at `activationId`'s turn (or the
+ * end of the journal), so replies from before this check existed are never read.
+ */
+export function trackReplyPromises(store: BotMemoryStore, botId: string, input: { activationId?: string; handedOff?: (activationId: string) => boolean } = {}): number {
+  let read = store.getState<number>(botId, PROMISES_READ_KEY)
+  if (read === undefined) {
+    const first = input.activationId ? store.db.statement('SELECT MIN(seq) AS seq FROM bot_journal WHERE bot_id = ? AND activation_id = ?').get(botId, input.activationId)?.seq : undefined
+    const start = typeof first === 'number' ? first - 1 : Number(store.db.statement('SELECT MAX(seq) AS seq FROM bot_journal WHERE bot_id = ?').get(botId)?.seq ?? 0)
+    store.write(() => store.setState(botId, PROMISES_READ_KEY, start))
+    read = start
+  }
+  // A dispatch's reply (`bm_<activation>_d<n>`), by its words as posted: not a question's bubble, a service line, or the
+  // cards a journal row carries after the words.
+  const replies = store.db.statement(`SELECT j.seq AS seq, j.activation_id AS activationId, m.text AS text FROM bot_journal j JOIN bot_messages m ON m.id = substr(j.source_key, 4)
+    WHERE j.bot_id = ? AND j.seq > ? AND j.kind = 'bot_msg' AND j.who = 'bot' AND j.lane = 'chat' AND j.redacted_at IS NULL AND j.source_key GLOB 'bm:bm_*_d[0-9]*'
+    ORDER BY j.seq LIMIT ?`).all(botId, read, PROMISE_REPLIES_PER_PASS) as Array<{ seq: number; activationId: string | null; text: string }>
+  const last = replies.length < PROMISE_REPLIES_PER_PASS
+    ? Number(store.db.statement('SELECT MAX(seq) AS seq FROM bot_journal WHERE bot_id = ?').get(botId)?.seq ?? read)
+    : replies[replies.length - 1]!.seq
+  let added = 0
+  store.write(() => {
+    // Read again inside the write: another pass may have read these replies meanwhile.
+    if ((store.getState<number>(botId, PROMISES_READ_KEY) ?? 0) !== read) return
+    for (const reply of replies) {
+      if (reply.activationId && input.handedOff?.(reply.activationId)) continue
+      for (const promise of replyPromises(reply.text, MAX_BOT_ITEM_TEXT_CHARS)) {
+        const open = openItems(botItems(store, botId))
+        if (open.some((item) => namesPromise(`${item.text} ${item.note ?? ''}`, promise.text))) continue
+        const result = saveBotItem(store, botId, { text: promise.text, state: promise.started ? 'building' : 'todo', source: reply.seq, lane: 'run', by: 'promise' })
+        if ('item' in result && result.added) added++
+      }
+    }
+    if (last > read!) store.setState(botId, PROMISES_READ_KEY, last)
   })
   return added
 }

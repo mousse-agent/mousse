@@ -341,6 +341,11 @@ export interface BotContextProvider {
    * `memoryLane`: derived by the engine from the activation key; only chat rights allow the wish fallback.
    */
   afterDispatch(e: { botId: string; activationId: string; dispatchId: string; lane: BotLane; memoryLane?: BotLane; threadId: string; endedBy: BotDispatchEnd; consult?: true }): Promise<void>
+  /**
+   * After a chat turn's reply is posted, outside its transaction: what the reply says the bot will still do and no open
+   * item names is listed (`trackReplyPromises`). `handedOff`: the turn handed work off, which its hand-off lists.
+   */
+  afterReply?(e: { botId: string; activationId: string; handedOff: boolean }): void
 }
 
 /** One journal row to write. `kind` follows bot-context.md §3. */
