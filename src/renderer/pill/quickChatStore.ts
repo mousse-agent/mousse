@@ -52,11 +52,14 @@ export interface QuickChatState {
    * The messages sent whose turns have not ended, oldest first. The toast follows the first. Voice chat can send while a
    * reply runs (the thread queues it as a turn of its own); typed Quick chat cannot.
    */
-  unanswered: Array<{ question: string; before: ReadonlySet<string> }>
+  unanswered: Array<{ question: string; before: ReadonlySet<string>; acked: boolean }>
   /** The turn of the first unanswered message has been seen running, or its send was taken, so its end is that turn's end. */
   turnSeen: boolean
-  /** The end of the running turn has been counted; the same end told again (`completed`, then `idle`) is not. */
-  endCounted: boolean
+  /**
+   * The turn whose end was counted last (its id, null when the end named none), until a turn is seen running or a new
+   * message starts the toast. The same end told again (`completed`, then `idle`) is not counted twice.
+   */
+  endedTurn: { turnId: string | null } | null
   /** The thread's latest turn state as main forwards it. Voice chat follows the reply's turn by it. */
   turn: TurnState | null
   toast: QuickChatToast | null
@@ -74,7 +77,7 @@ const initial = (): Omit<QuickChatState, 'setDraft'> => ({
   before: new Set(),
   unanswered: [],
   turnSeen: false,
-  endCounted: false,
+  endedTurn: null,
   turn: null,
   toast: null
 })
@@ -270,7 +273,8 @@ export async function sendQuickChatText(text: string, options: { spoken?: true }
   }
   // Closed while the thread was being made, the message still goes: its reply comes beside the bead. Sent while an
   // earlier reply runs (voice chat), it waits its turn: the toast keeps answering the earlier one until its turn ends.
-  const sent = { question: text, before: new Set(quick().messages.map((message) => message.id)) as ReadonlySet<string> }
+  // `acked` is set once the thread has taken it, which is when its end may come with only an idle state.
+  const sent = { question: text, before: new Set(quick().messages.map((message) => message.id)) as ReadonlySet<string>, acked: false }
   useQuickChatStore.setState((current) => {
     const answering = current.toast?.status === 'working' || current.toast?.status === 'paused'
     if (answering && current.unanswered.length > 0) return { unanswered: [...current.unanswered, sent] }
@@ -278,7 +282,7 @@ export async function sendQuickChatText(text: string, options: { spoken?: true }
       unanswered: [sent],
       before: sent.before,
       turnSeen: false,
-      endCounted: false,
+      endedTurn: null,
       toast: { question: text, reply: '', status: 'working', shown: current.open || current.voice ? 'shown' : 'hidden' }
     }
   })
@@ -300,6 +304,7 @@ export async function sendQuickChatText(text: string, options: { spoken?: true }
     throw failure(text, errorText(response.error, 'The message could not be sent.'))
   }
   if (response.error) return
+  sent.acked = true
   // Taken behind an earlier reply: that reply's turn is the one the toast follows.
   if (quick().unanswered[0] !== sent) return
   useQuickChatStore.setState({ turnSeen: true })
@@ -394,20 +399,23 @@ function onTurnState(turn: TurnState): void {
   const open = quick().open || quick().voice
   if (!threadId || turn.threadId !== threadId || !toast || (toast.status !== 'working' && toast.status !== 'paused')) return
   if (turnGoing(turn.phase)) {
-    useQuickChatStore.setState({ turnSeen: true, endCounted: false })
+    useQuickChatStore.setState({ turnSeen: true, endedTurn: null })
     // A paused run that goes on again (its limit reset, or Resume now in Mousse) is working again.
     if (toast.status === 'paused') patchToast({ status: 'working', pause: undefined })
     return
   }
   // Before the latest Send was seen running (or taken), an end is an older turn's. After it, idle is an end too: a turn
   // can end with only an idle state.
-  if (!turnSeen || quick().endCounted) return
+  if (!turnSeen) return
+  const endedTurn = quick().endedTurn
+  if (endedTurn && endedTurn.turnId === (turn.turnId ?? null)) return
   // A usage limit: the run waits, and is not over. The pill keeps following it and says so, with Open in Mousse.
   if (turn.phase === 'paused') {
     patchToast({ status: 'paused', pause: turn.pause, ...(toast.shown !== 'dismissed' ? { shown: 'shown' as const } : {}) })
     return
   }
-  // A message sent while this turn ran is answered next: the toast moves on to it, and keeps working. This turn has
+  // A message sent while this turn ran is answered next: the toast moves on to it, and keeps working. Its end counts as
+  // a new send's does (once its send was taken, a lone idle too); this turn's end told again does not. This turn has
   // ended, so every message the thread has now is this turn's or older: none is the next one's reply. (The ids taken at
   // its send miss this turn's rows when it was sent before they came.)
   const [, next, ...later] = quick().unanswered
@@ -417,13 +425,14 @@ function onTurnState(turn: TurnState): void {
       return {
         unanswered: [next, ...later],
         before,
-        endCounted: true,
+        turnSeen: next.acked,
+        endedTurn: { turnId: turn.turnId ?? null },
         toast: current.toast && { ...current.toast, question: next.question, reply: replyOf(current.messages, before), status: 'working', pause: undefined }
       }
     })
     return
   }
-  useQuickChatStore.setState({ unanswered: [], endCounted: true })
+  useQuickChatStore.setState({ unanswered: [], endedTurn: { turnId: turn.turnId ?? null } })
   if (turn.phase === 'failed') {
     patchToast({ status: 'error', error: shownError(turn.errorDescriptor?.message || turn.error, 'The reply did not come.'), shown: 'shown' })
   } else {
