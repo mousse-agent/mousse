@@ -17,7 +17,8 @@ const mocks = vi.hoisted(() => ({
   transcribeRecording: vi.fn(),
   startStreamingSpeaker: vi.fn(),
   selection: null as DictationSelection | null,
-  ttsSelection: true,
+  ttsSelection: true as unknown,
+  holdLocalEngine: vi.fn(),
   sttPicker: vi.fn(),
   ttsPicker: vi.fn()
 }))
@@ -32,7 +33,11 @@ vi.mock('../src/renderer/voice/streamingSpeaker', () => ({ startStreamingSpeaker
 vi.mock('../src/renderer/readAloud/readAloudStore', () => ({
   useReadAloudStore: { getState: () => ({ selection: mocks.ttsSelection, syncProfile() {}, openPicker: mocks.ttsPicker }) }
 }))
-vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => ({ reduceNoise: true }) }))
+vi.mock('../src/renderer/readAloud/localEngine', () => ({ holdLocalEngine: mocks.holdLocalEngine }))
+vi.mock('../src/renderer/speech/speechPreferences', () => ({
+  currentSpeechPreferences: () => ({ reduceNoise: true }),
+  voiceFor: () => 'warm-voice'
+}))
 
 class VadWorker extends EventTarget {
   static current: VadWorker
@@ -363,4 +368,23 @@ it('keeps the claim until a device that opens after End has stopped', async () =
   expect(mic.stop).toHaveBeenCalledOnce()
   expect(releaseMicrophone).toHaveBeenCalledWith(7)
   expect(mocks.capturePcm).not.toHaveBeenCalled()
+})
+
+it('keeps a local voice loaded for the whole voice chat and lets it go when the chat ends', async () => {
+  const release = vi.fn()
+  mocks.holdLocalEngine.mockReturnValue(release)
+  mocks.ttsSelection = { source: 'local', modelId: 'kitten-tts-mini', label: 'Kitten' }
+  const session = await start()
+  expect(mocks.holdLocalEngine).toHaveBeenCalledExactlyOnceWith('kitten-tts-mini', 'warm-voice')
+  expect(release).not.toHaveBeenCalled()
+
+  session.end()
+  session.end()
+  expect(release).toHaveBeenCalledOnce()
+})
+
+it('does not load a local voice when replies use a provider voice', async () => {
+  mocks.ttsSelection = { source: 'provider', providerId: 'openai', modelId: 'tts-1', label: 'OpenAI' }
+  await start()
+  expect(mocks.holdLocalEngine).not.toHaveBeenCalled()
 })

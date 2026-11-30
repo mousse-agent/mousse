@@ -267,31 +267,64 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('streams no more than two local clips ahead and unloads the voice when stopped', async () => {
+const streamOptions = (controller: AbortController): SpeakOptions => ({
+  signal: controller.signal,
+  voice: undefined,
+  speed: () => 1,
+  pause: new PauseGate(),
+  onPlaying: vi.fn(),
+  onLevels: () => undefined
+})
+
+it('voices streamed sentences ahead of playback on every worker, plays one clip at a time and unloads the voice when stopped', async () => {
   const controller = new AbortController()
   const longSentence = 'The first part is long enough to cut, and the middle goes on with lots of words, while the final part of this long sentence carries on until well after the beginning.'
-  async function* sentences() {
-    yield longSentence
-    yield 'Later sentence.'
+  async function* pieces() {
+    yield { text: longSentence }
+    yield { text: 'Later sentence.' }
   }
-  expect(splitSpeechSegments(longSentence).length).toBeGreaterThan(3)
-  const done = engine.speakWithLocalStream('kitten-tts-micro', sentences(), {
-    signal: controller.signal,
-    voice: undefined,
-    speed: () => 1,
-    pause: new PauseGate(),
-    onPlaying: vi.fn(),
-    onLevels: () => undefined
-  })
+  const done = engine.speakWithLocalStream('kitten-tts-micro', pieces(), streamOptions(controller))
+  await flush()
+  // Both workers start at once, before any audio exists.
+  expect(workers()).toHaveLength(2)
+  expect(workers().map((worker) => worker.speakRequests().length)).toEqual([1, 1])
   await answerAll()
 
+  const voiced = workers().flatMap((worker) => worker.speakRequests()).map(({ text }) => text)
+  expect(voiced.length).toBeGreaterThan(3)
+  expect(voiced).toContain('Later sentence.')
   expect(FakeAudioContext.sources).toHaveLength(1)
-  expect(workers().flatMap((worker) => worker.speakRequests())).toHaveLength(3)
   controller.abort()
   await done
   expect(FakeAudioContext.sources[0].stop).toHaveBeenCalledOnce()
   expect(FakeAudioContext.sources).toHaveLength(1)
   expect(workers().every((worker) => worker.terminated === 1)).toBe(true)
+})
+
+it('voices a sentence that arrives while the first clip is still being voiced, without waiting for it', async () => {
+  const controller = new AbortController()
+  let next!: (piece: { text: string }) => void
+  let end!: () => void
+  async function* pieces() {
+    yield { text: 'Sure.' }
+    yield await new Promise<{ text: string }>((resolve) => { next = resolve })
+    await new Promise<void>((resolve) => { end = resolve })
+  }
+  const done = engine.speakWithLocalStream('kitten-tts-micro', pieces(), streamOptions(controller))
+  await flush()
+  next({ text: 'Paris is the capital of France.' })
+  await flush()
+
+  // "Sure." is not voiced yet, and the next sentence already went to the second worker.
+  expect(workers().map((worker) => worker.speakRequests().map(({ text }) => text))).toEqual([['Sure.'], ['Paris is the capital of France.']])
+  await answerAll()
+  expect(FakeAudioContext.sources).toHaveLength(1)
+  FakeAudioContext.sources[0].onended?.()
+  await flush()
+  expect(FakeAudioContext.sources).toHaveLength(2)
+  end()
+  FakeAudioContext.sources[1].onended?.()
+  await done
 })
 
 it('voices the opening clause on its own and keeps the rest of the sentence connected', async () => {
@@ -792,5 +825,44 @@ describe('what local read aloud hands the voice', () => {
     expect(third - second).toBeCloseTo(0.1 + CLIP_GAP_SECONDS)
     for (const source of [...FakeAudioContext.sources]) source.onended?.()
     await read.done
+  })
+})
+
+describe('holdLocalEngine', () => {
+  it('starts every worker with a warm-up word and keeps them for later replies until released', async () => {
+    const release = engine.holdLocalEngine('kitten-tts-micro')
+    expect(workers()).toHaveLength(2)
+    expect(workers().map((worker) => worker.speakRequests().length)).toEqual([1, 1])
+    await answerAll()
+
+    for (const sentence of ['First reply.', 'Second reply.']) {
+      const controller = new AbortController()
+      async function* pieces() {
+        yield { text: sentence }
+      }
+      const done = engine.speakWithLocalStream('kitten-tts-micro', pieces(), streamOptions(controller))
+      await answerAll()
+      FakeAudioContext.sources.at(-1)?.onended?.()
+      await done
+      // The reply ended, and the voice stays loaded for the next one.
+      expect(workers().every((worker) => worker.terminated === 0)).toBe(true)
+    }
+    expect(workers()).toHaveLength(2)
+    vi.advanceTimersByTime(IDLE_MS)
+    expect(workers().every((worker) => worker.terminated === 0)).toBe(true)
+
+    release()
+    release()
+    expect(workers().every((worker) => worker.terminated === 1)).toBe(true)
+  })
+
+  it('leaves a voice that was already loaded to unload after the idle time', async () => {
+    const read = startRead(SHORT, undefined, 'kitten-tts-micro')
+    await finishRead(read)
+    const release = engine.holdLocalEngine('kitten-tts-micro')
+    release()
+    expect(workers().every((worker) => worker.terminated === 0)).toBe(true)
+    vi.advanceTimersByTime(IDLE_MS)
+    expect(workers().every((worker) => worker.terminated === 1)).toBe(true)
   })
 })

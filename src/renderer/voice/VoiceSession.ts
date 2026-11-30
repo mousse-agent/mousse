@@ -1,10 +1,11 @@
 import { DEFAULT_PILL_SETTINGS, type PillSettings } from '../../shared/pill'
 import { useDictationStore } from '../dictation/dictationStore'
 import { openMicrophone, type Microphone } from '../dictation/microphone'
+import { holdLocalEngine } from '../readAloud/localEngine'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
 import type { AudioLevels } from '../speech/audioLevels'
 import { claimVoiceChatMicrophone, type VoiceChatMicrophone } from '../speech/microphoneClaim'
-import { currentSpeechPreferences } from '../speech/speechPreferences'
+import { currentSpeechPreferences, voiceFor } from '../speech/speechPreferences'
 import { useAppStore } from '../stores/appStore'
 import { ipcErrorMessage, normalizeVoiceError } from '../utils/voiceErrors'
 import { startStreamingSpeaker, type StreamingSpeaker } from './streamingSpeaker'
@@ -43,6 +44,8 @@ export class VoiceSession {
   private readonly unsubscribers: Array<() => void> = []
   private microphone: Microphone | undefined
   private microphoneHold: VoiceChatMicrophone | undefined
+  /** Keeps a local voice loaded and warm while this session runs, so replies do not wait for it. */
+  private voiceHold: (() => void) | undefined
   /** The conversation main was last told this voice chat talks in. */
   private toldConversation: string | undefined
   private input: VoiceInput | undefined
@@ -99,11 +102,14 @@ export class VoiceSession {
       this.end()
       return false
     }
-    if (remoteTts || !useReadAloudStore.getState().selection) {
+    const voice = useReadAloudStore.getState().selection
+    if (remoteTts || !voice) {
       readAloud.openPicker()
       this.end()
       return false
     }
+    // Load the voice while the microphone and speech recognition start.
+    if (voice.source === 'local') this.voiceHold = holdLocalEngine(voice.modelId, voiceFor(preferences, voice))
 
     let hold: VoiceChatMicrophone | undefined
     try {
@@ -205,6 +211,8 @@ export class VoiceSession {
     this.microphone = undefined
     this.microphoneHold?.release()
     this.microphoneHold = undefined
+    this.voiceHold?.()
+    this.voiceHold = undefined
     this.partial = ''
     this.publish()
   }

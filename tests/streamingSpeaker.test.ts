@@ -188,3 +188,45 @@ it('opens the existing model picker if there is no voice', () => {
   expect(startStreamingSpeaker('reply', 'thread')).toBeNull()
   expect(store()).toMatchObject({ pickerOpen: true, status: 'idle' })
 })
+
+it('voices the opening clause of a long first sentence before the sentence ends, then the rest once', async () => {
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  speaker.append('Paris is the capital')
+  await flush()
+  expect(voiced()).toEqual([])
+
+  speaker.append(' of France, and it sits')
+  await flush()
+  expect(voiced()).toEqual(['Paris is the capital of France,'])
+
+  speaker.append(' on the Seine. It is old. Next one is')
+  speaker.finish()
+  for (let index = 0; index < 4; index++) {
+    played[index]?.onended?.()
+    await flush()
+  }
+  await speaker.done
+  expect(voiced()).toEqual(['Paris is the capital of France,', 'and it sits on the Seine.', 'It is old.', 'Next one is'])
+})
+
+it('voices the first seven words of a first sentence without a clause mark', async () => {
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  speaker.append('The city has many famous museums and galle')
+  await flush()
+  expect(voiced()).toEqual(['The city has many famous museums and'])
+  speaker.abort()
+  await speaker.done
+})
+
+it('waits for the end of a short opening and of every later sentence', async () => {
+  const speaker = startStreamingSpeaker('reply', 'thread')!
+  speaker.append('Hi there, ')
+  await flush()
+  expect(voiced()).toEqual([])
+
+  speaker.append('friend. The city has many famous museums, galleries and')
+  await flush()
+  expect(voiced()).toEqual(['Hi there, friend.'])
+  speaker.abort()
+  await speaker.done
+})
