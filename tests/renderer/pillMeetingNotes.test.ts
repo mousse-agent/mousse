@@ -390,13 +390,15 @@ describe('recording', () => {
     expect(barStatus()?.getAttribute('aria-label')).toBe('Meeting: recording')
   })
 
-  it('keeps the recording on screen: Quick chat and voice chat say to stop it first', async () => {
+  it('keeps the recording on screen: Quick chat, voice chat and dictation say to stop it first', async () => {
     await mount()
     await startRecording()
     await bridge.action('voice-chat')
     expect(notice()?.textContent).toContain('Stop the meeting recording to use voice chat.')
     await bridge.action('quick-chat')
     expect(notice()?.textContent).toContain('Stop the meeting recording to use Quick chat.')
+    await bridge.action('dictate')
+    expect(notice()?.textContent).toContain('Stop the meeting recording to use dictation.')
     expect(usePillStore.getState().mode).toBe('meeting')
     expect(bridge.speech.claimMicrophone).toHaveBeenCalledTimes(1)
   })
