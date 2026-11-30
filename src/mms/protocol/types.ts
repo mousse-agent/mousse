@@ -191,6 +191,12 @@ export const FILE_WORKSPACE_BINDING_CAPABILITY = 'files.workspaceBinding.v1'
 export const THREAD_ROWS_CAPABILITY = 'threads.rows.v1'
 
 /**
+ * Asked for by a client that merges a `thread.messages` list marked `partial` (the rows a turn changed) into what it
+ * holds. A session without it reads every list as the whole transcript, and is sent the thread's newest page instead.
+ */
+export const PARTIAL_MESSAGES_CAPABILITY = 'thread.messages.partial.v1'
+
+/**
  * `threads.row`'s data: the changed thread's row as the list has it now, or `removed` when it left the list (or became
  * a personal bot's), and the version of the list snapshot it was read from (`ThreadListVersion`).
  */
